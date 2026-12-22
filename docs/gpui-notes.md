@@ -1,0 +1,77 @@
+# GPUI notes
+
+Learned in Stage 0 with gpui 0.3.0 and gpui-kit 1.1.0. Check again after an upgrade.
+File names refer to `spikes/src/`.
+
+## Drawing
+
+- **Draw long content row by row** with `list`, one row per block. Drawing a whole
+  comment at once took up to 38 ms. By block it took about 15 ms at worst.
+  See `Page::row` in `bin/comment.rs`.
+- **Row borders:** a child's top margin leaks out of its row and breaks a card's border.
+  Making the row `flex().flex_col()` fixes it.
+- **Cut very long lines.** One 197,531-character line stalled drawing for 30 to 40 ms.
+- **Unfocused windows drop to about 30 fps.** That is good for the app. For benchmarks
+  set `inactive_frame_interval: None` in `WindowOptions`.
+- **Highlight off the main thread**, newest request first. See `bin/diff.rs`.
+
+## Text
+
+- **Clicks ignore text alignment.** `position_for_index` and `index_for_position` assume
+  left-aligned text. Center the element, not the text.
+- **Wrapped lines:** the first index of a wrapped line is reported at the end of the
+  line before. `richtext.rs` works around it when drawing code backgrounds.
+- **Selecting across blocks:** give every block its own `TextSelectionHandle`. A shared
+  handle keeps only the last block. Set `document_order` so copied text is in order.
+- **Selection is lost when its first block scrolls far off screen**, because that block
+  is no longer drawn. Unsolved. `resolve_content_key_with` in gpui-base looks like the
+  place to start.
+- gpui-kit's `SelectableText` can't change font inside a line, so inline code needs our
+  own element. See `richtext.rs`.
+- gpui-kit's HTML renderer has no checkboxes, collapsible sections or GitHub code
+  colors. `html.rs` parses GitHub's HTML into blocks with all three.
+- **Table columns:** measure the text with `shape_line`. Guessing from character counts
+  wraps too early. See `Draw::columns`.
+
+## Images and memory
+
+- GPUI keeps every decoded image, in memory and on the GPU. `Lru` in `bin/comment.rs`
+  drops ones not used for a second.
+- **Shrink images to display size before loading them.** This saved more than the cache
+  limit did. After six passes over 109 documents: 266 MB with images, 104 MB without.
+- **GPUI's SVG support loads every system font.** Convert badges to images first.
+  macOS's `sips` works for most, but it left one Deno badge blank.
+
+## Checking the interface
+
+Build with `--features shots`, then control the app through standard input:
+
+```bash
+cd spikes
+printf 'wait 900\nclick 130 218\nscreenshot data/shot.png\nquit\n' | GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=860x1000 ./target/release/comment data/html/thread-cli-cli-13118-0.html
+```
+
+Other commands include `drag`, `down`, `move`, `up`, `scroll x y dx dy` and `key`.
+Click positions are points. Screenshots are twice that size.
+
+Frame times come from `FrameTimingCollector` in gpui-kit's `profiler` feature.
+
+## Running the prototypes
+
+After moving this folder, run `cargo clean --release -p spikes` first. The programs have
+their folder built in, and Cargo doesn't notice a move.
+
+From `spikes/`, after `cargo build --release --bins`:
+
+| Command | What it does |
+|---|---|
+| `./target/release/diff data/big.diff 50000` | Diff viewer. `BENCH=1` measures, `WRAP=1` wraps lines |
+| `./target/release/comment data/html/*.html` | Comment viewer |
+| `IMG=small LIMIT=16 SCROLL=100 PASSES=2 ./target/release/comment data/html/*.html` | Scroll benchmark with the settings that did best |
+| `./shots.sh NAME` | Native and Chromium screenshots of one document |
+| `python3 memory.py` | Memory next to github.com in Chromium |
+| `python3 same_docs.py` | Chromium memory for the same 109 documents |
+| `python3 login_check2.py --gh` | API reads with the `gh` login, no sign-in |
+
+Extra switches for `comment`: `OPEN_ALL=1` expands sections, `NOIMG=1` skips images,
+`BYDOC=1` and `KEEP=1` bring back the slow versions for comparison.

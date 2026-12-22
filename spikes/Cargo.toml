@@ -1,0 +1,30 @@
+[package]
+name = "spikes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Stage 0 throwaway prototypes. See ../PLAN.md"
+
+[dependencies]
+gpui-kit = { version = "=1.1.0", features = ["profiler", "tree-sitter", "tree-sitter-rust", "tree-sitter-typescript", "tree-sitter-go", "tree-sitter-python", "tree-sitter-bash"] }
+
+# Compile shaders at launch: the Metal toolchain is not installed here.
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders"] }
+async-channel = "2"
+libc = "0.2"
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"
+
+[features]
+# In-process screenshots, off while benchmarking.
+shots = ["gpui-kit/driver", "gpui-kit/driver-in-release"]
+
+[profile.release]
+debug = false
+incremental = true
+
+[profile.dev]
+debug = false
+
+# Its own workspace, so the real app can have one at the top of the repo.
+[workspace]
