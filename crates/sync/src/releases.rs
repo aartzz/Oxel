@@ -50,12 +50,15 @@ pub struct Save {
     pub latest: bool,
     pub discussion: Option<String>,
     pub files: Vec<NewFile>,
+    /// Files of an earlier save are still on their way. The engine knows.
+    #[serde(default)]
+    pub waits: bool,
 }
 
 impl Save {
     /// Nobody should find a release without its files. So it stays a draft until they are up.
     pub(crate) fn waits_for_files(&self) -> bool {
-        self.publish && !self.was_public && !self.files.is_empty()
+        self.publish && !self.was_public && (self.waits || !self.files.is_empty())
     }
 
     fn is_draft(&self) -> bool {
@@ -225,6 +228,10 @@ impl ReleaseChange {
 
     pub(crate) fn send(&self, repo: &str, client: &Client) -> Result<Option<Created>, ApiError> {
         let at = format!("/repos/{repo}/releases");
+        // "Not found" would count as deleted, and then its tag would go.
+        if let Self::Delete { id: 0, .. } | Self::Publish { id: 0, .. } | Self::React { id: 0, .. } = self {
+            return Err(ApiError::Status { status: 0, message: "this release isn't on GitHub yet".into() });
+        }
         match self {
             Self::Save(save) => {
                 let answer = match save.release {

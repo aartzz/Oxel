@@ -3,7 +3,7 @@
 
 use std::{
     fs::File,
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -27,6 +27,7 @@ use crate::{
 
 /// GitHub takes files below this.
 pub const TOO_BIG: u64 = 2 << 30;
+const ONLY_SMALLER: &str = "GitHub only takes files under 2 GB";
 const SAVED: &str = "uploads";
 /// How often a page hears about progress.
 const TELL: Duration = Duration::from_millis(150);
@@ -105,11 +106,13 @@ impl Transfer {
         matches!(self.stage, Stage::Waiting | Stage::Running)
     }
 
-    /// Whether this is a file for that release that isn't up yet.
-    fn is_missing_from(&self, account: u64, release: u64) -> bool {
-        self.account == account
-            && !matches!(self.stage, Stage::Done { .. })
-            && matches!(self.way, Direction::Up { release: r, .. } if r == release)
+    fn is_done(&self) -> bool {
+        matches!(self.stage, Stage::Done { .. })
+    }
+
+    /// Whether this is a file for that release.
+    fn is_for(&self, account: u64, release: u64) -> bool {
+        self.account == account && matches!(self.way, Direction::Up { release: r, .. } if r == release)
     }
 }
 
@@ -128,6 +131,37 @@ impl Transfers {
 
     fn get(&mut self, id: u64) -> Option<&mut Transfer> {
         self.list.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Whether a file for that release isn't up yet.
+    fn misses(&self, account: u64, release: u64) -> bool {
+        self.list.iter().any(|t| t.is_for(account, release) && !t.is_done())
+    }
+
+    /// What happens to a release once its files are up, for all of them alike.
+    fn plan(&mut self, account: u64, release: u64, next: Option<&ReleaseChange>) {
+        for transfer in self.list.iter_mut().filter(|t| t.is_for(account, release)) {
+            if let Direction::Up { then, .. } = &mut transfer.way {
+                *then = next.cloned();
+            }
+        }
+    }
+
+    /// Gives what is planned to the first who asks once no file is missing.
+    fn take_plan(&mut self, account: u64, release: u64) -> Option<ReleaseChange> {
+        if self.misses(account, release) {
+            return None;
+        }
+        let next = self.list.iter().filter(|t| t.is_for(account, release)).find_map(|t| match &t.way {
+            Direction::Up { then, .. } => then.clone(),
+            Direction::Down { .. } => None,
+        });
+        self.plan(account, release, None);
+        next
+    }
+
+    pub(crate) fn forget(&mut self, account: u64) {
+        self.list.retain(|t| t.account != account);
     }
 }
 
@@ -290,15 +324,42 @@ fn same_name<'a>(release: &'a Release, name: &str) -> impl Iterator<Item = &'a R
     release.assets.iter().filter(move |a| a.name == name || a.name == sent)
 }
 
-/// Puts a file into a release. `None` if there is one with its name.
+/// Whether GitHub has just this file already: its answer got lost, or Oxel ended before it came.
+fn is_same(old: &ReleaseAsset, mut file: File, progress: &dyn Fn(u64) -> bool) -> Result<bool, ApiError> {
+    let Some(sum) = old.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) else { return Ok(false) };
+    let (mut hash, mut piece) = (Sha256::new(), vec![0; 256 << 10]);
+    loop {
+        if !progress(0) {
+            return Err(ApiError::Canceled);
+        }
+        match file.read(&mut piece).map_err(ApiError::Unreadable)? {
+            0 => return Ok(sum.eq_ignore_ascii_case(&hex(&hash.finalize()))),
+            n => hash.update(&piece[..n]),
+        }
+    }
+}
+
+/// Puts a file into a release. `None` if there is another one with its name.
 fn upload(client: &Client, transfer: &Transfer, progress: &dyn Fn(u64) -> bool) -> Result<Option<Stage>, ApiError> {
     let Direction::Up { release: id, file, label, replace, .. } = &transfer.way else { return Err(ApiError::NotFound) };
+    let done = Stage::Done { at: None, checked: false };
+    // Before anything is deleted for it.
+    let open = || File::open(file).map_err(ApiError::Unreadable);
+    let size = open()?.metadata().map_err(ApiError::Unreadable)?.len();
+    if size >= TOO_BIG {
+        return Err(ApiError::Unreadable(std::io::Error::other(ONLY_SMALLER)));
+    }
     let at = format!("/repos/{}/releases", transfer.repo);
     let release: Release = client.get(&format!("{at}/{id}"))?;
     for old in same_name(&release, &transfer.name) {
         // One that never arrived in full is in the way, and of no use.
-        if old.state != "starter" && !replace {
-            return Ok(None);
+        if old.state != "starter" {
+            if old.size == size && is_same(old, open()?, progress)? {
+                return Ok(Some(done));
+            }
+            if !replace {
+                return Ok(None);
+            }
         }
         match client.write(Method::DELETE, &format!("{at}/assets/{}", old.id), None) {
             Ok(_) | Err(ApiError::NotFound) => {}
@@ -308,7 +369,7 @@ fn upload(client: &Client, transfer: &Transfer, progress: &dyn Fn(u64) -> bool) 
     let kind = kind_of(&transfer.name);
     let upload = Upload { to: &release.upload_url, file, name: &transfer.name, label: label.as_deref(), kind };
     match client.upload(&upload, progress) {
-        Ok(_) => Ok(Some(Stage::Done { at: None, checked: false })),
+        Ok(_) => Ok(Some(done)),
         Err(e) => {
             clear_half(client, &at, *id, &transfer.name);
             Err(e)
@@ -336,14 +397,14 @@ impl Inner {
     }
 
     fn save_uploads(&self) {
-        let open = |t: &&Transfer| t.is_upload() && !matches!(t.stage, Stage::Done { .. });
+        let open = |t: &&Transfer| t.is_upload() && !t.is_done();
         // Saved while the list can't change, or an older one could win.
         let state = self.state();
         let list: Vec<Transfer> = state.transfers.list.iter().filter(open).cloned().collect();
         let _ = self.store.set_setting(SAVED, &list);
     }
 
-    fn transfers_changed(&self) {
+    pub(crate) fn transfers_changed(&self) {
         self.save_uploads();
         self.wake.notify_all();
         self.store.announce(Change::Transfers);
@@ -393,7 +454,8 @@ impl Inner {
             Direction::Up { .. } => upload(client, transfer, &progress),
             Direction::Down { .. } => download(client, transfer, &self.config.downloads, &progress).map(Some),
         });
-        if self.state().stop {
+        let stop = self.state().stop;
+        if stop && result.is_err() {
             // It stays among the saved ones and starts again.
             return;
         }
@@ -404,7 +466,7 @@ impl Inner {
         };
         let is_up = transfer.is_upload() && matches!(stage, Stage::Done { .. });
         // The page of the release has the file before its row among the uploads goes.
-        if let Some(client) = client.filter(|_| is_up) {
+        if let Some(client) = client.filter(|_| is_up && !stop) {
             for want in [code::releases(&transfer.repo), releases::release(&transfer.repo, &transfer.tag)] {
                 if self.store.page(transfer.account, &want.key()).is_ok_and(|p| p.is_some()) {
                     self.refetch(&client, transfer.account, want, None);
@@ -417,28 +479,37 @@ impl Inner {
             }
             now.stage = stage;
         }
+        // Of a canceled one the plan is gone too.
         if is_up {
             self.finish_release(transfer);
         }
         self.transfers_changed();
     }
 
-    /// Publishes a release once the last of its files is up.
+    /// Does what was planned for a release, such as publishing it, once the last of its files is up.
     fn finish_release(&self, transfer: &Transfer) {
-        let Direction::Up { release, then: Some(then), .. } = &transfer.way else { return };
-        let open = self.state().transfers.list.iter().any(|t| t.is_missing_from(transfer.account, *release));
-        if !open {
-            let action = Action::Release { repo: transfer.repo.clone(), change: then.clone() };
-            let _ = self.queue(transfer.account, &action);
+        let Direction::Up { release, .. } = transfer.way else { return };
+        let next = self.state().transfers.take_plan(transfer.account, release);
+        if let Some(change) = next {
+            let _ = self.queue(transfer.account, &Action::Release { repo: transfer.repo.clone(), change });
         }
     }
 
-    /// The files of a release that was just saved.
+    /// Looks for files of an earlier save before a release is saved again.
+    pub(crate) fn mind_uploads(&self, account: u64, action: &mut Action) {
+        let Action::Release { change: ReleaseChange::Save(save), .. } = action else { return };
+        let Some(release) = save.release else { return };
+        let mut state = self.state();
+        save.waits = state.transfers.misses(account, release);
+        if !save.publish {
+            // The last file may be up before GitHub hears of this. It stays a draft all the same.
+            state.transfers.plan(account, release, None);
+        }
+    }
+
+    /// The files of a release that was just saved, and what happens once they are up.
     pub(crate) fn send_files_of(&self, account: u64, action: &Action, saved: &Created) {
         let Action::Release { repo, change: ReleaseChange::Save(save) } = action else { return };
-        if save.files.is_empty() {
-            return;
-        }
         let then = save.waits_for_files().then(|| ReleaseChange::Publish {
             id: saved.number,
             tag: save.tag.clone(),
@@ -446,7 +517,21 @@ impl Inner {
             latest: save.latest,
             discussion: save.discussion.clone(),
         });
+        let mut state = self.state();
+        state.transfers.plan(account, saved.number, then.as_ref());
+        for transfer in state.transfers.list.iter_mut().filter(|t| t.is_for(account, saved.number)) {
+            transfer.tag = save.tag.clone();
+        }
+        // The files it waited for came while this was on its way.
+        let next = then.clone().filter(|_| save.files.is_empty() && !state.transfers.misses(account, saved.number));
+        if next.is_some() {
+            state.transfers.plan(account, saved.number, None);
+        }
+        drop(state);
         self.add_uploads(account, repo, &save.tag, saved.number, &save.files, then.as_ref());
+        if let Some(change) = next {
+            let _ = self.queue(account, &Action::Release { repo: repo.clone(), change });
+        }
     }
 
     fn add_uploads(
@@ -461,11 +546,8 @@ impl Inner {
         let mut state = self.state();
         for file in files {
             let size = file.path.metadata().map_or(0, |m| m.len());
-            let stage = if size >= TOO_BIG {
-                Stage::Failed { why: "GitHub only takes files under 2 GB".into(), taken: false }
-            } else {
-                Stage::Waiting
-            };
+            let stage =
+                if size >= TOO_BIG { Stage::Failed { why: ONLY_SMALLER.into(), taken: false } } else { Stage::Waiting };
             let way = Direction::Up {
                 release,
                 file: file.path.clone(),
@@ -552,7 +634,7 @@ impl Engine {
             list.iter().position(|t| t.id == id).map(|at| list.remove(at))
         };
         // Without this one, the others may be all.
-        if let Some(gone) = gone.filter(|t| t.is_upload() && !matches!(t.stage, Stage::Done { .. })) {
+        if let Some(gone) = gone.filter(|t| t.is_upload() && !t.is_done()) {
             self.finish_if_any_went(&gone);
         }
         self.inner.transfers_changed();
@@ -562,10 +644,7 @@ impl Engine {
     /// none, the user changed their mind about the whole thing, and it stays a draft.
     fn finish_if_any_went(&self, gone: &Transfer) {
         let Direction::Up { release, .. } = gone.way else { return };
-        let went = self.inner.state().transfers.list.iter().any(|t| {
-            let same = matches!(t.way, Direction::Up { release: r, .. } if r == release);
-            same && t.account == gone.account && matches!(t.stage, Stage::Done { .. })
-        });
+        let went = self.inner.state().transfers.list.iter().any(|t| t.is_for(gone.account, release) && t.is_done());
         if went {
             self.inner.finish_release(gone);
         }

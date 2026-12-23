@@ -101,7 +101,11 @@ fn big_files_go_up_piece_by_piece() {
     };
     let answer = client(&url).upload(&upload(&to, file.path()), &hears).unwrap();
     #[cfg(target_os = "linux")]
-    assert!(peak() - before < 20 << 20, "grew by {} bytes", peak() - before);
+    {
+        // The system counts this roughly, so it can also be a little less than before.
+        let more = peak().saturating_sub(before);
+        assert!(more < 20 << 20, "grew by {more} bytes");
+    }
 
     assert!(answer.contains("uploaded"));
     // Nobody asks for more after the last piece.
@@ -123,6 +127,24 @@ fn an_upload_stops_when_told_to() {
     let to = format!("{url}/uploads/repos/a/b/releases/1/assets");
     let result = client(&url).upload(&upload(&to, file.path()), &|sent| sent < 1 << 20);
     assert!(matches!(result, Err(ApiError::Canceled)), "{result:?}");
+    assert!(server.join().unwrap().length < 20 << 20);
+}
+
+#[test]
+fn a_file_that_gets_shorter_is_an_error() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().set_len(20 << 20).unwrap();
+    let (url, server) = server();
+    let to = format!("{url}/uploads/repos/a/b/releases/1/assets");
+    let (shorter, start) = (Cell::new(false), std::time::Instant::now());
+    let result = client(&url).upload(&upload(&to, file.path()), &|sent| {
+        if sent > 1 << 20 && !shorter.replace(true) {
+            file.as_file().set_len(2 << 20).unwrap();
+        }
+        // Without an end, this would ask forever.
+        start.elapsed().as_secs() < 5
+    });
+    assert!(matches!(result, Err(ApiError::Unreadable(_))), "{result:?}");
     assert!(server.join().unwrap().length < 20 << 20);
 }
 

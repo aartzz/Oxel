@@ -2,7 +2,7 @@
 
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -170,6 +170,8 @@ fn files_go_up_before_anybody_sees_the_release() {
     let files = vec![world.file("app.zip", b"the app"), world.file("My notes.txt", b"notes")];
     world.act(ReleaseChange::Save(Box::new(Save { publish: true, files, ..save("v2.0.0") })));
     until("it to be out", || world.release("v2.0.0").is_some_and(|r| r.id > 0 && !r.draft && r.assets.len() == 2));
+    // The page shows it a moment before the change waits in the outbox.
+    until("GitHub to hear of it", || world.published() == 1);
     world.settled();
     let requests = world.github.requests();
     let place =
@@ -229,6 +231,137 @@ fn a_canceled_upload_leaves_a_draft_alone() {
     // Without that file the release is complete.
     world.engine().drop_transfer(world.transfer("gone.zip").id);
     until("it to be out", || !world.release("v2.0.0").unwrap().draft);
+}
+
+impl World {
+    /// A draft whose file can't be read, so that it waits. With `publish` it goes out once the file is up.
+    fn waiting_draft(&self, publish: bool) -> (u64, PathBuf) {
+        let path = self.dir.path().join("late.zip");
+        let files = vec![NewFile { path: path.clone(), name: "late.zip".into(), label: None }];
+        self.act(ReleaseChange::Save(Box::new(Save { publish, files, ..save("v2.0.0") })));
+        until("the failure", || {
+            let list = self.engine().transfers();
+            list.iter().any(|t| t.name == "late.zip" && matches!(t.stage, Stage::Failed { .. }))
+        });
+        self.settled();
+        (self.release("v2.0.0").unwrap().id, path)
+    }
+
+    /// The file is there now.
+    fn send_late(&self, path: &PathBuf) {
+        std::fs::write(path, b"late").unwrap();
+        self.engine().try_transfer_again(self.transfer("late.zip").id, false);
+        until("the file", || matches!(self.transfer("late.zip").stage, Stage::Done { .. }));
+    }
+
+    /// How often a release was shown to everybody.
+    fn published(&self) -> usize {
+        let all = self.github.requests();
+        all.iter().filter(|r| r.method == "PATCH" && r.body.contains(r#""draft":false"#)).count()
+    }
+}
+
+#[test]
+fn canceling_the_last_moment_publishes_nothing() {
+    let world = World::new();
+    let (cancel, canceled) = mpsc::channel::<()>();
+    let (arrive, arrived) = mpsc::channel::<()>();
+    let (canceled, arrive) = (Mutex::new(canceled), Mutex::new(arrive));
+    world.github.on_upload(move || {
+        arrive.lock().unwrap().send(()).unwrap();
+        let _ = canceled.lock().unwrap().recv_timeout(Duration::from_secs(10));
+    });
+    let files = vec![world.file("app.zip", b"the app")];
+    world.act(ReleaseChange::Save(Box::new(Save { publish: true, files, ..save("v2.0.0") })));
+    // GitHub has all of the file, and its answer is on the way.
+    arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+    world.engine().drop_transfer(world.transfer("app.zip").id);
+    cancel.send(()).unwrap();
+    until("the file", || world.release("v2.0.0").is_some_and(|r| r.assets.len() == 1));
+    // Whatever goes up next comes after what the canceled one would have done.
+    let other = world.file("other.txt", b"other");
+    world.engine().upload_files(1, REPO, "v1.4.0", 9001, &[other]);
+    arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+    cancel.send(()).unwrap();
+    until("the other", || matches!(world.transfer("other.txt").stage, Stage::Done { .. }));
+    world.settled();
+    assert_eq!(world.published(), 0);
+    assert!(world.release("v2.0.0").unwrap().draft);
+}
+
+#[test]
+fn publishing_later_waits_for_files_of_an_earlier_save() {
+    let world = World::new();
+    let (id, path) = world.waiting_draft(false);
+    let publish = Save { release: Some(id), old_tag: "v2.0.0".into(), publish: true, ..save("v2.0.0") };
+    world.act(ReleaseChange::Save(Box::new(publish)));
+    world.settled();
+    assert_eq!((world.published(), world.release("v2.0.0").unwrap().draft), (0, true), "a file is missing");
+    world.send_late(&path);
+    until("it to be out", || world.published() == 1);
+    world.settled();
+    assert_eq!((world.published(), world.release("v2.0.0").unwrap().draft), (1, false));
+}
+
+#[test]
+fn a_draft_stays_one_if_the_user_changed_their_mind() {
+    let world = World::new();
+    let (id, path) = world.waiting_draft(true);
+    let draft = Save { release: Some(id), old_tag: "v2.0.0".into(), ..save("v2.0.0") };
+    world.act(ReleaseChange::Save(Box::new(draft)));
+    world.settled();
+    world.send_late(&path);
+    world.settled();
+    assert_eq!((world.published(), world.release("v2.0.0").unwrap().draft), (0, true));
+}
+
+#[test]
+fn a_file_that_arrived_before_the_restart_is_fine() {
+    let mut world = World::new();
+    let (_, path) = world.waiting_draft(true);
+    let mut saved: Vec<Transfer> = world.store.setting("uploads").unwrap().unwrap();
+    world.engine = None;
+    // GitHub took it, and Oxel ended before the answer.
+    std::fs::write(&path, b"late").unwrap();
+    let release = world.release("v2.0.0").unwrap().id;
+    let to = format!("{}/uploads/repos/acme/rocket/releases/{release}/assets?name=late.zip", world.github.url());
+    let agent = github::ureq::agent();
+    agent.post(to).header("Authorization", "Bearer demo-1").send(b"late".as_slice()).unwrap();
+    saved[0].stage = Stage::Running;
+    world.store.set_setting("uploads", &saved).unwrap();
+    world.start();
+    until("it to be out", || !world.release("v2.0.0").unwrap().draft);
+    assert_eq!(world.count("POST", "/uploads/"), 1, "it doesn't go up again");
+}
+
+#[test]
+fn a_file_is_only_replaced_by_one_that_can_be_read() {
+    let world = World::new();
+    let gone = NewFile { path: world.dir.path().join("moved.txt"), name: "SHA256SUMS.txt".into(), label: None };
+    world.engine().upload_files(1, REPO, "v1.4.0", 9001, &[gone]);
+    let failed = || matches!(world.transfer("SHA256SUMS.txt").stage, Stage::Failed { .. });
+    until("the failure", failed);
+    world.engine().try_transfer_again(world.transfer("SHA256SUMS.txt").id, true);
+    until("the next failure", failed);
+    assert_eq!(world.count("DELETE", "/assets/"), 0);
+}
+
+#[test]
+fn a_release_that_is_not_there_yet_keeps_its_tag() {
+    let world = World::new();
+    world.act(ReleaseChange::Delete { id: 0, tag: "v1.4.0".into(), with_tag: true });
+    until("the refusal", || world.store.outbox(Some(1)).unwrap().iter().any(|e| e.state == OutboxState::Failed));
+    assert_eq!(world.count("DELETE", "/"), 0);
+    until("the tag", || world.tags().contains(&"v1.4.0".into()));
+}
+
+#[test]
+fn signing_out_ends_its_uploads() {
+    let world = World::new();
+    world.waiting_draft(true);
+    world.engine().sign_out(1);
+    assert!(world.engine().transfers().is_empty());
+    assert!(world.store.setting::<Vec<Transfer>>("uploads").unwrap().unwrap().is_empty());
 }
 
 #[test]

@@ -264,10 +264,15 @@ const LONG: Duration = Duration::from_secs(15 * 60);
 /// How long a file of a release may take. They have up to 2 GB.
 const VERY_LONG: Duration = Duration::from_secs(12 * 60 * 60);
 
+/// How long a file may stand still. Whoever cancels one, or quits, waits this long at most.
+const STALLED: Duration = Duration::from_secs(60);
+
 /// Counts what is read, and stops when nobody wants the rest.
 struct Counted<'a> {
     file: std::fs::File,
     sent: u64,
+    /// What GitHub was told. A file that grows or shrinks meanwhile can't change it.
+    length: u64,
     stopped: &'a AtomicBool,
     progress: &'a Progress<'a>,
 }
@@ -278,7 +283,11 @@ impl Read for Counted<'_> {
             self.stopped.store(true, Ordering::Relaxed);
             return Err(std::io::Error::other("canceled"));
         }
-        let read = self.file.read(piece)?;
+        let left = usize::try_from(self.length - self.sent).unwrap_or(usize::MAX).min(piece.len());
+        let read = self.file.read(&mut piece[..left])?;
+        if read == 0 && left > 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
         self.sent += read as u64;
         Ok(read)
     }
@@ -318,8 +327,7 @@ impl Direct {
         let file = std::fs::File::open(upload.file).map_err(ApiError::Unreadable)?;
         let length = file.metadata().map_err(ApiError::Unreadable)?.len();
         let stopped = AtomicBool::new(false);
-        // Without the limit, a file that grows meanwhile would send more than was promised.
-        let mut body = Counted { file, sent: 0, stopped: &stopped, progress }.take(length);
+        let mut body = Counted { file, sent: 0, length, stopped: &stopped, progress };
         let request = Request::builder()
             .method(Method::POST)
             .uri(url)
@@ -331,10 +339,14 @@ impl Direct {
             .body(ureq::SendBody::from_reader(&mut body))
             .map_err(|e| offline(e.into()))?;
         // It answers by itself. Whoever sends us elsewhere doesn't get the file.
-        let request = self.agent.configure_request(request).timeout_global(Some(VERY_LONG)).max_redirects(0).build();
+        let request = self.agent.configure_request(request).timeout_global(Some(VERY_LONG)).max_redirects(0);
+        let request = request.timeout_per_read(Some(STALLED)).timeout_per_write(Some(STALLED)).build();
         let reply = self.agent.run(request);
         if stopped.load(Ordering::Relaxed) {
             return Err(ApiError::Canceled);
+        }
+        if reply.is_err() && upload.file.metadata().is_ok_and(|now| now.len() < length) {
+            return Err(ApiError::Unreadable(std::io::Error::other("it got shorter meanwhile")));
         }
         let mut reply = reply.map_err(offline)?;
         let text = reply.body_mut().with_config().limit(1 << 20).read_to_string().map_err(offline)?;
@@ -372,7 +384,8 @@ impl Direct {
                 let request = request.body(()).map_err(|e| offline(e.into()))?;
                 match patience {
                     Some(time) => {
-                        self.agent.run(self.agent.configure_request(request).timeout_global(Some(time)).build())
+                        let request = self.agent.configure_request(request).timeout_global(Some(time));
+                        self.agent.run(request.timeout_per_read(Some(STALLED)).build())
                     }
                     None => self.agent.run(request),
                 }

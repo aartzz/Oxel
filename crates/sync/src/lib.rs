@@ -282,8 +282,9 @@ impl Engine {
             live.stop = true;
         }
         state.wants.retain(|j| j.account != account);
+        state.transfers.forget(account);
         drop(state);
-        self.inner.wake.notify_all();
+        self.inner.transfers_changed();
         self.spawn(move |inner| {
             let result = inner.vault.delete(account).map_err(|e| e.to_string());
             let result = result.and_then(|()| inner.store.remove_account(account).map_err(|e| e.to_string()));

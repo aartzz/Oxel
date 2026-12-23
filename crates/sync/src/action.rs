@@ -1119,7 +1119,8 @@ impl Engine {
     }
 
     /// Queues a change and returns its outbox entry id, so the caller can watch for `created:<id>`.
-    pub fn create(&self, account: u64, action: Action) -> store::Result<u64> {
+    pub fn create(&self, account: u64, mut action: Action) -> store::Result<u64> {
+        self.inner.mind_uploads(account, &mut action);
         self.inner.queue(account, &action)
     }
 

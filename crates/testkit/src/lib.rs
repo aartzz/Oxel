@@ -49,6 +49,7 @@ struct State {
     assets: Vec<(String, Vec<u8>)>,
     /// Files of releases.
     stash: Vec<Vec<u8>>,
+    on_upload: Option<Arc<dyn Fn() + Send + Sync>>,
     recorded: Vec<Recorded>,
 }
 
@@ -115,6 +116,10 @@ impl FakeGitHub {
         F: Fn(&Recorded) -> Option<(u16, Value)> + Send + Sync + 'static,
     {
         self.state.lock().unwrap().on_any = Some(Arc::new(f));
+    }
+    /// Runs when all of a release's file has arrived, before the answer.
+    pub fn on_upload(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.state.lock().unwrap().on_upload = Some(Arc::new(f));
     }
     pub fn set(&self, path: &str, body: Value) {
         self.set_with_headers(path, body, &[]);
@@ -243,6 +248,10 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     }
     if let Some(request) = request.as_mut().filter(|r| r.path.starts_with("/uploads/")) {
         keep_file(request, state);
+        let hook = state.lock().unwrap().on_upload.clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
     if let Some(bytes) = request.as_ref().and_then(|r| asset(r, state)) {
         let head = format!("HTTP/1.1 200 \r\nConnection: close\r\nContent-Length: {}\r\n\r\n", bytes.len());
