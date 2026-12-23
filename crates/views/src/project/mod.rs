@@ -135,12 +135,12 @@ pub(super) fn permission_box(github_url: String, cx: &App) -> AnyElement {
                         .label("Sign in again")
                         .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain::default()), cx)),
                 )
-                .child(
-                    Button::new("project-open-github")
-                        .icon(Octicon::LinkExternal)
-                        .label("Open on github.com")
-                        .on_click(move |_, _, cx| cx.open_url(&github_url)),
-                ),
+                .child(crate::outside(
+                    "project-open-github",
+                    "Open on github.com",
+                    crate::Gap::ProjectScope,
+                    github_url,
+                )),
         )
         .into_any_element()
 }
@@ -657,7 +657,7 @@ impl ProjectPage {
             .child(
                 icon_button("open-project-github", Octicon::LinkExternal, "Open on github.com", p)
                     .tooltip(|window, cx| Tooltip::new("Open on github.com").build(window, cx))
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                    .on_click(move |_, _, cx| crate::leave(&url, crate::Gap::SamePage, cx)),
             )
             .children(more_menu);
 

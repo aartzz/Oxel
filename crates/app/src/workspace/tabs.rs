@@ -186,7 +186,7 @@ impl Workspace {
                     }))
                     .item(
                         menu_item("Open in browser", Octicon::LinkExternal)
-                            .on_click(move |_, _, cx| cx.open_url(&page)),
+                            .on_click(move |_, _, cx| views::leave(&page, views::Gap::SamePage, cx)),
                     )
                     .separator();
                 if !pinned {

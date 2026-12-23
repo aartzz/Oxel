@@ -440,8 +440,7 @@ impl MarkdownEditor {
         let website = match &self.files.place {
             Place::Refuses { url, .. } if !url.is_empty() => {
                 let url = url.clone();
-                let button = Button::new("files-on-github").small().icon(Octicon::LinkExternal).label("Open on GitHub");
-                Some(button.on_click(move |_, _, cx| cx.open_url(&url)))
+                Some(crate::outside("files-on-github", "Open on GitHub", crate::Gap::Attachments, url).small())
             }
             _ => None,
         };
@@ -473,7 +472,7 @@ fn first_upper(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use core::prelude::v1::test;
 
     use super::*;
@@ -515,7 +514,7 @@ mod tests {
     }
 
     /// An editor in a window, with a cache and an engine that reach nothing.
-    fn editor(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<MarkdownEditor> {
+    pub(in crate::editor) fn editor(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<MarkdownEditor> {
         let store = Arc::new(store::Store::open(&dir.join("oxel.db")).unwrap());
         let mut config = sync::Config::new(dir.into());
         (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());

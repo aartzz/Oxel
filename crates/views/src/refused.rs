@@ -124,11 +124,7 @@ pub fn failed(account: u64, error: &str, icon: Octicon, cx: &App) -> Div {
     let refusal = explain(error);
     let text = refusal.as_ref().map_or_else(|| sentence(error), |refusal| refusal.text.clone());
     let way_out = refusal.map(|refusal| match refusal.way_out {
-        WayOut::Open { label, url } => Button::new("refused")
-            .small()
-            .icon(Octicon::LinkExternal)
-            .label(label)
-            .on_click(move |_, _, cx| cx.open_url(&url)),
+        WayOut::Open { label, url } => crate::outside("refused", label, crate::Gap::Access, url).small(),
         WayOut::Run(command) => copy_command("copy-command", command),
     });
     let small = |text: String| {

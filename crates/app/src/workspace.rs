@@ -914,7 +914,7 @@ impl Render for Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
             }))
             .on_action(cx.listener(|this, _: &OpenInBrowser, _, cx| {
-                cx.open_url(&route_url(&this.tabs[this.active].place.route, cx));
+                views::leave(&route_url(&this.tabs[this.active].place.route, cx), views::Gap::SamePage, cx);
             }))
             .child(
                 image_cache(self.images.clone())

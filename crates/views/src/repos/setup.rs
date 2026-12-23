@@ -112,7 +112,7 @@ pub fn being_made(making: &Making, repo: &str, cx: &App) -> Div {
         false => "This may take a moment, and minutes for a large one. The repository opens as soon as it's there.",
     };
     let url = format!("https://github.com/{repo}");
-    let open = Button::new("open-made").icon(Octicon::LinkExternal).label("Open on github.com");
+    let open = crate::outside("open-made", "Open on github.com", crate::Gap::Import, url);
     vstack(12.)
         .w_full()
         .py(px(96.))
@@ -121,5 +121,5 @@ pub fn being_made(making: &Making, repo: &str, cx: &App) -> Div {
         .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title))
         .child(div().max_w(px(480.)).text_center().text_color(color(p.fg_muted)).child(text))
         .when(!late, |d| d.child(Spinner::new()))
-        .when(late, |d| d.child(open.on_click(move |_, _, cx| cx.open_url(&url))))
+        .when(late, |d| d.child(open))
 }

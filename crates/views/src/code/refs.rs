@@ -553,7 +553,7 @@ impl Render for TagsPage {
                                     .ghost()
                                     .icon(Octicon::Download)
                                     .label("zip")
-                                    .on_click(move |_, _, cx| cx.open_url(&zip)),
+                                    .on_click(move |_, _, cx| crate::leave(&zip, crate::Gap::Download, cx)),
                             )
                         })
                         .into_any_element()
@@ -818,7 +818,7 @@ impl ReleasesPage {
                             .border_color(color(p.border_muted))
                             .cursor_pointer()
                             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .on_click(move |_, _, cx| crate::leave(&url, crate::Gap::Download, cx))
                             .child(octicon(Octicon::Package, p.fg_muted))
                             .child(
                                 div().flex_1().min_w_0().truncate().text_color(color(p.fg_link)).child(a.name.clone()),
