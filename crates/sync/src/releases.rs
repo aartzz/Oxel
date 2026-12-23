@@ -21,6 +21,21 @@ pub fn reactions(repo: &str, release: u64) -> Want {
     Want::One(format!("/repos/{repo}/releases/{release}/reactions?per_page=100"))
 }
 
+/// Where a release can start a discussion.
+pub fn categories(repo: &str) -> Want {
+    let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+    let query = "query ReleaseCategories($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { \
+                 discussionCategories(first: 50) { nodes { name } } } }";
+    let variables = json!({ "owner": owner, "name": name }).to_string();
+    Want::Graph { name: "ReleaseCategories".into(), query: query.into(), variables }
+}
+
+/// The names in the answer to [`categories`].
+pub fn category_names(answer: &Value) -> Vec<String> {
+    let nodes = answer.pointer("/repository/discussionCategories/nodes").and_then(Value::as_array);
+    nodes.into_iter().flatten().filter_map(|c| c["name"].as_str().map(String::from)).collect()
+}
+
 /// A file that goes up with a release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewFile {

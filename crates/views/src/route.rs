@@ -95,6 +95,15 @@ pub enum Route {
     Branches(String),
     Tags(String),
     Releases(String),
+    Release {
+        repo: String,
+        tag: String,
+    },
+    /// The form for a release. Without a tag it makes a new one.
+    EditRelease {
+        repo: String,
+        tag: Option<String>,
+    },
     Compare {
         repo: String,
         range: String,
@@ -429,6 +438,11 @@ impl Route {
             Self::Branches(repo) => format!("{at}/{repo}/branches"),
             Self::Tags(repo) => format!("{at}/{repo}/tags"),
             Self::Releases(repo) => format!("{at}/{repo}/releases"),
+            Self::Release { repo, tag } => format!("{at}/{repo}/releases/tag/{}", encode_path(tag)),
+            Self::EditRelease { repo, tag: None } => format!("{at}/{repo}/releases/new"),
+            Self::EditRelease { repo, tag: Some(tag) } => {
+                format!("{at}/{repo}/releases/edit/{}", encode_path(tag))
+            }
             Self::Compare { repo, range } => {
                 if range.is_empty() {
                     format!("{at}/{repo}/compare")
@@ -498,6 +512,7 @@ impl Route {
             Self::Repo(repo) | Self::Forks(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
                 (repo.clone(), Section::Code)
             }
+            Self::Release { repo, .. } | Self::EditRelease { repo, .. } => (repo.clone(), Section::Code),
             Self::Code { repo, .. }
             | Self::Lines { repo, .. }
             | Self::Blame { repo, .. }
@@ -690,6 +705,13 @@ impl Route {
             }
             [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
             [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
+            [owner, repo, "releases", "new"] => Some(Self::EditRelease { repo: format!("{owner}/{repo}"), tag: None }),
+            [owner, repo, "releases", "tag", ref rest @ ..] if !rest.is_empty() => {
+                Some(Self::Release { repo: format!("{owner}/{repo}"), tag: decode_name(&rest.join("/")) })
+            }
+            [owner, repo, "releases", "edit", ref rest @ ..] if !rest.is_empty() => {
+                Some(Self::EditRelease { repo: format!("{owner}/{repo}"), tag: Some(decode_name(&rest.join("/"))) })
+            }
             [owner, repo, "releases", ..] => Some(Self::Releases(format!("{owner}/{repo}"))),
             [owner, repo, "compare"] if expand => {
                 Some(Self::NewPull { repo: format!("{owner}/{repo}"), range: String::new() })
@@ -724,7 +746,7 @@ impl Route {
             Self::DeleteFile { .. } => Octicon::Trash,
             Self::Commits { .. } | Self::Commit { .. } => Octicon::GitCommit,
             Self::Branches(_) => Octicon::GitBranch,
-            Self::Tags(_) | Self::Releases(_) => Octicon::Tag,
+            Self::Tags(_) | Self::Releases(_) | Self::Release { .. } | Self::EditRelease { .. } => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
             Self::CodeSearch { .. } => Octicon::Search,
             Self::Actions { .. } | Self::Run { .. } => Octicon::Play,
@@ -792,6 +814,9 @@ impl Route {
             Self::Branches(repo) => format!("Branches · {}", short_repo(repo)),
             Self::Tags(repo) => format!("Tags · {}", short_repo(repo)),
             Self::Releases(repo) => format!("Releases · {}", short_repo(repo)),
+            Self::Release { repo, tag } => format!("{tag} · {}", short_repo(repo)),
+            Self::EditRelease { repo, tag: None } => format!("New release · {}", short_repo(repo)),
+            Self::EditRelease { repo, tag: Some(tag) } => format!("Edit {tag} · {}", short_repo(repo)),
             Self::Compare { repo, .. } => format!("Compare · {}", short_repo(repo)),
             Self::CodeSearch { query, .. } => {
                 if query.is_empty() {
@@ -873,6 +898,10 @@ mod tests {
             Route::Branches(repo()),
             Route::Tags(repo()),
             Route::Releases(repo()),
+            Route::Release { repo: repo(), tag: "v1.0.0".into() },
+            Route::Release { repo: repo(), tag: "cli/v1.0 50%".into() },
+            Route::EditRelease { repo: repo(), tag: None },
+            Route::EditRelease { repo: repo(), tag: Some("cli/v1".into()) },
             Route::Compare { repo: repo(), range: "main...feat/x".into() },
             Route::Actions { repo: repo(), workflow: String::new(), query: String::new() },
             Route::Actions { repo: repo(), workflow: "ci.yml".into(), query: "branch:feat/x is:failure".into() },

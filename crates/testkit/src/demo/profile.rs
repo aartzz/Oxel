@@ -235,6 +235,11 @@ pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Va
         "Followers" => json!({"user": {"followers": list(others())}}),
         "Following" => json!({"user": {"following": list(others())}}),
         "Members" => json!({"organization": {"membersWithRole": list(others())}}),
+        "ReleaseCategories" => {
+            let nodes = json!([{ "name": "Announcements" }, { "name": "General" }]);
+            let answer = json!({ "data": { "repository": { "discussionCategories": { "nodes": nodes } } } });
+            return Some((200, answer));
+        }
         "MyForks" => return Some((200, super::repos::my_forks(st))),
         "RepoHead" => {
             let full = format!("{}/{}", vars["owner"].as_str()?, vars["name"].as_str()?);

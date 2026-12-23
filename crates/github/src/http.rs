@@ -690,7 +690,9 @@ fn classify(reply: &Answer) -> ApiError {
             let mut message = v["message"].as_str()?.to_string();
             // Validation errors keep the useful part in `errors`.
             for e in v["errors"].as_array().into_iter().flatten() {
-                if let Some(detail) = e["message"].as_str().or(e.as_str()) {
+                // Some have only a field and a code: `tag_name`, `already_exists`.
+                let code = || Some(format!("{} {}", e["field"].as_str()?, e["code"].as_str()?).replace('_', " "));
+                if let Some(detail) = e["message"].as_str().or(e.as_str()).map(String::from).or_else(code) {
                     message = format!("{message}: {detail}");
                 }
             }

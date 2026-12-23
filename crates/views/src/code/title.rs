@@ -187,8 +187,8 @@ pub fn page_heading(text: impl Into<SharedString>, about: impl Into<SharedString
     page_row(window, title).flex_none().pt(px(16.)).pb(px(8.))
 }
 
-/// Releases and tags are two sides of one page on github.com.
-pub fn releases_or_tags(account: u64, repo: &str, tags: bool, window: &Window) -> Div {
+/// Releases and tags are two sides of one page on github.com. `new` adds one, for who may.
+pub fn releases_or_tags(account: u64, repo: &str, tags: bool, new: Option<Button>, window: &Window) -> Div {
     let one = |id: &'static str, icon, label: &'static str, on: bool, route: Route| {
         let button = Button::new(id).icon(icon).label(label).when(!on, ButtonVariants::ghost);
         button.selected(on).on_click(move |e, _, cx| {
@@ -198,5 +198,6 @@ pub fn releases_or_tags(account: u64, repo: &str, tags: bool, window: &Window) -
     };
     let releases = one("releases", Octicon::Package, "Releases", !tags, Route::Releases(repo.into()));
     let row = hstack(4.).child(releases).child(one("tags", Octicon::Tag, "Tags", tags, Route::Tags(repo.into())));
+    let row = row.child(div().flex_1()).children(new);
     page_row(window, row).flex_none().pt(px(16.)).pb(px(8.))
 }
