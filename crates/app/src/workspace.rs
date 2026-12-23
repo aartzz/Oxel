@@ -20,9 +20,9 @@ use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AgentsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage,
     CommitsPage, ComparePage, DeletePage, EditPage, ForksPage, HomePage, How, ImportPage, InboxView, LocalPage,
-    NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage, ProjectList, ProjectPage, PublishPage,
-    ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain,
-    SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub, page_nav,
+    NewIssuePage, NewPullPage, NewRepoPage, Open, Page, PeoplePage, Place, ProfilePage, ProjectList, ProjectPage,
+    PublishPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage,
+    SignInAgain, SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -616,6 +616,8 @@ impl Workspace {
                 wrap(cx.new(|cx| DeletePage::new(place.account, repo, rev, path, window, cx)), cx)
             }
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
+            Route::Stargazers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), false, cx)), cx),
+            Route::Watchers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), true, cx)), cx),
             Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
             Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),
             Route::Inbox => wrap(self.the_inbox(window, cx), cx),

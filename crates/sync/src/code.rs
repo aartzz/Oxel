@@ -186,6 +186,18 @@ pub fn branches(repo: &str, default_branch: &str) -> Want {
     Want::Graph { name: "RepoBranches".into(), query: BRANCHES_GQL.into(), variables }
 }
 
+pub const PEOPLE_PER_PAGE: usize = 60;
+
+/// Who starred a repository, the first ones first.
+pub fn stargazers(repo: &str, page: u64) -> Want {
+    Want::One(format!("/repos/{repo}/stargazers?per_page={PEOPLE_PER_PAGE}&page={page}"))
+}
+
+/// Who watches a repository. GitHub calls them subscribers here.
+pub fn watchers(repo: &str, page: u64) -> Want {
+    Want::One(format!("/repos/{repo}/subscribers?per_page={PEOPLE_PER_PAGE}&page={page}"))
+}
+
 pub fn tags(repo: &str) -> Want {
     Want::Rest(format!("/repos/{repo}/tags?per_page=100"))
 }

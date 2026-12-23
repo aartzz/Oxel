@@ -49,6 +49,10 @@ pub enum Route {
     },
     /// Who forked a repository.
     Forks(String),
+    /// Who starred a repository.
+    Stargazers(String),
+    /// Who watches a repository.
+    Watchers(String),
     Repo(String),
     /// A folder or file at a ref (`rev == ""` means the default branch).
     Code {
@@ -400,6 +404,8 @@ impl Route {
             }
             Self::Import => format!("{at}/new/import"),
             Self::Forks(repo) => format!("{at}/{repo}/forks"),
+            Self::Stargazers(repo) => format!("{at}/{repo}/stargazers"),
+            Self::Watchers(repo) => format!("{at}/{repo}/watchers"),
             Self::Repo(repo) => format!("{at}/{repo}"),
             Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
                 (true, true) => format!("{at}/{repo}"),
@@ -485,6 +491,7 @@ impl Route {
             Self::Repo(repo) | Self::Forks(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
                 (repo.clone(), Section::Code)
             }
+            Self::Stargazers(repo) | Self::Watchers(repo) => (repo.clone(), Section::Code),
             Self::Code { repo, .. }
             | Self::Lines { repo, .. }
             | Self::Blame { repo, .. }
@@ -667,6 +674,8 @@ impl Route {
                 Some(Self::AgentTask { repo: format!("{owner}/{repo}"), id: decode_name(id) })
             }
             [owner, repo, "generate"] => Some(Self::NewRepo { template: Some(format!("{owner}/{repo}")) }),
+            [owner, repo, "stargazers"] => Some(Self::Stargazers(format!("{owner}/{repo}"))),
+            [owner, repo, "watchers"] => Some(Self::Watchers(format!("{owner}/{repo}"))),
             [owner, repo, "forks"] | [owner, repo, "network", "members"] => {
                 Some(Self::Forks(format!("{owner}/{repo}")))
             }
@@ -698,6 +707,8 @@ impl Route {
             Self::Issues(_) | Self::Issue { .. } | Self::NewIssue(_) => Octicon::IssueOpened,
             Self::Repo(_) | Self::NewRepo { .. } | Self::Import | Self::Publish { .. } => Octicon::Repo,
             Self::Forks(_) => Octicon::RepoForked,
+            Self::Stargazers(_) => Octicon::Star,
+            Self::Watchers(_) => Octicon::Eye,
             Self::Code { .. } | Self::Lines { .. } => Octicon::Code,
             Self::Blame { .. } => Octicon::FileCode,
             Self::EditFile { .. } => Octicon::Pencil,
@@ -746,6 +757,8 @@ impl Route {
                 format!("Publish {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
             }
             Self::Forks(repo) => format!("Forks · {}", short_repo(repo)),
+            Self::Stargazers(repo) => format!("Stargazers · {}", short_repo(repo)),
+            Self::Watchers(repo) => format!("Watchers · {}", short_repo(repo)),
             Self::Repo(repo) => repo.clone(),
             Self::Code { repo, path, .. } | Self::Lines { repo, path, .. } => {
                 if path.is_empty() {
@@ -818,6 +831,8 @@ mod tests {
             Route::NewRepo { template: Some("acme/starter.kit".into()) },
             Route::Import,
             Route::Forks(repo()),
+            Route::Stargazers(repo()),
+            Route::Watchers(repo()),
             Route::Pulls("is:open label:\"good first\" ä".into()),
             Route::Issues("a+b 100%".into()),
             Route::pull(repo(), 5),

@@ -14,6 +14,7 @@ mod documents;
 mod file;
 mod fork_bar;
 mod line_tools;
+mod people;
 mod refs;
 mod save;
 #[cfg(test)]
@@ -53,6 +54,7 @@ pub use code_search::CodeSearchPage;
 pub use commit::CommitPage;
 pub use commits::CommitsPage;
 pub use compare::ComparePage;
+pub use people::PeoplePage;
 pub use refs::{BranchesPage, ReleasesPage, TagsPage};
 pub use title::page_heading;
 use title::{releases_or_tags, repo_title};

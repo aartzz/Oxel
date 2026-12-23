@@ -36,7 +36,8 @@ pub mod updates;
 pub use actions::{ActionsPage, RunPage};
 pub use agents::{AgentsPage, TaskPage};
 pub use code::{
-    BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, ReleasesPage, TagsPage,
+    BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, PeoplePage, ReleasesPage,
+    TagsPage,
 };
 pub use create::{NewIssuePage, NewPullPage};
 pub use files::{DeletePage, EditPage, UploadPage};
