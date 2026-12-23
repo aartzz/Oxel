@@ -576,13 +576,14 @@ fn note(event: &TimelineEvent, subject: &Subject) -> Option<Note> {
             let reviewer = event.requested_reviewer.as_ref().map(|u| &u.login);
             let reviewer = reviewer.or(event.requested_team.as_ref().map(|t| &t.name));
             let what = if event.event == "review_requested" { "requested a review from" } else { "no longer asks" };
-            let who = reviewer.map_or(text("someone"), strong);
+            // GitHub leaves out teams you may not see.
+            let who = reviewer.map_or(text("a team"), strong);
             let tail = (event.event != "review_requested").then(|| text("for a review"));
             (O::Eye, Plain, [text(what), who].into_iter().chain(tail).collect())
         }
         "review_dismissed" => (O::X, Plain, vec![text("dismissed a review")]),
         "merged" => {
-            let mut pieces = vec![text("merged")];
+            let mut pieces = vec![text("merged commit")];
             pieces.extend(commit());
             (O::GitMerge, Done, pieces)
         }

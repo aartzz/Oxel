@@ -7177,6 +7177,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "github",
+ "resvg",
  "serde",
  "serde_json",
  "store",

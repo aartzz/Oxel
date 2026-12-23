@@ -241,14 +241,21 @@ impl Workspace {
 
     /// A page can move in place, for example to other search results.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let mut moved = false;
-        for tab in &mut self.tabs {
+        let mut moved = None;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
             if let Some(route) = tab.page.as_ref().and_then(|p| p.route(cx)).filter(|r| *r != tab.place.route) {
                 tab.place.route = route;
-                moved = true;
+                moved = Some(i);
             }
         }
-        if moved {
+        if let Some(moved) = moved {
+            // It may have moved to where another tab already is.
+            let same = |i: usize| i > 0 && i != moved && self.tabs[i].place == self.tabs[moved].place;
+            if let Some(other) = (0..self.tabs.len()).find(|&i| same(i)) {
+                self.tabs.remove(other);
+                self.active = if self.active == other { moved } else { self.active };
+                self.active -= usize::from(self.active > other);
+            }
             self.save(cx);
         }
         cx.notify();

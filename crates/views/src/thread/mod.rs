@@ -286,9 +286,11 @@ impl ThreadPage {
     }
 
     fn set_model(&mut self, model: Model, cx: &mut Context<Self>) {
-        // GitHub's own links often call a pull request an issue.
-        if !self.subject.is_pull && model.issue.as_ref().is_some_and(|i| i.is_pull_request()) {
-            self.subject.is_pull = true;
+        // Links often call a pull request an issue, or the other way around.
+        let is_pull = model.issue.as_ref().map(|i| i.is_pull_request());
+        if is_pull.is_some_and(|is_pull| is_pull != self.subject.is_pull) {
+            self.subject.is_pull = !self.subject.is_pull;
+            self.tab = Tab::Conversation;
             self.ask(FRESH, cx);
             self.reload(cx);
             return;

@@ -151,7 +151,7 @@ pub fn avatar(account: u64, url: &str, size: f32, cx: &App) -> AnyElement {
     // Twice the size, for sharp edges on a Retina display.
     let url = format!("{url}{}s={}", if url.contains('?') { '&' } else { '?' }, (size * 2.) as u32);
     match hub(cx).read(cx).engine.image(account, &url) {
-        Some(file) => base.child(img(file).size_full().rounded_full()).into_any_element(),
+        Some(picture) => base.child(img(picture.file).size_full().rounded_full()).into_any_element(),
         None => placeholder(base),
     }
 }

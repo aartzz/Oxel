@@ -27,6 +27,7 @@ use github::{
 use store::{Change, Store};
 
 pub use action::{Action, Edit, LineComment, Remark, Verdict};
+pub use images::Picture;
 pub use pages::{PageState, Priority, Want};
 
 pub struct Config {

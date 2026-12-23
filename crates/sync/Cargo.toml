@@ -12,6 +12,7 @@ github = { path = "../github" }
 serde.workspace = true
 serde_json.workspace = true
 store = { path = "../store" }
+resvg = { version = "0.49", default-features = false, features = ["memmap-fonts", "raster-images", "system-fonts", "text"] }
 ureq = "3"
 
 [dev-dependencies]

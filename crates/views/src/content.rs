@@ -4,6 +4,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use gpui_kit::{prelude::*, *};
 use render::html::{AlertKind, Align, Block, Cell, Image, Inline, Span, Style, Syntax};
+use sync::Picture;
 use ui::{ActiveLook, Octicon, Palette, RichText, color, octicon};
 
 use crate::{hub, open_link};
@@ -128,9 +129,9 @@ impl<'a> Draw<'a> {
         let p = cx.palette();
         let (id, account) = (self.id(), self.account);
         let picture = match hub(cx).read(cx).engine.image(account, &image.src) {
-            Some(file) => img(file)
+            Some(Picture { file, size }) => img(file)
                 .max_w_full()
-                .when_some(image.width, |d, w| d.w(px(w)))
+                .when_some(image.width.or(size.map(|s| s.0).filter(|_| image.height.is_none())), |d, w| d.w(px(w)))
                 .when_some(image.height, |d, h| d.h(px(h)))
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),

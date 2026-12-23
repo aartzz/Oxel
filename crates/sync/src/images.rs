@@ -2,8 +2,9 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -12,28 +13,38 @@ use store::Change;
 use crate::{Engine, Inner};
 
 const MAX_BYTES: u64 = 20 << 20;
+/// Drawings are kept as pixels, at twice their size for Retina displays.
+const SCALE: f32 = 2.;
+/// The most pixels along one side of a drawing.
+const MAX_SIDE: f32 = 4000.;
+
+/// An image on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub file: Arc<Path>,
+    /// How large to show it, if that isn't one point per pixel.
+    pub size: Option<(f32, f32)>,
+}
 
 #[derive(Default)]
 pub(crate) struct Images {
     /// `None` while downloading, or when it failed.
-    known: HashMap<(u64, String), Option<Arc<Path>>>,
+    known: HashMap<(u64, String), Option<Picture>>,
     queue: VecDeque<(u64, String)>,
 }
 
 impl Engine {
     /// The file with this image. Starts a download and returns `None` if there isn't one
     /// yet. [`Change::Image`] tells when to ask again.
-    pub fn image(&self, account: u64, url: &str) -> Option<Arc<Path>> {
+    pub fn image(&self, account: u64, url: &str) -> Option<Picture> {
         let id = (account, url.to_string());
         let mut state = self.inner.state();
         if let Some(known) = state.images.known.get(&id) {
             return known.clone();
         }
-        let file = self.inner.image_file(account, url);
-        if file.exists() {
-            let file: Arc<Path> = file.into();
-            state.images.known.insert(id, Some(file.clone()));
-            return Some(file);
+        if let Some(picture) = Picture::saved(&self.inner.image_file(account, url)) {
+            state.images.known.insert(id, Some(picture.clone()));
+            return Some(picture);
         }
         state.images.known.insert(id.clone(), None);
         if is_github(url) {
@@ -54,7 +65,65 @@ fn is_github(url: &str) -> bool {
         .any(|h| host == *h || host.strip_suffix(h).is_some_and(|sub| sub.ends_with('.')))
 }
 
-/// Pictures GPUI can decode cheaply. SVG is left out: GPUI loads every system font for it.
+impl Picture {
+    fn saved(file: &Path) -> Option<Self> {
+        if file.exists() {
+            return Some(Self { file: file.into(), size: None });
+        }
+        let drawn = drawn(file);
+        let mut head = [0; 24];
+        std::fs::File::open(&drawn).ok()?.read_exact(&mut head).ok()?;
+        let side = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as f32 / SCALE;
+        Some(Self { file: drawn.into(), size: Some((side(16), side(20))) })
+    }
+}
+
+/// Where the pixels of a drawing go.
+fn drawn(file: &Path) -> PathBuf {
+    file.with_extension("svg.png")
+}
+
+fn is_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    head.windows(4).any(|w| w == b"<svg")
+}
+
+/// Turns an SVG into a PNG. GPUI can draw SVG too, but loads every font on the Mac for it.
+fn draw(svg: &[u8]) -> Option<Vec<u8>> {
+    use resvg::{tiny_skia, usvg};
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    let fontdb = FONTS.get_or_init(|| {
+        let mut fonts = usvg::fontdb::Database::new();
+        if cfg!(target_os = "macos") {
+            // What badges ask for, and what stands in for the rest.
+            for name in ["Verdana", "Verdana Bold", "Arial", "Arial Bold"] {
+                let _ = fonts.load_font_file(format!("/System/Library/Fonts/Supplemental/{name}.ttf"));
+            }
+            fonts.set_sans_serif_family("Arial");
+        } else {
+            fonts.load_system_fonts();
+        }
+        fonts.into()
+    });
+    let options = usvg::Options {
+        fontdb: fontdb.clone(),
+        font_family: "Arial".into(),
+        // A drawing must not pull in files from this computer.
+        image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() },
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_data(svg, &options).ok()?;
+    let size = tree.size();
+    let (width, height) = ((size.width() * SCALE).ceil(), (size.height() * SCALE).ceil());
+    if !(1. ..=MAX_SIDE).contains(&width) || !(1. ..=MAX_SIDE).contains(&height) {
+        return None;
+    }
+    let mut pixels = tiny_skia::Pixmap::new(width as u32, height as u32)?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(SCALE, SCALE), &mut pixels.as_mut());
+    pixels.encode_png().ok()
+}
+
+/// Pictures GPUI can decode cheaply.
 fn is_picture(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x89PNG")
         || bytes.starts_with(b"\xff\xd8\xff")
@@ -103,11 +172,19 @@ impl Inner {
                 .call()
                 .and_then(|mut r| r.body_mut().with_config().limit(MAX_BYTES).read_to_vec())
                 .ok()
-                .filter(|bytes| is_picture(bytes))
-                .and_then(|bytes| save(&file, &bytes).ok());
+                .and_then(|bytes| {
+                    if is_picture(&bytes) {
+                        save(&file, &bytes).ok()
+                    } else if is_svg(&bytes) {
+                        save(&drawn(&file), &draw(&bytes)?).ok()
+                    } else {
+                        None
+                    }
+                })
+                .and_then(|()| Picture::saved(&file));
             let mut state = self.state();
             if saved.is_some() {
-                state.images.known.insert((account, url.clone()), Some(file.into()));
+                state.images.known.insert((account, url.clone()), saved);
                 drop(state);
                 self.store.announce(Change::Image(url));
             }
@@ -128,6 +205,26 @@ fn save(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawings_become_pixels_without_reading_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.png");
+        std::fs::write(&secret, draw(br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#).unwrap())
+            .unwrap();
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="90" height="20">
+            <rect width="90" height="20" fill="#4c1"/><image xlink:href="{}" width="9" height="9"/>
+            <text x="10" y="14" font-family="Verdana" font-size="11">build</text></svg>"##,
+            secret.display()
+        );
+        assert!(is_svg(svg.as_bytes()));
+        let file = dir.path().join("badge");
+        save(&drawn(&file), &draw(svg.as_bytes()).unwrap()).unwrap();
+        assert_eq!(Picture::saved(&file).unwrap().size, Some((90., 20.)));
+        let huge = br#"<svg xmlns="http://www.w3.org/2000/svg" width="90000" height="90000"/>"#;
+        assert!(draw(huge).is_none());
+    }
 
     #[test]
     fn only_github_is_asked_for_images() {

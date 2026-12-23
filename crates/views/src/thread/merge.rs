@@ -47,9 +47,11 @@ impl ThreadPage {
             "MERGE" => (format!("Merge pull request #{} from {head}", pull.number), pull.title.clone()),
             _ => (format!("{} (#{})", pull.title, pull.number), String::new()),
         };
+        let title = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        title.update(cx, |title, cx| title.focus(window, cx));
         self.merge_form = Some(MergeForm {
             method,
-            title: cx.new(|cx| InputState::new(window, cx).default_value(title)),
+            title,
             message: cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10).default_value(message)),
         });
         self.list.remeasure();
