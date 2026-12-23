@@ -1,6 +1,7 @@
 mod actions;
 mod agents;
 mod code;
+mod code_pages;
 mod data;
 mod files;
 mod lists;
@@ -136,6 +137,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     let mut state = data::build_state();
     repos::add_repos(&mut state);
     files::add_files(&mut state.code.files);
+    code_pages::add_files(&mut state.code.files);
     state.agents.copilot = copilot;
     let state = Arc::new(Mutex::new(state));
     gh.on_any(move |rec| handle_request(&state, rec));
@@ -170,6 +172,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         return Some(answer);
     }
     let request = (rec.method.as_str(), segs.as_slice(), query, rec.body.as_str());
+    if let Some(answer) = code_pages::handle(&mut st, request) {
+        return Some(answer);
+    }
     if let Some(answer) = files::handle(&mut st, request, rec.accept.as_deref(), &user) {
         return Some(answer);
     }

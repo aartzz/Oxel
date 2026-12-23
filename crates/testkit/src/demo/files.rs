@@ -241,6 +241,11 @@ fn reading(st: &DemoState, repo: &str, rest: &[&str], query: &str, accept: Optio
             let mut list: Vec<Value> =
                 own.iter().filter(|(_, c)| touches(c)).map(|(sha, c)| commit_json(sha, c)).collect();
             list.extend(st.code.commits.iter().cloned());
+            let (author, since) = (param("author"), param("since"));
+            list.retain(|c| {
+                let day = c["commit"]["committer"]["date"].as_str().unwrap_or_default();
+                (author.is_empty() || c["author"]["login"] == *author) && day >= since.as_str()
+            });
             answer(200, json!(list))
         }
         ["commits", rev @ ..] if !matches!(rev, [.., "check-runs" | "status"]) => {
