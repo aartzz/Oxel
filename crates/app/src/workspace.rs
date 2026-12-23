@@ -20,7 +20,7 @@ use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AgentsPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage,
     CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage,
-    DeletePage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How,
+    DeletePage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How,
     ImportPage, InboxView, LocalPage, NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open,
     Page, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route,
     RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
@@ -660,6 +660,7 @@ impl Workspace {
                 wrap(cx.new(|cx| DeletePage::new(place.account, repo, rev, path, window, cx)), cx)
             }
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
+            Route::Drafts => wrap(cx.new(DraftsPage::new), cx),
             Route::Gists { login, tab } => {
                 wrap(cx.new(|cx| GistsPage::new(place.account, login.clone(), *tab, window, cx)), cx)
             }
@@ -856,7 +857,7 @@ impl Workspace {
 
 /// Pages that aren't places on github.com. They keep to their own tab.
 fn has_own_tab(route: &Route) -> bool {
-    matches!(route, Route::Inbox | Route::Settings | Route::Clones | Route::Local { .. })
+    matches!(route, Route::Inbox | Route::Settings | Route::Clones | Route::Local { .. } | Route::Drafts)
 }
 
 /// Which tab a number key stands for.

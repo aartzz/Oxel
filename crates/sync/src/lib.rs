@@ -10,6 +10,7 @@ pub mod attachments;
 pub mod automations;
 pub mod code;
 pub mod commit;
+pub mod completions;
 mod drawings;
 pub mod editing;
 pub mod files;

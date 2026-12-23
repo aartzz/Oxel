@@ -1,6 +1,7 @@
 //! Markdown text editor with formatting toolbar, shortcuts, suggestions, and @/#/emoji completions.
 
 mod files;
+mod find;
 mod lines;
 mod preview;
 pub mod simple;
@@ -76,10 +77,12 @@ pub enum TriggerKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trigger {
     pub kind: TriggerKind,
-    /// Byte range including the leading `@`, `#`, or `:`.
+    /// Byte range including the leading `@`, `#`, `owner/repo#`, or `:`.
     pub range: Range<usize>,
     /// Text typed after the trigger character.
     pub query: String,
+    /// Repository named before `#`, as in `owner/repo#words`.
+    pub repo: Option<String>,
 }
 
 fn clamp_range(text: &str, range: Range<usize>) -> Range<usize> {
@@ -331,10 +334,20 @@ pub fn detect_trigger(text: &str, cursor: usize) -> Option<Trigger> {
                     .chars()
                     .next_back()
                     .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '>' | '/'));
+            let query = &before[idx + ch.len_utf8()..];
             if !preceded_ok {
+                if ch == '#'
+                    && let Some((repo_start, repo)) = find::repo_before_hash(before, idx)
+                {
+                    return Some(Trigger {
+                        kind: TriggerKind::Issue,
+                        range: repo_start..cursor,
+                        query: query.to_string(),
+                        repo: Some(repo.to_string()),
+                    });
+                }
                 return None;
             }
-            let query = &before[idx + ch.len_utf8()..];
             let kind = match ch {
                 '@' => TriggerKind::Mention,
                 '#' => TriggerKind::Issue,
@@ -347,7 +360,7 @@ pub fn detect_trigger(text: &str, cursor: usize) -> Option<Trigger> {
                 _ => return None,
             };
             start = idx;
-            return Some(Trigger { kind, range: start..cursor, query: query.to_string() });
+            return Some(Trigger { kind, range: start..cursor, query: query.to_string(), repo: None });
         }
     }
     let _ = start;
@@ -591,6 +604,7 @@ pub struct MarkdownEditor {
     people: Vec<User>,
     suggestion: Option<String>,
     completion: Option<Completion>,
+    find: find::Find,
     files: files::Files,
     /// The text as it will look, while the Preview tab is open.
     preview: Option<preview::Preview>,
@@ -623,19 +637,28 @@ impl MarkdownEditor {
                 cx.emit(EditorEvent::Change);
                 cx.notify();
             }
-            InputEvent::Blur if this.completion.take().is_some() => cx.notify(),
+            InputEvent::Blur => {
+                this.find.clear();
+                if this.completion.take().is_some() {
+                    cx.notify();
+                }
+            }
             _ => {}
         })
         .detach();
-        // Saved replies and templates may arrive while their menu is open.
+        // Saved replies, templates, remote threads, and org teams may arrive while completing.
         cx.subscribe_in(&hub(cx).clone(), window, |this, _, change: &Change, window, cx| {
-            if matches!(change, Change::Page(..)) && this.completing(TriggerKind::Slash) {
-                let at = this.completion.as_ref().map_or(0, |c| c.cursor);
-                this.update_completion(window, cx);
-                if let Some(comp) = &mut this.completion {
-                    comp.cursor = at.min(comp.items.len() - 1);
+            if let Change::Page(account, key) = change {
+                if this.completing(TriggerKind::Slash) {
+                    let at = this.completion.as_ref().map_or(0, |c| c.cursor);
+                    this.update_completion(window, cx);
+                    if let Some(comp) = &mut this.completion {
+                        comp.cursor = at.min(comp.items.len() - 1);
+                    }
+                    cx.notify();
+                } else {
+                    this.on_find_page(*account, key, window, cx);
                 }
-                cx.notify();
             }
         })
         .detach();
@@ -647,6 +670,7 @@ impl MarkdownEditor {
             people: vec![],
             suggestion: None,
             completion: None,
+            find: Default::default(),
             files: Default::default(),
             preview: None,
             about,
@@ -679,6 +703,7 @@ impl MarkdownEditor {
         self.files_left(&text);
         self.textarea.update(cx, |t, cx| t.set_value(text, window, cx));
         self.completion = None;
+        self.find.clear();
         // What it showed is gone.
         self.preview = None;
         self.show_files(window, cx);
@@ -714,6 +739,7 @@ impl MarkdownEditor {
             t.focus(window, cx);
         });
         self.completion = None;
+        self.find.clear();
         cx.emit(EditorEvent::Change);
         cx.notify();
     }
@@ -727,6 +753,7 @@ impl MarkdownEditor {
             t.set_selected_text_range(end..end, window, cx);
         });
         self.completion = None;
+        self.find.clear();
         self.show_files(window, cx);
         cx.emit(EditorEvent::Change);
         cx.notify();
@@ -749,79 +776,48 @@ impl MarkdownEditor {
         let (text, range) = self.current_selection(window, cx);
         if !range.is_empty() {
             self.completion = None;
+            self.find.clear();
             return;
         }
         let slash = slash::detect(&text, range.end);
         let found = match &slash {
-            Some(slash) => {
-                Some(Trigger { kind: TriggerKind::Slash, range: slash.range.clone(), query: slash.query.clone() })
-            }
+            Some(slash) => Some(Trigger {
+                kind: TriggerKind::Slash,
+                range: slash.range.clone(),
+                query: slash.query.clone(),
+                repo: None,
+            }),
             None => detect_trigger(&text, range.end),
         };
         let Some(trigger) = found else {
             self.completion = None;
+            self.find.clear();
             return;
         };
         let q = trigger.query.to_lowercase();
         let items: Vec<Candidate> = match trigger.kind {
-            TriggerKind::Mention => self
-                .people
-                .iter()
-                .filter(|u| {
-                    q.is_empty()
-                        || u.login.to_lowercase().contains(&q)
-                        || u.name.as_deref().is_some_and(|n| n.to_lowercase().contains(&q))
-                })
-                .take(8)
-                .map(|u| Candidate {
-                    label: u.login.clone(),
-                    detail: u.name.clone(),
-                    insert: format!("@{} ", u.login),
-                    avatar_url: Some(u.avatar_url.clone()),
-                    prefix: None,
-                    then: Then::Done,
-                })
-                .collect(),
-            TriggerKind::Issue => {
-                let store = hub(cx).read(cx).store.clone();
-                let found = store.find_items(self.account, &trigger.query, 12).unwrap_or_default();
-                let mut same_repo: Vec<_> = found.iter().filter(|i| i.repo == self.repo).collect();
-                let other: Vec<_> = found.iter().filter(|i| i.repo != self.repo).collect();
-                same_repo.extend(other);
-                same_repo
-                    .into_iter()
+            TriggerKind::Mention => self.mention_items(&trigger, cx),
+            TriggerKind::Issue => self.issue_items(&trigger, cx),
+            TriggerKind::Emoji => {
+                self.find.clear();
+                EMOJIS
+                    .iter()
+                    .filter(|(name, _)| name.contains(q.as_str()))
                     .take(8)
-                    .map(|i| {
-                        let insert = if i.repo == self.repo {
-                            format!("#{} ", i.number)
-                        } else {
-                            format!("{}#{} ", i.repo, i.number)
-                        };
-                        Candidate {
-                            label: format!("#{} {}", i.number, i.title),
-                            detail: (i.repo != self.repo).then(|| i.repo.clone()),
-                            insert,
-                            avatar_url: None,
-                            prefix: None,
-                            then: Then::Done,
-                        }
+                    .map(|(name, glyph)| Candidate {
+                        label: format!(":{name}:"),
+                        detail: None,
+                        insert: format!(":{name}: "),
+                        avatar_url: None,
+                        prefix: Some((*glyph).into()),
+                        then: Then::Done,
                     })
                     .collect()
             }
-            TriggerKind::Emoji => EMOJIS
-                .iter()
-                .filter(|(name, _)| name.contains(q.as_str()))
-                .take(8)
-                .map(|(name, glyph)| Candidate {
-                    label: format!(":{name}:"),
-                    detail: None,
-                    insert: format!(":{name}: "),
-                    avatar_url: None,
-                    prefix: Some((*glyph).into()),
-                    then: Then::Done,
-                })
-                .collect(),
-            TriggerKind::Slash => self.slash_items(slash.and_then(|slash| slash.command), &q, cx),
+            TriggerKind::Slash => {
+                self.find.clear();
+                self.slash_items(slash.and_then(|slash| slash.command), &q, cx)
+            }
         };
         if items.is_empty() {
             self.completion = None;
@@ -1156,10 +1152,13 @@ impl Render for MarkdownEditor {
             .on_action(cx.listener(|this, _: &LevelOut, window, cx| {
                 this.change_lines(|text, range| lines::shift(text, range, true), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CloseMenu, _, cx| match this.completion.take() {
-                Some(_) => cx.notify(),
-                // The page has its own Escape.
-                None => cx.propagate(),
+            .on_action(cx.listener(|this, _: &CloseMenu, _, cx| {
+                this.find.clear();
+                match this.completion.take() {
+                    Some(_) => cx.notify(),
+                    // The page has its own Escape.
+                    None => cx.propagate(),
+                }
             }))
             .on_action(cx.listener(|this, _: &PastePlain, window, cx| this.paste_plain(window, cx)))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(color(p.border_accent_emphasis)))
@@ -1185,6 +1184,7 @@ impl Render for MarkdownEditor {
                     "escape" => {
                         cx.stop_propagation();
                         this.completion = None;
+                        this.find.clear();
                         cx.notify();
                     }
                     _ => {}
@@ -1306,12 +1306,30 @@ mod tests {
         assert_eq!(t.kind, TriggerKind::Mention);
         assert_eq!(t.range, 3..7);
         assert_eq!(t.query, "ali");
+        assert_eq!(t.repo, None);
+
+        let t = detect_trigger("ping @acme/pr", 13).unwrap();
+        assert_eq!(t.kind, TriggerKind::Mention);
+        assert_eq!(t.range, 5..13);
+        assert_eq!(t.query, "acme/pr");
+        assert_eq!(t.repo, None);
 
         assert!(detect_trigger("foo@bar", 7).is_none());
 
         let t = detect_trigger("fixes #42", 9).unwrap();
         assert_eq!(t.kind, TriggerKind::Issue);
         assert_eq!(t.query, "42");
+        assert_eq!(t.repo, None);
+
+        let t = detect_trigger("see acme/website#pri", 20).unwrap();
+        assert_eq!(t.kind, TriggerKind::Issue);
+        assert_eq!(t.range, 4..20);
+        assert_eq!(t.query, "pri");
+        assert_eq!(t.repo.as_deref(), Some("acme/website"));
+
+        assert!(detect_trigger("foo#1", 5).is_none());
+        assert!(detect_trigger("https://github.com/a/b#c", 24).is_none());
+        assert!(detect_trigger("a/b/c#1", 7).is_none());
 
         let t = detect_trigger("nice :roc", 9).unwrap();
         assert_eq!(t.kind, TriggerKind::Emoji);

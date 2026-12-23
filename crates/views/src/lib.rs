@@ -7,6 +7,7 @@ mod code;
 mod content;
 mod create;
 mod document;
+mod drafts_page;
 mod editor;
 mod embed;
 mod files;
@@ -46,6 +47,7 @@ pub use agents::{
 };
 pub use code::{BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, TagsPage};
 pub use create::{NewIssuePage, NewPullPage};
+pub use drafts_page::DraftsPage;
 pub use files::{DeletePage, EditPage, UploadPage};
 pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};
 pub use home::{HomePage, Search as SearchFromHome};
@@ -86,4 +88,5 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     repos::bind_keys(cx);
     files::bind_keys(cx);
     gists::bind_keys(cx);
+    drafts_page::bind_keys(cx);
 }

@@ -207,6 +207,7 @@ pub enum Route {
         owner: String,
         id: String,
     },
+    Drafts,
     Clones,
     Local {
         path: PathBuf,
@@ -570,6 +571,7 @@ impl Route {
             }
             Self::NewGist => format!("{GIST}/"),
             Self::EditGist { owner, id } => format!("{GIST}/{owner}/{id}/edit"),
+            Self::Drafts => at.into(),
             Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
@@ -897,6 +899,7 @@ impl Route {
             Self::Automations(_) | Self::NewAutomation(_) | Self::Automation { .. } => Octicon::Zap,
             Self::Spaces | Self::NewSpace | Self::Space { .. } => Octicon::Stack,
             Self::Gists { .. } | Self::Gist { .. } | Self::NewGist | Self::EditGist { .. } => Octicon::CodeSquare,
+            Self::Drafts => Octicon::Pencil,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings => Octicon::Gear,
@@ -993,6 +996,7 @@ impl Route {
             Self::Gist { owner, .. } => format!("Gist · {owner}"),
             Self::NewGist => "New gist".into(),
             Self::EditGist { .. } => "Edit gist".into(),
+            Self::Drafts => "Drafts".into(),
             Self::Clones => "Local repositories".into(),
             Self::Local { path } => path
                 .file_name()
