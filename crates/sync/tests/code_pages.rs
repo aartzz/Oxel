@@ -15,7 +15,7 @@ use github::{
     vault::{MemoryVault, Vault},
 };
 use store::{OutboxState, Store};
-use sync::{Action, Config, Engine, Priority, Want, branches::BranchChange, code};
+use sync::{Action, Config, Engine, Priority, Want, about::AboutChange, branches::BranchChange, code};
 use testkit::{FakeGitHub, demo};
 
 const ROCKET: &str = "acme/rocket";
@@ -140,4 +140,33 @@ fn refused_branch_changes_are_taken_back() {
         now == before
     });
     assert_eq!(world.failed().len(), 2);
+}
+
+#[test]
+fn the_about_box_is_changed_or_left_as_it_was() {
+    let world = World::new();
+    world.load(code::repository(ROCKET));
+    let about = || {
+        let repo: Repository = world.store.page_as(1, &code::repository(ROCKET).key()).unwrap().unwrap();
+        (repo.description.unwrap_or_default(), repo.homepage.unwrap_or_default(), repo.topics)
+    };
+    let act = |change| world.engine.act(1, Action::About { repo: ROCKET.into(), change }).unwrap();
+    let before = about();
+    // Only the topics: the rest isn't sent at all.
+    act(AboutChange { topics: Some(vec!["rust".into(), "space".into()]), ..Default::default() });
+    let now = (before.0.clone(), before.1.clone(), vec!["rust".to_string(), "space".into()]);
+    assert_eq!(about(), now);
+    world.settled();
+    assert!(!world.github.requests().iter().any(|r| r.method == "PATCH"));
+
+    act(AboutChange { description: Some("Flies".into()), homepage: Some(String::new()), topics: None });
+    world.settled();
+    world.load(code::repository(ROCKET));
+    let now = ("Flies".to_string(), String::new(), now.2);
+    assert_eq!(about(), now);
+
+    act(AboutChange { description: Some("x".repeat(351)), ..Default::default() });
+    world.settled();
+    until("the old description", || about() == now);
+    assert!(world.failed()[0].contains("too long"), "{:?}", world.failed());
 }

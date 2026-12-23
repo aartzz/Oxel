@@ -1,6 +1,7 @@
 //! Code browsing pages: repository home, folder/file browser, blame, commits, commit, compare, refs, and code search.
 
 mod about;
+mod about_form;
 mod blame;
 mod branch_tools;
 mod cite;

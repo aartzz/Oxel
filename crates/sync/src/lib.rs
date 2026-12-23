@@ -3,6 +3,7 @@
 //! Everything here runs on its own threads. Views call the short methods on [`Engine`],
 //! which never wait for the network, and learn about results through the store's changes.
 
+pub mod about;
 mod action;
 pub mod actions;
 pub mod agents;

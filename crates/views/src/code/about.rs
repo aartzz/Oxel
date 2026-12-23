@@ -1,12 +1,12 @@
 //! What is right of a repository's files: what it is about, its latest release, and its languages.
 
 use gpui_kit::{prelude::*, *};
-use ui::{ActiveLook, Octicon, color, octicon, time};
+use ui::{ActiveLook, Octicon, Tooltip, color, octicon, time};
 
-use super::{CodePage, format_count, language_color};
+use super::{CodePage, about_form, format_count, language_color};
 use crate::{
     Route,
-    bits::{counter, hstack, leads_to, one_line, strong, subheading, tag, vstack},
+    bits::{counter, hstack, icon_button, leads_to, one_line, strong, subheading, tag, vstack},
     hub,
 };
 
@@ -78,9 +78,16 @@ impl CodePage {
                 line(Octicon::RepoForked, count(head.fork_count, "fork", "forks")),
             ]
         });
+        let account = self.account;
+        let edit = info.filter(|r| !r.archived && (r.permissions.admin || r.permissions.maintain)).cloned();
+        let edit = edit.map(|info| {
+            icon_button("edit-about", Octicon::Gear, "Edit repository details", p)
+                .tooltip(|w, cx| Tooltip::new("Edit repository details").build(w, cx))
+                .on_click(move |_, window, cx| about_form::open(account, &info, window, cx))
+        });
         let text = div().text_size(px(16.)).line_height(px(24.));
         section
-            .child(subheading("About"))
+            .child(hstack(8.).child(subheading("About").flex_1()).children(edit))
             .child(match self.description() {
                 Some(about) => text.child(about),
                 None => text.text_color(color(p.fg_muted)).child("No description provided."),

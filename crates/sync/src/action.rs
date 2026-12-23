@@ -19,6 +19,7 @@ use store::{OutboxEntry, OutboxState, Store};
 
 use crate::{
     Engine, Inner, Want,
+    about::AboutChange,
     actions::RunChange,
     agents::{self, AgentChange},
     attachments::{Attachment, SCHEME, attachments},
@@ -118,6 +119,11 @@ pub enum Action {
         repo: String,
         base: String,
         change: BranchChange,
+    },
+    /// The description, link and topics of a repository.
+    About {
+        repo: String,
+        change: AboutChange,
     },
     /// Changes files on a branch, without a clone.
     Commit(Box<Commit>),
@@ -819,6 +825,7 @@ impl Action {
             Self::Edit { repo, number, edit } => edit.apply(pages, repo, *number),
             Self::Run { repo, change } => change.apply(pages, repo),
             Self::Branch { repo, base, change } => change.apply(pages, repo, base),
+            Self::About { repo, change } => change.apply(pages, repo),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
@@ -896,6 +903,7 @@ impl Action {
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
             Self::Branch { repo, change, .. } => change.send(repo, client).map(|()| None),
+            Self::About { repo, change } => change.send(repo, client).map(|()| None),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
@@ -992,6 +1000,7 @@ impl Action {
             Self::Edit { repo, number, edit } => edit.touches(repo, *number),
             Self::Run { repo, change } => change.touches(repo),
             Self::Branch { repo, base, .. } => BranchChange::touches(repo, base),
+            Self::About { repo, .. } => vec![crate::code::repository(repo)],
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
