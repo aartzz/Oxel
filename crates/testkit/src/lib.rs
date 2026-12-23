@@ -39,6 +39,8 @@ struct State {
     access_tokens: HashMap<String, u64>,
     refresh_tokens: HashMap<String, (u64, String)>,
     approval: Option<(u32, u64)>,
+    /// What the last sign-in asked for.
+    scope: String,
     gets: Vec<(Pattern, Value, Headers)>,
     fails: Vec<(String, Pattern, u16, Headers, Value)>,
     writes: Vec<(String, Pattern, u16, Value)>,
@@ -59,7 +61,7 @@ impl State {
         json!({
             "access_token": access, "refresh_token": refresh,
             "expires_in": 28800, "refresh_token_expires_in": 15897600,
-            "scope": "", "token_type": "bearer",
+            "scope": self.scope.replace(' ', ","), "token_type": "bearer",
         })
     }
 }
@@ -378,6 +380,7 @@ fn handle_login(st: &mut State, method: &str, base: &str, body: &str) -> Reply {
     match base {
         "/login/device/code" => {
             let code = st.mint("fake-device");
+            st.scope = form.get("scope").cloned().unwrap_or_default();
             let uri = format!("{}/login/device", st.base_url);
             reply(
                 200,

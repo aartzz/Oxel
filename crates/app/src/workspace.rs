@@ -17,8 +17,8 @@ use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage,
     ComparePage, HomePage, How, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ProfilePage,
-    ReleasesPage, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInView, SignedIn,
-    TagsPage, ThreadPage, hub, page_nav,
+    ReleasesPage, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView,
+    SignedIn, TagsPage, ThreadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -426,8 +426,18 @@ impl Workspace {
 
     fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(SignInView::new);
-        cx.subscribe_in(&view, window, |this, _, _: &SignedIn, window, cx| {
+        cx.subscribe_in(&view, window, |this, _, &SignedIn(account), window, cx| {
             this.sign_in = None;
+            // The new sign-in may see more of a profile. Other pages can hold unsent words, so
+            // they stay, and ask GitHub again the next time they look.
+            let profile = |t: &&mut Tab| matches!(t.place.route, Route::Profile { .. });
+            for tab in this.tabs.iter_mut().filter(profile).filter(|t| t.place.account == account) {
+                (tab.page, tab._observe) = (None, None);
+            }
+            // Signed in again from one of its pages: go on there.
+            if this.adding && this.tabs[this.active].place.account == account {
+                return this.show(this.active, window, cx);
+            }
             // The first thing to see is what github.com shows first too.
             let home = this.tabs.iter().position(|t| t.place.route == Route::Home);
             match home {
@@ -764,6 +774,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, false, window, cx)))
             .on_action(cx.listener(|this, _: &AddAccount, window, cx| this.start_sign_in(window, cx)))
+            .on_action(cx.listener(|this, _: &SignInAgain, window, cx| this.start_sign_in(window, cx)))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
                 let url = route_url(&this.tabs[this.active].place.route, cx);

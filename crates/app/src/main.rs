@@ -86,15 +86,17 @@ fn follow_settings(hub: &Entity<Hub>, cx: &mut App) {
 }
 
 /// `OXEL_GITHUB` points the app at a fake GitHub on this machine, with the tokens
-/// `id:token` in `OXEL_FAKE_TOKENS`. The real sign-ins are never touched then.
+/// `id:token` in `OXEL_FAKE_TOKENS`, which allow `OXEL_FAKE_SCOPES`. The real sign-ins are
+/// never touched then.
 fn fake_github() -> Option<(String, Arc<dyn Vault>)> {
     let url = std::env::var("OXEL_GITHUB").ok().filter(|url| url.starts_with("http://127.0.0.1:"))?;
     let vault = MemoryVault::default();
+    let scopes = std::env::var("OXEL_FAKE_SCOPES").unwrap_or_default();
     for pair in std::env::var("OXEL_FAKE_TOKENS").unwrap_or_default().split(',') {
         if let Some((id, token)) = pair.split_once(':')
             && let Ok(id) = id.parse()
         {
-            let tokens = Tokens { access: token.into(), refresh: None, expires_at: None, scopes: String::new() };
+            let tokens = Tokens { access: token.into(), refresh: None, expires_at: None, scopes: scopes.clone() };
             let _ = vault.save(id, &tokens);
         }
     }

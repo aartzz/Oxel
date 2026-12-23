@@ -130,12 +130,12 @@ fn calendar(login: &str, vars: &Value) -> Value {
 fn activity(login: &str, vars: &Value) -> Value {
     let month: usize = vars["from"].as_str().and_then(|f| f.get(5..7)?.parse().ok()).unwrap_or(1);
     let rows = |rows: &[(&str, usize)]| -> Vec<Value> {
-        let row = |(repo, n): &(&str, usize)| json!({"repository": {"nameWithOwner": repo}, "contributions": {"totalCount": n}});
+        let row = |(repo, n): &(&str, usize)| json!({"repository": {"nameWithOwner": repo, "isPrivate": *repo == "moonbase/api"}, "contributions": {"totalCount": n}});
         rows.iter().map(row).collect()
     };
     let created = &own_repos(login)[month % 6];
     json!({
-        "restrictedContributionsCount": month % 4,
+        "restrictedContributionsCount": 1 + month % 4,
         "commitContributionsByRepository": rows(&[("acme/rocket", 31 + month), ("moonbase/api", 9), ("acme/website", 2)]),
         "issueContributionsByRepository": rows(&[("acme/rocket", 3)]),
         "pullRequestContributionsByRepository": rows(&[("acme/rocket", 4), ("moonbase/cli", 1)]),

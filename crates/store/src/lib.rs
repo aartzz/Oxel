@@ -203,6 +203,12 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps the account's saved answers, but asks for each again the next time it's needed.
+    pub fn expire_pages(&self, account: u64) -> Result<usize> {
+        let sql = "UPDATE page SET fetched_at = 0 WHERE account = ?1 AND key NOT LIKE 'inbox#%'";
+        Ok(self.writer().execute(sql, [account as i64])?)
+    }
+
     /// GitHub said the saved answer is still right.
     pub fn touch_page(&self, account: u64, key: &str) -> Result<()> {
         self.writer()
@@ -280,6 +286,18 @@ pub(crate) mod tests {
         let store = Store::open(&dir.path().join("oxel.db")).unwrap();
         assert_eq!(store.page_as::<Vec<u8>>(1, "k").unwrap(), Some(vec![1]));
         assert_eq!(store.page(2, "k").unwrap(), None, "accounts never see each other's pages");
+    }
+
+    #[test]
+    fn expired_pages_stay_readable() {
+        let (_dir, store) = open();
+        for (account, key) in [(1, "k"), (1, "inbox#1"), (2, "k")] {
+            store.save_page(account, key, "[1]", None, None).unwrap();
+        }
+        store.expire_pages(1).unwrap();
+        let page = |account, key| store.page(account, key).unwrap().unwrap();
+        assert_eq!((page(1, "k").fetched_at, page(1, "k").body.as_str()), (0, "[1]"));
+        assert!(page(1, "inbox#1").fetched_at > 0 && page(2, "k").fetched_at > 0);
     }
 
     #[test]

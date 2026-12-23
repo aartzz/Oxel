@@ -92,7 +92,8 @@ impl DemoState {
     }
     fn user_for(&self, auth: Option<&str>) -> Option<Value> {
         let tok = auth?.strip_prefix("Bearer ")?;
-        self.users.get(tok).cloned()
+        // The fake GitHub knows the token, so it's from a new sign-in: always the first user's.
+        self.users.get(tok).or_else(|| self.users.get("demo-1")).cloned()
     }
 }
 

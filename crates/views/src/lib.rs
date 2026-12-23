@@ -40,7 +40,7 @@ pub use profile::ProfilePage;
 pub use route::{MY_ISSUES, MY_PULLS, Place, ProfileTab, Route, Section};
 pub use search::SearchView;
 pub use settings_page::SettingsPage;
-pub use sign_in::{SignInView, SignedIn};
+pub use sign_in::{SignInAgain, SignInView, SignedIn};
 pub use thread::{ThreadPage, state_icon};
 
 /// The keyboard shortcuts every page brings along.

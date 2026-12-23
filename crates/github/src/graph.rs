@@ -157,4 +157,6 @@ pub struct ClosingIssue {
 #[serde(default, rename_all = "camelCase")]
 pub struct RepoName {
     pub name_with_owner: String,
+    /// Only where the query asks for it.
+    pub is_private: bool,
 }

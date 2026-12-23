@@ -6,6 +6,8 @@ use ui::{ActiveLook, Button, ButtonVariants, Disableable, Octicon, Spinner, colo
 
 use crate::hub;
 
+gpui_kit::actions!(account, [SignInAgain]);
+
 enum Step {
     Ready,
     Asking,

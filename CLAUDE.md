@@ -42,8 +42,11 @@ Zed's GPL crates may be reused with credit.
   according to the docs, and need installing per account or organization.
 - Client ID `Ov23liHAlVrrrbfTHUoZ`. It is public. There is no client secret and none is
   needed.
-- Device flow works. Tested scopes: `repo notifications read:org`. Add `workflow`,
-  `project`, `gist` and `read:packages` only when a feature needs them.
+- Device flow works. Scopes: `repo notifications read:org read:user`. Without the last one
+  GitHub only counts a person's contributions to private repositories and doesn't name them.
+  Add `workflow`, `project`, `gist` and `read:packages` only when a feature needs them.
+- A new scope reaches an account only when the user signs in again. `Engine::has_scope`
+  says whether it's there, and `SignInAgain` opens the sign-in.
 - Tokens last 8 hours. Renewing needs no secret but **ends the old token at once**, so
   one place renews, and saves the new token to the Keychain before anything uses it.
 - `spikes/login_check.py` is a working example of the flow. Never print tokens.

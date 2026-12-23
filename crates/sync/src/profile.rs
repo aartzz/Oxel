@@ -55,10 +55,10 @@ query Activity($login: String!, $from: DateTime!, $to: DateTime!) {
     }
   }
 }
-fragment In on CommitContributionsByRepository { repository { nameWithOwner } }
-fragment Issues on IssueContributionsByRepository { repository { nameWithOwner } }
-fragment Pulls on PullRequestContributionsByRepository { repository { nameWithOwner } }
-fragment Reviews on PullRequestReviewContributionsByRepository { repository { nameWithOwner } }
+fragment In on CommitContributionsByRepository { repository { nameWithOwner isPrivate } }
+fragment Issues on IssueContributionsByRepository { repository { nameWithOwner isPrivate } }
+fragment Pulls on PullRequestContributionsByRepository { repository { nameWithOwner isPrivate } }
+fragment Reviews on PullRequestReviewContributionsByRepository { repository { nameWithOwner isPrivate } }
 ";
 
 fn graph(name: &str, query: String, variables: &Value) -> Want {

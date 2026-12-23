@@ -22,6 +22,7 @@ use crate::{
     content::{Draw, Fold, OnFold, text_between},
     hub, picture,
     route::ProfileTab,
+    sign_in::SignInAgain,
 };
 use calendar::CalendarView;
 use lists::Kind;
@@ -39,6 +40,12 @@ pub fn bind_keys(cx: &mut App) {
 /// How old a saved answer may be before it's fetched again, in seconds.
 const FRESH: u64 = 60;
 const SIDE: f32 = 296.;
+
+/// Beside the name of a repository that not everyone can see.
+fn private_mark(cx: &App) -> Stateful<Div> {
+    let lock = octicon(Octicon::Lock, cx.palette().fg_muted).size(px(12.));
+    div().id("private").role(Role::Image).aria_label("Private").flex_none().child(lock)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Row {
@@ -675,6 +682,15 @@ impl ProfilePage {
             .child(repo.to_string())
     }
 
+    /// Whether to offer a new sign-in in this month: GitHub names the viewer's private repositories
+    /// only with a permission that Oxel didn't ask for at first. Said once, in the newest month.
+    fn names_need_sign_in(&self, back: usize, cx: &App) -> bool {
+        let hides = |m: &Option<Contributions>| m.as_ref().is_some_and(|m| m.restricted_contributions_count > 0);
+        self.profile.as_ref().is_some_and(|p| p.is_viewer)
+            && self.months.iter().position(hides) == Some(back)
+            && hub(cx).read(cx).engine.has_scope(self.account, "read:user") == Some(false)
+    }
+
     fn month_row(&self, back: usize, cx: &App) -> AnyElement {
         let p = cx.palette();
         let (year, month) = self.month(back);
@@ -696,6 +712,7 @@ impl ProfilePage {
                     hstack(8.)
                         .text_size(px(14.))
                         .child(self.repo_link(id, &row.repository.name_with_owner, cx))
+                        .when(row.repository.is_private, |d| d.child(private_mark(cx)))
                         .child(div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(plural(n, one)))
                         .child(div().flex_1())
                         .when(bar, |d| {
@@ -727,6 +744,7 @@ impl ProfilePage {
                         .text_size(px(14.))
                         .child(octicon(if repo.is_fork { Octicon::RepoForked } else { Octicon::Repo }, p.fg_muted))
                         .child(self.repo_link(id, &repo.name_with_owner, cx))
+                        .when(repo.is_private, |d| d.child(private_mark(cx)))
                         .child(div().flex_1())
                         .children(
                             language.map(|l| language_dot(&l.name, l.hex().unwrap_or(p.fg_muted)).text_size(px(12.))),
@@ -751,7 +769,19 @@ impl ProfilePage {
             let hidden = did.restricted_contributions_count;
             if hidden > 0 {
                 let text = format!("{} in private repositories", plural(hidden, "contribution"));
-                events.push(self.event(Octicon::Lock, text, vec![], cx));
+                let hint = self.names_need_sign_in(back, cx).then(|| {
+                    div()
+                        .id("sign-in-again")
+                        .role(Role::Button)
+                        .aria_label("Sign in again")
+                        .cursor_pointer()
+                        .text_color(color(p.fg_link))
+                        .hover(|s| s.underline())
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain), cx))
+                        .child("Sign in again to see which ones")
+                        .into_any_element()
+                });
+                events.push(self.event(Octicon::Lock, text, hint.into_iter().collect(), cx));
             }
             if events.is_empty() {
                 let text = format!("{} had no activity during this period.", self.login);

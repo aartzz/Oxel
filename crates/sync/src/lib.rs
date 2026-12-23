@@ -116,6 +116,7 @@ struct Live {
     /// Tells a poller that the account was signed in again and has a new one.
     epoch: u64,
     client: Client,
+    session: Arc<Session>,
     status: Status,
     /// Set to poll now instead of waiting.
     poll_now: bool,
@@ -197,6 +198,8 @@ impl Engine {
                 Ok(Some(user)) => {
                     if let Some(engine) = engine.upgrade() {
                         engine.open_account(user.id);
+                        // It may see more now than when these were saved.
+                        let _ = inner.store.expire_pages(user.id);
                     }
                     SignIn::Done { account: user.id, login: user.login }
                 }
@@ -232,6 +235,11 @@ impl Engine {
         self.inner.state().accounts.get(&account).map(|l| l.status.clone()).unwrap_or_default()
     }
 
+    /// Whether the user allowed `scope` when signing in. `None` while that isn't known.
+    pub fn has_scope(&self, account: u64, scope: &str) -> Option<bool> {
+        self.inner.state().accounts.get(&account)?.session.has_scope(scope)
+    }
+
     /// Polls the inbox now.
     pub fn refresh(&self, account: u64) {
         if let Some(live) = self.inner.state().accounts.get_mut(&account) {
@@ -261,12 +269,14 @@ impl Inner {
 
     fn connect(&self, account: u64) -> u64 {
         let auth = AuthClient::new(&self.config.web);
-        let session = Session::new(account, auth, self.vault.clone(), self.config.locks.clone());
-        let client = Client::with_base(Arc::new(session), &self.config.api).read_only(self.config.read_only);
+        let session = Arc::new(Session::new(account, auth, self.vault.clone(), self.config.locks.clone()));
+        let client = Client::with_base(session.clone(), &self.config.api).read_only(self.config.read_only);
         let mut state = self.state();
         state.epochs += 1;
         let epoch = state.epochs;
-        state.accounts.insert(account, Live { epoch, client, status: Status::default(), poll_now: false, stop: false });
+        state
+            .accounts
+            .insert(account, Live { epoch, client, session, status: Status::default(), poll_now: false, stop: false });
         drop(state);
         self.wake.notify_all();
         epoch

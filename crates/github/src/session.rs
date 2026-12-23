@@ -65,6 +65,14 @@ impl Session {
         held.as_ref().map(|t| t.access.clone()).ok_or(SessionError::SignedOut)
     }
 
+    /// Whether the user allowed `scope`. `None` while that isn't known. Never waits, so the
+    /// interface may ask.
+    pub fn has_scope(&self, scope: &str) -> Option<bool> {
+        let held = self.held.try_lock().ok()?;
+        let scopes = held.as_ref().map(|t| t.scopes.as_str()).filter(|s| !s.is_empty())?;
+        Some(scopes.split([',', ' ']).any(|s| s == scope))
+    }
+
     /// GitHub rejected `rejected`. Renews it, unless someone else already did.
     pub fn renew_if_still(&self, rejected: &str) -> Result<String, SessionError> {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());

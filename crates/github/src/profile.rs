@@ -243,7 +243,7 @@ pub struct Contributor {
 #[serde(default, rename_all = "camelCase")]
 pub struct Contributions {
     pub contribution_calendar: Calendar,
-    /// In private repositories, which GitHub only counts.
+    /// In repositories this sign-in can't see, which GitHub only counts.
     pub restricted_contributions_count: u64,
     pub commit_contributions_by_repository: Vec<InRepo>,
     pub issue_contributions_by_repository: Vec<InRepo>,

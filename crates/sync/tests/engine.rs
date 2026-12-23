@@ -100,6 +100,26 @@ fn signs_in_and_shows_the_inbox() {
 }
 
 #[test]
+fn signing_in_again_adds_a_permission_and_asks_anew() {
+    let world = World::new();
+    let access = world.github.add_user(1, "ana");
+    let old = Tokens { scopes: "notifications,read:org,repo".into(), ..tokens(&access) };
+    world.vault.save(1, &old).unwrap();
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("the old permissions", || engine.has_scope(1, "read:user").is_some());
+    assert_eq!((engine.has_scope(1, "repo"), engine.has_scope(1, "read:user")), (Some(true), Some(false)));
+    store.save_page(1, "k", "[1]", None, None).unwrap();
+
+    world.github.approve_sign_in_after(0, 1);
+    let progress = engine.sign_in();
+    assert!(matches!(progress.recv_blocking(), Ok(SignIn::Code { .. })));
+    assert_eq!(progress.recv_blocking(), Ok(SignIn::Done { account: 1, login: "ana".into() }));
+    until("the new permission", || engine.has_scope(1, "read:user") == Some(true));
+    assert_eq!(store.page(1, "k").unwrap().unwrap().fetched_at, 0);
+}
+
+#[test]
 fn every_account_comes_back_after_the_cache_is_deleted() {
     let world = World::signed_in();
     let access = world.github.add_user(2, "ben");
