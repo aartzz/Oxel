@@ -362,6 +362,81 @@ impl Item {
     }
 }
 
+/// The projects that an issue or pull request is in.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ThreadProjectsAnswer {
+    pub repository: Option<ThreadProjectsHolder>,
+}
+
+impl ThreadProjectsAnswer {
+    pub fn items(&self) -> impl Iterator<Item = &InProject> {
+        let thread = self.repository.as_ref().and_then(|r| r.thread.as_ref());
+        thread
+            .into_iter()
+            .flat_map(|t| t.project_items.iter())
+            .filter(|item| !item.project.id.is_empty() && !item.removed)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ThreadProjectsHolder {
+    #[serde(rename = "issueOrPullRequest")]
+    pub thread: Option<ThreadProjects>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ThreadProjects {
+    #[serde(deserialize_with = "or_default")]
+    pub project_items: Nodes<InProject>,
+}
+
+/// An issue or pull request in one project.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InProject {
+    pub id: String,
+    /// Oxel's own mark: it is on its way out of the project.
+    pub removed: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub project: ProjectName,
+    #[serde(deserialize_with = "or_default")]
+    pub field_values: Nodes<FieldValue>,
+}
+
+impl InProject {
+    pub fn value(&self, field_id: &str) -> Option<Value> {
+        self.field_values
+            .iter()
+            .find(|v| v.field.as_ref().is_some_and(|f| f.id == field_id))
+            .and_then(FieldValue::to_value)
+    }
+
+    /// The value of the field called "Status".
+    pub fn status(&self) -> Option<Value> {
+        self.field_values
+            .iter()
+            .find(|v| v.field.as_ref().is_some_and(|f| f.name == "Status"))
+            .and_then(FieldValue::to_value)
+    }
+}
+
+/// What a sidebar says about a project.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectName {
+    pub id: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub closed: bool,
+    pub viewer_can_update: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub owner: ProjectOwner,
+}
+
 /// The issue, pull request or draft behind a project item.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -517,6 +592,8 @@ pub enum Value {
 #[serde(default, rename_all = "camelCase")]
 pub struct FieldRef {
     pub id: String,
+    /// Only asked for beside a thread.
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

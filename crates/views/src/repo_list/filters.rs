@@ -8,13 +8,15 @@ use std::{
 use github::{
     editing::OrgIssueType,
     models::{Label, Milestone, User},
+    projects::ProjectsAnswer,
 };
 use gpui_kit::{prelude::*, *};
-use sync::{Want, editing};
+use sync::{Want, editing, projects};
 use ui::{ActiveLook, Octicon};
 
 use super::RepoList;
 use crate::{
+    create::project_choices,
     hub,
     picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual},
     terms,
@@ -25,6 +27,7 @@ use crate::{
 pub enum Filter {
     Author,
     Label,
+    Project,
     Milestone,
     Assignee,
     Type,
@@ -36,6 +39,7 @@ impl Filter {
         match self {
             Self::Author => "author",
             Self::Label => "label",
+            Self::Project => "project",
             Self::Milestone => "milestone",
             Self::Assignee => "assignee",
             Self::Type => "type",
@@ -46,6 +50,7 @@ impl Filter {
         match self {
             Self::Author => "Filter by author",
             Self::Label => "Filter by label",
+            Self::Project => "Filter by project",
             Self::Milestone => "Filter by milestone",
             Self::Assignee => "Filter by who's assigned",
             Self::Type => "Filter by type",
@@ -56,6 +61,7 @@ impl Filter {
         match self {
             Self::Author | Self::Assignee => "Filter people",
             Self::Label => "Filter labels",
+            Self::Project => "Filter projects",
             Self::Milestone => "Filter milestones",
             Self::Type => "Filter types",
         }
@@ -66,18 +72,21 @@ impl Filter {
         match self {
             Self::Author => None,
             Self::Label => Some("No labels"),
+            Self::Project => Some("No project"),
             Self::Milestone => Some("No milestone"),
             Self::Assignee => Some("Assigned to nobody"),
             Self::Type => Some("No type"),
         }
     }
 
-    fn want(self, repo: &str) -> Want {
+    fn wants(self, repo: &str) -> Vec<Want> {
+        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
         match self {
-            Self::Author | Self::Assignee => editing::assignees(repo),
-            Self::Label => editing::labels(repo),
-            Self::Milestone => editing::milestones(repo),
-            Self::Type => editing::issue_types(repo.split_once('/').map_or(repo, |(owner, _)| owner)),
+            Self::Author | Self::Assignee => vec![editing::assignees(repo)],
+            Self::Label => vec![editing::labels(repo)],
+            Self::Project => vec![projects::of_repo(repo, false, "", None), projects::of_owner(owner, false, "", None)],
+            Self::Milestone => vec![editing::milestones(repo)],
+            Self::Type => vec![editing::issue_types(owner)],
         }
     }
 }
@@ -127,7 +136,9 @@ impl RepoList {
             open.update(cx, |_, cx| cx.emit(PickerEvent::Close(chosen)));
             return;
         }
-        self.ask(filter.want(&self.repo), None, cx);
+        for want in filter.wants(&self.repo) {
+            self.ask(want, None, cx);
+        }
         let before = self.chosen(filter);
         let footer = (!before.is_empty())
             .then(|| PickerFooter { label: "Clear this filter".into(), icon: Some(Octicon::FilterRemove) });
@@ -163,7 +174,8 @@ impl RepoList {
     fn choices(&self, filter: Filter, cx: &App) -> (Vec<PickerItem>, bool) {
         let account = self.account;
         let shared = hub(cx).read(cx);
-        let key = filter.want(&self.repo).key();
+        let wants = filter.wants(&self.repo);
+        let key = wants[0].key();
         let store = &shared.store;
         let mut items: Vec<PickerItem> = filter
             .nothing()
@@ -211,6 +223,10 @@ impl RepoList {
                     detail: l.description.filter(|d| !d.is_empty()),
                 }));
             }
+            Filter::Project => {
+                let answers: Vec<_> = wants.iter().filter_map(|w| shared.saved::<ProjectsAnswer>(account, w)).collect();
+                items.extend(project_choices(answers.iter().map(std::ops::Deref::deref)));
+            }
             Filter::Milestone => {
                 let milestones: Vec<Milestone> = store.list(account, &key).ok().flatten().unwrap_or_default();
                 items.extend(milestones.into_iter().map(|m| PickerItem {
@@ -231,7 +247,8 @@ impl RepoList {
                 }));
             }
         }
-        (items, shared.engine.page_state(account, &key).loading)
+        let loading = wants.iter().any(|w| shared.engine.page_state(account, &w.key()).loading);
+        (items, loading)
     }
 }
 
@@ -250,5 +267,32 @@ mod tests {
         assert_eq!(of(&[""], &["", "bug"]), ["label:bug"]);
         assert_eq!(of(&[""], &[""]), ["no:label"]);
         assert!(of(&["bug"], &[]).is_empty());
+    }
+
+    #[test]
+    fn project_choices_dedup_and_format() {
+        use github::projects::{ProjectCard, ProjectCards, ProjectList, ProjectOwner};
+
+        let card = |owner: &str, number: u64, title: &str, closed: bool| ProjectCard {
+            number,
+            title: title.into(),
+            closed,
+            owner: ProjectOwner { kind: "Organization".into(), login: owner.into() },
+            ..Default::default()
+        };
+        let answer = |cards: Vec<ProjectCard>| ProjectsAnswer {
+            owner: Some(ProjectList {
+                projects: ProjectCards { nodes: cards.into_iter().map(Some).collect(), ..Default::default() },
+                ..Default::default()
+            }),
+        };
+        let repo = answer(vec![card("acme", 1, "Roadmap", false), card("acme", 2, "Old", true)]);
+        let owner = answer(vec![card("acme", 1, "Roadmap", false), card("acme", 3, "Q3", false)]);
+        let items = project_choices([&repo, &owner]);
+        let summary: Vec<_> = items.iter().map(|i| (i.id.as_str(), i.title.as_str(), i.detail.as_deref())).collect();
+        assert_eq!(summary, [("acme/1", "Roadmap", Some("acme/1")), ("acme/3", "Q3", Some("acme/3"))]);
+        assert!(items.iter().all(|i| matches!(i.visual, PickerVisual::Icon(Octicon::Table))));
+        assert_eq!(chosen_terms(Filter::Project.key(), &[], &["acme/1".into()]), ["project:acme/1"]);
+        assert_eq!(chosen_terms(Filter::Project.key(), &[], &[String::new()]), ["no:project"]);
     }
 }

@@ -1,15 +1,23 @@
 //! Pages for creating a new issue (`Route::NewIssue`) or pull request (`Route::NewPull`).
 
-use std::{collections::HashSet, rc::Rc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use github::{
     editing::{Branch, BranchComparison, IssueTemplate, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
     models::{Label, Milestone, Team, User},
+    projects::{ProjectCard, ProjectsAnswer},
 };
 use gpui_kit::{prelude::*, *};
 use serde::{Deserialize, Serialize};
 use store::{Change, OutboxState};
-use sync::{Action, Created, Edit, Priority, Want, editing};
+use sync::{
+    Action, Created, Edit, Priority, Want, editing,
+    projects::{self, InTo},
+};
 use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, Octicon,
     PopupMenuItem, Spinner, Switch, color, octicon, time,
@@ -60,6 +68,90 @@ fn split_range(range: &str) -> (String, String) {
     }
 }
 
+fn has_project_scope(account: u64, cx: &App) -> bool {
+    hub(cx).read(cx).engine.has_scope(account, "project") == Some(true)
+}
+
+pub(crate) fn open_projects<'a>(answers: impl IntoIterator<Item = &'a ProjectsAnswer>) -> Vec<ProjectCard> {
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for card in answers
+        .into_iter()
+        .filter_map(|answer| answer.owner.as_ref())
+        .flat_map(|owner| owner.projects.nodes.iter().flatten())
+    {
+        if card.closed {
+            continue;
+        }
+        let key = format!("{}/{}", card.owner.login, card.number).to_lowercase();
+        if seen.insert(key) {
+            out.push(card.clone());
+        }
+    }
+    out
+}
+
+pub(crate) fn project_item(card: &ProjectCard) -> PickerItem {
+    let id = format!("{}/{}", card.owner.login, card.number);
+    PickerItem { title: card.title.clone(), detail: Some(id.clone()), id, visual: PickerVisual::Icon(Octicon::Table) }
+}
+
+pub(crate) fn project_choices<'a>(answers: impl IntoIterator<Item = &'a ProjectsAnswer>) -> Vec<PickerItem> {
+    open_projects(answers).iter().map(project_item).collect()
+}
+
+pub(crate) fn load_projects(account: u64, repo: &str, cx: &App) -> Vec<ProjectCard> {
+    let org = repo.split_once('/').map_or(repo, |(o, _)| o);
+    let wants = [projects::of_repo(repo, false, "", None), projects::of_owner(org, false, "", None)];
+    let shared = hub(cx).read(cx);
+    let answers: Vec<_> = wants.iter().filter_map(|w| shared.saved::<ProjectsAnswer>(account, w)).collect();
+    open_projects(answers.iter().map(std::ops::Deref::deref))
+}
+
+fn resolve_projects(
+    chosen: &[String],
+    known: &[ProjectCard],
+    prev: &[InTo],
+    titles: &mut HashMap<String, String>,
+) -> Vec<InTo> {
+    chosen
+        .iter()
+        .filter_map(|key| {
+            if let Some(card) =
+                known.iter().find(|c| format!("{}/{}", c.owner.login, c.number).eq_ignore_ascii_case(key))
+            {
+                titles.insert(card.id.clone(), card.title.clone());
+                Some(InTo { id: card.id.clone(), owner: card.owner.login.clone(), number: card.number })
+            } else {
+                prev.iter().find(|p| format!("{}/{}", p.owner, p.number).eq_ignore_ascii_case(key)).cloned()
+            }
+        })
+        .collect()
+}
+
+fn project_rows(
+    projects: &[InTo],
+    known: &[ProjectCard],
+    titles: &HashMap<String, String>,
+    p: &ui::Palette,
+) -> Vec<AnyElement> {
+    projects
+        .iter()
+        .map(|proj| {
+            let title = known
+                .iter()
+                .find(|c| c.id == proj.id)
+                .map(|c| c.title.clone())
+                .or_else(|| titles.get(&proj.id).cloned())
+                .unwrap_or_else(|| format!("{}/{}", proj.owner, proj.number));
+            hstack(6.)
+                .child(octicon(Octicon::Table, p.fg_muted))
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .into_any_element()
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // NewIssuePage
 // ---------------------------------------------------------------------------
@@ -72,6 +164,8 @@ struct IssueDraft {
     assignees: Vec<String>,
     milestone: Option<u64>,
     kind: Option<String>,
+    #[serde(default)]
+    projects: Vec<InTo>,
 }
 
 impl IssueDraft {
@@ -82,6 +176,7 @@ impl IssueDraft {
             && self.assignees.is_empty()
             && self.milestone.is_none()
             && self.kind.is_none()
+            && self.projects.is_empty()
     }
 }
 
@@ -94,6 +189,7 @@ enum IssuePicker {
     Assignees,
     Labels,
     Type,
+    Projects,
     Milestone,
 }
 
@@ -108,10 +204,13 @@ pub struct NewIssuePage {
     body: Entity<MarkdownEditor>,
     assignees: Vec<String>,
     labels: Vec<String>,
+    projects: Vec<InTo>,
+    project_titles: HashMap<String, String>,
     milestone: Option<u64>,
     kind: Option<String>,
     known_assignees: Vec<User>,
     known_labels: Vec<Label>,
+    known_projects: Vec<ProjectCard>,
     known_milestones: Vec<Milestone>,
     known_types: Vec<OrgIssueType>,
     picker: Option<(IssuePicker, Entity<Picker>)>,
@@ -176,10 +275,13 @@ impl NewIssuePage {
             body,
             assignees: draft.assignees,
             labels: draft.labels,
+            projects: draft.projects,
+            project_titles: HashMap::new(),
             milestone: draft.milestone,
             kind: draft.kind,
             known_assignees: vec![],
             known_labels: vec![],
+            known_projects: vec![],
             known_milestones: vec![],
             known_types: vec![],
             picker: None,
@@ -208,6 +310,10 @@ impl NewIssuePage {
         self.want(editing::labels(&repo), FRESH, cx);
         self.want(editing::milestones(&repo), FRESH, cx);
         self.want(editing::issue_types(&org), FRESH, cx);
+        if has_project_scope(self.account, cx) {
+            self.want(projects::of_repo(&repo, false, "", None), FRESH, cx);
+            self.want(projects::of_owner(&org, false, "", None), FRESH, cx);
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -226,6 +332,9 @@ impl NewIssuePage {
             store.list(self.account, &editing::milestones(&self.repo).key()).ok().flatten().unwrap_or_default();
         self.known_types =
             store.page_as(self.account, &editing::issue_types(org).key()).ok().flatten().unwrap_or_default();
+        if has_project_scope(self.account, cx) {
+            self.known_projects = load_projects(self.account, &self.repo, cx);
+        }
 
         let people = self.known_assignees.clone();
         self.body.update(cx, |ed, _| ed.set_people(people));
@@ -244,6 +353,7 @@ impl NewIssuePage {
                     assignees: this.assignees.clone(),
                     milestone: this.milestone,
                     kind: this.kind.clone(),
+                    projects: this.projects.clone(),
                 };
                 let _ = hub(cx).read(cx).store.set_setting(&issue_draft_key(this.account, &this.repo), &draft);
             });
@@ -287,6 +397,7 @@ impl NewIssuePage {
             assignees: self.assignees.clone(),
             milestone: self.milestone,
             kind: self.kind.clone(),
+            projects: self.projects.clone(),
         };
         match hub(cx).read(cx).engine.create(self.account, action) {
             Ok(id) => {
@@ -314,6 +425,8 @@ impl NewIssuePage {
                 self.last_created = Some(created.number);
                 self.assignees.clear();
                 self.labels.clear();
+                self.projects.clear();
+                self.project_titles.clear();
                 self.milestone = None;
                 self.kind = None;
                 cx.notify();
@@ -355,6 +468,10 @@ impl NewIssuePage {
                     self.kind.is_some().then(|| PickerFooter { label: "Clear type".into(), icon: Some(Octicon::X) });
                 ("Issue type", "Filter types", false, self.kind.clone().into_iter().collect(), footer)
             }
+            IssuePicker::Projects => {
+                let selected = self.projects.iter().map(|p| format!("{}/{}", p.owner, p.number)).collect();
+                ("Projects", "Filter projects", true, selected, None)
+            }
             IssuePicker::Milestone => {
                 let footer = self
                     .milestone
@@ -379,6 +496,10 @@ impl NewIssuePage {
                     IssuePicker::Assignees => this.assignees = chosen.clone(),
                     IssuePicker::Labels => this.labels = chosen.clone(),
                     IssuePicker::Type => this.kind = chosen.first().cloned(),
+                    IssuePicker::Projects => {
+                        this.projects =
+                            resolve_projects(chosen, &this.known_projects, &this.projects, &mut this.project_titles);
+                    }
                     IssuePicker::Milestone => this.milestone = chosen.first().and_then(|s| s.parse().ok()),
                 },
                 PickerEvent::Footer => match kind {
@@ -391,7 +512,7 @@ impl NewIssuePage {
                     }
                     IssuePicker::Type => this.kind = None,
                     IssuePicker::Milestone => this.milestone = None,
-                    IssuePicker::Labels => {}
+                    IssuePicker::Labels | IssuePicker::Projects => {}
                 },
             }
             this.keep_draft(cx);
@@ -448,6 +569,7 @@ impl NewIssuePage {
                     }
                 })
                 .collect(),
+            IssuePicker::Projects => self.known_projects.iter().map(project_item).collect(),
             IssuePicker::Milestone => self
                 .known_milestones
                 .iter()
@@ -610,6 +732,9 @@ impl NewIssuePage {
             .into_iter()
             .collect();
 
+        let show_projects = has_project_scope(self.account, cx);
+        let projects = project_rows(&self.projects, &self.known_projects, &self.project_titles, p);
+
         vstack(0.)
             .w(px(SIDEBAR_W))
             .flex_none()
@@ -618,6 +743,7 @@ impl NewIssuePage {
             .when(!self.known_types.is_empty() || self.kind.is_some(), |d| {
                 d.child(section("Type", IssuePicker::Type, "None", types, cx))
             })
+            .when(show_projects, |d| d.child(section("Projects", IssuePicker::Projects, "None yet", projects, cx)))
             .child(section("Milestone", IssuePicker::Milestone, "None", milestone, cx))
     }
 }
@@ -798,6 +924,7 @@ enum PullPicker {
     Reviewers,
     Assignees,
     Labels,
+    Projects,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -833,10 +960,13 @@ pub struct NewPullPage {
     reviewers: Vec<String>,
     assignees: Vec<String>,
     labels: Vec<String>,
+    projects: Vec<InTo>,
+    project_titles: HashMap<String, String>,
     known_reviewers: Vec<User>,
     known_teams: Vec<Team>,
     known_assignees: Vec<User>,
     known_labels: Vec<Label>,
+    known_projects: Vec<ProjectCard>,
     picker: Option<(PullPicker, Entity<Picker>)>,
     tab: PullTab,
     patches: Entity<PatchList>,
@@ -910,10 +1040,13 @@ impl NewPullPage {
             reviewers: vec![],
             assignees: vec![],
             labels: vec![],
+            projects: vec![],
+            project_titles: HashMap::new(),
             known_reviewers: vec![],
             known_teams: vec![],
             known_assignees: vec![],
             known_labels: vec![],
+            known_projects: vec![],
             picker: None,
             tab: PullTab::Files,
             patches,
@@ -981,6 +1114,11 @@ impl NewPullPage {
         self.want(editing::teams(&repo), FRESH, cx);
         self.want(editing::assignees(&repo), FRESH, cx);
         self.want(editing::labels(&repo), FRESH, cx);
+        if has_project_scope(self.account, cx) {
+            let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o).to_string();
+            self.want(projects::of_repo(&repo, false, "", None), FRESH, cx);
+            self.want(projects::of_owner(&org, false, "", None), FRESH, cx);
+        }
         self.ask_compare(cx);
     }
 
@@ -1032,6 +1170,9 @@ impl NewPullPage {
             store.list(self.account, &editing::assignees(&self.repo).key()).ok().flatten().unwrap_or_default();
         self.known_labels =
             store.list(self.account, &editing::labels(&self.repo).key()).ok().flatten().unwrap_or_default();
+        if has_project_scope(self.account, cx) {
+            self.known_projects = load_projects(self.account, &self.repo, cx);
+        }
 
         let people = self.known_assignees.clone();
         self.body.update(cx, |ed, _| ed.set_people(people));
@@ -1096,6 +1237,7 @@ impl NewPullPage {
             body,
             draft: self.draft,
             reviewers,
+            projects: self.projects.clone(),
         };
         match hub(cx).read(cx).engine.create(self.account, action) {
             Ok(id) => {
@@ -1184,6 +1326,12 @@ impl NewPullPage {
             PullPicker::Reviewers => ("Request reviewers", "Filter people or teams", true, self.reviewers.clone()),
             PullPicker::Assignees => ("Assignees", "Filter people", true, self.assignees.clone()),
             PullPicker::Labels => ("Labels", "Filter labels", true, self.labels.clone()),
+            PullPicker::Projects => (
+                "Projects",
+                "Filter projects",
+                true,
+                self.projects.iter().map(|p| format!("{}/{}", p.owner, p.number)).collect(),
+            ),
         };
         let items = self.picker_items(kind);
         let picker = cx.new(|cx| Picker::new(title, placeholder, multi, items, selected, window, cx));
@@ -1204,6 +1352,10 @@ impl NewPullPage {
                     PullPicker::Reviewers => this.reviewers = chosen.clone(),
                     PullPicker::Assignees => this.assignees = chosen.clone(),
                     PullPicker::Labels => this.labels = chosen.clone(),
+                    PullPicker::Projects => {
+                        this.projects =
+                            resolve_projects(chosen, &this.known_projects, &this.projects, &mut this.project_titles);
+                    }
                 }
             }
             cx.notify();
@@ -1278,6 +1430,7 @@ impl NewPullPage {
                     }
                 })
                 .collect(),
+            PullPicker::Projects => self.known_projects.iter().map(project_item).collect(),
         }
     }
 
@@ -1446,12 +1599,16 @@ impl NewPullPage {
             vec![div().flex().flex_wrap().gap(px(4.)).children(chips).into_any_element()]
         };
 
+        let show_projects = has_project_scope(self.account, cx);
+        let projects = project_rows(&self.projects, &self.known_projects, &self.project_titles, p);
+
         vstack(0.)
             .w(px(SIDEBAR_W))
             .flex_none()
             .child(section("Reviewers", PullPicker::Reviewers, "No one", reviewers, cx))
             .child(section("Assignees", PullPicker::Assignees, "No one", assignees, cx))
             .child(section("Labels", PullPicker::Labels, "None", labels, cx))
+            .when(show_projects, |d| d.child(section("Projects", PullPicker::Projects, "None yet", projects, cx)))
     }
 
     fn commits_view(&self, cmp: &BranchComparison, cx: &App) -> AnyElement {
@@ -1720,5 +1877,31 @@ mod tests {
         assert_eq!(split_range("main..dev"), ("main".into(), "dev".into()));
         assert_eq!(split_range("feat/x"), ("".into(), "feat/x".into()));
         assert_eq!(split_range(""), ("".into(), "".into()));
+    }
+
+    #[test]
+    fn resolves_projects_and_draft_defaults() {
+        use github::projects::ProjectOwner;
+
+        let card = ProjectCard {
+            id: "PVT_1".into(),
+            number: 7,
+            title: "Launch".into(),
+            owner: ProjectOwner { kind: "Organization".into(), login: "acme".into() },
+            ..Default::default()
+        };
+        let kept = InTo { id: "PVT_2".into(), owner: "acme".into(), number: 9 };
+        let mut titles = HashMap::new();
+        let resolved =
+            resolve_projects(&["acme/7".into(), "ACME/9".into()], &[card], std::slice::from_ref(&kept), &mut titles);
+        assert_eq!(resolved, [InTo { id: "PVT_1".into(), owner: "acme".into(), number: 7 }, kept]);
+        assert_eq!(titles.get("PVT_1").map(String::as_str), Some("Launch"));
+
+        let old: IssueDraft =
+            serde_json::from_str(r#"{"title":"","body":"","labels":[],"assignees":[],"milestone":null,"kind":null}"#)
+                .unwrap();
+        assert!(old.is_empty());
+        let with_project = IssueDraft { projects: resolved, ..Default::default() };
+        assert!(!with_project.is_empty());
     }
 }

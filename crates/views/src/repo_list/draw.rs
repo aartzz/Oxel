@@ -26,6 +26,8 @@ const HEAD: f32 = 48.;
 const SIDEBAR: f32 = 256.;
 /// Narrower lists put some of the menus into one.
 const ALL_MENUS: f32 = 900.;
+/// The room that the menu for projects takes, which not everyone has.
+const PROJECTS_MENU: f32 = 96.;
 
 /// Orders, by GitHub's word for them: what is compared, then the words for down and up.
 const SORTS: [(&str, &str, [&str; 2]); 3] = [
@@ -561,23 +563,37 @@ impl RepoList {
             matches!(now, Some("closed" | "merged")),
         ));
         let (labels, people) = if self.pulls { ("Label", "Assignee") } else { ("Labels", "Assignees") };
+        let projects = hub(cx).read(cx).engine.has_scope(self.account, "project") == Some(true);
         let mut menus = vec![
             self.filter_menu(Filter::Author, "Author", cx).into_any_element(),
             self.filter_menu(Filter::Label, labels, cx).into_any_element(),
         ];
-        if room < ALL_MENUS {
-            let mut rest = vec![(Filter::Milestone, "Milestones"), (Filter::Assignee, people)];
-            rest.extend((!self.pulls).then_some((Filter::Type, "Types")));
-            menus.push(self.more_menu(rest, cx).into_any_element());
+        let project = projects.then_some((Filter::Project, "Projects"));
+        let (milestone, person) = ((Filter::Milestone, "Milestones"), (Filter::Assignee, people));
+        let kind = (!self.pulls).then_some((Filter::Type, "Types"));
+        // What doesn't fit goes into a menu of its own.
+        let (shown, rest): (Vec<_>, Vec<_>) = if room < ALL_MENUS {
+            (vec![], project.into_iter().chain([milestone, person]).chain(kind).collect())
+        } else if projects && room < ALL_MENUS + PROJECTS_MENU {
+            match kind {
+                Some(kind) => (project.into_iter().chain([person]).collect(), vec![milestone, kind]),
+                None => (project.into_iter().collect(), vec![milestone, person]),
+            }
         } else {
-            menus.push(self.filter_menu(Filter::Milestone, "Milestones", cx).into_any_element());
-            if self.pulls {
+            (project.into_iter().chain([milestone, person]).chain(kind).collect(), vec![])
+        };
+        let mut reviews = self.pulls && room >= ALL_MENUS;
+        for (filter, label) in shown {
+            if filter == Filter::Assignee && std::mem::take(&mut reviews) {
                 menus.push(self.reviews_menu(cx));
             }
-            menus.push(self.filter_menu(Filter::Assignee, people, cx).into_any_element());
-            if !self.pulls {
-                menus.push(self.filter_menu(Filter::Type, "Types", cx).into_any_element());
-            }
+            menus.push(self.filter_menu(filter, label, cx).into_any_element());
+        }
+        if reviews {
+            menus.push(self.reviews_menu(cx));
+        }
+        if !rest.is_empty() {
+            menus.push(self.more_menu(rest, cx).into_any_element());
         }
         hstack(0.)
             .flex_none()

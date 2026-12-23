@@ -541,6 +541,7 @@ fn create_saves_setting_before_announcing_outbox() {
                 body: "Details".into(),
                 draft: true,
                 reviewers: vec!["ben".into()],
+                projects: vec![],
             },
         )
         .unwrap();
@@ -591,6 +592,7 @@ fn create_422_keeps_reason_and_take_back_allows_resend() {
                 assignees: vec![],
                 milestone: None,
                 kind: None,
+                projects: vec![],
             },
         )
         .unwrap();
@@ -643,6 +645,7 @@ fn create_unknown_outcome_recovers_single_match_without_sending_twice() {
                 assignees: vec![],
                 milestone: None,
                 kind: None,
+                projects: vec![],
             },
         )
         .unwrap();
@@ -693,6 +696,7 @@ fn read_only_blocks_all_new_edits_and_creates() {
             assignees: vec![],
             milestone: None,
             kind: None,
+            projects: vec![],
         },
         Action::CreatePull {
             repo: "o/r".into(),
@@ -702,6 +706,7 @@ fn read_only_blocks_all_new_edits_and_creates() {
             body: "b".into(),
             draft: false,
             reviewers: vec![],
+            projects: vec![],
         },
     ];
     let total = actions.len();
@@ -767,6 +772,7 @@ fn demo_server_supports_wants_edits_and_creating_issue_and_pr() {
                 assignees: vec!["mona-dev".into()],
                 milestone: Some(5),
                 kind: Some("Bug".into()),
+                projects: vec![],
             },
         )
         .unwrap();
@@ -781,6 +787,7 @@ fn demo_server_supports_wants_edits_and_creating_issue_and_pr() {
                 body: "Reduces overshoot".into(),
                 draft: false,
                 reviewers: vec!["ada".into()],
+                projects: vec![],
             },
         )
         .unwrap();

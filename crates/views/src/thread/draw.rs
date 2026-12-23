@@ -1190,6 +1190,7 @@ impl Render for ThreadPage {
             .on_action(cx.listener(|this, _: &super::NextFile, _, cx| this.step_file(true, cx)))
             .on_action(cx.listener(|this, _: &super::PreviousFile, _, cx| this.step_file(false, cx)))
             .on_action(cx.listener(|this, _: &super::Leave, window, cx| {
+                this.field_edit = None;
                 this.focus.clone().focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &super::ToggleViewed, _, cx| this.view_current(cx)))

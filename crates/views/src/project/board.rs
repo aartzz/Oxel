@@ -1814,7 +1814,7 @@ mod tests {
     fn fv_choice(field_id: &str, opt_id: &str, name: &str, color: &str) -> FieldValue {
         FieldValue {
             kind: "ProjectV2ItemFieldSingleSelectValue".into(),
-            field: Some(FieldRef { id: field_id.into() }),
+            field: Some(FieldRef { id: field_id.into(), ..Default::default() }),
             option_id: Some(opt_id.into()),
             name: Some(name.into()),
             color: Some(color.into()),
@@ -1825,7 +1825,7 @@ mod tests {
     fn fv_iter(field_id: &str, iter_id: &str, title: &str, start: &str) -> FieldValue {
         FieldValue {
             kind: "ProjectV2ItemFieldIterationValue".into(),
-            field: Some(FieldRef { id: field_id.into() }),
+            field: Some(FieldRef { id: field_id.into(), ..Default::default() }),
             iteration_id: Some(iter_id.into()),
             title: Some(title.into()),
             start_date: Some(start.into()),
