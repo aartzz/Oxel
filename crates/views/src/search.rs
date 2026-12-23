@@ -12,7 +12,7 @@ use ui::{
 };
 
 use crate::{
-    Page, Route, avatar,
+    Page, Route, SettingsChanged, avatar,
     bits::{hstack, label_chip, vstack},
     hub,
 };
@@ -225,6 +225,7 @@ impl SearchView {
             _ => {}
         })
         .detach();
+        cx.subscribe(&hub, |_, _, _: &SettingsChanged, cx| cx.notify()).detach();
 
         let mut this = Self {
             account,

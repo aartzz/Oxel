@@ -497,6 +497,21 @@ impl Loader<'_> {
                     }
                 }
             }
+            // The saved pages already have these.
+            Edit::Labels { .. }
+            | Edit::Assignees { .. }
+            | Edit::Milestone { .. }
+            | Edit::Reviewers { .. }
+            | Edit::Type { .. }
+            | Edit::Lock { .. }
+            | Edit::Subscribe { .. }
+            | Edit::AddSubIssue { .. }
+            | Edit::RemoveSubIssue { .. }
+            | Edit::ChangeBase { .. }
+            | Edit::UpdateBranch { .. }
+            | Edit::DeleteBranch { .. }
+            | Edit::RestoreBranch { .. }
+            | Edit::Pin { .. } => {}
         }
     }
 }
