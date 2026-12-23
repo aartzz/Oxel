@@ -50,13 +50,41 @@ pub struct SystemVault;
 #[cfg(target_os = "macos")]
 mod system {
     use security_framework::{
-        item::{ItemClass, ItemSearchOptions, Limit},
+        item::{ItemClass, ItemSearchOptions, Limit, Reference, SearchResult},
         passwords as keychain,
     };
 
     use super::*;
 
     const NOT_FOUND: i32 = -25300;
+    /// `errSecInvalidOwnerEdit`: another program made the item.
+    const NOT_OURS: i32 = -25244;
+
+    /// The usual call deletes only what a program with the same signature made. A sign-in saved by
+    /// `oxel-login`, or by a build signed another way, has to go too, and the older call does that.
+    fn remove(service: &str, account: &str) -> Result<(), VaultError> {
+        let refused = match keychain::delete_generic_password(service, account) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.code() == NOT_FOUND => return Ok(()),
+            Err(e) => e,
+        };
+        if refused.code() == NOT_OURS {
+            let find = || {
+                let mut query = ItemSearchOptions::new();
+                query.class(ItemClass::generic_password()).service(service).account(account).load_refs(true).search()
+            };
+            for item in find().unwrap_or_default() {
+                if let SearchResult::Ref(Reference::KeychainItem(item)) = item {
+                    item.delete();
+                }
+            }
+            // It doesn't say whether it worked.
+            if find().is_err_and(|e| e.code() == NOT_FOUND) {
+                return Ok(());
+            }
+        }
+        Err(VaultError::Keychain(refused.to_string()))
+    }
 
     impl Vault for SystemVault {
         fn load(&self, account: u64) -> Result<Option<Tokens>, VaultError> {
@@ -72,10 +100,7 @@ mod system {
                 .map_err(|e| VaultError::Keychain(e.to_string()))
         }
         fn delete(&self, account: u64) -> Result<(), VaultError> {
-            match keychain::delete_generic_password(SERVICE, &account.to_string()) {
-                Err(e) if e.code() != NOT_FOUND => Err(VaultError::Keychain(e.to_string())),
-                _ => Ok(()),
-            }
+            remove(SERVICE, &account.to_string())
         }
         fn accounts(&self) -> Result<Vec<u64>, VaultError> {
             let found = ItemSearchOptions::new()
@@ -91,6 +116,35 @@ mod system {
                 Err(e) if e.code() == NOT_FOUND => Ok(vec![]),
                 Err(e) => Err(VaultError::Keychain(e.to_string())),
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::process::Command;
+
+        use super::*;
+
+        /// Run by hand with `cargo test -p github -- --ignored`. It uses the login Keychain, with
+        /// an item of its own.
+        #[test]
+        #[ignore = "uses the login Keychain"]
+        fn deletes_an_item_that_another_program_made() {
+            let (service, account) = ("dev.oxel.test", "made-elsewhere");
+            let made = Command::new("/usr/bin/security")
+                .args(["add-generic-password", "-U", "-s", service, "-a", account, "-w", "dummy"])
+                .status()
+                .unwrap();
+            assert!(made.success());
+            let refused = keychain::delete_generic_password(service, account).unwrap_err();
+            assert_eq!(refused.code(), NOT_OURS);
+            remove(service, account).unwrap();
+            remove(service, account).unwrap();
+            let left = Command::new("/usr/bin/security")
+                .args(["find-generic-password", "-s", service, "-a", account])
+                .output()
+                .unwrap();
+            assert!(!left.status.success());
         }
     }
 }

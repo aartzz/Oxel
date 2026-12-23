@@ -7,7 +7,7 @@ use std::{
 
 use github::{
     auth::{Tokens, now},
-    vault::{MemoryVault, Vault},
+    vault::{MemoryVault, Vault, VaultError},
 };
 use serde_json::{Value, json};
 use store::{Change, ItemState, OutboxState, Store};
@@ -281,6 +281,38 @@ fn the_token_never_goes_to_another_server() {
     engine.want(1, Want::rest(&wrong), Priority::Now, 0);
     until("the refusal", || engine.page_state(1, &wrong).error.is_some());
     assert!(other.requests().is_empty());
+}
+
+/// A Keychain that won't let go of anything.
+struct Stubborn(Arc<MemoryVault>);
+
+impl Vault for Stubborn {
+    fn load(&self, account: u64) -> Result<Option<Tokens>, VaultError> {
+        self.0.load(account)
+    }
+    fn save(&self, account: u64, tokens: &Tokens) -> Result<(), VaultError> {
+        self.0.save(account, tokens)
+    }
+    fn delete(&self, _: u64) -> Result<(), VaultError> {
+        Err(VaultError::Keychain("not yours".into()))
+    }
+    fn accounts(&self) -> Result<Vec<u64>, VaultError> {
+        self.0.accounts()
+    }
+}
+
+#[test]
+fn a_failed_sign_out_says_so_and_keeps_the_account() {
+    let world = World::signed_in();
+    let store = world.store();
+    let mut config = Config::new(world.dir.path().into());
+    (config.web, config.api) = (world.github.url(), world.github.url());
+    let engine = Arc::new(Engine::start(store.clone(), Arc::new(Stubborn(world.vault.clone())), config));
+    until("the account", || !store.accounts().unwrap().is_empty());
+    engine.sign_out(1);
+    let why = "the Keychain refused: not yours".to_string();
+    until("the reason", || engine.status(1).health == Health::StillSignedIn(why.clone()));
+    assert_eq!(store.accounts().unwrap().len(), 1);
 }
 
 #[test]

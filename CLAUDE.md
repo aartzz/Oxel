@@ -49,6 +49,8 @@ Zed's GPL crates may be reused with credit.
   says whether it's there, and `SignInAgain` opens the sign-in.
 - Tokens last 8 hours. Renewing needs no secret but **ends the old token at once**, so
   one place renews, and saves the new token to the Keychain before anything uses it.
+- macOS lets only the program that made a Keychain item delete it (error -25244), unless the
+  older call is used. `vault.rs` does that, and signing in again makes the item anew.
 - `spikes/login_check.py` is a working example of the flow. Never print tokens.
 - Not seen yet: what an organization that blocks Oxel answers, for reading or
   commenting. Planned fallback: the user's `gh` login.

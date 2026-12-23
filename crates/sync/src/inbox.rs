@@ -49,6 +49,8 @@ impl Inner {
             self.set_status(account, |s| {
                 s.syncing = false;
                 match &result {
+                    // Signing out failed while this ran. That matters more.
+                    _ if matches!(s.health, Health::StillSignedIn(_)) => {}
                     Ok(_) => (s.health, s.synced_at) = (Health::Fine, Some(now())),
                     Err(e) => s.health = e.into(),
                 }

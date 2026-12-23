@@ -73,6 +73,8 @@ pub enum Health {
         until: u64,
     },
     SignedOut,
+    /// Signing out failed, and why. Nothing is asked for until it works or Oxel restarts.
+    StillSignedIn(String),
     Trouble(String),
 }
 
@@ -226,7 +228,7 @@ impl Engine {
             inner.forget_images(account);
             match result {
                 Ok(()) => drop(inner.state().accounts.remove(&account)),
-                Err(e) => inner.set_status(account, |s| s.health = Health::Trouble(e)),
+                Err(e) => inner.set_status(account, |s| s.health = Health::StillSignedIn(e)),
             }
         });
     }
@@ -343,6 +345,8 @@ impl Inner {
             }
         };
         let user = auth.user(&tokens, &self.config.api).map_err(|e| e.to_string())?;
+        // A new item belongs to this build. An old one keeps whoever made it as its owner.
+        let _ = self.vault.delete(user.id);
         self.vault.save(user.id, &tokens).map_err(|e| e.to_string())?;
         self.store.save_account(&user).map_err(|e| e.to_string())?;
         Ok(Some(user))

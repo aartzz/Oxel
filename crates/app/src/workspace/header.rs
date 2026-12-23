@@ -75,6 +75,7 @@ impl Workspace {
                     format!("GitHub's hourly limit is used up. Back in {minutes} min")
                 }
                 Health::SignedOut => format!("{} is signed out. Sign in again from the account menu", a.login),
+                Health::StillSignedIn(why) => format!("Couldn't sign out of {}: {why}", a.login),
                 Health::Trouble(why) => format!("Couldn't sync: {why}"),
             };
             Some((Octicon::Alert, p.fg_attention, text))
