@@ -206,6 +206,31 @@ impl Palette {
         groups.extend(if named { [acts, items] } else { [items, acts] });
         groups.push(("Local repositories".into(), clones));
         groups.push(("Repositories".into(), repos));
+        // What isn't cached can still be on GitHub.
+        let text = text.trim();
+        if !text.is_empty() && !groups.iter().any(|(name, _)| name == "Go to") {
+            let pulls = format!("Pull requests that match “{text}”");
+            let issues = format!("Issues that match “{text}”");
+            let code = format!("Code that contains “{text}”");
+            // These pages say it themselves.
+            let kinds = ["is:pr", "is:issue"];
+            let rest: Vec<_> = text.split_whitespace().filter(|w| !kinds.contains(w)).collect();
+            let rest = rest.join(" ");
+            let mut rows = vec![
+                (Octicon::GitPullRequest, pulls, Route::Pulls(rest.clone())),
+                (Octicon::IssueOpened, issues, Route::Issues(rest)),
+                (Octicon::Code, code, Route::CodeSearch { repo: None, query: text.into() }),
+            ];
+            let has = |word: &str| words.iter().any(|w| w == word);
+            rows.retain(|(.., route)| match route {
+                Route::Pulls(_) => !has("is:issue"),
+                Route::Issues(_) => !has("is:pr"),
+                _ => !has("is:issue") && !has("is:pr"),
+            });
+            let rows = rows.into_iter();
+            let rows = rows.map(|(icon, text, to)| (row(icon, p.fg_muted, text.into(), "".into()), Pick::Go(to)));
+            groups.push(("Search GitHub".into(), rows.collect()));
+        }
         groups.retain(|(_, rows): &(SharedString, Vec<_>)| !rows.is_empty());
         self.groups = groups;
         cx.notify();

@@ -21,7 +21,21 @@ use crate::{
 
 gpui_kit::actions!(
     inbox,
-    [Next, Previous, OpenThread, Done, MarkRead, Save, Unsubscribe, Snooze, Check, CheckAll, Search, Refresh]
+    [
+        Next,
+        Previous,
+        OpenThread,
+        Done,
+        MarkRead,
+        Save,
+        Unsubscribe,
+        Snooze,
+        UndoSnooze,
+        Check,
+        CheckAll,
+        Search,
+        Refresh
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -38,6 +52,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("s", Save, list),
         KeyBinding::new("shift-m", Unsubscribe, list),
         KeyBinding::new("h", Snooze, list),
+        KeyBinding::new("z", UndoSnooze, list),
         KeyBinding::new("x", Check, list),
         KeyBinding::new("cmd-a", CheckAll, list),
         KeyBinding::new("/", Search, list),
@@ -227,6 +242,16 @@ pub struct InboxView {
     checked: HashSet<Id>,
     list: ListState,
     focus: FocusHandle,
+    snoozed: Option<Snoozed>,
+}
+
+/// What was just snoozed, so that it can be taken back.
+struct Snoozed {
+    text: SharedString,
+    /// Until when each was snoozed before.
+    before: Vec<(Id, Option<u64>)>,
+    /// Takes the offer away again.
+    _timer: Task<()>,
 }
 
 impl InboxView {
@@ -273,6 +298,7 @@ impl InboxView {
             checked: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
+            snoozed: None,
         };
         this.reload(cx);
         this
@@ -409,18 +435,19 @@ impl InboxView {
         self.checked.clear();
     }
 
+    /// Lands on a neighbor of threads that are about to leave the list, so the same key can be
+    /// pressed again.
+    fn step_off(&mut self, threads: &[Thread]) {
+        let Some(at) = self.selected_position() else { return };
+        let stays = |t: &&Thread| !threads.iter().any(|gone| gone.account == t.account && gone.id == t.id);
+        let shown: Vec<&Thread> = self.shown().map(|(_, t)| t).collect();
+        let (above, below) = shown.split_at(at);
+        let next = below.iter().copied().find(stays).or(above.iter().rev().copied().find(stays));
+        self.selected = next.map(|t| (t.account, t.id.clone()));
+    }
+
     fn mark_done(&mut self, threads: &[Thread], cx: &mut Context<Self>) {
-        // Land on the next thread, so `e` can be pressed again.
-        if let Some(at) = self.selected_position() {
-            let rest: Vec<Id> = self
-                .shown()
-                .skip(at)
-                .map(|(_, t)| (t.account, t.id.clone()))
-                .filter(|id| !threads.iter().any(|t| t.account == id.0 && t.id == id.1))
-                .take(1)
-                .collect();
-            self.selected = rest.into_iter().next();
-        }
+        self.step_off(threads);
         self.act(threads, |t| Some(Action::MarkDone { thread: t.id.clone() }), cx);
     }
 
@@ -436,11 +463,66 @@ impl InboxView {
     }
 
     fn snooze(&mut self, threads: &[Thread], until: Option<i64>, cx: &mut Context<Self>) {
+        if threads.is_empty() {
+            return;
+        }
+        self.step_off(threads);
         let store = hub(cx).read(cx).store.clone();
         for t in threads {
             let _ = store.snooze(t.account, &t.id, until.map(|t| t as u64));
         }
         self.checked.clear();
+        self.snoozed = until.map(|at| {
+            let when = time::until(at, time::now(), time::local_offset());
+            let text = match threads {
+                [_] => format!("Snoozed until {when}"),
+                _ => format!("{} threads snoozed until {when}", threads.len()),
+            };
+            let timer = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(8)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.snoozed = None;
+                    cx.notify();
+                });
+            });
+            let before = threads.iter().map(|t| ((t.account, t.id.clone()), t.snoozed_until)).collect();
+            Snoozed { text: text.into(), before, _timer: timer }
+        });
+        cx.notify();
+    }
+
+    fn undo_snooze(&mut self, cx: &mut Context<Self>) {
+        let Some(snoozed) = self.snoozed.take() else { return };
+        let store = hub(cx).read(cx).store.clone();
+        for ((account, id), until) in &snoozed.before {
+            let _ = store.snooze(*account, id, *until);
+        }
+        self.selected = snoozed.before.into_iter().next().map(|(id, _)| id);
+        cx.notify();
+    }
+
+    /// Says what was snoozed, for a moment.
+    fn snoozed_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let p = cx.palette();
+        let text = self.snoozed.as_ref()?.text.clone();
+        let undo = Button::new("undo-snooze").small().label("Undo").tooltip("Undo (z)");
+        let note = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color(p.overlay_border))
+            .bg(color(p.overlay_bg))
+            .shadow_lg()
+            .occlude()
+            .child(octicon(Octicon::Clock, p.fg_muted))
+            .child(text)
+            .child(undo.on_click(cx.listener(|this, _, _, cx| this.undo_snooze(cx))));
+        Some(div().absolute().bottom(px(20.)).w_full().flex().justify_center().child(note))
     }
 
     /// The times a thread can be put off until.
@@ -1072,6 +1154,7 @@ impl Render for InboxView {
                                 let at = time::next_morning(time::now(), time::local_offset(), false);
                                 this.snooze(&threads, Some(at), cx);
                             }))
+                            .on_action(cx.listener(|this, _: &UndoSnooze, _, cx| this.undo_snooze(cx)))
                             .on_action(cx.listener(|this, _: &Check, _, cx| {
                                 if let Some(id) = this.selected.clone() {
                                     this.toggle_check(id, cx);
@@ -1089,7 +1172,8 @@ impl Render for InboxView {
                                 } else {
                                     d.child(rows).child(Scrollbar::vertical(&self.list))
                                 }
-                            }),
+                            })
+                            .children(self.snoozed_note(cx)),
                     ),
             )
     }
