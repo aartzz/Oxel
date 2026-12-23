@@ -13,7 +13,10 @@ mod title;
 use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use github::{
-    code::{BranchSummary, ContentEntry, EntryCommit, GitTree, Languages, Release, TagItem, parse_folder_commits},
+    code::{
+        BranchSummary, ContentEntry, EntryCommit, GitTree, Languages, Release, TagItem, parse_commit_count,
+        parse_folder_commits,
+    },
     models::{CommitItem, Repository},
 };
 use gpui_kit::{prelude::*, *};
@@ -100,6 +103,28 @@ pub fn format_count(n: u64) -> String {
         format!("{:.1}k", n as f64 / 1_000.0)
     } else {
         n.to_string()
+    }
+}
+
+/// A number in full, as in "12,851".
+pub fn with_commas(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// What the button to the history says. As on github.com, only a repository's front page has the count.
+fn history_label(commits: Option<u64>) -> String {
+    match commits {
+        Some(1) => "1 Commit".into(),
+        Some(n) => format!("{} Commits", with_commas(n)),
+        None => "History".into(),
     }
 }
 
@@ -332,6 +357,8 @@ pub struct CodePage {
     entries: Vec<FolderRow>,
     entry_commits: Vec<Option<EntryCommit>>,
     latest_commit: Option<CommitItem>,
+    /// Commits up to `rev`. Only known at the top of the repository.
+    commit_count: Option<u64>,
     readme_blocks: Vec<Block>,
     folds: HashSet<Fold>,
     languages: Languages,
@@ -420,6 +447,7 @@ impl CodePage {
             entries: vec![],
             entry_commits: vec![],
             latest_commit: None,
+            commit_count: None,
             readme_blocks: vec![],
             folds: HashSet::new(),
             languages: Languages::new(),
@@ -474,6 +502,7 @@ impl CodePage {
             self.want(wants::contents(&self.repo, &rev, &self.path), max_age, cx);
         }
         if self.path.is_empty() {
+            self.want(wants::commit_count(&self.repo, &rev), max_age, cx);
             self.want(wants::readme(&self.repo, &rev), max_age, cx);
             self.want(wants::languages(&self.repo), FRESH, cx);
             self.want(wants::releases(&self.repo), FRESH, cx);
@@ -488,6 +517,7 @@ impl CodePage {
         self.entries.clear();
         self.entry_commits.clear();
         self.latest_commit = None;
+        self.commit_count = None;
         // Another place starts at its top.
         self.rows.clear();
         self.selected = None;
@@ -601,8 +631,12 @@ impl CodePage {
             }
         }
 
-        // Repo home extras: README, languages, latest release.
+        // Repo home extras: commit count, README, languages, latest release.
         if self.path.is_empty() {
+            let count_key = wants::commit_count(&self.repo, &rev).key();
+            if let Ok(Some(answer)) = store.page_as::<serde_json::Value>(self.account, &count_key) {
+                self.commit_count = parse_commit_count(&answer);
+            }
             let readme_key = wants::readme(&self.repo, &rev).key();
             if let Ok(Some(saved)) = store.page(self.account, &readme_key) {
                 self.readme_blocks = render::html::parse(&saved.body);
@@ -1071,12 +1105,15 @@ impl CodePage {
         let history = Route::Commits { repo: self.repo.clone(), rev: self.effective_rev(), path: self.path.clone() };
         let message = div().id("latest-commit-msg").aria_label(c.title().to_string()).flex_1().min_w_0().truncate();
         let small = || div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted));
-        let history = Button::new("folder-history").small().ghost().icon(Octicon::History).label("History").on_click(
-            move |e, _, cx| {
+        let history = Button::new("folder-history")
+            .small()
+            .ghost()
+            .icon(Octicon::History)
+            .label(history_label(self.commit_count))
+            .on_click(move |e, _, cx| {
                 let r = history.clone();
                 hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-            },
-        );
+            });
         hstack(8.)
             .w_full()
             .h(px(54.))
@@ -1520,6 +1557,15 @@ mod tests {
         let src = build_folder_entries(&tree, "src");
         assert_eq!(src.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["net", "main.rs"]);
         assert!(src[0].is_dir);
+    }
+
+    #[test]
+    fn history_button_counts_commits() {
+        assert_eq!(history_label(None), "History");
+        assert_eq!(history_label(Some(1)), "1 Commit");
+        assert_eq!(history_label(Some(999)), "999 Commits");
+        assert_eq!(history_label(Some(12_851)), "12,851 Commits");
+        assert_eq!(history_label(Some(1_528_142)), "1,528,142 Commits");
     }
 
     #[test]

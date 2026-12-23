@@ -426,6 +426,11 @@ pub fn parse_folder_commits(data: &serde_json::Value, count: usize) -> Vec<Optio
         .collect()
 }
 
+/// The number in the answer to the commit count query. `None` if the branch or tag isn't there.
+pub fn parse_commit_count(data: &serde_json::Value) -> Option<u64> {
+    data.pointer("/repository/object/history/totalCount")?.as_u64()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,6 +508,14 @@ mod tests {
         let entries = parse_folder_commits(&val, 2);
         assert_eq!(entries[0].as_ref().unwrap().message_headline, "First");
         assert!(entries[1].is_none());
+    }
+
+    #[test]
+    fn parses_commit_count() {
+        let found = serde_json::json!({"repository": {"object": {"history": {"totalCount": 12851}}}});
+        assert_eq!(parse_commit_count(&found), Some(12851));
+        let missing = serde_json::json!({"repository": {"object": null}});
+        assert_eq!(parse_commit_count(&missing), None);
     }
 
     #[test]

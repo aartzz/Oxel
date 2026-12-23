@@ -96,6 +96,21 @@ pub fn folder_commits(repo: &str, rev: &str, paths: &[String]) -> Want {
     Want::Graph { name: "FolderCommits".into(), query, variables: serde_json::Value::Object(vars).to_string() }
 }
 
+const COMMIT_COUNT_GQL: &str = "\
+query CommitCount($owner: String!, $name: String!, $expr: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $expr) { ... on Commit { history { totalCount } } }
+  }
+}";
+
+/// How many commits lead up to `rev`. On its own, because GitHub takes seconds to count a huge repository.
+pub fn commit_count(repo: &str, rev: &str) -> Want {
+    let (owner, name) = split_repo(repo);
+    let expr = if rev.is_empty() { "HEAD" } else { rev };
+    let variables = serde_json::json!({ "owner": owner, "name": name, "expr": expr }).to_string();
+    Want::Graph { name: "CommitCount".into(), query: COMMIT_COUNT_GQL.into(), variables }
+}
+
 /// Paged commits list, optionally filtered by `rev` and `path`.
 pub fn commits(repo: &str, rev: &str, path: &str, page: u64) -> Want {
     let mut url = format!("/repos/{repo}/commits?per_page=30&page={page}");

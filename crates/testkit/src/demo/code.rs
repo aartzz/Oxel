@@ -717,6 +717,10 @@ pub fn handle_graphql(code: &DemoCode, query: &str, vars: &Value) -> Option<(u16
         }
         return Some((200, json!({"data": {"repository": {"object": Value::Object(obj)}}})));
     }
+    if query.contains("CommitCount") {
+        let count = code.commits.len();
+        return Some((200, json!({"data": {"repository": {"object": {"history": {"totalCount": count}}}}})));
+    }
     if query.contains("RepoBranches") {
         let owner = vars["owner"].as_str().unwrap_or("acme");
         let name = vars["name"].as_str().unwrap_or("rocket");
