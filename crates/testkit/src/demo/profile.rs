@@ -235,6 +235,7 @@ pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Va
         "Followers" => json!({"user": {"followers": list(others())}}),
         "Following" => json!({"user": {"following": list(others())}}),
         "Members" => json!({"organization": {"membersWithRole": list(others())}}),
+        "MyForks" => return Some((200, super::repos::my_forks(st))),
         "RepoHead" => {
             let full = format!("{}/{}", vars["owner"].as_str()?, vars["name"].as_str()?);
             let repo = st.repos.get(&full)?;
@@ -242,7 +243,9 @@ pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Va
             let starred = st.starred.contains(&full);
             json!({"repository": {
                 "nameWithOwner": full,
-                "isPrivate": repo["private"], "isArchived": repo["archived"], "isFork": false, "parent": null,
+                "isPrivate": repo["private"], "isArchived": repo["archived"], "isFork": repo["fork"], "parent": repo["parent"]["full_name"].as_str().map(|p| json!({"nameWithOwner": p})),
+                "isTemplate": repo["is_template"] == true, "isEmpty": super::repos::is_empty(st, &full),
+                "defaultBranchRef": {"name": repo["default_branch"]},
                 "viewerHasStarred": starred,
                 "viewerSubscription": st.watching.get(&full).map_or("UNSUBSCRIBED", String::as_str),
                 "stargazerCount": repo["stargazers_count"].as_u64().unwrap_or(0) + u64::from(starred),

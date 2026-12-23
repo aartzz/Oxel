@@ -62,6 +62,14 @@ pub fn my_orgs() -> Want {
     Want::rest("/user/orgs?per_page=100")
 }
 
+/// The user's own forks and what they are forks of. A repository's list of forks can't be asked for
+/// only the user's: GitHub ignores `ownerAffiliations` there.
+pub fn my_forks() -> Want {
+    let query = "query MyForks { viewer { repositories(isFork: true, ownerAffiliations: [OWNER], first: 100, \
+                 orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { nameWithOwner parent { nameWithOwner } } } } }";
+    Want::Graph { name: "MyForks".into(), query: query.into(), variables: "{}".into() }
+}
+
 pub const FORKS_PER_PAGE: usize = 50;
 
 /// `sort` is `newest`, `oldest`, `stargazers` or `watchers`.

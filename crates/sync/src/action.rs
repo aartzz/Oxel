@@ -899,7 +899,7 @@ impl Action {
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
             Self::CreateRepo(_) => vec![profile::my_repos()],
-            Self::Fork(new) => vec![profile::my_repos(), profile::repo_head(&new.from)],
+            Self::Fork(new) => vec![profile::my_repos(), repos::my_forks(), profile::repo_head(&new.from)],
             Self::SyncFork { repo, upstream, branch } => repos::touched_by_sync(repo, upstream, branch),
             _ => vec![],
         }

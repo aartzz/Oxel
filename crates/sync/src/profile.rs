@@ -16,6 +16,7 @@ const REPO_HEAD: &str = "\
 query RepoHead($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     nameWithOwner isPrivate isArchived isFork parent { nameWithOwner }
+    isTemplate isEmpty defaultBranchRef { name }
     viewerHasStarred viewerSubscription stargazerCount forkCount watchers { totalCount }
     issues(states: [OPEN]) { totalCount }
     pullRequests(states: [OPEN]) { totalCount }

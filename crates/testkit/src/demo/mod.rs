@@ -4,6 +4,7 @@ mod data;
 mod lists;
 mod profile;
 mod projects;
+mod repos;
 
 pub use data::now_iso;
 
@@ -33,6 +34,7 @@ pub struct DemoState {
     pub(crate) code: code::DemoCode,
     pub(crate) actions: actions::DemoActions,
     pub(crate) projects: projects::DemoProjects,
+    pub(crate) new_repos: repos::DemoRepos,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
     pub(crate) starred: HashSet<String>,
@@ -110,7 +112,9 @@ pub fn start_on(port: u16) -> FakeGitHub {
 pub fn install(gh: &FakeGitHub) {
     gh.add_user_with_token(1, "mona-dev", "demo-1");
     gh.add_user_with_token(2, "sam-work", "demo-2");
-    let state = Arc::new(Mutex::new(data::build_state()));
+    let mut state = data::build_state();
+    repos::add_repos(&mut state);
+    let state = Arc::new(Mutex::new(state));
     gh.on_any(move |rec| handle_request(&state, rec));
 }
 
@@ -134,6 +138,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
     let segs: Vec<&str> = base.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
 
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
+        return Some(answer);
+    }
+    if let Some(answer) = repos::handle(&mut st, rec.method.as_str(), &segs, &rec.body) {
         return Some(answer);
     }
     if let Some(answer) = profile::handle_rest(&mut st, rec.method.as_str(), &segs, &rec.body) {
@@ -335,6 +342,11 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("PUT", ["repos", "acme", "rocket", "contents", rest @ ..]) => {
             let path = rest.iter().map(|s| pct_decode_lossy(s)).collect::<Vec<_>>().join("/");
             put_file(&mut st, &path, &user, &rec.body)
+        }
+        ("GET", ["repos", owner, name, ..]) if repos::code_of(&st, &format!("{owner}/{name}")).is_some() => {
+            let mut segs = segs.clone();
+            (segs[1], segs[2]) = ("acme", "rocket");
+            code::handle_rest(&st.code, &segs, query, rec.accept.as_deref())
         }
         ("GET", _) => code::handle_rest(&st.code, &segs, query, rec.accept.as_deref()),
         _ => None,
