@@ -1,3 +1,4 @@
+mod code;
 mod data;
 
 use crate::{FakeGitHub, Recorded};
@@ -14,6 +15,7 @@ pub struct DemoState {
     pub(crate) issues: HashMap<(String, u64), IssueData>,
     pub(crate) notifications: HashMap<u64, Vec<Value>>,
     pub(crate) inbox_items: HashMap<(String, u64), Value>,
+    pub(crate) code: code::DemoCode,
 }
 
 pub(crate) struct IssueData {
@@ -200,6 +202,7 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("POST", ["repos", owner, name, "pulls", "comments", cid, "reactions"]) => {
             post_comment_reaction(&mut st, &format!("{owner}/{name}"), cid.parse().ok()?, true, &user, &rec.body)
         }
+        ("GET", _) => code::handle_rest(&st.code, &segs, query, rec.accept.as_deref()),
         _ => None,
     }
 }
@@ -286,7 +289,7 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
         let key = if draft { "convertPullRequestToDraft" } else { "markPullRequestReadyForReview" };
         return Some((200, json!({"data": {key: {"pullRequest": {"id": pr_id, "isDraft": draft}}}})));
     }
-    None
+    code::handle_graphql(&st.code, query, &vars)
 }
 
 fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
@@ -787,5 +790,47 @@ mod tests {
         let gql_val: Value = serde_json::from_str(&gql.body_mut().read_to_string().unwrap()).unwrap();
         assert_eq!(gql_val["data"]["r0"]["item"]["__typename"], "PullRequest");
         assert_eq!(gql_val["data"]["r0"]["item"]["state"], "OPEN");
+    }
+
+    #[test]
+    fn demo_code_browsing_endpoints() {
+        let gh = start_on(0);
+        let a = agent();
+        let base = gh.url();
+
+        let (s, tree) = get_json(&a, &format!("{base}/repos/acme/rocket/git/trees/main?recursive=1"), "demo-1");
+        assert_eq!(s, 200);
+        assert!(tree["tree"].as_array().unwrap().len() >= 30);
+
+        let mut raw = a
+            .get(format!("{base}/repos/acme/rocket/contents/src/telemetry/generated_table.rs?ref=main"))
+            .header("Authorization", "Bearer demo-1")
+            .header("Accept", "application/vnd.github.raw+json")
+            .call()
+            .unwrap();
+        assert_eq!(raw.status(), 200);
+        let text = raw.body_mut().read_to_string().unwrap();
+        assert_eq!(text.lines().count(), 3000);
+
+        let mut readme = a
+            .get(format!("{base}/repos/acme/rocket/readme"))
+            .header("Authorization", "Bearer demo-1")
+            .header("Accept", "application/vnd.github.html+json")
+            .call()
+            .unwrap();
+        assert_eq!(readme.status(), 200);
+        assert!(readme.body_mut().read_to_string().unwrap().contains("<table>"));
+
+        let (s, langs) = get_json(&a, &format!("{base}/repos/acme/rocket/languages"), "demo-1");
+        assert_eq!(s, 200);
+        assert!(langs["Rust"].as_u64().unwrap() > 0);
+
+        let (s, rels) = get_json(&a, &format!("{base}/repos/acme/rocket/releases"), "demo-1");
+        assert_eq!(s, 200);
+        assert_eq!(rels.as_array().unwrap().len(), 2);
+
+        let (s, search) = get_json(&a, &format!("{base}/search/code?q=repo:acme/rocket+PidController"), "demo-1");
+        assert_eq!(s, 200);
+        assert!(search["total_count"].as_u64().unwrap() >= 1);
     }
 }

@@ -1,0 +1,600 @@
+//! Invented code-browsing demo data and endpoints for `acme/rocket`.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use super::data::{days_ago, hours_ago, mins_ago, user};
+
+pub struct DemoBranch {
+    pub name: &'static str,
+    pub sha: &'static str,
+    pub ahead: u64,
+    pub behind: u64,
+    pub protected: bool,
+    pub pr: Option<u64>,
+}
+
+pub struct DemoCode {
+    pub files: BTreeMap<String, String>,
+    pub commits: Vec<Value>,
+    pub commit_details: BTreeMap<String, Value>,
+    pub branches: Vec<DemoBranch>,
+    pub tags: Vec<(&'static str, &'static str)>,
+    pub releases: Vec<Value>,
+}
+
+const SHA_HEAD: &str = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+const SHA_PREV: &str = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3";
+const SHA_OLD: &str = "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4";
+const SHA_FEAT: &str = "d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5";
+const SHA_STALE: &str = "e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6";
+
+pub fn build_code() -> DemoCode {
+    let mut files = BTreeMap::new();
+
+    files.insert(
+        "README.md".into(),
+        "# Acme Rocket\n\nHigh-thrust propulsion control and flight telemetry written in Rust.\n\n## Modules\n\n| Module | Purpose |\n|---|---|\n| `guidance` | PID loops, gimbal actuation, Kalman filter |\n| `telemetry` | Packet framing and ring buffers |\n| `propulsion` | Valve sequencing and igniter checks |\n\n```rust\nuse rocket::guidance::PidController;\nlet mut pid = PidController::new(1.2, 0.05, 0.3);\nlet cmd = pid.step(0.0, 0.12, 0.01);\n```\n".into(),
+    );
+    files.insert(
+        "Cargo.toml".into(),
+        "[package]\nname = \"acme-rocket\"\nversion = \"1.4.0\"\nedition = \"2024\"\n\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n".into(),
+    );
+    files.insert("LICENSE".into(), "MIT License\n\nCopyright (c) 2026 Acme Spaceworks\n".into());
+    files.insert(".gitignore".into(), "/target\n*.log\n".into());
+
+    files.insert(
+        "src/lib.rs".into(),
+        "//! Core flight software for Acme Rocket.\n\npub mod config;\npub mod error;\npub mod guidance;\npub mod propulsion;\npub mod telemetry;\n\npub fn version() -> &'static str {\n    \"1.4.0\"\n}\n".into(),
+    );
+    files.insert(
+        "src/main.rs".into(),
+        "fn main() {\n    let cfg = rocket::config::FlightConfig::default();\n    println!(\"Acme Rocket {} armed (max_g={})\", rocket::version(), cfg.max_g);\n}\n".into(),
+    );
+    files.insert(
+        "src/config.rs".into(),
+        "#[derive(Debug, Clone)]\npub struct FlightConfig {\n    pub max_g: f64,\n    pub sample_hz: u32,\n}\n\nimpl Default for FlightConfig {\n    fn default() -> Self {\n        Self { max_g: 4.5, sample_hz: 200 }\n    }\n}\n".into(),
+    );
+    files.insert(
+        "src/error.rs".into(),
+        "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum FlightError {\n    SensorTimeout,\n    ValveStuck(&'static str),\n    TelemetryOverflow,\n}\n".into(),
+    );
+    files.insert(
+        "src/guidance/mod.rs".into(),
+        "pub mod gimbal;\npub mod kalman;\npub mod pid;\npub mod thrust;\n".into(),
+    );
+    files.insert(
+        "src/guidance/pid.rs".into(),
+        "/// Proportional-Integral-Derivative loop for attitude control.\npub struct PidController {\n    kp: f64,\n    ki: f64,\n    kd: f64,\n    integral: f64,\n    last_error: f64,\n}\n\nimpl PidController {\n    pub fn new(kp: f64, ki: f64, kd: f64) -> Self {\n        Self { kp, ki, kd, integral: 0.0, last_error: 0.0 }\n    }\n\n    pub fn step(&mut self, target: f64, measured: f64, dt: f64) -> f64 {\n        let error = target - measured;\n        self.integral += error * dt;\n        let deriv = if dt > 0.0 { (error - self.last_error) / dt } else { 0.0 };\n        self.last_error = error;\n        self.kp * error + self.ki * self.integral + self.kd * deriv\n    }\n}\n".into(),
+    );
+    files.insert(
+        "src/guidance/thrust.rs".into(),
+        "pub fn throttle_curve(altitude_m: f64) -> f64 {\n    if altitude_m < 12_000.0 { 1.0 } else { 0.72 }\n}\n"
+            .into(),
+    );
+    files.insert(
+        "src/guidance/gimbal.rs".into(),
+        "pub const MAX_DEFLECTION_DEG: f64 = 7.5;\n\npub fn clamp_angle(deg: f64) -> f64 {\n    deg.clamp(-MAX_DEFLECTION_DEG, MAX_DEFLECTION_DEG)\n}\n".into(),
+    );
+    files.insert(
+        "src/guidance/kalman.rs".into(),
+        "pub struct Kalman1D {\n    pub estimate: f64,\n    pub variance: f64,\n}\n\nimpl Kalman1D {\n    pub fn update(&mut self, measurement: f64, noise: f64) -> f64 {\n        let gain = self.variance / (self.variance + noise);\n        self.estimate += gain * (measurement - self.estimate);\n        self.variance *= 1.0 - gain;\n        self.estimate\n    }\n}\n".into(),
+    );
+    files.insert(
+        "src/telemetry/mod.rs".into(),
+        "pub mod generated_table;\npub mod packet;\npub mod ring;\npub mod stream;\n".into(),
+    );
+    files.insert(
+        "src/telemetry/stream.rs".into(),
+        "pub struct StreamStats {\n    pub frames_sent: u64,\n    pub dropped: u64,\n}\n".into(),
+    );
+    files.insert(
+        "src/telemetry/packet.rs".into(),
+        "pub struct Frame {\n    pub seq: u32,\n    pub channel: u8,\n    pub payload: [u8; 16],\n}\n".into(),
+    );
+    files.insert(
+        "src/telemetry/ring.rs".into(),
+        "pub struct Ring<T, const N: usize> {\n    buf: Vec<T>,\n}\n\nimpl<T, const N: usize> Ring<T, N> {\n    pub fn new() -> Self { Self { buf: Vec::with_capacity(N) } }\n}\n".into(),
+    );
+
+    // 3,000-line generated lookup table for scrolling performance testing.
+    let mut big = String::with_capacity(140_000);
+    big.push_str("// Auto-generated atmospheric pressure table (3,000 lines).\n");
+    big.push_str("pub const PRESSURE_PA: &[f64] = &[\n");
+    for i in 0..2997 {
+        let p = 101_325.0 * (-((i as f64) * 10.0) / 8500.0).exp();
+        big.push_str(&format!("    {p:.4}, // altitude {} m\n", i * 10));
+    }
+    big.push_str("];\n");
+    files.insert("src/telemetry/generated_table.rs".into(), big);
+
+    files.insert("src/propulsion/mod.rs".into(), "pub mod igniter;\npub mod sensor;\npub mod valve;\n".into());
+    files.insert("src/propulsion/valve.rs".into(), "pub enum ValveState { Closed, Primed, Open }\n".into());
+    files.insert(
+        "src/propulsion/igniter.rs".into(),
+        "pub fn armed(voltage_v: f32) -> bool { voltage_v >= 24.0 }\n".into(),
+    );
+    files.insert(
+        "src/propulsion/sensor.rs".into(),
+        "pub struct ChamberReading { pub temp_k: f32, pub bar: f32 }\n".into(),
+    );
+
+    files.insert(
+        "docs/architecture.md".into(),
+        "# Guidance Architecture\n\nOverview of control loops and update rates.\n\n| Subsystem | Rate | Owner |\n|---|---|---|\n| Gimbal PID | 200 Hz | mona-dev |\n| Telemetry | 50 Hz | ada |\n| Propulsion | 100 Hz | priya-ops |\n\n```rust\nlet angle = clamp_angle(pid.step(0.0, pitch, 0.005));\n```\n".into(),
+    );
+    files.insert(
+        "docs/flight-plan.md".into(),
+        "# Flight Plan\n\n1. Pre-flight check\n2. Ignition\n3. Max-Q throttle\n4. Stage separation\n".into(),
+    );
+    files
+        .insert("docs/safety.md".into(), "# Safety Interlocks\n\nAll valves default to closed on power loss.\n".into());
+
+    files.insert(
+        "scripts/analyze_flight.py".into(),
+        "#!/usr/bin/env python3\n\"\"\"Analyze post-flight telemetry logs.\"\"\"\n\nimport json\nimport sys\n\ndef summarize(samples):\n    peak_g = max((s['accel_g'] for s in samples), default=0.0)\n    return {'count': len(samples), 'peak_g': round(peak_g, 2)}\n\nif __name__ == '__main__':\n    data = json.load(sys.stdin)\n    print(json.dumps(summarize(data), indent=2))\n".into(),
+    );
+    files.insert(
+        "scripts/plot_burn.py".into(),
+        "def burn_duration(timestamps):\n    return timestamps[-1] - timestamps[0] if len(timestamps) >= 2 else 0.0\n"
+            .into(),
+    );
+
+    files.insert(
+        "config/launch_profile.json".into(),
+        "{\n  \"vehicle\": \"acme-rocket-mk4\",\n  \"max_q_altitude_m\": 12000,\n  \"throttle_bucket\": 0.72,\n  \"gimbal_limit_deg\": 7.5,\n  \"telemetry_hz\": 200\n}\n".into(),
+    );
+    files.insert(
+        "config/staging.json".into(),
+        "{\n  \"stage_1_burn_s\": 162,\n  \"coast_s\": 4,\n  \"stage_2_burn_s\": 397\n}\n".into(),
+    );
+
+    files.insert(
+        "tests/integration.rs".into(),
+        "#[test]\nfn boots_default_config() {\n    assert_eq!(rocket::version(), \"1.4.0\");\n}\n".into(),
+    );
+    files.insert(
+        "tests/guidance_sim.rs".into(),
+        "#[test]\nfn gimbal_clamps_output() {\n    assert_eq!(rocket::guidance::gimbal::clamp_angle(12.0), 7.5);\n}\n"
+            .into(),
+    );
+
+    let mona = user(1, "mona-dev", "Mona Dev", "User");
+    let ada = user(3, "ada", "Ada Lin", "User");
+    let priya = user(5, "priya-ops", "Priya Ops", "User");
+
+    let mk_commit = |sha: &str, msg: &str, u: &Value, date: String, parent: Option<&str>, verified: bool| {
+        let parents = parent.map(|p| vec![json!({"sha": p})]).unwrap_or_default();
+        json!({
+            "sha": sha,
+            "html_url": format!("https://github.com/acme/rocket/commit/{sha}"),
+            "author": u,
+            "committer": u,
+            "commit": {
+                "message": msg,
+                "author": {"name": u["name"], "email": format!("{}@acme.example", u["login"].as_str().unwrap_or("dev")), "date": date},
+                "committer": {"name": u["name"], "email": format!("{}@acme.example", u["login"].as_str().unwrap_or("dev")), "date": date},
+                "comment_count": 0,
+                "verification": {"verified": verified, "reason": if verified { "valid" } else { "unsigned" }}
+            },
+            "parents": parents,
+        })
+    };
+
+    let c1 = mk_commit(
+        SHA_HEAD,
+        "Tighten PID derivative guard and refresh docs\n\nAvoid division by zero when dt is 0 during dry-run replay.\nAlso document the 200 Hz gimbal loop in docs/architecture.md.",
+        &mona,
+        mins_ago(25),
+        Some(SHA_PREV),
+        true,
+    );
+    let c2 = mk_commit(
+        SHA_PREV,
+        "Add 3,000-line atmospheric pressure lookup table",
+        &ada,
+        hours_ago(5),
+        Some(SHA_OLD),
+        true,
+    );
+    let c3 =
+        mk_commit(SHA_OLD, "Initial propulsion, guidance, and telemetry scaffolding", &priya, days_ago(3), None, false);
+
+    let mut commit_details = BTreeMap::new();
+    let mut c1_full = c1.clone();
+    c1_full["stats"] = json!({"total": 9, "additions": 6, "deletions": 3});
+    c1_full["files"] = json!([
+        {
+            "sha": "1111111",
+            "filename": "src/guidance/pid.rs",
+            "status": "modified",
+            "additions": 4,
+            "deletions": 2,
+            "changes": 6,
+            "patch": "@@ -12,7 +12,9 @@ impl PidController {\n     pub fn step(&mut self, target: f64, measured: f64, dt: f64) -> f64 {\n         let error = target - measured;\n         self.integral += error * dt;\n-        let deriv = (error - self.last_error) / dt;\n+        let deriv = if dt > 0.0 {\n+            (error - self.last_error) / dt\n+        } else { 0.0 };\n         self.last_error = error;\n         self.kp * error + self.ki * self.integral + self.kd * deriv\n     }\n"
+        },
+        {
+            "sha": "2222222",
+            "filename": "config/launch_profile.json",
+            "status": "modified",
+            "additions": 2,
+            "deletions": 1,
+            "changes": 3,
+            "patch": "@@ -2,5 +2,6 @@\n   \"vehicle\": \"acme-rocket-mk4\",\n   \"max_q_altitude_m\": 12000,\n   \"throttle_bucket\": 0.72,\n-  \"gimbal_limit_deg\": 7.0\n+  \"gimbal_limit_deg\": 7.5,\n+  \"telemetry_hz\": 200\n }\n"
+        }
+    ]);
+    commit_details.insert(SHA_HEAD.into(), c1_full);
+
+    let mut c2_full = c2.clone();
+    c2_full["stats"] = json!({"total": 3000, "additions": 3000, "deletions": 0});
+    c2_full["files"] = json!([
+        {
+            "sha": "3333333",
+            "filename": "src/telemetry/generated_table.rs",
+            "status": "added",
+            "additions": 3000,
+            "deletions": 0,
+            "changes": 3000,
+            "patch": "@@ -0,0 +1,4 @@\n+// Auto-generated atmospheric pressure table (3,000 lines).\n+pub const PRESSURE_PA: &[f64] = &[\n+    101325.0000, // altitude 0 m\n+];\n"
+        }
+    ]);
+    commit_details.insert(SHA_PREV.into(), c2_full);
+
+    let mut c3_full = c3.clone();
+    c3_full["stats"] = json!({"total": 12, "additions": 12, "deletions": 0});
+    c3_full["files"] = json!([
+        {
+            "sha": "4444444",
+            "filename": "src/lib.rs",
+            "status": "added",
+            "additions": 10,
+            "deletions": 0,
+            "changes": 10,
+            "patch": "@@ -0,0 +1,5 @@\n+//! Core flight software for Acme Rocket.\n+pub mod config;\n+pub mod error;\n+pub mod guidance;\n+pub mod telemetry;\n"
+        }
+    ]);
+    commit_details.insert(SHA_OLD.into(), c3_full);
+
+    let releases = vec![
+        json!({
+            "id": 9001,
+            "tag_name": "v1.4.0",
+            "name": "v1.4.0 — Gimbal & Telemetry",
+            "body": "Improved PID damping and added atmospheric lookup table.",
+            "body_html": "<h3>Highlights</h3><ul><li>Guard against zero <code>dt</code> in <code>PidController::step</code></li><li>Added 200 Hz telemetry framing</li></ul>",
+            "draft": false,
+            "prerelease": false,
+            "created_at": days_ago(1),
+            "published_at": days_ago(1),
+            "html_url": "https://github.com/acme/rocket/releases/tag/v1.4.0",
+            "author": mona,
+            "assets": [
+                {"id": 1, "name": "acme-rocket-1.4.0-arm64.tar.gz", "size": 4_820_412, "download_count": 142, "browser_download_url": "https://github.com/acme/rocket/releases/download/v1.4.0/acme-rocket-1.4.0-arm64.tar.gz", "content_type": "application/gzip"},
+                {"id": 2, "name": "SHA256SUMS.txt", "size": 256, "download_count": 88, "browser_download_url": "https://github.com/acme/rocket/releases/download/v1.4.0/SHA256SUMS.txt", "content_type": "text/plain"}
+            ]
+        }),
+        json!({
+            "id": 9002,
+            "tag_name": "v1.5.0-rc.1",
+            "name": "v1.5.0-rc.1 (Preview)",
+            "body": "Release candidate with Kalman filter tuning.",
+            "body_html": "<p>Release candidate with <strong>Kalman1D</strong> noise tuning.</p>",
+            "draft": false,
+            "prerelease": true,
+            "created_at": hours_ago(4),
+            "published_at": hours_ago(4),
+            "html_url": "https://github.com/acme/rocket/releases/tag/v1.5.0-rc.1",
+            "author": ada,
+            "assets": [
+                {"id": 3, "name": "acme-rocket-1.5.0-rc.1-arm64.tar.gz", "size": 4_910_000, "download_count": 19, "browser_download_url": "https://github.com/acme/rocket/releases/download/v1.5.0-rc.1/acme-rocket-1.5.0-rc.1-arm64.tar.gz", "content_type": "application/gzip"}
+            ]
+        }),
+    ];
+
+    DemoCode {
+        files,
+        commits: vec![c1, c2, c3],
+        commit_details,
+        branches: vec![
+            DemoBranch { name: "main", sha: SHA_HEAD, ahead: 0, behind: 0, protected: true, pr: None },
+            DemoBranch { name: "feat/gimbal-v2", sha: SHA_FEAT, ahead: 3, behind: 1, protected: false, pr: Some(42) },
+            DemoBranch { name: "legacy/mk3-adapter", sha: SHA_STALE, ahead: 1, behind: 14, protected: false, pr: None },
+        ],
+        tags: vec![("v1.5.0-rc.1", SHA_HEAD), ("v1.4.0", SHA_PREV), ("v1.3.0", SHA_OLD)],
+        releases,
+    }
+}
+
+pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&str>) -> Option<(u16, Value)> {
+    let want_html = accept.is_some_and(|a| a.contains("html+json"));
+    let want_raw = accept.is_some_and(|a| a.contains("raw+json"));
+
+    match segs {
+        ["search", "code"] => {
+            let q =
+                query.split('&').find_map(|p| p.strip_prefix("q=")).map(super::pct_decode_lossy).unwrap_or_default();
+            let terms: Vec<String> =
+                q.split_whitespace().filter(|t| !t.starts_with("repo:")).map(|t| t.to_lowercase()).collect();
+            let mut items = Vec::new();
+            for (path, content) in &code.files {
+                let lower = content.to_lowercase();
+                if terms.is_empty() || terms.iter().all(|t| lower.contains(t) || path.to_lowercase().contains(t)) {
+                    let mut text_matches = Vec::new();
+                    if let Some(first) = terms.first()
+                        && let Some(pos) = lower.find(first)
+                    {
+                        let line_start = content[..pos].rfind('\n').map_or(0, |i| i + 1);
+                        let line_end = content[pos..].find('\n').map_or(content.len(), |i| pos + i);
+                        let frag = &content[line_start..line_end];
+                        let rel = pos - line_start;
+                        text_matches.push(json!({
+                            "fragment": frag,
+                            "matches": [{"text": &frag[rel..(rel + first.len()).min(frag.len())], "indices": [rel, (rel + first.len()).min(frag.len())]}]
+                        }));
+                    }
+                    items.push(json!({
+                        "name": path.rsplit('/').next().unwrap_or(path),
+                        "path": path,
+                        "sha": SHA_HEAD,
+                        "html_url": format!("https://github.com/acme/rocket/blob/main/{path}"),
+                        "repository": {"full_name": "acme/rocket", "name": "rocket"},
+                        "text_matches": text_matches,
+                    }));
+                }
+            }
+            Some((200, json!({"total_count": items.len(), "incomplete_results": false, "items": items})))
+        }
+        ["repos", "acme", "rocket", "readme"] => {
+            if want_html {
+                let html = "<h1>Acme Rocket</h1><p>High-thrust propulsion control and flight telemetry written in Rust.</p><h2>Modules</h2><table><thead><tr><th>Module</th><th>Purpose</th></tr></thead><tbody><tr><td><code>guidance</code></td><td>PID loops, gimbal actuation, Kalman filter</td></tr><tr><td><code>telemetry</code></td><td>Packet framing and ring buffers</td></tr><tr><td><code>propulsion</code></td><td>Valve sequencing and igniter checks</td></tr></tbody></table><div class=\"highlight highlight-source-rust\"><pre><span class=\"pl-k\">use</span> rocket::guidance::PidController;\n<span class=\"pl-k\">let</span> <span class=\"pl-k\">mut</span> pid = PidController::new(<span class=\"pl-c1\">1.2</span>, <span class=\"pl-c1\">0.05</span>, <span class=\"pl-c1\">0.3</span>);\n<span class=\"pl-k\">let</span> cmd = pid.step(<span class=\"pl-c1\">0.0</span>, <span class=\"pl-c1\">0.12</span>, <span class=\"pl-c1\">0.01</span>);</pre></div>";
+                Some((200, Value::String(html.into())))
+            } else {
+                Some((200, json!({"name": "README.md", "path": "README.md", "sha": SHA_HEAD, "type": "file"})))
+            }
+        }
+        ["repos", "acme", "rocket", "git", "trees", ..] => {
+            let mut entries = Vec::new();
+            let mut dirs = std::collections::BTreeSet::new();
+            for (path, content) in &code.files {
+                let mut cur = String::new();
+                let parts: Vec<&str> = path.split('/').collect();
+                for part in parts.iter().take(parts.len().saturating_sub(1)) {
+                    if !cur.is_empty() {
+                        cur.push('/');
+                    }
+                    cur.push_str(part);
+                    dirs.insert(cur.clone());
+                }
+                entries.push(json!({
+                    "path": path,
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": SHA_HEAD,
+                    "size": content.len(),
+                }));
+            }
+            for dir in dirs {
+                entries.push(json!({
+                    "path": dir,
+                    "mode": "040000",
+                    "type": "tree",
+                    "sha": SHA_PREV,
+                }));
+            }
+            Some((200, json!({"sha": SHA_HEAD, "tree": entries, "truncated": false})))
+        }
+        ["repos", "acme", "rocket", "contents", rest @ ..] => {
+            let path = rest.iter().map(|s| super::pct_decode_lossy(s)).collect::<Vec<_>>().join("/");
+            if let Some(body) = code.files.get(&path) {
+                if want_raw {
+                    return Some((200, Value::String(body.clone())));
+                }
+                if want_html {
+                    let html = if path == "docs/architecture.md" {
+                        "<h1>Guidance Architecture</h1><p>Overview of control loops and update rates.</p><table><thead><tr><th>Subsystem</th><th>Rate</th><th>Owner</th></tr></thead><tbody><tr><td>Gimbal PID</td><td>200 Hz</td><td>mona-dev</td></tr><tr><td>Telemetry</td><td>50 Hz</td><td>ada</td></tr><tr><td>Propulsion</td><td>100 Hz</td><td>priya-ops</td></tr></tbody></table><div class=\"highlight highlight-source-rust\"><pre><span class=\"pl-k\">let</span> angle = clamp_angle(pid.step(<span class=\"pl-c1\">0.0</span>, pitch, <span class=\"pl-c1\">0.005</span>));</pre></div>".to_string()
+                    } else {
+                        format!("<pre>{}</pre>", super::escape_html(body))
+                    };
+                    return Some((200, Value::String(html)));
+                }
+                return Some((
+                    200,
+                    json!({
+                        "name": path.rsplit('/').next().unwrap_or(&path),
+                        "path": path,
+                        "sha": SHA_HEAD,
+                        "size": body.len(),
+                        "type": "file",
+                        "html_url": format!("https://github.com/acme/rocket/blob/main/{path}"),
+                    }),
+                ));
+            }
+            // Directory listing.
+            let prefix = if path.is_empty() { String::new() } else { format!("{path}/") };
+            let mut seen = std::collections::BTreeSet::new();
+            let mut items = Vec::new();
+            for (fp, content) in &code.files {
+                let Some(rem) = fp.strip_prefix(&prefix) else { continue };
+                let (name, is_dir) = match rem.split_once('/') {
+                    Some((d, _)) => (d.to_string(), true),
+                    None => (rem.to_string(), false),
+                };
+                if seen.insert(name.clone()) {
+                    let full = if prefix.is_empty() { name.clone() } else { format!("{prefix}{name}") };
+                    items.push(json!({
+                        "name": name,
+                        "path": full,
+                        "sha": SHA_HEAD,
+                        "size": if is_dir { 0 } else { content.len() },
+                        "type": if is_dir { "dir" } else { "file" },
+                        "html_url": format!("https://github.com/acme/rocket/tree/main/{full}"),
+                    }));
+                }
+            }
+            if items.is_empty() {
+                Some((404, json!({"message": "Not Found"})))
+            } else {
+                Some((200, Value::Array(items)))
+            }
+        }
+        ["repos", "acme", "rocket", "commits"] => Some((200, Value::Array(code.commits.clone()))),
+        ["repos", "acme", "rocket", "commits", sha] => {
+            let found = code
+                .commit_details
+                .get(*sha)
+                .or_else(|| {
+                    code.commit_details.values().find(|c| c["sha"].as_str().is_some_and(|s| s.starts_with(*sha)))
+                })
+                .or_else(|| code.commit_details.get(SHA_HEAD))
+                .cloned()?;
+            Some((200, found))
+        }
+        ["repos", "acme", "rocket", "branches"] => {
+            let list: Vec<Value> = code
+                .branches
+                .iter()
+                .map(|b| json!({"name": b.name, "protected": b.protected, "commit": {"sha": b.sha}}))
+                .collect();
+            Some((200, Value::Array(list)))
+        }
+        ["repos", "acme", "rocket", "tags"] => {
+            let list: Vec<Value> = code
+                .tags
+                .iter()
+                .map(|(name, sha)| {
+                    json!({
+                        "name": name,
+                        "commit": {"sha": sha},
+                        "zipball_url": format!("https://github.com/acme/rocket/archive/refs/tags/{name}.zip"),
+                        "tarball_url": format!("https://github.com/acme/rocket/archive/refs/tags/{name}.tar.gz"),
+                    })
+                })
+                .collect();
+            Some((200, Value::Array(list)))
+        }
+        ["repos", "acme", "rocket", "releases"] => Some((200, Value::Array(code.releases.clone()))),
+        ["repos", "acme", "rocket", "compare", ..] => {
+            let files = code.commit_details.get(SHA_HEAD).map(|c| c["files"].clone()).unwrap_or_else(|| json!([]));
+            Some((
+                200,
+                json!({
+                    "status": "ahead",
+                    "ahead_by": 2,
+                    "behind_by": 1,
+                    "total_commits": 2,
+                    "base_commit": code.commits[2],
+                    "merge_base_commit": code.commits[2],
+                    "commits": [code.commits[1], code.commits[0]],
+                    "files": files,
+                }),
+            ))
+        }
+        ["repos", "acme", "rocket", "languages"] => {
+            Some((200, json!({"Rust": 148_200, "Python": 6_400, "JSON": 1_850})))
+        }
+        _ => None,
+    }
+}
+
+pub fn handle_graphql(code: &DemoCode, query: &str, vars: &Value) -> Option<(u16, Value)> {
+    if query.contains("FolderCommits") {
+        let mut obj = serde_json::Map::new();
+        for i in 0..60 {
+            let key = format!("p{i}");
+            if vars.get(&key).is_none() {
+                break;
+            }
+            let c = &code.commits[i % code.commits.len()];
+            obj.insert(
+                format!("e{i}"),
+                json!({
+                    "nodes": [{
+                        "oid": c["sha"],
+                        "messageHeadline": c["commit"]["message"].as_str().unwrap_or("").lines().next().unwrap_or(""),
+                        "committedDate": c["commit"]["committer"]["date"],
+                        "author": {
+                            "name": c["commit"]["author"]["name"],
+                            "avatarUrl": "",
+                            "user": {"login": c["author"]["login"], "avatarUrl": ""}
+                        }
+                    }]
+                }),
+            );
+        }
+        return Some((200, json!({"data": {"repository": {"object": Value::Object(obj)}}})));
+    }
+    if query.contains("RepoBranches") {
+        let nodes: Vec<Value> = code
+            .branches
+            .iter()
+            .map(|b| {
+                let date = if b.name == "legacy/mk3-adapter" { days_ago(140) } else { hours_ago(2) };
+                let prs = match b.pr {
+                    Some(n) => {
+                        vec![json!({"number": n, "title": "Gimbal v2 damping", "state": "OPEN", "isDraft": false})]
+                    }
+                    None => vec![],
+                };
+                json!({
+                    "name": b.name,
+                    "target": {
+                        "oid": b.sha,
+                        "committedDate": date,
+                        "messageHeadline": if b.protected { "Tighten PID derivative guard" } else { "Update branch" },
+                        "author": {"name": "Mona Dev", "avatarUrl": "", "user": {"login": "mona-dev", "avatarUrl": ""}}
+                    },
+                    // compare(headRef: default): aheadBy = default ahead of branch (branch behind), behindBy = branch ahead.
+                    "compare": {"aheadBy": b.behind, "behindBy": b.ahead},
+                    "associatedPullRequests": {"nodes": prs}
+                })
+            })
+            .collect();
+        return Some((
+            200,
+            json!({
+                "data": {
+                    "repository": {
+                        "defaultBranchRef": {"name": "main"},
+                        "refs": {"nodes": nodes}
+                    }
+                }
+            }),
+        ));
+    }
+    if query.contains("FileBlame") {
+        let path = vars["path"].as_str().unwrap_or("");
+        let total = code.files.get(path).map_or(20, |s| s.lines().count().max(1));
+        let mid = (total / 2).max(1);
+        let ranges = vec![
+            json!({
+                "startingLine": 1,
+                "endingLine": mid,
+                "age": 2,
+                "commit": {
+                    "oid": SHA_OLD,
+                    "abbreviatedOid": &SHA_OLD[..7],
+                    "messageHeadline": "Initial propulsion, guidance, and telemetry scaffolding",
+                    "committedDate": days_ago(3),
+                    "author": {"name": "Priya Ops", "avatarUrl": "", "user": {"login": "priya-ops", "avatarUrl": ""}},
+                    "parents": {"nodes": []}
+                }
+            }),
+            json!({
+                "startingLine": (mid + 1).min(total),
+                "endingLine": total,
+                "age": 8,
+                "commit": {
+                    "oid": SHA_HEAD,
+                    "abbreviatedOid": &SHA_HEAD[..7],
+                    "messageHeadline": "Tighten PID derivative guard and refresh docs",
+                    "committedDate": mins_ago(25),
+                    "author": {"name": "Mona Dev", "avatarUrl": "", "user": {"login": "mona-dev", "avatarUrl": ""}},
+                    "parents": {"nodes": [{"oid": SHA_PREV}]}
+                }
+            }),
+        ];
+        return Some((200, json!({"data": {"repository": {"object": {"blame": {"ranges": ranges}}}}})));
+    }
+    None
+}

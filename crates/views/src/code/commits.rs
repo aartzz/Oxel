@@ -1,0 +1,422 @@
+//! Commits history page: grouped by day with expandable bodies, short SHA copy, verified badge, and paging.
+
+use std::{collections::HashSet, rc::Rc};
+
+use github::models::{CommitItem, Repository};
+use gpui_kit::{prelude::*, *};
+use store::Change;
+use sync::{Priority, Want, code as wants};
+use ui::{ActiveLook, Button, Disableable, Octicon, Scrollbar, Sizable, Tooltip, color, octicon, time};
+
+use super::{FRESH, Next, Open, Previous, Refresh, RepoTab, max_age_for, repo_header, short_sha, state_box};
+use crate::{
+    Page, Route, avatar,
+    bits::{hstack, strong, tag, vstack},
+    hub,
+};
+
+const PER_PAGE: usize = 30;
+
+#[derive(Debug, Clone)]
+enum CommitRow {
+    Day(String),
+    Item(usize),
+    Pager,
+}
+
+fn day_label(iso: &str) -> String {
+    let Some(day) = iso.get(0..10) else { return "Commits".into() };
+    format!("Commits on {day}")
+}
+
+pub struct CommitsPage {
+    account: u64,
+    repo: String,
+    rev: String,
+    path: String,
+    page: u64,
+    keys: HashSet<String>,
+    repo_info: Option<Repository>,
+    commits: Vec<CommitItem>,
+    expanded: HashSet<String>,
+    rows: Vec<CommitRow>,
+    selected: Option<usize>,
+    list: ListState,
+    focus: FocusHandle,
+}
+
+impl CommitsPage {
+    pub fn new(account: u64, repo: String, rev: String, path: String, cx: &mut Context<Self>) -> Self {
+        let hub = hub(cx).clone();
+        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
+            Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => this.reload(cx),
+            Change::Image(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+
+        let mut this = Self {
+            account,
+            repo,
+            rev,
+            path,
+            page: 1,
+            keys: HashSet::new(),
+            repo_info: None,
+            commits: vec![],
+            expanded: HashSet::new(),
+            rows: vec![],
+            selected: None,
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            focus: cx.focus_handle(),
+        };
+        this.reload(cx);
+        this.ask(max_age_for(&this.rev), cx);
+        this
+    }
+
+    fn want(&mut self, want: Want, max_age: u64, cx: &App) {
+        self.keys.insert(want.key());
+        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+    }
+
+    fn ask(&mut self, max_age: u64, cx: &App) {
+        self.want(wants::repository(&self.repo), FRESH, cx);
+        self.want(wants::commits(&self.repo, &self.rev, &self.path, self.page), max_age, cx);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let store = hub(cx).read(cx).store.clone();
+        let repo_key = wants::repository(&self.repo).key();
+        self.repo_info = store.page_as(self.account, &repo_key).ok().flatten();
+
+        let key = wants::commits(&self.repo, &self.rev, &self.path, self.page).key();
+        if let Ok(Some(list)) = store.page_as::<Vec<CommitItem>>(self.account, &key) {
+            self.commits = list;
+            self.arrange();
+        }
+        cx.notify();
+    }
+
+    fn arrange(&mut self) {
+        let mut rows = Vec::new();
+        let mut last_day = String::new();
+        for (i, c) in self.commits.iter().enumerate() {
+            let date = c
+                .commit
+                .committer
+                .as_ref()
+                .map(|a| a.date.as_str())
+                .or_else(|| c.commit.author.as_ref().map(|a| a.date.as_str()))
+                .unwrap_or("");
+            let day = day_label(date);
+            if day != last_day {
+                rows.push(CommitRow::Day(day.clone()));
+                last_day = day;
+            }
+            rows.push(CommitRow::Item(i));
+        }
+        if !self.commits.is_empty() && (self.page > 1 || self.commits.len() >= PER_PAGE) {
+            rows.push(CommitRow::Pager);
+        }
+        self.list.reset(rows.len());
+        self.rows = rows;
+    }
+
+    fn set_page(&mut self, page: u64, cx: &mut Context<Self>) {
+        self.page = page.max(1);
+        self.commits.clear();
+        self.selected = None;
+        self.rows.clear();
+        self.list.reset(0);
+        self.reload(cx);
+        self.ask(max_age_for(&self.rev), cx);
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.commits.is_empty() {
+            return;
+        }
+        let next = match self.selected {
+            Some(i) => i.saturating_add_signed(by).min(self.commits.len() - 1),
+            None => 0,
+        };
+        self.selected = Some(next);
+        if let Some(row_idx) = self.rows.iter().position(|r| matches!(r, CommitRow::Item(i) if *i == next)) {
+            self.list.scroll_to_reveal_item(row_idx);
+        }
+        cx.notify();
+    }
+
+    fn open_commit(&self, index: usize, background: bool, cx: &mut App) {
+        let Some(c) = self.commits.get(index) else { return };
+        let route = Route::Commit { repo: self.repo.clone(), sha: c.sha.clone() };
+        let account = self.account;
+        hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
+    }
+
+    fn row(&self, index: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.rows.get(index) else { return div().into_any_element() };
+        let p = cx.palette();
+        let inner = match row {
+            CommitRow::Day(day) => hstack(8.)
+                .pt(px(16.))
+                .pb(px(6.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(p.fg_muted))
+                .child(octicon(Octicon::GitCommit, p.fg_muted).size(px(14.)))
+                .child(day.clone())
+                .into_any_element(),
+            CommitRow::Item(i) => {
+                let c = &self.commits[*i];
+                let selected = self.selected == Some(*i);
+                let who = c
+                    .author
+                    .as_ref()
+                    .map(|u| u.login.clone())
+                    .or_else(|| c.commit.author.as_ref().map(|a| a.name.clone()))
+                    .unwrap_or_default();
+                let pic = c.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
+                let when = c.commit.committer.as_ref().map(|a| time::ago(&a.date, now)).unwrap_or_default();
+                let verified = c.commit.verification.as_ref().is_some_and(|v| v.verified);
+                let body = c.description().map(str::to_string);
+                let is_expanded = self.expanded.contains(&c.sha);
+                let sha_toggle = c.sha.clone();
+                let sha_copy = c.sha.clone();
+                let idx = *i;
+
+                vstack(6.)
+                    .id(("commit-item", idx))
+                    .role(Role::ListItem)
+                    .aria_label(c.title().to_string())
+                    .aria_selected(selected)
+                    .w_full()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .border_1()
+                    .border_color(color(p.border_default))
+                    .rounded(px(6.))
+                    .mb(px(4.))
+                    .bg(color(if selected { p.control_transparent_bg_selected } else { p.bg_default }))
+                    .child(
+                        hstack(10.)
+                            .w_full()
+                            .child(
+                                vstack(4.)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        hstack(6.)
+                                            .child(
+                                                div()
+                                                    .id(("commit-title", idx))
+                                                    .role(Role::Link)
+                                                    .aria_label(format!("Open commit {}", c.title()))
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .cursor_pointer()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .hover(|s| s.text_color(color(p.fg_link)))
+                                                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                                        this.open_commit(idx, e.modifiers().platform, cx);
+                                                    }))
+                                                    .child(c.title().to_string()),
+                                            )
+                                            .when(body.is_some(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .id(("commit-more", idx))
+                                                        .role(Role::Button)
+                                                        .aria_label("Toggle commit message body")
+                                                        .aria_expanded(is_expanded)
+                                                        .px(px(6.))
+                                                        .rounded(px(4.))
+                                                        .bg(color(p.bg_neutral_muted))
+                                                        .text_size(px(11.))
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            if !this.expanded.remove(&sha_toggle) {
+                                                                this.expanded.insert(sha_toggle.clone());
+                                                            }
+                                                            this.list.remeasure();
+                                                            cx.notify();
+                                                        }))
+                                                        .child("…"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        hstack(6.)
+                                            .text_size(px(12.))
+                                            .text_color(color(p.fg_muted))
+                                            .child(avatar(self.account, &pic, 16., cx))
+                                            .child(strong(who))
+                                            .child(format!("committed {when}")),
+                                    ),
+                            )
+                            .when(verified, |d| d.child(tag("Verified", p.fg_success, p.border_success_muted)))
+                            .child(
+                                hstack(2.).flex_none().child(
+                                    div()
+                                        .id(("copy-sha", idx))
+                                        .role(Role::Button)
+                                        .aria_label("Copy commit SHA")
+                                        .px(px(8.))
+                                        .py(px(3.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(color(p.border_default))
+                                        .cursor_pointer()
+                                        .font_family(cx.look().code_font.clone())
+                                        .text_size(px(12.))
+                                        .text_color(color(p.fg_muted))
+                                        .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                                        .tooltip(|w, cx| Tooltip::new("Copy full SHA").build(w, cx))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(sha_copy.clone()));
+                                        })
+                                        .child(short_sha(&c.sha).to_string()),
+                                ),
+                            ),
+                    )
+                    .when(is_expanded, |d| {
+                        d.children(body.map(|text| {
+                            div()
+                                .mt(px(4.))
+                                .p(px(10.))
+                                .rounded(px(6.))
+                                .bg(color(p.bg_muted))
+                                .font_family(cx.look().code_font.clone())
+                                .text_size(px(12.))
+                                .text_color(color(p.fg_muted))
+                                .child(text)
+                        }))
+                    })
+                    .into_any_element()
+            }
+            CommitRow::Pager => hstack(8.)
+                .py(px(16.))
+                .justify_center()
+                .child(
+                    Button::new("commits-newer")
+                        .small()
+                        .label("Newer")
+                        .disabled(self.page <= 1)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_page(this.page - 1, cx))),
+                )
+                .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format!("Page {}", self.page)))
+                .child(
+                    Button::new("commits-older")
+                        .small()
+                        .label("Older")
+                        .disabled(self.commits.len() < PER_PAGE)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_page(this.page + 1, cx))),
+                )
+                .into_any_element(),
+        };
+
+        div()
+            .id(("commits-row", index))
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(div().w_full().max_w(px(1020.)).px(px(20.)).flex().flex_col().child(inner))
+            .into_any_element()
+    }
+}
+
+impl Focusable for CommitsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for CommitsPage {
+    fn title(&self, _: &App) -> SharedString {
+        let short = self.repo.split('/').next_back().unwrap_or(&self.repo);
+        format!("Commits · {short}").into()
+    }
+
+    fn heading(&self, _: &App) -> SharedString {
+        format!("{} · Commits", self.repo.replace('/', " / ")).into()
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        (Octicon::GitCommit, cx.palette().fg_muted)
+    }
+
+    fn route(&self) -> Option<Route> {
+        Some(Route::Commits { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() })
+    }
+}
+
+impl Render for CommitsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let subtitle = match (self.rev.is_empty(), self.path.is_empty()) {
+            (true, true) => "Default branch".into(),
+            (false, true) => format!("Branch {}", self.rev),
+            (true, false) => format!("History for {}", self.path),
+            (false, false) => format!("History for {} on {}", self.path, self.rev),
+        };
+
+        let body: AnyElement = if self.commits.is_empty() {
+            let key = wants::commits(&self.repo, &self.rev, &self.path, self.page).key();
+            let state = hub(cx).read(cx).engine.page_state(self.account, &key);
+            let view = cx.weak_entity();
+            state_box(
+                self.account,
+                &state,
+                "No commits found.",
+                Rc::new(move |cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.ask(0, cx);
+                        cx.notify();
+                    });
+                }),
+                cx,
+            )
+        } else {
+            let now = time::now();
+            let view = cx.entity();
+            let rows =
+                list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, now, cx))).size_full();
+            div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
+        };
+
+        div()
+            .id("commits-page")
+            .key_context("Code")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(p.bg_default))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Open, _, cx| {
+                if let Some(i) = this.selected {
+                    this.open_commit(i, false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.ask(0, cx);
+                cx.notify();
+            }))
+            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Commits, cx))
+            .child(
+                hstack(8.)
+                    .flex_none()
+                    .px(px(20.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(color(p.border_muted))
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_muted))
+                    .child(subtitle),
+            )
+            .child(body)
+    }
+}

@@ -19,6 +19,8 @@ pub enum Want {
     Rest(String),
     /// A REST path where the first page is enough.
     One(String),
+    /// A single REST GET with a specific Accept header and optional byte cap.
+    Accept { path: String, accept: String, max_bytes: Option<usize> },
     /// A GraphQL query under a name, with variables as JSON text.
     Graph { name: String, query: String, variables: String },
 }
@@ -31,6 +33,7 @@ impl Want {
     pub fn key(&self) -> String {
         match self {
             Self::Rest(path) | Self::One(path) => path.clone(),
+            Self::Accept { path, accept, .. } => format!("{accept}:{path}"),
             Self::Graph { name, variables, .. } => format!("graphql:{name}:{variables}"),
         }
     }
@@ -159,7 +162,7 @@ impl Inner {
         let budgets = client.budgets();
         let key = job.want.key();
         match &job.want {
-            Want::Rest(_) | Want::One(_)
+            Want::Rest(_) | Want::One(_) | Want::Accept { .. }
                 if job.priority == Priority::Background && !budgets.rest.allows_background() =>
             {
                 Ok(())
@@ -170,6 +173,24 @@ impl Inner {
             Want::Graph { query, variables, .. } => {
                 let data: serde_json::Value = client.graphql(query, serde_json::from_str(variables)?)?;
                 self.store.save_page(job.account, &key, &data.to_string(), None, None).map_err(local)
+            }
+            Want::Accept { path, accept, max_bytes } => {
+                let saved = self.store.page(job.account, &key).map_err(local)?;
+                let etag = saved.as_ref().and_then(|p| p.etag.as_deref());
+                match client.fetch(path, accept, etag)? {
+                    Fetched::Unchanged { .. } => self.store.touch_page(job.account, &key).map_err(local),
+                    Fetched::New(page) => {
+                        if max_bytes.is_some_and(|cap| page.body.len() > cap) {
+                            return Err(ApiError::Status {
+                                status: 413,
+                                message: "This file is larger than 1 MB".into(),
+                            });
+                        }
+                        self.store
+                            .save_page(job.account, &key, &page.body, page.etag.as_deref(), page.next.as_deref())
+                            .map_err(local)
+                    }
+                }
             }
             Want::Rest(path) | Want::One(path) => {
                 let mut path = path.clone();

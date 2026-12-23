@@ -18,7 +18,72 @@ pub enum Route {
         repo: String,
         number: u64,
     },
+    Repo(String),
+    /// A folder or file at a ref (`rev == ""` means the default branch).
+    Code {
+        repo: String,
+        rev: String,
+        path: String,
+    },
+    Blame {
+        repo: String,
+        rev: String,
+        path: String,
+    },
+    Commits {
+        repo: String,
+        rev: String,
+        path: String,
+    },
+    Commit {
+        repo: String,
+        sha: String,
+    },
+    Branches(String),
+    Tags(String),
+    Releases(String),
+    Compare {
+        repo: String,
+        range: String,
+    },
+    CodeSearch {
+        repo: Option<String>,
+        query: String,
+    },
     Settings,
+}
+
+/// First path segments reserved by github.com (not repository owners).
+const RESERVED_OWNERS: &[&str] = &[
+    "settings",
+    "orgs",
+    "notifications",
+    "marketplace",
+    "topics",
+    "explore",
+    "sponsors",
+    "features",
+    "login",
+    "about",
+    "collections",
+    "trending",
+    "stars",
+    "new",
+    "organizations",
+    "users",
+    "codespaces",
+    "apps",
+    "search",
+    "enterprise",
+    "pricing",
+    "customer-stories",
+    "security",
+    "site",
+    "contact",
+];
+
+fn is_reserved_owner(owner: &str) -> bool {
+    RESERVED_OWNERS.iter().any(|r| r.eq_ignore_ascii_case(owner))
 }
 
 /// A page as seen by one account.
@@ -59,6 +124,33 @@ impl Route {
             Self::Issues(q) => format!("{at}/issues?q={}", encode(q)),
             Self::Pull { repo, number } => format!("{at}/{repo}/pull/{number}"),
             Self::Issue { repo, number } => format!("{at}/{repo}/issues/{number}"),
+            Self::Repo(repo) => format!("{at}/{repo}"),
+            Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
+                (true, true) => format!("{at}/{repo}"),
+                (true, false) => format!("{at}/{repo}/tree/HEAD/{path}"),
+                (false, true) => format!("{at}/{repo}/tree/{rev}"),
+                (false, false) => format!("{at}/{repo}/tree/{rev}/{path}"),
+            },
+            Self::Blame { repo, rev, path } => format!("{at}/{repo}/blame/{rev}/{path}"),
+            Self::Commits { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
+                (true, true) => format!("{at}/{repo}/commits"),
+                (true, false) => format!("{at}/{repo}/commits/HEAD/{path}"),
+                (false, true) => format!("{at}/{repo}/commits/{rev}"),
+                (false, false) => format!("{at}/{repo}/commits/{rev}/{path}"),
+            },
+            Self::Commit { repo, sha } => format!("{at}/{repo}/commit/{sha}"),
+            Self::Branches(repo) => format!("{at}/{repo}/branches"),
+            Self::Tags(repo) => format!("{at}/{repo}/tags"),
+            Self::Releases(repo) => format!("{at}/{repo}/releases"),
+            Self::Compare { repo, range } => {
+                if range.is_empty() {
+                    format!("{at}/{repo}/compare")
+                } else {
+                    format!("{at}/{repo}/compare/{range}")
+                }
+            }
+            Self::CodeSearch { repo: None, query } => format!("{at}/search?type=code&q={}", encode(query)),
+            Self::CodeSearch { repo: Some(repo), query } => format!("{at}/{repo}/search?type=code&q={}", encode(query)),
             Self::Settings => format!("{at}/settings"),
         }
     }
@@ -68,12 +160,22 @@ impl Route {
         let rest = url.trim().strip_prefix("https://").or(url.trim().strip_prefix("http://")).unwrap_or(url.trim());
         let rest = rest.strip_prefix("www.").unwrap_or(rest).strip_prefix("github.com")?;
         let (path, query) = rest.split('#').next()?.split_once('?').unwrap_or((rest.split('#').next()?, ""));
-        let q = query.split('&').find_map(|p| p.strip_prefix("q=")).map(decode);
+        let param = |name: &str| {
+            let prefix = format!("{name}=");
+            query.split('&').find_map(|p| p.strip_prefix(&prefix)).map(decode)
+        };
+        let q = param("q");
+        let kind_param = param("type");
         let parts: Vec<_> = path.split('/').filter(|p| !p.is_empty()).collect();
         match parts[..] {
             ["notifications"] => Some(Self::Inbox),
             ["pulls"] => Some(Self::Pulls(q.unwrap_or(MY_PULLS.into()))),
             ["issues"] => Some(Self::Issues(q.unwrap_or(MY_ISSUES.into()))),
+            ["search"] if kind_param.as_deref() == Some("code") => {
+                Some(Self::CodeSearch { repo: None, query: q.unwrap_or_default() })
+            }
+            [owner, ..] if is_reserved_owner(owner) => None,
+            [owner, repo] => Some(Self::Repo(format!("{owner}/{repo}"))),
             [owner, repo, "pull", number, ..] => {
                 Some(Self::Pull { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
             }
@@ -84,6 +186,36 @@ impl Route {
                 let q = format!("repo:{owner}/{repo} {}", q.unwrap_or("is:open".into()));
                 Some(if kind == "pulls" { Self::Pulls(q) } else { Self::Issues(q) })
             }
+            [owner, repo, "tree" | "blob", rev, ref rest @ ..] => Some(Self::Code {
+                repo: format!("{owner}/{repo}"),
+                rev: decode(rev),
+                path: rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/"),
+            }),
+            [owner, repo, "blame", rev, ref rest @ ..] if !rest.is_empty() => Some(Self::Blame {
+                repo: format!("{owner}/{repo}"),
+                rev: decode(rev),
+                path: rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/"),
+            }),
+            [owner, repo, "commits"] => {
+                Some(Self::Commits { repo: format!("{owner}/{repo}"), rev: String::new(), path: String::new() })
+            }
+            [owner, repo, "commits", rev, ref rest @ ..] => Some(Self::Commits {
+                repo: format!("{owner}/{repo}"),
+                rev: decode(rev),
+                path: rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/"),
+            }),
+            [owner, repo, "commit", sha] => Some(Self::Commit { repo: format!("{owner}/{repo}"), sha: (*sha).into() }),
+            [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
+            [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
+            [owner, repo, "releases", ..] => Some(Self::Releases(format!("{owner}/{repo}"))),
+            [owner, repo, "compare"] => Some(Self::Compare { repo: format!("{owner}/{repo}"), range: String::new() }),
+            [owner, repo, "compare", ref rest @ ..] => {
+                let range = rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/");
+                Some(Self::Compare { repo: format!("{owner}/{repo}"), range })
+            }
+            [owner, repo, "search"] if kind_param.as_deref() == Some("code") => {
+                Some(Self::CodeSearch { repo: Some(format!("{owner}/{repo}")), query: q.unwrap_or_default() })
+            }
             _ => None,
         }
     }
@@ -93,19 +225,57 @@ impl Route {
             Self::Inbox => Octicon::Inbox,
             Self::Pulls(_) | Self::Pull { .. } => Octicon::GitPullRequest,
             Self::Issues(_) | Self::Issue { .. } => Octicon::IssueOpened,
+            Self::Repo(_) => Octicon::Repo,
+            Self::Code { .. } => Octicon::Code,
+            Self::Blame { .. } => Octicon::FileCode,
+            Self::Commits { .. } | Self::Commit { .. } => Octicon::GitCommit,
+            Self::Branches(_) => Octicon::GitBranch,
+            Self::Tags(_) | Self::Releases(_) => Octicon::Tag,
+            Self::Compare { .. } => Octicon::GitCompare,
+            Self::CodeSearch { .. } => Octicon::Search,
             Self::Settings => Octicon::Gear,
         }
     }
 
     /// Shown on the tab until the page knows better.
     pub fn title(&self) -> String {
+        fn short_repo(repo: &str) -> &str {
+            repo.split('/').next_back().unwrap_or(repo)
+        }
         match self {
             Self::Inbox => "Inbox".into(),
             Self::Pulls(_) => "Pull requests".into(),
             Self::Issues(_) => "Issues".into(),
             Self::Settings => "Settings".into(),
             Self::Pull { repo, number } | Self::Issue { repo, number } => {
-                format!("{} #{number}", repo.split('/').next_back().unwrap_or(repo))
+                format!("{} #{number}", short_repo(repo))
+            }
+            Self::Repo(repo) => repo.clone(),
+            Self::Code { repo, path, .. } => {
+                if path.is_empty() {
+                    repo.clone()
+                } else {
+                    format!("{} · {}", path.rsplit('/').next().unwrap_or(path), short_repo(repo))
+                }
+            }
+            Self::Blame { repo, path, .. } => {
+                format!("Blame {} · {}", path.rsplit('/').next().unwrap_or(path), short_repo(repo))
+            }
+            Self::Commits { repo, .. } => format!("Commits · {}", short_repo(repo)),
+            Self::Commit { repo, sha } => {
+                let s = &sha[..sha.len().min(7)];
+                format!("{s} · {}", short_repo(repo))
+            }
+            Self::Branches(repo) => format!("Branches · {}", short_repo(repo)),
+            Self::Tags(repo) => format!("Tags · {}", short_repo(repo)),
+            Self::Releases(repo) => format!("Releases · {}", short_repo(repo)),
+            Self::Compare { repo, .. } => format!("Compare · {}", short_repo(repo)),
+            Self::CodeSearch { query, .. } => {
+                if query.is_empty() {
+                    "Code search".into()
+                } else {
+                    format!("Search: {query}")
+                }
             }
         }
     }
@@ -124,6 +294,20 @@ mod tests {
             Route::Issues("a+b 100%".into()),
             Route::Pull { repo: repo(), number: 5 },
             Route::Issue { repo: repo(), number: 6 },
+            Route::Repo(repo()),
+            Route::Code { repo: repo(), rev: "main".into(), path: String::new() },
+            Route::Code { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
+            Route::Blame { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
+            Route::Commits { repo: repo(), rev: String::new(), path: String::new() },
+            Route::Commits { repo: repo(), rev: "main".into(), path: String::new() },
+            Route::Commits { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
+            Route::Commit { repo: repo(), sha: "abc1234def5678".into() },
+            Route::Branches(repo()),
+            Route::Tags(repo()),
+            Route::Releases(repo()),
+            Route::Compare { repo: repo(), range: "main...feat/x".into() },
+            Route::CodeSearch { repo: None, query: "fn main".into() },
+            Route::CodeSearch { repo: Some(repo()), query: "Vec<u8>".into() },
         ] {
             assert_eq!(Route::from_url(&route.url()), Some(route));
         }
@@ -140,10 +324,43 @@ mod tests {
             assert_eq!(Route::from_url(url), pull, "{url}");
         }
         assert_eq!(Route::from_url("https://github.com/o/r/issues"), Some(Route::Issues("repo:o/r is:open".into())));
+        assert_eq!(
+            Route::from_url("https://github.com/o/r/blob/main/src/a.rs#L10-L20"),
+            Some(Route::Code { repo: "o/r".into(), rev: "main".into(), path: "src/a.rs".into() })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/o/r/tree/feat/bar/src/a.rs"),
+            Some(Route::Code { repo: "o/r".into(), rev: "feat".into(), path: "bar/src/a.rs".into() })
+        );
+        assert_eq!(Route::from_url("https://github.com/o/r"), Some(Route::Repo("o/r".into())));
         for url in [
             "https://example.com/o/r/pull/5",
             "https://github.com.evil.io/o/r/pull/5",
             "github.com/o/r/pull/x",
+            "https://github.com/settings/profile",
+            "https://github.com/orgs/acme",
+            "https://github.com/marketplace/actions",
+            "https://github.com/topics/rust",
+            "https://github.com/explore/email",
+            "https://github.com/sponsors/mona",
+            "https://github.com/features/actions",
+            "https://github.com/login/oauth",
+            "https://github.com/about/team",
+            "https://github.com/collections/made-in-india",
+            "https://github.com/trending/rust",
+            "https://github.com/stars/mona",
+            "https://github.com/new/import",
+            "https://github.com/organizations/new",
+            "https://github.com/users/mona",
+            "https://github.com/codespaces/new",
+            "https://github.com/apps/dependabot",
+            "https://github.com/search/advanced",
+            "https://github.com/enterprise/startups",
+            "https://github.com/pricing/calculator",
+            "https://github.com/customer-stories/acme",
+            "https://github.com/security/advisories",
+            "https://github.com/site/terms",
+            "https://github.com/contact/report",
             "",
             "%",
         ] {

@@ -1,0 +1,248 @@
+//! API wants for code browsing: trees, blobs, READMEs, commits, refs, releases, compare, blame, and search.
+
+use github::http::{HTML, RAW, TEXT_MATCH};
+
+use crate::{Want, wants::encode};
+
+/// Maximum raw blob size fetched and stored (1 MB).
+pub const MAX_BLOB_BYTES: usize = 1_048_576;
+
+/// Maximum folder entries queried in one GraphQL last-commit batch.
+pub const MAX_FOLDER_COMMITS: usize = 60;
+
+/// True when `rev` is a full 40-character hex commit SHA (immutable, never needs refreshing).
+pub fn is_full_sha(rev: &str) -> bool {
+    rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Encodes each path segment without escaping `/` separators.
+pub fn encode_path(path: &str) -> String {
+    path.split('/').filter(|s| !s.is_empty()).map(encode).collect::<Vec<_>>().join("/")
+}
+
+fn split_repo(repo: &str) -> (&str, &str) {
+    repo.split_once('/').unwrap_or((repo, ""))
+}
+
+pub fn repository(repo: &str) -> Want {
+    Want::One(format!("/repos/{repo}"))
+}
+
+/// Rendered README HTML via `application/vnd.github.html+json`.
+pub fn readme(repo: &str, rev: &str) -> Want {
+    let path = if rev.is_empty() {
+        format!("/repos/{repo}/readme")
+    } else {
+        format!("/repos/{repo}/readme?ref={}", encode(rev))
+    };
+    Want::Accept { path, accept: HTML.into(), max_bytes: Some(MAX_BLOB_BYTES) }
+}
+
+/// Root or recursive git tree at `rev` (pass `"HEAD"` if default branch is unknown).
+pub fn tree(repo: &str, rev: &str, recursive: bool) -> Want {
+    let r = if rev.is_empty() { "HEAD" } else { rev };
+    let suffix = if recursive { "?recursive=1" } else { "" };
+    Want::One(format!("/repos/{repo}/git/trees/{}{suffix}", encode_path(r)))
+}
+
+/// Contents of a folder (or metadata of a single file) at `rev` and `path`.
+pub fn contents(repo: &str, rev: &str, path: &str) -> Want {
+    let base = if path.is_empty() {
+        format!("/repos/{repo}/contents")
+    } else {
+        format!("/repos/{repo}/contents/{}", encode_path(path))
+    };
+    let full = if rev.is_empty() { base } else { format!("{base}?ref={}", encode(rev)) };
+    Want::One(full)
+}
+
+/// Raw file text via `application/vnd.github.raw+json`, capped at 1 MB.
+pub fn blob_raw(repo: &str, rev: &str, path: &str) -> Want {
+    let base = format!("/repos/{repo}/contents/{}", encode_path(path));
+    let full = if rev.is_empty() { base } else { format!("{base}?ref={}", encode(rev)) };
+    Want::Accept { path: full, accept: RAW.into(), max_bytes: Some(MAX_BLOB_BYTES) }
+}
+
+/// Rendered HTML for a file (e.g. Markdown preview) via `application/vnd.github.html+json`, capped at 1 MB.
+pub fn blob_html(repo: &str, rev: &str, path: &str) -> Want {
+    let base = format!("/repos/{repo}/contents/{}", encode_path(path));
+    let full = if rev.is_empty() { base } else { format!("{base}?ref={}", encode(rev)) };
+    Want::Accept { path: full, accept: HTML.into(), max_bytes: Some(MAX_BLOB_BYTES) }
+}
+
+/// Last commit for up to 60 entries in one GraphQL query using aliased `history(first: 1, path: ...)`.
+pub fn folder_commits(repo: &str, rev: &str, paths: &[String]) -> Want {
+    let (owner, name) = split_repo(repo);
+    let expr = if rev.is_empty() { "HEAD" } else { rev };
+    let capped: Vec<&String> = paths.iter().take(MAX_FOLDER_COMMITS).collect();
+    let mut vars = serde_json::Map::new();
+    vars.insert("owner".into(), serde_json::json!(owner));
+    vars.insert("name".into(), serde_json::json!(name));
+    vars.insert("expr".into(), serde_json::json!(expr));
+
+    let mut decls = String::from("$owner:String!,$name:String!,$expr:String!");
+    let mut fields = String::new();
+    for (i, path) in capped.iter().enumerate() {
+        vars.insert(format!("p{i}"), serde_json::json!(path));
+        decls.push_str(&format!(",$p{i}:String!"));
+        fields.push_str(&format!(
+            "e{i}:history(first:1,path:$p{i}){{nodes{{oid messageHeadline committedDate author{{name avatarUrl user{{login avatarUrl}}}}}}}}"
+        ));
+    }
+    let query = format!(
+        "query FolderCommits({decls}){{repository(owner:$owner,name:$name){{object(expression:$expr){{... on Commit{{{fields}}}}}}}}}"
+    );
+    Want::Graph { name: "FolderCommits".into(), query, variables: serde_json::Value::Object(vars).to_string() }
+}
+
+/// Paged commits list, optionally filtered by `rev` and `path`.
+pub fn commits(repo: &str, rev: &str, path: &str, page: u64) -> Want {
+    let mut url = format!("/repos/{repo}/commits?per_page=30&page={page}");
+    if !rev.is_empty() {
+        url.push_str(&format!("&sha={}", encode(rev)));
+    }
+    if !path.is_empty() {
+        url.push_str(&format!("&path={}", encode(path)));
+    }
+    Want::One(url)
+}
+
+/// Single commit with stats and file diffs.
+pub fn commit(repo: &str, sha: &str) -> Want {
+    Want::One(format!("/repos/{repo}/commits/{sha}"))
+}
+
+/// REST branch list (used for quick pickers and slash-branch repair).
+pub fn branches_rest(repo: &str) -> Want {
+    Want::Rest(format!("/repos/{repo}/branches?per_page=100"))
+}
+
+const BRANCHES_GQL: &str = "\
+query RepoBranches($owner: String!, $name: String!, $base: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    refs(refPrefix: \"refs/heads/\", first: 100, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) {
+      nodes {
+        name
+        target {
+          ... on Commit {
+            oid
+            committedDate
+            messageHeadline
+            author { name avatarUrl user { login avatarUrl } }
+          }
+        }
+        compare(headRef: $base) { aheadBy behindBy }
+        associatedPullRequests(first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) {
+          nodes { number title state isDraft }
+        }
+      }
+    }
+  }
+}";
+
+/// Branches with ahead/behind counts relative to `default_branch` and associated PR.
+pub fn branches(repo: &str, default_branch: &str) -> Want {
+    let (owner, name) = split_repo(repo);
+    let base = if default_branch.is_empty() { "HEAD" } else { default_branch };
+    let variables = serde_json::json!({ "owner": owner, "name": name, "base": base }).to_string();
+    Want::Graph { name: "RepoBranches".into(), query: BRANCHES_GQL.into(), variables }
+}
+
+pub fn tags(repo: &str) -> Want {
+    Want::Rest(format!("/repos/{repo}/tags?per_page=100"))
+}
+
+pub fn releases(repo: &str) -> Want {
+    Want::Rest(format!("/repos/{repo}/releases?per_page=30"))
+}
+
+pub fn compare(repo: &str, range: &str) -> Want {
+    Want::One(format!("/repos/{repo}/compare/{}", encode_path(range)))
+}
+
+const BLAME_GQL: &str = "\
+query FileBlame($owner: String!, $name: String!, $expr: String!, $path: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $expr) {
+      ... on Commit {
+        blame(path: $path) {
+          ranges {
+            startingLine
+            endingLine
+            age
+            commit {
+              oid
+              abbreviatedOid
+              messageHeadline
+              committedDate
+              author { name avatarUrl user { login avatarUrl } }
+              parents(first: 1) { nodes { oid } }
+            }
+          }
+        }
+      }
+    }
+  }
+}";
+
+pub fn blame(repo: &str, rev: &str, path: &str) -> Want {
+    let (owner, name) = split_repo(repo);
+    let expr = if rev.is_empty() { "HEAD" } else { rev };
+    let variables = serde_json::json!({ "owner": owner, "name": name, "expr": expr, "path": path }).to_string();
+    Want::Graph { name: "FileBlame".into(), query: BLAME_GQL.into(), variables }
+}
+
+pub fn languages(repo: &str) -> Want {
+    Want::One(format!("/repos/{repo}/languages"))
+}
+
+/// Code search with text matches (GitHub API searches default branches only).
+pub fn code_search(repo: Option<&str>, query: &str, page: u64) -> Want {
+    let q = match repo {
+        Some(r) if !query.contains("repo:") => format!("repo:{r} {query}"),
+        _ => query.to_string(),
+    };
+    Want::Accept {
+        path: format!("/search/code?q={}&per_page=30&page={page}", encode(q.trim())),
+        accept: TEXT_MATCH.into(),
+        max_bytes: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_keys_for_different_media_types() {
+        let raw = blob_raw("acme/rocket", "main", "README.md");
+        let html = blob_html("acme/rocket", "main", "README.md");
+        let meta = contents("acme/rocket", "main", "README.md");
+        assert_ne!(raw.key(), html.key());
+        assert_ne!(raw.key(), meta.key());
+        assert_ne!(html.key(), meta.key());
+    }
+
+    #[test]
+    fn recognizes_full_sha() {
+        assert!(is_full_sha("0123456789abcdef0123456789abcdef01234567"));
+        assert!(!is_full_sha("main"));
+        assert!(!is_full_sha("0123456789abcdef0123456789abcdef0123456g"));
+    }
+
+    #[test]
+    fn folder_commits_caps_at_60() {
+        let paths: Vec<String> = (0..75).map(|i| format!("file_{i}.rs")).collect();
+        let want = folder_commits("acme/rocket", "main", &paths);
+        match want {
+            Want::Graph { query, variables, .. } => {
+                assert!(query.contains("e59:history"));
+                assert!(!query.contains("e60:history"));
+                assert!(variables.contains("file_59.rs"));
+                assert!(!variables.contains("file_60.rs"));
+            }
+            _ => panic!("expected Graph"),
+        }
+    }
+}

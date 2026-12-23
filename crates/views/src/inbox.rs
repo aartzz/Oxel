@@ -144,7 +144,7 @@ fn target(t: &Thread) -> Result<Route, String> {
         ("PullRequest", Some(number)) => Ok(Route::Pull { repo, number }),
         ("Issue", Some(number)) => Ok(Route::Issue { repo, number }),
         ("CheckSuite", _) => Err(format!("https://github.com/{repo}/actions")),
-        ("Release", _) => Err(format!("https://github.com/{repo}/releases")),
+        ("Release", _) => Ok(Route::Releases(repo)),
         ("Discussion", _) => Err(format!("https://github.com/{repo}/discussions")),
         ("RepositoryInvitation", _) => Err(format!("https://github.com/{repo}/invitations")),
         (kind, _) if kind.contains("Vulnerability") || kind.contains("Dependabot") => {

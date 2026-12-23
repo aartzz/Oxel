@@ -1,0 +1,517 @@
+//! Serde models for GitHub code browsing (trees, contents, commits, refs, releases, blame, search).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::models::{CommitDetail, CommitItem, Parent, PullFile, Repository, User};
+
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TreeEntry {
+    #[serde(deserialize_with = "null_default")]
+    pub path: String,
+    #[serde(deserialize_with = "null_default")]
+    pub mode: String,
+    /// `"blob"`, `"tree"`, or `"commit"` (submodule).
+    #[serde(rename = "type", deserialize_with = "null_default")]
+    pub kind: String,
+    #[serde(deserialize_with = "null_default")]
+    pub sha: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitTree {
+    #[serde(deserialize_with = "null_default")]
+    pub sha: String,
+    #[serde(deserialize_with = "null_default")]
+    pub tree: Vec<TreeEntry>,
+    #[serde(deserialize_with = "null_default")]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContentEntry {
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub path: String,
+    #[serde(deserialize_with = "null_default")]
+    pub sha: String,
+    #[serde(deserialize_with = "null_default")]
+    pub size: u64,
+    /// `"file"`, `"dir"`, `"symlink"`, or `"submodule"`.
+    #[serde(rename = "type", deserialize_with = "null_default")]
+    pub kind: String,
+    pub download_url: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommitStats {
+    #[serde(deserialize_with = "null_default")]
+    pub total: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub additions: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub deletions: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommitFull {
+    #[serde(deserialize_with = "null_default")]
+    pub sha: String,
+    #[serde(deserialize_with = "null_default")]
+    pub html_url: String,
+    pub author: Option<User>,
+    pub committer: Option<User>,
+    #[serde(deserialize_with = "null_default")]
+    pub commit: CommitDetail,
+    #[serde(deserialize_with = "null_default")]
+    pub parents: Vec<Parent>,
+    pub stats: Option<CommitStats>,
+    #[serde(deserialize_with = "null_default")]
+    pub files: Vec<PullFile>,
+}
+
+impl CommitFull {
+    pub fn title(&self) -> &str {
+        self.commit.message.lines().next().unwrap_or("").trim_end()
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        let (_, rest) = self.commit.message.split_once('\n')?;
+        let trimmed = rest.trim();
+        if trimmed.is_empty() { None } else { Some(trimmed) }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompareResult {
+    #[serde(deserialize_with = "null_default")]
+    pub status: String,
+    #[serde(deserialize_with = "null_default")]
+    pub ahead_by: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub behind_by: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub total_commits: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub base_commit: CommitItem,
+    #[serde(deserialize_with = "null_default")]
+    pub merge_base_commit: CommitItem,
+    #[serde(deserialize_with = "null_default")]
+    pub commits: Vec<CommitItem>,
+    #[serde(deserialize_with = "null_default")]
+    pub files: Vec<PullFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefCommit {
+    #[serde(deserialize_with = "null_default")]
+    pub sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BranchSummary {
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub protected: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub commit: RefCommit,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TagItem {
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub commit: RefCommit,
+    #[serde(deserialize_with = "null_default")]
+    pub zipball_url: String,
+    #[serde(deserialize_with = "null_default")]
+    pub tarball_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReleaseAsset {
+    #[serde(deserialize_with = "null_default")]
+    pub id: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub size: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub download_count: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub browser_download_url: String,
+    #[serde(deserialize_with = "null_default")]
+    pub content_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Release {
+    #[serde(deserialize_with = "null_default")]
+    pub id: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub tag_name: String,
+    pub name: Option<String>,
+    pub body: Option<String>,
+    pub body_html: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub draft: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub prerelease: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub created_at: String,
+    pub published_at: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub html_url: String,
+    pub author: Option<User>,
+    #[serde(deserialize_with = "null_default")]
+    pub assets: Vec<ReleaseAsset>,
+}
+
+/// Language name to bytes of code.
+pub type Languages = BTreeMap<String, u64>;
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MatchSpan {
+    #[serde(deserialize_with = "null_default")]
+    pub text: String,
+    #[serde(deserialize_with = "null_default")]
+    pub indices: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextMatch {
+    #[serde(deserialize_with = "null_default")]
+    pub fragment: String,
+    #[serde(deserialize_with = "null_default")]
+    pub matches: Vec<MatchSpan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeSearchItem {
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub path: String,
+    #[serde(deserialize_with = "null_default")]
+    pub sha: String,
+    #[serde(deserialize_with = "null_default")]
+    pub html_url: String,
+    #[serde(deserialize_with = "null_default")]
+    pub repository: Repository,
+    #[serde(deserialize_with = "null_default")]
+    pub text_matches: Vec<TextMatch>,
+}
+
+// GraphQL models: blame, branches, folder entry last commits
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GqlUser {
+    #[serde(deserialize_with = "null_default")]
+    pub login: String,
+    #[serde(deserialize_with = "null_default")]
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GqlCommitAuthor {
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub avatar_url: String,
+    pub user: Option<GqlUser>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlOid {
+    #[serde(deserialize_with = "null_default")]
+    pub oid: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlOidNodes {
+    #[serde(deserialize_with = "null_default")]
+    pub nodes: Vec<GqlOid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BlameCommit {
+    #[serde(deserialize_with = "null_default")]
+    pub oid: String,
+    #[serde(deserialize_with = "null_default")]
+    pub abbreviated_oid: String,
+    #[serde(deserialize_with = "null_default")]
+    pub message_headline: String,
+    #[serde(deserialize_with = "null_default")]
+    pub committed_date: String,
+    pub author: Option<GqlCommitAuthor>,
+    #[serde(deserialize_with = "null_default")]
+    pub parents: GqlOidNodes,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BlameRange {
+    #[serde(deserialize_with = "null_default")]
+    pub starting_line: usize,
+    #[serde(deserialize_with = "null_default")]
+    pub ending_line: usize,
+    #[serde(deserialize_with = "null_default")]
+    pub age: u32,
+    #[serde(deserialize_with = "null_default")]
+    pub commit: BlameCommit,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlBlame {
+    #[serde(deserialize_with = "null_default")]
+    pub ranges: Vec<BlameRange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlBlameObject {
+    pub blame: Option<GqlBlame>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlBlameRepo {
+    pub object: Option<GqlBlameObject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlBlameData {
+    pub repository: Option<GqlBlameRepo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GqlBranchCompare {
+    #[serde(deserialize_with = "null_default")]
+    pub ahead_by: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub behind_by: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GqlBranchPr {
+    #[serde(deserialize_with = "null_default")]
+    pub number: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub title: String,
+    #[serde(deserialize_with = "null_default")]
+    pub state: String,
+    #[serde(deserialize_with = "null_default")]
+    pub is_draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlBranchPrNodes {
+    #[serde(deserialize_with = "null_default")]
+    pub nodes: Vec<GqlBranchPr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GqlBranchTarget {
+    #[serde(deserialize_with = "null_default")]
+    pub oid: String,
+    #[serde(deserialize_with = "null_default")]
+    pub committed_date: String,
+    #[serde(deserialize_with = "null_default")]
+    pub message_headline: String,
+    pub author: Option<GqlCommitAuthor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GqlBranch {
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    pub target: Option<GqlBranchTarget>,
+    pub compare: Option<GqlBranchCompare>,
+    #[serde(deserialize_with = "null_default")]
+    pub associated_pull_requests: GqlBranchPrNodes,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlBranchNodes {
+    #[serde(deserialize_with = "null_default")]
+    pub nodes: Vec<GqlBranch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlRefName {
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GqlBranchesRepo {
+    pub default_branch_ref: Option<GqlRefName>,
+    #[serde(deserialize_with = "null_default")]
+    pub refs: GqlBranchNodes,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GqlBranchesData {
+    pub repository: Option<GqlBranchesRepo>,
+}
+
+/// Last commit metadata for a single file or folder entry.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EntryCommit {
+    #[serde(deserialize_with = "null_default")]
+    pub oid: String,
+    #[serde(deserialize_with = "null_default")]
+    pub message_headline: String,
+    #[serde(deserialize_with = "null_default")]
+    pub committed_date: String,
+    pub author: Option<GqlCommitAuthor>,
+}
+
+/// Extracts aliased `e0`, `e1`, ... commits from the folder commits GraphQL response.
+pub fn parse_folder_commits(data: &serde_json::Value, count: usize) -> Vec<Option<EntryCommit>> {
+    let Some(obj) = data.get("repository").and_then(|r| r.get("object")) else {
+        return vec![None; count];
+    };
+    (0..count)
+        .map(|i| {
+            let node = obj.get(format!("e{i}"))?.get("nodes")?.get(0)?;
+            serde_json::from_value::<EntryCommit>(node.clone()).ok()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tree_and_contents() {
+        let tree: GitTree = serde_json::from_str(
+            r#"{"sha":"abc","truncated":false,"tree":[
+                {"path":"src","mode":"040000","type":"tree","sha":"111"},
+                {"path":"src/lib.rs","mode":"100644","type":"blob","sha":"222","size":420}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(tree.tree.len(), 2);
+        assert_eq!(tree.tree[0].kind, "tree");
+        assert_eq!(tree.tree[1].size, Some(420));
+
+        let entry: ContentEntry = serde_json::from_str(
+            r#"{"name":"README.md","path":"README.md","sha":"aaa","size":12,"type":"file","html_url":"https://github.com/o/r/blob/main/README.md"}"#,
+        )
+        .unwrap();
+        assert_eq!(entry.kind, "file");
+        assert_eq!(entry.name, "README.md");
+    }
+
+    #[test]
+    fn parses_commit_compare_and_releases() {
+        let commit: CommitFull = serde_json::from_str(
+            r#"{"sha":"abc1234","commit":{"message":"Fix bug\n\nMore details"},"stats":{"total":5,"additions":3,"deletions":2},"files":[{"filename":"a.rs","status":"modified","additions":3,"deletions":2,"changes":5,"patch":"@@ -1 +1 @@\n-a\n+b"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(commit.title(), "Fix bug");
+        assert_eq!(commit.description(), Some("More details"));
+        assert_eq!(commit.files.len(), 1);
+
+        let cmp: CompareResult = serde_json::from_str(
+            r#"{"status":"ahead","ahead_by":2,"behind_by":1,"total_commits":2,"commits":[],"files":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(cmp.ahead_by, 2);
+        assert_eq!(cmp.behind_by, 1);
+
+        let rel: Release = serde_json::from_str(
+            r#"{"id":7,"tag_name":"v1.0.0","name":"v1.0.0","prerelease":false,"assets":[{"id":1,"name":"app.dmg","size":2048,"browser_download_url":"https://example.com/app.dmg"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(rel.tag_name, "v1.0.0");
+        assert_eq!(rel.assets[0].size, 2048);
+    }
+
+    #[test]
+    fn parses_blame_branches_and_folder_commits() {
+        let blame: GqlBlameData = serde_json::from_str(
+            r#"{"repository":{"object":{"blame":{"ranges":[{"startingLine":1,"endingLine":10,"age":2,"commit":{"oid":"1234567890","abbreviatedOid":"1234567","messageHeadline":"Init","committedDate":"2026-01-01T00:00:00Z","parents":{"nodes":[{"oid":"0000000"}]}}}]}}}}"#,
+        )
+        .unwrap();
+        let ranges = &blame.repository.unwrap().object.unwrap().blame.unwrap().ranges;
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].ending_line, 10);
+        assert_eq!(ranges[0].commit.parents.nodes[0].oid, "0000000");
+
+        let branches: GqlBranchesData = serde_json::from_str(
+            r#"{"repository":{"defaultBranchRef":{"name":"main"},"refs":{"nodes":[{"name":"feat","compare":{"aheadBy":3,"behindBy":1},"associatedPullRequests":{"nodes":[{"number":42,"title":"Add feat","state":"OPEN","isDraft":false}]}}]}}}"#,
+        )
+        .unwrap();
+        let repo = branches.repository.unwrap();
+        assert_eq!(repo.default_branch_ref.unwrap().name, "main");
+        assert_eq!(repo.refs.nodes[0].compare.as_ref().unwrap().ahead_by, 3);
+        assert_eq!(repo.refs.nodes[0].associated_pull_requests.nodes[0].number, 42);
+
+        let val: serde_json::Value = serde_json::from_str(
+            r#"{"repository":{"object":{"e0":{"nodes":[{"oid":"aaa","messageHeadline":"First","committedDate":"2026-01-01T00:00:00Z"}]},"e1":{"nodes":[]}}}}"#,
+        )
+        .unwrap();
+        let entries = parse_folder_commits(&val, 2);
+        assert_eq!(entries[0].as_ref().unwrap().message_headline, "First");
+        assert!(entries[1].is_none());
+    }
+
+    #[test]
+    fn parses_code_search_item() {
+        let item: CodeSearchItem = serde_json::from_str(
+            r#"{"name":"lib.rs","path":"src/lib.rs","sha":"abc","html_url":"https://github.com/o/r/blob/main/src/lib.rs","repository":{"full_name":"o/r"},"text_matches":[{"fragment":"fn main() {}","matches":[{"text":"main","indices":[3,7]}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(item.path, "src/lib.rs");
+        assert_eq!(item.text_matches[0].matches[0].indices, vec![3, 7]);
+    }
+}
