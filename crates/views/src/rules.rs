@@ -41,6 +41,36 @@ pub fn matches(rule: &Rule, t: &Thread) -> bool {
     })
 }
 
+/// What a rule does, for menus and lists.
+pub fn action(then: &Then) -> String {
+    match then {
+        Then::Archive => "Skip the inbox".into(),
+        Then::Highlight => "Highlight".into(),
+        Then::Alert => "Alert me".into(),
+        Then::Mute => "Mute".into(),
+        Then::Snooze { hours: 24 } => "Snooze for a day".into(),
+        Then::Snooze { hours } => format!("Snooze for {hours} hours"),
+    }
+}
+
+/// What a rule catches, written like a search.
+pub fn condition(rule: &Rule) -> String {
+    let w = &rule.when;
+    let keys = [
+        ("repo", &w.repo),
+        ("reason", &w.reason),
+        ("author", &w.author),
+        ("kind", &w.kind),
+        ("state", &w.state),
+        ("label", &w.label),
+        ("checks", &w.checks),
+    ];
+    let mut words: Vec<String> =
+        keys.iter().flat_map(|(key, values)| values.iter().map(move |v| format!("{key}:{v}"))).collect();
+    words.extend(w.title.as_ref().map(|t| format!("title:{t}")));
+    if words.is_empty() { "everything".into() } else { words.join(" ") }
+}
+
 /// Applies every rule that fits. `now` is in Unix seconds.
 pub fn effect(rules: &[Rule], t: &Thread, now: i64) -> Effect {
     let mut effect = Effect::default();

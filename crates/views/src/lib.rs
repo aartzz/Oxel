@@ -7,6 +7,7 @@ mod hub;
 mod inbox;
 mod page;
 mod patch;
+mod query;
 mod route;
 pub mod rules;
 mod search;

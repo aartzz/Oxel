@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use settings::{Density, GroupBy, Mode, Settings, SettingsError, SettingsFile, Subject, TEMPLATE, Then, When};
+use settings::{Density, GroupBy, Mode, Rule, Settings, SettingsError, SettingsFile, Subject, TEMPLATE, Then, When};
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -388,4 +388,29 @@ fn watcher_fires_on_rewrite_and_rename_and_not_on_touch() {
     assert!(probs.is_empty(), "{probs:?}");
     assert_eq!(cur.theme.mode, Mode::System);
     assert_eq!(cur.density, Density::Compact);
+}
+
+#[test]
+fn rules_and_filters_are_edited_in_place() {
+    let dir = TempDir::new("rules");
+    let path = dir.path().join("settings.toml");
+    fs::write(&path, "# mine\n[filters]\nBots = \"author:*bot*\"\n").unwrap();
+    let file = SettingsFile::open(path.clone());
+    let when = When { repo: vec!["acme/*".into()], title: Some("bump".into()), ..Default::default() };
+    let rule = |name: &str, then| Rule { name: name.into(), enabled: true, when: when.clone(), then };
+    let rules = [rule("one", Then::Snooze { hours: 24 }), rule("two", Then::Mute), rule("three", Then::Archive)];
+    rules.iter().for_each(|r| file.add_rule(r).unwrap());
+    assert_eq!(file.current().0.rules, rules);
+    file.change_rule(1, Some(false)).unwrap();
+    file.change_rule(0, None).unwrap();
+    let (settings, problems) = file.current();
+    assert!(problems.is_empty());
+    let left: Vec<_> = settings.rules.iter().map(|r| (&*r.name, r.enabled)).collect();
+    assert_eq!(left, [("two", false), ("three", true)]);
+
+    assert_eq!(settings.filters["Bots"], "author:*bot*");
+    file.edit(&["filters", "My PRs"], "is:pr").unwrap();
+    file.remove(&["filters", "Bots"]).unwrap();
+    assert_eq!(file.current().0.filters.into_keys().collect::<Vec<_>>(), ["My PRs"]);
+    assert!(fs::read_to_string(&path).unwrap().starts_with("# mine"));
 }

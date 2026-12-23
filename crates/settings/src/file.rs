@@ -1,4 +1,4 @@
-use crate::{Problem, Settings, SettingsError, TEMPLATE, line_of};
+use crate::{Problem, Rule, Settings, SettingsError, TEMPLATE, Then, line_of};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 type Shared = Arc<Mutex<(Settings, Vec<Problem>, Vec<async_channel::Sender<()>>)>>;
@@ -49,6 +49,58 @@ impl SettingsFile {
     }
     pub fn edit(&self, key: &[&str], value: impl Into<Value>) -> Result<(), SettingsError> {
         let (&leaf, parents) = key.split_last().ok_or(SettingsError::EmptyKey)?;
+        self.change(|doc| set_key(doc, parents, leaf, value.into()))
+    }
+
+    /// Takes a value out, so its default counts again.
+    pub fn remove(&self, key: &[&str]) -> Result<(), SettingsError> {
+        let (&leaf, parents) = key.split_last().ok_or(SettingsError::EmptyKey)?;
+        self.change(|doc| {
+            let mut table: Option<&mut dyn TableLike> = Some(doc.as_table_mut());
+            for parent in parents {
+                table = table.and_then(|t| t.get_mut(parent)).and_then(Item::as_table_like_mut);
+            }
+            if let Some(table) = table {
+                table.remove(leaf);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn add_rule(&self, rule: &Rule) -> Result<(), SettingsError> {
+        self.change(|doc| {
+            match doc.entry("rules").or_insert(Item::ArrayOfTables(ArrayOfTables::new())) {
+                Item::ArrayOfTables(rules) => rules.push(rule_table(rule)),
+                Item::Value(Value::Array(rules)) => rules.push(rule_table(rule).into_inline_table()),
+                _ => return Err(SettingsError::NotATable("rules".into())),
+            }
+            Ok(())
+        })
+    }
+
+    /// Switches the rule at `index` on or off, counted as in the file. `None` removes it.
+    pub fn change_rule(&self, index: usize, enabled: Option<bool>) -> Result<(), SettingsError> {
+        self.change(|doc| {
+            match (doc.get_mut("rules"), enabled) {
+                (Some(Item::ArrayOfTables(rules)), None) if index < rules.len() => rules.remove(index),
+                (Some(Item::Value(Value::Array(rules))), None) if index < rules.len() => _ = rules.remove(index),
+                (Some(Item::ArrayOfTables(rules)), Some(on)) => {
+                    if let Some(rule) = rules.get_mut(index) {
+                        rule.insert("enabled", Item::Value(on.into()));
+                    }
+                }
+                (Some(Item::Value(Value::Array(rules))), Some(on)) => {
+                    if let Some(rule) = rules.get_mut(index).and_then(Value::as_inline_table_mut) {
+                        rule.insert("enabled", on.into());
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+
+    fn change(&self, edit: impl FnOnce(&mut DocumentMut) -> Result<(), SettingsError>) -> Result<(), SettingsError> {
         let _guard = self.edit_lock.lock().unwrap();
         let target = resolve(&self.path);
         let text = match fs::read_to_string(&target) {
@@ -60,7 +112,7 @@ impl SettingsFile {
             line: e.span().map_or(1, |s| line_of(&text, s.start)),
             message: e.message().into(),
         })?;
-        set_key(&mut doc, parents, leaf, value.into())?;
+        edit(&mut doc)?;
         let out = doc.to_string();
         let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         fs::create_dir_all(dir)?;
@@ -79,6 +131,40 @@ impl SettingsFile {
         apply(&self.state, Settings::parse(&out));
         Ok(())
     }
+}
+fn rule_table(rule: &Rule) -> Table {
+    let w = &rule.when;
+    let mut when = Table::new();
+    let lists = [
+        ("repo", &w.repo),
+        ("reason", &w.reason),
+        ("author", &w.author),
+        ("kind", &w.kind),
+        ("state", &w.state),
+        ("label", &w.label),
+        ("checks", &w.checks),
+    ];
+    for (key, values) in lists.into_iter().filter(|(_, v)| !v.is_empty()) {
+        when.insert(key, Item::Value(Value::from_iter(values.iter().map(String::as_str))));
+    }
+    if let Some(title) = &w.title {
+        when.insert("title", Item::Value(title.as_str().into()));
+    }
+    let then: Value = match rule.then {
+        Then::Archive => "archive".into(),
+        Then::Highlight => "highlight".into(),
+        Then::Alert => "alert".into(),
+        Then::Mute => "mute".into(),
+        Then::Snooze { hours } => {
+            let hours = InlineTable::from_iter([("hours", Value::from(i64::from(hours)))]);
+            InlineTable::from_iter([("snooze", Value::from(hours))]).into()
+        }
+    };
+    let mut table = Table::new();
+    table.insert("name", Item::Value(rule.name.as_str().into()));
+    table.insert("then", Item::Value(then));
+    table.insert("when", Item::Table(when));
+    table
 }
 fn load(p: &Path) -> (Settings, Vec<Problem>) {
     match fs::read_to_string(p) {

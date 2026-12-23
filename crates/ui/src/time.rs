@@ -70,6 +70,28 @@ pub fn local_offset() -> i64 {
     0
 }
 
+/// Nine in the morning tomorrow, or next Monday. `offset` is the time zone.
+pub fn next_morning(now: i64, offset: i64, monday: bool) -> i64 {
+    let today = (now + offset).div_euclid(86_400);
+    // Day 0 was a Thursday.
+    let days = if monday { 7 - (today + 3).rem_euclid(7) } else { 1 };
+    (today + days) * 86_400 + 9 * 3600 - offset
+}
+
+/// A time ahead, such as "tomorrow 09:00".
+pub fn until(at: i64, now: i64, offset: i64) -> String {
+    const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let day = |t: i64| (t + offset).div_euclid(86_400);
+    let minutes = (at + offset).rem_euclid(86_400) / 60;
+    let name = match day(at) - day(now) {
+        ..=0 => "today".into(),
+        1 => "tomorrow".into(),
+        2..=6 => DAYS[(day(at) + 3).rem_euclid(7) as usize].into(),
+        n => format!("in {n} days,"),
+    };
+    format!("{name} {:02}:{:02}", minutes / 60, minutes % 60)
+}
+
 /// The heading a row belongs under when a list is grouped by date. `offset` is the time zone.
 pub fn day_group(text: &str, now: i64, offset: i64) -> &'static str {
     let Some(then) = parse(text) else { return "Older" };
@@ -85,6 +107,20 @@ pub fn day_group(text: &str, now: i64, offset: i64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mornings_are_local() {
+        // A Wednesday, 23:30 UTC, which is Thursday 01:30 two hours east.
+        let (now, east) = (parse("2026-12-23T23:30:00Z").unwrap(), 2 * 3600);
+        assert_eq!(next_morning(now, 0, false), parse("2026-12-24T09:00:00Z").unwrap());
+        assert_eq!(next_morning(now, east, false), parse("2026-12-25T07:00:00Z").unwrap());
+        assert_eq!(next_morning(now, 0, true), parse("2026-12-28T09:00:00Z").unwrap());
+        assert_eq!(until(next_morning(now, east, false), now, east), "tomorrow 09:00");
+        assert_eq!(until(next_morning(now, 0, true), now, 0), "Monday 09:00");
+        let monday = parse("2026-12-28T08:00:00Z").unwrap();
+        assert_eq!(until(next_morning(monday, 0, true), monday, 0), "in 7 days, 09:00");
+        assert_eq!(until(monday + 60, monday, 0), "today 08:01");
+    }
 
     #[test]
     fn reads_and_writes_dates() {

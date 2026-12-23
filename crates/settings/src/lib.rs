@@ -37,6 +37,10 @@ pub const TEMPLATE: &str = "\
 # check = true
 # [keys]
 # \"cmd-k\" = \"oxel::TogglePalette\" # \"\" removes a default shortcut
+# [filters] # your own filters in the inbox
+# \"Bots\" = \"author:*bot* is:open\"
+# [searches] # your own searches in the pull request and issue lists
+# \"Release blockers\" = \"is:open label:blocker\"
 # [[rules]]
 # name = \"Mute bot PRs\"
 # enabled = true
@@ -92,7 +96,7 @@ cfg_enum! {
     GroupBy { Date, Repository, None }
 }
 cfg_struct! {
-    #[derive(Default)] Settings { theme: Theme, font: Font, density: Density, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates }
+    #[derive(Default)] Settings { theme: Theme, font: Font, density: Density, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
@@ -163,7 +167,7 @@ impl When {
             && (self.label.is_empty() || t.labels.iter().any(|l| g(&self.label, l)))
     }
 }
-fn glob_match(pat: &str, text: &str) -> bool {
+pub fn glob_match(pat: &str, text: &str) -> bool {
     let (p, t, mut pi, mut ti, mut star, mut mt) = (pat.as_bytes(), text.as_bytes(), 0, 0, None, 0);
     while ti < t.len() {
         if pi < p.len() && p[pi] == b'*' {
@@ -227,12 +231,9 @@ impl Settings {
                     "failed_checks" => c.bool(&mut s.alerts.failed_checks, "alerts.failed_checks", v, sp)),
                 "updates" => walk!(c, "updates", item, sp, |c, k, v, sp|
                     "check" => c.bool(&mut s.updates.check, "updates.check", v, sp)),
-                "keys" => c.each("keys", item, sp, |c, k, v, sp| match v.as_str() {
-                    Some(val) => {
-                        s.keys.insert(k.into(), val.into());
-                    }
-                    None => c.push(sp, format!("keys.{k} must be a string.")),
-                }),
+                "keys" => c.texts("keys", item, sp, &mut s.keys),
+                "filters" => c.texts("filters", item, sp, &mut s.filters),
+                "searches" => c.texts("searches", item, sp, &mut s.searches),
                 "rules" => c.rules(item, sp, &mut s.rules),
                 _ => c.unk("", k, sp),
             }
@@ -264,6 +265,12 @@ impl Ctx<'_> {
         for (k, v) in t.iter() {
             f(self, k, v, v.span().or_else(|| item.span()).or_else(|| sp.clone()));
         }
+    }
+    fn texts(&mut self, name: &str, item: &Item, sp: Span, out: &mut BTreeMap<String, String>) {
+        self.each(name, item, sp, |c, k, v, sp| match v.as_str() {
+            Some(text) => _ = out.insert(k.into(), text.into()),
+            None => c.push(sp, format!("{name}.{k} must be a string.")),
+        });
     }
     fn bool(&mut self, d: &mut bool, p: &str, i: &Item, s: Span) {
         self.set(d, i, s, i.as_bool(), &format!("{p} must be true or false."));

@@ -1,6 +1,6 @@
 //! Mac alerts for news in the inbox.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use github::models::PullRequest;
 use gpui_kit::*;
@@ -40,6 +40,16 @@ pub fn watch(cx: &mut App, open: impl Fn(Place, &mut App) + 'static) {
             _ => {}
         })
         .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let from = time::now();
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                if this.update(cx, |_, cx| wake_up(from, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         Alerts::default()
     });
     cx.set_global(Shared(alerts));
@@ -68,6 +78,19 @@ fn show(t: &Thread, why: &str, cx: &App) {
         body: format!("{why} in {}{number}", t.repo).into(),
         actions: vec![],
     });
+}
+
+/// Threads whose snooze ended since `from`.
+fn wake_up(from: i64, cx: &mut App) {
+    let hub = hub(cx).read(cx);
+    if !hub.settings.alerts.enabled {
+        return;
+    }
+    let ended = from + 1..=time::now();
+    let threads = hub.store.inbox(None).unwrap_or_default();
+    for t in threads.iter().filter(|t| t.snoozed_until.is_some_and(|at| ended.contains(&(at as i64)))) {
+        show(t, "Snoozed until now", cx);
+    }
 }
 
 /// `https://api.github.com/repos/…` without the server.

@@ -1,21 +1,27 @@
 //! The inbox, laid out like github.com/notifications.
 
-use std::{collections::HashSet, rc::Rc};
+use std::{collections::HashSet, rc::Rc, time::Duration};
 
 use gpui_kit::{prelude::*, *};
-use settings::GroupBy;
+use settings::{GroupBy, Rule, Then};
 use store::{Change, ItemState, Thread};
 use sync::{Action, Health};
 use ui::{
-    ActiveLook, Button, Input, InputEvent, InputState, Octicon, Palette, Scrollbar, Sizable, Tooltip, color, octicon,
-    time,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenu,
+    PopupMenuItem, Scrollbar, Sizable, Tooltip, color, octicon, time,
 };
 
-use crate::{Page, Route, SettingsChanged, avatar, hub};
+use crate::{
+    Page, Route, SettingsChanged, avatar,
+    bits::icon_button,
+    hub,
+    query::Query,
+    rules::{self, Effect},
+};
 
 gpui_kit::actions!(
     inbox,
-    [Next, Previous, OpenThread, Done, MarkRead, Save, Unsubscribe, Check, CheckAll, Search, Refresh]
+    [Next, Previous, OpenThread, Done, MarkRead, Save, Unsubscribe, Snooze, Check, CheckAll, Search, Refresh]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -31,6 +37,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-i", MarkRead, list),
         KeyBinding::new("s", Save, list),
         KeyBinding::new("shift-m", Unsubscribe, list),
+        KeyBinding::new("h", Snooze, list),
         KeyBinding::new("x", Check, list),
         KeyBinding::new("cmd-a", CheckAll, list),
         KeyBinding::new("/", Search, list),
@@ -44,6 +51,9 @@ enum Filter {
     All,
     Unread,
     Saved,
+    Snoozed,
+    /// Kept out of the inbox by a rule.
+    Skipped,
     Assigned,
     Participating,
     Mentioned,
@@ -51,8 +61,11 @@ enum Filter {
     ReviewRequested,
 }
 
+/// How many filters there are.
+const FILTERS: usize = 10;
+
 impl Filter {
-    const MAIN: [Self; 3] = [Self::All, Self::Unread, Self::Saved];
+    const MAIN: [Self; 5] = [Self::All, Self::Unread, Self::Saved, Self::Snoozed, Self::Skipped];
     const REASONS: [Self; 5] =
         [Self::Assigned, Self::Participating, Self::Mentioned, Self::TeamMentioned, Self::ReviewRequested];
 
@@ -61,6 +74,8 @@ impl Filter {
             Self::All => "Inbox",
             Self::Unread => "Unread",
             Self::Saved => "Saved",
+            Self::Snoozed => "Snoozed",
+            Self::Skipped => "Skipped by rules",
             Self::Assigned => "Assigned",
             Self::Participating => "Participating",
             Self::Mentioned => "Mentioned",
@@ -74,6 +89,8 @@ impl Filter {
             Self::All => Octicon::Inbox,
             Self::Unread => Octicon::DotFill,
             Self::Saved => Octicon::Bookmark,
+            Self::Snoozed => Octicon::Clock,
+            Self::Skipped => Octicon::Filter,
             Self::Assigned => Octicon::Person,
             Self::Participating => Octicon::Comment,
             Self::Mentioned => Octicon::Mention,
@@ -82,11 +99,20 @@ impl Filter {
         }
     }
 
-    fn keeps(self, t: &Thread) -> bool {
+    fn keeps(self, e: &Entry) -> bool {
+        let t = &e.thread;
+        match self {
+            Self::Saved => return t.saved,
+            Self::Snoozed => return e.snoozed,
+            _ if e.snoozed => return false,
+            Self::Skipped => return e.effect.skipped_by.is_some(),
+            _ if e.effect.skipped_by.is_some() => return false,
+            _ => {}
+        }
         match self {
             Self::All => true,
-            Self::Unread => t.unread,
-            Self::Saved => t.saved,
+            Self::Unread => e.unread(),
+            Self::Saved | Self::Snoozed | Self::Skipped => unreachable!("handled above"),
             Self::Assigned => t.reason == "assign",
             Self::Participating => !matches!(&*t.reason, "subscribed" | "ci_activity"),
             Self::Mentioned => t.reason == "mention",
@@ -156,18 +182,34 @@ fn target(t: &Thread) -> Result<Route, String> {
 
 type Id = (u64, String);
 
+/// A thread and what the user's rules do with it.
+struct Entry {
+    thread: Thread,
+    effect: Effect,
+    snoozed: bool,
+}
+
+impl Entry {
+    fn unread(&self) -> bool {
+        self.thread.unread && !self.effect.muted
+    }
+}
+
+/// The actions offered for a rule made from a search.
+const ACTIONS: [Then; 5] = [Then::Archive, Then::Highlight, Then::Alert, Then::Mute, Then::Snooze { hours: 24 }];
+
 enum Row {
     Heading(SharedString),
-    /// Index into `threads`.
+    /// Index into `entries`.
     Thread(usize),
 }
 
 pub struct InboxView {
-    threads: Vec<Thread>,
+    entries: Vec<Entry>,
     rows: Rc<Vec<Row>>,
     /// Repositories with their thread counts, most threads first.
     repos: Vec<(String, usize)>,
-    counts: [usize; 8],
+    counts: [usize; FILTERS],
     filter: Filter,
     repo: Option<String>,
     search: Entity<InputState>,
@@ -193,12 +235,27 @@ impl InboxView {
             _ => {}
         })
         .detach();
-        cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| this.arrange(cx)).detach();
+        cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| this.reload(cx)).detach();
+        // Snoozed threads come back by themselves.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(30)).await;
+                let wake = |this: &mut Self, cx: &mut Context<Self>| {
+                    if this.entries.iter().any(|e| e.snoozed || e.effect.skipped_by.is_some()) {
+                        this.reload(cx);
+                    }
+                };
+                if this.update(cx, wake).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         let mut this = Self {
-            threads: vec![],
+            entries: vec![],
             rows: Rc::default(),
             repos: vec![],
-            counts: [0; 8],
+            counts: [0; FILTERS],
             filter: Filter::All,
             repo: None,
             search,
@@ -213,27 +270,26 @@ impl InboxView {
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let hub = hub(cx).read(cx);
-        self.threads = hub.store.inbox(hub.scope).unwrap_or_default();
-        let now = store::now();
-        self.threads.retain(|t| t.snoozed_until.is_none_or(|until| until <= now));
+        let now = time::now();
+        let entry = |thread: Thread| Entry {
+            effect: rules::effect(&hub.settings.rules, &thread, now),
+            snoozed: thread.snoozed_until.is_some_and(|until| until as i64 > now),
+            thread,
+        };
+        self.entries = hub.store.inbox(hub.scope).unwrap_or_default().into_iter().map(entry).collect();
         self.arrange(cx);
     }
 
     /// Works out the rows from the threads, the filters and the grouping.
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        let words: Vec<String> =
-            self.search.read(cx).value().to_lowercase().split_whitespace().map(str::to_string).collect();
-        let found = |t: &Thread| {
-            let text = format!("{} #{} {} {}", t.repo, t.number.unwrap_or_default(), t.title, t.author).to_lowercase();
-            words.iter().all(|w| text.contains(w))
-        };
+        let query = Query::parse(&self.search.read(cx).value());
         let all = Filter::MAIN.into_iter().chain(Filter::REASONS);
-        self.counts = [0; 8];
+        self.counts = [0; FILTERS];
         for (slot, filter) in all.enumerate() {
-            self.counts[slot] = self.threads.iter().filter(|t| filter.keeps(t)).count();
+            self.counts[slot] = self.entries.iter().filter(|e| filter.keeps(e)).count();
         }
         let mut repos: Vec<(String, usize)> = vec![];
-        for t in self.threads.iter().filter(|t| self.filter.keeps(t)) {
+        for t in self.entries.iter().filter(|e| self.filter.keeps(e)).map(|e| &e.thread) {
             match repos.iter_mut().find(|(r, _)| *r == t.repo) {
                 Some((_, n)) => *n += 1,
                 None => repos.push((t.repo.clone(), 1)),
@@ -242,10 +298,12 @@ impl InboxView {
         repos.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         self.repos = repos;
 
-        let mut shown: Vec<usize> = (0..self.threads.len())
+        let mut shown: Vec<usize> = (0..self.entries.len())
             .filter(|&i| {
-                let t = &self.threads[i];
-                self.filter.keeps(t) && self.repo.as_ref().is_none_or(|r| *r == t.repo) && found(t)
+                let e = &self.entries[i];
+                self.filter.keeps(e)
+                    && self.repo.as_ref().is_none_or(|r| *r == e.thread.repo)
+                    && query.matches(&e.thread, &e.effect)
             })
             .collect();
         let group = hub(cx).read(cx).settings.inbox.group_by;
@@ -258,13 +316,13 @@ impl InboxView {
             }
         };
         if group == GroupBy::Repository {
-            let place = |repo: &str| self.threads.iter().position(|t| t.repo == repo);
-            shown.sort_by_key(|&i| (place(&self.threads[i].repo), i));
+            let place = |repo: &str| self.entries.iter().position(|e| e.thread.repo == repo);
+            shown.sort_by_key(|&i| (place(&self.entries[i].thread.repo), i));
         }
         let mut rows = Vec::with_capacity(shown.len() + 8);
         let mut last = SharedString::default();
         for i in shown {
-            let name = heading(&self.threads[i]);
+            let name = heading(&self.entries[i].thread);
             if name != last {
                 rows.push(Row::Heading(name.clone()));
                 last = name;
@@ -275,14 +333,14 @@ impl InboxView {
         self.list.reset(rows.len());
         self.list.scroll_to(at);
         self.rows = Rc::new(rows);
-        let threads = &self.threads;
-        self.checked.retain(|id| threads.iter().any(|t| t.account == id.0 && t.id == id.1));
+        let entries = &self.entries;
+        self.checked.retain(|id| entries.iter().any(|e| e.thread.account == id.0 && e.thread.id == id.1));
         cx.notify();
     }
 
     fn shown(&self) -> impl Iterator<Item = (usize, &Thread)> {
         self.rows.iter().enumerate().filter_map(|(row, r)| match r {
-            Row::Thread(i) => Some((row, &self.threads[*i])),
+            Row::Thread(i) => Some((row, &self.entries[*i].thread)),
             Row::Heading(_) => None,
         })
     }
@@ -302,6 +360,9 @@ impl InboxView {
             None => 0,
         };
         let (row, id) = shown[next].clone();
+        if let Some(Ok(route)) = self.shown().nth(next).map(|(_, t)| target(t)) {
+            hub(cx).clone().update(cx, |hub, cx| hub.preload(id.0, &route, cx));
+        }
         self.selected = Some(id);
         // Keep the heading above the first thread in view.
         self.list.scroll_to_reveal_item(if next == 0 { 0 } else { row });
@@ -362,6 +423,71 @@ impl InboxView {
         for t in threads {
             let _ = store.set_saved(t.account, &t.id, !t.saved);
         }
+    }
+
+    fn snooze(&mut self, threads: &[Thread], until: Option<i64>, cx: &mut Context<Self>) {
+        let store = hub(cx).read(cx).store.clone();
+        for t in threads {
+            let _ = store.snooze(t.account, &t.id, until.map(|t| t as u64));
+        }
+        self.checked.clear();
+    }
+
+    /// The times a thread can be put off until.
+    fn snooze_menu(view: &WeakEntity<Self>, threads: &[Thread], mut menu: PopupMenu) -> PopupMenu {
+        let (now, offset) = (time::now(), time::local_offset());
+        let mut times = vec![
+            ("In 3 hours", Some(now + 3 * 3600)),
+            ("Tomorrow", Some(time::next_morning(now, offset, false))),
+            ("Next week", Some(time::next_morning(now, offset, true))),
+        ];
+        if threads.iter().any(|t| t.snoozed_until.is_some_and(|until| until as i64 > now)) {
+            times.push(("Bring back now", None));
+        }
+        for (name, at) in times {
+            let (view, threads) = (view.clone(), threads.to_vec());
+            let label = at.map_or(name.to_string(), |at| format!("{name} ({})", time::until(at, now, offset)));
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                let _ = view.update(cx, |this, cx| this.snooze(&threads, at, cx));
+            }));
+        }
+        menu
+    }
+
+    /// Keeps the search as a filter, or turns it into a rule.
+    fn keep_search(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let text = self.search.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let saved = hub(cx).read(cx).settings.filters.values().any(|q| *q == text);
+        let when = Query::parse(&text).to_when();
+        let caught = when.as_ref().map_or(0, |when| {
+            let rule = Rule { name: String::new(), enabled: true, when: when.clone(), then: Then::Mute };
+            self.entries.iter().filter(|e| rules::matches(&rule, &e.thread)).count()
+        });
+        let button = Button::new("keep-search").label("Save").icon(Octicon::TriangleDown);
+        Some(button.dropdown_menu(move |mut menu, _, _| {
+            let (name, query) = (text.clone(), text.clone());
+            menu = menu.item(PopupMenuItem::new("Save as a filter").disabled(saved).on_click(move |_, _, cx| {
+                hub(cx).clone().update(cx, |hub, cx| hub.set(&["filters", &name], &*query, cx));
+            }));
+            menu = menu.separator();
+            match &when {
+                Err(why) => menu.item(PopupMenuItem::new(*why).disabled(true)),
+                Ok(when) => {
+                    let news = if caught == 1 { "notification" } else { "notifications" };
+                    menu = menu.label(format!("Always, for these {caught} {news} and new ones:"));
+                    for then in ACTIONS {
+                        let rule = Rule { name: text.clone(), enabled: true, when: when.clone(), then };
+                        menu = menu.item(PopupMenuItem::new(rules::action(&rule.then)).on_click(move |_, _, cx| {
+                            hub(cx).clone().update(cx, |hub, cx| hub.change_settings(|file| file.add_rule(&rule), cx));
+                        }));
+                    }
+                    menu
+                }
+            }
+        }))
     }
 
     fn open(&mut self, t: &Thread, background: bool, cx: &mut Context<Self>) {
@@ -445,8 +571,46 @@ impl InboxView {
             self.nav_item(("filter", slot), Some(filter.icon()), filter.label().into(), self.counts[slot], active, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, None, cx)))
         };
-        let main: Vec<_> = Filter::MAIN.into_iter().enumerate().map(|(i, f)| item(i, f, cx)).collect();
-        let reasons: Vec<_> = Filter::REASONS.into_iter().enumerate().map(|(i, f)| item(i + 3, f, cx)).collect();
+        // These two only show up when there is something in them.
+        let shows = |f: Filter, n: usize| !matches!(f, Filter::Snoozed | Filter::Skipped) || n > 0 || self.filter == f;
+        let mut main = vec![];
+        for (i, f) in Filter::MAIN.into_iter().enumerate().filter(|&(i, f)| shows(f, self.counts[i])) {
+            main.push(item(i, f, cx));
+        }
+        let first = Filter::MAIN.len();
+        let reasons: Vec<_> = Filter::REASONS.into_iter().enumerate().map(|(i, f)| item(i + first, f, cx)).collect();
+        let searched = self.search.read(cx).value();
+        let filters = hub(cx).read(cx).settings.filters.clone();
+        let own: Vec<_> = filters
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, query))| {
+                let active = *searched == *query;
+                let parsed = Query::parse(&query);
+                let n = self.entries.iter().filter(|e| Filter::All.keeps(e) && parsed.matches(&e.thread, &e.effect));
+                let (n, tip) = (n.count(), query.clone());
+                let row = self.nav_item(("own", i), Some(Octicon::Filter), name.clone().into(), n, active, cx);
+                row.group("own-filter")
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let text = if active { String::new() } else { query.clone() };
+                        this.search.update(cx, |s, cx| s.set_value(text, window, cx));
+                        this.set_filter(Filter::All, None, cx);
+                    }))
+                    .child(
+                        icon_button(("remove-own", i), Octicon::X, "Remove filter", cx.palette())
+                            .size(px(20.))
+                            .invisible()
+                            .group_hover("own-filter", |s| s.visible())
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                hub(cx).clone().update(cx, |hub, cx| {
+                                    hub.change_settings(|file| file.remove(&["filters", &name]), cx);
+                                });
+                            }),
+                    )
+            })
+            .collect();
         let repos: Vec<_> = self
             .repos
             .iter()
@@ -469,6 +633,7 @@ impl InboxView {
             .border_color(color(p.border_default))
             .children(main)
             .child(heading("Filters"))
+            .children(own)
             .children(reasons)
             .when(!repos.is_empty(), |d| d.child(heading("Repositories")))
             .children(repos)
@@ -515,8 +680,8 @@ impl InboxView {
                     .on_click(cx.listener(|this, _, _, cx| this.check_all(cx))),
             );
         if self.checked.is_empty() {
-            let label = if self.repo.is_some() || self.filter != Filter::All || total != self.threads.len() {
-                format!("{total} of {} notifications", self.threads.len())
+            let label = if self.repo.is_some() || self.filter != Filter::All || total != self.counts[0] {
+                format!("{total} of {} notifications", self.counts[0].max(total))
             } else {
                 format!("{total} notifications")
             };
@@ -524,6 +689,7 @@ impl InboxView {
         }
         let read = picked.clone();
         let save = picked.clone();
+        let (snooze, view) = (picked.clone(), cx.weak_entity());
         bar.child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} selected", picked.len())))
             .child(
                 Button::new("done-all")
@@ -546,6 +712,13 @@ impl InboxView {
                     .icon(Octicon::Bookmark)
                     .on_click(cx.listener(move |this, _, _, cx| this.save(&save, cx))),
             )
+            .child(
+                Button::new("snooze-all")
+                    .small()
+                    .label("Snooze")
+                    .icon(Octicon::Clock)
+                    .dropdown_menu(move |menu, _, _| Self::snooze_menu(&view, &snooze, menu)),
+            )
     }
 
     fn check_all(&mut self, cx: &mut Context<Self>) {
@@ -563,7 +736,8 @@ impl InboxView {
 
     fn thread_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
-        let t = &self.threads[index];
+        let Entry { thread: t, effect, snoozed } = &self.entries[index];
+        let unread = self.entries[index].unread();
         let id: Id = (t.account, t.id.clone());
         let selected = self.selected.as_ref() == Some(&id);
         let checked = self.checked.contains(&id);
@@ -576,12 +750,12 @@ impl InboxView {
             Some(n) => format!("{} #{n}", t.repo),
             None => t.repo.clone(),
         };
-        let weight = if t.unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+        let weight = if unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
         let place = div().text_size(px(12.)).line_height(px(18.)).text_color(color(p.fg_muted)).truncate().child(place);
         let title = div().truncate().font_weight(weight).child(t.title.clone());
         let said = format!(
             "{}{}, {}, {}, {}",
-            if t.unread { "Unread: " } else { "" },
+            if unread { "Unread: " } else { "" },
             t.title,
             t.repo,
             reason(&t.reason),
@@ -631,7 +805,26 @@ impl InboxView {
                 .on_click(on(Self::save)),
             )
             .when(t.unread, |d| d.child(button("read", Octicon::Read, "Mark as read").on_click(on(Self::mark_read))))
+            .child({
+                let (t, view) = (t.clone(), view.clone());
+                // The menu opens on click, so the row must not open too.
+                div().id("snooze").on_click(|_, _, cx| cx.stop_propagation()).child(
+                    Button::new("snooze-menu")
+                        .ghost()
+                        .small()
+                        .icon(Octicon::Clock)
+                        .tooltip("Snooze")
+                        .dropdown_menu(move |menu, _, _| Self::snooze_menu(&view, std::slice::from_ref(&t), menu)),
+                )
+            })
             .child(button("unsubscribe", Octicon::BellSlash, "Unsubscribe").on_click(on(Self::unsubscribe)));
+        // Why it is in this list, in one or two words.
+        let why = match (&effect.skipped_by, t.snoozed_until) {
+            (_, Some(until)) if *snoozed => time::until(until as i64, time::now(), time::local_offset()),
+            (Some(rule), _) => rule.clone(),
+            _ if effect.muted => "muted".into(),
+            _ => reason(&t.reason).into(),
+        };
         let meta = div()
             .flex()
             .flex_none()
@@ -644,9 +837,10 @@ impl InboxView {
             .when(t.saved, |d| d.child(octicon(Octicon::BookmarkFill, p.fg_accent)))
             .children(owner.map(|o| div().child(o)))
             .child(avatar(t.account, &t.avatar_url, 20., cx))
-            .child(div().w(px(110.)).truncate().child(reason(&t.reason).to_string()))
+            .child(div().w(px(110.)).truncate().child(why))
             .child(div().w(px(90.)).truncate().text_right().child(time::ago(&t.updated_at, time::now())));
-        let (open, check) = (t.clone(), id.clone());
+        let (open, check, hovered) = (t.clone(), id.clone(), target(t).ok());
+        let account = t.account;
         div()
             .id(group.clone())
             .group(group)
@@ -663,13 +857,22 @@ impl InboxView {
             .gap(px(12.))
             .border_b_1()
             .border_color(color(p.border_muted))
-            .bg(color(if t.unread { p.bg_default } else { p.bg_muted }))
+            .bg(color(if unread { p.bg_default } else { p.bg_muted }))
+            .when(effect.highlighted, |d| {
+                let bar = div().absolute().left_0().top_0().bottom_0().w(px(4.));
+                d.bg(color(p.bg_attention_muted)).child(bar.bg(color(p.border_attention_emphasis)))
+            })
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .when(checked, |d| d.bg(color(p.bg_accent_muted)))
             .when(selected, |d| {
                 d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(color(p.border_accent_emphasis)))
             })
             .cursor_pointer()
+            .on_hover(move |over, _, cx| {
+                if let (true, Some(route)) = (*over, &hovered) {
+                    hub(cx).clone().update(cx, |hub, cx| hub.preload(account, route, cx));
+                }
+            })
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.focus.clone().focus(window, cx);
                 this.open(&open, e.modifiers().platform, cx);
@@ -678,7 +881,7 @@ impl InboxView {
                 cx.stop_propagation();
                 this.toggle_check(check.clone(), cx);
             })))
-            .child(div().size(px(8.)).flex_none().rounded_full().when(t.unread, |d| d.bg(color(p.bg_accent_emphasis))))
+            .child(div().size(px(8.)).flex_none().rounded_full().when(unread, |d| d.bg(color(p.bg_accent_emphasis))))
             .child(octicon(glyph, tint))
             .child(if compact {
                 div()
@@ -724,7 +927,7 @@ impl InboxView {
         let p = cx.palette();
         let hub = hub(cx).read(cx);
         let status = hub.main_account().map(|a| hub.engine.status(a.id)).unwrap_or_default();
-        let (title, detail) = if !self.threads.is_empty() {
+        let (title, detail) = if !self.entries.is_empty() {
             ("No matches", "No notification fits these filters.")
         } else if status.synced_at.is_some() {
             ("All caught up!", "New notifications will show up here.")
@@ -756,7 +959,7 @@ impl Page for InboxView {
         "Notifications".into()
     }
     fn title(&self, _: &App) -> SharedString {
-        match self.threads.iter().filter(|t| t.unread).count() {
+        match self.entries.iter().filter(|e| Filter::Unread.keeps(e)).count() {
             0 => "Inbox".into(),
             n => format!("Inbox ({n})").into(),
         }
@@ -806,6 +1009,7 @@ impl Render for InboxView {
                                         .cleanable(true),
                                 ),
                             )
+                            .children(self.keep_search(cx))
                             .child(
                                 Button::new("group")
                                     .label(if by_date { "Group by: Date" } else { "Group by: Repository" })
@@ -828,8 +1032,9 @@ impl Render for InboxView {
                             .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
                                 let id = this.selected.clone();
                                 let found = this
-                                    .threads
+                                    .entries
                                     .iter()
+                                    .map(|e| &e.thread)
                                     .find(|t| id.as_ref().is_some_and(|id| t.account == id.0 && t.id == id.1))
                                     .cloned();
                                 if let Some(t) = found {
@@ -851,6 +1056,11 @@ impl Render for InboxView {
                             .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
                                 let threads = this.targets();
                                 this.unsubscribe(&threads, cx);
+                            }))
+                            .on_action(cx.listener(|this, _: &Snooze, _, cx| {
+                                let threads = this.targets();
+                                let at = time::next_morning(time::now(), time::local_offset(), false);
+                                this.snooze(&threads, Some(at), cx);
                             }))
                             .on_action(cx.listener(|this, _: &Check, _, cx| {
                                 if let Some(id) = this.selected.clone() {

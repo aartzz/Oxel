@@ -6,7 +6,7 @@ use gpui_kit::{prelude::*, *};
 use settings::{Density, GroupBy, Mode};
 use ui::{ActiveLook, Button, Disableable, Octicon, Sizable, Switch, color, octicon, theme::PALETTES};
 
-use crate::{Page, SettingsChanged, hub};
+use crate::{Page, SettingsChanged, bits::icon_button, hub, rules};
 
 const MODES: &[(&str, &str, Mode)] =
     &[("System", "system", Mode::System), ("Light", "light", Mode::Light), ("Dark", "dark", Mode::Dark)];
@@ -195,6 +195,42 @@ fn problems_box(problems: &[String], cx: &App) -> Div {
         .children(problems.iter().map(|m| div().text_size(px(13.)).text_color(color(p.fg_default)).child(m.clone())))
 }
 
+fn rules_section(cx: &App) -> Div {
+    let p = cx.palette();
+    let hub = hub(cx).read(cx);
+    let threads = hub.store.inbox(None).unwrap_or_default();
+    let rows = hub.settings.rules.iter().enumerate().map(|(i, rule)| {
+        let caught = threads.iter().filter(|t| rules::matches(rule, t)).count();
+        let what = format!("{} \u{2192} {}", rules::condition(rule), rules::action(&rule.then));
+        let name = if rule.name.is_empty() { what.clone() } else { rule.name.clone() };
+        let change = move |enabled: Option<bool>, cx: &mut App| {
+            crate::hub(cx).clone().update(cx, |hub, cx| hub.change_settings(|file| file.change_rule(i, enabled), cx));
+        };
+        hstack(12.)
+            .py(px(8.))
+            .border_b_1()
+            .border_color(color(p.border_muted))
+            .child(
+                vstack(2.)
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(div().truncate().text_size(px(13.)).text_color(color(p.fg_muted)).child(what)),
+            )
+            .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format!("catches {caught} now")))
+            .child(Switch::new(("rule", i)).checked(rule.enabled).on_click(move |on, _, cx| change(Some(*on), cx)))
+            .child(
+                icon_button(("remove-rule", i), Octicon::Trash, "Remove rule", p)
+                    .on_click(move |_, _, cx| change(None, cx)),
+            )
+    });
+    let help = "To make one, search the inbox for what it should catch, then choose Save. Rules only change what you \
+                see here, and removing one brings everything back.";
+    section("Inbox rules", cx)
+        .child(div().text_size(px(13.)).text_color(color(p.fg_muted)).child(help))
+        .child(vstack(0.).children(rows))
+}
+
 fn settings_file_section(path: PathBuf, cx: &App) -> Div {
     let p = cx.palette();
     let path_box = div()
@@ -212,10 +248,9 @@ fn settings_file_section(path: PathBuf, cx: &App) -> Div {
         .on_click(move |_, _, cx| cx.open_with_system(&path));
     section("Settings file", cx)
         .child(
-            div()
-                .text_size(px(13.))
-                .text_color(color(p.fg_muted))
-                .child("Keyboard shortcuts and inbox rules are edited directly in the settings file."),
+            div().text_size(px(13.)).text_color(color(p.fg_muted)).child(
+                "Keyboard shortcuts are edited directly in the settings file. Everything above is saved there too.",
+            ),
         )
         .child(card(10., p.bg_muted, p.border_default, hstack(12.)).justify_between().child(path_box).child(open))
 }
@@ -311,6 +346,7 @@ impl Render for SettingsPage {
                 .child(appearance)
                 .child(text)
                 .child(inbox)
+                .child(rules_section(cx))
                 .child(alerts)
                 .child(updates)
                 .child(settings_file_section(path, cx)),

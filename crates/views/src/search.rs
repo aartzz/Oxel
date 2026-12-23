@@ -7,8 +7,8 @@ use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, wants};
 use ui::{
-    ActiveLook, Button, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenuItem, Scrollbar,
-    Sizable, Spinner, color, octicon, time,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenuItem,
+    Scrollbar, Sizable, Spinner, color, octicon, time,
 };
 
 use crate::{
@@ -77,12 +77,6 @@ const SORTS: &[SortOption] = &[
 
 fn presets_for(pulls: bool) -> &'static [Preset] {
     if pulls { PULL_PRESETS } else { ISSUE_PRESETS }
-}
-
-/// Index of the preset whose query equals `query`, ignoring surrounding whitespace.
-fn matching_preset(query: &str, pulls: bool) -> Option<usize> {
-    let trimmed = query.trim();
-    presets_for(pulls).iter().position(|p| p.query == trimmed)
 }
 
 /// Replaces an existing `is:open`/`is:closed`/`state:open`/`state:closed` token, or appends `is:{state}`.
@@ -370,21 +364,30 @@ impl SearchView {
             None => 0,
         };
         self.selected = Some(next);
+        self.preload(next, cx);
         self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
         cx.notify();
     }
 
-    fn open_item(&mut self, index: usize, background: bool, cx: &mut Context<Self>) {
-        let Some(issue) = self.items.get(index) else { return };
+    fn route_of(&self, index: usize) -> Option<Route> {
+        let issue = self.items.get(index)?;
         let repo = repo_of(&issue.repository_url).to_string();
-        if repo.is_empty() {
-            return;
+        let number = issue.number;
+        (!repo.is_empty()).then(|| match issue.is_pull_request() || self.pulls {
+            true => Route::Pull { repo, number },
+            false => Route::Issue { repo, number },
+        })
+    }
+
+    fn preload(&self, index: usize, cx: &mut Context<Self>) {
+        if let Some(route) = self.route_of(index) {
+            let account = self.account;
+            hub(cx).clone().update(cx, |hub, cx| hub.preload(account, &route, cx));
         }
-        let route = if issue.is_pull_request() || self.pulls {
-            Route::Pull { repo, number: issue.number }
-        } else {
-            Route::Issue { repo, number: issue.number }
-        };
+    }
+
+    fn open_item(&mut self, index: usize, background: bool, cx: &mut Context<Self>) {
+        let Some(route) = self.route_of(index) else { return };
         self.selected = Some(index);
         let account = self.account;
         hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
@@ -393,17 +396,19 @@ impl SearchView {
 
     fn presets_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let active = matching_preset(&self.query, self.pulls);
-        let tabs: Vec<_> = presets_for(self.pulls)
-            .iter()
+        let own = hub(cx).read(cx).settings.searches.clone();
+        let mut searches: Vec<(SharedString, String)> =
+            presets_for(self.pulls).iter().map(|p| (p.label.into(), p.query.into())).collect();
+        searches.extend(own.into_iter().map(|(name, query)| (name.into(), query)));
+        let tabs: Vec<_> = searches
+            .into_iter()
             .enumerate()
-            .map(|(i, preset)| {
-                let on = active == Some(i);
-                let query = preset.query.to_string();
+            .map(|(i, (label, query))| {
+                let on = query == self.query.trim();
                 div()
                     .id(("preset", i))
                     .role(Role::Tab)
-                    .aria_label(preset.label)
+                    .aria_label(label.clone())
                     .aria_selected(on)
                     .h(px(28.))
                     .px(px(12.))
@@ -429,10 +434,30 @@ impl SearchView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_query(query.clone(), true, window, cx);
                     }))
-                    .child(preset.label)
+                    .child(label)
             })
             .collect();
-        hstack(6.).flex_none().children(tabs)
+        hstack(6.).flex_none().children(tabs).children(self.keep_search(cx))
+    }
+
+    /// Keeps the search as a tab, or takes it away again.
+    fn keep_search(&self, cx: &App) -> Option<Button> {
+        let query = self.query.trim().to_string();
+        if query.is_empty() || presets_for(self.pulls).iter().any(|p| p.query == query) {
+            return None;
+        }
+        let saved = hub(cx).read(cx).settings.searches.iter().find(|(_, q)| **q == query).map(|(name, _)| name.clone());
+        let button = Button::new("keep-search").small().ghost();
+        Some(match saved {
+            Some(name) => button.icon(Octicon::BookmarkSlash).label("Remove search").on_click(move |_, _, cx| {
+                hub(cx).clone().update(cx, |hub, cx| {
+                    hub.change_settings(|file| file.remove(&["searches", &name]), cx);
+                });
+            }),
+            None => button.icon(Octicon::Bookmark).label("Save search").on_click(move |_, _, cx| {
+                hub(cx).clone().update(cx, |hub, cx| hub.set(&["searches", &query], &*query, cx));
+            }),
+        })
     }
 
     fn search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -789,16 +814,5 @@ mod tests {
         assert_eq!(grouped(1_000), "1,000");
         assert_eq!(grouped(1_234), "1,234");
         assert_eq!(grouped(1_234_567), "1,234,567");
-    }
-
-    #[test]
-    fn matches_presets_by_kind() {
-        assert_eq!(matching_preset("is:open author:@me", true), Some(0));
-        assert_eq!(matching_preset("  is:open assignee:@me  ", true), Some(1));
-        assert_eq!(matching_preset("is:open mentions:@me", true), Some(2));
-        assert_eq!(matching_preset("is:open review-requested:@me", true), Some(3));
-        assert_eq!(matching_preset("is:open review-requested:@me", false), None);
-        assert_eq!(matching_preset("is:open author:@me", false), Some(0));
-        assert_eq!(matching_preset("is:closed author:@me", true), None);
     }
 }
