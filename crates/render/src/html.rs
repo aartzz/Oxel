@@ -44,6 +44,11 @@ pub enum Block {
         lang: Option<String>,
         text: Vec<Span>,
     },
+    /// A change that a review comment suggests. Each line is a list of spans.
+    Suggestion {
+        removed: Vec<Vec<Span>>,
+        added: Vec<Vec<Span>>,
+    },
     List {
         /// Starting number when ordered (`<ol>`), or `None` when unordered (`<ul>`).
         start: Option<u32>,
@@ -740,8 +745,7 @@ fn visit_block(node: &Handle, tag: &str, classes: &str, ctx: &Ctx, depth: usize,
                 return;
             }
             if has_class(classes, "js-suggested-changes-blob") {
-                let spans = extract_suggested_change(node, depth);
-                out.push(Block::Code { lang: Some("suggestion".to_string()), text: spans });
+                out.push(suggested_change(node, depth));
                 return;
             }
             if attr(node, "data-type").is_some() || has_class(classes, "render-needs-enrichment") {
@@ -963,35 +967,27 @@ fn push_span_merged(span: Span, out: &mut Vec<Span>) {
     }
 }
 
-fn extract_suggested_change(node: &Handle, depth: usize) -> Vec<Span> {
-    if let Some(pre) = find_tag(node, "pre") {
-        return extract_code_spans(&pre, depth);
-    }
-    // GitHub renders suggested change diffs as tables with `.blob-code-inner` cells.
-    let mut spans = Vec::new();
+/// GitHub draws a suggestion as a table with the old lines in red, then the new ones in green.
+fn suggested_change(node: &Handle, depth: usize) -> Block {
+    let (mut removed, mut added) = (vec![], vec![]);
     let mut stack = vec![node.clone()];
-    let mut found_cells = false;
-    while let Some(cur) = stack.pop() {
-        if tag_name(&cur).is_some() && has_class(&class_list(&cur), "blob-code-inner") {
-            if found_cells {
-                push_span_merged(Span { text: "\n".to_string(), style: Style::default() }, &mut spans);
-            }
-            found_cells = true;
-            for span in extract_code_spans(&cur, depth) {
-                push_span_merged(span, &mut spans);
-            }
+    while let Some(node) = stack.pop() {
+        let classes = class_list(&node);
+        if !has_class(&classes, "blob-code-inner") {
+            stack.extend(node.children.borrow().iter().rev().cloned());
             continue;
         }
-        let children = cur.children.borrow();
-        for child in children.iter().rev() {
-            stack.push(child.clone());
+        let mut line = extract_code_spans(&node, depth);
+        if let Some(last) = line.last_mut() {
+            last.text.truncate(last.text.trim_end_matches(['\n', '\r']).len());
         }
+        if has_class(&classes, "blob-code-deletion") { removed.push(line) } else { added.push(line) }
     }
-    if found_cells {
-        return spans;
+    if removed.is_empty() && added.is_empty() {
+        let text = extract_code_spans(&find_tag(node, "pre").unwrap_or_else(|| node.clone()), depth);
+        return Block::Code { lang: Some("suggestion".into()), text };
     }
-    let text = collect_raw_text(node);
-    if text.is_empty() { Vec::new() } else { vec![Span { text, style: Style::default() }] }
+    Block::Suggestion { removed, added }
 }
 
 /// Find a task-list checkbox `<input type="checkbox">` belonging directly to `li`
@@ -1298,6 +1294,22 @@ mod tests {
                 ],
             }]
         );
+    }
+
+    #[test]
+    fn suggested_change_keeps_old_and_new_apart() {
+        let html = r#"<div class="my-2 js-suggested-changes-blob"><div>Suggested change</div><table><tbody>
+            <tr><td class="blob-num" data-line-number="4"></td><td class="blob-code-inner blob-code-deletion">  a<span class="pl-kos">;</span></td></tr>
+            <tr><td class="blob-num"></td><td class="blob-code-inner blob-code-addition">  b
+</td></tr>
+            <tr><td class="blob-num"></td><td class="blob-code-inner blob-code-addition">
+</td></tr></tbody></table></div>"#;
+        let [Block::Suggestion { removed, added }] = &parse(html)[..] else { panic!() };
+        let text = |lines: &[Vec<Span>]| -> Vec<String> {
+            lines.iter().map(|line| line.iter().map(|s| s.text.as_str()).collect()).collect()
+        };
+        assert_eq!(text(removed), ["  a;"]);
+        assert_eq!(text(added), ["  b", ""]);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use github::{
     ApiError, Client, Method,
     editing::{GitRef, OrgIssueType},
@@ -131,7 +132,14 @@ pub enum Edit {
     React {
         on: Remark,
         content: String,
+        /// GraphQL's id of what it is on. Only needed to take a reaction back.
+        #[serde(default)]
+        node: String,
+        #[serde(default)]
+        remove: bool,
     },
+    /// Commits what a review comment suggests to the branch of the pull request.
+    Suggest(Box<Suggestion>),
     /// Replaces the whole label list.
     Labels {
         names: Vec<String>,
@@ -201,6 +209,47 @@ pub enum Verdict {
     Comment,
     Approve,
     RequestChanges,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestion {
+    /// The comment that suggests it.
+    pub comment: u64,
+    /// Its thread, which this resolves.
+    pub thread: Option<String>,
+    /// Where the branch is, which can be a fork.
+    pub repo: String,
+    pub branch: String,
+    pub path: String,
+    /// The commit that the line numbers are about.
+    pub commit: String,
+    pub from: u32,
+    pub to: u32,
+    /// `None` if the lines should go.
+    pub text: Option<String>,
+    pub message: String,
+}
+
+impl Suggestion {
+    fn send(&self, client: &Client) -> Result<(), ApiError> {
+        let refuse = |message: &str| ApiError::Status { status: 409, message: message.into() };
+        let address = format!("/repos/{}/contents/{}", self.repo, crate::code::encode_path(&self.path));
+        let file: Value = client.get(&format!("{address}?ref={}", self.commit))?;
+        let content = file["content"].as_str().filter(|_| file["encoding"] == "base64");
+        let bytes = content.and_then(|c| BASE64_STANDARD.decode(c.replace(['\n', '\r'], "")).ok());
+        let text =
+            bytes.and_then(|b| String::from_utf8(b).ok()).ok_or_else(|| refuse("this file can't be edited here"))?;
+        let new = crate::suggest::replace_lines(&text, self.from, self.to, self.text.as_deref())
+            .ok_or_else(|| refuse("the lines of this suggestion are gone"))?;
+        // GitHub refuses if the file is no longer the one with this `sha`.
+        let change = json!({
+            "message": self.message,
+            "content": BASE64_STANDARD.encode(new),
+            "sha": file["sha"],
+            "branch": self.branch,
+        });
+        client.write(Method::PUT, &address, Some(&change)).map(drop)
+    }
 }
 
 /// A comment on lines of a diff, sent as part of a review.
@@ -401,6 +450,19 @@ impl Edit {
             Self::Pin { pinned } => {
                 patch_page(account, store, &issue, |doc| doc["pinned"] = json!(pinned))?;
             }
+            Self::React { content, node, remove, .. } => {
+                let content = wants::reaction_enum(content);
+                patch_page(account, store, &wants::my_reactions(repo, number, &[]), |doc| {
+                    let lists = doc.as_object_mut().into_iter().flat_map(|doc| doc.values_mut());
+                    let posts = lists.filter_map(Value::as_array_mut).flatten();
+                    for post in posts.filter(|post| post["id"].as_str() == Some(node)) {
+                        let groups = post["reactionGroups"].as_array_mut().into_iter().flatten();
+                        for group in groups.filter(|group| group["content"].as_str() == content) {
+                            group["viewerHasReacted"] = json!(!remove);
+                        }
+                    }
+                })?;
+            }
             _ => {}
         }
         Ok(())
@@ -478,8 +540,20 @@ impl Edit {
                 "DisablePullRequestAutoMergeInput",
                 json!({ "pullRequestId": pull }),
             ),
-            Self::React { on, content } => {
+            Self::React { on, content, remove: false, .. } => {
                 rest(Method::POST, &format!("{}/reactions", at(on)), json!({ "content": content }))
+            }
+            Self::React { content, node, remove: true, .. } => {
+                let content = wants::reaction_enum(content);
+                graph("removeReaction", "RemoveReactionInput", json!({ "subjectId": node, "content": content }))
+            }
+            Self::Suggest(suggestion) => {
+                suggestion.send(client)?;
+                // The commit is there, whatever happens to the thread.
+                if let Some(thread) = &suggestion.thread {
+                    let _ = graph("resolveReviewThread", "ResolveReviewThreadInput", json!({ "threadId": thread }));
+                }
+                Ok(())
             }
             Self::Labels { names } => rest(Method::PUT, &format!("{issue}/labels"), json!({ "labels": names })),
             Self::Assignees { add, remove } => {
@@ -564,6 +638,9 @@ impl Edit {
                 Remark::ReviewComment(_) => vec![lines],
             },
             Self::Reply { .. } => vec![lines, timeline],
+            Self::Suggest(_) => {
+                vec![extra, pull, lines, timeline, wants::commits(repo, number), wants::files(repo, number)]
+            }
             Self::Review { .. } => vec![lines, extra, pull, timeline],
             Self::Resolve { .. } | Self::Viewed { .. } => vec![extra],
             Self::State { .. }
@@ -676,7 +753,7 @@ impl Action {
         }
         !matches!(
             self,
-            Self::Edit { edit: Edit::Comment { .. } | Edit::Reply { .. } | Edit::Review { .. }, .. }
+            Self::Edit { edit: Edit::Comment { .. } | Edit::Reply { .. } | Edit::Review { .. } | Edit::Suggest(_), .. }
                 | Self::CreateIssue { .. }
                 | Self::CreatePull { .. }
         )

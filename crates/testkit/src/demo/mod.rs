@@ -5,8 +5,9 @@ mod data;
 pub use data::now_iso;
 
 use crate::{FakeGitHub, Recorded};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -28,7 +29,21 @@ pub struct DemoState {
     pub(crate) sub_issues: HashMap<(String, u64), Vec<u64>>,
     pub(crate) code: code::DemoCode,
     pub(crate) actions: actions::DemoActions,
+    /// What the user reacted to, and how.
+    pub(crate) my_reactions: HashSet<(String, String)>,
 }
+
+/// REST's and GraphQL's name for each reaction.
+const REACTIONS: [(&str, &str); 8] = [
+    ("+1", "THUMBS_UP"),
+    ("-1", "THUMBS_DOWN"),
+    ("laugh", "LAUGH"),
+    ("hooray", "HOORAY"),
+    ("confused", "CONFUSED"),
+    ("heart", "HEART"),
+    ("rocket", "ROCKET"),
+    ("eyes", "EYES"),
+];
 
 pub(crate) struct IssueData {
     pub issue: Value,
@@ -293,6 +308,10 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("POST", ["repos", owner, name, "pulls", "comments", cid, "reactions"]) => {
             post_comment_reaction(&mut st, &format!("{owner}/{name}"), cid.parse().ok()?, true, &user, &rec.body)
         }
+        ("PUT", ["repos", "acme", "rocket", "contents", rest @ ..]) => {
+            let path = rest.iter().map(|s| pct_decode_lossy(s)).collect::<Vec<_>>().join("/");
+            put_file(&mut st, &path, &user, &rec.body)
+        }
         ("GET", _) => code::handle_rest(&st.code, &segs, query, rec.accept.as_deref()),
         _ => None,
     }
@@ -335,6 +354,37 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if query.contains("MyReactions") {
+        let mut lists = serde_json::Map::new();
+        for (i, part) in query.split("nodes(ids: ").skip(1).enumerate() {
+            let ids: Vec<String> =
+                serde_json::from_str(part.split(']').next().map(|s| format!("{s}]")).as_deref()?).ok()?;
+            let node = |id: &String| {
+                let groups = REACTIONS.map(|(content, name)| {
+                    let own = st.my_reactions.contains(&(id.clone(), content.to_string()));
+                    json!({"content": name, "viewerHasReacted": own})
+                });
+                json!({"id": id, "reactionGroups": groups})
+            };
+            lists.insert(format!("n{i}"), ids.iter().map(node).collect());
+        }
+        return Some((200, json!({"data": lists})));
+    }
+    if query.contains("removeReaction") {
+        let id = var_str(&vars, "subjectId").unwrap_or_default();
+        let name = var_str(&vars, "content").unwrap_or_default();
+        let content = REACTIONS.iter().find(|(_, n)| *n == name)?.0;
+        if st.my_reactions.remove(&(id.clone(), content.into())) {
+            for d in st.issues.values_mut() {
+                let posts = d.review_comments.iter_mut().chain(&mut d.timeline).chain([&mut d.issue]);
+                for post in posts.filter(|p| p["node_id"].as_str() == Some(&id)) {
+                    dec_u64(&mut post["reactions"][content]);
+                    dec_u64(&mut post["reactions"]["total_count"]);
+                }
+            }
+        }
+        return Some((200, json!({"data": {"removeReaction": {"clientMutationId": null}}})));
+    }
     if query.contains("PullExtra") {
         let owner = vars["owner"].as_str().unwrap_or("");
         let name = vars["name"].as_str().unwrap_or("");
@@ -468,6 +518,7 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                     "isInMergeQueue": false,
                     "isDraft": pr["draft"],
                     "viewerCanUpdate": true,
+                    "viewerCanEditFiles": true,
                     "viewerDidAuthor": pr["user"]["login"].as_str() == Some("mona-dev"),
                     "viewerCanEnableAutoMerge": true,
                     "viewerCanDisableAutoMerge": false,
@@ -1213,11 +1264,32 @@ fn merge_pr(st: &mut DemoState, repo: &str, num: u64, user: &Value) -> Option<(u
     Some((200, json!({"sha": sha, "merged": true, "message": "Pull Request successfully merged"})))
 }
 
+/// Commits a new version of a file to the branch of pull request 42.
+fn put_file(st: &mut DemoState, path: &str, user: &Value, body: &str) -> Option<(u16, Value)> {
+    let change: Value = serde_json::from_str(body).ok()?;
+    let old = st.code.files.get(path)?;
+    if change["sha"].as_str() != Some(&code::blob_sha(old)) {
+        return Some((409, json!({"message": format!("{path} does not match {}", change["sha"])})));
+    }
+    let new = String::from_utf8(BASE64_STANDARD.decode(change["content"].as_str()?).ok()?).ok()?;
+    let sha = code::blob_sha(&new);
+    st.code.files.insert(path.into(), new);
+    let now = data::now_iso();
+    let author = json!({"name": user["login"], "email": "demo@example.invalid", "date": now});
+    let d = st.issues.get_mut(&("acme/rocket".into(), 42))?;
+    d.timeline.push(json!({
+        "event": "committed", "sha": sha, "message": change["message"], "author": author, "committer": author,
+    }));
+    Some((200, json!({"content": {"path": path, "sha": sha}, "commit": {"sha": sha, "message": change["message"]}})))
+}
+
 fn post_issue_reaction(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &str) -> Option<(u16, Value)> {
     let content = serde_json::from_str::<Value>(body).ok()?["content"].as_str()?.to_string();
     let id = st.next_id();
     let d = st.issues.get_mut(&(repo.into(), num))?;
-    bump_reaction(&mut d.issue["reactions"], &content);
+    if st.my_reactions.insert((d.issue["node_id"].as_str().unwrap_or_default().into(), content.clone())) {
+        bump_reaction(&mut d.issue["reactions"], &content);
+    }
     Some((201, json!({"id": id, "content": content, "user": user})))
 }
 
@@ -1241,7 +1313,9 @@ fn post_comment_reaction(
             d.timeline.iter_mut().find(|e| e["event"] == "commented" && e["id"].as_u64() == Some(cid))
         };
         if let Some(c) = target {
-            bump_reaction(&mut c["reactions"], &content);
+            if st.my_reactions.insert((c["node_id"].as_str().unwrap_or_default().into(), content.clone())) {
+                bump_reaction(&mut c["reactions"], &content);
+            }
             return Some((201, json!({"id": id, "content": content, "user": user})));
         }
     }

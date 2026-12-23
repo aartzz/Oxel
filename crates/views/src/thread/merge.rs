@@ -2,7 +2,7 @@
 
 use gpui_kit::{prelude::*, *};
 use store::ItemState;
-use sync::{Edit, Remark};
+use sync::{Edit, Remark, Suggestion};
 use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputState, Octicon, PopupMenuItem, Textarea,
     TextareaState, WindowExt, badge, color, octicon,
@@ -82,6 +82,31 @@ impl ThreadPage {
                 .ok_text("Delete")
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.act(Edit::DeleteComment { on }, cx));
+                    true
+                })
+        });
+    }
+
+    pub(super) fn confirm_suggestion(&mut self, change: Suggestion, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (view, change) = (view.clone(), change.clone());
+            let lines = match (change.from, change.to) {
+                (from, to) if from == to => format!("line {from}"),
+                (from, to) => format!("lines {from} to {to}"),
+            };
+            let title = change.message.lines().next().unwrap_or_default();
+            dialog
+                .title("Commit this suggestion?")
+                .description(format!(
+                    "This changes {lines} of {} on the branch {} of {}. The commit is called “{title}”.",
+                    change.path, change.branch, change.repo
+                ))
+                .show_cancel(true)
+                .ok_text("Commit")
+                .on_ok(move |_, _, cx| {
+                    let edit = Edit::Suggest(change.clone().into());
+                    let _ = view.update(cx, |this, cx| this.act(edit, cx));
                     true
                 })
         });

@@ -236,7 +236,7 @@ impl ThreadPage {
         let can_edit = mine || self.can_write();
         let (view, source, url) = (cx.weak_entity(), post.source.clone(), post.url.clone());
         let react = {
-            let view = view.clone();
+            let (view, mine) = (view.clone(), post.mine.clone());
             Button::new(("react", post.key))
                 .ghost()
                 .small()
@@ -245,10 +245,11 @@ impl ThreadPage {
                 .dropdown_menu(move |mut menu, _, _| {
                     for (content, emoji, _) in REACTIONS {
                         let view = view.clone();
-                        menu = menu.item(PopupMenuItem::new(emoji).on_click(move |_, _, cx| {
-                            let edit = Edit::React { on, content: content.into() };
-                            let _ = view.update(cx, |this, cx| this.act(edit, cx));
-                        }));
+                        menu = menu.item(PopupMenuItem::new(emoji).checked(mine.contains(&content)).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.react(on, content, cx));
+                            },
+                        ));
                     }
                     menu
                 })
@@ -340,7 +341,8 @@ impl ThreadPage {
                     .flex()
                     .flex_col()
                     // Ids in the content only differ inside one block.
-                    .child(div().id(("post", post.key)).w_full().child(content)),
+                    .child(div().id(("post", post.key)).w_full().child(content))
+                    .children(self.suggestion_foot(at, block, cx)),
             )
             .into_any_element()
     }
@@ -370,6 +372,21 @@ impl ThreadPage {
             )
     }
 
+    /// The button that commits a suggested change.
+    fn suggestion_foot(&self, at: At, block: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let post = self.post(at);
+        let suggestion = self.model.suggestion(post, block)?;
+        let busy = self.model.committing.contains(&suggestion.comment);
+        let button = Button::new(("commit-suggestion", block))
+            .small()
+            .label(if busy { "Committing…" } else { "Commit suggestion" })
+            .disabled(busy)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.confirm_suggestion(suggestion.clone(), window, cx);
+            }));
+        Some(hstack(8.).pt(px(8.)).justify_end().child(button).into_any_element())
+    }
+
     /// Reactions, and what became of a comment that isn't on GitHub yet.
     pub(super) fn foot(&self, at: At, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
@@ -382,22 +399,22 @@ impl ThreadPage {
             if n == 0 {
                 continue;
             }
+            let mine = post.mine.contains(&content);
             reactions.push(
                 hstack(4.)
                     .id(content)
                     .role(Role::Button)
-                    .aria_label(format!("{content}: {n}"))
+                    .aria_label(format!("{content}: {n}{}", if mine { ", including you" } else { "" }))
                     .h(px(26.))
                     .px(px(8.))
                     .rounded_full()
                     .border_1()
-                    .border_color(color(p.border_default))
+                    .border_color(color(if mine { p.border_accent_emphasis } else { p.border_default }))
+                    .when(mine, |d| d.bg(color(p.bg_accent_muted)).text_color(color(p.fg_accent)))
                     .text_size(px(12.))
                     .cursor_pointer()
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.act(Edit::React { on, content: content.into() }, cx);
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.react(on, content, cx)))
                     .child(emoji)
                     .child(n.to_string()),
             );

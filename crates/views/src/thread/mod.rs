@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use github::models::{Issue, User};
+use github::models::{Issue, Reactions, User};
 use gpui_kit::{prelude::*, *};
 use store::{Change, ItemState, OutboxEntry};
 use sync::{Action, Created, Edit, Priority, Remark, Want, editing, wants};
@@ -144,6 +144,8 @@ pub struct ThreadPage {
     keys: HashSet<String>,
     /// The commit whose checks were asked for.
     checked: String,
+    /// What the user's own reactions were last asked for: how many there were, and of what.
+    reacted: Option<(Vec<(String, Reactions)>, usize)>,
     rows: Vec<Row>,
     list: ListState,
     tab: Tab,
@@ -244,6 +246,7 @@ impl ThreadPage {
             model: Arc::default(),
             keys: HashSet::new(),
             checked: String::new(),
+            reacted: None,
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             tab: Tab::Conversation,
@@ -303,6 +306,7 @@ impl ThreadPage {
         self.want(editing::templates(&repo), 300, cx);
         self.want(editing::assignees(&repo), 300, cx);
         self.want(wants::issue(&repo, number), max_age, cx);
+        self.ask_reactions(Some(max_age), cx);
         if is_pull {
             if self.files.is_some() {
                 self.want(wants::files(&repo, number), max_age, cx);
@@ -324,6 +328,19 @@ impl ThreadPage {
         if is_pull {
             self.want(wants::pull(&repo, number), max_age, cx);
         }
+    }
+
+    /// Which reactions are the user's own is worth asking only where there are any, and again
+    /// once their numbers change.
+    fn ask_reactions(&mut self, again: Option<u64>, cx: &App) {
+        let now = (self.model.reacted.clone(), self.model.refused.len());
+        if now.0.is_empty() || (again.is_none() && self.reacted.as_ref() == Some(&now)) {
+            return;
+        }
+        let nodes: Vec<String> = now.0.iter().map(|(node, _)| node.clone()).collect();
+        let max_age = again.unwrap_or(if self.reacted.is_none() { FRESH } else { 0 });
+        self.want(wants::my_reactions(&self.subject.repo, self.subject.number, &nodes), max_age, cx);
+        self.reacted = Some(now);
     }
 
     fn ask_checks(&mut self, max_age: u64, cx: &App) {
@@ -366,6 +383,7 @@ impl ThreadPage {
             return;
         }
         self.model = Arc::new(model);
+        self.ask_reactions(None, cx);
         let people = self.completion_people(cx);
         self.composer.update(cx, |e, _| e.set_people(people.clone()));
         if let Some(w) = &self.writing {
@@ -437,6 +455,13 @@ impl ThreadPage {
     fn act(&mut self, edit: Edit, cx: &mut Context<Self>) {
         let action = Action::edit(&self.subject.repo, self.subject.number, edit);
         let _ = hub(cx).read(cx).engine.act(self.subject.account, action);
+    }
+
+    /// Adds the user's reaction, or takes it back.
+    fn react(&mut self, on: Remark, content: &'static str, cx: &mut Context<Self>) {
+        let Some(post) = self.model.post(on) else { return };
+        let (node, remove) = (post.node.clone(), post.mine.contains(&content));
+        self.act(Edit::React { on, content: content.into(), node, remove }, cx);
     }
 
     fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {

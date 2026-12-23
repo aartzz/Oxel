@@ -10,6 +10,7 @@ pub mod editing;
 mod images;
 mod inbox;
 mod pages;
+pub mod suggest;
 pub mod wants;
 
 use std::{
@@ -29,7 +30,7 @@ use github::{
 };
 use store::{Change, Store};
 
-pub use action::{Action, Created, Edit, LineComment, Remark, Verdict};
+pub use action::{Action, Created, Edit, LineComment, Remark, Suggestion, Verdict};
 pub use images::Picture;
 pub use pages::{PageState, Priority, Want};
 

@@ -3,7 +3,7 @@ query PullExtra($owner: String!, $name: String!, $number: Int!) {
     viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod
     pullRequest(number: $number) {
       id headRefOid mergeable mergeStateStatus reviewDecision isInMergeQueue isDraft
-      viewerCanUpdate viewerDidAuthor viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerSubscription viewerCanReact
+      viewerCanUpdate viewerDidAuthor viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerSubscription viewerCanReact viewerCanEditFiles
       autoMergeRequest { mergeMethod enabledBy { login } }
       latestReviews(first: 50) { nodes { state author { login avatarUrl } } }
       reviewThreads(first: 100) {

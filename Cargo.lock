@@ -8026,6 +8026,7 @@ name = "sync"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "github",
  "resvg",
  "serde",
@@ -8166,6 +8167,7 @@ dependencies = [
 name = "testkit"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "serde_json",
  "tiny_http",
  "ureq",

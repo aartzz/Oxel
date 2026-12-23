@@ -16,6 +16,39 @@ pub fn pull_extra(repo: &str, number: u64) -> Want {
     Want::Graph { name: "PullExtra".into(), query: PULL.into(), variables }
 }
 
+/// Which reactions on these are the user's own. `nodes` are GraphQL ids. The answer is a list
+/// of `github::graph::Reacted` for each hundred of them.
+pub fn my_reactions(repo: &str, number: u64, nodes: &[String]) -> Want {
+    let lists: String = nodes
+        .chunks(100)
+        .enumerate()
+        .map(|(i, ids)| {
+            let ids = serde_json::json!(ids);
+            format!(
+                "n{i}: nodes(ids: {ids}) {{ id ... on Reactable {{ reactionGroups {{ content viewerHasReacted }} }} }} "
+            )
+        })
+        .collect();
+    // The ids stay out of the variables, so that there is one saved answer for each conversation.
+    let variables = serde_json::json!({ "repo": repo, "number": number }).to_string();
+    Want::Graph { name: "MyReactions".into(), query: format!("query MyReactions {{ {lists}}}"), variables }
+}
+
+/// GraphQL's name for a reaction that REST calls `content`.
+pub fn reaction_enum(content: &str) -> Option<&'static str> {
+    Some(match content {
+        "+1" => "THUMBS_UP",
+        "-1" => "THUMBS_DOWN",
+        "laugh" => "LAUGH",
+        "hooray" => "HOORAY",
+        "confused" => "CONFUSED",
+        "heart" => "HEART",
+        "rocket" => "ROCKET",
+        "eyes" => "EYES",
+        _ => return None,
+    })
+}
+
 /// Lines commented on in reviews.
 pub fn review_comments(repo: &str, number: u64) -> Want {
     Want::rest(format!("/repos/{repo}/pulls/{number}/comments?per_page=100"))

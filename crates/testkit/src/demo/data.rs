@@ -175,6 +175,7 @@ pub fn build_state() -> DemoState {
         sub_issues,
         code: super::code::build_code(),
         actions: super::actions::build_actions(),
+        my_reactions: [("IC_808".into(), "+1".into()), ("PR_acme_rocket_42".into(), "rocket".into())].into(),
     }
 }
 
@@ -228,6 +229,32 @@ const ENGINE_HUNK_2: &str = "\
 +    self.emit(\"burn\", smoothed);
      self.apply_curve(smoothed)
  }";
+
+const SUGGESTION_HTML: &str = r#"<p dir="auto">Something like this?</p>
+  <div class="my-2 border rounded-2 js-suggested-changes-blob diff-view js-check-hidden-unicode" id="">
+    <div class="f6 p-2 lh-condensed border-bottom d-flex">
+      <div class="flex-auto flex-items-center color-fg-muted">
+        Suggested change
+      </div>
+    </div>
+    <div itemprop="text" class="blob-wrapper data file rounded-0">
+      <table class="d-table tab-size mb-0 width-full" data-paste-markdown-skip="">
+          <tbody><tr class="border-0">
+            <td class="blob-num blob-num-deletion" data-line-number="37"></td>
+            <td class="border-0 px-2 py-1 blob-code-inner blob-code-deletion js-blob-code-deletion blob-code-marker-deletion">    <span class="pl-k">let</span> smoothed = <span class="pl-smi">self</span>.last * <span class="pl-c1">0.25</span> + target * <span class="pl-c1">0.75</span>;</td>
+          </tr>
+          <tr class="border-0">
+            <td class="blob-num blob-num-addition" data-line-number="37"></td>
+            <td class="border-0 px-2 py-1 blob-code-inner blob-code-addition js-blob-code-addition blob-code-marker-addition">    <span class="pl-k">let</span> smoothed = <span class="pl-en">lerp</span>(<span class="pl-smi">self</span>.last, target, <span class="pl-c1">SMOOTH_ALPHA</span>);</td>
+          </tr>
+          <tr class="border-0">
+            <td class="blob-num blob-num-addition" data-line-number="38"></td>
+            <td class="border-0 px-2 py-1 blob-code-inner blob-code-addition js-blob-code-addition blob-code-marker-addition">    <span class="pl-en">debug_assert!</span>(smoothed.<span class="pl-en">is_finite</span>());</td>
+          </tr>
+      </tbody></table>
+    </div>
+    <div class="js-apply-changes"></div>
+  </div>"#;
 
 const ENGINE_PATCH: &str = "\
 @@ -1,6 +1,9 @@
@@ -536,6 +563,17 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
             "created_at": hours_ago(3), "updated_at": hours_ago(3),
             "html_url": "https://github.com/acme/rocket/pull/42#discussion_r1003",
             "author_association": "MEMBER", "reactions": empty_reactions(), "subject_type": "line",
+        }),
+        json!({
+            "id": 1005, "node_id": "PRRC_1005", "pull_request_review_id": 900, "in_reply_to_id": 1001,
+            "user": linus(),
+            "body": "Something like this?\r\n```suggestion\r\n    let smoothed = lerp(self.last, target, SMOOTH_ALPHA);\r\n    debug_assert!(smoothed.is_finite());\r\n```",
+            "body_html": SUGGESTION_HTML,
+            "path": "src/engine.rs", "line": 37, "original_line": 37, "side": "RIGHT",
+            "diff_hunk": ENGINE_HUNK_2, "commit_id": PR42_HEAD, "original_commit_id": c2_sha,
+            "created_at": hours_ago(2), "updated_at": hours_ago(2),
+            "html_url": "https://github.com/acme/rocket/pull/42#discussion_r1005",
+            "author_association": "COLLABORATOR", "reactions": empty_reactions(), "subject_type": "line",
         }),
         json!({
             "id": 1004, "node_id": "PRRC_1004", "pull_request_review_id": 901, "in_reply_to_id": null,

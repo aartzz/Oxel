@@ -3,11 +3,14 @@
 use std::{collections::HashSet, rc::Rc};
 
 use gpui_kit::{prelude::*, *};
-use render::html::{AlertKind, Align, Block, Cell, Image, Inline, Span, Style, Syntax};
+use render::{
+    diff::RowKind,
+    html::{AlertKind, Align, Block, Cell, Image, Inline, Span, Style, Syntax},
+};
 use sync::Picture;
 use ui::{ActiveLook, Octicon, Palette, RichText, color, octicon};
 
-use crate::{hub, open_link};
+use crate::{bits::diff_colors, hub, open_link};
 
 /// A foldable section: the document, its top-level block, and its number inside that block.
 pub type Fold = (u64, usize, u32);
@@ -399,6 +402,49 @@ impl<'a> Draw<'a> {
                 let id = self.id();
                 let spans: Vec<_> = text.iter().collect();
                 code(div().id(("code", id))).child(self.text(&spans, true, cx)).into_any_element()
+            }
+            Block::Suggestion { removed, added } => {
+                let id = self.id();
+                let mut lines = vec![];
+                for (kind, sign, group) in [(RowKind::Removed, "−", removed), (RowKind::Added, "+", added)] {
+                    let (background, side) = diff_colors(kind, p);
+                    for line in group {
+                        let spans: Vec<_> = line.iter().collect();
+                        let sign = div().w(px(28.)).flex_none().text_center().bg(color(side)).child(sign);
+                        let text = div().px(px(8.)).child(self.text(&spans, true, cx));
+                        lines.push(
+                            div().flex().min_h(look.code_size * 1.6).bg(color(background)).child(sign).child(text),
+                        );
+                    }
+                }
+                let title = div()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(color(p.border_default))
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_muted))
+                    .child("Suggested change");
+                div()
+                    .w_full()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(color(p.border_default))
+                    .overflow_hidden()
+                    .child(title)
+                    .child(
+                        div()
+                            .id(("suggestion", id))
+                            .w_full()
+                            .flex()
+                            .overflow_x_scroll()
+                            .font_family(look.code_font.clone())
+                            .text_size(look.code_size)
+                            .line_height(look.code_size * 1.6)
+                            .whitespace_nowrap()
+                            .child(div().flex_none().min_w_full().children(lines)),
+                    )
+                    .into_any_element()
             }
             Block::List { start, items } => self.list(*start, items, window, cx),
             Block::Quote(blocks) => div()

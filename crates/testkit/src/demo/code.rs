@@ -1,10 +1,21 @@
 //! Invented code-browsing demo data and endpoints for `acme/rocket`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde_json::{Value, json};
 
 use super::data::{days_ago, hours_ago, mins_ago, user};
+
+/// Not git's, but it changes with the text.
+pub fn blob_sha(text: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    format!("{:040x}", hasher.finish())
+}
 
 pub struct DemoBranch {
     pub name: String,
@@ -14,6 +25,50 @@ pub struct DemoBranch {
     pub protected: bool,
     pub pr: Option<u64>,
 }
+
+/// As pull request 42 leaves it, so that its comments are on the right lines.
+const ENGINE: &str = r#"use std::time::Duration;
+use std::sync::Arc;
+use crate::telemetry::Sink;
+
+pub struct Engine {
+    throttle: f64,
+    interval: Duration,
+    sink: Option<Arc<Sink>>,
+}
+
+impl Engine {
+    pub fn new(interval: Duration) -> Self {
+        Self { throttle: 0.0, interval, sink: None }
+    }
+
+    /// Between 0 and 1.
+    pub fn set_throttle(&mut self, throttle: f64) {
+        self.throttle = throttle.clamp(0.0, 1.0);
+    }
+
+    pub fn attach(&mut self, sink: Arc<Sink>) {
+        self.sink = Some(sink);
+    }
+
+    fn emit(&self, name: &str, value: f64) {
+        if let Some(sink) = &self.sink {
+            sink.send(name, value);
+        }
+    }
+
+pub fn step(&mut self, pressure: f64) -> f64 {
+    let target = (pressure * self.throttle).clamp(0.0, 1.0);
+    if target < 0.02 {
+        self.emit("idle", target);
+        return 0.0;
+    }
+    let smoothed = self.last * 0.25 + target * 0.75;
+    self.last = smoothed;
+    self.emit("burn", smoothed);
+    self.apply_curve(smoothed)
+}
+"#;
 
 pub struct DemoCode {
     pub files: BTreeMap<String, String>,
@@ -66,6 +121,7 @@ pub fn build_code() -> DemoCode {
         "[package]\nname = \"acme-rocket\"\nversion = \"1.4.0\"\nedition = \"2024\"\n\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n".into(),
     );
     files.insert("LICENSE".into(), "MIT License\n\nCopyright (c) 2026 Acme Spaceworks\n".into());
+    files.insert("src/engine.rs".into(), ENGINE.into());
     files.insert(".gitignore".into(), "/target\n*.log\n".into());
 
     files.insert(
@@ -526,9 +582,11 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                     json!({
                         "name": path.rsplit('/').next().unwrap_or(&path),
                         "path": path,
-                        "sha": SHA_HEAD,
+                        "sha": blob_sha(body),
                         "size": body.len(),
                         "type": "file",
+                        "encoding": "base64",
+                        "content": BASE64_STANDARD.encode(body),
                         "html_url": format!("https://github.com/acme/rocket/blob/main/{path}"),
                     }),
                 ));

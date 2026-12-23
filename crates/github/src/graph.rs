@@ -55,6 +55,8 @@ pub struct PullExtra {
     pub review_decision: Option<String>,
     pub is_in_merge_queue: bool,
     pub viewer_can_update: bool,
+    /// They may push to the branch it comes from.
+    pub viewer_can_edit_files: bool,
     pub viewer_did_author: bool,
     pub viewer_can_enable_auto_merge: bool,
     pub viewer_can_disable_auto_merge: bool,
@@ -103,6 +105,22 @@ pub struct ReviewThread {
 #[serde(default, rename_all = "camelCase")]
 pub struct CommentId {
     pub database_id: u64,
+}
+
+/// Something with reactions, and which of them are the viewer's own.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Reacted {
+    pub id: String,
+    pub reaction_groups: Vec<ReactionGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReactionGroup {
+    /// Such as `THUMBS_UP`.
+    pub content: String,
+    pub viewer_has_reacted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

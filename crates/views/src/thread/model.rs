@@ -9,7 +9,7 @@ use std::{
 
 use github::{
     editing::{Branch, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
-    graph::{PullExtraAnswer, PullExtraRepo},
+    graph::{PullExtraAnswer, PullExtraRepo, Reacted},
     models::{
         CheckRuns, CombinedStatus, Issue, Label, Milestone, PullRequest, Reactions, ReviewComment, TimelineEvent, User,
     },
@@ -19,7 +19,7 @@ use render::{
     html::{Block, Inline, Span, Style, parse},
 };
 use store::{ItemState, OutboxEntry, OutboxState, Store};
-use sync::{Action, Edit, Remark, Verdict, editing, wants};
+use sync::{Action, Edit, Remark, Suggestion, Verdict, editing, wants};
 use ui::Octicon;
 
 /// Which conversation, and as whom.
@@ -49,6 +49,12 @@ pub struct Model {
     /// Edits that GitHub refused and that have no place of their own in the conversation.
     pub refused: Vec<OutboxEntry>,
     pub merging: bool,
+    /// Comments whose suggestion is on its way to GitHub.
+    pub committing: HashSet<u64>,
+    /// The user's id.
+    pub me: u64,
+    /// Everything with reactions, by GraphQL id, and how many it has. Without waiting edits.
+    pub reacted: Vec<(String, Reactions)>,
     parsed: HashMap<u64, (u64, Arc<Vec<Block>>)>,
 }
 
@@ -81,9 +87,24 @@ pub struct Post {
     /// The Markdown it was written in.
     pub source: String,
     pub reactions: Reactions,
+    /// GraphQL's id for it.
+    pub node: String,
+    /// The user's own reactions, by REST's names.
+    pub mine: Vec<&'static str>,
+    /// What a suggestion in it would replace.
+    pub lines: Option<Lines>,
     pub url: String,
     /// The edit that brings it to GitHub, if it isn't there yet.
     pub waiting: Option<OutboxEntry>,
+}
+
+/// Lines of the new version of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lines {
+    /// The commit that the numbers are about.
+    pub commit: String,
+    pub from: u32,
+    pub to: u32,
 }
 
 /// One line about something that happened.
@@ -211,6 +232,9 @@ impl Post {
             blocks: Arc::new(plain(body)),
             source: body.into(),
             reactions: Reactions::default(),
+            node: String::new(),
+            mine: vec![],
+            lines: None,
             url: String::new(),
             waiting: Some(entry.clone()),
         }
@@ -272,6 +296,9 @@ impl Loader<'_> {
             blocks,
             source,
             reactions: self.model.issue.as_ref().map(|i| i.reactions.clone()).unwrap_or_default(),
+            node: self.model.issue.as_ref().map(|i| i.node_id.clone()).unwrap_or_default(),
+            mine: vec![],
+            lines: None,
             url,
             waiting: None,
         })
@@ -291,6 +318,9 @@ impl Loader<'_> {
             blocks,
             source,
             reactions: event.reactions.clone().unwrap_or_default(),
+            node: event.node_id.clone().unwrap_or_default(),
+            mine: vec![],
+            lines: None,
             url: event.html_url.clone().unwrap_or_default(),
             waiting: None,
         }
@@ -300,6 +330,12 @@ impl Loader<'_> {
         for c in comments {
             let key = 2 << 60 | c.id;
             let blocks = self.blocks(key, c.body_html.as_deref(), &c.body);
+            let new_side = c.side.as_deref() == Some("RIGHT") && c.start_side.as_deref().is_none_or(|s| s == "RIGHT");
+            let lines = c.line.filter(|_| new_side && c.subject_type.as_deref() != Some("file")).map(|to| Lines {
+                commit: c.commit_id.clone(),
+                from: c.start_line.unwrap_or(to) as u32,
+                to: to as u32,
+            });
             let post = Post {
                 key,
                 on: Some(Remark::ReviewComment(c.id)),
@@ -310,6 +346,9 @@ impl Loader<'_> {
                 blocks,
                 source: c.body,
                 reactions: c.reactions,
+                node: c.node_id,
+                mine: vec![],
+                lines,
                 url: c.html_url,
                 waiting: None,
             };
@@ -498,13 +537,17 @@ impl Loader<'_> {
                         method.map(|merge_method| github::graph::AutoMergeRequest { merge_method });
                 }
             }
-            Edit::React { on, content } => {
+            Edit::React { on, content, remove, .. } => {
+                let Some((content, ..)) = REACTIONS.into_iter().find(|(name, ..)| *name == content) else { return };
                 for post in posts(model).filter(|p| p.on == Some(on)) {
-                    if let Some(count) = reaction_mut(&mut post.reactions, &content) {
-                        *count += 1;
+                    if let Some(count) = reaction_mut(&mut post.reactions, content) {
+                        *count = if remove { count.saturating_sub(1) } else { *count + 1 };
                     }
+                    post.mine.retain(|c| *c != content);
+                    post.mine.extend((!remove).then_some(content));
                 }
             }
+            Edit::Suggest(suggestion) => drop(model.committing.insert(suggestion.comment)),
             // The saved pages already have these.
             Edit::Labels { .. }
             | Edit::Assignees { .. }
@@ -521,6 +564,16 @@ impl Loader<'_> {
             | Edit::RestoreBranch { .. }
             | Edit::Pin { .. } => {}
         }
+    }
+}
+
+impl Model {
+    pub fn post(&self, on: Remark) -> Option<&Post> {
+        let entries = self.entries.iter().filter_map(|e| match e {
+            Entry::Post(post) => Some(&**post),
+            _ => None,
+        });
+        entries.chain(self.threads.iter().flat_map(|t| &t.posts)).find(|p| p.on == Some(on))
     }
 }
 
@@ -686,6 +739,7 @@ impl Model {
         let mut loader = Loader {
             old,
             model: Self {
+                me: me.id,
                 pull,
                 issue: store.page_as(account, &wants::issue(repo, number).key()).ok().flatten(),
                 templates: store
@@ -722,6 +776,22 @@ impl Model {
         }
         let events = store.list(account, &wants::timeline(repo, number).key()).ok().flatten();
         loader.timeline(events.unwrap_or_default(), subject);
+        loader.model.reacted = posts(&mut loader.model)
+            .filter(|p| !p.node.is_empty() && p.reactions.total_count > 0)
+            .map(|p| (p.node.clone(), p.reactions.clone()))
+            .collect();
+        let mine: Option<HashMap<String, Vec<Option<Reacted>>>> =
+            store.page_as(account, &wants::my_reactions(repo, number, &[]).key()).ok().flatten();
+        let mine: HashMap<String, Reacted> =
+            mine.into_iter().flatten().flat_map(|(_, list)| list).flatten().map(|r| (r.id.clone(), r)).collect();
+        for post in posts(&mut loader.model) {
+            let Some(known) = mine.get(&post.node) else { continue };
+            let own = |name: &str| known.reaction_groups.iter().any(|g| g.viewer_has_reacted && g.content == name);
+            let names = REACTIONS
+                .iter()
+                .filter(|(name, _, count)| count(&post.reactions) > 0 && wants::reaction_enum(name).is_some_and(own));
+            post.mine = names.map(|(name, ..)| *name).collect();
+        }
         for entry in store.outbox(Some(account)).unwrap_or_default() {
             if let Ok(Action::Edit { repo: r, number: n, edit }) = serde_json::from_str(&entry.action)
                 && (&r, n) == (repo, number)
@@ -735,6 +805,55 @@ impl Model {
     /// The commit this shows.
     pub fn sha(&self) -> &str {
         self.pull.as_ref().map_or("", |p| &p.head.sha)
+    }
+
+    /// The change that the `block`th part of a comment suggests, if the user can commit it.
+    pub fn suggestion(&self, post: &Post, block: usize) -> Option<Suggestion> {
+        let (pull, extra) = (self.pull.as_ref()?, self.extra.pull_request.as_ref()?);
+        let (Some(Remark::ReviewComment(comment)), Some(lines)) = (post.on, &post.lines) else { return None };
+        let head = &pull.head;
+        let repo = head.repo.as_ref()?.full_name.clone();
+        if !pull.is_open() || !extra.viewer_can_edit_files || repo.is_empty() {
+            return None;
+        }
+        let thread = self.threads.iter().find(|t| t.posts.iter().any(|p| p.on == post.on))?;
+        if thread.outdated || thread.resolved {
+            return None;
+        }
+        // What gets committed is what was typed. It has to be what the page shows.
+        let shown = |b: &&Block| matches!(b, Block::Suggestion { .. });
+        let typed = sync::suggest::suggestions(&post.source);
+        let Block::Suggestion { added, .. } = post.blocks.get(block)? else { return None };
+        if typed.len() != post.blocks.iter().filter(shown).count() {
+            return None;
+        }
+        let text = typed.into_iter().nth(post.blocks[..block].iter().filter(shown).count())?;
+        let plain = |line: &Vec<Span>| line.iter().map(|s| s.text.as_str()).collect::<String>().trim().to_string();
+        let added: Vec<String> = added.iter().map(plain).collect();
+        let same = match &text {
+            Some(text) => text.split('\n').map(str::trim).eq(added.iter().map(String::as_str)),
+            None => added.is_empty(),
+        };
+        if !same {
+            return None;
+        }
+        let User { login, id, .. } = &post.user;
+        let mut message = format!("Apply suggestion from @{login}");
+        if self.me != *id && *id != 0 {
+            message.push_str(&format!("\n\nCo-authored-by: {login} <{id}+{login}@users.noreply.github.com>"));
+        }
+        Some(Suggestion {
+            comment,
+            thread: thread.id.clone().filter(|_| thread.can_resolve),
+            repo,
+            branch: head.name.clone(),
+            path: thread.path.clone(),
+            commit: lines.commit.clone(),
+            from: lines.from,
+            to: lines.to,
+            text,
+            message,
+        })
     }
 
     pub fn title(&self) -> &str {
