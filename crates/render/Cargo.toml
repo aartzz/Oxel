@@ -9,3 +9,10 @@ publish.workspace = true
 [dependencies]
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
+merman = { version = "0.13.1", features = ["parity-svg"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
+serde_json.workspace = true

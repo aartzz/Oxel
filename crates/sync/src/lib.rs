@@ -9,6 +9,7 @@ pub mod agents;
 pub mod attachments;
 pub mod code;
 pub mod commit;
+mod drawings;
 pub mod editing;
 pub mod files;
 mod gh;
@@ -21,6 +22,7 @@ pub mod profile;
 pub mod projects;
 pub mod repos;
 pub mod suggest;
+pub mod tasks;
 pub mod wants;
 
 use std::{
@@ -43,6 +45,7 @@ use github::{
 use store::{Change, Store};
 
 pub use action::{Action, Created, Edit, LineComment, Remark, Suggestion, Verdict, Watching};
+pub use drawings::{Drawing, Sketch};
 pub use gh::GhInfo;
 pub use images::Picture;
 pub use pages::{PageState, Priority, Want};
@@ -181,6 +184,7 @@ struct Inner {
     /// Held while a page and the changes that wait to be sent have to fit together.
     pages: Mutex<()>,
     wake: Condvar,
+    drawings: drawings::Drawings,
 }
 
 pub struct Engine {
@@ -204,7 +208,9 @@ impl Engine {
             state: Mutex::default(),
             pages: Mutex::default(),
             wake: Condvar::new(),
+            drawings: drawings::Drawings::default(),
         });
+        inner.forget_drawings();
         let engine = Self { inner, threads: Mutex::default() };
         for _ in 0..FETCHERS {
             engine.spawn(|inner| inner.fetch_pages());

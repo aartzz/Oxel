@@ -67,7 +67,7 @@ pub enum Block {
         open: bool,
         blocks: Vec<Block>,
     },
-    /// Mermaid, math, maps and so on: shown as source for now.
+    /// Mermaid, math, maps and so on, with its source.
     Embed {
         kind: String,
         source: String,
@@ -134,6 +134,8 @@ pub struct Style {
     pub link: Option<String>,
     /// True for `a.user-mention` and `a.team-mention`.
     pub mention: bool,
+    /// TeX, with GitHub's signs around it.
+    pub math: bool,
     pub syntax: Option<Syntax>,
 }
 
@@ -706,6 +708,7 @@ fn visit_node(node: &Handle, ctx: &Ctx, depth: usize, para: &mut Vec<Inline>, ou
             if is_inline {
                 let mut math_ctx = inner.clone();
                 math_ctx.style.code = true;
+                math_ctx.style.math = true;
                 push_text(source.trim(), &math_ctx, para);
             } else {
                 flush_para(para, ctx, out);

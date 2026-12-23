@@ -140,6 +140,8 @@ pub fn build_state() -> DemoState {
     issues.insert(("acme/rocket".into(), 39), issue_rocket_39());
     issues.insert(("acme/website".into(), 3), issue_website_3());
 
+    issues.insert(("acme/website".into(), 9), super::rich::launch_plan(&mona(), &sam()));
+
     super::walled::add(&mut repos, &mut issues);
 
     let (notifs_1, inbox_items) = notifications_user_1(&repos);

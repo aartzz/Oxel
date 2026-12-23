@@ -108,15 +108,14 @@ fn is_svg(bytes: &[u8]) -> bool {
     head.windows(4).any(|w| w == b"<svg")
 }
 
-/// Turns an SVG into a PNG. GPUI can draw SVG too, but loads every font on the Mac for it.
-fn draw(svg: &[u8]) -> Option<Vec<u8>> {
-    use resvg::{tiny_skia, usvg};
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    let fontdb = FONTS.get_or_init(|| {
-        let mut fonts = usvg::fontdb::Database::new();
+/// The few fonts that drawings get.
+pub(crate) fn fonts() -> Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut fonts = resvg::usvg::fontdb::Database::new();
         if cfg!(target_os = "macos") {
             // What badges ask for, and what stands in for the rest.
-            for name in ["Verdana", "Verdana Bold", "Arial", "Arial Bold"] {
+            for name in ["Verdana", "Verdana Bold", "Arial", "Arial Bold", "Arial Italic", "Arial Unicode"] {
                 let _ = fonts.load_font_file(format!("/System/Library/Fonts/Supplemental/{name}.ttf"));
             }
             fonts.set_sans_serif_family("Arial");
@@ -125,8 +124,14 @@ fn draw(svg: &[u8]) -> Option<Vec<u8>> {
         }
         fonts.into()
     });
+    fonts.clone()
+}
+
+/// Turns an SVG into a PNG. GPUI can draw SVG too, but loads every font on the Mac for it.
+fn draw(svg: &[u8]) -> Option<Vec<u8>> {
+    use resvg::{tiny_skia, usvg};
     let options = usvg::Options {
-        fontdb: fontdb.clone(),
+        fontdb: fonts(),
         font_family: "Arial".into(),
         // A drawing must not pull in files from this computer.
         image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() },
@@ -222,7 +227,7 @@ impl Inner {
 }
 
 /// Writes next to the real name first, so a half-written file is never shown.
-fn save(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn save(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }

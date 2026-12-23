@@ -23,7 +23,7 @@ use crate::{
         PAGE, check_mark, diff_colors, face, gutter, hstack, icon_button, label_chip, leads_to, login, page_column,
         page_room, page_row, person, shown_text, strong, tag, vstack,
     },
-    content::{Draw, OnFold, PART},
+    content::{Draw, OnFold, OnTick, PART},
     hub, open_link,
 };
 
@@ -352,6 +352,17 @@ impl ThreadPage {
         });
         let mut draw = Draw::new(self.subject.account, post.key, &self.folds, on_fold, room)
             .at(block, index as u64 | NEW_SIDE >> PART);
+        if post.tickable
+            && let Some(on) = post.on
+            && (post.user.id == self.subject.account || self.can_write())
+        {
+            let before = render::tasks::drawn(&post.blocks[..block]).len();
+            let view = cx.weak_entity();
+            let on_tick: OnTick = Rc::new(move |index, _, cx| {
+                let _ = view.update(cx, |this, cx| this.tick(on, index, cx));
+            });
+            draw = draw.tickable(before, on_tick);
+        }
         let entry = matches!(at, At::Entry(_));
         let top = if block == 0 && entry { 16. } else { 0. };
         // The row below adds the rest: rounded corners need some height.
