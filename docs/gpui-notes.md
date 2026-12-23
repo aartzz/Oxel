@@ -79,6 +79,19 @@ File names refer to `spikes/src/`.
   limit did. After six passes over 109 documents: 266 MB with images, 104 MB without.
 - **GPUI's SVG support loads every system font.** Convert badges to images first.
   macOS's `sips` works for most, but it left one Deno badge blank.
+- An SVG shown with `img()` is rasterized at twice the size the file gives itself, whatever
+  size it shows at. Oxel's emblem took 54 MB until its `width` and `height` said 32.
+
+## Title bar and header
+
+- A pressed button inside the title bar must call `cx.stop_propagation()` on mouse down, or
+  the window moves with the pointer.
+- gpui-kit's `TitleBar` grows with what is in it. Give a row that should shrink the width of
+  the window, less the 80 points of the window's buttons.
+- A border is drawn over the element's children. A badge on a button's corner has to be next
+  to the button, not in it.
+- `Hsla::opacity` multiplies what the color has already.
+- `sh` gives a program started with `&` no input. `tools/shot.sh` hands it over by itself.
 
 ## Checking the interface
 

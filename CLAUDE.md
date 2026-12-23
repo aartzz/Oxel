@@ -26,7 +26,10 @@ full-time with Claude.
 - Several github.com accounts from the start. Enterprise Server later.
 - Extras: command palette and keys, smart inbox rules, offline cache. Not named
   workspaces or split panes.
-- Name: Oxel. The icon comes later.
+- Name: Oxel. The icon is `assets/Oxel.icns`. Inside the app only the emblem shows, without
+  its background: `ui::emblem`.
+- Moving around works as on github.com: a click stays in the tab, Cmd-click opens a new one.
+  Tabs share one surface with the header and stay level with the window's buttons.
 
 Weekly pains to solve: slow pages, tab chaos, noisy notifications, context switching.
 

@@ -10,18 +10,22 @@
 - **Stage 3B:** clones, staging by line, commits, stashes, branches, rebase, conflicts,
   checking out a pull request.
 - **Stage 4:** Actions only.
+- **Finding the way as on github.com:** one header with menu, search, create and account
+  buttons, the repository's own tabs below it, a home page, profiles with the contribution
+  graph, stars and watching. Tabs sit in the title bar, on the same surface as the header.
 
+The demo column is from after the new header and tabs, the inbox column from before.
 Measured on the M2 Pro with a release build and `tools/measure.py`:
 
 | | Real inbox, 199 threads | Ten demo tabs | Target |
 |---|---|---|---|
-| Launch, median | 209 ms | 222 ms | 500 ms |
-| Open a cached page, median | – | 20 ms | 50 ms |
-| Memory | 102 MB | 103 MB | 250 MB |
-| CPU when idle | 0.3% | 1.2%, it asks for news every second | 0.5% |
+| Launch, median | 209 ms | 206 ms | 500 ms |
+| Open a cached page, median | – | 28 ms | 50 ms |
+| Memory | 102 MB | 110 MB | 250 MB |
+| CPU when idle | 0.3% | 1.5%, it asks for news every second | 0.5% |
 
 CI repeats the demo measurement and fails above the limits in `tools/measure.py`.
-The program is 89 MB. About half of that is the grammars that color code.
+The program is 92 MB. About half of that is the grammars that color code.
 
 ## Next, in this order
 
@@ -35,7 +39,8 @@ The program is 89 MB. About half of that is the grammars that color code.
   Oxel only says that a newer version is out.
 - **An organization that blocks Oxel.** Its pages explain why and link to the request.
   That was only tried on the demo GitHub. The `gh` fallback isn't built.
-- The icon.
+- **A Follow button.** It needs the `user:follow` scope, so a new sign-in. Until then the
+  button opens github.com.
 
 ## Never tried
 

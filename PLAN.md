@@ -1,6 +1,6 @@
 # Oxel: plan
 
-Written 23 December 2026. The name is Oxel. The icon comes later.
+Written 23 December 2026. The name is Oxel.
 
 A Mac app that replaces the browser tab for GitHub. It looks and behaves like
 github.com, reads from a local cache instead of waiting on page loads, and
@@ -29,8 +29,8 @@ Confirmed on 23 December 2026:
 A default I picked, easy to change now:
 
 - **Plain tabs, no named workspaces or split panes.** You listed tab chaos as a
-  weekly pain but skipped workspaces, so tabs restore after a restart and opening
-  a PR that is already open focuses its existing tab.
+  weekly pain but skipped workspaces, so tabs restore after a restart. A click stays in
+  its tab, as in a browser. From the inbox, a PR that is already open focuses its tab.
 
 ## What GitHub won't let us do natively
 
