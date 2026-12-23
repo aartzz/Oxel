@@ -179,17 +179,15 @@ impl HomePage {
             .p(px(24.))
             .border_r_1()
             .border_color(color(p.border_muted))
-            .child(
-                hstack(8.).child(strong("Top repositories")).child(div().flex_1()).child(
-                    Button::new("new-repo")
-                        .primary()
-                        .small()
-                        .icon(Octicon::Repo)
-                        .label("New")
-                        .tooltip("New repository on github.com")
-                        .on_click(|_, _, cx| cx.open_url("https://github.com/new")),
-                ),
-            )
+            .child(hstack(8.).child(strong("Top repositories")).child(div().flex_1()).child(
+                Button::new("new-repo").primary().small().icon(Octicon::Repo).label("New").on_click(cx.listener(
+                    |this, e: &ClickEvent, _, cx| {
+                        let (account, route) = (this.account, Route::NewRepo { template: None });
+                        let background = e.modifiers().platform;
+                        crate::hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+                    },
+                )),
+            ))
             .child(Input::new(&self.filter).aria_label("Find a repository"))
             .child(vstack(2.).children(lines))
             .children(nothing.map(|text| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(text)))

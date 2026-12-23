@@ -36,6 +36,19 @@ pub enum Route {
         repo: String,
         range: String,
     },
+    /// The form for a new repository, maybe from a template such as `acme/starter`.
+    NewRepo {
+        template: Option<String>,
+    },
+    /// The form that copies a repository from another server.
+    Import,
+    /// Puts a folder of this Mac on GitHub: into `repo`, or into a new repository.
+    Publish {
+        path: PathBuf,
+        repo: Option<String>,
+    },
+    /// Who forked a repository.
+    Forks(String),
     Repo(String),
     /// A folder or file at a ref (`rev == ""` means the default branch).
     Code {
@@ -348,6 +361,13 @@ impl Route {
                     format!("{at}/{repo}/compare/{}?expand=1", encode_path(range))
                 }
             }
+            Self::NewRepo { template: None } => format!("{at}/new"),
+            Self::NewRepo { template: Some(template) } => {
+                let (owner, name) = template.split_once('/').unwrap_or_default();
+                format!("{at}/new?template_name={}&template_owner={}", encode(name), encode(owner))
+            }
+            Self::Import => format!("{at}/new/import"),
+            Self::Forks(repo) => format!("{at}/{repo}/forks"),
             Self::Repo(repo) => format!("{at}/{repo}"),
             Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
                 (true, true) => format!("{at}/{repo}"),
@@ -406,7 +426,7 @@ impl Route {
                     None => format!("{at}/{kind}/{owner}/projects/{number}"),
                 }
             }
-            Self::Clones | Self::Local { .. } => at.into(),
+            Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
     }
@@ -420,7 +440,7 @@ impl Route {
             Self::Issues(query) => (single_repo(query)?, Section::Issues),
             Self::Actions { repo, .. } | Self::Run { repo, .. } => (repo.clone(), Section::Actions),
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
-            Self::Repo(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
+            Self::Repo(repo) | Self::Forks(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
                 (repo.clone(), Section::Code)
             }
             Self::Code { repo, .. }
@@ -502,6 +522,11 @@ impl Route {
             ["search"] if kind_param.as_deref() == Some("code") => {
                 Some(Self::CodeSearch { repo: None, query: q.unwrap_or_default() })
             }
+            ["new"] => {
+                let template = param("template_owner").zip(param("template_name"));
+                Some(Self::NewRepo { template: template.map(|(owner, name)| format!("{owner}/{name}")) })
+            }
+            ["new", "import"] => Some(Self::Import),
             [owner, ..] if is_reserved_owner(owner) => None,
             // Apps have a page of another kind.
             [login] if !login.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') => {
@@ -578,6 +603,10 @@ impl Route {
                 };
                 Some(Self::Run { repo: format!("{owner}/{repo}"), id: id.parse().ok()?, attempt, job })
             }
+            [owner, repo, "generate"] => Some(Self::NewRepo { template: Some(format!("{owner}/{repo}")) }),
+            [owner, repo, "forks"] | [owner, repo, "network", "members"] => {
+                Some(Self::Forks(format!("{owner}/{repo}")))
+            }
             [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
             [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
             [owner, repo, "releases", ..] => Some(Self::Releases(format!("{owner}/{repo}"))),
@@ -604,7 +633,8 @@ impl Route {
             Self::Inbox => Octicon::Inbox,
             Self::Pulls(_) | Self::Pull { .. } | Self::NewPull { .. } => Octicon::GitPullRequest,
             Self::Issues(_) | Self::Issue { .. } | Self::NewIssue(_) => Octicon::IssueOpened,
-            Self::Repo(_) => Octicon::Repo,
+            Self::Repo(_) | Self::NewRepo { .. } | Self::Import | Self::Publish { .. } => Octicon::Repo,
+            Self::Forks(_) => Octicon::RepoForked,
             Self::Code { .. } | Self::Lines { .. } => Octicon::Code,
             Self::Blame { .. } => Octicon::FileCode,
             Self::Commits { .. } | Self::Commit { .. } => Octicon::GitCommit,
@@ -642,6 +672,12 @@ impl Route {
             }
             Self::NewIssue(repo) => format!("New issue · {}", short_repo(repo)),
             Self::NewPull { repo, .. } => format!("New pull request · {}", short_repo(repo)),
+            Self::NewRepo { .. } => "New repository".into(),
+            Self::Import => "Import a repository".into(),
+            Self::Publish { path, .. } => {
+                format!("Publish {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
+            }
+            Self::Forks(repo) => format!("Forks · {}", short_repo(repo)),
             Self::Repo(repo) => repo.clone(),
             Self::Code { repo, path, .. } | Self::Lines { repo, path, .. } => {
                 if path.is_empty() {
@@ -698,6 +734,10 @@ mod tests {
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Followers },
             Route::Profile { login: "acme".into(), tab: ProfileTab::People },
             Route::Inbox,
+            Route::NewRepo { template: None },
+            Route::NewRepo { template: Some("acme/starter.kit".into()) },
+            Route::Import,
+            Route::Forks(repo()),
             Route::Pulls("is:open label:\"good first\" ä".into()),
             Route::Issues("a+b 100%".into()),
             Route::pull(repo(), 5),
@@ -859,7 +899,6 @@ mod tests {
             "https://github.com/collections/made-in-india",
             "https://github.com/trending/rust",
             "https://github.com/stars/mona",
-            "https://github.com/new/import",
             "https://github.com/organizations/new",
             "https://github.com/users/mona",
             "https://github.com/codespaces/new",

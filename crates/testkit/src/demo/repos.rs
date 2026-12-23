@@ -76,7 +76,19 @@ fn is_copying(st: &DemoState, repo: &str) -> bool {
 }
 
 pub fn is_empty(st: &DemoState, repo: &str) -> bool {
-    st.new_repos.empty.iter().any(|r| r == repo)
+    // With `OXEL_GIT`, a push fills it.
+    let pushed = || on_disk(repo).is_some_and(|dir| !git(&["-C", &dir, "for-each-ref", "--count=1"]).is_empty());
+    st.new_repos.empty.iter().any(|r| r == repo) && !pushed()
+}
+
+/// The bare repository that stands for one of GitHub's, if `OXEL_GIT` names a folder for them.
+fn on_disk(repo: &str) -> Option<String> {
+    std::env::var("OXEL_GIT").ok().map(|folder| format!("{folder}/{repo}.git"))
+}
+
+fn git(args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(args).output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
 pub fn handle(st: &mut DemoState, method: &str, segs: &[&str], body: &str) -> Option<(u16, Value)> {
@@ -115,6 +127,9 @@ pub fn handle(st: &mut DemoState, method: &str, segs: &[&str], body: &str) -> Op
                 || body["gitignore_template"].is_string();
             if !filled {
                 st.new_repos.empty.push(format!("{owner}/{name}"));
+                if let Some(dir) = on_disk(&format!("{owner}/{name}")) {
+                    git(&["init", "-q", "--bare", "-b", "main", &dir]);
+                }
             }
             let repo = add(st, owner, &name, |r| {
                 (r["private"], r["visibility"]) = (json!(private), json!(visibility));

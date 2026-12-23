@@ -19,6 +19,7 @@ mod project;
 mod query;
 mod refused;
 mod repo_list;
+pub mod repos;
 mod route;
 pub mod rules;
 mod search;
@@ -42,6 +43,7 @@ pub use page::{AnyPage, Page};
 pub use profile::ProfilePage;
 pub use project::{ProjectList, ProjectPage};
 pub use repo_list::RepoList;
+pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
 pub use route::{MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section};
 pub use search::SearchView;
 pub use settings_page::SettingsPage;
@@ -63,4 +65,5 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     home::bind_keys(cx);
     settings_page::bind_keys(cx);
     picker::bind_keys(cx);
+    repos::bind_keys(cx);
 }

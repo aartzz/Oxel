@@ -1,6 +1,6 @@
 # 27 New repository and forks
 
-**Status:** not started · **Track:** B · **Size:** one session · **Needs:** nothing
+**Status:** built 23 December 2026, tried on the demo with a taken name, a refusal, a fork that needs 5 seconds, a template, a sync that conflicts, and with bare repositories on this Mac. Never tried: real creating, forking and pushing (needs the user's account). Defaults: new repositories start private; going public asks only when files or history go along (import, publish); a template has "Use this template" next to Code, not in place of it; the import copies branches and tags, not `refs/pull`, and can't be stopped; publishing pushes the branch in front only · **Track:** B · **Size:** one session · **Needs:** nothing
 
 ## Goal
 

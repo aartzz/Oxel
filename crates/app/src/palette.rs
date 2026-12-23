@@ -50,6 +50,9 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
     vec![
         ("New issue…", Octicon::IssueOpened, Pick::ChooseRepo(CreateKind::Issue)),
         ("New pull request…", Octicon::GitPullRequest, Pick::ChooseRepo(CreateKind::Pull)),
+        ("New repository", Octicon::Repo, Pick::Go(Route::NewRepo { template: None })),
+        ("Import a repository", Octicon::RepoPush, Pick::Go(Route::Import)),
+        ("Publish a folder…", Octicon::FileDirectory, Pick::Run(Box::new(PublishFolder))),
         ("New tab", Octicon::Plus, Pick::Run(Box::new(NewTab))),
         ("Go home", Octicon::Home, Pick::Run(Box::new(GoHome))),
         ("Go to inbox", Octicon::Inbox, Pick::Run(Box::new(GoToInbox))),

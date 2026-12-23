@@ -72,6 +72,11 @@ Each track writes only under its own name, so that the branches merge without tr
 - [Logs while a job runs](specs/03-step-logs.md): each step's output as soon as the step is done, and a Follow switch. `LogView`
   puts the pieces together (`Log::with_step`), and the whole log replaces them. `tries.rs` says when to ask again for a log
   that isn't there yet. The demo's run 9003 has steps that end every few seconds.
+- [New repository and forks](specs/27-new-repository.md): `views/src/repos/`. Forms for a new repository, an import and a
+  folder of this Mac (`Route::NewRepo`, `Import`, `Publish`), the fork dialog, `Route::Forks`, and the bar on a fork's page
+  (`code/fork_bar.rs`). `RepoName` is the owner and name with the look whether it's free, `Work` a list of steps by git and
+  GitHub. A repository GitHub still fills is remembered with `Making`. git finds repositories through `repos::git_address`:
+  with the fake GitHub that's the folder in `OXEL_GIT`, so nothing tried there reaches the real one.
 
 ### Customization: what is left
 

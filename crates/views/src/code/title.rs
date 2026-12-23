@@ -11,6 +11,7 @@ use crate::{
     How, Route,
     bits::{counter, heading, hstack, leads_to, page_row, tag},
     hub, picture,
+    repos::{fork, git_address},
 };
 
 fn act(account: u64, action: Action, cx: &App) {
@@ -19,13 +20,19 @@ fn act(account: u64, action: Action, cx: &App) {
 }
 
 /// The green button of github.com: everything about getting the code onto this Mac.
-pub fn code_button(repo: &str, cx: &App) -> impl IntoElement + use<> {
+/// On a template it's the plain one: starting from the template comes first there.
+pub fn code_button(repo: &str, primary: bool, cx: &App) -> impl IntoElement + use<> {
     let clone = hub(cx).read(cx).clone_of(repo).map(|c| c.path.clone());
     let repo = repo.to_string();
-    Button::new("get-code").primary().icon(Octicon::Code).label("Code").dropdown_caret(true).dropdown_menu(
-        move |menu, _, _| {
+    Button::new("get-code")
+        .when(primary, ButtonVariants::primary)
+        .icon(Octicon::Code)
+        .label("Code")
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
             let web = format!("https://github.com/{repo}");
             let https = format!("{web}.git");
+            let from = git_address(&repo, false);
             let first = match clone.clone() {
                 Some(path) => {
                     menu_item("Open the clone on this Mac", Octicon::DeviceDesktop).on_click(move |_, _, cx| {
@@ -34,7 +41,7 @@ pub fn code_button(repo: &str, cx: &App) -> impl IntoElement + use<> {
                     })
                 }
                 None => {
-                    let url = https.clone();
+                    let url = from.clone();
                     menu_item("Clone to this Mac…", Octicon::RepoClone).on_click(move |_, _, cx| {
                         let url = url.clone();
                         hub(cx).clone().update(cx, |hub, cx| {
@@ -56,8 +63,15 @@ pub fn code_button(repo: &str, cx: &App) -> impl IntoElement + use<> {
                 .item(
                     menu_item("Open on github.com", Octicon::LinkExternal).on_click(move |_, _, cx| cx.open_url(&web)),
                 )
-        },
-    )
+        })
+}
+
+pub fn use_template(account: u64, repo: &str) -> impl IntoElement + use<> {
+    let route = Route::NewRepo { template: Some(repo.into()) };
+    Button::new("use-template").primary().label("Use this template").on_click(move |e, _, cx| {
+        let (route, background) = (route.clone(), e.modifiers().platform);
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+    })
 }
 
 /// The key that does the same, at the end of a field.
@@ -88,6 +102,8 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
         return row.child(title);
     };
     let kind = match (head.is_private, head.is_archived) {
+        (false, false) if head.is_template => "Public template",
+        (true, false) if head.is_template => "Private template",
         (false, false) => "Public",
         (true, false) => "Private",
         (false, true) => "Public archive",
@@ -135,10 +151,18 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
         }
         menu
     });
-    let forks = format!("https://github.com/{repo}/fork");
-    let fork = small("fork", Octicon::RepoForked, "Fork", head.fork_count, "Fork on github.com".into())
-        .tooltip("Fork on github.com")
-        .on_click(move |_, _, cx| cx.open_url(&forks));
+    let mine = fork::my_fork(account, repo, cx);
+    let says = mine.map_or("Fork this repository".into(), |fork| format!("Open your fork, {fork}"));
+    let (to_fork, forks) = (repo.to_string(), Route::Forks(repo.into()));
+    let who = leads_to(counter(format_count(head.fork_count), p).id("forks"), account, forks);
+    let who = who.aria_label(format!("{} forks", head.fork_count)).hover(|s| s.text_color(color(p.fg_link)));
+    // The number is a link of its own.
+    let who = who.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    let fork = Button::new("fork").small().icon(Octicon::RepoForked).label("Fork").child(who);
+    let fork = fork
+        .accessibility_label(says.clone())
+        .tooltip(says)
+        .on_click(move |_, window, cx| fork::fork_or_open(account, &to_fork, window, cx));
     let starred = head.viewer_has_starred;
     let (icon, label) = if starred { (Octicon::StarFill, "Starred") } else { (Octicon::Star, "Star") };
     let name_to_star = repo.to_string();

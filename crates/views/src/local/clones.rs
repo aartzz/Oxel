@@ -546,6 +546,12 @@ impl Render for ClonesPage {
                                 hub(cx).clone().update(cx, |h, cx| h.refresh_clones(cx));
                             }),
                     )
+                    .child(Button::new("clones-publish").icon(Octicon::RepoPush).label("Publish a folder…").on_click(
+                        |_, _, cx| {
+                            let account = hub(cx).read(cx).main_account().map_or(0, |a| a.id);
+                            crate::repos::setup::choose_folder(account, None, cx);
+                        },
+                    ))
                     .child(
                         Button::new("clones-clone")
                             .primary()

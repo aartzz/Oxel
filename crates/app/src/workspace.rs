@@ -17,9 +17,10 @@ use store::Change;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage,
-    ComparePage, HomePage, How, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ProfilePage,
-    ProjectList, ProjectPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged,
-    SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, ThreadPage, hub, page_nav,
+    ComparePage, ForksPage, HomePage, How, ImportPage, InboxView, LocalPage, NewIssuePage, NewPullPage, NewRepoPage,
+    Open, Page, Place, ProfilePage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage,
+    SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, ThreadPage,
+    hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -32,6 +33,7 @@ gpui_kit::actions!(
     [
         Quit,
         Hide,
+        PublishFolder,
         HideOthers,
         Minimize,
         NewTab,
@@ -570,6 +572,14 @@ impl Workspace {
                 let (owner, org, number, view) = (owner.clone(), *org, *number, *view);
                 wrap(cx.new(|cx| ProjectPage::new(place.account, owner, org, number, view, window, cx)), cx)
             }
+            Route::NewRepo { template } => {
+                wrap(cx.new(|cx| NewRepoPage::new(place.account, template.clone(), window, cx)), cx)
+            }
+            Route::Import => wrap(cx.new(|cx| ImportPage::new(place.account, window, cx)), cx),
+            Route::Publish { path, repo } => {
+                wrap(cx.new(|cx| PublishPage::new(place.account, path.clone(), repo.clone(), window, cx)), cx)
+            }
+            Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
             Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
             Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),
             Route::Inbox => wrap(self.the_inbox(window, cx), cx),
@@ -831,6 +841,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleMenu, window, cx| this.toggle_menu(window, cx)))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| this.go(Route::Home, false, window, cx)))
+            .on_action(cx.listener(|this, _: &PublishFolder, _, cx| {
+                views::repos::setup::choose_folder(this.tabs[this.active].place.account, None, cx);
+            }))
             .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.go(Route::Inbox, false, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, false, window, cx)))
