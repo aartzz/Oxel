@@ -1161,7 +1161,7 @@ impl ThreadPage {
 
 impl Render for ThreadPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.seen = std::time::Instant::now();
+        let news = self.news_below(cx);
         let p = cx.palette();
         let refused: Vec<_> = self
             .model
@@ -1208,6 +1208,7 @@ impl Render for ThreadPage {
             .on_action(cx.listener(|this, _: &CheckoutPull, window, cx| this.checkout_pull(window, cx)))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
             .child(div().absolute().top(SLIM).bottom_0().left_0().right_0().flex().flex_col().child(body))
+            .children(news.map(|(first, count)| self.news_button(first, count, cx)))
             .child(self.whole_top(refused, window, cx))
             .child(self.slim_top(window, cx))
             .children(self.picker_overlay(window))

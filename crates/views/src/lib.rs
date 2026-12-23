@@ -17,6 +17,7 @@ mod inbox;
 mod leave;
 mod local;
 mod nav;
+pub mod pace;
 mod page;
 mod patch;
 mod picker;

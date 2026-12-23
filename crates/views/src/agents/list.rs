@@ -27,6 +27,7 @@ use super::{
     Leave, MODELS, Next, OpenTask, Previous, Refresh, STATES, Start, known_without, later, look, model_name, none_key,
     pull_chip,
 };
+use crate::pace::{Pace, on_battery, pause};
 use crate::{
     Page, Route,
     bits::{EMPTY_LIST, heading, hstack, list_box, page_column, row_height, vstack},
@@ -322,13 +323,13 @@ impl AgentsPage {
         }
         let eager = self.eager_until.is_some_and(|t| Instant::now() < t);
         let busy = self.tasks.iter().any(Work::is_busy);
-        let wait = match (window.is_window_active(), eager, busy) {
-            (_, true, _) => 3,
-            (true, _, true) => 10,
-            (_, _, true) => 30,
-            _ => 60,
+        let pace = match (eager, busy) {
+            (true, _) => Pace::Eager,
+            (_, true) => Pace::Busy,
+            _ => Pace::Quiet,
         };
-        self.tick = Some(later(Duration::from_secs(wait), cx, |this, cx| {
+        let Some(wait) = pause(pace, window.is_visible(), on_battery()) else { return };
+        self.tick = Some(later(wait, cx, |this, cx| {
             this.tick = None;
             this.ask(2, cx);
             cx.notify();

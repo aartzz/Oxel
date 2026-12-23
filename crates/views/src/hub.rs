@@ -42,6 +42,8 @@ pub struct CloneInfo {
 pub struct Hub {
     pub store: Arc<Store>,
     pub engine: Arc<Engine>,
+    /// The page on screen, `None` while the window can't be seen.
+    pub(crate) front: Option<EntityId>,
     pub settings: Settings,
     /// What is wrong with the settings file, in words for the user.
     pub settings_problems: Vec<String>,
@@ -114,6 +116,7 @@ impl Hub {
             let mut hub = Self {
                 store,
                 engine,
+                front: None,
                 settings: Settings::default(),
                 settings_problems: vec![],
                 settings_file,
@@ -140,6 +143,7 @@ impl Hub {
             hub
         });
         cx.set_global(Shared(hub.clone()));
+        crate::pace::follow_sleep(cx);
         cx.spawn({
             let hub = hub.downgrade();
             async move |cx| {

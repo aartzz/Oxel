@@ -27,6 +27,7 @@ use super::{
     form::{self, AutomationForm, FormEvent, boxed, tool_name},
     later, look, model_name, task, triggers,
 };
+use crate::pace::{Pace, on_battery, pause};
 use crate::{
     Page, Route,
     bits::{heading, hstack, page_column, strong, subheading, tag, vstack},
@@ -295,12 +296,9 @@ impl AutomationPage {
         if self.tick.is_some() || !(eager || self.tasks.iter().flatten().any(Work::is_busy)) {
             return;
         }
-        let wait = match (eager, window.is_window_active()) {
-            (true, _) => 3,
-            (_, true) => 10,
-            _ => 30,
-        };
-        self.tick = Some(later(Duration::from_secs(wait), cx, |this, cx| {
+        let pace = if eager { Pace::Eager } else { Pace::Busy };
+        let Some(wait) = pause(pace, window.is_visible(), on_battery()) else { return };
+        self.tick = Some(later(wait, cx, |this, cx| {
             this.tick = None;
             this.want(wants::tasks(&this.repo, &this.id), 2, cx);
             cx.notify();

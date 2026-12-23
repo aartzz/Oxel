@@ -5,6 +5,7 @@ mod commits;
 mod drafts;
 mod draw;
 mod files;
+mod live;
 mod merge;
 mod model;
 mod projects;
@@ -14,11 +15,7 @@ mod top;
 pub(crate) use draw::role_name;
 pub(crate) use model::REACTIONS;
 
-use std::{
-    collections::HashSet,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use github::models::{Issue, Reactions, User};
 use gpui_kit::{prelude::*, *};
@@ -194,8 +191,7 @@ pub struct ThreadPage {
     checking_out: bool,
     checkout_error: Option<String>,
     focus: FocusHandle,
-    /// When this was last on screen.
-    seen: Instant,
+    live: live::Live,
     reload: Option<Task<()>>,
     reload_again: bool,
     save_draft: Option<Task<()>>,
@@ -255,21 +251,7 @@ impl ThreadPage {
             }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(60)).await;
-                let alive = this.update(cx, |this, cx| {
-                    // The window redraws every minute, so this is a page someone can see.
-                    if this.seen.elapsed() < Duration::from_secs(70) {
-                        this.ask(FRESH, cx);
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
+        Self::follow_news(cx);
         let mut this = Self {
             subject,
             model: Arc::default(),
@@ -303,7 +285,7 @@ impl ThreadPage {
             checking_out: false,
             checkout_error: None,
             focus: cx.focus_handle(),
-            seen: Instant::now(),
+            live: live::Live::new(),
             reload: None,
             reload_again: false,
             save_draft: None,
@@ -426,7 +408,9 @@ impl ThreadPage {
             self.reload(cx);
             return;
         }
-        self.model = Arc::new(model);
+        let old = std::mem::replace(&mut self.model, Arc::new(model));
+        self.note_news(&old, cx);
+        self.listen(cx);
         self.ask_reactions(None, cx);
         self.ask_fields(cx);
         if self.model.watched.is_none() {

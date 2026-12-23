@@ -6,7 +6,7 @@ mod filters;
 
 use std::{
     collections::{HashMap, HashSet},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use github::lists::{CheckCount, ChecksAnswer, ListAnswer, ListItem, ListRepo, PullChecks, StackEntry};
@@ -122,21 +122,7 @@ impl RepoList {
             cx.notify();
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(60)).await;
-                let alive = this.update(cx, |this, cx| {
-                    // The window redraws every minute, so this is a page someone can see.
-                    if this.seen.elapsed() < Duration::from_secs(70) {
-                        this.load(Some(FRESH), cx);
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
+        crate::pace::keep_looking(|_, _| crate::pace::Pace::Quiet, |this, cx| this.load(Some(FRESH), cx), cx);
         let store = hub.read(cx).store.clone();
         let mut this = Self {
             account,

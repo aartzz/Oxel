@@ -9,6 +9,8 @@ version=2.106.0 active=mona-dev others=sam-work server=${OXEL_GITHUB:-} log='' s
 # Uploads can go wrong: `none` and `second` refuse files, `lost` does everything and then breaks
 # off, `away` has no connection.
 upload=''
+# Events: `off` fails, `full` stalls on retry, empty prints two lines, a path follows that file.
+events=${OXEL_GH_EVENTS:-}
 # shellcheck source=/dev/null
 [ -f "$here/fake_gh.conf" ] && . "$here/fake_gh.conf"
 [ -n "$log" ] && echo "${GH_TOKEN:+(token) }$*" >>"$log"
@@ -158,7 +160,14 @@ case "$1 ${2:-}" in
     echo ']}}'
     exit
     ;;
-  "event listen") echo one; echo two; sleep 60; exit ;;
+  "event listen")
+    case $events in
+      off) fail "event subscriptions are in preview and not enabled for this account" ;;
+      full) echo "Could not create the subscription, retrying: too many subscriptions" >&2; exec sleep 60 ;;
+      '') echo "Listening for events on a new subscription" >&2; echo one; echo two; sleep 60; exit ;;
+      *) echo "Listening for events on a new subscription" >&2; touch "$events"; exec tail -n +1 -f "$events" ;;
+    esac
+    ;;
   "api "*) shift ;;
   *) fail "unknown command \"$1\" for \"gh\"" ;;
 esac

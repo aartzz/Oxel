@@ -20,10 +20,10 @@ use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AgentsPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage,
     CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage,
-    DeletePage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How, ImportPage,
-    InboxView, LocalPage, NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, Place,
-    ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage,
-    SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
+    DeletePage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How,
+    ImportPage, InboxView, LocalPage, NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open,
+    Page, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route,
+    RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
     SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, hub, new_gist_with, page_nav,
 };
 
@@ -291,6 +291,15 @@ impl Workspace {
             ui::theme::apply(crate::look(&settings), window.appearance(), cx);
             this.follow_first(true, window, cx);
             cx.notify();
+        })
+        .detach();
+        cx.observe_window_visibility(window, |_, _, window, cx| {
+            // Drawing tells the pages, see `render`.
+            window.refresh();
+            cx.notify();
+            if !window.is_visible() {
+                views::pace::set_front(None, cx);
+            }
         })
         .detach();
         // "3 minutes ago" has to keep moving.
@@ -887,6 +896,8 @@ impl Render for Workspace {
                 Self::tour(window, cx);
             }
         }
+        let page = self.tabs[self.active].page.as_ref().filter(|_| self.sign_in.is_none() && window.is_visible());
+        views::pace::set_front(page.map(|page| page.view().entity_id()), cx);
         let p = cx.palette();
         let look = cx.look().clone();
         let content = match &self.sign_in {

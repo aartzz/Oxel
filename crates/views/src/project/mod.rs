@@ -301,6 +301,7 @@ impl ProjectPage {
             _ => {}
         })
         .detach();
+        crate::pace::keep_looking(|_, _| crate::pace::Pace::Open, |this, cx| this.look(cx), cx);
         cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| {
             this.list.remeasure();
             for ls in &this.column_lists {
@@ -400,6 +401,13 @@ impl ProjectPage {
         let new = self.keys.insert(want.key());
         if let Some(max_age) = max_age.or(new.then_some(FRESH)) {
             hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+        }
+    }
+
+    /// Looks for news, but never moves a card away from under the pointer.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        if self.drag_target.is_none() && self.dragging_item.is_none() {
+            self.reload(Some(FRESH), None, cx);
         }
     }
 
