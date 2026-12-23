@@ -4,6 +4,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use github::{
     code::{GqlBranch, GqlBranchesData, Release, TagItem},
+    editing::Branch,
     models::Repository,
 };
 use gpui_kit::{prelude::*, *};
@@ -11,7 +12,7 @@ use render::html::Block;
 use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, TextBetween, color,
+    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, TextBetween, Tooltip, color,
     keep_selection, octicon, time,
 };
 
@@ -30,12 +31,15 @@ const STALE_SECONDS: i64 = 90 * 86_400;
 // ---------------------------------------------------------------------------
 
 pub struct BranchesPage {
-    account: u64,
-    repo: String,
+    pub(super) account: u64,
+    pub(super) repo: String,
     keys: HashSet<String>,
-    repo_info: Option<Repository>,
-    default_branch: String,
-    branches: Vec<GqlBranch>,
+    pub(super) repo_info: Option<Repository>,
+    pub(super) default_branch: String,
+    pub(super) branches: Vec<GqlBranch>,
+    pub(super) protected: HashSet<String>,
+    /// Names and commits of the branches that were deleted here, for bringing them back.
+    pub(super) deleted: Vec<(String, String)>,
     filter: Entity<InputState>,
     focus: FocusHandle,
 }
@@ -65,6 +69,8 @@ impl BranchesPage {
             repo_info: None,
             default_branch: String::new(),
             branches: vec![],
+            protected: HashSet::new(),
+            deleted: vec![],
             filter,
             focus: cx.focus_handle(),
         };
@@ -82,6 +88,7 @@ impl BranchesPage {
         self.want(wants::repository(&self.repo), FRESH, cx);
         let base = if self.default_branch.is_empty() { "HEAD" } else { &self.default_branch };
         self.want(wants::branches(&self.repo, base), max_age, cx);
+        self.want(wants::branches_rest(&self.repo), max_age, cx);
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -110,10 +117,14 @@ impl BranchesPage {
             }
             self.branches = repo.refs.nodes;
         }
+        let key = wants::branches_rest(&self.repo).key();
+        if let Ok(Some(list)) = store.page_as::<Vec<Branch>>(self.account, &key) {
+            self.protected = list.into_iter().filter(|b| b.protected).map(|b| b.name).collect();
+        }
         cx.notify();
     }
 
-    fn branch_row(&self, b: &GqlBranch, idx: usize, now: i64, cx: &App) -> AnyElement {
+    fn branch_row(&self, b: &GqlBranch, idx: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let account = self.account;
         let is_default = b.name == self.default_branch;
@@ -172,7 +183,15 @@ impl BranchesPage {
                                     })
                                     .child(b.name.clone()),
                             )
-                            .when(is_default, |d| d.child(tag("Default", p.fg_muted, p.border_default))),
+                            .when(is_default, |d| d.child(tag("Default", p.fg_muted, p.border_default)))
+                            .when(self.protected.contains(&b.name), |d| {
+                                d.child(
+                                    div()
+                                        .id(("protected", idx))
+                                        .tooltip(|w, cx| Tooltip::new("Protected by a rule").build(w, cx))
+                                        .child(octicon(Octicon::ShieldLock, p.fg_muted)),
+                                )
+                            }),
                     )
                     .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(if author.is_empty() {
                         format!("Updated {when}")
@@ -239,6 +258,7 @@ impl BranchesPage {
                     hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
                 }))
             })
+            .when(self.may_change(cx), |d| d.child(self.branch_menu(&b.name, idx, cx.weak_entity())))
             .into_any_element()
     }
 }
@@ -276,7 +296,12 @@ impl Render for BranchesPage {
         let filtered: Vec<&GqlBranch> =
             self.branches.iter().filter(|b| needle.is_empty() || b.name.to_lowercase().contains(&needle)).collect();
 
-        let (mut default_list, mut active_list, mut stale_list) = (vec![], vec![], vec![]);
+        let me = hub(cx).read(cx).accounts.iter().find(|a| a.id == self.account).map(|a| a.login.clone());
+        let is_mine = |b: &GqlBranch| {
+            let author = b.target.as_ref().and_then(|t| t.author.as_ref()?.user.as_ref().map(|u| u.login.clone()));
+            me.is_some() && author == me
+        };
+        let (mut default_list, mut my_list, mut active_list, mut stale_list) = (vec![], vec![], vec![], vec![]);
         for b in filtered {
             if b.name == self.default_branch {
                 default_list.push(b);
@@ -286,7 +311,9 @@ impl Render for BranchesPage {
                     .as_ref()
                     .and_then(|t| time::parse(&t.committed_date))
                     .is_some_and(|ts| now - ts > STALE_SECONDS);
-                if stale {
+                if is_mine(b) {
+                    my_list.push(b);
+                } else if stale {
                     stale_list.push(b);
                 } else {
                     active_list.push(b);
@@ -294,13 +321,11 @@ impl Render for BranchesPage {
             }
         }
 
-        let section = |title: &'static str, items: &[&GqlBranch], base_idx: usize| -> Option<AnyElement> {
-            if items.is_empty() {
-                return None;
-            }
-            let rows: Vec<AnyElement> =
-                items.iter().enumerate().map(|(i, b)| self.branch_row(b, base_idx + i, now, cx)).collect();
-            Some(
+        let rows = |items: &[&GqlBranch], from: usize, cx: &mut Context<Self>| -> Vec<AnyElement> {
+            items.iter().enumerate().map(|(i, b)| self.branch_row(b, from + i, now, cx)).collect()
+        };
+        let section = |title: &'static str, count: usize, rows: Vec<AnyElement>| -> Option<AnyElement> {
+            (count > 0).then(|| {
                 vstack(0.)
                     .mb(px(16.))
                     .rounded(px(6.))
@@ -315,13 +340,25 @@ impl Render for BranchesPage {
                             .border_b_1()
                             .border_color(color(p.border_default))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(hstack(8.).child(title).child(counter(items.len(), p))),
+                            .child(hstack(8.).child(title).child(counter(count, p))),
                     )
                     // The last line lies under the box's own.
                     .child(vstack(0.).w_full().mb(px(-1.)).children(rows))
-                    .into_any_element(),
-            )
+                    .into_any_element()
+            })
         };
+
+        let mut lists = vec![section("Default", default_list.len(), rows(&default_list, 0, cx))];
+        let gone: Vec<_> = self.deleted_rows(cx).into_iter().map(IntoElement::into_any_element).collect();
+        lists.push(section("Deleted just now", gone.len(), gone));
+        for (title, items, from) in [
+            ("Your branches", &my_list, 1000),
+            ("Active branches", &active_list, 2000),
+            ("Stale branches", &stale_list, 3000),
+        ] {
+            lists.push(section(title, items.len(), rows(items, from, cx)));
+        }
+        let lists: Vec<AnyElement> = lists.into_iter().flatten().collect();
 
         let body: AnyElement = if self.branches.is_empty() {
             let base = if self.default_branch.is_empty() { "HEAD" } else { &self.default_branch };
@@ -351,15 +388,18 @@ impl Render for BranchesPage {
                 .child(
                     page_column(window)
                         .child(
-                            div().mb(px(16.)).child(
-                                Input::new(&self.filter)
-                                    .aria_label("Filter branches")
-                                    .prefix(octicon(Octicon::Search, p.fg_muted)),
-                            ),
+                            hstack(8.)
+                                .mb(px(16.))
+                                .child(
+                                    div().flex_1().child(
+                                        Input::new(&self.filter)
+                                            .aria_label("Filter branches")
+                                            .prefix(octicon(Octicon::Search, p.fg_muted)),
+                                    ),
+                                )
+                                .when(self.may_change(cx), |d| d.child(self.new_branch_button(cx))),
                         )
-                        .children(section("Default", &default_list, 0))
-                        .children(section("Active branches", &active_list, 1000))
-                        .children(section("Stale branches", &stale_list, 2000)),
+                        .children(lists),
                 )
                 .into_any_element()
         };

@@ -7,6 +7,7 @@ mod action;
 pub mod actions;
 pub mod agents;
 pub mod attachments;
+pub mod branches;
 pub mod code;
 pub mod commit;
 pub mod editing;

@@ -2,6 +2,7 @@
 
 mod about;
 mod blame;
+mod branch_tools;
 mod cite;
 mod code_search;
 mod commit;

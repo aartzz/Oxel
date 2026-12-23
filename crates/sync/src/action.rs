@@ -9,7 +9,7 @@ use std::{
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use github::{
     ApiError, Client, Method,
-    editing::{GitRef, OrgIssueType},
+    editing::OrgIssueType,
     graph::PullExtraAnswer,
     models::{Issue, Label, Milestone, PullRequest, Team, User},
 };
@@ -22,6 +22,7 @@ use crate::{
     actions::RunChange,
     agents::{self, AgentChange},
     attachments::{Attachment, SCHEME, attachments},
+    branches::{self, BranchChange},
     commit::Commit,
     editing,
     patch::Pages,
@@ -111,6 +112,12 @@ pub enum Action {
         body: String,
         draft: bool,
         reviewers: Vec<String>,
+    },
+    /// A branch on GitHub. `base` is the default one.
+    Branch {
+        repo: String,
+        base: String,
+        change: BranchChange,
     },
     /// Changes files on a branch, without a clone.
     Commit(Box<Commit>),
@@ -735,18 +742,7 @@ impl Edit {
             Self::UpdateBranch { expected_head } => {
                 rest(Method::PUT, &format!("{pull}/update-branch"), json!({ "expected_head_sha": expected_head }))
             }
-            Self::DeleteBranch { name, sha } => {
-                // A "#" in a branch name would cut the address short, and name another branch.
-                let branch = crate::code::encode_path(name);
-                let current: GitRef = client.get(&format!("/repos/{repo}/git/ref/heads/{branch}"))?;
-                if current.object.sha != *sha {
-                    return Err(ApiError::Status {
-                        status: 409,
-                        message: "branch moved since you last viewed it".into(),
-                    });
-                }
-                client.write(Method::DELETE, &format!("/repos/{repo}/git/refs/heads/{branch}"), None).map(drop)
-            }
+            Self::DeleteBranch { name, sha } => branches::delete(client, repo, name, sha),
             Self::RestoreBranch { name, sha } => rest(
                 Method::POST,
                 &format!("/repos/{repo}/git/refs"),
@@ -822,6 +818,7 @@ impl Action {
         match self {
             Self::Edit { repo, number, edit } => edit.apply(pages, repo, *number),
             Self::Run { repo, change } => change.apply(pages, repo),
+            Self::Branch { repo, base, change } => change.apply(pages, repo, base),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
@@ -868,6 +865,8 @@ impl Action {
             | Self::Edit { .. }
             | Self::Run { .. }
             | Self::Agent { .. }
+            | Self::Branch { .. }
+            | Self::About { .. }
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
@@ -896,6 +895,7 @@ impl Action {
             }
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
+            Self::Branch { repo, change, .. } => change.send(repo, client).map(|()| None),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
@@ -991,6 +991,7 @@ impl Action {
         match self {
             Self::Edit { repo, number, edit } => edit.touches(repo, *number),
             Self::Run { repo, change } => change.touches(repo),
+            Self::Branch { repo, base, .. } => BranchChange::touches(repo, base),
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
@@ -1078,6 +1079,7 @@ impl Action {
                 | Self::Watch { watching: Watching::Unsubscribed, .. }
                 | Self::Follow { on: false, .. }
                 | Self::Run { change: RunChange::DeleteArtifact { .. }, .. }
+                | Self::Branch { change: BranchChange::Delete { .. }, .. }
                 | Self::Edit {
                     edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
                     ..
