@@ -1,6 +1,9 @@
 # 09 Editing files
 
-**Status:** not started · **Track:** B · **Size:** one session · **Needs:** nothing, 01 only for workflow files before the new sign-in
+**Status:** partly built, 23 December 2026: everything below the pages. `sync::commit` commits, moves, deletes, uploads and forks,
+`sync::files` asks what can be edited and by whom, `Want::Markdown` is the preview, and the demo GitHub applies commits
+(`demo/files.rs`), all with tests. **Missing: every page and button.** · **Track:** B · **Size:** one session ·
+**Needs:** nothing, 01 only for workflow files before the new sign-in
 
 ## Goal
 

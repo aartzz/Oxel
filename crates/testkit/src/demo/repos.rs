@@ -27,6 +27,12 @@ pub fn add_repos(st: &mut DemoState) {
     });
     set_parent(st, "mona-dev/website", "acme/website");
     st.new_repos.apart.push(("mona-dev/website".into(), 3, 12));
+    // One where the user can only look, so changes need a fork.
+    let _ = add(st, "linus-k", "orbit", |r| {
+        r["owner"]["type"] = json!("User");
+        r["description"] = json!("Orbital mechanics for small teams");
+        r["permissions"] = json!({ "admin": false, "maintain": false, "push": false, "triage": false, "pull": true });
+    });
     if let Some(cli) = st.repos.get_mut("moonbase/cli") {
         cli["is_template"] = json!(true);
     }
@@ -71,7 +77,8 @@ fn refusal(st: &DemoState, owner: &str, name: &str, private: bool) -> Option<(u1
     None
 }
 
-fn is_copying(st: &DemoState, repo: &str) -> bool {
+/// A fork GitHub is still working on.
+pub fn is_missing(st: &DemoState, repo: &str) -> bool {
     st.new_repos.copying.iter().any(|(r, since)| r == repo && since.elapsed() < COPYING)
 }
 
@@ -178,7 +185,7 @@ pub fn handle(st: &mut DemoState, method: &str, segs: &[&str], body: &str) -> Op
             st.new_repos.apart.push((full.clone(), 0, 0));
             Some((202, st.repos.get(&full)?.clone()))
         }
-        ("GET", ["repos", owner, name]) if is_copying(st, &format!("{owner}/{name}")) => {
+        ("GET", ["repos", owner, name]) if is_missing(st, &format!("{owner}/{name}")) => {
             Some((404, json!({ "message": "Not Found" })))
         }
         ("GET", ["repos", owner, name, "compare", range]) if range.contains(':') => {

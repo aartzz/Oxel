@@ -161,6 +161,7 @@ pub fn build_state() -> DemoState {
 
     DemoState {
         new_repos: super::repos::DemoRepos::default(),
+        files: super::files::DemoFiles::default(),
         next_id: 10_000,
         next_number,
         users,

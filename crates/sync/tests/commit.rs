@@ -93,6 +93,7 @@ fn change(files: Vec<FileChange>) -> Commit {
         body: "Because.".into(),
         files,
         new_branch: None,
+        fork: None,
     }
 }
 

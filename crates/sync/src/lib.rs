@@ -8,6 +8,7 @@ pub mod actions;
 pub mod code;
 pub mod commit;
 pub mod editing;
+pub mod files;
 mod images;
 mod inbox;
 pub mod lists;

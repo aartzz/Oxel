@@ -7,7 +7,7 @@ use github::{ApiError, Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Created, Want, code, code::encode_path, wants::encode};
+use crate::{Created, Want, code, code::encode_path, files, repos::NewFork, wants::encode};
 
 /// GitHub takes no larger files this way.
 pub const MAX_UPLOAD: u64 = 25_000_000;
@@ -49,6 +49,14 @@ pub struct Commit {
     pub files: Vec<FileChange>,
     /// Makes this branch from `base` and commits there.
     pub new_branch: Option<String>,
+    /// Makes this fork first if it isn't there yet. `repo` is the fork then, and `base` a commit of
+    /// the repository it comes from: forks share their commits.
+    #[serde(default)]
+    pub fork: Option<NewFork>,
+}
+
+fn not_ready() -> ApiError {
+    ApiError::NotReady("it's still copying the repository into your fork".into())
 }
 
 fn refuse(message: impl Into<String>) -> ApiError {
@@ -106,6 +114,19 @@ impl Commit {
         found["object"]["sha"].as_str().map(String::from).ok_or_else(|| refuse("this branch has no commit"))
     }
 
+    fn make_fork(&self, client: &Client) -> Result<(), ApiError> {
+        let Some(fork) = &self.fork else { return Ok(()) };
+        match client.get::<Value>(&format!("/repos/{}", self.repo)) {
+            Err(ApiError::NotFound) => match fork.send(client) {
+                Ok(_) => Err(not_ready()),
+                // It was asked for before, and isn't there yet.
+                Err(ApiError::Status { message, .. }) if message.contains("already exists") => Err(not_ready()),
+                Err(e) => Err(e),
+            },
+            answer => answer.map(drop),
+        }
+    }
+
     /// The commit to build on. A branch that moved on is fine as long as nobody touched the same
     /// files.
     fn parent(&self, client: &Client) -> Result<String, ApiError> {
@@ -117,6 +138,10 @@ impl Commit {
                 Err(e) => match self.head_of(client, new) {
                     Ok(head) if head == self.base => Ok(head),
                     Ok(_) => Err(refuse(format!("there is a branch called {new} already"))),
+                    // The fork has a name, but no commits.
+                    Err(_) if self.fork.is_some() && matches!(e, ApiError::Status { status: 409, .. }) => {
+                        Err(not_ready())
+                    }
                     Err(_) => Err(e),
                 },
             };
@@ -144,7 +169,14 @@ impl Commit {
         // What can't be read fails before a branch is made.
         let mut contents = vec![];
         for file in &self.files {
-            contents.push(file.bytes(client, self)?);
+            let on_github = file.content == Content::Same;
+            contents.push(if on_github { None } else { file.bytes(client, self)? });
+        }
+        self.make_fork(client)?;
+        for (file, bytes) in self.files.iter().zip(&mut contents) {
+            if file.content == Content::Same {
+                *bytes = file.bytes(client, self)?;
+            }
         }
         let parent = self.parent(client)?;
         // GitHub signs commits made the first way, but it takes the executable bit off.
@@ -215,6 +247,10 @@ impl Commit {
         for path in self.files.iter().flat_map(|f| [Some(&f.path), f.was.as_ref()]).flatten() {
             let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
             wants.extend([code::contents(repo, rev, folder), code::blob_raw(repo, rev, path)]);
+            wants.extend([code::blob_html(repo, rev, path), files::editing(repo, rev, path)]);
+            if path.to_ascii_lowercase().starts_with("readme") {
+                wants.push(code::readme(repo, rev));
+            }
             wants.push(code::commits(repo, rev, path, 1));
         }
         let mut seen = HashSet::new();

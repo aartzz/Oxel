@@ -101,11 +101,16 @@ impl DemoCode {
     }
 }
 
-const SHA_HEAD: &str = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+pub const SHA_HEAD: &str = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
 const SHA_PREV: &str = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3";
 const SHA_OLD: &str = "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4";
 const SHA_FEAT: &str = "d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5";
 const SHA_STALE: &str = "e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6";
+
+/// Whether the demo has had this commit from the start.
+pub fn is_commit(code: &DemoCode, sha: &str) -> bool {
+    code.commit_details.contains_key(sha) || [SHA_FEAT, SHA_STALE].contains(&sha)
+}
 
 pub fn build_code() -> DemoCode {
     let mut files = BTreeMap::new();

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 base64 = "0.22"
 serde_json.workspace = true
+similar = "2.7"
 
 [dev-dependencies]
 ureq = "3"
