@@ -19,6 +19,14 @@ fn method_name(method: &str) -> &'static str {
     }
 }
 
+fn minutes(seconds: u64) -> String {
+    match seconds.div_ceil(60) {
+        0 | 1 => "a minute".into(),
+        n @ ..90 => format!("{n} minutes"),
+        n => format!("{} hours", (n + 30) / 60),
+    }
+}
+
 impl ThreadPage {
     fn methods(&self) -> Vec<&'static str> {
         let extra = &self.model.extra;
@@ -39,7 +47,7 @@ impl ThreadPage {
         methods.iter().find(|m| Some(**m) == wanted).or(methods.first()).copied().unwrap_or("MERGE")
     }
 
-    fn open_merge_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_merge_form(&mut self, bypass: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pull) = &self.model.pull else { return };
         let method = self.method().to_string();
         let head = pull.head.label.as_deref().unwrap_or(&pull.head.name).replace(':', "/");
@@ -53,6 +61,7 @@ impl ThreadPage {
             method,
             title,
             message: cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10).default_value(message)),
+            bypass,
         });
         self.list.remeasure();
         cx.notify();
@@ -204,6 +213,12 @@ impl ThreadPage {
         let can_write = self.can_write();
         let merge_state = extra.merge_state_status.as_str();
         let draft = state == ItemState::Draft;
+        let entry = extra.merge_queue_entry.clone().unwrap_or_default();
+        let queue_text = match (entry.position, entry.estimated_time_to_merge) {
+            (Some(at), Some(left)) => format!("Number {at} in line, about {} to go.", minutes(left)),
+            (Some(at), None) => format!("Number {at} in line."),
+            _ => "GitHub merges it when it's its turn.".into(),
+        };
         let (icon, tint, title, text) = match (extra.mergeable.as_str(), merge_state) {
             _ if draft => (
                 Octicon::GitPullRequestDraft,
@@ -212,7 +227,7 @@ impl ThreadPage {
                 "It can't be merged until it's marked as ready for review.",
             ),
             _ if extra.is_in_merge_queue => {
-                (Octicon::GitMergeQueue, p.fg_attention, "In the merge queue", "GitHub merges it when it's its turn.")
+                (Octicon::GitMergeQueue, p.fg_attention, "In the merge queue", queue_text.as_str())
             }
             ("CONFLICTING", _) | (_, "DIRTY") => (
                 Octicon::Alert,
@@ -284,7 +299,9 @@ impl ThreadPage {
         let method = self.method().to_string();
         let methods = self.methods();
         let view = cx.weak_entity();
+        let queue = extra.is_merge_queue_enabled;
         let label = match method.as_str() {
+            _ if queue => "Add to merge queue",
             "MERGE" => "Merge pull request",
             other => method_name(other),
         };
@@ -293,7 +310,7 @@ impl ThreadPage {
             .primary()
             .label(label)
             .disabled(!ready)
-            .on_click(cx.listener(|this, _, window, cx| this.open_merge_form(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_merge_form(false, window, cx)));
         let pick = Button::new("merge-method").dropdown_caret(true).tooltip("Choose how to merge").dropdown_menu(
             move |mut menu, _, _| {
                 for &method in &methods {
@@ -310,6 +327,24 @@ impl ThreadPage {
             },
         );
         let pull = extra.id.clone();
+        let into_queue = |queued| {
+            let (pull, sha) = (pull.clone(), self.model.sha().to_string());
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                this.act(Edit::Queue { pull: pull.clone(), queued, sha: sha.clone() }, cx);
+            })
+        };
+        if extra.is_in_merge_queue {
+            let leave = Button::new("leave-queue").label("Remove from queue").on_click(into_queue(false));
+            return hstack(8.).p(px(16.)).bg(color(p.bg_muted)).child(leave);
+        }
+        let main = if queue { main.on_click(into_queue(true)) } else { main };
+        let admin = !ready && extra.viewer_can_merge_as_admin && extra.mergeable == "MERGEABLE";
+        let admin = admin.then(|| {
+            Button::new("merge-anyway")
+                .danger()
+                .label("Merge without waiting…")
+                .on_click(cx.listener(|this, _, window, cx| this.open_merge_form(true, window, cx)))
+        });
         let auto = match &extra.auto_merge_request {
             Some(_) if extra.viewer_can_disable_auto_merge => {
                 Some(Button::new("no-auto-merge").label("Turn off auto-merge").on_click(cx.listener(
@@ -326,15 +361,26 @@ impl ThreadPage {
             _ => None,
         };
         let on = extra.auto_merge_request.is_some();
-        hstack(8.).p(px(16.)).bg(color(p.bg_muted)).child(main).child(pick).children(auto).when(on, |d| {
-            d.child(div().text_color(color(p.fg_muted)).child("GitHub merges this once everything passes."))
-        })
+        let promise = match queue {
+            true => "GitHub adds this to the merge queue once everything passes.",
+            false => "GitHub merges this once everything passes.",
+        };
+        hstack(8.)
+            .p(px(16.))
+            .flex_wrap()
+            .bg(color(p.bg_muted))
+            .child(main)
+            .when(!queue, |d| d.child(pick))
+            .children(auto)
+            .children(admin)
+            .when(on, |d| d.child(div().text_color(color(p.fg_muted)).child(promise)))
     }
 
     fn merge_form(&self, form: &MergeForm, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let rebase = form.method == "REBASE";
         let confirm = match form.method.as_str() {
+            _ if form.bypass => "Merge without waiting",
             "SQUASH" => "Confirm squash and merge",
             "REBASE" => "Confirm rebase and merge",
             _ => "Confirm merge",
@@ -343,12 +389,17 @@ impl ThreadPage {
             .p(px(16.))
             .bg(color(p.bg_muted))
             .when(!rebase, |d| d.child(Input::new(&form.title)).child(Textarea::new(&form.message)))
+            .when(form.bypass, |d| {
+                let text = "The rules of this repository aren't met yet. You may merge anyway, because you manage it.";
+                let icon = octicon(Octicon::Alert, p.fg_attention);
+                d.child(hstack(8.).child(icon).child(div().flex_1().min_w_0().child(text)))
+            })
             .when(rebase, |d| d.child("The commits are added to the base branch one by one, without a merge commit."))
             .child(
                 hstack(8.)
                     .child(
                         Button::new("confirm-merge")
-                            .primary()
+                            .map(|b| if form.bypass { b.danger() } else { b.primary() })
                             .label(confirm)
                             .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
                     )

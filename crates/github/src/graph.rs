@@ -53,10 +53,14 @@ pub struct PullExtra {
     pub merge_state_status: String,
     /// `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`. `None` if no review is required.
     pub review_decision: Option<String>,
+    /// The base branch only takes changes through a merge queue.
+    pub is_merge_queue_enabled: bool,
     pub is_in_merge_queue: bool,
+    pub merge_queue_entry: Option<MergeQueueEntry>,
     pub viewer_can_update: bool,
-    /// They may push to the branch it comes from.
-    pub viewer_can_edit_files: bool,
+    pub viewer_can_apply_suggestion: bool,
+    /// Without waiting for reviews and checks.
+    pub viewer_can_merge_as_admin: bool,
     pub viewer_did_author: bool,
     pub viewer_can_enable_auto_merge: bool,
     pub viewer_can_disable_auto_merge: bool,
@@ -72,6 +76,15 @@ pub struct PullExtra {
 #[serde(default, rename_all = "camelCase")]
 pub struct AutoMergeRequest {
     pub merge_method: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MergeQueueEntry {
+    /// From 1.
+    pub position: Option<u64>,
+    /// In seconds.
+    pub estimated_time_to_merge: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

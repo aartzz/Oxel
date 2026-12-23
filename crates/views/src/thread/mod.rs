@@ -135,6 +135,8 @@ struct MergeForm {
     method: String,
     title: Entity<InputState>,
     message: Entity<TextareaState>,
+    /// The repository's rules aren't met, and the user may ignore them.
+    bypass: bool,
 }
 
 pub struct ThreadPage {

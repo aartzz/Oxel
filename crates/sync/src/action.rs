@@ -129,6 +129,12 @@ pub enum Edit {
         pull: String,
         method: Option<String>,
     },
+    /// Puts it in the merge queue, or takes it out. `sha` is the commit the user saw.
+    Queue {
+        pull: String,
+        queued: bool,
+        sha: String,
+    },
     React {
         on: Remark,
         content: String,
@@ -540,6 +546,14 @@ impl Edit {
                 "DisablePullRequestAutoMergeInput",
                 json!({ "pullRequestId": pull }),
             ),
+            Self::Queue { pull, queued: true, sha } => graph(
+                "enqueuePullRequest",
+                "EnqueuePullRequestInput",
+                json!({ "pullRequestId": pull, "expectedHeadOid": sha }),
+            ),
+            Self::Queue { pull, queued: false, .. } => {
+                graph("dequeuePullRequest", "DequeuePullRequestInput", json!({ "id": pull }))
+            }
             Self::React { on, content, remove: false, .. } => {
                 rest(Method::POST, &format!("{}/reactions", at(on)), json!({ "content": content }))
             }
@@ -647,6 +661,7 @@ impl Edit {
             | Self::Title { .. }
             | Self::Merge { .. }
             | Self::Draft { .. }
+            | Self::Queue { .. }
             | Self::AutoMerge { .. } => vec![extra, pull, issue, timeline],
             Self::Labels { .. } | Self::Assignees { .. } | Self::Milestone { .. } | Self::Lock { .. } => {
                 vec![issue, pull, timeline]

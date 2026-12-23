@@ -750,6 +750,21 @@ impl ThreadPage {
                 .into_any_element()
         });
 
+        let extra = self.model.extra.pull_request.as_ref();
+        let open = self.model.pull.as_ref().is_some_and(|p| p.is_open() && !p.draft);
+        let to_draft = extra.filter(|e| open && !e.is_in_merge_queue && (self.can_write() || e.viewer_did_author));
+        let to_draft = to_draft.map(|e| {
+            let pull = e.id.clone();
+            Button::new("to-draft")
+                .ghost()
+                .small()
+                .icon(Octicon::GitPullRequestDraft)
+                .label("Convert to draft")
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.act(Edit::Draft { pull: pull.clone(), draft: true }, cx)),
+                )
+        });
+
         div()
             .id("sidebar")
             .w(px(SIDEBAR))
@@ -784,8 +799,8 @@ impl ThreadPage {
                         .child(part_row),
                 )
             })
-            .when(lock_control.is_some() || pin_control.is_some(), |d| {
-                d.child(vstack(4.).py(px(12.)).children(lock_control).children(pin_control))
+            .when(lock_control.is_some() || pin_control.is_some() || to_draft.is_some(), |d| {
+                d.child(vstack(4.).py(px(12.)).children(to_draft).children(lock_control).children(pin_control))
             })
     }
 

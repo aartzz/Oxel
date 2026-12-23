@@ -537,6 +537,12 @@ impl Loader<'_> {
                         method.map(|merge_method| github::graph::AutoMergeRequest { merge_method });
                 }
             }
+            Edit::Queue { queued, .. } => {
+                if let Some(extra) = &mut model.extra.pull_request {
+                    extra.is_in_merge_queue = queued;
+                    extra.merge_queue_entry = None;
+                }
+            }
             Edit::React { on, content, remove, .. } => {
                 let Some((content, ..)) = REACTIONS.into_iter().find(|(name, ..)| *name == content) else { return };
                 for post in posts(model).filter(|p| p.on == Some(on)) {
@@ -813,7 +819,7 @@ impl Model {
         let (Some(Remark::ReviewComment(comment)), Some(lines)) = (post.on, &post.lines) else { return None };
         let head = &pull.head;
         let repo = head.repo.as_ref()?.full_name.clone();
-        if !pull.is_open() || !extra.viewer_can_edit_files || repo.is_empty() {
+        if !pull.is_open() || !extra.viewer_can_apply_suggestion || repo.is_empty() {
             return None;
         }
         let thread = self.threads.iter().find(|t| t.posts.iter().any(|p| p.on == post.on))?;

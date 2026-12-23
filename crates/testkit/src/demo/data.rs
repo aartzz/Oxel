@@ -696,6 +696,8 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
             "number": 38, "title": "Telemetry stalls under cold-start thrust",
             "state": "OPEN", "repository": {"nameWithOwner": "acme/rocket"},
         })],
+        queued: false,
+        auto_merge: None,
     };
 
     IssueData { issue, pr: Some(pr), timeline, review_comments, files, commits, check_runs, status, extra: Some(extra) }
@@ -762,6 +764,8 @@ fn pr_rocket_40(repo: &Value) -> IssueData {
         threads: vec![],
         viewed: HashMap::from([("src/ignition.rs".into(), "VIEWED".into())]),
         closing_issues: vec![],
+        queued: false,
+        auto_merge: None,
     };
     IssueData {
         issue,
@@ -838,6 +842,8 @@ fn pr_website_7(repo: &Value) -> IssueData {
         threads: vec![],
         viewed: HashMap::from([("src/pricing.tsx".into(), "UNVIEWED".into())]),
         closing_issues: vec![],
+        queued: false,
+        auto_merge: None,
     };
     IssueData {
         issue,

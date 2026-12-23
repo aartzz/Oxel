@@ -65,6 +65,8 @@ pub(crate) struct PullExtraState {
     pub threads: Vec<ThreadState>,
     pub viewed: HashMap<String, String>,
     pub closing_issues: Vec<Value>,
+    pub queued: bool,
+    pub auto_merge: Option<String>,
 }
 
 pub(crate) struct ThreadState {
@@ -385,6 +387,19 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
         }
         return Some((200, json!({"data": {"removeReaction": {"clientMutationId": null}}})));
     }
+    if query.contains("queuePullRequest") || query.contains("PullRequestAutoMerge") {
+        let id = var_str(&vars, "pullRequestId").or_else(|| var_str(&vars, "id")).unwrap_or_default();
+        let ex = st.issues.values_mut().filter_map(|d| d.extra.as_mut()).find(|ex| ex.node_id == id)?;
+        match () {
+            _ if query.contains("enqueue") => ex.queued = true,
+            _ if query.contains("dequeue") => ex.queued = false,
+            _ if query.contains("enable") => {
+                ex.auto_merge = Some(var_str(&vars, "mergeMethod").unwrap_or_else(|| "MERGE".into()));
+            }
+            _ => ex.auto_merge = None,
+        }
+        return Some((200, json!({"data": {}})));
+    }
     if query.contains("PullExtra") {
         let owner = vars["owner"].as_str().unwrap_or("");
         let name = vars["name"].as_str().unwrap_or("");
@@ -479,6 +494,13 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
     let Some(ex) = &d.extra else {
         return json!({"data": {"repository": null}});
     };
+    // The website has a merge queue. Asking to merge when ready makes it ready there.
+    let queue = repo == "acme/website";
+    let state = match (queue, &ex.auto_merge) {
+        (true, None) => "BLOCKED",
+        (true, Some(_)) => "CLEAN",
+        _ => "UNSTABLE",
+    };
     let threads: Vec<Value> = ex
         .threads
         .iter()
@@ -513,18 +535,21 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                     "id": ex.node_id,
                     "headRefOid": pr["head"]["sha"],
                     "mergeable": "MERGEABLE",
-                    "mergeStateStatus": "UNSTABLE",
+                    "mergeStateStatus": state,
                     "reviewDecision": ex.review_decision,
-                    "isInMergeQueue": false,
+                    "isMergeQueueEnabled": queue,
+                    "isInMergeQueue": ex.queued,
+                    "mergeQueueEntry": ex.queued.then(|| json!({"position": 2, "estimatedTimeToMerge": 840})),
+                    "viewerCanMergeAsAdmin": state == "BLOCKED",
                     "isDraft": pr["draft"],
                     "viewerCanUpdate": true,
-                    "viewerCanEditFiles": true,
+                    "viewerCanApplySuggestion": true,
                     "viewerDidAuthor": pr["user"]["login"].as_str() == Some("mona-dev"),
                     "viewerCanEnableAutoMerge": true,
-                    "viewerCanDisableAutoMerge": false,
+                    "viewerCanDisableAutoMerge": ex.auto_merge.is_some(),
                     "viewerSubscription": ex.subscription,
                     "viewerCanReact": true,
-                    "autoMergeRequest": null,
+                    "autoMergeRequest": ex.auto_merge.as_ref().map(|m| json!({"mergeMethod": m, "enabledBy": null})),
                     "latestReviews": {"nodes": ex.latest_reviews},
                     "reviewThreads": {"nodes": threads},
                     "files": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": files},
@@ -1037,6 +1062,8 @@ fn create_pull(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Opti
         threads: vec![],
         viewed: HashMap::new(),
         closing_issues: vec![],
+        queued: false,
+        auto_merge: None,
     };
     st.issues.insert(
         (repo.into(), number),

@@ -9,7 +9,7 @@ use std::{
 
 use github::{
     auth::{Tokens, now},
-    graph::Reacted,
+    graph::{PullExtraAnswer, Reacted},
     models::{ReviewComment, TimelineEvent, User},
     vault::{MemoryVault, Vault},
 };
@@ -143,4 +143,28 @@ fn a_suggestion_is_committed_once_and_only_to_the_file_it_was_about() {
     let outbox = world.store.outbox(None).unwrap();
     assert!(outbox[0].error.as_deref().is_some_and(|e| e.contains("lines of this suggestion are gone")), "{outbox:?}");
     assert_eq!(world.github.requests().iter().filter(|r| r.method == "PUT").count(), 1);
+}
+
+#[test]
+fn the_merge_queue_takes_and_gives_back() {
+    let world = World::new();
+    let extra = wants::pull_extra("acme/website", 7);
+    world.engine.want(1, extra.clone(), Priority::Now, 0);
+    until("loaded", || world.store.page(1, &extra.key()).unwrap().is_some());
+    let saved = || {
+        let answer: PullExtraAnswer = world.store.page_as(1, &extra.key()).unwrap().unwrap();
+        answer.repository.unwrap().pull_request.unwrap()
+    };
+    assert!(saved().is_merge_queue_enabled && !saved().is_in_merge_queue);
+    for queued in [true, false] {
+        let edit = Edit::Queue { pull: saved().id, queued, sha: "abc".into() };
+        world.engine.act(1, Action::edit("acme/website", 7, edit)).unwrap();
+        until("sent", || world.store.outbox(None).unwrap().is_empty());
+        assert_eq!(saved().is_in_merge_queue, queued);
+        assert_eq!(saved().merge_queue_entry.is_some(), queued);
+    }
+    let sent = world.github.requests();
+    let bodies: Vec<_> = sent.iter().map(|r| r.body.as_str()).filter(|b| b.contains("queuePullRequest(")).collect();
+    assert!(bodies[0].contains("\"expectedHeadOid\":\"abc\""), "{}", bodies[0]);
+    assert_eq!(bodies.len(), 2);
 }
