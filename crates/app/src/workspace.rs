@@ -8,7 +8,8 @@ use store::Change;
 use sync::Health;
 use ui::{ActiveLook, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, RecentImages, Tooltip, color, octicon};
 use views::{
-    AnyPage, InboxView, Open, Page, Place, Route, SettingsChanged, SettingsPage, SignInView, SignedIn, avatar, hub,
+    AnyPage, InboxView, Open, Page, Place, Route, SettingsChanged, SettingsPage, SignInView, SignedIn, ThreadPage,
+    avatar, hub,
 };
 
 use crate::palette::{Palette, PaletteEvent};
@@ -222,6 +223,12 @@ impl Workspace {
         }
         match &place.route {
             Route::Settings => wrap(cx.new(SettingsPage::new), cx),
+            Route::Pull { repo, number } => {
+                wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, true, window, cx)), cx)
+            }
+            Route::Issue { repo, number } => {
+                wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, false, window, cx)), cx)
+            }
             // Pages that don't exist yet open in the browser, see `open`.
             _ => wrap(cx.new(|cx| InboxView::new(window, cx)), cx),
         }
@@ -242,7 +249,7 @@ impl Workspace {
     }
 
     fn open(&mut self, place: Place, background: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(place.route, Route::Inbox | Route::Settings) {
+        if matches!(place.route, Route::Pulls(_) | Route::Issues(_)) {
             cx.open_url(&place.route.url());
             return;
         }
@@ -417,8 +424,7 @@ impl Workspace {
         let scope = hub_ref.scope;
         let accounts = hub_ref.accounts.clone();
         let main = hub_ref.main_account().cloned();
-        let title = self.tabs[self.active].page.as_ref().map(|page| page.title(cx)).unwrap_or_default();
-        let title = if self.active == 0 { "Notifications".into() } else { title };
+        let title = self.tabs[self.active].page.as_ref().map(|page| page.heading(cx)).unwrap_or_default();
         let view = cx.entity();
         let picture = match &main {
             Some(a) => avatar(a.id, &a.avatar_url, 28., cx),

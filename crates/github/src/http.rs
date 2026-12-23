@@ -43,6 +43,21 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    /// GitHub may have acted on the request, even though it didn't say so.
+    pub fn may_have_arrived(&self) -> bool {
+        use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
+        match self {
+            Self::Offline(e) => match &**e {
+                ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Tls(_) => false,
+                ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => false,
+                ureq::Error::Io(e) => !matches!(e.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable),
+                _ => true,
+            },
+            Self::Status { status, .. } => *status >= 500,
+            _ => false,
+        }
+    }
+
     /// Worth trying again later without anything else changing.
     pub fn is_temporary(&self) -> bool {
         match self {

@@ -1,0 +1,322 @@
+//! The box that says whether a pull request can be merged, and merges it.
+
+use gpui_kit::{prelude::*, *};
+use store::ItemState;
+use sync::{Edit, Remark};
+use ui::{
+    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputState, Octicon, PopupMenuItem, Textarea,
+    TextareaState, WindowExt, badge, color, octicon,
+};
+
+use super::{MergeForm, ThreadPage, checks::summary, model::Outcome};
+use crate::bits::{hstack, vstack};
+
+fn method_name(method: &str) -> &'static str {
+    match method {
+        "SQUASH" => "Squash and merge",
+        "REBASE" => "Rebase and merge",
+        _ => "Create a merge commit",
+    }
+}
+
+impl ThreadPage {
+    fn methods(&self) -> Vec<&'static str> {
+        let extra = &self.model.extra;
+        [
+            (extra.merge_commit_allowed, "MERGE"),
+            (extra.squash_merge_allowed, "SQUASH"),
+            (extra.rebase_merge_allowed, "REBASE"),
+        ]
+        .into_iter()
+        .filter_map(|(allowed, name)| allowed.then_some(name))
+        .collect()
+    }
+
+    /// The way to merge that the user picked, or used last on GitHub.
+    fn method(&self) -> &str {
+        let methods = self.methods();
+        let wanted = self.merge_method.as_deref().or(self.model.extra.viewer_default_merge_method.as_deref());
+        methods.iter().find(|m| Some(**m) == wanted).or(methods.first()).copied().unwrap_or("MERGE")
+    }
+
+    fn open_merge_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pull) = &self.model.pull else { return };
+        let method = self.method().to_string();
+        let head = pull.head.label.as_deref().unwrap_or(&pull.head.name).replace(':', "/");
+        let (title, message) = match method.as_str() {
+            "MERGE" => (format!("Merge pull request #{} from {head}", pull.number), pull.title.clone()),
+            _ => (format!("{} (#{})", pull.title, pull.number), String::new()),
+        };
+        self.merge_form = Some(MergeForm {
+            method,
+            title: cx.new(|cx| InputState::new(window, cx).default_value(title)),
+            message: cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10).default_value(message)),
+        });
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    fn merge(&mut self, cx: &mut Context<Self>) {
+        let (Some(form), sha) = (self.merge_form.take(), self.model.sha().to_string()) else { return };
+        let edit = Edit::Merge {
+            method: form.method.to_lowercase(),
+            title: form.title.read(cx).value().to_string(),
+            message: form.message.read(cx).value().to_string(),
+            sha,
+        };
+        self.act(edit, cx);
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    pub(super) fn confirm_delete(&mut self, on: Remark, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .title("Delete this comment?")
+                .description("It disappears from GitHub for everyone. This can't be undone.")
+                .show_cancel(true)
+                .ok_text("Delete")
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.act(Edit::DeleteComment { on }, cx));
+                    true
+                })
+        });
+    }
+
+    pub(super) fn merge_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let state = self.model.state();
+        let extra = self.model.extra.pull_request.clone().unwrap_or_default();
+        let finished = |icon, tint: u32, background: u32, title: &'static str, text: String| {
+            let words = vstack(2.)
+                .flex_1()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_color(color(p.fg_muted)).child(text));
+            hstack(12.)
+                .p(px(16.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(background))
+                .bg(color(p.bg_default))
+                .child(badge(icon, tint, background))
+                .child(words)
+        };
+        let white = p.fg_on_emphasis;
+        if state == ItemState::Merged {
+            let text = "The changes are in the base branch.".to_string();
+            return finished(Octicon::GitMerge, white, p.bg_done_emphasis, "Merged", text).into_any_element();
+        }
+        if state == ItemState::Closed {
+            let text = "The changes were not merged.".to_string();
+            return finished(Octicon::GitPullRequestClosed, white, p.bg_closed_emphasis, "Closed", text)
+                .into_any_element();
+        }
+
+        let section = |icon: Octicon, tint: u32, title: String, text: String| {
+            let words = vstack(2.)
+                .flex_1()
+                .min_w_0()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .when(!text.is_empty(), |d| d.child(div().text_color(color(p.fg_muted)).child(text)));
+            hstack(12.).p(px(16.)).child(octicon(icon, tint).size(px(20.))).child(words)
+        };
+        let line = || div().h(px(1.)).w_full().bg(color(p.border_muted));
+        let mut parts: Vec<AnyElement> = vec![];
+
+        let review = match extra.review_decision.as_deref() {
+            Some("APPROVED") => {
+                Some((Octicon::CheckCircleFill, p.fg_success, "Changes approved", "A reviewer approved this."))
+            }
+            Some("CHANGES_REQUESTED") => {
+                Some((Octicon::FileDiff, p.fg_danger, "Changes requested", "A reviewer wants changes before merging."))
+            }
+            Some("REVIEW_REQUIRED") => Some((
+                Octicon::Eye,
+                p.fg_attention,
+                "Review required",
+                "Someone with write access has to approve this before it can be merged.",
+            )),
+            _ => None,
+        };
+        if let Some((icon, tint, title, text)) = review {
+            parts.push(section(icon, tint, title.into(), text.into()).into_any_element());
+        }
+
+        let checks = &self.model.checks;
+        if !checks.is_empty() {
+            let any = |outcome| checks.iter().any(|c| c.outcome == outcome);
+            let (icon, tint, title) = if any(Outcome::Failed) {
+                (Octicon::XCircleFill, p.fg_danger, "Some checks were not successful")
+            } else if any(Outcome::Running) || any(Outcome::Queued) {
+                (Octicon::Clock, p.fg_attention, "Some checks haven't completed yet")
+            } else {
+                (Octicon::CheckCircleFill, p.fg_success, "All checks have passed")
+            };
+            let shown = self.checks_shown;
+            let toggle = Button::new("toggle-checks").ghost().label(if shown { "Hide" } else { "Show" }).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.checks_shown = !this.checks_shown;
+                    this.list.remeasure();
+                    cx.notify();
+                }),
+            );
+            let mut part = vstack(0.).child(section(icon, tint, title.into(), summary(checks)).child(toggle));
+            if shown {
+                part = part.child(line()).children(self.check_rows(cx));
+            }
+            parts.push(part.into_any_element());
+        }
+
+        let can_write = self.can_write();
+        let merge_state = extra.merge_state_status.as_str();
+        let draft = state == ItemState::Draft;
+        let (icon, tint, title, text) = match (extra.mergeable.as_str(), merge_state) {
+            _ if draft => (
+                Octicon::GitPullRequestDraft,
+                p.fg_muted,
+                "This is still a draft",
+                "It can't be merged until it's marked as ready for review.",
+            ),
+            _ if extra.is_in_merge_queue => {
+                (Octicon::GitMergeQueue, p.fg_attention, "In the merge queue", "GitHub merges it when it's its turn.")
+            }
+            ("CONFLICTING", _) | (_, "DIRTY") => (
+                Octicon::Alert,
+                p.fg_attention,
+                "This branch has conflicts",
+                "They have to be resolved before it can be merged.",
+            ),
+            (_, "BLOCKED") => (
+                Octicon::XCircleFill,
+                p.fg_danger,
+                "Merging is blocked",
+                "The repository's rules for reviews or checks aren't met yet.",
+            ),
+            (_, "BEHIND") => (
+                Octicon::Alert,
+                p.fg_attention,
+                "This branch is out of date",
+                "It has to be updated with the base branch.",
+            ),
+            ("MERGEABLE", _) => (
+                Octicon::CheckCircleFill,
+                p.fg_success,
+                "No conflicts with the base branch",
+                "Merging can happen automatically.",
+            ),
+            _ => (Octicon::Clock, p.fg_muted, "Checking whether this can be merged", ""),
+        };
+        parts.push(section(icon, tint, title.into(), text.into()).into_any_element());
+
+        let ready = matches!(merge_state, "CLEAN" | "UNSTABLE" | "HAS_HOOKS") && !draft;
+        if self.model.merging {
+            let row = hstack(8.).p(px(16.)).child(ui::Spinner::new()).child("Merging…");
+            parts.push(row.into_any_element());
+        } else if let Some(form) = &self.merge_form {
+            parts.push(self.merge_form(form, cx).into_any_element());
+        } else if draft && (can_write || extra.viewer_did_author) {
+            let id = extra.id.clone();
+            let button = Button::new("ready").label("Ready for review").on_click(cx.listener(move |this, _, _, cx| {
+                this.act(Edit::Draft { pull: id.clone(), draft: false }, cx);
+            }));
+            parts.push(hstack(8.).p(px(16.)).child(button).into_any_element());
+        } else if can_write && !self.methods().is_empty() {
+            parts.push(self.merge_buttons(ready, &extra, cx).into_any_element());
+        }
+
+        let mut card = vstack(0.)
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(if ready { p.border_success_emphasis } else { p.border_default }))
+            .bg(color(p.bg_default))
+            .overflow_hidden();
+        for (i, part) in parts.into_iter().enumerate() {
+            card = card.when(i > 0, |d| d.child(line())).child(part);
+        }
+        card.into_any_element()
+    }
+
+    fn merge_buttons(&self, ready: bool, extra: &github::graph::PullExtra, cx: &mut Context<Self>) -> Div {
+        let p = cx.palette();
+        let method = self.method().to_string();
+        let methods = self.methods();
+        let view = cx.weak_entity();
+        let label = match method.as_str() {
+            "MERGE" => "Merge pull request",
+            other => method_name(other),
+        };
+        let chosen = method.clone();
+        let main = Button::new("merge")
+            .primary()
+            .label(label)
+            .disabled(!ready)
+            .on_click(cx.listener(|this, _, window, cx| this.open_merge_form(window, cx)));
+        let pick = Button::new("merge-method")
+            .icon(Octicon::TriangleDown)
+            .tooltip("Choose how to merge")
+            .dropdown_menu(move |mut menu, _, _| {
+                for &method in &methods {
+                    let view = view.clone();
+                    let item = PopupMenuItem::new(method_name(method)).checked(method == chosen);
+                    menu = menu.item(item.on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.merge_method = Some(method.into());
+                            cx.notify();
+                        });
+                    }));
+                }
+                menu
+            });
+        let pull = extra.id.clone();
+        let auto = match &extra.auto_merge_request {
+            Some(_) if extra.viewer_can_disable_auto_merge => {
+                Some(Button::new("no-auto-merge").label("Turn off auto-merge").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.act(Edit::AutoMerge { pull: pull.clone(), method: None }, cx);
+                    },
+                )))
+            }
+            None if !ready && extra.viewer_can_enable_auto_merge => Some(
+                Button::new("auto-merge").label("Merge when ready").on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(Edit::AutoMerge { pull: pull.clone(), method: Some(method.clone()) }, cx);
+                })),
+            ),
+            _ => None,
+        };
+        let on = extra.auto_merge_request.is_some();
+        hstack(8.).p(px(16.)).bg(color(p.bg_muted)).child(main).child(pick).children(auto).when(on, |d| {
+            d.child(div().text_color(color(p.fg_muted)).child("GitHub merges this once everything passes."))
+        })
+    }
+
+    fn merge_form(&self, form: &MergeForm, cx: &mut Context<Self>) -> Div {
+        let p = cx.palette();
+        let rebase = form.method == "REBASE";
+        let confirm = match form.method.as_str() {
+            "SQUASH" => "Confirm squash and merge",
+            "REBASE" => "Confirm rebase and merge",
+            _ => "Confirm merge",
+        };
+        vstack(12.)
+            .p(px(16.))
+            .bg(color(p.bg_muted))
+            .when(!rebase, |d| d.child(Input::new(&form.title)).child(Textarea::new(&form.message)))
+            .when(rebase, |d| d.child("The commits are added to the base branch one by one, without a merge commit."))
+            .child(
+                hstack(8.)
+                    .child(
+                        Button::new("confirm-merge")
+                            .primary()
+                            .label(confirm)
+                            .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
+                    )
+                    .child(Button::new("cancel-merge").label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                        this.merge_form = None;
+                        this.list.remeasure();
+                        cx.notify();
+                    }))),
+            )
+    }
+}

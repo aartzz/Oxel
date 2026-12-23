@@ -7,6 +7,8 @@ use crate::{Change, Result, Store, now};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxState {
     Waiting,
+    /// On its way. Still here after a restart means nobody knows if it arrived.
+    Sending,
     /// GitHub refused it. It stays here, with its text, until the user decides.
     Failed,
 }
@@ -34,7 +36,11 @@ impl Store {
                 id: r.get(0)?,
                 account: r.get::<_, i64>(1)? as u64,
                 action: r.get(2)?,
-                state: if r.get::<_, String>(3)? == "failed" { OutboxState::Failed } else { OutboxState::Waiting },
+                state: match r.get_ref(3)?.as_str()? {
+                    "failed" => OutboxState::Failed,
+                    "sending" => OutboxState::Sending,
+                    _ => OutboxState::Waiting,
+                },
                 error: r.get(4)?,
                 created_at: r.get::<_, i64>(5)? as u64,
             })
@@ -62,8 +68,13 @@ impl Store {
         self.edit_outbox(account, "UPDATE outbox SET state = 'failed', error = ?2 WHERE id = ?1", id, Some(error))
     }
 
-    pub fn retry(&self, account: u64, id: i64) -> Result<()> {
-        self.edit_outbox(account, "UPDATE outbox SET state = 'waiting', error = ?2 WHERE id = ?1", id, None)
+    pub fn set_outbox_state(&self, account: u64, id: i64, state: OutboxState) -> Result<()> {
+        let sql = match state {
+            OutboxState::Waiting => "UPDATE outbox SET state = 'waiting', error = ?2 WHERE id = ?1",
+            OutboxState::Sending => "UPDATE outbox SET state = 'sending', error = ?2 WHERE id = ?1",
+            OutboxState::Failed => "UPDATE outbox SET state = 'failed', error = ?2 WHERE id = ?1",
+        };
+        self.edit_outbox(account, sql, id, None)
     }
 
     fn edit_outbox(&self, account: u64, sql: &str, id: i64, error: Option<&str>) -> Result<()> {
@@ -86,7 +97,7 @@ mod tests {
         let entry = store.outbox(Some(1)).unwrap().remove(0);
         assert_eq!((entry.state, entry.error.as_deref()), (OutboxState::Failed, Some("locked")));
         assert!(entry.action.contains("hello"));
-        store.retry(1, id).unwrap();
+        store.set_outbox_state(1, id, OutboxState::Waiting).unwrap();
         assert_eq!(store.outbox(None).unwrap()[0].state, OutboxState::Waiting);
         store.unqueue(1, id).unwrap();
         assert!(store.outbox(None).unwrap().is_empty());

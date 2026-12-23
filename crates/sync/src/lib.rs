@@ -7,6 +7,7 @@ mod action;
 mod images;
 mod inbox;
 mod pages;
+pub mod wants;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -25,7 +26,7 @@ use github::{
 };
 use store::{Change, Store};
 
-pub use action::Action;
+pub use action::{Action, Edit, LineComment, Remark, Verdict};
 pub use pages::{PageState, Priority, Want};
 
 pub struct Config {

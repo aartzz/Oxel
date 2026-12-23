@@ -131,6 +131,15 @@ impl Hub {
     }
 }
 
+/// Opens a link from a comment: here if Oxel has a page for it, else in the browser.
+pub fn open_link(account: u64, url: &str, background: bool, cx: &mut App) {
+    if let Some(route) = Route::from_url(url) {
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+    } else if ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
+        cx.open_url(url);
+    }
+}
+
 /// A round picture of someone. A plain circle until it has loaded.
 pub fn avatar(account: u64, url: &str, size: f32, cx: &App) -> AnyElement {
     let base = div().size(px(size)).flex_none().rounded_full().overflow_hidden();

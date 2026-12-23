@@ -1,0 +1,485 @@
+//! Draws GitHub's rendered HTML: comments, descriptions, READMEs.
+
+use std::{collections::HashSet, rc::Rc};
+
+use gpui_kit::{prelude::*, *};
+use render::html::{AlertKind, Align, Block, Cell, Image, Inline, Span, Style, Syntax};
+use ui::{ActiveLook, Octicon, Palette, RichText, color, octicon};
+
+use crate::{hub, open_link};
+
+/// A foldable section: the document, its top-level block, and its number inside that block.
+pub type Fold = (u64, usize, u32);
+
+/// Folds or unfolds a section.
+pub type OnFold = Rc<dyn Fn(Fold, &mut Window, &mut App)>;
+
+/// Draws one top-level block, handing out ids and reading order as it goes.
+///
+/// Long documents are drawn block by block, as rows of a list. The row needs an element id
+/// of its own, because the ids handed out here only differ inside one block.
+pub struct Draw<'a> {
+    pub account: u64,
+    /// Identifies the document, whatever moves around it.
+    pub doc: u64,
+    pub block: usize,
+    /// Where the block comes in the reading order of the page.
+    pub order: u64,
+    /// Sections the reader has flipped from how they start.
+    pub folds: &'a HashSet<Fold>,
+    pub on_fold: OnFold,
+    /// Room for tables.
+    pub width: f32,
+    next: u32,
+}
+
+const HEADINGS: [f32; 6] = [2., 1.5, 1.25, 1., 0.875, 0.85];
+
+pub fn syntax_color(syntax: Syntax, p: &Palette) -> u32 {
+    match syntax {
+        Syntax::Comment => p.prettylights_syntax_comment,
+        Syntax::Constant => p.prettylights_syntax_constant,
+        Syntax::Entity => p.prettylights_syntax_entity,
+        Syntax::EntityTag => p.prettylights_syntax_entity_tag,
+        Syntax::Keyword => p.prettylights_syntax_keyword,
+        Syntax::String => p.prettylights_syntax_string,
+        Syntax::StringRegexp => p.prettylights_syntax_string_regexp,
+        Syntax::Variable => p.prettylights_syntax_variable,
+        Syntax::StorageImport => p.prettylights_syntax_storage_modifier_import,
+        Syntax::MarkupHeading => p.prettylights_syntax_markup_heading,
+        Syntax::MarkupList => p.prettylights_syntax_markup_list,
+        Syntax::MarkupBold | Syntax::MarkupItalic => p.fg_default,
+        Syntax::Inserted => p.prettylights_syntax_markup_inserted_text,
+        Syntax::Deleted | Syntax::Invalid => p.prettylights_syntax_markup_deleted_text,
+        Syntax::Changed => p.fg_attention,
+    }
+}
+
+impl<'a> Draw<'a> {
+    pub fn new(account: u64, doc: u64, folds: &'a HashSet<Fold>, on_fold: OnFold, width: f32) -> Self {
+        Self { account, doc, block: 0, order: 0, folds, on_fold, width, next: 0 }
+    }
+
+    /// Moves to a top-level block.
+    pub fn at(mut self, block: usize, order: u64) -> Self {
+        (self.block, self.order, self.next) = (block, order, 0);
+        self
+    }
+
+    fn id(&mut self) -> u32 {
+        self.next += 1;
+        self.next
+    }
+
+    fn text(&mut self, spans: &[&Span], mono: bool, cx: &App) -> RichText {
+        let p = cx.palette();
+        let mono_font = cx.look().code_font.clone();
+        let (mut text, mut marks, mut fonts, mut code, mut links) = (String::new(), vec![], vec![], vec![], vec![]);
+        for Span { text: part, style } in spans {
+            let range = text.len()..text.len() + part.len();
+            text.push_str(part);
+            let hex = match style {
+                Style { mention: true, .. } => Some(p.fg_default),
+                Style { link: Some(_), .. } => Some(p.fg_link),
+                Style { syntax: Some(s), .. } => Some(syntax_color(*s, p)),
+                Style { small: true, .. } => Some(p.fg_muted),
+                _ => None,
+            };
+            let background = match style.syntax {
+                Some(Syntax::Inserted) => Some(p.prettylights_syntax_markup_inserted_bg),
+                Some(Syntax::Deleted) => Some(p.prettylights_syntax_markup_deleted_bg),
+                _ => None,
+            };
+            let bold = style.bold || style.mention;
+            marks.push((
+                range.clone(),
+                HighlightStyle {
+                    color: hex.map(color),
+                    background_color: background.map(color),
+                    font_weight: bold.then_some(FontWeight::SEMIBOLD),
+                    font_style: style.italic.then_some(FontStyle::Italic),
+                    strikethrough: style.strike.then(|| StrikethroughStyle { thickness: px(1.), color: None }),
+                    underline: style.underline.then(|| UnderlineStyle { thickness: px(1.), ..Default::default() }),
+                    ..Default::default()
+                },
+            ));
+            if (style.code || style.kbd) && !mono {
+                fonts.push((range.clone(), mono_font.clone()));
+                code.push(range.clone());
+            }
+            if let Some(link) = &style.link {
+                links.push((range, link.clone().into()));
+            }
+        }
+        let text = SharedString::from(text);
+        let (id, account) = (self.id(), self.account);
+        RichText {
+            id: ("text", id).into(),
+            order: self.order << 24 | u64::from(id),
+            styled: StyledText::new(text.clone()).with_highlights(marks).with_font_family_overrides(fonts),
+            text,
+            code,
+            links: links.into(),
+            on_link: Rc::new(move |url, background, _, cx| open_link(account, url, background, cx)),
+        }
+    }
+
+    fn image(&mut self, image: &Image, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let (id, account) = (self.id(), self.account);
+        let picture = match hub(cx).read(cx).engine.image(account, &image.src) {
+            Some(file) => img(file)
+                .max_w_full()
+                .when_some(image.width, |d, w| d.w(px(w)))
+                .when_some(image.height, |d, h| d.h(px(h)))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => {
+                let alt = if image.alt.is_empty() { "Image".to_string() } else { image.alt.clone() };
+                let linked = image.link.is_some();
+                div()
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .bg(color(p.bg_neutral_muted))
+                    .text_size(px(12.))
+                    .text_color(color(if linked { p.fg_link } else { p.fg_muted }))
+                    .child(alt)
+                    .into_any_element()
+            }
+        };
+        // A picture without a link opens itself, full size.
+        let link = image.link.clone().unwrap_or_else(|| image.src.clone());
+        div()
+            .id(("image", id))
+            .max_w_full()
+            .cursor_pointer()
+            .on_click(move |e, _, cx| open_link(account, &link, e.modifiers().platform, cx))
+            .child(picture)
+            .into_any_element()
+    }
+
+    /// Text-only lines become one wrapped element each. Pictures turn a line into a
+    /// wrapping row of words.
+    fn inline(&mut self, inline: &[Inline], align: Align, cx: &App) -> AnyElement {
+        let mut lines: Vec<Vec<&Inline>> = vec![vec![]];
+        for part in inline {
+            match part {
+                Inline::Break => lines.push(vec![]),
+                _ => lines.last_mut().expect("starts with one").push(part),
+            }
+        }
+        let justify = |d: Div| match align {
+            Align::Left => d,
+            Align::Center => d.justify_center(),
+            Align::Right => d.justify_end(),
+        };
+        let lines: Vec<_> = lines
+            .into_iter()
+            .map(|line| {
+                if line.is_empty() {
+                    return div().h(cx.look().text_size * 1.5).into_any_element();
+                }
+                if !line.iter().any(|i| matches!(i, Inline::Image(_))) {
+                    let spans: Vec<_> = line
+                        .iter()
+                        .filter_map(|i| match i {
+                            Inline::Text(span) => Some(span),
+                            _ => None,
+                        })
+                        .collect();
+                    // GPUI ignores text alignment when it maps clicks to text, so place the
+                    // element instead.
+                    let text = div().min_w_0().max_w_full().child(self.text(&spans, false, cx));
+                    return match align {
+                        Align::Left => text.w_full().into_any_element(),
+                        _ => justify(div().w_full().flex()).child(text).into_any_element(),
+                    };
+                }
+                let mut parts = vec![];
+                for part in line {
+                    match part {
+                        Inline::Image(image) => parts.push(self.image(image, cx)),
+                        Inline::Text(span) => {
+                            for word in span.text.split_inclusive(' ').filter(|w| !w.trim().is_empty()) {
+                                let word = Span { text: word.into(), style: span.style.clone() };
+                                parts.push(self.text(&[&word], false, cx).into_any_element());
+                            }
+                        }
+                        Inline::Break => {}
+                    }
+                }
+                justify(div().w_full().flex().flex_wrap().items_center().gap(px(4.))).children(parts).into_any_element()
+            })
+            .collect();
+        div().flex().flex_col().w_full().min_w_0().children(lines).into_any_element()
+    }
+
+    /// Natural column widths from measured text. If they don't fit, narrow columns keep
+    /// theirs and wide ones share the rest.
+    fn columns(&self, rows: &[Vec<Cell>], count: usize, window: &Window, cx: &App) -> Vec<f32> {
+        let look = cx.look();
+        let measure = |span: &Span, header: bool| {
+            let family = if span.style.code { look.code_font.clone() } else { look.ui_font.clone() };
+            let mut font = font(family);
+            if span.style.bold || header {
+                font.weight = FontWeight::SEMIBOLD;
+            }
+            let run = TextRun {
+                len: span.text.len(),
+                font,
+                color: black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = span.text.replace('\n', " ").into();
+            f32::from(window.text_system().shape_line(line, look.text_size, &[run], None).width)
+        };
+        let line_width = |line: &[Inline], header: bool| -> f32 {
+            line.iter()
+                .map(|part| match part {
+                    Inline::Text(span) => measure(span, header),
+                    Inline::Image(image) => image.width.unwrap_or(90.) + 4.,
+                    Inline::Break => 0.,
+                })
+                .sum()
+        };
+        let cell_width = |cell: &Cell| {
+            let content = cell.blocks.iter().map(|block| match block {
+                Block::Para { text, .. } => text
+                    .split(|i| matches!(i, Inline::Break))
+                    .map(|line| line_width(line, cell.header))
+                    .fold(0., f32::max),
+                _ => 200.,
+            });
+            content.fold(0., f32::max) + 29.
+        };
+        let mut widths: Vec<f32> =
+            (0..count).map(|c| rows.iter().filter_map(|r| r.get(c)).map(cell_width).fold(44., f32::max)).collect();
+        if widths.iter().sum::<f32>() <= self.width {
+            return widths;
+        }
+        let (mut left, mut open) = (self.width, (0..count).collect::<Vec<_>>());
+        loop {
+            let share = (left / open.len().max(1) as f32).max(44.);
+            let (fits, wide): (Vec<usize>, Vec<usize>) = open.iter().partition(|&&c| widths[c] <= share);
+            if fits.is_empty() {
+                wide.into_iter().for_each(|c| widths[c] = share);
+                return widths;
+            }
+            left -= fits.iter().map(|&c| widths[c]).sum::<f32>();
+            open = wide;
+        }
+    }
+
+    fn table(&mut self, rows: &[Vec<Cell>], window: &Window, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let id = self.id();
+        let widths = self.columns(rows, rows.iter().map(Vec::len).max().unwrap_or(1), window, cx);
+        let total: f32 = widths.iter().sum();
+        let border = color(p.border_default);
+        let rows: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(y, row)| {
+                let cells: Vec<_> = row
+                    .iter()
+                    .zip(&widths)
+                    .map(|(cell, width)| {
+                        let aligned: Vec<_> = cell
+                            .blocks
+                            .iter()
+                            .map(|block| match block {
+                                Block::Para { text, .. } => self.inline(text, cell.align, cx),
+                                block => self.block(block, window, cx),
+                            })
+                            .collect();
+                        div()
+                            .w(px(*width))
+                            .flex_none()
+                            .px(px(13.))
+                            .py(px(6.))
+                            .border_r_1()
+                            .border_b_1()
+                            .border_color(border)
+                            .when(cell.header, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .children(aligned)
+                    })
+                    .collect();
+                div().flex().when(y > 0 && y % 2 == 0, |d| d.bg(color(p.bg_muted))).children(cells)
+            })
+            .collect();
+        div()
+            .id(("table", id))
+            .w_full()
+            .overflow_x_scroll()
+            .child(div().w(px(total + 1.)).border_t_1().border_l_1().border_color(border).children(rows))
+            .into_any_element()
+    }
+
+    fn list(&mut self, start: Option<u32>, items: &[render::html::ListItem], window: &Window, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let items: Vec<_> = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let mark = match (item.task, start) {
+                    (Some(done), _) => div()
+                        .mt(px(4.))
+                        .size(px(13.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(color(if done { p.bg_accent_emphasis } else { p.border_emphasis }))
+                        .when(done, |d| {
+                            d.bg(color(p.bg_accent_emphasis))
+                                .child(octicon(Octicon::Check, p.fg_on_emphasis).size(px(11.)))
+                        }),
+                    (None, Some(start)) => div().child(format!("{}.", u64::from(start) + i as u64)),
+                    (None, None) => div().child("•"),
+                };
+                let content = self.blocks(&item.blocks, true, window, cx);
+                div()
+                    .flex()
+                    .w_full()
+                    .child(div().w(px(28.)).flex_none().pr(px(8.)).flex().justify_end().child(mark))
+                    .child(div().flex_1().min_w_0().children(content))
+            })
+            .collect();
+        div().flex().flex_col().gap(px(4.)).w_full().children(items).into_any_element()
+    }
+
+    pub fn blocks(&mut self, blocks: &[Block], tight: bool, window: &Window, cx: &App) -> Vec<AnyElement> {
+        let gap = if tight { 4. } else { 16. };
+        blocks
+            .iter()
+            .enumerate()
+            .map(|(i, block)| {
+                let last = i + 1 == blocks.len();
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(!last, |d| d.mb(px(gap)))
+                    .child(self.block(block, window, cx))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    pub fn block(&mut self, block: &Block, window: &Window, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let look = cx.look();
+        let code = |d: Stateful<Div>| {
+            d.w_full()
+                .p(px(16.))
+                .rounded(px(6.))
+                .bg(color(p.bg_muted))
+                .overflow_x_scroll()
+                .font_family(look.code_font.clone())
+                .text_size(look.code_size)
+                .line_height(look.code_size * 1.45)
+                .whitespace_nowrap()
+        };
+        match block {
+            Block::Para { text, align } => self.inline(text, *align, cx),
+            Block::Heading { level, text, align, .. } => {
+                let size = look.text_size * HEADINGS[usize::from(level.clamp(&1, &6) - 1)];
+                div()
+                    .w_full()
+                    .mt(px(8.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(size)
+                    .line_height(size * 1.25)
+                    .when(*level <= 2, |d| d.pb(px(6.)).border_b_1().border_color(color(p.border_muted)))
+                    .when(*level == 6, |d| d.text_color(color(p.fg_muted)))
+                    .child(self.inline(text, *align, cx))
+                    .into_any_element()
+            }
+            Block::Code { text, .. } => {
+                let id = self.id();
+                let spans: Vec<_> = text.iter().collect();
+                code(div().id(("code", id))).child(self.text(&spans, true, cx)).into_any_element()
+            }
+            Block::List { start, items } => self.list(*start, items, window, cx),
+            Block::Quote(blocks) => div()
+                .w_full()
+                .pl(px(14.))
+                .border_l_4()
+                .border_color(color(p.border_default))
+                .text_color(color(p.fg_muted))
+                .children(self.blocks(blocks, false, window, cx))
+                .into_any_element(),
+            Block::Alert { kind, blocks } => {
+                let (name, icon, tint) = match kind {
+                    AlertKind::Note => ("Note", Octicon::Info, p.fg_accent),
+                    AlertKind::Tip => ("Tip", Octicon::LightBulb, p.fg_success),
+                    AlertKind::Important => ("Important", Octicon::Report, p.fg_done),
+                    AlertKind::Warning => ("Warning", Octicon::Alert, p.fg_attention),
+                    AlertKind::Caution => ("Caution", Octicon::Stop, p.fg_danger),
+                };
+                let title = div()
+                    .mb(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color(tint))
+                    .child(octicon(icon, tint))
+                    .child(name);
+                div()
+                    .w_full()
+                    .px(px(14.))
+                    .py(px(8.))
+                    .border_l_4()
+                    .border_color(color(tint))
+                    .child(title)
+                    .children(self.blocks(blocks, false, window, cx))
+                    .into_any_element()
+            }
+            Block::Table { rows } => self.table(rows, window, cx),
+            Block::Details { summary, open, blocks } => {
+                let id = self.id();
+                let fold = (self.doc, self.block, id);
+                let shown = *open != self.folds.contains(&fold);
+                let on_fold = self.on_fold.clone();
+                let head = div()
+                    .id(("fold", id))
+                    .role(Role::Button)
+                    .aria_expanded(shown)
+                    .flex()
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| on_fold(fold, window, cx))
+                    .child(div().pt(px(3.)).child(octicon(
+                        if shown { Octicon::TriangleDown } else { Octicon::TriangleRight },
+                        p.fg_default,
+                    )))
+                    .child(div().flex_1().min_w_0().child(self.inline(summary, Align::Left, cx)));
+                // Ids inside must not depend on whether a section before them is open.
+                let body = shown.then(|| {
+                    let after = self.next;
+                    let body = self.blocks(blocks, false, window, cx);
+                    self.next = after;
+                    div().mt(px(8.)).w_full().children(body)
+                });
+                self.next += 1000;
+                div().w_full().child(head).children(body).into_any_element()
+            }
+            Block::Embed { kind, source } => {
+                let id = self.id();
+                let source = Span { text: source.clone(), style: Style::default() };
+                div()
+                    .w_full()
+                    .child(
+                        div()
+                            .mb(px(4.))
+                            .text_size(px(12.))
+                            .text_color(color(p.fg_muted))
+                            .child(format!("{kind}, shown as source")),
+                    )
+                    .child(code(div().id(("code", id))).child(self.text(&[&source], true, cx)))
+                    .into_any_element()
+            }
+            Block::Rule => div().w_full().h(px(3.)).my(px(8.)).bg(color(p.border_default)).into_any_element(),
+        }
+    }
+}

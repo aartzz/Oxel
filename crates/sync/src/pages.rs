@@ -17,6 +17,8 @@ const MAX_PAGES: usize = 30;
 pub enum Want {
     /// A REST path. Lists are followed to their last page.
     Rest(String),
+    /// A REST path where the first page is enough.
+    One(String),
     /// A GraphQL query under a name, with variables as JSON text.
     Graph { name: String, query: String, variables: String },
 }
@@ -28,7 +30,7 @@ impl Want {
 
     pub fn key(&self) -> String {
         match self {
-            Self::Rest(path) => path.clone(),
+            Self::Rest(path) | Self::One(path) => path.clone(),
             Self::Graph { name, variables, .. } => format!("graphql:{name}:{variables}"),
         }
     }
@@ -133,11 +135,20 @@ impl Inner {
         }
     }
 
+    /// Brings a page up to date right now, on the thread that asks.
+    pub(crate) fn refetch(&self, client: &Client, account: u64, want: Want) {
+        let _ = self.fetch_page(client, &Job { account, want, priority: Priority::Now });
+    }
+
     fn fetch_page(&self, client: &Client, job: &Job) -> Result<(), ApiError> {
         let budgets = client.budgets();
         let key = job.want.key();
         match &job.want {
-            Want::Rest(_) if job.priority == Priority::Background && !budgets.rest.allows_background() => Ok(()),
+            Want::Rest(_) | Want::One(_)
+                if job.priority == Priority::Background && !budgets.rest.allows_background() =>
+            {
+                Ok(())
+            }
             Want::Graph { .. } if job.priority == Priority::Background && !budgets.graphql.allows_background() => {
                 Ok(())
             }
@@ -145,9 +156,10 @@ impl Inner {
                 let data: serde_json::Value = client.graphql(query, serde_json::from_str(variables)?)?;
                 self.store.save_page(job.account, &key, &data.to_string(), None, None).map_err(local)
             }
-            Want::Rest(path) => {
+            Want::Rest(path) | Want::One(path) => {
                 let mut path = path.clone();
-                for n in 1..=MAX_PAGES {
+                let pages = if matches!(job.want, Want::One(_)) { 1 } else { MAX_PAGES };
+                for n in 1..=pages {
                     let key = if n == 1 { key.clone() } else { format!("{key}#{n}") };
                     let saved = self.store.page(job.account, &key).map_err(local)?;
                     let etag = saved.as_ref().and_then(|p| p.etag.as_deref());

@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    # Windows only: slow, and minutes cost double there.
+    - cron: "0 5 * * 1"
 
 permissions:
   contents: read
@@ -15,9 +19,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -57,6 +63,7 @@ jobs:
         run: cargo test --workspace
 
   mac:
+    if: github.event_name != 'schedule'
     runs-on: macos-latest
     timeout-minutes: 45
     defaults:
@@ -87,7 +94,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:

@@ -1,8 +1,10 @@
 //! Theme, icons and components. The only crate that uses gpui-kit's components.
 
 mod assets;
+mod highlight;
 pub mod icons;
 mod images;
+mod rich_text;
 pub mod theme;
 pub mod time;
 
@@ -22,6 +24,8 @@ pub use gpui_kit::{
         tooltip::Tooltip,
     },
 };
+pub use highlight::{highlight, language};
 pub use icons::Octicon;
 pub use images::RecentImages;
+pub use rich_text::{OnLink, RichText};
 pub use theme::{ActiveLook, Look, Palette, color};

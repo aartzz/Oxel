@@ -1,6 +1,7 @@
 //! Places in the app, and the github.com addresses they stand for.
 
 use serde::{Deserialize, Serialize};
+use sync::wants::encode;
 use ui::Octicon;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -29,18 +30,6 @@ pub struct Place {
 
 pub const MY_PULLS: &str = "is:open author:@me";
 pub const MY_ISSUES: &str = "is:open assignee:@me";
-
-fn encode(text: &str) -> String {
-    let mut out = String::new();
-    for b in text.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
 
 fn decode(text: &str) -> String {
     let mut bytes = Vec::with_capacity(text.len());

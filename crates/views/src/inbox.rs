@@ -752,6 +752,9 @@ impl Focusable for InboxView {
 }
 
 impl Page for InboxView {
+    fn heading(&self, _: &App) -> SharedString {
+        "Notifications".into()
+    }
     fn title(&self, _: &App) -> SharedString {
         match self.threads.iter().filter(|t| t.unread).count() {
             0 => "Inbox".into(),

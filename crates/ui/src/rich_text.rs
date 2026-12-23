@@ -1,0 +1,157 @@
+//! Selectable text with mixed fonts, rounded inline code and clickable links.
+//!
+//! gpui-kit's own `SelectableText` can't change font inside a line, so this uses the same
+//! public pieces.
+
+use std::{ops::Range, rc::Rc};
+
+use gpui_kit::{
+    base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun},
+    *,
+};
+
+use crate::theme::{ActiveLook, color};
+
+/// Called with the link and whether Cmd was held.
+pub type OnLink = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
+
+pub struct RichText {
+    pub id: ElementId,
+    /// Place in the reading order, so text copied across blocks comes out in order.
+    pub order: u64,
+    pub text: SharedString,
+    pub styled: StyledText,
+    /// Drawn on a rounded grey background.
+    pub code: Vec<Range<usize>>,
+    pub links: Rc<[(Range<usize>, SharedString)]>,
+    pub on_link: OnLink,
+}
+
+/// The rectangles a range of text covers, one per line.
+fn quads(layout: &TextLayout, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
+    let (Some(a), Some(b)) = (layout.position_for_index(range.start), layout.position_for_index(range.end)) else {
+        return vec![];
+    };
+    let (full, height) = (layout.bounds(), layout.line_height());
+    // GPUI puts the first index of a wrapped line at the end of the line before it.
+    let a = match layout.position_for_index(range.start + 1) {
+        Some(next) if next.y > a.y && range.start > 0 => point(full.left(), next.y),
+        _ => a,
+    };
+    if a.y == b.y {
+        return vec![Bounds::from_corners(a, point(b.x, b.y + height))];
+    }
+    let mut quads = vec![Bounds::from_corners(a, point(full.right(), a.y + height))];
+    if b.y > a.y + height {
+        quads.push(Bounds::from_corners(point(full.left(), a.y + height), point(full.right(), b.y)));
+    }
+    quads.push(Bounds::from_corners(point(full.left(), b.y), point(b.x, b.y + height)));
+    quads
+}
+
+impl Element for RichText {
+    // A handle holds one run, so every block owns one. gpui-kit joins them across the window.
+    type RequestLayoutState = TextSelectionHandle;
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, TextSelectionHandle) {
+        let global = id.expect("rich text always has an id");
+        let handle = window.with_element_state(global, |kept: Option<(TextSelectionHandle, Subscription)>, window| {
+            let kept = kept.unwrap_or_else(|| {
+                let handle = TextSelectionHandle::new(self.text.clone(), cx);
+                let redraw = handle.refresh_window_on_change(window, cx);
+                (handle, redraw)
+            });
+            (kept.0.clone(), kept)
+        });
+        (self.styled.request_layout(id, inspector, window, cx).0, handle)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        handle: &mut TextSelectionHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Hitbox {
+        self.styled.prepaint(id, inspector, bounds, &mut (), window, cx);
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
+            .with_text_bounds(vec![bounds])
+            .with_rendered_element(handle, window, cx)
+            .with_document_order(self.order);
+        handle.register(registration, window, cx);
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        handle: &mut TextSelectionHandle,
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let p = cx.palette();
+        let layout = self.styled.layout().clone();
+        for range in &self.code {
+            for q in quads(&layout, range) {
+                let q = Bounds::from_corners(
+                    point(q.left() - px(3.), q.top() + px(1.)),
+                    point(q.right() + px(3.), q.bottom() - px(1.)),
+                );
+                window.paint_quad(fill(q, color(p.bg_neutral_muted)).corner_radii(px(5.)));
+            }
+        }
+        let run = TextSelectionRun::new(self.text.clone(), layout.clone(), bounds).with_document_order(self.order);
+        let selected = handle.update_runs(&[run], cx);
+        for range in selected.ranges().iter().flatten() {
+            for q in quads(&layout, range) {
+                window.paint_quad(fill(q, color(p.selection_bg)));
+            }
+        }
+        self.styled.paint(id, inspector, bounds, &mut (), &mut (), window, cx);
+        if self.links.is_empty() {
+            return;
+        }
+        let links = self.links.clone();
+        let link_at = move |position: Point<Pixels>| {
+            let index = layout.index_for_position(position).ok()?;
+            links.iter().find(|(range, _)| range.contains(&index)).map(|(_, url)| url.clone())
+        };
+        if hitbox.is_hovered(window) && link_at(window.mouse_position()).is_some() {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        }
+        let (hitbox, on_link) = (hitbox.clone(), self.on_link.clone());
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Left
+                && event.click_count == 1
+                && hitbox.is_hovered(window)
+                // Letting go after selecting text over a link isn't a click on it.
+                && base::TextSelection::selected_text(window, cx).is_empty()
+                && let Some(url) = link_at(event.position)
+            {
+                on_link(&url, event.modifiers.platform, window, cx);
+            }
+        });
+    }
+}

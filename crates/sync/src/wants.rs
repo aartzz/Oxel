@@ -1,0 +1,73 @@
+//! The API answers behind each page of the app.
+
+use crate::Want;
+
+/// Everything a pull request page needs that REST doesn't have: what the user may do,
+/// which review threads are resolved, which files were viewed.
+const PULL: &str = include_str!("pull.graphql");
+
+pub fn pull(repo: &str, number: u64) -> Want {
+    Want::rest(format!("/repos/{repo}/pulls/{number}"))
+}
+
+pub fn pull_extra(repo: &str, number: u64) -> Want {
+    let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+    let variables = serde_json::json!({ "owner": owner, "name": name, "number": number }).to_string();
+    Want::Graph { name: "PullExtra".into(), query: PULL.into(), variables }
+}
+
+/// Lines commented on in reviews.
+pub fn review_comments(repo: &str, number: u64) -> Want {
+    Want::rest(format!("/repos/{repo}/pulls/{number}/comments?per_page=100"))
+}
+
+pub fn files(repo: &str, number: u64) -> Want {
+    Want::rest(format!("/repos/{repo}/pulls/{number}/files?per_page=100"))
+}
+
+pub fn commits(repo: &str, number: u64) -> Want {
+    Want::rest(format!("/repos/{repo}/pulls/{number}/commits?per_page=100"))
+}
+
+pub fn check_runs(repo: &str, sha: &str) -> Want {
+    Want::rest(format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100"))
+}
+
+/// Results from services that don't use check runs.
+pub fn statuses(repo: &str, sha: &str) -> Want {
+    Want::rest(format!("/repos/{repo}/commits/{sha}/status?per_page=100"))
+}
+
+pub fn issue(repo: &str, number: u64) -> Want {
+    Want::rest(format!("/repos/{repo}/issues/{number}"))
+}
+
+/// Comments, reviews and events of an issue or pull request, oldest first.
+pub fn timeline(repo: &str, number: u64) -> Want {
+    Want::rest(format!("/repos/{repo}/issues/{number}/timeline?per_page=100"))
+}
+
+/// Issues and pull requests that match GitHub's search text, 50 at a time.
+/// `sort` is `created`, `updated` or `comments`, with `-asc` for the oldest or fewest first.
+pub fn search(text: &str, sort: &str, page: u64) -> Want {
+    let (sort, order) = sort.strip_suffix("-asc").map_or((sort, "desc"), |sort| (sort, "asc"));
+    let text = encode(text);
+    Want::One(format!("/search/issues?q={text}&sort={sort}&order={order}&per_page=50&page={page}"))
+}
+
+/// Text as it goes into the query of an address.
+pub fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+pub fn repository(repo: &str) -> Want {
+    Want::rest(format!("/repos/{repo}"))
+}

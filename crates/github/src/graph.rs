@@ -1,0 +1,129 @@
+//! Answers to the app's GraphQL queries.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Nodes<T> {
+    #[serde(bound(deserialize = "T: Deserialize<'de>"))]
+    pub nodes: Vec<Option<T>>,
+}
+
+impl<T> Nodes<T> {
+    /// GitHub answers null for what the user may not see.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.nodes.iter().flatten()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct PullExtraAnswer {
+    pub repository: Option<PullExtraRepo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PullExtraRepo {
+    /// `READ`, `TRIAGE`, `WRITE`, `MAINTAIN` or `ADMIN`.
+    pub viewer_permission: Option<String>,
+    pub merge_commit_allowed: bool,
+    pub squash_merge_allowed: bool,
+    pub rebase_merge_allowed: bool,
+    pub auto_merge_allowed: bool,
+    /// `MERGE`, `SQUASH` or `REBASE`.
+    pub viewer_default_merge_method: Option<String>,
+    pub pull_request: Option<PullExtra>,
+}
+
+impl PullExtraRepo {
+    pub fn can_write(&self) -> bool {
+        matches!(self.viewer_permission.as_deref(), Some("WRITE" | "MAINTAIN" | "ADMIN"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PullExtra {
+    pub id: String,
+    pub head_ref_oid: String,
+    /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN` while GitHub works it out.
+    pub mergeable: String,
+    /// `BEHIND`, `BLOCKED`, `CLEAN`, `DIRTY`, `DRAFT`, `HAS_HOOKS`, `UNKNOWN` or `UNSTABLE`.
+    pub merge_state_status: String,
+    /// `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`. `None` if no review is required.
+    pub review_decision: Option<String>,
+    pub is_in_merge_queue: bool,
+    pub viewer_can_update: bool,
+    pub viewer_did_author: bool,
+    pub viewer_can_enable_auto_merge: bool,
+    pub viewer_can_disable_auto_merge: bool,
+    pub viewer_subscription: Option<String>,
+    pub auto_merge_request: Option<AutoMergeRequest>,
+    pub latest_reviews: Nodes<LatestReview>,
+    pub review_threads: Nodes<ReviewThread>,
+    pub files: Nodes<ViewedFile>,
+    pub closing_issues_references: Nodes<ClosingIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutoMergeRequest {
+    pub merge_method: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Actor {
+    pub login: String,
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct LatestReview {
+    pub state: String,
+    pub author: Option<Actor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReviewThread {
+    pub id: String,
+    pub is_resolved: bool,
+    pub is_outdated: bool,
+    pub viewer_can_resolve: bool,
+    pub viewer_can_unresolve: bool,
+    pub viewer_can_reply: bool,
+    /// Only the first, to match the thread with REST's comments.
+    pub comments: Nodes<CommentId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CommentId {
+    pub database_id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ViewedFile {
+    pub path: String,
+    /// `VIEWED`, `UNVIEWED`, or `DISMISSED` if it changed since.
+    pub viewer_viewed_state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ClosingIssue {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub repository: RepoName,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RepoName {
+    pub name_with_owner: String,
+}

@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-gpui-kit.workspace = true
+gpui-kit = { workspace = true, features = ["tree-sitter-languages"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

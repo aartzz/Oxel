@@ -1,5 +1,7 @@
 //! A fake GitHub server for tests.
 
+pub mod demo;
+
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io;
@@ -15,6 +17,7 @@ type Headers = Vec<(String, String)>;
 type Query = Vec<(String, String)>;
 type Pattern = (String, Option<Query>);
 type Reply = (u16, Headers, String);
+type AnyHook = Arc<dyn Fn(&Recorded) -> Option<(u16, Value)> + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct Recorded {
@@ -39,6 +42,7 @@ struct State {
     fails: Vec<(String, Pattern, u16, Headers, Value)>,
     writes: Vec<(String, Pattern, u16, Value)>,
     graphql: Vec<(String, Value)>,
+    on_any: Option<AnyHook>,
     recorded: Vec<Recorded>,
 }
 
@@ -71,9 +75,13 @@ pub struct FakeGitHub {
 
 impl FakeGitHub {
     pub fn start() -> Self {
+        Self::start_on(0)
+    }
+
+    pub fn start_on(port: u16) -> Self {
         let server = Arc::new(Server::http("127.0.0.1:0").expect("bind backend"));
         let backend = server.server_addr().to_ip().expect("backend tcp addr");
-        let front = TcpListener::bind("127.0.0.1:0").expect("bind frontend");
+        let front = TcpListener::bind(("127.0.0.1", port)).expect("bind frontend");
         let front_addr = front.local_addr().expect("frontend addr");
         let url = format!("http://127.0.0.1:{}", front_addr.port());
         let st = State { base_url: url.clone(), rate_remaining: 5000, ..State::default() };
@@ -106,6 +114,17 @@ impl FakeGitHub {
         let tok = st.mint("fake-access");
         st.access_tokens.insert(tok.clone(), id);
         tok
+    }
+    pub fn add_user_with_token(&self, id: u64, login: &str, token: &str) {
+        let mut st = self.state.lock().unwrap();
+        st.users.insert(id, login.into());
+        st.access_tokens.insert(token.into(), id);
+    }
+    pub fn on_any<F>(&self, f: F)
+    where
+        F: Fn(&Recorded) -> Option<(u16, Value)> + Send + Sync + 'static,
+    {
+        self.state.lock().unwrap().on_any = Some(Arc::new(f));
     }
     pub fn set(&self, path: &str, body: Value) {
         self.set_with_headers(path, body, &[]);
@@ -200,38 +219,88 @@ fn handle_request(mut req: Request, state: &Mutex<State>) {
     let mut body = String::new();
     let read_ok = req.as_reader().read_to_string(&mut body).is_ok();
 
-    let (status, headers, resp_body) = {
+    let (status, headers, resp_body) = if !read_ok {
         let mut st = state.lock().unwrap();
-        let (status, mut hdrs, resp_body) = if !read_ok {
-            reply(400, json!({"message": "Bad Request"}))
-        } else {
-            route(&mut st, &method, &path, inm.as_deref(), auth.as_deref(), &body)
+        let (status, hdrs, resp_body) = reply(400, json!({"message": "Bad Request"}));
+        finalize(&mut st, method, path, inm, auth, body, status, hdrs, resp_body)
+    } else {
+        let hook = {
+            let st = state.lock().unwrap();
+            let (base, query) = path.split_once('?').map_or((path.as_str(), Vec::new()), |(b, q)| (b, parse_query(q)));
+            let has_fail = st.fails.iter().any(|f| f.0 == method && pat_matches(&f.1, base, &query));
+            let authed = auth
+                .as_deref()
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .is_some_and(|t| st.access_tokens.contains_key(t));
+            if !has_fail && !base.starts_with("/login/") && authed { st.on_any.clone() } else { None }
         };
-        if !path.starts_with("/login/") {
-            if status != 304 {
-                st.rate_remaining = st.rate_remaining.saturating_sub(1);
-            }
-            let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() + 3600;
-            hdrs.extend([
-                ("X-RateLimit-Limit".into(), "5000".into()),
-                ("X-RateLimit-Remaining".into(), st.rate_remaining.to_string()),
-                ("X-RateLimit-Reset".into(), reset.to_string()),
-                ("X-RateLimit-Resource".into(), "core".into()),
-            ]);
-        }
-        st.recorded.push(Recorded { method, path, if_none_match: inm, authorization: auth, body, status });
-        (status, hdrs, resp_body)
+        let hook_reply = hook.and_then(|h| {
+            let rec = Recorded {
+                method: method.clone(),
+                path: path.clone(),
+                if_none_match: inm.clone(),
+                authorization: auth.clone(),
+                body: body.clone(),
+                status: 0,
+            };
+            h(&rec)
+        });
+        let mut st = state.lock().unwrap();
+        let (status, hdrs, resp_body) = match hook_reply {
+            Some((200, val)) if method == "GET" => etag_reply(val.to_string(), Vec::new(), inm.as_deref()),
+            Some((204, _)) => (204, Vec::new(), String::new()),
+            Some((status, val)) => reply(status, val),
+            None => route(&mut st, &method, &path, inm.as_deref(), auth.as_deref(), &body),
+        };
+        finalize(&mut st, method, path, inm, auth, body, status, hdrs, resp_body)
     };
 
     let mut resp = Response::from_string(resp_body).with_status_code(status);
     add_hdr(&mut resp, "Connection", "close");
-    if status != 304 {
+    if status != 304 && status != 204 {
         add_hdr(&mut resp, "Content-Type", "application/json");
     }
     for (k, v) in headers {
         add_hdr(&mut resp, &k, &v);
     }
     let _ = req.respond(resp);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize(
+    st: &mut State,
+    method: String,
+    path: String,
+    inm: Option<String>,
+    auth: Option<String>,
+    body: String,
+    status: u16,
+    mut hdrs: Headers,
+    resp_body: String,
+) -> Reply {
+    if !path.starts_with("/login/") {
+        if status != 304 {
+            st.rate_remaining = st.rate_remaining.saturating_sub(1);
+        }
+        let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() + 3600;
+        hdrs.extend([
+            ("X-RateLimit-Limit".into(), "5000".into()),
+            ("X-RateLimit-Remaining".into(), st.rate_remaining.to_string()),
+            ("X-RateLimit-Reset".into(), reset.to_string()),
+            ("X-RateLimit-Resource".into(), "core".into()),
+        ]);
+    }
+    st.recorded.push(Recorded { method, path, if_none_match: inm, authorization: auth, body, status });
+    (status, hdrs, resp_body)
+}
+
+fn etag_reply(resp_body: String, mut hdrs: Headers, inm: Option<&str>) -> Reply {
+    let etag = format!("\"{:016x}\"", fnv1a(resp_body.as_bytes()));
+    hdrs.push(("ETag".into(), etag.clone()));
+    if inm.is_some_and(|v| v.split(',').any(|t| t.trim() == etag)) {
+        return (304, hdrs, String::new());
+    }
+    (200, hdrs, resp_body)
 }
 
 fn route(st: &mut State, method: &str, path: &str, inm: Option<&str>, auth: Option<&str>, body: &str) -> Reply {
@@ -252,7 +321,7 @@ fn route(st: &mut State, method: &str, path: &str, inm: Option<&str>, auth: Opti
             .iter()
             .find(|r| r.0.0 == base && r.0.1.as_deref() == Some(&query))
             .or_else(|| st.gets.iter().find(|r| r.0.0 == base && r.0.1.is_none()));
-        let (resp_body, mut hdrs) = if let Some((_, val, h)) = hit {
+        let (resp_body, hdrs) = if let Some((_, val, h)) = hit {
             (val.to_string(), h.clone())
         } else if base == "/user" {
             let login = st.users.get(&uid).cloned().unwrap_or_default();
@@ -264,12 +333,7 @@ fn route(st: &mut State, method: &str, path: &str, inm: Option<&str>, auth: Opti
         } else {
             return reply(404, json!({"message": "Not Found"}));
         };
-        let etag = format!("\"{:016x}\"", fnv1a(resp_body.as_bytes()));
-        hdrs.push(("ETag".into(), etag.clone()));
-        if inm.is_some_and(|v| v.split(',').any(|t| t.trim() == etag)) {
-            return (304, hdrs, String::new());
-        }
-        return (200, hdrs, resp_body);
+        return etag_reply(resp_body, hdrs, inm);
     }
     if method == "POST" && base == "/graphql" {
         let Ok(val) = serde_json::from_str::<Value>(body) else {

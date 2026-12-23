@@ -1,0 +1,778 @@
+//! What a pull request or issue page shows, put together from saved answers and from
+//! edits that GitHub hasn't confirmed yet.
+
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
+
+use github::{
+    graph::{PullExtraAnswer, PullExtraRepo},
+    models::{CheckRuns, CombinedStatus, Issue, Label, PullRequest, Reactions, ReviewComment, TimelineEvent, User},
+};
+use render::{
+    diff::FileDiff,
+    html::{Block, Inline, Span, Style, parse},
+};
+use store::{ItemState, OutboxEntry, OutboxState, Store};
+use sync::{Action, Edit, Remark, Verdict, wants};
+use ui::Octicon;
+
+/// Which conversation, and as whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subject {
+    pub account: u64,
+    pub repo: String,
+    pub number: u64,
+    pub is_pull: bool,
+}
+
+#[derive(Default)]
+pub struct Model {
+    pub pull: Option<PullRequest>,
+    pub issue: Option<Issue>,
+    pub extra: PullExtraRepo,
+    pub entries: Vec<Entry>,
+    /// Comments on lines, in the order GitHub lists them.
+    pub threads: Vec<LineThread>,
+    pub checks: Vec<Check>,
+    pub viewed: HashSet<String>,
+    /// Edits that GitHub refused and that have no place of their own in the conversation.
+    pub refused: Vec<OutboxEntry>,
+    pub merging: bool,
+    parsed: HashMap<u64, (u64, Arc<Vec<Block>>)>,
+}
+
+pub enum Entry {
+    Post(Box<Post>),
+    Note(Note),
+    Commit {
+        sha: String,
+        title: String,
+        author: String,
+        when: String,
+    },
+    /// Index into `threads`.
+    Thread(usize),
+}
+
+/// Something someone wrote.
+#[derive(Clone)]
+pub struct Post {
+    /// Stays the same while the page changes around it.
+    pub key: u64,
+    /// `None` for the text of a review, which has no reactions and can't be deleted.
+    pub on: Option<Remark>,
+    pub user: User,
+    /// Such as `MEMBER`. Empty for people without a role.
+    pub role: String,
+    pub when: String,
+    pub edited: bool,
+    pub blocks: Arc<Vec<Block>>,
+    /// The Markdown it was written in.
+    pub source: String,
+    pub reactions: Reactions,
+    pub url: String,
+    /// The edit that brings it to GitHub, if it isn't there yet.
+    pub waiting: Option<OutboxEntry>,
+}
+
+/// One line about something that happened.
+pub struct Note {
+    pub icon: Octicon,
+    pub tone: Tone,
+    pub user: Option<User>,
+    pub text: Vec<Piece>,
+    pub when: String,
+    event: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Good,
+    Bad,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece {
+    Text(String),
+    Strong(String),
+    Label(Label),
+    Struck(String),
+    Link { text: String, url: String },
+}
+
+/// A discussion about lines of a file.
+pub struct LineThread {
+    /// GitHub's id, once the request that knows it has answered.
+    pub id: Option<String>,
+    /// The first comment's id.
+    pub root: u64,
+    pub path: String,
+    pub line: Option<u32>,
+    pub old_side: bool,
+    pub resolved: bool,
+    pub outdated: bool,
+    pub can_resolve: bool,
+    pub hunk: FileDiff,
+    pub posts: Vec<Post>,
+    review: Option<u64>,
+}
+
+pub struct Check {
+    pub name: String,
+    pub outcome: Outcome,
+    /// What the service says about it.
+    pub detail: String,
+    pub url: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+/// In the order they are listed: what needs attention first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Outcome {
+    Failed,
+    Running,
+    Queued,
+    Neutral,
+    Skipped,
+    Passed,
+}
+
+fn text(s: impl Into<String>) -> Piece {
+    Piece::Text(s.into())
+}
+fn strong(s: impl Into<String>) -> Piece {
+    Piece::Strong(s.into())
+}
+
+/// Enough of a commit's id to recognize it.
+pub fn short(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+/// Text that GitHub hasn't rendered yet, as it was typed.
+fn plain(body: &str) -> Vec<Block> {
+    let para = |para: &str| {
+        let mut parts = vec![];
+        for line in para.lines() {
+            if !parts.is_empty() {
+                parts.push(Inline::Break);
+            }
+            parts.push(Inline::Text(Span { text: line.into(), style: Style::default() }));
+        }
+        Block::Para { text: parts, align: Default::default() }
+    };
+    body.replace("\r\n", "\n").split("\n\n").filter(|p| !p.trim().is_empty()).map(para).collect()
+}
+
+impl Outcome {
+    fn of_run(status: &str, conclusion: Option<&str>) -> Self {
+        match (status, conclusion) {
+            ("completed", Some("success")) => Self::Passed,
+            ("completed", Some("skipped")) => Self::Skipped,
+            ("completed", Some("neutral" | "stale")) => Self::Neutral,
+            ("completed", _) => Self::Failed,
+            ("in_progress", _) => Self::Running,
+            _ => Self::Queued,
+        }
+    }
+
+    fn of_status(state: &str) -> Self {
+        match state {
+            "success" => Self::Passed,
+            "pending" => Self::Running,
+            _ => Self::Failed,
+        }
+    }
+}
+
+impl Post {
+    fn waiting(entry: &OutboxEntry, body: &str, me: &User) -> Self {
+        Self {
+            key: 1 << 60 | entry.id as u64,
+            on: None,
+            user: me.clone(),
+            role: String::new(),
+            when: String::new(),
+            edited: false,
+            blocks: Arc::new(plain(body)),
+            source: body.into(),
+            reactions: Reactions::default(),
+            url: String::new(),
+            waiting: Some(entry.clone()),
+        }
+    }
+}
+
+struct Loader<'a> {
+    old: Option<&'a Model>,
+    model: Model,
+}
+
+impl Loader<'_> {
+    /// Parsing is skipped for text that is still the same as last time.
+    fn blocks(&mut self, key: u64, html: Option<&str>, source: &str) -> Arc<Vec<Block>> {
+        let mut hasher = DefaultHasher::new();
+        (html, source).hash(&mut hasher);
+        let hash = hasher.finish();
+        let known = self.old.and_then(|m| m.parsed.get(&key)).filter(|(h, _)| *h == hash);
+        let blocks = known.map(|(_, blocks)| blocks.clone()).unwrap_or_else(|| {
+            Arc::new(match html {
+                Some(html) => parse(html),
+                None => plain(source),
+            })
+        });
+        self.model.parsed.insert(key, (hash, blocks.clone()));
+        blocks
+    }
+
+    fn description(&mut self) -> Option<Post> {
+        type Text = (Option<User>, String, String, Option<String>, Option<String>, String);
+        let (user, role, when, html, body, url): Text = match (&self.model.pull, &self.model.issue) {
+            (Some(p), _) => (
+                p.user.clone(),
+                p.author_association.clone(),
+                p.created_at.clone(),
+                p.body_html.clone(),
+                p.body.clone(),
+                p.html_url.clone(),
+            ),
+            (_, Some(i)) => (
+                i.user.clone(),
+                i.author_association.clone(),
+                i.created_at.clone(),
+                i.body_html.clone(),
+                i.body.clone(),
+                i.html_url.clone(),
+            ),
+            _ => return None,
+        };
+        let source = body.unwrap_or_default();
+        let blocks = self.blocks(0, html.as_deref(), &source);
+        Some(Post {
+            key: 0,
+            on: Some(Remark::Description),
+            user: user.unwrap_or_else(ghost),
+            role,
+            when,
+            edited: false,
+            blocks,
+            source,
+            reactions: self.model.issue.as_ref().map(|i| i.reactions.clone()).unwrap_or_default(),
+            url,
+            waiting: None,
+        })
+    }
+
+    fn event_post(&mut self, event: &TimelineEvent, key: u64, on: Option<Remark>) -> Post {
+        let source = event.body.clone().unwrap_or_default();
+        let blocks = self.blocks(key, event.body_html.as_deref(), &source);
+        let edited = on.is_some() && event.updated_at.as_deref().is_some_and(|at| at > event.when());
+        Post {
+            key,
+            on,
+            user: event.user.clone().or(event.actor.clone()).unwrap_or_else(ghost),
+            role: event.author_association.clone().unwrap_or_default(),
+            when: event.when().into(),
+            edited,
+            blocks,
+            source,
+            reactions: event.reactions.clone().unwrap_or_default(),
+            url: event.html_url.clone().unwrap_or_default(),
+            waiting: None,
+        }
+    }
+
+    fn threads(&mut self, comments: Vec<ReviewComment>) {
+        for c in comments {
+            let key = 2 << 60 | c.id;
+            let blocks = self.blocks(key, c.body_html.as_deref(), &c.body);
+            let post = Post {
+                key,
+                on: Some(Remark::ReviewComment(c.id)),
+                user: c.user.unwrap_or_else(ghost),
+                role: c.author_association,
+                edited: c.updated_at > c.created_at,
+                when: c.created_at,
+                blocks,
+                source: c.body,
+                reactions: c.reactions,
+                url: c.html_url,
+                waiting: None,
+            };
+            let threads = &mut self.model.threads;
+            if let Some(thread) = c.in_reply_to_id.and_then(|to| threads.iter_mut().find(|t| t.root == to)) {
+                thread.posts.push(post);
+                continue;
+            }
+            threads.push(LineThread {
+                id: None,
+                root: c.id,
+                path: c.path,
+                line: c.line.or(c.original_line).map(|l| l as u32),
+                old_side: c.side.as_deref() == Some("LEFT"),
+                resolved: false,
+                // GitHub drops the line once the code under it is gone.
+                outdated: c.line.is_none() && c.subject_type.as_deref() != Some("file"),
+                can_resolve: false,
+                hunk: FileDiff::parse(c.diff_hunk.into()),
+                posts: vec![post],
+                review: c.pull_request_review_id,
+            });
+        }
+        if let Some(extra) = &self.model.extra.pull_request {
+            for known in extra.review_threads.iter() {
+                let Some(first) = known.comments.iter().next().map(|c| c.database_id) else { continue };
+                if let Some(thread) = self.model.threads.iter_mut().find(|t| t.root == first) {
+                    thread.id = Some(known.id.clone());
+                    thread.resolved = known.is_resolved;
+                    thread.outdated = known.is_outdated;
+                    thread.can_resolve = known.viewer_can_resolve || known.viewer_can_unresolve;
+                }
+            }
+        }
+    }
+
+    fn timeline(&mut self, events: Vec<TimelineEvent>, subject: &Subject) {
+        for event in &events {
+            match event.event.as_str() {
+                "commented" => {
+                    let id = event.id.unwrap_or_default();
+                    let post = self.event_post(event, 1 << 61 | id, Some(Remark::Comment(id)));
+                    self.model.entries.push(Entry::Post(post.into()));
+                }
+                "committed" => {
+                    let message = event.message.as_deref().unwrap_or_default();
+                    self.model.entries.push(Entry::Commit {
+                        sha: event.sha.clone().unwrap_or_default(),
+                        title: message.lines().next().unwrap_or_default().into(),
+                        author: event.author.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                        when: event.when().into(),
+                    });
+                }
+                "reviewed" => self.review(event),
+                _ => {
+                    let entries = &mut self.model.entries;
+                    let Some(note) = note(event, subject) else { continue };
+                    // Several labels in one go read better as one line.
+                    if let Some(Entry::Note(last)) = entries.last_mut()
+                        && matches!(note.event.as_str(), "labeled" | "unlabeled")
+                        && last.event == note.event
+                        && last.user.as_ref().map(|u| u.id) == note.user.as_ref().map(|u| u.id)
+                    {
+                        last.text.extend(note.text.into_iter().filter(|p| matches!(p, Piece::Label(_))));
+                        continue;
+                    }
+                    // Merging closes. Saying it twice helps nobody.
+                    let merged = matches!(entries.last(), Some(Entry::Note(n)) if n.event == "merged");
+                    if note.event != "closed" || !merged {
+                        entries.push(Entry::Note(note));
+                    }
+                }
+            }
+        }
+    }
+
+    fn review(&mut self, event: &TimelineEvent) {
+        let id = event.id.unwrap_or_default();
+        let threads: Vec<_> =
+            (0..self.model.threads.len()).filter(|&i| self.model.threads[i].review == Some(id)).collect();
+        let empty = event.body.as_deref().is_none_or(|b| b.trim().is_empty());
+        let state = event.state.as_deref().unwrap_or_default().to_lowercase();
+        // GitHub wraps every reply to a thread in a review of its own.
+        if empty && threads.is_empty() && state == "commented" {
+            return;
+        }
+        let (icon, tone, what) = match state.as_str() {
+            "approved" => (Octicon::Check, Tone::Good, "approved these changes"),
+            "changes_requested" => (Octicon::FileDiff, Tone::Bad, "requested changes"),
+            "dismissed" => (Octicon::Eye, Tone::Plain, "left a review that was dismissed"),
+            _ => (Octicon::Eye, Tone::Plain, "reviewed"),
+        };
+        self.model.entries.push(Entry::Note(Note {
+            icon,
+            tone,
+            user: event.user.clone(),
+            text: vec![text(what)],
+            when: event.when().into(),
+            event: "reviewed".into(),
+        }));
+        if !empty {
+            let post = self.event_post(event, 3 << 60 | id, None);
+            self.model.entries.push(Entry::Post(post.into()));
+        }
+        self.model.entries.extend(threads.into_iter().map(Entry::Thread));
+    }
+
+    /// Shows an edit that hasn't reached GitHub, or was refused.
+    fn waiting(&mut self, entry: OutboxEntry, edit: Edit, me: &User) {
+        let failed = entry.state == OutboxState::Failed;
+        let model = &mut self.model;
+        match edit {
+            Edit::Comment { body } => model.entries.push(Entry::Post(Post::waiting(&entry, &body, me).into())),
+            Edit::Reply { to, body } => {
+                let post = Post::waiting(&entry, &body, me);
+                match model.threads.iter_mut().find(|t| t.root == to) {
+                    Some(thread) => thread.posts.push(post),
+                    None => model.entries.push(Entry::Post(post.into())),
+                }
+            }
+            Edit::Review { verdict, body, comments, .. } => {
+                let what = match verdict {
+                    Verdict::Approve => "Approval",
+                    Verdict::RequestChanges => "Request for changes",
+                    Verdict::Comment => "Review",
+                };
+                let count = match comments.len() {
+                    0 => String::new(),
+                    1 => " with 1 comment on the code".into(),
+                    n => format!(" with {n} comments on the code"),
+                };
+                let mut all = format!("{what}{count}");
+                for part in std::iter::once(&body).chain(comments.iter().map(|c| &c.body)) {
+                    if !part.trim().is_empty() {
+                        all.push_str("\n\n");
+                        all.push_str(part);
+                    }
+                }
+                model.entries.push(Entry::Post(Post::waiting(&entry, &all, me).into()));
+            }
+            _ if failed => model.refused.push(entry),
+            Edit::ChangeComment { on, body } => {
+                for post in posts(model).filter(|p| p.on == Some(on)) {
+                    post.blocks = Arc::new(plain(&body));
+                    post.source.clone_from(&body);
+                }
+            }
+            Edit::DeleteComment { on } => {
+                model.entries.retain(|e| !matches!(e, Entry::Post(p) if p.on == Some(on)));
+                model.threads.iter_mut().for_each(|t| t.posts.retain(|p| p.on != Some(on)));
+            }
+            Edit::State { open, reason } => {
+                let state = if open { "open" } else { "closed" };
+                if let Some(pull) = &mut model.pull {
+                    pull.state = state.into();
+                }
+                if let Some(issue) = &mut model.issue {
+                    issue.state = state.into();
+                    issue.state_reason = reason;
+                }
+            }
+            Edit::Title { title } => {
+                if let Some(pull) = &mut model.pull {
+                    pull.title.clone_from(&title);
+                }
+                if let Some(issue) = &mut model.issue {
+                    issue.title = title;
+                }
+            }
+            Edit::Merge { .. } => model.merging = true,
+            Edit::Resolve { thread, resolved } => {
+                for t in model.threads.iter_mut().filter(|t| t.id.as_deref() == Some(&thread)) {
+                    t.resolved = resolved;
+                }
+            }
+            Edit::Viewed { path, viewed: true, .. } => drop(model.viewed.insert(path)),
+            Edit::Viewed { path, viewed: false, .. } => drop(model.viewed.remove(&path)),
+            Edit::Draft { draft, .. } => {
+                if let Some(pull) = &mut model.pull {
+                    pull.draft = draft;
+                }
+            }
+            Edit::AutoMerge { method, .. } => {
+                if let Some(extra) = &mut model.extra.pull_request {
+                    extra.auto_merge_request =
+                        method.map(|merge_method| github::graph::AutoMergeRequest { merge_method });
+                }
+            }
+            Edit::React { on, content } => {
+                for post in posts(model).filter(|p| p.on == Some(on)) {
+                    if let Some(count) = reaction_mut(&mut post.reactions, &content) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn posts(model: &mut Model) -> impl Iterator<Item = &mut Post> {
+    let entries = model.entries.iter_mut().filter_map(|e| match e {
+        Entry::Post(post) => Some(&mut **post),
+        _ => None,
+    });
+    entries.chain(model.threads.iter_mut().flat_map(|t| t.posts.iter_mut()))
+}
+
+type Count = fn(&Reactions) -> u64;
+
+/// GitHub's name for each reaction, what it looks like, and how to count it.
+pub const REACTIONS: [(&str, &str, Count); 8] = [
+    ("+1", "👍", |r| r.plus_one),
+    ("-1", "👎", |r| r.minus_one),
+    ("laugh", "😄", |r| r.laugh),
+    ("hooray", "🎉", |r| r.hooray),
+    ("confused", "😕", |r| r.confused),
+    ("heart", "❤️", |r| r.heart),
+    ("rocket", "🚀", |r| r.rocket),
+    ("eyes", "👀", |r| r.eyes),
+];
+
+fn reaction_mut<'a>(r: &'a mut Reactions, content: &str) -> Option<&'a mut u64> {
+    Some(match content {
+        "+1" => &mut r.plus_one,
+        "-1" => &mut r.minus_one,
+        "laugh" => &mut r.laugh,
+        "hooray" => &mut r.hooray,
+        "confused" => &mut r.confused,
+        "heart" => &mut r.heart,
+        "rocket" => &mut r.rocket,
+        "eyes" => &mut r.eyes,
+        _ => return None,
+    })
+}
+
+/// Stands in for deleted accounts, as on github.com.
+fn ghost() -> User {
+    User { login: "ghost".into(), ..Default::default() }
+}
+
+fn note(event: &TimelineEvent, subject: &Subject) -> Option<Note> {
+    use Octicon as O;
+    use Tone::{Bad, Done, Good, Plain};
+    let actor = event.actor.clone().or(event.user.clone());
+    let who = |user: &Option<User>| strong(user.as_ref().map_or("someone", |u| &u.login));
+    let commit = || -> Vec<Piece> {
+        let Some(sha) = &event.commit_id else { return vec![] };
+        let url = format!("https://github.com/{}/commit/{sha}", subject.repo);
+        vec![Piece::Link { text: short(sha).into(), url }]
+    };
+    let this = if subject.is_pull { "this pull request" } else { "this issue" };
+    let (icon, tone, pieces) = match event.event.as_str() {
+        // These say nothing about the conversation itself.
+        "subscribed" | "unsubscribed" | "mentioned" | "comment_deleted" | "user_blocked" => return None,
+        "labeled" => (O::Tag, Plain, vec![text("added"), Piece::Label(event.label.clone()?)]),
+        "unlabeled" => (O::Tag, Plain, vec![text("removed"), Piece::Label(event.label.clone()?)]),
+        "assigned" if event.assignee.as_ref().map(|u| u.id) == actor.as_ref().map(|u| u.id) => {
+            (O::Person, Plain, vec![text("self-assigned this")])
+        }
+        "assigned" => (O::Person, Plain, vec![text("assigned"), who(&event.assignee)]),
+        "unassigned" => (O::Person, Plain, vec![text("unassigned"), who(&event.assignee)]),
+        "milestoned" => (O::Milestone, Plain, vec![text("added this to"), strong(&event.milestone.as_ref()?.title)]),
+        "demilestoned" => {
+            (O::Milestone, Plain, vec![text("removed this from"), strong(&event.milestone.as_ref()?.title)])
+        }
+        "renamed" => {
+            let rename = event.rename.as_ref()?;
+            let title = vec![text("changed the title"), Piece::Struck(rename.from.clone()), strong(&rename.to)];
+            (O::Pencil, Plain, title)
+        }
+        "review_requested" | "review_request_removed" => {
+            let reviewer = event.requested_reviewer.as_ref().map(|u| &u.login);
+            let reviewer = reviewer.or(event.requested_team.as_ref().map(|t| &t.name));
+            let what = if event.event == "review_requested" { "requested a review from" } else { "no longer asks" };
+            let who = reviewer.map_or(text("someone"), strong);
+            let tail = (event.event != "review_requested").then(|| text("for a review"));
+            (O::Eye, Plain, [text(what), who].into_iter().chain(tail).collect())
+        }
+        "review_dismissed" => (O::X, Plain, vec![text("dismissed a review")]),
+        "merged" => {
+            let mut pieces = vec![text("merged")];
+            pieces.extend(commit());
+            (O::GitMerge, Done, pieces)
+        }
+        "closed" => {
+            let (icon, tone) = match (subject.is_pull, event.state_reason.as_deref()) {
+                (true, _) => (O::GitPullRequestClosed, Bad),
+                (_, Some("not_planned" | "duplicate")) => (O::Skip, Plain),
+                _ => (O::IssueClosed, Done),
+            };
+            let mut pieces = vec![text(match event.state_reason.as_deref() {
+                Some("not_planned") => "closed this as not planned",
+                Some("duplicate") => "closed this as a duplicate",
+                Some("completed") => "closed this as completed",
+                _ => "closed this",
+            })];
+            if event.commit_id.is_some() {
+                pieces.push(text("in"));
+                pieces.extend(commit());
+            }
+            (icon, tone, pieces)
+        }
+        "reopened" => {
+            (if subject.is_pull { O::GitPullRequest } else { O::IssueReopened }, Good, vec![text("reopened this")])
+        }
+        "head_ref_deleted" => (O::GitBranch, Plain, vec![text("deleted the branch")]),
+        "head_ref_restored" => (O::GitBranch, Plain, vec![text("restored the branch")]),
+        "head_ref_force_pushed" => {
+            let mut pieces = vec![text("force-pushed the branch to")];
+            pieces.extend(commit());
+            (O::RepoPush, Plain, pieces)
+        }
+        "base_ref_changed" => (O::GitBranch, Plain, vec![text("changed the base branch")]),
+        "base_ref_force_pushed" => (O::RepoPush, Plain, vec![text("force-pushed the base branch")]),
+        "cross-referenced" => {
+            let issue = event.source.as_ref()?.issue.as_ref()?;
+            let name = issue.repo_full_name().filter(|r| *r != subject.repo).unwrap_or_default();
+            let link =
+                Piece::Link { text: format!("{} {name}#{}", issue.title, issue.number), url: issue.html_url.clone() };
+            (O::CrossReference, Plain, vec![text("mentioned this in"), link])
+        }
+        "referenced" => {
+            event.commit_id.as_ref()?;
+            let mut pieces = vec![text("mentioned this in commit")];
+            pieces.extend(commit());
+            (O::GitCommit, Plain, pieces)
+        }
+        "ready_for_review" => (O::Eye, Plain, vec![text("marked this as ready for review")]),
+        "convert_to_draft" | "converted_to_draft" => {
+            (O::GitPullRequestDraft, Plain, vec![text("turned this into a draft")])
+        }
+        "locked" => (O::Lock, Plain, vec![text("locked the conversation")]),
+        "unlocked" => (O::Unlock, Plain, vec![text("unlocked the conversation")]),
+        "pinned" => (O::Pin, Plain, vec![text("pinned this")]),
+        "unpinned" => (O::Pin, Plain, vec![text("unpinned this")]),
+        "auto_merge_enabled" | "auto_squash_enabled" | "auto_rebase_enabled" => {
+            (O::GitMerge, Plain, vec![text("turned on auto-merge")])
+        }
+        "auto_merge_disabled" => (O::GitMerge, Plain, vec![text("turned off auto-merge")]),
+        "added_to_merge_queue" => (O::GitMergeQueue, Plain, vec![text("added this to the merge queue")]),
+        "removed_from_merge_queue" => (O::GitMergeQueue, Plain, vec![text("removed this from the merge queue")]),
+        "deployed" => (O::Rocket, Plain, vec![text("deployed this")]),
+        "marked_as_duplicate" => (O::Duplicate, Plain, vec![text(format!("marked {this} as a duplicate"))]),
+        "transferred" => (O::ArrowRight, Plain, vec![text("moved this here from another repository")]),
+        "connected" => (O::Link, Plain, vec![text("linked something that closes this")]),
+        "disconnected" => (O::Link, Plain, vec![text("removed a link from this")]),
+        other => (O::DotFill, Plain, vec![text(other.replace('_', " "))]),
+    };
+    Some(Note { icon, tone, user: actor, text: pieces, when: event.when().into(), event: event.event.clone() })
+}
+
+impl Model {
+    /// Reads everything saved about a conversation. `old` lends its parsed text.
+    pub fn load(store: &Store, subject: &Subject, me: &User, old: Option<&Self>) -> Self {
+        let Subject { account, repo, number, is_pull } = subject;
+        let (account, number) = (*account, *number);
+        let pull = is_pull.then(|| store.page_as(account, &wants::pull(repo, number).key()).ok().flatten()).flatten();
+        let mut loader = Loader {
+            old,
+            model: Self {
+                pull,
+                issue: store.page_as(account, &wants::issue(repo, number).key()).ok().flatten(),
+                ..Default::default()
+            },
+        };
+        if *is_pull {
+            let extra: Option<PullExtraAnswer> =
+                store.page_as(account, &wants::pull_extra(repo, number).key()).ok().flatten();
+            loader.model.extra = extra.and_then(|e| e.repository).unwrap_or_default();
+            if let Some(extra) = &loader.model.extra.pull_request {
+                let viewed = extra.files.iter().filter(|f| f.viewer_viewed_state == "VIEWED");
+                loader.model.viewed = viewed.map(|f| f.path.clone()).collect();
+            }
+            let lines = store.list(account, &wants::review_comments(repo, number).key()).ok().flatten();
+            loader.threads(lines.unwrap_or_default());
+            loader.model.checks = checks(store, account, repo, loader.model.sha());
+        }
+        if let Some(post) = loader.description() {
+            loader.model.entries.push(Entry::Post(post.into()));
+        }
+        let events = store.list(account, &wants::timeline(repo, number).key()).ok().flatten();
+        loader.timeline(events.unwrap_or_default(), subject);
+        for entry in store.outbox(Some(account)).unwrap_or_default() {
+            if let Ok(Action::Edit { repo: r, number: n, edit }) = serde_json::from_str(&entry.action)
+                && (&r, n) == (repo, number)
+            {
+                loader.waiting(entry, edit, me);
+            }
+        }
+        loader.model
+    }
+
+    /// The commit this shows.
+    pub fn sha(&self) -> &str {
+        self.pull.as_ref().map_or("", |p| &p.head.sha)
+    }
+
+    pub fn title(&self) -> &str {
+        match (&self.pull, &self.issue) {
+            (Some(p), _) => &p.title,
+            (_, Some(i)) => &i.title,
+            _ => "",
+        }
+    }
+
+    pub fn author(&self) -> Option<&User> {
+        self.pull.as_ref().and_then(|p| p.user.as_ref()).or(self.issue.as_ref().and_then(|i| i.user.as_ref()))
+    }
+
+    pub fn labels(&self) -> &[Label] {
+        match (&self.pull, &self.issue) {
+            (Some(p), _) => &p.labels,
+            (_, Some(i)) => &i.labels,
+            _ => &[],
+        }
+    }
+
+    pub fn assignees(&self) -> &[User] {
+        match (&self.pull, &self.issue) {
+            (Some(p), _) => &p.assignees,
+            (_, Some(i)) => &i.assignees,
+            _ => &[],
+        }
+    }
+
+    pub fn state(&self) -> ItemState {
+        if let Some(p) = &self.pull {
+            return match p {
+                _ if p.is_merged() => ItemState::Merged,
+                _ if !p.is_open() => ItemState::Closed,
+                _ if p.draft => ItemState::Draft,
+                _ => ItemState::Open,
+            };
+        }
+        match &self.issue {
+            Some(i) if i.is_open() => ItemState::Open,
+            Some(i) if i.state_reason.as_deref() == Some("not_planned") => ItemState::NotPlanned,
+            Some(_) => ItemState::Closed,
+            None => ItemState::Unknown,
+        }
+    }
+}
+
+fn checks(store: &Store, account: u64, repo: &str, sha: &str) -> Vec<Check> {
+    if sha.is_empty() {
+        return vec![];
+    }
+    let runs: CheckRuns =
+        store.page_as(account, &wants::check_runs(repo, sha).key()).ok().flatten().unwrap_or_default();
+    let status: CombinedStatus =
+        store.page_as(account, &wants::statuses(repo, sha).key()).ok().flatten().unwrap_or_default();
+    let mut checks: Vec<_> = runs
+        .check_runs
+        .into_iter()
+        .map(|run| Check {
+            outcome: Outcome::of_run(&run.status, run.conclusion.as_deref()),
+            detail: run.output.title.unwrap_or_default(),
+            url: run.html_url.or(run.details_url),
+            started_at: run.started_at,
+            completed_at: run.completed_at,
+            name: run.name,
+        })
+        .collect();
+    checks.extend(status.statuses.into_iter().map(|s| Check {
+        outcome: Outcome::of_status(&s.state),
+        detail: s.description.unwrap_or_default(),
+        url: s.target_url,
+        started_at: None,
+        completed_at: None,
+        name: s.context,
+    }));
+    checks.sort_by(|a, b| (a.outcome, &a.name).cmp(&(b.outcome, &b.name)));
+    checks
+}
