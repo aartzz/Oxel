@@ -159,7 +159,7 @@ impl BranchesPage {
             false if failed => octicon(Octicon::Alert, p.fg_danger).into_any_element(),
             false => octicon(Octicon::Check, p.fg_success).into_any_element(),
         };
-        let bar = hstack(8.).w_full().px(px(16.)).py(px(8.)).rounded(px(6.)).border_1();
+        let bar = hstack(8.).w_full().mb(px(16.)).px(px(16.)).py(px(8.)).rounded(px(6.)).border_1();
         let bar = bar.border_color(color(p.border_default)).bg(color(p.bg_muted));
         Some(bar.child(mark).child(div().flex_1().min_w_0().child(says)).children(act).children(close))
     }

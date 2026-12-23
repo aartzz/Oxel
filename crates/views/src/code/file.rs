@@ -31,7 +31,6 @@ use crate::{
     local::util::open_in_editor,
 };
 
-const MAX_LINE: usize = 2_000;
 /// Room for the line numbers.
 pub(super) const GUTTER: f32 = 64.;
 const MAX_HIGHLIGHT_LINES: usize = 15_000;
@@ -104,12 +103,7 @@ pub fn is_binary_ext(path: &str) -> bool {
 }
 
 fn clean_line(line: &str) -> String {
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let mut text = line[..line.floor_char_boundary(MAX_LINE)].replace('\t', "    ");
-    if line.len() > MAX_LINE {
-        text.push('…');
-    }
-    text
+    line.strip_suffix('\r').unwrap_or(line).replace('\t', "    ")
 }
 
 /// One row of the collapsible left file tree.

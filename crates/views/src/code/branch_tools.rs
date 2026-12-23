@@ -51,7 +51,8 @@ impl BranchForm {
             return None;
         }
         let Some(name) = clean_name(&typed) else { return Some("Git doesn't allow this name.".into()) };
-        if self.known.iter().any(|(known, _)| *known == name) {
+        let same = matches!(&self.making, Making::Rename(from) if *from == name);
+        if !same && self.known.iter().any(|(known, _)| *known == name) {
             return Some(format!("There is a branch called {name} already."));
         }
         let source = self.source.read(cx).value();
@@ -70,6 +71,7 @@ impl BranchForm {
                 let sha = commit_of(&self.known, &self.source.read(cx).value())?;
                 Some(BranchChange::Create { name, sha })
             }
+            Making::Rename(from) if *from == name => None,
             Making::Rename(from) => Some(BranchChange::Rename { from: from.clone(), to: name }),
         }
     }
