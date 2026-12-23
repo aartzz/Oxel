@@ -12,7 +12,7 @@ use store::Change;
 use sync::{Priority, Want, code as wants, releases::ReleaseChange, transfers::Wanted};
 use ui::{ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Tooltip, color, octicon, time};
 
-use super::{FRESH, Leave, Refresh, page_heading, releases_or_tags, short_sha, state_box};
+use super::{FRESH, Leave, Refresh, default_branch::Renamed, page_heading, releases_or_tags, short_sha, state_box};
 use crate::{
     Page, Route,
     bits::{counter, hstack, icon_button, page_column, row_height, tag, vstack},
@@ -36,6 +36,8 @@ pub struct BranchesPage {
     pub(super) protected: HashSet<String>,
     /// Names and commits of the branches that were deleted here, for bringing them back.
     pub(super) deleted: Vec<(String, String)>,
+    /// The default branch's new name, given here.
+    pub(super) renamed: Option<Renamed>,
     filter: Entity<InputState>,
     focus: FocusHandle,
 }
@@ -53,6 +55,7 @@ impl BranchesPage {
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => this.reload(cx),
+            Change::Outbox(acc) if *acc == this.account => this.follow_rename(cx),
             Change::Image(_) => cx.notify(),
             _ => {}
         })
@@ -67,6 +70,7 @@ impl BranchesPage {
             branches: vec![],
             protected: HashSet::new(),
             deleted: vec![],
+            renamed: None,
             filter,
             focus: cx.focus_handle(),
         };
@@ -97,7 +101,7 @@ impl BranchesPage {
         {
             self.default_branch = info.default_branch.clone();
         }
-        if prev_default.is_empty() && !self.default_branch.is_empty() {
+        if prev_default != self.default_branch {
             self.want(wants::branches(&self.repo, &self.default_branch), FRESH, cx);
         }
 
@@ -117,6 +121,7 @@ impl BranchesPage {
         if let Ok(Some(list)) = store.page_as::<Vec<Branch>>(self.account, &key) {
             self.protected = list.into_iter().filter(|b| b.protected).map(|b| b.name).collect();
         }
+        self.follow_rename(cx);
         cx.notify();
     }
 
@@ -395,6 +400,7 @@ impl Render for BranchesPage {
                                 )
                                 .when(self.may_change(cx), |d| d.child(self.new_branch_button(cx))),
                         )
+                        .children(self.renamed_bar(cx))
                         .children(lists),
                 )
                 .into_any_element()

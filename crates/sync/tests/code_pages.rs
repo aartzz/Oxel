@@ -120,6 +120,24 @@ fn a_branch_is_made_renamed_deleted_and_restored() {
 }
 
 #[test]
+fn the_default_branch_keeps_its_name_until_github_has_the_new_one() {
+    let world = World::new();
+    world.load(code::repository(ROCKET));
+    let default = || {
+        let repo: Repository = world.store.page_as(1, &code::repository(ROCKET).key()).unwrap().unwrap();
+        repo.default_branch
+    };
+    let change = BranchChange::Rename { from: "main".into(), to: "trunk".into() };
+    world.change(change);
+    until("the new name", || default() == "trunk");
+    world.settled();
+    // The page asks for the list anew, because its address has the default branch in it.
+    world.load(code::branches(ROCKET, "trunk"));
+    assert_eq!(world.failed(), Vec::<String>::new());
+    assert_eq!(world.sent("POST"), 1);
+}
+
+#[test]
 fn refused_branch_changes_are_taken_back() {
     let world = World::new();
     world.load(code::branches(ROCKET, "main"));

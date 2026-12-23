@@ -1,11 +1,15 @@
 //! Commits history page: grouped by day with expandable bodies, short SHA copy, verified badge, and paging.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
-use github::models::{CommitItem, Repository};
+use github::{
+    code::{CommitChecks, CommitVerification, CommitVerificationRow, parse_commit_checks},
+    lists::CheckState,
+    models::{CommitItem, Repository},
+};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{
@@ -14,10 +18,10 @@ use sync::{
 };
 use ui::{ActiveLook, Button, Disableable, Octicon, Scrollbar, Tooltip, color, octicon, time};
 
-use super::{FRESH, Next, Open, Previous, Refresh, max_age_for, page_heading, short_sha, state_box};
+use super::{FRESH, Next, Open, Previous, Refresh, commit_marks, max_age_for, page_heading, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{author, hstack, page_row, row_height, tag, vstack},
+    bits::{author, hstack, page_row, row_height, vstack},
     hub,
 };
 
@@ -48,6 +52,9 @@ pub struct CommitsPage {
     keys: HashSet<String>,
     repo_info: Option<Repository>,
     commits: Vec<CommitItem>,
+    checks: HashMap<String, CommitChecks>,
+    verifications: HashMap<String, CommitVerification>,
+    open_sig: Option<String>,
     expanded: HashSet<String>,
     rows: Vec<CommitRow>,
     selected: Option<usize>,
@@ -77,6 +84,9 @@ impl CommitsPage {
             keys: HashSet::new(),
             repo_info: None,
             commits: vec![],
+            checks: HashMap::new(),
+            verifications: HashMap::new(),
+            open_sig: None,
             expanded: HashSet::new(),
             rows: vec![],
             selected: None,
@@ -100,6 +110,10 @@ impl CommitsPage {
     fn ask(&mut self, max_age: u64, cx: &App) {
         self.want(wants::repository(&self.repo), FRESH, cx);
         self.want(self.list_want(), max_age, cx);
+        let shas: Vec<String> = self.commits.iter().map(|c| c.sha.clone()).filter(|s| wants::is_full_sha(s)).collect();
+        if !shas.is_empty() {
+            self.want(wants::commit_checks(&self.repo, &shas), max_age.min(FRESH), cx);
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -110,9 +124,31 @@ impl CommitsPage {
         let key = self.list_want().key();
         if let Ok(Some(list)) = store.page_as::<Vec<CommitItem>>(self.account, &key) {
             self.commits = list;
+            if let Ok(Some(rows)) = store.page_as::<Vec<CommitVerificationRow>>(self.account, &key) {
+                self.verifications = rows
+                    .into_iter()
+                    .filter_map(|row| {
+                        let sha = row.sha.clone();
+                        row.into_verification().map(|v| (sha, v))
+                    })
+                    .collect();
+            }
             let seen = self.commits.iter().filter_map(|c| c.author.as_ref().map(|user| user.login.clone()));
             self.people.extend(seen.filter(|login| !login.is_empty()));
             self.arrange();
+        }
+        let shas: Vec<String> = self.commits.iter().map(|c| c.sha.clone()).filter(|s| wants::is_full_sha(s)).collect();
+        if !shas.is_empty() {
+            let want = wants::commit_checks(&self.repo, &shas);
+            let checks_key = want.key();
+            if let Ok(Some(val)) = store.page_as::<serde_json::Value>(self.account, &checks_key) {
+                self.checks = parse_commit_checks(&val, shas.len());
+                if self.checks.values().any(|c| c.state == CheckState::Running) {
+                    self.want(want, FRESH, cx);
+                }
+            } else if !self.keys.contains(&checks_key) {
+                self.want(want, FRESH, cx);
+            }
         }
         cx.notify();
     }
@@ -145,6 +181,9 @@ impl CommitsPage {
     pub(super) fn set_page(&mut self, page: u64, cx: &mut Context<Self>) {
         self.page = page.max(1);
         self.commits.clear();
+        self.checks.clear();
+        self.verifications.clear();
+        self.open_sig = None;
         self.selected = None;
         self.rows.clear();
         self.list.reset(0);
@@ -195,13 +234,53 @@ impl CommitsPage {
                     .or_else(|| c.commit.author.as_ref().map(|a| a.name.clone()))
                     .unwrap_or_default();
                 let pic = c.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
+                let idx = *i;
                 let when = c.commit.committer.as_ref().map(|a| time::ago(&a.date, now)).unwrap_or_default();
-                let verified = c.commit.verification.as_ref().is_some_and(|v| v.verified);
+                let verification = self.verifications.get(&c.sha).cloned().or_else(|| {
+                    c.commit.verification.as_ref().map(|v| CommitVerification {
+                        verified: v.verified,
+                        reason: v.reason.clone(),
+                        signature: None,
+                        verified_at: None,
+                    })
+                });
+                let checks = self.checks.get(&c.sha).copied().map(|ch| {
+                    commit_marks::checks_link(
+                        ("commit-checks", idx),
+                        ch,
+                        self.account,
+                        self.repo.clone(),
+                        c.sha.clone(),
+                        cx,
+                    )
+                });
+                let sha_sig = c.sha.clone();
+                let sig_open = self.open_sig.as_deref() == Some(c.sha.as_str());
+                let sig_badge = verification.as_ref().and_then(|v| {
+                    commit_marks::signature_badge(
+                        ("commit-sig", idx),
+                        v,
+                        sig_open,
+                        true,
+                        cx.listener(move |this, _, _, cx| {
+                            if this.open_sig.as_deref() == Some(sha_sig.as_str()) {
+                                this.open_sig = None;
+                            } else {
+                                this.open_sig = Some(sha_sig.clone());
+                            }
+                            cx.notify();
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.open_sig = None;
+                            cx.notify();
+                        }),
+                        cx,
+                    )
+                });
                 let body = c.description().map(str::to_string);
                 let is_expanded = self.expanded.contains(&c.sha);
                 let sha_toggle = c.sha.clone();
                 let sha_copy = c.sha.clone();
-                let idx = *i;
                 // The commits of a day share one box.
                 let day = |at: Option<usize>| matches!(at.and_then(|i| self.rows.get(i)), Some(CommitRow::Item(_)));
                 let (first, last) = (!day(index.checked_sub(1)), !day(Some(index + 1)));
@@ -281,7 +360,8 @@ impl CommitsPage {
                                             .child(format!("committed {when}")),
                                     ),
                             )
-                            .when(verified, |d| d.child(tag("Verified", p.fg_success, p.border_success_muted)))
+                            .children(sig_badge)
+                            .children(checks)
                             .child(
                                 hstack(2.).flex_none().child(self.browse_button(idx, &c.sha, cx)).child(
                                     div()

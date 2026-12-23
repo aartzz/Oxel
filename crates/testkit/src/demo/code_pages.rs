@@ -18,13 +18,46 @@ pub fn add_files(files: &mut BTreeMap<String, String>) {
         ("CODE_OF_CONDUCT.md", "# Code of conduct\n\nBe kind. Rockets are hard enough.\n"),
         ("SECURITY.md", "# Security\n\nWrite to security@acme.example, and don't open an issue.\n"),
         ("docs/README.md", "# Documentation\n\nStart with the flight plan.\n"),
+        ("docs/latest.md", "architecture.md"),
+        (
+            ".gitmodules",
+            "[submodule \"vendor/telemetry\"]\n\tpath = vendor/telemetry\n\turl = https://github.com/acme/website.git\n\
+             [submodule \"vendor/orbit-math\"]\n\tpath = vendor/orbit-math\n\turl = https://codeberg.org/orbit/math.git\n",
+        ),
+        (".git-blame-ignore-revs", "# Formatting-only revision\na1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\n"),
     ] {
         files.insert(path.into(), text.into());
     }
+    let packed: String = (0..3_000).map(|n| format!("var stage{n}=ignite({n});")).collect();
+    files.insert("samples/packed.js".into(), format!("// Packed by hand\n{packed}\nlaunch(stage2999);\n"));
 }
 
 /// `None` leaves it to the pages that were there before.
 pub fn handle(st: &mut DemoState, (method, segs, query, body): (&str, &[&str], &str, &str)) -> Option<(u16, Value)> {
+    if let ("GET", ["licenses", key]) = (method, segs) {
+        let info = match *key {
+            "mit" => json!({
+                "key": "mit",
+                "name": "MIT License",
+                "spdx_id": "MIT",
+                "description": "A short and simple permissive license with conditions only requiring preservation of copyright and license notices. Licensed works, modifications, and larger works may be distributed under different terms and without source code.",
+                "permissions": ["commercial-use", "modifications", "distribution", "private-use"],
+                "conditions": ["include-copyright"],
+                "limitations": ["liability", "warranty"],
+            }),
+            "apache-2.0" => json!({
+                "key": "apache-2.0",
+                "name": "Apache License 2.0",
+                "spdx_id": "Apache-2.0",
+                "description": "A permissive license whose main conditions require preservation of copyright and license notices. Contributors provide an express grant of patent rights. Licensed works, modifications, and larger works may be distributed under different terms and without source code.",
+                "permissions": ["commercial-use", "modifications", "distribution", "patent-use", "private-use"],
+                "conditions": ["include-copyright", "document-changes"],
+                "limitations": ["trademark-use", "liability", "warranty"],
+            }),
+            _ => return Some((404, json!({ "message": "Not Found" }))),
+        };
+        return Some((200, info));
+    }
     if let ("GET", ["search", "topics"]) = (method, segs) {
         let typed = query.split('&').find_map(|part| part.strip_prefix("q=")).unwrap_or_default();
         let known = ["rocket", "rocket-science", "rust", "rust-lang", "robotics", "telemetry", "simulation"];
@@ -45,10 +78,14 @@ pub fn handle(st: &mut DemoState, (method, segs, query, body): (&str, &[&str], &
             let Some(branch) = list.iter_mut().find(|b| b.name == from) else {
                 return Some((404, json!({ "message": "Branch not found" })));
             };
-            if branch.protected {
+            let default = st.repos.get(&repo).is_some_and(|about| about["default_branch"] == from.as_str());
+            if branch.protected && !default {
                 return Some((403, json!({ "message": "This branch is protected." })));
             }
             branch.name = to.into();
+            if let Some(about) = st.repos.get_mut(&repo).filter(|_| default) {
+                about["default_branch"] = json!(to);
+            }
             Some((201, json!({ "name": to, "protected": false, "commit": { "sha": branch.sha } })))
         }
         ("PATCH", []) => {
@@ -84,6 +121,36 @@ pub fn handle(st: &mut DemoState, (method, segs, query, body): (&str, &[&str], &
             };
             let from = (page - 1) * per;
             Some((200, (from..(from + per).min(all)).map(person).collect()))
+        }
+        ("GET", ["contributors"]) => {
+            let list: &[(&str, &str, u64)] = match repo.as_str() {
+                "acme/rocket" => &[
+                    ("mona-dev", "User", 142),
+                    ("ada", "User", 98),
+                    ("linus-k", "User", 64),
+                    ("priya-ops", "User", 41),
+                    ("sam-work", "User", 27),
+                    ("tomas-v", "User", 19),
+                    ("nina-g", "User", 12),
+                    ("omar-r", "User", 7),
+                    ("elena-m", "User", 3),
+                ],
+                "acme/website" => &[("mona-dev", "User", 34), ("sam-work", "User", 18), ("ada", "User", 9)],
+                _ => &[],
+            };
+            if list.is_empty() {
+                return Some((204, Value::Null));
+            }
+            let items: Vec<Value> = list
+                .iter()
+                .enumerate()
+                .map(|(i, (login, kind, contributions))| {
+                    let mut u = data::user(800 + i as u64, login, login, kind);
+                    u["contributions"] = json!(contributions);
+                    u
+                })
+                .collect();
+            Some((200, Value::Array(items)))
         }
         _ => None,
     }

@@ -44,7 +44,7 @@ impl FileView {
         self.selection = Some((from, to));
         self.preview_mode = false;
         self.jump = None;
-        self.scroll.scroll_to_item(from - 1, ScrollStrategy::Center);
+        self.sheet.reveal(from - 1);
         cx.notify();
     }
 

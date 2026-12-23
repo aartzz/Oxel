@@ -1035,7 +1035,7 @@ impl Action {
             Self::Agent { repo, change: AgentChange::Automation(change) } => change.touches(repo),
             Self::Space { owner, change } => change.touches(owner),
             Self::Gist { change } => change.touches(),
-            Self::Branch { repo, base, .. } => BranchChange::touches(repo, base),
+            Self::Branch { repo, base, change } => change.touches(repo, base),
             Self::About { repo, .. } => vec![crate::code::repository(repo)],
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],

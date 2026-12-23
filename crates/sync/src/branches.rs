@@ -60,6 +60,10 @@ pub(crate) fn delete(client: &Client, repo: &str, name: &str, sha: &str) -> Resu
 impl BranchChange {
     /// `base` is the default branch, which the others are compared with.
     pub(crate) fn apply(&self, pages: &mut Pages, repo: &str, base: &str) -> store::Result<()> {
+        if self.renames(base) {
+            // Pages ask for files on the default branch, so nobody hears of the new name before it's there.
+            return Ok(());
+        }
         let is = |b: &Value, name: &str| b["name"] == *name;
         pages.patch(&code::branches(repo, base), |doc| {
             let Some(list) = doc["repository"]["refs"]["nodes"].as_array_mut() else { return };
@@ -117,8 +121,19 @@ impl BranchChange {
         }
     }
 
-    pub(crate) fn touches(repo: &str, base: &str) -> Vec<Want> {
-        vec![code::branches(repo, base), editing::branches(repo), profile::repo_head(repo)]
+    fn renames(&self, base: &str) -> bool {
+        matches!(self, Self::Rename { from, .. } if from == base)
+    }
+
+    pub(crate) fn touches(&self, repo: &str, base: &str) -> Vec<Want> {
+        let mut pages = vec![editing::branches(repo), profile::repo_head(repo)];
+        match self {
+            Self::Rename { to, .. } if self.renames(base) => {
+                pages.extend([code::repository(repo), code::branches(repo, to)]);
+            }
+            _ => pages.push(code::branches(repo, base)),
+        }
+        pages
     }
 }
 

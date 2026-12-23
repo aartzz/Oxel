@@ -1,10 +1,13 @@
 //! Serde models for GitHub code browsing (trees, contents, commits, refs, releases, blame, search).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::models::{CommitDetail, CommitItem, Parent, PullFile, Repository, User};
+use crate::{
+    lists::CheckState,
+    models::{CommitDetail, CommitItem, Parent, PullFile, Repository, User},
+};
 
 fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -210,6 +213,41 @@ pub struct Release {
 
 /// Language name to bytes of code.
 pub type Languages = BTreeMap<String, u64>;
+
+/// One person in `/repos/{repo}/contributors`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Contributor {
+    #[serde(deserialize_with = "null_default")]
+    pub login: String,
+    #[serde(deserialize_with = "null_default")]
+    pub avatar_url: String,
+    #[serde(deserialize_with = "null_default")]
+    pub html_url: String,
+    #[serde(rename = "type", deserialize_with = "null_default")]
+    pub kind: String,
+    #[serde(deserialize_with = "null_default")]
+    pub contributions: u64,
+}
+
+/// Full license details from `GET /licenses/{key}`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LicenseDetail {
+    #[serde(deserialize_with = "null_default")]
+    pub key: String,
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    pub spdx_id: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub description: String,
+    #[serde(deserialize_with = "null_default")]
+    pub permissions: Vec<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub conditions: Vec<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub limitations: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -446,6 +484,119 @@ pub fn parse_commit_count(data: &serde_json::Value) -> Option<u64> {
     data.pointer("/repository/object/history/totalCount")?.as_u64()
 }
 
+/// Extracts aliased `l0`, `l1`, ... symlink targets from the symlink targets GraphQL response.
+pub fn parse_symlink_targets(data: &serde_json::Value, count: usize) -> Vec<Option<String>> {
+    let Some(repo) = data.get("repository") else {
+        return vec![None; count];
+    };
+    (0..count)
+        .map(|i| {
+            let text = repo.get(format!("l{i}"))?.get("text")?.as_str()?;
+            let trimmed = text.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+        })
+        .collect()
+}
+
+/// Signature verification details on a commit, including optional `signature` and `verified_at`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommitVerification {
+    #[serde(deserialize_with = "null_default")]
+    pub verified: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub reason: String,
+    pub signature: Option<String>,
+    pub verified_at: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CommitVerificationDetail {
+    verification: Option<CommitVerification>,
+}
+
+/// Minimal view of a commit JSON payload used to read full verification fields from stored REST pages.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CommitVerificationRow {
+    #[serde(deserialize_with = "null_default")]
+    pub sha: String,
+    #[serde(deserialize_with = "null_default")]
+    commit: CommitVerificationDetail,
+}
+
+impl CommitVerificationRow {
+    pub fn into_verification(self) -> Option<CommitVerification> {
+        self.commit.verification
+    }
+}
+
+/// Summary of a commit's `statusCheckRollup` from GraphQL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommitChecks {
+    pub state: CheckState,
+    pub passed: u64,
+    pub failed: u64,
+    pub total: u64,
+}
+
+/// Extracts aliased `c0`, `c1`, ... commit check rollups from the `CommitChecks` GraphQL response.
+/// Commits with null rollups or zero checks are omitted.
+pub fn parse_commit_checks(data: &serde_json::Value, count: usize) -> HashMap<String, CommitChecks> {
+    let Some(repo) = data.get("repository") else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for i in 0..count {
+        let Some(node) = repo.get(format!("c{i}")).filter(|v| v.is_object()) else { continue };
+        let Some(oid) = node.get("oid").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(rollup) = node.get("statusCheckRollup").filter(|v| v.is_object()) else { continue };
+        let Some(state_str) = rollup.get("state").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let contexts = rollup.get("contexts").filter(|v| v.is_object());
+        let total_count = contexts.and_then(|c| c.get("totalCount")).and_then(serde_json::Value::as_u64).unwrap_or(0);
+
+        let (mut passed, mut failed, mut counted) = (0u64, 0u64, 0u64);
+        if let Some(runs) = contexts.and_then(|c| c.get("checkRunCountsByState")).and_then(serde_json::Value::as_array)
+        {
+            for item in runs {
+                let Some(n) = item.get("count").and_then(serde_json::Value::as_u64) else { continue };
+                let st = item.get("state").and_then(serde_json::Value::as_str).unwrap_or("");
+                counted += n;
+                match st {
+                    "SUCCESS" | "NEUTRAL" | "SKIPPED" => passed += n,
+                    "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "ERROR" => failed += n,
+                    _ => {}
+                }
+            }
+        }
+        if let Some(statuses) =
+            contexts.and_then(|c| c.get("statusContextCountsByState")).and_then(serde_json::Value::as_array)
+        {
+            for item in statuses {
+                let Some(n) = item.get("count").and_then(serde_json::Value::as_u64) else { continue };
+                let st = item.get("state").and_then(serde_json::Value::as_str).unwrap_or("");
+                counted += n;
+                match st {
+                    "SUCCESS" => passed += n,
+                    "FAILURE" | "ERROR" => failed += n,
+                    _ => {}
+                }
+            }
+        }
+        let total = total_count.max(counted);
+        if total == 0 {
+            continue;
+        }
+        out.insert(oid.to_string(), CommitChecks { state: CheckState::of(state_str), passed, failed, total });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +685,19 @@ mod tests {
     }
 
     #[test]
+    fn parses_symlink_targets() {
+        let val = serde_json::json!({
+            "repository": {
+                "l0": {"text": "architecture.md\n"},
+                "l1": null,
+                "l2": {"text": ""}
+            }
+        });
+        assert_eq!(parse_symlink_targets(&val, 3), vec![Some("architecture.md".into()), None, None]);
+        assert_eq!(parse_symlink_targets(&serde_json::json!({}), 2), vec![None, None]);
+    }
+
+    #[test]
     fn parses_code_search_item() {
         let item: CodeSearchItem = serde_json::from_str(
             r#"{"name":"lib.rs","path":"src/lib.rs","sha":"abc","html_url":"https://github.com/o/r/blob/main/src/lib.rs","repository":{"full_name":"o/r"},"text_matches":[{"fragment":"fn main() {}","matches":[{"text":"main","indices":[3,7]}]}]}"#,
@@ -541,5 +705,82 @@ mod tests {
         .unwrap();
         assert_eq!(item.path, "src/lib.rs");
         assert_eq!(item.text_matches[0].matches[0].indices, vec![3, 7]);
+    }
+
+    #[test]
+    fn parses_commit_checks_with_nulls() {
+        let val = serde_json::json!({
+            "repository": {
+                "c0": {
+                    "oid": "aaaa",
+                    "statusCheckRollup": {
+                        "state": "FAILURE",
+                        "contexts": {
+                            "totalCount": 4,
+                            "checkRunCountsByState": [
+                                {"state": "SUCCESS", "count": 2},
+                                {"state": "FAILURE", "count": 1},
+                                null
+                            ],
+                            "statusContextCountsByState": [
+                                {"state": "SUCCESS", "count": 1}
+                            ]
+                        }
+                    }
+                },
+                "c1": {
+                    "oid": "bbbb",
+                    "statusCheckRollup": null
+                },
+                "c2": null,
+                "c3": {
+                    "oid": "cccc",
+                    "statusCheckRollup": {
+                        "state": "PENDING",
+                        "contexts": {
+                            "totalCount": 0,
+                            "checkRunCountsByState": null,
+                            "statusContextCountsByState": null
+                        }
+                    }
+                },
+                "c4": {
+                    "oid": "dddd",
+                    "statusCheckRollup": {
+                        "state": "SUCCESS",
+                        "contexts": {
+                            "totalCount": 2,
+                            "checkRunCountsByState": null,
+                            "statusContextCountsByState": null
+                        }
+                    }
+                }
+            }
+        });
+        let parsed = parse_commit_checks(&val, 5);
+        assert_eq!(
+            parsed.get("aaaa"),
+            Some(&CommitChecks { state: CheckState::Failed, passed: 3, failed: 1, total: 4 })
+        );
+        assert!(!parsed.contains_key("bbbb"));
+        assert!(!parsed.contains_key("cccc"));
+        assert_eq!(
+            parsed.get("dddd"),
+            Some(&CommitChecks { state: CheckState::Passed, passed: 0, failed: 0, total: 2 })
+        );
+        assert!(parse_commit_checks(&serde_json::json!({"repository": null}), 2).is_empty());
+    }
+
+    #[test]
+    fn parses_commit_verification_fields() {
+        let row: CommitVerificationRow = serde_json::from_str(
+            r#"{"sha":"abc","commit":{"verification":{"verified":true,"reason":"valid","signature":"-----BEGIN SSH SIGNATURE-----\n...","verified_at":"2026-12-20T10:00:00Z"}}}"#,
+        )
+        .unwrap();
+        let v = row.into_verification().unwrap();
+        assert!(v.verified);
+        assert_eq!(v.reason, "valid");
+        assert!(v.signature.as_deref().unwrap().starts_with("-----BEGIN SSH"));
+        assert_eq!(v.verified_at.as_deref(), Some("2026-12-20T10:00:00Z"));
     }
 }

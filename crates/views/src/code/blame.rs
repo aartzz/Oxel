@@ -1,17 +1,26 @@
 //! Git blame page: blocks of lines per commit with heat color, commit link, and prior-commit blame.
 
-use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
 
 use github::code::{BlameRange, GqlBlameData};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{
-    ActiveLook, Button, Octicon, Palette, RichText, Scrollbar, TextBetween, Tooltip, color, keep_selection, octicon,
-    time,
+    ActiveLook, Button, ButtonVariants, Octicon, Palette, RichText, Scrollbar, TextBetween, Tooltip, color,
+    keep_selection, octicon, time,
 };
 
-use super::{Refresh, max_age_for, short_sha, state_box};
+use super::{
+    Refresh,
+    blame_ignored::{IgnoredParent, MAX_IGNORED, parse_ignore_revs, resolve_ignored},
+    max_age_for, short_sha, state_box,
+};
 use crate::{
     Page, Route, avatar,
     bits::{gutter, hstack, vstack},
@@ -71,6 +80,9 @@ pub struct BlamePage {
     keys: HashSet<String>,
     repo_info: Option<github::models::Repository>,
     blocks: Vec<BlameBlock>,
+    ignored_revs: HashSet<String>,
+    skip_ignored: bool,
+    line_notes: HashMap<usize, String>,
     lines: Arc<Vec<String>>,
     colors: Option<Arc<Highlighted>>,
     theme: &'static str,
@@ -96,6 +108,9 @@ impl BlamePage {
             keys: HashSet::new(),
             repo_info: None,
             blocks: vec![],
+            ignored_revs: HashSet::new(),
+            skip_ignored: true,
+            line_notes: HashMap::new(),
             lines: Arc::default(),
             colors: None,
             theme: "",
@@ -115,6 +130,7 @@ impl BlamePage {
     fn ask(&mut self, max_age: u64, cx: &App) {
         self.want(wants::repository(&self.repo), super::FRESH, cx);
         self.want(wants::blob_raw(&self.repo, &self.rev, &self.path), max_age, cx);
+        self.want(wants::blob_raw(&self.repo, &self.rev, ".git-blame-ignore-revs"), max_age, cx);
         self.want(wants::blame(&self.repo, &self.rev, &self.path), max_age, cx);
     }
 
@@ -124,22 +140,100 @@ impl BlamePage {
         self.repo_info = store.page_as(self.account, &repo_key).ok().flatten();
 
         let raw_key = wants::blob_raw(&self.repo, &self.rev, &self.path).key();
-        if let Ok(Some(saved)) = store.page(self.account, &raw_key) {
-            let lines: Vec<String> =
-                saved.body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")).collect();
-            if *self.lines != lines {
-                self.lines = Arc::new(lines);
-                self.colors = None;
-                self.start_highlight(cx);
+        let shown_text = match store.page(self.account, &raw_key) {
+            Ok(Some(saved)) => {
+                let lines: Vec<String> =
+                    saved.body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")).collect();
+                if *self.lines != lines {
+                    self.lines = Arc::new(lines);
+                    self.colors = None;
+                    self.start_highlight(cx);
+                }
+                Some(saved.body)
             }
-        }
+            _ => None,
+        };
 
+        let ignore_key = wants::blob_raw(&self.repo, &self.rev, ".git-blame-ignore-revs").key();
+        self.ignored_revs = store
+            .page(self.account, &ignore_key)
+            .ok()
+            .flatten()
+            .map(|saved| parse_ignore_revs(&saved.body))
+            .unwrap_or_default();
+
+        let before = self.blocks.clone();
         let blame_key = wants::blame(&self.repo, &self.rev, &self.path).key();
         if let Ok(Some(data)) = store.page_as::<GqlBlameData>(self.account, &blame_key) {
             let ranges =
                 data.repository.and_then(|r| r.object).and_then(|o| o.blame).map(|b| b.ranges).unwrap_or_default();
-            self.blocks = group_blame_ranges(&ranges, self.lines.len());
-            self.list.reset(self.blocks.len());
+            let raw_blocks = group_blame_ranges(&ranges, self.lines.len());
+            if self.skip_ignored && !self.ignored_revs.is_empty() {
+                let mut seen = HashSet::new();
+                let mut targets: Vec<(String, String)> = Vec::new();
+                for block in &raw_blocks {
+                    let oid = &block.range.commit.oid;
+                    if !self.ignored_revs.contains(&oid.to_ascii_lowercase()) || !seen.insert(oid.clone()) {
+                        continue;
+                    }
+                    if let Some(parent) = block.range.commit.parents.nodes.first()
+                        && !parent.oid.is_empty()
+                    {
+                        targets.push((oid.clone(), parent.oid.clone()));
+                        if targets.len() >= MAX_IGNORED {
+                            break;
+                        }
+                    }
+                }
+                let mut parents = HashMap::new();
+                for (oid, parent_oid) in targets {
+                    let commit_raw = wants::blob_raw(&self.repo, &oid, &self.path);
+                    let parent_raw = wants::blob_raw(&self.repo, &parent_oid, &self.path);
+                    let parent_blame = wants::blame(&self.repo, &parent_oid, &self.path);
+                    for want in [&commit_raw, &parent_raw, &parent_blame] {
+                        if !self.keys.contains(&want.key()) {
+                            self.want(want.clone(), u64::MAX, cx);
+                        }
+                    }
+                    let commit_text = store.page(self.account, &commit_raw.key()).ok().flatten().map(|p| p.body);
+                    let parent_text = store.page(self.account, &parent_raw.key()).ok().flatten().map(|p| p.body);
+                    let parent_ranges = store
+                        .page_as::<GqlBlameData>(self.account, &parent_blame.key())
+                        .ok()
+                        .flatten()
+                        .and_then(|d| d.repository?.object?.blame)
+                        .map(|b| b.ranges)
+                        .unwrap_or_default();
+                    if let (Some(commit_text), Some(parent_text)) = (commit_text, parent_text)
+                        && !parent_ranges.is_empty()
+                    {
+                        parents.insert(oid, IgnoredParent { commit_text, parent_text, parent_ranges });
+                    }
+                }
+                if let Some(shown_text) = &shown_text
+                    && !parents.is_empty()
+                {
+                    let resolved = resolve_ignored(&raw_blocks, shown_text, &parents);
+                    self.blocks = resolved.blocks;
+                    self.line_notes = resolved.notes;
+                } else {
+                    self.blocks = raw_blocks;
+                    self.line_notes.clear();
+                }
+            } else {
+                self.blocks = raw_blocks;
+                self.line_notes.clear();
+            }
+            if self.blocks != before {
+                // What it was before an ignored commit arrives later, and must not move the page.
+                let top = self.list.logical_scroll_top();
+                let line = before.get(top.item_ix).map(|b| b.start);
+                self.list.reset(self.blocks.len());
+                if let Some(line) = line {
+                    let item_ix = self.blocks.iter().rposition(|b| b.start <= line).unwrap_or_default();
+                    self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+                }
+            }
         }
         cx.notify();
     }
@@ -214,7 +308,9 @@ impl BlamePage {
                     links: [].into(),
                     on_link: Rc::new(|_, _, _, _| {}),
                 };
+                let note = self.line_notes.get(&line_no).cloned();
                 div()
+                    .id(("blame-line", idx))
                     .flex()
                     .w_full()
                     .min_h(look.code_size * 1.667)
@@ -222,6 +318,7 @@ impl BlamePage {
                     .text_size(look.code_size)
                     .line_height(look.code_size * 1.667)
                     .whitespace_nowrap()
+                    .when_some(note, |d, note| d.tooltip(move |w, cx| Tooltip::new(note.clone()).build(w, cx)))
                     .child(
                         div()
                             .w(px(48.))
@@ -414,6 +511,37 @@ impl Render for BlamePage {
                             .child(format!("@ {}", short_sha(&self.rev))),
                     )
                     .child(div().flex_1())
+                    .when(!self.ignored_revs.is_empty(), |d| {
+                        let (note, btn_label, aria) = if self.skip_ignored {
+                            (
+                                "Ignoring revisions in .git-blame-ignore-revs",
+                                "Show all",
+                                "Stop ignoring revisions in .git-blame-ignore-revs",
+                            )
+                        } else {
+                            (
+                                "Not ignoring revisions in .git-blame-ignore-revs",
+                                "Ignore",
+                                "Ignore revisions in .git-blame-ignore-revs",
+                            )
+                        };
+                        d.child(
+                            hstack(4.)
+                                .flex_none()
+                                .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(note))
+                                .child(
+                                    Button::new("blame-toggle-ignore")
+                                        .small()
+                                        .ghost()
+                                        .label(btn_label)
+                                        .accessibility_label(aria)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.skip_ignored = !this.skip_ignored;
+                                            this.reload(cx);
+                                        })),
+                                ),
+                        )
+                    })
                     .child(Button::new("blame-to-code").small().label("Normal view").on_click(move |e, _, cx| {
                         let r = code_route.clone();
                         hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));

@@ -3,18 +3,25 @@
 mod about;
 mod about_form;
 mod blame;
+mod blame_ignored;
 mod branch_tools;
 mod cite;
 mod code_search;
 mod commit;
 mod commit_filter;
+mod commit_marks;
 mod commits;
 mod compare;
+mod contributors;
+mod default_branch;
 mod documents;
 pub(crate) mod file;
+mod folder;
 mod fork_bar;
 mod kinds;
+mod license;
 mod line_tools;
+mod lines;
 mod people;
 mod refs;
 mod save;
@@ -22,12 +29,17 @@ mod save;
 mod testing;
 mod title;
 
-use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use github::{
     code::{
-        BranchSummary, ContentEntry, EntryCommit, GitTree, Languages, Release, TagItem, parse_commit_count,
-        parse_folder_commits,
+        BranchSummary, ContentEntry, Contributor, EntryCommit, GitTree, Languages, Release, TagItem,
+        parse_commit_checks, parse_commit_count, parse_folder_commits,
     },
     models::{CommitItem, Repository},
 };
@@ -281,61 +293,7 @@ pub fn fuzzy_find_files(query: &str, paths: &[String]) -> Vec<usize> {
     scored.into_iter().map(|(i, _)| i).collect()
 }
 
-/// One row in a folder listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FolderRow {
-    pub name: String,
-    pub path: String,
-    pub is_dir: bool,
-    pub kind: String,
-}
-
-/// Direct children of `dir` extracted from a recursive `GitTree`, folders first.
-pub fn build_folder_entries(tree: &GitTree, dir: &str) -> Vec<FolderRow> {
-    let prefix = if dir.is_empty() { String::new() } else { format!("{}/", dir.trim_matches('/')) };
-    let mut seen = HashSet::new();
-    let mut rows = Vec::new();
-    for entry in &tree.tree {
-        let Some(rest) = entry.path.strip_prefix(&prefix) else { continue };
-        if rest.is_empty() {
-            continue;
-        }
-        let (name, is_dir, kind) = match rest.split_once('/') {
-            Some((folder, _)) => (folder.to_string(), true, "dir".to_string()),
-            None => {
-                let is_dir = entry.kind == "tree";
-                let kind = if is_dir {
-                    "dir"
-                } else if entry.kind == "commit" {
-                    "submodule"
-                } else {
-                    "file"
-                };
-                (rest.to_string(), is_dir, kind.to_string())
-            }
-        };
-        if seen.insert(name.clone()) {
-            let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}{name}") };
-            rows.push(FolderRow { name, path, is_dir, kind });
-        }
-    }
-    rows.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    rows
-}
-
-fn entries_from_contents(contents: &[ContentEntry]) -> Vec<FolderRow> {
-    let mut rows: Vec<FolderRow> = contents
-        .iter()
-        .map(|c| FolderRow {
-            name: c.name.clone(),
-            path: c.path.clone(),
-            is_dir: c.kind == "dir",
-            kind: c.kind.clone(),
-        })
-        .collect();
-    rows.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    rows
-}
+pub use folder::{FolderRow, build_folder_entries};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrowseRow {
@@ -354,6 +312,7 @@ enum BrowseRow {
     LatestCommit,
     ParentDir,
     Entry(usize),
+    ShowAllEntries,
     ReadmeHead,
     ReadmeBlock(usize),
     /// Room below, for when what is about the repository is longer than its files.
@@ -389,16 +348,25 @@ pub struct CodePage {
     tree: Option<Arc<GitTree>>,
     entries: Vec<FolderRow>,
     entry_commits: Vec<Option<EntryCommit>>,
+    submodules: BTreeMap<String, String>,
+    symlink_targets: HashMap<String, String>,
+    entries_unfolded: bool,
     latest_commit: Option<CommitItem>,
+    latest_checks: Option<github::code::CommitChecks>,
+    /// Who changed this file, from its last commits, and whether there are older ones.
+    people: Vec<contributors::Person>,
+    more_people: bool,
     /// Commits up to `rev`. Only known at the top of the repository.
     commit_count: Option<u64>,
     readme_blocks: Vec<Block>,
     /// README, license and the like of this folder, and which one shows.
     documents: Vec<documents::Document>,
     document: usize,
+    license: Option<github::code::LicenseDetail>,
     citation: Option<cite::Citation>,
     folds: HashSet<Fold>,
     languages: Languages,
+    contributors: Vec<Contributor>,
     latest_release: Option<Release>,
     /// GitHub still fills this repository, which was just made.
     making: Option<Making>,
@@ -494,14 +462,22 @@ impl CodePage {
             tree: None,
             entries: vec![],
             entry_commits: vec![],
+            submodules: BTreeMap::new(),
+            symlink_targets: HashMap::new(),
+            entries_unfolded: false,
             latest_commit: None,
+            latest_checks: None,
+            people: vec![],
+            more_people: false,
             commit_count: None,
             readme_blocks: vec![],
             documents: vec![],
             document: 0,
+            license: None,
             citation: None,
             folds: HashSet::new(),
             languages: Languages::new(),
+            contributors: vec![],
             latest_release: None,
             making: None,
             look_again: None,
@@ -637,6 +613,7 @@ impl CodePage {
             self.want(wants::commit_count(&self.repo, &rev), max_age, cx);
             self.want(wants::readme(&self.repo, &rev), max_age, cx);
             self.want(wants::languages(&self.repo), FRESH, cx);
+            self.want(wants::contributors(&self.repo), FRESH, cx);
             self.want(wants::releases(&self.repo), FRESH, cx);
         }
     }
@@ -649,7 +626,10 @@ impl CodePage {
         self.document = 0;
         self.entries.clear();
         self.entry_commits.clear();
+        self.submodules.clear();
+        self.symlink_targets.clear();
         self.latest_commit = None;
+        self.latest_checks = None;
         self.commit_count = None;
         // Another place starts at its top.
         self.rows.clear();
@@ -738,20 +718,32 @@ impl CodePage {
         // Folder contents (may also reveal single file when tree isn't loaded yet).
         if !self.is_file {
             if let Ok(Some(list)) = store.page_as::<Vec<ContentEntry>>(self.account, &contents_key) {
-                self.entries = entries_from_contents(&list);
+                self.entries = folder::entries_from_contents(&list, self.tree.as_deref());
             } else if let Ok(Some(single)) = store.page_as::<ContentEntry>(self.account, &contents_key)
-                && single.kind == "file"
+                && matches!(single.kind.as_str(), "file" | "symlink")
             {
                 self.is_file = true;
             } else if let Some(tree) = &self.tree {
                 self.entries = build_folder_entries(tree, &self.path);
             }
         }
+        self.reload_folder_extras(&rev, cx);
 
         // Latest commit for current path.
         let commits_key = wants::commits(&self.repo, &rev, &self.path, 1).key();
         if let Ok(Some(list)) = store.page_as::<Vec<CommitItem>>(self.account, &commits_key) {
+            self.people = if self.is_file { contributors::file_people(&list) } else { vec![] };
+            self.more_people = list.len() >= 30;
             self.latest_commit = list.into_iter().next();
+        }
+        if let Some(sha) = self.latest_commit.as_ref().map(|c| c.sha.clone()).filter(|sha| wants::is_full_sha(sha)) {
+            let want = wants::commit_checks(&self.repo, std::slice::from_ref(&sha));
+            let saved = store.page_as::<serde_json::Value>(self.account, &want.key()).ok().flatten();
+            self.latest_checks = saved.and_then(|answer| parse_commit_checks(&answer, 1).remove(&sha));
+            let running = self.latest_checks.is_some_and(|c| c.state == github::lists::CheckState::Running);
+            if running || !self.keys.contains(&want.key()) {
+                self.want(want, FRESH, cx);
+            }
         }
 
         // Last commit per folder entry, a batch of them at a time.
@@ -780,6 +772,10 @@ impl CodePage {
             let lang_key = wants::languages(&self.repo).key();
             if let Ok(Some(langs)) = store.page_as::<Languages>(self.account, &lang_key) {
                 self.languages = langs;
+            }
+            let contrib_key = wants::contributors(&self.repo).key();
+            if let Ok(Some(list)) = store.page_as::<Vec<Contributor>>(self.account, &contrib_key) {
+                self.contributors = list;
             }
             let rel_key = wants::releases(&self.repo).key();
             if let Ok(Some(rels)) = store.list::<Release>(self.account, &rel_key) {
@@ -850,7 +846,11 @@ impl CodePage {
         if !self.path.is_empty() {
             rows.push(BrowseRow::ParentDir);
         }
-        rows.extend((0..self.entries.len()).map(BrowseRow::Entry));
+        let visible = self.visible_entry_count();
+        if self.selected.is_some_and(|i| i >= visible) {
+            self.selected = None;
+        }
+        rows.extend(folder::entry_rows(self.entries.len(), self.path.is_empty(), self.entries_unfolded));
         if self.entries.is_empty() {
             rows.push(BrowseRow::State);
         }
@@ -915,11 +915,12 @@ impl CodePage {
             }
             return;
         }
-        if self.is_file || self.entries.is_empty() {
+        let visible = self.visible_entry_count();
+        if self.is_file || visible == 0 {
             return;
         }
         let next = match self.selected {
-            Some(i) => i.saturating_add_signed(by).min(self.entries.len() - 1),
+            Some(i) => i.min(visible - 1).saturating_add_signed(by).min(visible - 1),
             None => 0,
         };
         self.selected = Some(next);
@@ -1334,15 +1335,12 @@ impl CodePage {
                 let r = history.clone();
                 hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
             });
+        let checks = self.latest_checks.map(|ch| {
+            commit_marks::checks_link("latest-commit-checks", ch, account, self.repo.clone(), c.sha.clone(), cx)
+        });
         hstack(8.)
             .w_full()
-            .h(px(54.))
-            .pl(px(16.))
-            .pr(px(8.))
             .bg(color(p.bg_muted))
-            .border_1()
-            .border_color(color(p.border_default))
-            .rounded_t(px(6.))
             .child(avatar(account, &pic, 20., cx))
             .child(author(account, c.author.as_ref(), &who))
             .child(
@@ -1351,9 +1349,12 @@ impl CodePage {
                     .hover(|s| s.text_color(color(p.fg_link)))
                     .child(c.title().to_string()),
             )
+            .children(contributors::faces(account, &self.people, self.more_people, cx))
+            .children(checks)
             .child(small().font_family(cx.look().code_font.clone()).child(short_sha(&c.sha).to_string()))
             .child(small().child(when))
-            .child(history)
+            // A file has this among its own buttons.
+            .children((!self.is_file).then_some(history))
     }
 
     /// A line of the file table. The columns are GitHub's: 40% for the name, 136 for the time.
@@ -1379,7 +1380,7 @@ impl CodePage {
         let p = cx.palette();
         let account = self.account;
         let first = !self.rows[..index].iter().any(|r| matches!(r, BrowseRow::LatestCommit | BrowseRow::ParentDir));
-        let last = !matches!(self.rows.get(index + 1), Some(BrowseRow::Entry(_)));
+        let last = !matches!(self.rows.get(index + 1), Some(BrowseRow::Entry(_) | BrowseRow::ShowAllEntries));
 
         let inner = match row {
             BrowseRow::Title => {
@@ -1419,7 +1420,8 @@ impl CodePage {
             }
             BrowseRow::LatestCommit => {
                 let Some(c) = &self.latest_commit else { return div().into_any_element() };
-                self.latest_commit_row(c, now, cx).into_any_element()
+                let row = self.latest_commit_row(c, now, cx).h(px(54.)).pl(px(16.)).pr(px(8.));
+                row.border_1().border_color(color(p.border_default)).rounded_t(px(6.)).into_any_element()
             }
             BrowseRow::ParentDir => {
                 let parent = self.path.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string());
@@ -1433,52 +1435,8 @@ impl CodePage {
                     .child(strong(".."))
                     .into_any_element()
             }
-            BrowseRow::Entry(i) => {
-                let entry = &self.entries[i];
-                let selected = self.selected == Some(i);
-                let (icon, tint) = match entry.kind.as_str() {
-                    "dir" => (Octicon::FileDirectoryFill, folder_tint(p)),
-                    "symlink" => (Octicon::FileSymlinkFile, p.fg_muted),
-                    "submodule" => (Octicon::FileSubmodule, p.fg_muted),
-                    _ => (Octicon::File, p.fg_muted),
-                };
-                let commit = self.entry_commits.get(i).and_then(|c| c.as_ref());
-                let msg = commit.map(|c| c.message_headline.clone()).unwrap_or_default();
-                let ago = commit.map(|c| time::ago(&c.committed_date, now)).unwrap_or_default();
-                let target_path = entry.path.clone();
-                let target_rev = self.rev.clone();
-                let repo_clone = self.repo.clone();
-                self.file_line(("entry", i), icon, tint, cx)
-                    .aria_label(format!("{} {}", if entry.is_dir { "Folder" } else { "File" }, entry.name))
-                    .aria_selected(selected)
-                    .when(first && i == 0, |d| d.border_t_1().rounded_t(px(6.)))
-                    .when(last, |d| d.rounded_b(px(6.)))
-                    .when(selected, |d| d.bg(color(p.control_transparent_bg_selected)))
-                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                        if e.modifiers().platform {
-                            let r = Route::Code {
-                                repo: repo_clone.clone(),
-                                rev: target_rev.clone(),
-                                path: target_path.clone(),
-                            };
-                            hub(cx).clone().update(cx, |h, cx| h.open(account, r, true, cx));
-                        } else {
-                            this.navigate(this.rev.clone(), target_path.clone(), window, cx);
-                        }
-                    }))
-                    .child(div().w(relative(0.38)).flex_none().pr(px(8.)).truncate().child(entry.name.clone()))
-                    .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_muted)).child(msg))
-                    .child(
-                        div()
-                            .w(px(120.))
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .text_right()
-                            .text_color(color(p.fg_muted))
-                            .child(ago),
-                    )
-                    .into_any_element()
-            }
+            BrowseRow::Entry(i) => self.entry_row(i, first, last, now, cx),
+            BrowseRow::ShowAllEntries => self.show_all_entries_row(cx),
             BrowseRow::ReadmeHead => self.document_tabs(cx),
             BrowseRow::ReadmeBlock(b) => {
                 let Some(block) = self.readme_blocks.get(b) else { return div().into_any_element() };
@@ -1614,7 +1572,11 @@ impl Render for CodePage {
         {
             let bar = page_column(window).max_w_full().child(self.controls_bar(cx));
             let file = div().flex_1().min_h_0().w_full().child(fv.clone());
-            div().size_full().flex().flex_col().child(bar).child(file).into_any_element()
+            let latest = self.latest_commit.as_ref().map(|c| {
+                let row = self.latest_commit_row(c, time::now(), cx).h(px(40.)).px(crate::bits::gutter(window));
+                row.flex_none().border_t_1().border_color(color(p.border_default))
+            });
+            div().size_full().flex().flex_col().child(bar).children(latest).child(file).into_any_element()
         } else {
             let now = time::now();
             let view = cx.entity();
@@ -1662,10 +1624,9 @@ impl Render for CodePage {
                         this.navigate(this.rev.clone(), path, window, cx);
                     }
                 } else if let Some(sel) = this.selected
-                    && let Some(entry) = this.entries.get(sel)
+                    && sel < this.visible_entry_count()
                 {
-                    let path = entry.path.clone();
-                    this.navigate(this.rev.clone(), path, window, cx);
+                    this.open_entry(sel, false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &GoToFile, window, cx| this.open_finder(window, cx)))

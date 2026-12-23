@@ -3,12 +3,17 @@
 use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, Octicon, Tooltip, color, octicon, time};
 
-use super::{CodePage, about_form, format_count, language_color};
+use super::{CodePage, about_form, contributors, format_count, language_color};
 use crate::{
     Route,
     bits::{counter, hstack, icon_button, leads_to, one_line, strong, subheading, tag, vstack},
-    hub,
+    hub, terms,
 };
+
+/// Search qualifier for a language, quoted when its name has spaces or punctuation.
+pub(super) fn language_query(name: &str) -> String {
+    terms::term("language", name)
+}
 
 /// How wide this column is, and how far from the files.
 pub const WIDTH: f32 = 272.;
@@ -30,6 +35,7 @@ impl CodePage {
             .w(px(WIDTH))
             .child(self.what_it_is(section(true), cx))
             .children(self.newest_release(section(false), cx))
+            .children(contributors::section(self.account, &self.contributors, section(false), cx))
             .children(self.written_in(section(false), cx))
     }
 
@@ -157,13 +163,18 @@ impl CodePage {
             let share = (**bytes as f32 / total as f32).max(0.01);
             div().h_full().flex_grow(1.).flex_basis(px(share * WIDTH)).bg(color(language_color(name)))
         });
-        let legend = languages.iter().take(6).map(|(name, bytes)| {
+        let legend = languages.iter().take(6).enumerate().map(|(i, (name, bytes))| {
             let percent = **bytes as f64 * 100.0 / total as f64;
-            hstack(8.)
+            let route = Route::CodeSearch { repo: Some(self.repo.clone()), query: language_query(name) };
+            let item = hstack(8.)
+                .id(SharedString::from(format!("lang-{i}")))
+                .aria_label(format!("Search {name} files"))
                 .text_size(px(12.))
+                .hover(|s| s.text_color(color(p.fg_link)))
                 .child(div().size(px(8.)).rounded_full().bg(color(language_color(name))))
                 .child(strong((*name).clone()))
-                .child(div().text_color(color(p.fg_muted)).child(format!("{percent:.1}%")))
+                .child(div().text_color(color(p.fg_muted)).child(format!("{percent:.1}%")));
+            leads_to(item, self.account, route)
         });
         let bar = div().w_full().h(px(8.)).rounded_full().overflow_hidden().flex().gap(px(2.)).children(parts);
         Some(
@@ -172,5 +183,21 @@ impl CodePage {
                 .child(bar)
                 .child(div().flex().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).children(legend)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn quotes_language_names_with_spaces() {
+        assert_eq!(language_query("Rust"), "language:Rust");
+        assert_eq!(language_query("C++"), "language:C++");
+        assert_eq!(language_query("Objective-C"), "language:Objective-C");
+        assert_eq!(language_query("Jupyter Notebook"), "language:\"Jupyter Notebook\"");
+        assert_eq!(language_query("Vim Script"), "language:\"Vim Script\"");
     }
 }

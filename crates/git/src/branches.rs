@@ -135,6 +135,19 @@ impl Repo {
         Ok(())
     }
 
+    /// Follows a branch that got another name on the remote: fetches the new one, then renames the
+    /// local branch and has it follow there. Without the new branch on the remote nothing changes.
+    pub fn follow_rename(&self, remote: &str, old: &str, new: &str) -> Result<()> {
+        let upstream = format!("{remote}/{new}");
+        self.fetch(remote, &mut |_| {})?;
+        self.git_read(["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{upstream}")])?;
+        self.rename_branch(old, new)?;
+        self.set_upstream(new, Some(&upstream))?;
+        // What `origin` alone stands for. Not every clone has it.
+        let _ = self.git_write(["remote", "set-head", remote, new]);
+        Ok(())
+    }
+
     pub fn delete_branch(&self, name: &str, force: bool) -> Result<()> {
         validate_name(name, "branch name")?;
         let flag = if force { "-D" } else { "-d" };

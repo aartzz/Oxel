@@ -13,13 +13,14 @@ use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants, transfers::Wanted};
 use ui::{
-    ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette,
-    RichText, Scrollbar, Small, TextBetween, Tooltip, color, keep_selection, menu_item, octicon,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, Scrollbar,
+    Small, Tooltip, color, menu_item, octicon,
 };
 
 use super::{
     FindInFile, Leave, format_bytes,
     kinds::{KindView, has_kind},
+    lines::Sheet,
     max_age_for, save, state_box,
 };
 use crate::{
@@ -32,7 +33,7 @@ use crate::{
 
 const MAX_LINE: usize = 2_000;
 /// Room for the line numbers.
-const GUTTER: f32 = 64.;
+pub(super) const GUTTER: f32 = 64.;
 const MAX_HIGHLIGHT_LINES: usize = 15_000;
 
 type Highlighted = Vec<Vec<(Range<usize>, Hsla)>>;
@@ -166,12 +167,12 @@ pub struct FileView {
     commit_sha: String,
     pub(super) path: String,
     keys: HashSet<String>,
-    raw: Option<Arc<String>>,
+    pub(super) raw: Option<Arc<String>>,
     pub(super) lines: Arc<Vec<String>>,
-    /// The longest line, which decides how far the list scrolls sideways.
-    widest: usize,
+    /// How `lines` are drawn: wrapped or not, and the very long ones in parts.
+    pub(super) sheet: Sheet,
     /// Syntax highlights computed off the main thread.
-    colors: Option<Arc<Highlighted>>,
+    pub(super) colors: Option<Arc<Highlighted>>,
     theme: &'static str,
     highlighting: bool,
     meta: Option<ContentEntry>,
@@ -184,12 +185,11 @@ pub struct FileView {
     binary: bool,
     /// Selected 1-based line range `(start, end)`.
     pub(super) selection: Option<(usize, usize)>,
-    pub(super) scroll: UniformListScrollHandle,
     /// Find-in-file state.
-    find_open: bool,
-    find_input: Entity<InputState>,
-    find_matches: Vec<usize>,
-    find_current: usize,
+    pub(super) find_open: bool,
+    pub(super) find_input: Entity<InputState>,
+    pub(super) find_matches: Vec<usize>,
+    pub(super) find_current: usize,
     /// The field for a line to jump to, while it's open.
     pub(super) jump: Option<Entity<InputState>>,
     /// Toggleable left file tree.
@@ -246,7 +246,7 @@ impl FileView {
             keys: HashSet::new(),
             raw: None,
             lines: Arc::default(),
-            widest: 0,
+            sheet: Sheet::new(cx),
             colors: None,
             theme: "",
             highlighting: false,
@@ -257,7 +257,6 @@ impl FileView {
             too_large: false,
             binary: false,
             selection: lines,
-            scroll: UniformListScrollHandle::new(),
             find_open: false,
             find_input,
             find_matches: vec![],
@@ -293,6 +292,7 @@ impl FileView {
             self.path = path;
             self.raw = None;
             self.lines = Arc::default();
+            self.sheet.set_lines(&self.lines);
             self.colors = None;
             self.highlighting = false;
             self.meta = None;
@@ -422,13 +422,10 @@ impl FileView {
                     let lines: Vec<String> = saved.body.split('\n').map(clean_line).collect();
                     let first = self.raw.is_none();
                     self.raw = Some(Arc::new(saved.body));
-                    // Letters from about here on, such as Chinese ones, are two columns wide.
-                    let width = |i: &usize| lines[*i].chars().map(|c| 1 + usize::from(c >= '\u{1100}')).sum::<usize>();
-                    self.widest = (0..lines.len()).max_by_key(width).unwrap_or_default();
+                    self.sheet.set_lines(&lines);
                     self.lines = Arc::new(lines);
                     if let Some((from, _)) = self.selection.filter(|_| first) {
-                        let last = self.lines.len().saturating_sub(1);
-                        self.scroll.scroll_to_item((from - 1).min(last), ScrollStrategy::Center);
+                        self.sheet.reveal((from - 1).min(self.lines.len().saturating_sub(1)));
                     }
                     let raw = self.raw.clone().unwrap_or_default();
                     self.kind = KindView::of_text(self.account, &self.repo, &self.path, &raw, cx);
@@ -504,7 +501,7 @@ impl FileView {
                 .collect();
             self.find_current = 0;
             if let Some(&line) = self.find_matches.first() {
-                self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+                self.show_match(line, &needle, cx);
             }
         }
         cx.notify();
@@ -517,11 +514,12 @@ impl FileView {
         let len = self.find_matches.len();
         self.find_current = if forward { (self.find_current + 1) % len } else { (self.find_current + len - 1) % len };
         let line = self.find_matches[self.find_current];
-        self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+        let needle = self.find_input.read(cx).value().to_lowercase();
+        self.show_match(line, &needle, cx);
         cx.notify();
     }
 
-    fn click_line(&mut self, line: usize, shift: bool, cx: &mut Context<Self>) {
+    pub(super) fn click_line(&mut self, line: usize, shift: bool, cx: &mut Context<Self>) {
         self.selection = match (shift, self.selection) {
             (true, Some((anchor, _))) => Some((anchor.min(line), anchor.max(line))),
             _ => Some((line, line)),
@@ -655,6 +653,17 @@ impl FileView {
                                 }
                             },
                         ))),
+                )
+            })
+            .when(raw_copy.is_some() && !self.preview_mode, |d| {
+                let (icon, says) = match self.sheet.wrap {
+                    true => (Octicon::Unwrap, "Don't wrap lines"),
+                    false => (Octicon::Wrap, "Wrap lines"),
+                };
+                d.child(
+                    icon_button("wrap-lines", icon, says, p)
+                        .tooltip(move |w, cx| Tooltip::new(says).build(w, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_wrap(cx))),
                 )
             })
             .when(raw_copy.is_some(), |d| {
@@ -850,147 +859,6 @@ impl FileView {
             .bg(color(p.bg_muted))
             .child(rows)
             .child(Scrollbar::vertical(&self.sidebar_scroll))
-    }
-
-    fn code_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = cx.look().clone();
-        let count = self.lines.len();
-        let line_h = f32::from(look.code_size) * 1.667;
-        let current_match_line = self.find_matches.get(self.find_current).copied();
-
-        let rows = uniform_list(
-            "code-lines",
-            count,
-            cx.processor(move |this, range: Range<usize>, _, cx| {
-                let p = cx.palette();
-                let look = cx.look().clone();
-                let scrolled = this.scroll.0.borrow().base_handle.offset().x;
-                let needle =
-                    if this.find_open { this.find_input.read(cx).value().to_lowercase() } else { String::new() };
-                range
-                    .map(|idx| {
-                        let line_no = idx + 1;
-                        let selected = this.selection.is_some_and(|(a, b)| line_no >= a && line_no <= b);
-                        let is_find_hit = current_match_line == Some(idx);
-                        let bg = if selected {
-                            p.bg_attention_muted
-                        } else if is_find_hit {
-                            p.bg_accent_muted
-                        } else {
-                            p.bg_default
-                        };
-                        let text = SharedString::from(this.lines[idx].clone());
-                        let marks: Vec<(Range<usize>, HighlightStyle)> = this
-                            .colors
-                            .as_ref()
-                            .and_then(|c| c.get(idx))
-                            .into_iter()
-                            .flatten()
-                            .map(|(r, c)| (r.clone(), HighlightStyle { color: Some(*c), ..Default::default() }))
-                            .collect();
-                        let mut hits: Vec<(Range<usize>, HighlightStyle)> = vec![];
-                        if !needle.is_empty() {
-                            let lower = this.lines[idx].to_lowercase();
-                            let mut pos = 0;
-                            while let Some(found) = lower[pos..].find(&needle) {
-                                let start = pos + found;
-                                let end = (start + needle.len()).min(this.lines[idx].len());
-                                if this.lines[idx].is_char_boundary(start) && this.lines[idx].is_char_boundary(end) {
-                                    hits.push((
-                                        start..end,
-                                        HighlightStyle {
-                                            background_color: Some(color(p.bg_attention_emphasis)),
-                                            ..Default::default()
-                                        },
-                                    ));
-                                }
-                                pos = start + needle.len().max(1);
-                            }
-                        }
-                        let rich = RichText {
-                            id: ("file-line", idx as u64).into(),
-                            order: idx as u64,
-                            styled: StyledText::new(text.clone()).with_highlights(combine_highlights(marks, hits)),
-                            text,
-                            code: vec![],
-                            links: [].into(),
-                            on_link: Rc::new(|_, _, _, _| {}),
-                        };
-                        div()
-                            .id(("line-row", idx))
-                            .relative()
-                            .w_full()
-                            .h(px(line_h))
-                            .flex()
-                            .items_center()
-                            .bg(color(bg))
-                            .font_family(look.code_font.clone())
-                            .text_size(look.code_size)
-                            .line_height(px(line_h))
-                            .whitespace_nowrap()
-                            .child(div().flex_none().pl(px(GUTTER)).pr(px(16.)).child(rich))
-                            // The numbers stay in place while the text scrolls sideways.
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left(-scrolled)
-                                    .h_full()
-                                    .w(px(GUTTER - 8.))
-                                    .bg(color(p.bg_default))
-                                    .child(
-                                        div()
-                                            .id(("ln", line_no))
-                                            .role(Role::Button)
-                                            .aria_label(format!("Select line {line_no}"))
-                                            .size_full()
-                                            .pr(px(12.))
-                                            .text_right()
-                                            .bg(color(bg))
-                                            .text_color(color(p.fg_muted))
-                                            .cursor_pointer()
-                                            .hover(|s| s.text_color(color(p.fg_default)))
-                                            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                                                this.click_line(line_no, e.modifiers().shift, cx);
-                                            }))
-                                            .child(line_no.to_string())
-                                            .context_menu({
-                                                let view = cx.weak_entity();
-                                                move |menu, _, cx| match view.upgrade() {
-                                                    Some(view) => {
-                                                        view.update(cx, |this, cx| this.line_menu(line_no, menu, cx))
-                                                    }
-                                                    None => menu,
-                                                }
-                                            }),
-                                    ),
-                            )
-                            .into_any_element()
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .with_width_from_item(Some(self.widest))
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .track_scroll(&self.scroll)
-        .size_full();
-        let view = cx.entity();
-        let between: TextBetween = Rc::new(move |from, to, cx| {
-            let lines = view.read(cx).lines.get(from as usize + 1..to as usize).unwrap_or_default();
-            lines.iter().map(|line| line.clone().into()).collect()
-        });
-        let rows = keep_selection(format!("lines {}", self.path), between, rows);
-
-        div()
-            .id("file-code-scroll")
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .child(rows)
-            .child(Scrollbar::vertical(&self.scroll))
-            .child(Scrollbar::horizontal(&self.scroll))
-            .into_any_element()
     }
 
     fn main_content(&self, cx: &mut Context<Self>) -> AnyElement {

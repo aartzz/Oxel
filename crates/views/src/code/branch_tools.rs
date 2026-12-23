@@ -34,6 +34,7 @@ struct BranchForm {
     making: Making,
     name: Entity<InputState>,
     source: Entity<InputState>,
+    page: WeakEntity<BranchesPage>,
 }
 
 /// The commit that a branch's name or a full commit id stands for.
@@ -75,9 +76,16 @@ impl BranchForm {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(change) = self.change(cx) else { return };
-        let action = Action::Branch { repo: self.repo.clone(), base: self.base.clone(), change };
-        let _ = hub(cx).read(cx).engine.act(self.account, action);
         window.close_dialog(cx);
+        match change {
+            BranchChange::Rename { from, to } if from == self.base => {
+                let _ = self.page.update(cx, |page, cx| page.rename_default(to, cx));
+            }
+            change => {
+                let action = Action::Branch { repo: self.repo.clone(), base: self.base.clone(), change };
+                let _ = hub(cx).read(cx).engine.act(self.account, action);
+            }
+        }
     }
 }
 
@@ -93,8 +101,17 @@ impl Render for BranchForm {
             Some(why) => Some(note(why, p.fg_danger)),
             None => cleaned.map(|text| note(text, p.fg_muted)),
         };
-        let about = "Open pull requests move to the new name. Clones on people's computers keep the old one until they \
-                     fetch.";
+        let default = matches!(&self.making, Making::Rename(from) if *from == self.base);
+        let about = match default {
+            true => {
+                "This is the default branch, for everyone who works here. Open pull requests and links on github.com \
+                 move to the new name. Clones, scripts and workflows that name it need a change by hand."
+            }
+            false => {
+                "Open pull requests move to the new name. Clones on people's computers keep the old one until they \
+                 fetch."
+            }
+        };
         vstack(16.)
             .py(px(8.))
             .child(vstack(6.).child(label("Name")).child(Input::new(&self.name).aria_label("Name")).children(notes))
@@ -137,6 +154,7 @@ impl BranchesPage {
         let sha = |b: &github::code::GqlBranch| b.target.as_ref().map(|t| t.oid.clone()).unwrap_or_default();
         let known = self.branches.iter().map(|b| (b.name.clone(), sha(b))).collect();
         let (account, repo, base) = (self.account, self.repo.clone(), self.default_branch.clone());
+        let page = cx.weak_entity();
         let form =
             cx.new(|cx| {
                 let name = cx.new(|cx| InputState::new(window, cx).default_value(first).placeholder("feature/name"));
@@ -151,7 +169,7 @@ impl BranchesPage {
                     })
                     .detach();
                 }
-                BranchForm { account, repo, base, known, making, name, source }
+                BranchForm { account, repo, base, known, making, name, source, page }
             });
         let name = form.read(cx).name.clone();
         window.open_dialog(cx, move |dialog, _, _| dialog.title(title.clone()).w(px(480.)).child(form.clone()));
@@ -209,7 +227,10 @@ impl BranchesPage {
 
     /// The menu at the end of a branch's row.
     pub(super) fn branch_menu(&self, name: &str, index: usize, view: WeakEntity<Self>) -> impl IntoElement + use<> {
-        let fixed = name == self.default_branch || self.protected.contains(name);
+        let default = name == self.default_branch;
+        // GitHub lets only admins rename the default branch, and nobody delete it.
+        let admin = self.repo_info.as_ref().is_some_and(|repo| repo.permissions.admin);
+        let can_rename = if default { admin } else { !self.protected.contains(name) };
         let name = name.to_string();
         Button::new(("branch-more", index))
             .small()
@@ -234,14 +255,18 @@ impl BranchesPage {
                         this.open_form(Making::New, name, window, cx);
                     },
                 ));
-                if fixed {
+                if !can_rename {
                     return menu;
                 }
-                menu.item(item("Rename…", Octicon::Pencil, |this, name, window, cx| {
+                let menu = menu.item(item("Rename…", Octicon::Pencil, |this, name, window, cx| {
                     this.open_form(Making::Rename(name), String::new(), window, cx);
+                }));
+                if default {
+                    return menu;
+                }
+                menu.separator().item(item("Delete…", Octicon::Trash, |this, name, window, cx| {
+                    this.ask_to_delete(name, window, cx)
                 }))
-                .separator()
-                .item(item("Delete…", Octicon::Trash, |this, name, window, cx| this.ask_to_delete(name, window, cx)))
             })
     }
 

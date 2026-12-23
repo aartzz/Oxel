@@ -6,7 +6,7 @@ use sync::{Want, code as wants};
 use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, color, octicon};
 
 use super::{BrowseRow, CodePage, is_markdown, max_age_for};
-use crate::bits::{hstack, strong};
+use crate::bits::{hstack, strong, vstack};
 
 /// A file that says something about the folder it's found from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,7 @@ impl CodePage {
         self.documents = documents(&self.finder_files, &self.path);
         self.document = self.document.min(self.documents.len().saturating_sub(1));
         let chosen = self.documents.get(self.document).cloned();
+        self.reload_license(chosen.as_ref().is_some_and(|doc| doc.label == "License"), cx);
         let readme = chosen.as_ref().is_none_or(|doc| doc.label == "README") && self.path.is_empty();
         let path = chosen.map(|doc| doc.path).unwrap_or_default();
         if path.is_empty() && !readme {
@@ -167,7 +168,7 @@ impl CodePage {
                 })
             })
         });
-        hstack(0.)
+        let bar = hstack(0.)
             .w_full()
             .h(px(48.))
             .px(px(8.))
@@ -176,8 +177,11 @@ impl CodePage {
             .border_color(color(p.border_default))
             .rounded_t(px(6.))
             .child(hstack(4.).h_full().flex_1().min_w_0().overflow_hidden().children(tabs))
-            .children(contents)
-            .into_any_element()
+            .children(contents);
+        match self.license_box(cx) {
+            Some(summary) => vstack(0.).w_full().child(bar).child(summary).into_any_element(),
+            None => bar.into_any_element(),
+        }
     }
 }
 
