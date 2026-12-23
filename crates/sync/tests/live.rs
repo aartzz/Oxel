@@ -190,6 +190,17 @@ fn after_sleep_it_starts_again_and_quitting_ends_it() {
 }
 
 #[test]
+fn quitting_waits_until_no_process_is_left() {
+    let world = World::new(None);
+    // Its page is still there, and the engine is never dropped.
+    let _guard = world.engine.watch_live(1, REPO, 42);
+    until("it listens", || world.live());
+    assert_eq!(world.running(), 1);
+    world.engine.stop_live();
+    assert_eq!(world.running(), 0);
+}
+
+#[test]
 fn an_account_without_events_is_left_alone_for_a_week() {
     let world = World::new(Some("off"));
     let guard = world.engine.watch_live(1, REPO, 42);

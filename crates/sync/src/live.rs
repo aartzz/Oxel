@@ -35,6 +35,8 @@ pub(crate) struct Watches {
     all: Vec<Watch>,
     /// Goes up when the Mac wakes up, which ends every listener's connection.
     woken: u64,
+    /// Processes of `gh` right now.
+    running: usize,
 }
 
 struct Watch {
@@ -57,12 +59,17 @@ impl Drop for LiveGuard {
     }
 }
 
+/// After this many seconds `gh` ends by itself and is started again. If Oxel crashed, nobody else would end it.
+const AT_MOST: &str = "3600";
+/// How `gh` ends then.
+const TIME_IS_UP: Option<i32> = Some(8);
+
 /// Why a listener stopped.
 enum Over {
     /// Nobody needs it any more.
     Unwanted,
-    /// The connection is as old as the Mac's sleep.
-    Woken,
+    /// The connection is as old as the Mac's sleep, or the time is up.
+    Again,
     NotSwitchedOn,
     Broken,
 }
@@ -136,6 +143,14 @@ impl Engine {
         self.inner.state().live.all.iter().any(is)
     }
 
+    /// Ends all listeners before Oxel quits. A process ends without dropping what it holds, and `gh`
+    /// would go on without it.
+    pub fn stop_live(&self) {
+        self.inner.state().live.all.clear();
+        self.inner.wake.notify_all();
+        let _ = self.inner.wait(Some(PATIENCE * 3), |state| (state.live.running == 0).then_some(()));
+    }
+
     /// The Mac was asleep, so old connections lead nowhere.
     pub fn woke_up(&self) {
         self.inner.state().live.woken += 1;
@@ -174,12 +189,15 @@ impl Inner {
         let mut tries = 0;
         loop {
             let start = Instant::now();
+            self.state().live.running += 1;
             let over = self.listen(id, account, repo, number);
+            self.state().live.running -= 1;
+            self.wake.notify_all();
             self.attached(id, false);
             match over {
                 // It may come back later, by itself or in the settings. The page asks again then.
                 Err(_) | Ok(Over::Unwanted) => return,
-                Ok(Over::Woken) => tries = 0,
+                Ok(Over::Again) => tries = 0,
                 Ok(Over::NotSwitchedOn) => {
                     let _ = self.store.set_setting(&key(account), &now());
                     return;
@@ -199,7 +217,7 @@ impl Inner {
         let page = format!("https://github.com/{repo}/pull/{number}");
         let types = EVENTS.join(",");
         let woken = self.state().live.woken;
-        let args = ["event", "listen", "--resource", &page, "--event", &types, "--follow"];
+        let args = ["event", "listen", "--resource", &page, "--event", &types, "--follow", "--timeout", AT_MOST];
         let mut lines: Lines = self.desk.find()?.lines(&args, &login)?;
         let mut pending = Pending::default();
         loop {
@@ -210,7 +228,7 @@ impl Inner {
                     return Ok(Over::Unwanted);
                 }
                 if state.live.woken != woken {
-                    return Ok(Over::Woken);
+                    return Ok(Over::Again);
                 }
             }
             // The last thing it said counts: it connects again by itself, and what happened
@@ -225,6 +243,7 @@ impl Inner {
             match heard {
                 Heard::Line(line) => _ = Event::read(&line).map(|e| pending.add(e.kind)),
                 Heard::Nothing => {}
+                Heard::End(end) if end.code == TIME_IS_UP => return Ok(Over::Again),
                 Heard::End(end) => {
                     let said = end.stderr.as_str();
                     let never = said.contains("not enabled for this account") || said.contains("unknown command");

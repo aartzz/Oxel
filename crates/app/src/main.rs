@@ -157,6 +157,12 @@ fn main() {
         let changes = settings.changes();
         let shared = Hub::install(store, engine, settings, cx);
         shared.update(cx, |hub, _| hub.scratch = scratch);
+        let engine = shared.read(cx).engine.clone();
+        cx.on_app_quit(move |_| {
+            engine.stop_live();
+            async {}
+        })
+        .detach();
         follow_settings(&shared, cx);
         cx.subscribe(&shared, |hub, _: &SettingsChanged, cx| follow_settings(&hub, cx)).detach();
         cx.spawn(async move |cx| {
