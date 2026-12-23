@@ -184,6 +184,18 @@ fn issue_draft_key(account: u64, repo: &str) -> String {
     format!("new-issue:{account}:{repo}")
 }
 
+/// Puts a line of text, such as a link to code, into the issue the user will write next.
+pub(crate) fn add_to_issue_draft(account: u64, repo: &str, text: &str, cx: &App) {
+    let (store, key) = (&hub(cx).read(cx).store, issue_draft_key(account, repo));
+    let mut draft: IssueDraft = store.setting(&key).ok().flatten().unwrap_or_default();
+    if !draft.body.is_empty() {
+        draft.body = format!("{}\n\n", draft.body.trim_end());
+    }
+    draft.body.push_str(text);
+    draft.body.push('\n');
+    let _ = store.set_setting(&key, &draft);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IssuePicker {
     Assignees,

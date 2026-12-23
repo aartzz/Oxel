@@ -2,16 +2,20 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use github::{code::CommitFull, models::Repository};
+use github::{
+    code::{CommitChecks, CommitFull, CommitVerification, CommitVerificationRow, parse_commit_checks},
+    lists::CheckState,
+    models::Repository,
+};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{ActiveLook, Button, Octicon, color, time};
 
-use super::{FRESH, Next, Previous, Refresh, max_age_for, short_sha, state_box};
+use super::{FRESH, Next, Previous, Refresh, commit_marks, max_age_for, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{author, gutter, heading, hstack, line_counts, tag, vstack},
+    bits::{author, gutter, heading, hstack, line_counts, vstack},
     hub,
     patch::PatchList,
 };
@@ -23,6 +27,9 @@ pub struct CommitPage {
     keys: HashSet<String>,
     repo_info: Option<Repository>,
     commit: Option<CommitFull>,
+    checks: Option<CommitChecks>,
+    verification: Option<CommitVerification>,
+    open_sig: bool,
     patches: Entity<PatchList>,
     focus: FocusHandle,
 }
@@ -52,6 +59,9 @@ impl CommitPage {
             keys: HashSet::new(),
             repo_info: None,
             commit: None,
+            checks: None,
+            verification: None,
+            open_sig: false,
             patches,
             focus: cx.focus_handle(),
         };
@@ -68,6 +78,10 @@ impl CommitPage {
     fn ask(&mut self, max_age: u64, cx: &App) {
         self.want(wants::repository(&self.repo), FRESH, cx);
         self.want(wants::commit(&self.repo, &self.sha), max_age, cx);
+        let full_sha = self.commit.as_ref().map_or(self.sha.as_str(), |c| c.sha.as_str());
+        if wants::is_full_sha(full_sha) {
+            self.want(wants::commit_checks(&self.repo, &[full_sha.to_string()]), max_age.min(FRESH), cx);
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -78,13 +92,39 @@ impl CommitPage {
         let key = wants::commit(&self.repo, &self.sha).key();
         if let Ok(Some(commit)) = store.page_as::<CommitFull>(self.account, &key) {
             let files = commit.files.clone();
+            self.verification = store
+                .page_as::<CommitVerificationRow>(self.account, &key)
+                .ok()
+                .flatten()
+                .and_then(CommitVerificationRow::into_verification)
+                .or_else(|| {
+                    commit.commit.verification.as_ref().map(|v| CommitVerification {
+                        verified: v.verified,
+                        reason: v.reason.clone(),
+                        signature: None,
+                        verified_at: None,
+                    })
+                });
             self.commit = Some(commit);
             self.patches.update(cx, |p, cx| p.set_files(files, cx));
+        }
+        let full_sha = self.commit.as_ref().map_or(self.sha.as_str(), |c| c.sha.as_str()).to_string();
+        if wants::is_full_sha(&full_sha) {
+            let want = wants::commit_checks(&self.repo, std::slice::from_ref(&full_sha));
+            let checks_key = want.key();
+            if let Ok(Some(val)) = store.page_as::<serde_json::Value>(self.account, &checks_key) {
+                self.checks = parse_commit_checks(&val, 1).remove(&full_sha);
+                if self.checks.is_some_and(|c| c.state == CheckState::Running) {
+                    self.want(want, FRESH, cx);
+                }
+            } else if !self.keys.contains(&checks_key) {
+                self.want(want, FRESH, cx);
+            }
         }
         cx.notify();
     }
 
-    fn summary_card(&self, commit: &CommitFull, window: &Window, cx: &App) -> impl IntoElement {
+    fn summary_card(&self, commit: &CommitFull, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let account = self.account;
         let who = commit
@@ -95,7 +135,24 @@ impl CommitPage {
             .unwrap_or_default();
         let pic = commit.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
         let when = commit.commit.committer.as_ref().map(|a| time::ago(&a.date, time::now())).unwrap_or_default();
-        let verified = commit.commit.verification.as_ref().is_some_and(|v| v.verified);
+        let sig_badge = self.verification.as_ref().and_then(|v| {
+            commit_marks::signature_badge(
+                "commit-summary-sig",
+                v,
+                self.open_sig,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.open_sig = !this.open_sig;
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.open_sig = false;
+                    cx.notify();
+                }),
+                cx,
+            )
+        });
+        let checks = self.checks.map(|ch| commit_marks::checks_badge("commit-summary-checks", ch, cx));
         let browse_route = Route::Code { repo: self.repo.clone(), rev: commit.sha.clone(), path: String::new() };
         let sha_copy = commit.sha.clone();
         let stats = commit.stats.as_ref();
@@ -154,7 +211,8 @@ impl CommitPage {
                     .child(avatar(account, &pic, 20., cx))
                     .child(author(account, commit.author.as_ref(), &who))
                     .child(format!("committed {when}"))
-                    .when(verified, |d| d.child(tag("Verified", p.fg_success, p.border_success_muted)))
+                    .children(sig_badge)
+                    .children(checks)
                     .child(div().flex_1())
                     .when(!parents.is_empty(), |d| d.child(hstack(4.).child("parent").children(parents)))
                     .child(

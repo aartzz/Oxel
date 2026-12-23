@@ -3,7 +3,7 @@
 mod actions;
 mod board;
 pub(crate) mod cells;
-mod dates;
+pub(crate) mod dates;
 mod draft;
 pub(crate) mod edit;
 mod fields;

@@ -509,6 +509,9 @@ pub fn build_code() -> DemoCode {
     }
 }
 
+const DEMO_SYMLINKS: &[&str] = &["docs/latest.md"];
+const DEMO_SUBMODULES: &[(&str, &str)] = &[("vendor/telemetry", SHA_PREV), ("vendor/orbit-math", SHA_OLD)];
+
 pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&str>) -> Option<(u16, Value)> {
     let want_html = accept.is_some_and(|a| a.contains("html+json"));
     let want_raw = accept.is_some_and(|a| a.contains("raw+json"));
@@ -569,12 +572,39 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                     cur.push_str(part);
                     dirs.insert(cur.clone());
                 }
+                let mode = if DEMO_SYMLINKS.contains(&&**path) {
+                    "120000"
+                } else if super::files::PROGRAMS.contains(&&**path) {
+                    "100755"
+                } else {
+                    "100644"
+                };
                 entries.push(json!({
                     "path": path,
-                    "mode": if super::files::PROGRAMS.contains(&&**path) { "100755" } else { "100644" },
+                    "mode": mode,
                     "type": "blob",
-                    "sha": SHA_HEAD,
+                    "sha": super::samples::bytes(path).map_or_else(
+                        || blob_sha(content),
+                        |bytes| blob_sha(&String::from_utf8_lossy(bytes)),
+                    ),
                     "size": super::samples::bytes(path).map_or(content.len(), <[u8]>::len),
+                }));
+            }
+            for &(sub_path, sub_sha) in DEMO_SUBMODULES {
+                let mut cur = String::new();
+                let parts: Vec<&str> = sub_path.split('/').collect();
+                for part in parts.iter().take(parts.len().saturating_sub(1)) {
+                    if !cur.is_empty() {
+                        cur.push('/');
+                    }
+                    cur.push_str(part);
+                    dirs.insert(cur.clone());
+                }
+                entries.push(json!({
+                    "path": sub_path,
+                    "mode": "160000",
+                    "type": "commit",
+                    "sha": sub_sha,
                 }));
             }
             for dir in dirs {
@@ -641,12 +671,37 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                 };
                 if seen.insert(name.clone()) {
                     let full = if prefix.is_empty() { name.clone() } else { format!("{prefix}{name}") };
+                    let kind = if is_dir {
+                        "dir"
+                    } else if DEMO_SYMLINKS.contains(&full.as_str()) {
+                        "symlink"
+                    } else {
+                        "file"
+                    };
                     items.push(json!({
                         "name": name,
                         "path": full,
                         "sha": SHA_HEAD,
                         "size": if is_dir { 0 } else { content.len() },
-                        "type": if is_dir { "dir" } else { "file" },
+                        "type": kind,
+                        "html_url": format!("https://github.com/acme/rocket/tree/main/{full}"),
+                    }));
+                }
+            }
+            for &(sub_path, sub_sha) in DEMO_SUBMODULES {
+                let Some(rem) = sub_path.strip_prefix(&prefix) else { continue };
+                let (name, is_dir) = match rem.split_once('/') {
+                    Some((d, _)) => (d.to_string(), true),
+                    None => (rem.to_string(), false),
+                };
+                if seen.insert(name.clone()) {
+                    let full = if prefix.is_empty() { name.clone() } else { format!("{prefix}{name}") };
+                    items.push(json!({
+                        "name": name,
+                        "path": full,
+                        "sha": if is_dir { SHA_PREV } else { sub_sha },
+                        "size": 0,
+                        "type": if is_dir { "dir" } else { "submodule" },
                         "html_url": format!("https://github.com/acme/rocket/tree/main/{full}"),
                     }));
                 }
@@ -755,14 +810,68 @@ pub fn handle_graphql(code: &DemoCode, query: &str, vars: &Value) -> Option<(u16
         }
         return Some((200, json!({"data": {"repository": {"object": Value::Object(obj)}}})));
     }
+    if query.contains("SymlinkTargets") {
+        let mut repo = serde_json::Map::new();
+        for i in 0..60 {
+            let Some(expr) = vars.get(format!("e{i}")).and_then(Value::as_str) else { break };
+            let path = expr.split_once(':').map_or(expr, |(_, p)| p);
+            let node = code.files.get(path).map_or(Value::Null, |text| json!({"text": text}));
+            repo.insert(format!("l{i}"), node);
+        }
+        return Some((200, json!({"data": {"repository": Value::Object(repo)}})));
+    }
     if query.contains("CommitCount") {
         let count = code.commits.len();
         return Some((200, json!({"data": {"repository": {"object": {"history": {"totalCount": count}}}}})));
+    }
+    if query.contains("CommitChecks") {
+        let mut repo = serde_json::Map::new();
+        for i in 0..30 {
+            let Some(sha) = vars.get(format!("s{i}")).and_then(Value::as_str) else { break };
+            let rollup = match sha {
+                SHA_HEAD => json!({
+                    "state": "SUCCESS",
+                    "contexts": {
+                        "totalCount": 4,
+                        "checkRunCountsByState": [{"state": "SUCCESS", "count": 4}],
+                        "statusContextCountsByState": []
+                    }
+                }),
+                SHA_PREV => json!({
+                    "state": "FAILURE",
+                    "contexts": {
+                        "totalCount": 4,
+                        "checkRunCountsByState": [
+                            {"state": "SUCCESS", "count": 3},
+                            {"state": "FAILURE", "count": 1}
+                        ],
+                        "statusContextCountsByState": []
+                    }
+                }),
+                SHA_OLD => json!({
+                    "state": "PENDING",
+                    "contexts": {
+                        "totalCount": 3,
+                        "checkRunCountsByState": [
+                            {"state": "SUCCESS", "count": 2},
+                            {"state": "IN_PROGRESS", "count": 1}
+                        ],
+                        "statusContextCountsByState": []
+                    }
+                }),
+                _ => Value::Null,
+            };
+            repo.insert(format!("c{i}"), json!({"oid": sha, "statusCheckRollup": rollup}));
+        }
+        return Some((200, json!({"data": {"repository": Value::Object(repo)}})));
     }
     if query.contains("RepoBranches") {
         let owner = vars["owner"].as_str().unwrap_or("acme");
         let name = vars["name"].as_str().unwrap_or("rocket");
         let repo = format!("{owner}/{name}");
+        let list = code.branches.get(&repo).map(Vec::as_slice).unwrap_or(&[]);
+        let main = list.iter().find(|b| b.name == "main").or(list.first());
+        let default = main.map_or("main", |b| b.name.as_str());
         let nodes: Vec<Value> = code
             .branches
             .get(&repo)
@@ -796,7 +905,7 @@ pub fn handle_graphql(code: &DemoCode, query: &str, vars: &Value) -> Option<(u16
             json!({
                 "data": {
                     "repository": {
-                        "defaultBranchRef": {"name": "main"},
+                        "defaultBranchRef": {"name": default},
                         "refs": {"nodes": nodes}
                     }
                 }
@@ -805,8 +914,38 @@ pub fn handle_graphql(code: &DemoCode, query: &str, vars: &Value) -> Option<(u16
     }
     if query.contains("FileBlame") {
         let path = vars["path"].as_str().unwrap_or("");
+        let expr = vars["expr"].as_str().unwrap_or("");
         let total = code.files.get(path).map_or(20, |s| s.lines().count().max(1));
         let mid = (total / 2).max(1);
+        let second = if expr == SHA_PREV {
+            json!({
+                "startingLine": (mid + 1).min(total),
+                "endingLine": total,
+                "age": 5,
+                "commit": {
+                    "oid": SHA_PREV,
+                    "abbreviatedOid": &SHA_PREV[..7],
+                    "messageHeadline": "Add 3,000-line atmospheric pressure lookup table",
+                    "committedDate": hours_ago(5),
+                    "author": {"name": "Ada Lin", "avatarUrl": "", "user": {"login": "ada", "avatarUrl": ""}},
+                    "parents": {"nodes": [{"oid": SHA_OLD}]}
+                }
+            })
+        } else {
+            json!({
+                "startingLine": (mid + 1).min(total),
+                "endingLine": total,
+                "age": 8,
+                "commit": {
+                    "oid": SHA_HEAD,
+                    "abbreviatedOid": &SHA_HEAD[..7],
+                    "messageHeadline": "Tighten PID derivative guard and refresh docs",
+                    "committedDate": mins_ago(25),
+                    "author": {"name": "Mona Dev", "avatarUrl": "", "user": {"login": "mona-dev", "avatarUrl": ""}},
+                    "parents": {"nodes": [{"oid": SHA_PREV}]}
+                }
+            })
+        };
         let ranges = vec![
             json!({
                 "startingLine": 1,
@@ -821,19 +960,7 @@ pub fn handle_graphql(code: &DemoCode, query: &str, vars: &Value) -> Option<(u16
                     "parents": {"nodes": []}
                 }
             }),
-            json!({
-                "startingLine": (mid + 1).min(total),
-                "endingLine": total,
-                "age": 8,
-                "commit": {
-                    "oid": SHA_HEAD,
-                    "abbreviatedOid": &SHA_HEAD[..7],
-                    "messageHeadline": "Tighten PID derivative guard and refresh docs",
-                    "committedDate": mins_ago(25),
-                    "author": {"name": "Mona Dev", "avatarUrl": "", "user": {"login": "mona-dev", "avatarUrl": ""}},
-                    "parents": {"nodes": [{"oid": SHA_PREV}]}
-                }
-            }),
+            second,
         ];
         return Some((200, json!({"data": {"repository": {"object": {"blame": {"ranges": ranges}}}}})));
     }

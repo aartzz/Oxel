@@ -811,3 +811,27 @@ fn a_push_after_rewriting_is_told_apart_from_missing_commits() {
         repo.fetch("origin", &mut |_| {}).unwrap();
     }
 }
+
+#[test]
+fn a_clone_follows_a_branch_with_a_new_name() {
+    let bare = init_bare_remote();
+    let (dir, repo) = init_repo();
+    git_cmd(dir.path(), &["remote", "add", "origin", bare.path().to_str().unwrap()]);
+    write_file(dir.path(), "a.txt", "one\n");
+    repo.stage_all().unwrap();
+    repo.commit(&commit_opts("c1")).unwrap();
+    git_cmd(dir.path(), &["push", "-u", "origin", "main"]);
+    write_file(dir.path(), "a.txt", "not committed\n");
+
+    // Before the remote has the new name, nothing changes.
+    assert!(repo.follow_rename("origin", "main", "trunk").is_err());
+    assert_eq!(git_cmd(dir.path(), &["branch", "--show-current"]), "main");
+
+    git_cmd(bare.path(), &["branch", "-m", "main", "trunk"]);
+    repo.follow_rename("origin", "main", "trunk").unwrap();
+    assert_eq!(git_cmd(dir.path(), &["branch", "--show-current"]), "trunk");
+    assert_eq!(git_cmd(dir.path(), &["rev-parse", "--abbrev-ref", "trunk@{upstream}"]), "origin/trunk");
+    assert_eq!(git_cmd(dir.path(), &["rev-parse", "--abbrev-ref", "origin/HEAD"]), "origin/trunk");
+    assert_eq!(git_cmd(dir.path(), &["branch", "--list", "main"]), "");
+    assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "not committed\n");
+}

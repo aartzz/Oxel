@@ -214,6 +214,31 @@ impl Wanted {
             digest: None,
         }
     }
+
+    /// Everything at a branch, tag or commit. `rev` may be empty for the default branch, which `shown` names.
+    pub fn zip(repo: &str, rev: &str, shown: &str) -> Self {
+        let at = if rev.is_empty() { String::new() } else { format!("/{}", encode_path(rev)) };
+        Self {
+            repo: repo.into(),
+            tag: format!("at:{rev}:"),
+            name: format!("{}-{shown}.zip", repo.rsplit('/').next().unwrap_or(repo)),
+            size: 0,
+            path: format!("/repos/{repo}/zipball{at}"),
+            digest: None,
+        }
+    }
+
+    /// One file of the code, by the id of its content.
+    pub fn blob(repo: &str, rev: &str, file: &str, sha: &str, size: u64) -> Self {
+        Self {
+            repo: repo.into(),
+            tag: format!("at:{rev}:{file}"),
+            name: file.rsplit('/').next().unwrap_or(file).into(),
+            size,
+            path: format!("/repos/{repo}/git/blobs/{sha}"),
+            digest: None,
+        }
+    }
 }
 
 /// The name GitHub gives an uploaded file: signs it doesn't like become dots.

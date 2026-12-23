@@ -57,9 +57,11 @@ pub fn on_the_way(cx: &App) -> Option<impl IntoElement + use<>> {
     let icon = if first.is_upload() { Octicon::Upload } else { Octicon::Download };
     let label = if open.len() == 1 { far } else { format!("{} files, {far}", open.len()) };
     let repo = first.repo.clone();
-    let route = match first.tag.strip_prefix("run:").and_then(|id| id.parse().ok()) {
-        Some(id) => Route::Run { repo, id, attempt: None, job: None },
-        None => Route::Release { repo, tag: first.tag.clone() },
+    let code = first.tag.strip_prefix("at:").and_then(|at| at.split_once(':'));
+    let route = match (code, first.tag.strip_prefix("run:").and_then(|id| id.parse().ok())) {
+        (Some((rev, path)), _) => Route::Code { repo, rev: rev.into(), path: path.into() },
+        (_, Some(id)) => Route::Run { repo, id, attempt: None, job: None },
+        _ => Route::Release { repo, tag: first.tag.clone() },
     };
     let account = first.account;
     let button = Button::new("on-the-way").small().icon(icon).label(label).tooltip(first.name.clone());

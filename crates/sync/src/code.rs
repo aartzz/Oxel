@@ -10,6 +10,12 @@ pub const MAX_BLOB_BYTES: usize = 1_048_576;
 /// Maximum folder entries queried in one GraphQL last-commit batch.
 pub const MAX_FOLDER_COMMITS: usize = 60;
 
+/// Maximum symlinks queried in one GraphQL target batch.
+pub const MAX_SYMLINK_TARGETS: usize = 60;
+
+/// Maximum commits queried in one GraphQL status-check rollup batch.
+pub const MAX_COMMIT_CHECKS: usize = 30;
+
 /// True when `rev` is a full 40-character hex commit SHA (immutable, never needs refreshing).
 pub fn is_full_sha(rev: &str) -> bool {
     rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
@@ -96,6 +102,26 @@ pub fn folder_commits(repo: &str, rev: &str, paths: &[String]) -> Want {
     Want::Graph { name: "FolderCommits".into(), query, variables: serde_json::Value::Object(vars).to_string() }
 }
 
+/// Target paths for up to 60 symlinks in one GraphQL query using aliased `object(expression: "rev:path")`.
+pub fn symlink_targets(repo: &str, rev: &str, paths: &[String]) -> Want {
+    let (owner, name) = split_repo(repo);
+    let rev = if rev.is_empty() { "HEAD" } else { rev };
+    let capped: Vec<&String> = paths.iter().take(MAX_SYMLINK_TARGETS).collect();
+    let mut vars = serde_json::Map::new();
+    vars.insert("owner".into(), serde_json::json!(owner));
+    vars.insert("name".into(), serde_json::json!(name));
+
+    let mut decls = String::from("$owner:String!,$name:String!");
+    let mut fields = String::new();
+    for (i, path) in capped.iter().enumerate() {
+        vars.insert(format!("e{i}"), serde_json::json!(format!("{rev}:{path}")));
+        decls.push_str(&format!(",$e{i}:String!"));
+        fields.push_str(&format!("l{i}:object(expression:$e{i}){{... on Blob{{text}}}}"));
+    }
+    let query = format!("query SymlinkTargets({decls}){{repository(owner:$owner,name:$name){{{fields}}}}}");
+    Want::Graph { name: "SymlinkTargets".into(), query, variables: serde_json::Value::Object(vars).to_string() }
+}
+
 const COMMIT_COUNT_GQL: &str = "\
 query CommitCount($owner: String!, $name: String!, $expr: String!) {
   repository(owner: $owner, name: $name) {
@@ -111,6 +137,27 @@ pub fn commit_count(repo: &str, rev: &str) -> Want {
     Want::Graph { name: "CommitCount".into(), query: COMMIT_COUNT_GQL.into(), variables }
 }
 
+/// Status check rollups for up to 30 full commit SHAs in one GraphQL query using aliased `object(oid: ...)`.
+pub fn commit_checks(repo: &str, shas: &[String]) -> Want {
+    let (owner, name) = split_repo(repo);
+    let capped: Vec<&String> = shas.iter().filter(|s| is_full_sha(s)).take(MAX_COMMIT_CHECKS).collect();
+    let mut vars = serde_json::Map::new();
+    vars.insert("owner".into(), serde_json::json!(owner));
+    vars.insert("name".into(), serde_json::json!(name));
+
+    let mut decls = String::from("$owner:String!,$name:String!");
+    let mut fields = String::new();
+    for (i, sha) in capped.iter().enumerate() {
+        vars.insert(format!("s{i}"), serde_json::json!(sha));
+        decls.push_str(&format!(",$s{i}:GitObjectID!"));
+        fields.push_str(&format!(
+            "c{i}:object(oid:$s{i}){{... on Commit{{oid statusCheckRollup{{state contexts(first:1){{totalCount checkRunCountsByState{{state count}} statusContextCountsByState{{state count}}}}}}}}}}"
+        ));
+    }
+    let query = format!("query CommitChecks({decls}){{repository(owner:$owner,name:$name){{{fields}}}}}");
+    Want::Graph { name: "CommitChecks".into(), query, variables: serde_json::Value::Object(vars).to_string() }
+}
+
 /// Paged commits list, optionally filtered by `rev` and `path`.
 pub fn commits(repo: &str, rev: &str, path: &str, page: u64) -> Want {
     let mut url = format!("/repos/{repo}/commits?per_page=30&page={page}");
@@ -119,6 +166,27 @@ pub fn commits(repo: &str, rev: &str, path: &str, page: u64) -> Want {
     }
     if !path.is_empty() {
         url.push_str(&format!("&path={}", encode(path)));
+    }
+    Want::One(url)
+}
+
+/// Which commits a list shows. Empty texts leave it open.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CommitFilter {
+    /// A login, or the email address of a commit.
+    pub author: String,
+    /// The first day, such as `2026-12-01`.
+    pub since: String,
+}
+
+/// Paged commits list with a filter. Without one it's the same as `commits`.
+pub fn commits_by(repo: &str, rev: &str, path: &str, page: u64, filter: &CommitFilter) -> Want {
+    let Want::One(mut url) = commits(repo, rev, path, page) else { unreachable!("a list of commits is one page") };
+    if !filter.author.is_empty() {
+        url.push_str(&format!("&author={}", encode(&filter.author)));
+    }
+    if !filter.since.is_empty() {
+        url.push_str(&format!("&since={}T00:00:00Z", filter.since));
     }
     Want::One(url)
 }
@@ -163,6 +231,18 @@ pub fn branches(repo: &str, default_branch: &str) -> Want {
     let base = if default_branch.is_empty() { "HEAD" } else { default_branch };
     let variables = serde_json::json!({ "owner": owner, "name": name, "base": base }).to_string();
     Want::Graph { name: "RepoBranches".into(), query: BRANCHES_GQL.into(), variables }
+}
+
+pub const PEOPLE_PER_PAGE: usize = 60;
+
+/// Who starred a repository, the first ones first.
+pub fn stargazers(repo: &str, page: u64) -> Want {
+    Want::One(format!("/repos/{repo}/stargazers?per_page={PEOPLE_PER_PAGE}&page={page}"))
+}
+
+/// Who watches a repository. GitHub calls them subscribers here.
+pub fn watchers(repo: &str, page: u64) -> Want {
+    Want::One(format!("/repos/{repo}/subscribers?per_page={PEOPLE_PER_PAGE}&page={page}"))
 }
 
 pub fn tags(repo: &str) -> Want {
@@ -213,6 +293,16 @@ pub fn languages(repo: &str) -> Want {
     Want::One(format!("/repos/{repo}/languages"))
 }
 
+/// Who contributed to a repository, most commits first (one page of up to 100).
+pub fn contributors(repo: &str) -> Want {
+    Want::One(format!("/repos/{repo}/contributors?per_page=100"))
+}
+
+/// License summary from `GET /licenses/{key}`.
+pub fn license(key: &str) -> Want {
+    Want::One(format!("/licenses/{}", encode(key)))
+}
+
 /// Code search with text matches (GitHub API searches default branches only).
 pub fn code_search(repo: Option<&str>, query: &str, page: u64) -> Want {
     let q = match repo {
@@ -241,6 +331,15 @@ mod tests {
     }
 
     #[test]
+    fn commits_are_filtered_by_person_and_day() {
+        let none = CommitFilter::default();
+        assert_eq!(commits_by("o/r", "main", "src", 2, &none), commits("o/r", "main", "src", 2));
+        let filter = CommitFilter { author: "a b@c.d".into(), since: "2026-12-01".into() };
+        let path = "/repos/o/r/commits?per_page=30&page=1&author=a+b%40c.d&since=2026-12-01T00:00:00Z";
+        assert_eq!(commits_by("o/r", "", "", 1, &filter), Want::One(path.into()));
+    }
+
+    #[test]
     fn recognizes_full_sha() {
         assert!(is_full_sha("0123456789abcdef0123456789abcdef01234567"));
         assert!(!is_full_sha("main"));
@@ -257,6 +356,44 @@ mod tests {
                 assert!(!query.contains("e60:history"));
                 assert!(variables.contains("file_59.rs"));
                 assert!(!variables.contains("file_60.rs"));
+            }
+            _ => panic!("expected Graph"),
+        }
+    }
+
+    #[test]
+    fn symlink_targets_caps_at_60() {
+        let paths: Vec<String> = (0..75).map(|i| format!("link_{i}")).collect();
+        let want = symlink_targets("acme/rocket", "main", &paths);
+        match want {
+            Want::Graph { query, variables, .. } => {
+                assert!(query.contains("l59:object(expression:$e59)"));
+                assert!(!query.contains("l60:object"));
+                assert!(variables.contains("main:link_59"));
+                assert!(!variables.contains("main:link_60"));
+            }
+            _ => panic!("expected Graph"),
+        }
+    }
+
+    #[test]
+    fn contributors_asks_for_one_page_of_100() {
+        assert_eq!(contributors("acme/rocket"), Want::One("/repos/acme/rocket/contributors?per_page=100".into()));
+    }
+
+    #[test]
+    fn commit_checks_caps_at_30_full_shas() {
+        let mut shas: Vec<String> = (0..35).map(|i| format!("{i:040x}")).collect();
+        shas.insert(0, "not-a-sha".into());
+        let want = commit_checks("acme/rocket", &shas);
+        match want {
+            Want::Graph { name, query, variables } => {
+                assert_eq!(name, "CommitChecks");
+                assert!(query.contains("c29:object(oid:$s29)"));
+                assert!(!query.contains("c30:object"));
+                assert!(!variables.contains("not-a-sha"));
+                assert!(variables.contains(&format!("{:040x}", 29)));
+                assert!(!variables.contains(&format!("{:040x}", 30)));
             }
             _ => panic!("expected Graph"),
         }

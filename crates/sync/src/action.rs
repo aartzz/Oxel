@@ -9,7 +9,7 @@ use std::{
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use github::{
     ApiError, Client, Method,
-    editing::{GitRef, OrgIssueType},
+    editing::OrgIssueType,
     graph::PullExtraAnswer,
     models::{Issue, Label, Milestone, PullRequest, Team, User},
 };
@@ -19,9 +19,11 @@ use store::{OutboxEntry, OutboxState, Store};
 
 use crate::{
     Engine, Inner, Want,
+    about::AboutChange,
     actions::RunChange,
     agents::{self, AgentChange},
     attachments::{Attachment, SCHEME, attachments},
+    branches::{self, BranchChange},
     commit::Commit,
     editing,
     gists::GistChange,
@@ -128,6 +130,17 @@ pub enum Action {
         reviewers: Vec<String>,
         #[serde(default)]
         projects: Vec<InTo>,
+    },
+    /// A branch on GitHub. `base` is the default one.
+    Branch {
+        repo: String,
+        base: String,
+        change: BranchChange,
+    },
+    /// The description, link and topics of a repository.
+    About {
+        repo: String,
+        change: AboutChange,
     },
     /// Changes files on a branch, without a clone.
     Commit(Box<Commit>),
@@ -759,18 +772,7 @@ impl Edit {
             Self::UpdateBranch { expected_head } => {
                 rest(Method::PUT, &format!("{pull}/update-branch"), json!({ "expected_head_sha": expected_head }))
             }
-            Self::DeleteBranch { name, sha } => {
-                // A "#" in a branch name would cut the address short, and name another branch.
-                let branch = crate::code::encode_path(name);
-                let current: GitRef = client.get(&format!("/repos/{repo}/git/ref/heads/{branch}"))?;
-                if current.object.sha != *sha {
-                    return Err(ApiError::Status {
-                        status: 409,
-                        message: "branch moved since you last viewed it".into(),
-                    });
-                }
-                client.write(Method::DELETE, &format!("/repos/{repo}/git/refs/heads/{branch}"), None).map(drop)
-            }
+            Self::DeleteBranch { name, sha } => branches::delete(client, repo, name, sha),
             Self::RestoreBranch { name, sha } => rest(
                 Method::POST,
                 &format!("/repos/{repo}/git/refs"),
@@ -852,6 +854,8 @@ impl Action {
             Self::Agent { repo, change: AgentChange::Automation(change) } => change.apply(pages, repo),
             Self::Space { owner, change } => change.apply(pages, owner),
             Self::Gist { change } => change.apply(pages),
+            Self::Branch { repo, base, change } => change.apply(pages, repo, base),
+            Self::About { repo, change } => change.apply(pages, repo),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
@@ -901,6 +905,8 @@ impl Action {
             | Self::Agent { .. }
             | Self::Space { .. }
             | Self::Gist { .. }
+            | Self::Branch { .. }
+            | Self::About { .. }
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
@@ -933,6 +939,8 @@ impl Action {
             Self::Agent { repo, change: AgentChange::Automation(change) } => change.send(repo, client).map(|()| None),
             Self::Space { owner, change } => change.send(owner, client).map(|()| None),
             Self::Gist { change } => change.send(client),
+            Self::Branch { repo, change, .. } => change.send(repo, client).map(|()| None),
+            Self::About { repo, change } => change.send(repo, client).map(|()| None),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
@@ -1032,6 +1040,8 @@ impl Action {
             Self::Agent { repo, change: AgentChange::Automation(change) } => change.touches(repo),
             Self::Space { owner, change } => change.touches(owner),
             Self::Gist { change } => change.touches(),
+            Self::Branch { repo, base, change } => change.touches(repo, base),
+            Self::About { repo, .. } => vec![crate::code::repository(repo)],
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
@@ -1154,6 +1164,7 @@ impl Action {
                         | RunChange::DeleteCache { .. },
                     ..
                 }
+                | Self::Branch { change: BranchChange::Delete { .. }, .. }
                 | Self::Edit {
                     edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
                     ..
