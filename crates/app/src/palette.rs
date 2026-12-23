@@ -7,14 +7,23 @@ use views::{Route, hub};
 
 use crate::workspace::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CreateKind {
+    Issue,
+    Pull,
+}
+
 /// What picking a row does.
 enum Pick {
     Go(Route),
     Run(Box<dyn Action>),
+    ChooseRepo(CreateKind),
 }
 
 pub struct Palette {
     state: Entity<CommandState>,
+    /// When set, the palette is picking a repository to create an issue or pull request in.
+    creating: Option<CreateKind>,
     /// One list per group, in the order they are drawn.
     groups: Vec<(SharedString, Vec<(CommandItem, Pick)>)>,
 }
@@ -29,6 +38,8 @@ impl EventEmitter<PaletteEvent> for Palette {}
 
 fn actions() -> Vec<(&'static str, Octicon, Pick)> {
     vec![
+        ("New issue…", Octicon::IssueOpened, Pick::ChooseRepo(CreateKind::Issue)),
+        ("New pull request…", Octicon::GitPullRequest, Pick::ChooseRepo(CreateKind::Pull)),
         ("Go to inbox", Octicon::Inbox, Pick::Run(Box::new(GoToInbox))),
         ("My pull requests", Octicon::GitPullRequest, Pick::Go(Route::Pulls(views::MY_PULLS.into()))),
         (
@@ -74,7 +85,7 @@ fn row(icon: Octicon, tint: u32, text: SharedString, detail: SharedString) -> Co
 impl Palette {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| CommandState::new(window, cx));
-        let mut this = Self { state, groups: vec![] };
+        let mut this = Self { state, creating: None, groups: vec![] };
         this.search("", cx);
         this
     }
@@ -90,6 +101,44 @@ impl Palette {
         let hub = hub(cx).read(cx);
         let account = hub.main_account().map(|a| a.id);
         let mut groups = vec![];
+
+        if let Some(kind) = self.creating {
+            let route_for = |repo: String| match kind {
+                CreateKind::Issue => Route::NewIssue(repo),
+                CreateKind::Pull => Route::NewPull { repo, range: String::new() },
+            };
+            let icon = match kind {
+                CreateKind::Issue => Octicon::IssueOpened,
+                CreateKind::Pull => Octicon::GitPullRequest,
+            };
+            let repos = account.and_then(|a| hub.store.known_repos(a).ok()).unwrap_or_default();
+            let mut rows: Vec<_> = repos
+                .into_iter()
+                .filter(|r| fits(r))
+                .take(20)
+                .map(|r| (row(icon, p.fg_open, r.clone().into(), "".into()), Pick::Go(route_for(r))))
+                .collect();
+            let typed = text.trim();
+            if typed.split('/').count() == 2
+                && !typed.starts_with('/')
+                && !typed.ends_with('/')
+                && !rows.iter().any(|(_, pick)| matches!(pick, Pick::Go(r) if r == &route_for(typed.to_string())))
+            {
+                rows.insert(
+                    0,
+                    (
+                        row(icon, p.fg_open, typed.to_string().into(), "Repository".into()),
+                        Pick::Go(route_for(typed.to_string())),
+                    ),
+                );
+            }
+            if !rows.is_empty() {
+                groups.push(("Choose repository".into(), rows));
+            }
+            self.groups = groups;
+            cx.notify();
+            return;
+        }
 
         // An address, or `owner/repo#123`, goes straight there.
         let short = text.trim().split_once('#').and_then(|(repo, n)| {
@@ -147,13 +196,19 @@ impl Palette {
         cx.notify();
     }
 
-    fn confirm(&mut self, at: IndexPath, cx: &mut Context<Self>) {
+    fn confirm(&mut self, at: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, rows)) = self.groups.get(at.section) else { return };
         let Some((_, pick)) = rows.get(at.row) else { return };
-        cx.emit(match pick {
-            Pick::Go(route) => PaletteEvent::Go(route.clone()),
-            Pick::Run(action) => PaletteEvent::Run(action.boxed_clone()),
-        });
+        match pick {
+            Pick::Go(route) => cx.emit(PaletteEvent::Go(route.clone())),
+            Pick::Run(action) => cx.emit(PaletteEvent::Run(action.boxed_clone())),
+            Pick::ChooseRepo(kind) => {
+                self.creating = Some(*kind);
+                self.state = cx.new(|cx| CommandState::new(window, cx));
+                self.state.clone().update(cx, |s, cx| s.focus(window, cx));
+                self.search("", cx);
+            }
+        }
     }
 }
 
@@ -162,18 +217,23 @@ impl Render for Palette {
         let p = cx.palette();
         let view = cx.weak_entity();
         let (query, confirm, cancel) = (view.clone(), view.clone(), view);
+        let placeholder = match self.creating {
+            Some(CreateKind::Issue) => "Choose a repository for the new issue…",
+            Some(CreateKind::Pull) => "Choose a repository for the new pull request…",
+            None => "Search pull requests, issues, repositories and actions",
+        };
         let mut command = Command::new(&self.state)
             .filterable(false)
             .bordered(false)
-            .placeholder("Search pull requests, issues, repositories and actions")
+            .placeholder(placeholder)
             .aria_label("Command palette")
             .rounded(px(11.))
             .max_h(px(440.))
             .on_query(move |text, _, cx| {
                 let _ = query.update(cx, |this, cx| this.search(text, cx));
             })
-            .on_confirm(move |at, _, cx| {
-                let _ = confirm.update(cx, |this, cx| this.confirm(at, cx));
+            .on_confirm(move |at, window, cx| {
+                let _ = confirm.update(cx, |this, cx| this.confirm(at, window, cx));
             })
             .on_cancel(move |_, cx| {
                 let _ = cancel.update(cx, |_, cx| cx.emit(PaletteEvent::Close));

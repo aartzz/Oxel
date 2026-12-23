@@ -8,15 +8,18 @@ use std::{
 };
 
 use github::{
+    editing::{Branch, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
     graph::{PullExtraAnswer, PullExtraRepo},
-    models::{CheckRuns, CombinedStatus, Issue, Label, PullRequest, Reactions, ReviewComment, TimelineEvent, User},
+    models::{
+        CheckRuns, CombinedStatus, Issue, Label, Milestone, PullRequest, Reactions, ReviewComment, TimelineEvent, User,
+    },
 };
 use render::{
     diff::FileDiff,
     html::{Block, Inline, Span, Style, parse},
 };
 use store::{ItemState, OutboxEntry, OutboxState, Store};
-use sync::{Action, Edit, Remark, Verdict, wants};
+use sync::{Action, Edit, Remark, Verdict, editing, wants};
 use ui::Octicon;
 
 /// Which conversation, and as whom.
@@ -33,6 +36,11 @@ pub struct Model {
     pub pull: Option<PullRequest>,
     pub issue: Option<Issue>,
     pub extra: PullExtraRepo,
+    pub templates: Option<RepoTemplates>,
+    pub issue_types: Vec<OrgIssueType>,
+    pub parent_issue: Option<Issue>,
+    pub sub_issues: Vec<Issue>,
+    pub branches: Option<Vec<Branch>>,
     pub entries: Vec<Entry>,
     /// Comments on lines, in the order GitHub lists them.
     pub threads: Vec<LineThread>,
@@ -680,6 +688,11 @@ impl Model {
             model: Self {
                 pull,
                 issue: store.page_as(account, &wants::issue(repo, number).key()).ok().flatten(),
+                templates: store
+                    .page_as::<RepoTemplatesAnswer>(account, &editing::templates(repo).key())
+                    .ok()
+                    .flatten()
+                    .and_then(|a| a.repository),
                 ..Default::default()
             },
         };
@@ -694,6 +707,15 @@ impl Model {
             let lines = store.list(account, &wants::review_comments(repo, number).key()).ok().flatten();
             loader.threads(lines.unwrap_or_default());
             loader.model.checks = checks(store, account, repo, loader.model.sha());
+            loader.model.branches = store.list(account, &editing::branches(repo).key()).ok().flatten();
+        } else {
+            let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
+            loader.model.issue_types =
+                store.page_as(account, &editing::issue_types(org).key()).ok().flatten().unwrap_or_default();
+            loader.model.parent_issue =
+                store.page_as(account, &editing::parent_issue(repo, number).key()).ok().flatten();
+            loader.model.sub_issues =
+                store.list(account, &editing::sub_issues(repo, number).key()).ok().flatten().unwrap_or_default();
         }
         if let Some(post) = loader.description() {
             loader.model.entries.push(Entry::Post(post.into()));
@@ -741,6 +763,53 @@ impl Model {
             (_, Some(i)) => &i.assignees,
             _ => &[],
         }
+    }
+
+    pub fn milestone(&self) -> Option<&Milestone> {
+        self.pull.as_ref().and_then(|p| p.milestone.as_ref()).or(self.issue.as_ref().and_then(|i| i.milestone.as_ref()))
+    }
+
+    pub fn locked(&self) -> bool {
+        self.pull.as_ref().map(|p| p.locked).or(self.issue.as_ref().map(|i| i.locked)).unwrap_or(false)
+    }
+
+    /// Unique people who took part in this conversation.
+    pub fn participants(&self) -> Vec<User> {
+        let mut seen = HashSet::new();
+        let mut people = Vec::new();
+        let mut push = |user: &User| {
+            if !user.login.is_empty() && seen.insert(user.login.to_lowercase()) {
+                people.push(user.clone());
+            }
+        };
+        if let Some(author) = self.author() {
+            push(author);
+        }
+        for u in self.assignees() {
+            push(u);
+        }
+        if let Some(pull) = &self.pull {
+            for u in &pull.requested_reviewers {
+                push(u);
+            }
+        }
+        for entry in &self.entries {
+            match entry {
+                Entry::Post(p) => push(&p.user),
+                Entry::Note(n) => {
+                    if let Some(u) = &n.user {
+                        push(u);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for thread in &self.threads {
+            for post in &thread.posts {
+                push(&post.user);
+            }
+        }
+        people
     }
 
     pub fn state(&self) -> ItemState {

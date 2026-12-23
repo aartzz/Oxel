@@ -7,25 +7,26 @@ use store::{ItemState, OutboxEntry, OutboxState};
 use sync::{Edit, Remark};
 use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, Octicon, Palette, PopupMenuItem, Scrollbar,
-    Sizable, Textarea, badge, color, octicon, time,
+    Sizable, badge, color, octicon, time,
 };
 
 use super::{
-    At, Entry, NextTab, PreviousTab, Refresh, Row, Send, Tab, Target, ThreadPage,
+    At, Entry, NextTab, PickAssignees, PickLabels, PickMilestone, PickReviewers, PreviousTab, Refresh, Row, Send,
+    SubIssueMode, Tab, Target, ThreadPage,
     model::{Note, Outcome, Piece, Post, REACTIONS, Tone, short},
+    side::{PickerKind, SIDEBAR},
 };
 use crate::{
-    avatar,
+    Route, avatar,
     bits::{
         counter, diff_colors, hstack, icon_button, label_chip, line_counts, person, shown_text, strong, tag, vstack,
     },
     content::{Draw, OnFold},
-    open_link,
+    hub, open_link,
 };
 
 /// The conversation never gets wider than on github.com.
 const MAX_WIDTH: f32 = 960.;
-const SIDEBAR: f32 = 280.;
 /// Space left of the comments, for pictures.
 const GUTTER: f32 = 56.;
 /// Lines of code shown above a comment on them.
@@ -114,6 +115,7 @@ impl ThreadPage {
             Row::ThreadHead(t) => self.thread_head(t, cx),
             Row::Hunk(t) => self.hunk(t, cx),
             Row::ThreadFoot(t) => self.thread_foot(t, cx),
+            Row::SubIssues => self.sub_issues_box(cx),
             Row::Merge => div().pl(px(GUTTER)).pt(px(24.)).child(self.merge_box(cx)).into_any_element(),
             Row::Composer => self.comment_box(cx),
         };
@@ -346,7 +348,7 @@ impl ThreadPage {
     pub(super) fn editor(&self, at: At, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(writing) = &self.writing else { return div().into_any_element() };
         let (left, _) = self.place(at, width);
-        let field = vstack(8.).py(px(12.)).child(Textarea::new(&writing.text)).child(self.writing_buttons("Save", cx));
+        let field = vstack(8.).py(px(12.)).child(writing.editor.clone()).child(self.writing_buttons("Save", cx));
         let boxed = self.body_box(at, cx).child(field);
         let boxed = if matches!(at, At::Entry(_)) { boxed.border_b_1().rounded_b(px(6.)) } else { boxed };
         div().pl(px(left)).child(boxed).into_any_element()
@@ -691,10 +693,9 @@ impl ThreadPage {
             )
         });
         let body = match writing {
-            Some(writing) => vstack(8.)
-                .child(Textarea::new(&writing.text))
-                .child(self.writing_buttons("Reply", cx))
-                .children(resolve),
+            Some(writing) => {
+                vstack(8.).child(writing.editor.clone()).child(self.writing_buttons("Reply", cx)).children(resolve)
+            }
             None => hstack(8.)
                 .child(
                     div()
@@ -734,11 +735,166 @@ impl ThreadPage {
             .into_any_element()
     }
 
+    fn sub_issues_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let account = self.subject.account;
+        let editable = self.can_edit_meta(cx);
+        let subs = &self.model.sub_issues;
+        let (completed, total) = match self.model.issue.as_ref().and_then(|i| i.sub_issues_summary.as_ref()) {
+            Some(s) if s.total > 0 => (s.completed, s.total),
+            _ => {
+                let done = subs.iter().filter(|i| !i.is_open()).count() as u64;
+                (done, subs.len() as u64)
+            }
+        };
+        let pct = if total == 0 { 0.0 } else { completed as f32 / total as f32 };
+        let header = hstack(8.)
+            .px(px(14.))
+            .py(px(10.))
+            .bg(color(p.bg_muted))
+            .when(!subs.is_empty() || self.sub_issue_mode.is_some(), |d| {
+                d.border_b_1().border_color(color(p.border_muted))
+            })
+            .child(octicon(Octicon::IssueTracks, p.fg_muted))
+            .child(strong("Sub-issues"))
+            .when(total > 0, |d| {
+                d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format!("{completed} of {total}")))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(color(p.bg_neutral_muted))
+                            .overflow_hidden()
+                            .child(div().h_full().w(relative(pct)).bg(color(p.bg_done_emphasis))),
+                    )
+            })
+            .child(div().flex_1())
+            .when(editable, |d| {
+                d.child(
+                    Button::new("add-existing-sub")
+                        .ghost()
+                        .small()
+                        .label("Add existing")
+                        .on_click(cx.listener(|this, _, window, cx| this.start_add_sub_issue(false, window, cx))),
+                )
+                .child(
+                    Button::new("create-new-sub")
+                        .ghost()
+                        .small()
+                        .icon(Octicon::Plus)
+                        .label("Create sub-issue")
+                        .on_click(cx.listener(|this, _, window, cx| this.start_add_sub_issue(true, window, cx))),
+                )
+            });
+
+        let rows: Vec<AnyElement> = subs
+            .iter()
+            .enumerate()
+            .map(|(i, sub)| {
+                let state = if sub.is_open() {
+                    ItemState::Open
+                } else if sub.state_reason.as_deref() == Some("not_planned") {
+                    ItemState::NotPlanned
+                } else {
+                    ItemState::Closed
+                };
+                let (glyph, tint) = super::state_icon(false, state, p);
+                let repo = sub.repo_full_name().unwrap_or(&self.subject.repo).to_string();
+                let number = sub.number;
+                let sub_id = sub.id;
+                let label = if sub.title.is_empty() { format!("#{number}") } else { sub.title.clone() };
+                hstack(8.)
+                    .id(("sub-issue", i))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
+                    .child(octicon(glyph, tint))
+                    .child(
+                        div()
+                            .id(("sub-open", i))
+                            .role(Role::Link)
+                            .aria_label(label.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(color(p.fg_link)))
+                            .on_click(move |e, _, cx| {
+                                let route = Route::Issue { repo: repo.clone(), number };
+                                hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                            })
+                            .child(label),
+                    )
+                    .when(number > 0, |d| {
+                        d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format!("#{number}")))
+                    })
+                    .when(editable && sub_id > 0, |d| {
+                        d.child(icon_button(("rm-sub", i), Octicon::X, "Remove sub-issue", p).size(px(22.)).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.act(Edit::RemoveSubIssue { id: sub_id }, cx);
+                            }),
+                        ))
+                    })
+                    .into_any_element()
+            })
+            .collect();
+
+        let input_row = self.sub_issue_mode.as_ref().map(|mode| {
+            let (input, action_label) = match mode {
+                SubIssueMode::AddExisting(input) => (input, "Add"),
+                SubIssueMode::CreateNew(input) => (input, "Create"),
+            };
+            vstack(6.)
+                .p(px(12.))
+                .when(!rows.is_empty(), |d| d.border_t_1().border_color(color(p.border_muted)))
+                .child(
+                    hstack(8.)
+                        .child(div().flex_1().child(Input::new(input)))
+                        .child(
+                            Button::new("submit-sub")
+                                .primary()
+                                .small()
+                                .label(action_label)
+                                .on_click(cx.listener(|this, _, window, cx| this.submit_sub_issue(window, cx))),
+                        )
+                        .child(
+                            Button::new("cancel-sub")
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| this.cancel_sub_issue(window, cx))),
+                        ),
+                )
+                .children(
+                    self.sub_issue_error
+                        .as_ref()
+                        .map(|err| div().text_size(px(12.)).text_color(color(p.fg_danger)).child(err.clone())),
+                )
+        });
+
+        div()
+            .pl(px(GUTTER))
+            .pt(px(16.))
+            .child(
+                vstack(0.)
+                    .w_full()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(color(p.border_default))
+                    .bg(color(p.bg_default))
+                    .overflow_hidden()
+                    .child(header)
+                    .children(rows)
+                    .children(input_row),
+            )
+            .into_any_element()
+    }
+
     fn comment_box(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let me = self.me(cx);
         let state = self.model.state();
-        let empty = self.composer.read(cx).value().trim().is_empty();
+        let empty = self.composer.read(cx).value(cx).trim().is_empty();
         let is_pull = self.subject.is_pull;
         let can_close = self.can_change(cx) && state != ItemState::Merged;
         let open = matches!(state, ItemState::Open | ItemState::Draft);
@@ -779,7 +935,7 @@ impl ThreadPage {
                     .rounded(px(6.))
                     .border_1()
                     .border_color(color(p.border_default))
-                    .child(Textarea::new(&self.composer))
+                    .child(self.composer.clone())
                     .child(buttons),
             )
             .into_any_element()
@@ -825,10 +981,34 @@ impl ThreadPage {
                     Some(by) if pull.is_merged() => by.login.clone(),
                     _ => author,
                 };
+                let can_edit_base = pull.is_open() && self.can_change(cx);
+                let base_el: AnyElement = if can_edit_base {
+                    hstack(4.)
+                        .id("change-base-branch")
+                        .role(Role::Button)
+                        .aria_label(format!("Change base branch {}", pull.base.name))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .bg(color(p.bg_accent_muted))
+                        .text_color(color(p.fg_link))
+                        .font_family(cx.look().code_font.clone())
+                        .text_size(px(12.))
+                        .line_height(px(20.))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.85))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_picker(PickerKind::BaseBranch, window, cx)),
+                        )
+                        .child(pull.base.name.clone())
+                        .child(octicon(Octicon::TriangleDown, p.fg_link).size(px(12.)))
+                        .into_any_element()
+                } else {
+                    branch(&pull.base.name).into_any_element()
+                };
                 hstack(5.)
                     .child(strong(who))
                     .child(div().flex_none().child(format!("{verb} {commits} into")))
-                    .child(branch(&pull.base.name))
+                    .child(base_el)
                     .child("from")
                     .child(branch(pull.head.label.as_deref().unwrap_or(&pull.head.name)))
             }
@@ -871,6 +1051,28 @@ impl ThreadPage {
                     )
                 }),
         };
+        let parent_row = (!is_pull).then(|| self.model.parent_issue.as_ref()).flatten().map(|parent| {
+            let repo = parent.repo_full_name().unwrap_or(&self.subject.repo).to_string();
+            let number = parent.number;
+            let account = self.subject.account;
+            let state = if parent.is_open() { ItemState::Open } else { ItemState::Closed };
+            let (glyph, tint) = super::state_icon(false, state, p);
+            hstack(6.)
+                .id("parent-issue-link")
+                .role(Role::Link)
+                .aria_label(format!("Parent issue #{number} {}", parent.title))
+                .text_size(px(12.))
+                .text_color(color(p.fg_muted))
+                .cursor_pointer()
+                .hover(|s| s.text_color(color(p.fg_link)))
+                .on_click(move |e, _, cx| {
+                    let route = Route::Issue { repo: repo.clone(), number };
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                })
+                .child(octicon(glyph, tint).size(px(14.)))
+                .child(div().truncate().child(parent.title.clone()))
+                .child(div().flex_none().child(format!("#{number}")))
+        });
         vstack(8.)
             .flex_none()
             .px(px(24.))
@@ -878,6 +1080,7 @@ impl ThreadPage {
             .when(!is_pull, |d| d.pb(px(12.)))
             .border_b_1()
             .border_color(color(p.border_default))
+            .children(parent_row)
             .child(title)
             .child(
                 hstack(8.)
@@ -931,110 +1134,6 @@ impl ThreadPage {
             .child(tab("files", Tab::Files, Octicon::FileDiff, "Files changed", pull.map(|p| p.changed_files)))
             .child(div().flex_1())
             .children(pull.map(|pull| line_counts(pull.additions, pull.deletions, p)))
-    }
-
-    fn sidebar(&self, cx: &App) -> impl IntoElement {
-        let p = cx.palette();
-        let account = self.subject.account;
-        let section = |title: &'static str, none: &'static str, rows: Vec<AnyElement>| {
-            let empty = rows.is_empty();
-            vstack(8.)
-                .py(px(16.))
-                .border_b_1()
-                .border_color(color(p.border_muted))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(p.fg_muted))
-                        .child(title),
-                )
-                .children(rows)
-                .when(empty, |d| d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(none)))
-        };
-        let mut reviewers = vec![];
-        if let Some(extra) = &self.model.extra.pull_request {
-            for review in extra.latest_reviews.iter() {
-                let Some(author) = &review.author else { continue };
-                // Someone asked again is waiting, whatever they said before.
-                let asked = self.model.pull.as_ref().map(|p| &p.requested_reviewers);
-                if asked.is_some_and(|asked| asked.iter().any(|u| u.login == author.login)) {
-                    continue;
-                }
-                let (icon, tint) = match review.state.as_str() {
-                    "APPROVED" => (Octicon::Check, p.fg_success),
-                    "CHANGES_REQUESTED" => (Octicon::FileDiff, p.fg_danger),
-                    _ => (Octicon::Comment, p.fg_muted),
-                };
-                let user = github::models::User {
-                    login: author.login.clone(),
-                    avatar_url: author.avatar_url.clone(),
-                    ..Default::default()
-                };
-                let row = hstack(8.).child(person(account, &user, cx).flex_1()).child(octicon(icon, tint));
-                reviewers.push(row.into_any_element());
-            }
-        }
-        if let Some(pull) = &self.model.pull {
-            let waiting = || octicon(Octicon::DotFill, p.fg_attention);
-            for user in &pull.requested_reviewers {
-                reviewers
-                    .push(hstack(8.).child(person(account, user, cx).flex_1()).child(waiting()).into_any_element());
-            }
-            for team in &pull.requested_teams {
-                let name = hstack(8.).flex_1().child(octicon(Octicon::People, p.fg_muted)).child(strong(&team.name));
-                reviewers.push(hstack(8.).child(name).child(waiting()).into_any_element());
-            }
-        }
-        let assignees = self.model.assignees().iter().map(|u| person(account, u, cx).into_any_element()).collect();
-        let labels = self.model.labels();
-        let labels = match labels {
-            [] => vec![],
-            some => vec![
-                div().flex().flex_wrap().gap(px(4.)).children(some.iter().map(|l| label_chip(l, p))).into_any_element(),
-            ],
-        };
-        let milestone = self.model.pull.as_ref().and_then(|p| p.milestone.as_ref());
-        let milestone = milestone.or(self.model.issue.as_ref().and_then(|i| i.milestone.as_ref()));
-        let milestone = milestone
-            .map(|m| {
-                hstack(8.).child(octicon(Octicon::Milestone, p.fg_muted)).child(m.title.clone()).into_any_element()
-            })
-            .into_iter()
-            .collect();
-        let closes = self.model.extra.pull_request.iter().flat_map(|e| e.closing_issues_references.iter());
-        let closes: Vec<_> = closes
-            .enumerate()
-            .map(|(i, issue)| {
-                let url = format!("https://github.com/{}/issues/{}", issue.repository.name_with_owner, issue.number);
-                let (icon, tint) = match issue.state.as_str() {
-                    "OPEN" => (Octicon::IssueOpened, p.fg_open),
-                    _ => (Octicon::IssueClosed, p.fg_done),
-                };
-                hstack(8.)
-                    .id(("closes", i))
-                    .role(Role::Link)
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(color(p.fg_link)))
-                    .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
-                    .child(octicon(icon, tint))
-                    .child(div().flex_1().min_w_0().truncate().child(issue.title.clone()))
-                    .into_any_element()
-            })
-            .collect();
-        div()
-            .id("sidebar")
-            .w(px(SIDEBAR))
-            .h_full()
-            .flex_none()
-            .overflow_y_scroll()
-            .pr(px(24.))
-            .pt(px(8.))
-            .when(self.subject.is_pull, |d| d.child(section("Reviewers", "No reviews yet", reviewers)))
-            .child(section("Assignees", "No one", assignees))
-            .child(section("Labels", "None", labels))
-            .child(section("Milestone", "None", milestone))
-            .when(!closes.is_empty(), |d| d.child(section("Closes", "", closes)))
     }
 
     fn conversation(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1112,6 +1211,7 @@ impl Render for ThreadPage {
             .id("thread")
             .key_context("Thread")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1124,9 +1224,20 @@ impl Render for ThreadPage {
             .on_action(cx.listener(|this, _: &super::Leave, window, cx| this.focus.clone().focus(window, cx)))
             .on_action(cx.listener(|this, _: &super::ToggleViewed, _, cx| this.view_current(cx)))
             .on_action(cx.listener(|this, _: &super::Comment, window, cx| this.quote("", window, cx)))
+            .on_action(cx.listener(|this, _: &PickLabels, window, cx| this.open_picker(PickerKind::Labels, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &PickAssignees, window, cx| this.open_picker(PickerKind::Assignees, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PickMilestone, window, cx| this.open_picker(PickerKind::Milestone, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PickReviewers, window, cx| this.open_picker(PickerKind::Reviewers, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
             .child(self.header(cx))
             .children(refused)
             .child(body)
+            .children(self.picker_overlay())
     }
 }

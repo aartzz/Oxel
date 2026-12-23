@@ -31,6 +31,8 @@ pub struct Open {
     pub place: Place,
     /// Cmd-click: open the tab, but stay here.
     pub background: bool,
+    /// Replace the active tab in place instead of opening a new one.
+    pub replace: bool,
 }
 
 /// The settings file changed, here or in an editor.
@@ -152,7 +154,11 @@ impl Hub {
     }
 
     pub fn open(&self, account: u64, route: Route, background: bool, cx: &mut Context<Self>) {
-        cx.emit(Open { place: Place { account, route }, background });
+        cx.emit(Open { place: Place { account, route }, background, replace: false });
+    }
+
+    pub fn open_replace(&self, account: u64, route: Route, cx: &mut Context<Self>) {
+        cx.emit(Open { place: Place { account, route }, background: false, replace: true });
     }
 }
 

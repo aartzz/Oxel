@@ -430,9 +430,26 @@ impl ThreadPage {
         })
     }
 
+    /// Extracts the code of picked lines on the new side, for "Suggest a change".
+    pub(super) fn picked_suggestion(&self, lines: Lines) -> Option<String> {
+        if lines.old_side {
+            return None;
+        }
+        let file = self.files.as_ref()?.files.get(lines.file)?;
+        let (first, last) = (lines.from.min(lines.to), lines.from.max(lines.to));
+        let mut out = Vec::new();
+        for row in first..=last {
+            let Some(meta) = file.diff.rows.get(row) else { continue };
+            if meta.new.is_some() && meta.kind != RowKind::Removed {
+                out.push(file.diff.line(row));
+            }
+        }
+        (!out.is_empty()).then(|| out.join("\n"))
+    }
+
     pub(super) fn finish_line_comment(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Writing { on: Target::Lines(lines), text }) = &self.writing else { return };
-        let body = text.read(cx).value().trim().to_string();
+        let Some(Writing { on: Target::Lines(lines), editor }) = &self.writing else { return };
+        let body = editor.read(cx).value(cx).trim().to_string();
         let Some(comment) = self.line_comment(*lines, body).filter(|c| !c.body.is_empty()) else { return };
         self.writing = None;
         self.focus.clone().focus(window, cx);
@@ -884,7 +901,7 @@ impl ThreadPage {
     fn line_editor(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let Some(writing) = &self.writing else { return div().into_any_element() };
-        let empty = writing.text.read(cx).value().trim().is_empty();
+        let empty = writing.editor.read(cx).value(cx).trim().is_empty();
         let started = self.files.as_ref().is_some_and(|s| !s.drafts.is_empty());
         let buttons = hstack(8.)
             .justify_end()
@@ -913,7 +930,7 @@ impl ThreadPage {
             .border_1()
             .border_color(color(p.border_default))
             .bg(color(p.bg_default))
-            .child(Textarea::new(&writing.text))
+            .child(writing.editor.clone())
             .child(buttons);
         self.hanging(cx).child(card).into_any_element()
     }

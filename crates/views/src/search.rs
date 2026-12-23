@@ -15,6 +15,7 @@ use crate::{
     Page, Route, SettingsChanged, avatar,
     bits::{hstack, label_chip, vstack},
     hub,
+    picker::{Picker, PickerEvent, PickerItem, PickerVisual},
 };
 
 gpui_kit::actions!(search, [Next, Previous, Open, OpenBackground, FocusSearch, FocusList, Refresh]);
@@ -117,6 +118,24 @@ fn query_state(query: &str) -> Option<&'static str> {
     None
 }
 
+/// Returns the repository if `query` contains exactly one unique `repo:owner/name` qualifier.
+fn single_repo(query: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for token in query.split_whitespace() {
+        let Some(rest) = token.strip_prefix("repo:").or_else(|| token.strip_prefix("REPO:")) else { continue };
+        let trimmed = rest.trim_matches('"');
+        if trimmed.split('/').count() != 2 || trimmed.starts_with('/') || trimmed.ends_with('/') {
+            return None;
+        }
+        match &found {
+            None => found = Some(trimmed.to_string()),
+            Some(prev) if prev.eq_ignore_ascii_case(trimmed) => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
 /// Repository `"owner/name"` from a GitHub API `repository_url`.
 fn repo_of(repository_url: &str) -> &str {
     repository_url.split_once("/repos/").map_or("", |(_, rest)| rest.trim_end_matches('/'))
@@ -199,6 +218,7 @@ pub struct SearchView {
     keys: Vec<String>,
     selected: Option<usize>,
     scroll: UniformListScrollHandle,
+    repo_picker: Option<Entity<Picker>>,
     focus: FocusHandle,
 }
 
@@ -241,6 +261,7 @@ impl SearchView {
             keys: Vec::new(),
             selected: None,
             scroll: UniformListScrollHandle::new(),
+            repo_picker: None,
             focus: cx.focus_handle(),
         };
         this.reset_keys();
@@ -461,6 +482,42 @@ impl SearchView {
         })
     }
 
+    fn open_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(repo) = single_repo(&self.query) {
+            let route = if self.pulls { Route::NewPull { repo, range: String::new() } } else { Route::NewIssue(repo) };
+            let account = self.account;
+            hub(cx).clone().update(cx, |h, cx| h.open(account, route, false, cx));
+            return;
+        }
+        if self.repo_picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let repos = hub(cx).read(cx).store.known_repos(self.account).unwrap_or_default();
+        let items: Vec<PickerItem> = repos
+            .into_iter()
+            .map(|r| PickerItem { id: r.clone(), title: r, detail: None, visual: PickerVisual::Icon(Octicon::Repo) })
+            .collect();
+        let title = if self.pulls { "New pull request in…" } else { "New issue in…" };
+        let picker = cx.new(|cx| Picker::new(title, "Filter repositories", false, items, vec![], window, cx));
+        let pulls = self.pulls;
+        let account = self.account;
+        cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| {
+            this.repo_picker = None;
+            if let PickerEvent::Close(chosen) = event
+                && let Some(repo) = chosen.first().cloned()
+            {
+                let route = if pulls { Route::NewPull { repo, range: String::new() } } else { Route::NewIssue(repo) };
+                hub(cx).clone().update(cx, |h, cx| h.open(account, route, false, cx));
+            }
+            this.focus.clone().focus(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.repo_picker = Some(picker);
+        cx.notify();
+    }
+
     fn search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let current_sort = self.sort;
@@ -492,6 +549,12 @@ impl SearchView {
                 ),
             )
             .child(sort_menu)
+            .child(
+                Button::new("search-new-item")
+                    .primary()
+                    .label(if self.pulls { "New pull request" } else { "New issue" })
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new(window, cx))),
+            )
     }
 
     fn box_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -729,10 +792,14 @@ impl Page for SearchView {
 impl Render for SearchView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
+        let picker_overlay = self.repo_picker.as_ref().map(|picker| {
+            deferred(div().absolute().top(px(96.)).right(px(16.)).child(picker.clone())).with_priority(2)
+        });
         div()
             .id("search")
             .key_context("Search")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .bg(color(p.bg_default))
             .p(px(16.))
@@ -776,6 +843,7 @@ impl Render for SearchView {
                     .child(self.box_header(cx))
                     .child(self.body(cx)),
             )
+            .children(picker_overlay)
     }
 }
 
@@ -797,6 +865,14 @@ mod tests {
         assert_eq!(query_state("is:open author:@me"), Some("open"));
         assert_eq!(query_state("state:closed author:@me"), Some("closed"));
         assert_eq!(query_state("author:@me"), None);
+    }
+
+    #[test]
+    fn extracts_single_repo_from_query() {
+        assert_eq!(single_repo("repo:acme/oxel is:open"), Some("acme/oxel".into()));
+        assert_eq!(single_repo("is:open author:@me"), None);
+        assert_eq!(single_repo("repo:acme/a repo:acme/b"), None);
+        assert_eq!(single_repo("repo:acme/a repo:acme/a"), Some("acme/a".into()));
     }
 
     #[test]

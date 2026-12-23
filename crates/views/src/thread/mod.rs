@@ -6,6 +6,7 @@ mod draw;
 mod files;
 mod merge;
 mod model;
+pub(crate) mod side;
 
 use std::{
     collections::HashSet,
@@ -13,17 +14,39 @@ use std::{
     time::{Duration, Instant},
 };
 
-use github::models::User;
+use github::models::{Issue, User};
 use gpui_kit::{prelude::*, *};
 use store::{Change, ItemState, OutboxEntry};
-use sync::{Action, Edit, Priority, Remark, Want, wants};
+use sync::{Action, Created, Edit, Priority, Remark, Want, editing, wants};
 use ui::{ActiveLook, InputEvent, InputState, Octicon, TextareaState};
 
-use crate::{Page, Route, SettingsChanged, content::Fold, hub};
+use crate::{
+    Page, Route, SettingsChanged,
+    editor::{EditorEvent, MarkdownEditor},
+    hub,
+};
 use files::{Files, Lines};
 use model::{Entry, Model, Post, Subject};
+use side::ActivePicker;
 
-gpui_kit::actions!(thread, [Refresh, NextTab, PreviousTab, Comment, Send, NextFile, PreviousFile, ToggleViewed, Leave]);
+gpui_kit::actions!(
+    thread,
+    [
+        Refresh,
+        NextTab,
+        PreviousTab,
+        Comment,
+        Send,
+        NextFile,
+        PreviousFile,
+        ToggleViewed,
+        Leave,
+        PickLabels,
+        PickAssignees,
+        PickMilestone,
+        PickReviewers
+    ]
+);
 
 pub fn bind_keys(cx: &mut App) {
     let page = Some("Thread");
@@ -36,10 +59,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("j", NextFile, reading),
         KeyBinding::new("k", PreviousFile, reading),
         KeyBinding::new("v", ToggleViewed, reading),
+        KeyBinding::new("l", PickLabels, reading),
+        KeyBinding::new("a", PickAssignees, reading),
+        KeyBinding::new("m", PickMilestone, reading),
+        KeyBinding::new("q", PickReviewers, reading),
         KeyBinding::new("cmd-enter", Send, page),
         KeyBinding::new("escape", Leave, Some("Thread > Input")),
     ]);
 }
+
+use crate::content::Fold;
 
 /// Saved answers younger than this are shown without asking again.
 const FRESH: u64 = 15;
@@ -73,6 +102,7 @@ enum Row {
     ThreadHead(usize),
     Hunk(usize),
     ThreadFoot(usize),
+    SubIssues,
     Merge,
     Composer,
 }
@@ -80,7 +110,13 @@ enum Row {
 /// Where something is being typed.
 struct Writing {
     on: Target,
-    text: Entity<TextareaState>,
+    editor: Entity<MarkdownEditor>,
+}
+
+/// Inline input open inside the sub-issues card.
+enum SubIssueMode {
+    AddExisting(Entity<InputState>),
+    CreateNew(Entity<InputState>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,12 +148,20 @@ pub struct ThreadPage {
     /// Resolved threads the user opened, by their first comment.
     unfolded: HashSet<u64>,
     checks_shown: bool,
-    composer: Entity<TextareaState>,
+    composer: Entity<MarkdownEditor>,
     writing: Option<Writing>,
     new_title: Option<Entity<InputState>>,
     merge_form: Option<MergeForm>,
     /// Chosen in the menu next to the merge button.
     merge_method: Option<String>,
+    picker: Option<ActivePicker>,
+    subscribed_override: Option<bool>,
+    sub_issue_mode: Option<SubIssueMode>,
+    /// Existing issue `(repo, number)` waiting to be fetched so we can send `Edit::AddSubIssue { id }`.
+    pending_sub_issue: Option<(String, u64)>,
+    /// Outbox id of a newly created sub-issue waiting for `created:<id>`.
+    creating_sub_issue: Option<u64>,
+    sub_issue_error: Option<String>,
     files: Option<Files>,
     focus: FocusHandle,
     /// When this was last on screen.
@@ -144,9 +188,14 @@ impl ThreadPage {
                     this.load_files(cx);
                 } else {
                     this.reload(cx);
+                    this.refresh_picker(cx);
+                    this.resolve_pending_sub_issue(cx);
                 }
             }
-            Change::Outbox(account) if *account == this.subject.account => this.reload(cx),
+            Change::Outbox(account) if *account == this.subject.account => {
+                this.check_created_sub_issue(cx);
+                this.reload(cx);
+            }
             Change::Image(_) => {
                 this.list.remeasure();
                 cx.notify();
@@ -160,11 +209,10 @@ impl ThreadPage {
         })
         .detach();
         let draft: String = hub.read(cx).store.setting(&draft_key(&subject)).ok().flatten().unwrap_or_default();
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(4, 16).placeholder("Add a comment").default_value(draft)
-        });
-        cx.subscribe(&composer, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
+        let composer = cx
+            .new(|cx| MarkdownEditor::new(account, subject.repo.clone(), "Add a comment", draft, (4, 16), window, cx));
+        cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Change) {
                 this.keep_draft(cx);
                 cx.notify();
             }
@@ -201,6 +249,12 @@ impl ThreadPage {
             new_title: None,
             merge_form: None,
             merge_method: None,
+            picker: None,
+            subscribed_override: None,
+            sub_issue_mode: None,
+            pending_sub_issue: None,
+            creating_sub_issue: None,
+            sub_issue_error: None,
             files: None,
             focus: cx.focus_handle(),
             seen: Instant::now(),
@@ -238,6 +292,8 @@ impl ThreadPage {
     fn ask(&mut self, max_age: u64, cx: &App) {
         let Subject { repo, number, is_pull, .. } = self.subject.clone();
         // The one asked for last is fetched first.
+        self.want(editing::templates(&repo), 300, cx);
+        self.want(editing::assignees(&repo), 300, cx);
         self.want(wants::issue(&repo, number), max_age, cx);
         if is_pull {
             if self.files.is_some() {
@@ -247,8 +303,14 @@ impl ThreadPage {
                 self.want(wants::commits(&repo, number), max_age, cx);
             }
             self.ask_checks(max_age, cx);
+            self.want(editing::branches(&repo), 120, cx);
             self.want(wants::review_comments(&repo, number), max_age, cx);
             self.want(wants::pull_extra(&repo, number), max_age, cx);
+        } else {
+            let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
+            self.want(editing::issue_types(org), 300, cx);
+            self.want(editing::parent_issue(&repo, number), max_age, cx);
+            self.want(editing::sub_issues(&repo, number), max_age, cx);
         }
         self.want(wants::timeline(&repo, number), max_age, cx);
         if is_pull {
@@ -296,10 +358,32 @@ impl ThreadPage {
             return;
         }
         self.model = Arc::new(model);
+        let people = self.completion_people(cx);
+        self.composer.update(cx, |e, _| e.set_people(people.clone()));
+        if let Some(w) = &self.writing {
+            w.editor.update(cx, |e, _| e.set_people(people));
+        }
         if self.checked != self.model.sha() {
             self.ask_checks(FRESH, cx);
         }
         self.arrange(cx);
+    }
+
+    fn completion_people(&self, cx: &App) -> Vec<User> {
+        let store = hub(cx).read(cx).store.clone();
+        let assignees: Vec<User> = store
+            .list(self.subject.account, &editing::assignees(&self.subject.repo).key())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for u in self.model.participants().into_iter().chain(assignees) {
+            if !u.login.is_empty() && seen.insert(u.login.to_lowercase()) {
+                out.push(u);
+            }
+        }
+        out
     }
 
     /// Works out the rows, keeping the place the reader is at.
@@ -311,6 +395,9 @@ impl ThreadPage {
                 Entry::Note(_) => rows.push(Row::Note(i)),
                 Entry::Commit { .. } => rows.push(Row::Commit(i)),
                 Entry::Thread(t) => rows.extend(self.thread_rows(*t, true)),
+            }
+            if i == 0 && !self.subject.is_pull && self.show_sub_issues(cx) {
+                rows.push(Row::SubIssues);
             }
         }
         if !rows.is_empty() {
@@ -367,7 +454,7 @@ impl ThreadPage {
         self.save_draft = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
             let _ = this.update(cx, |this, cx| {
-                let text = this.composer.read(cx).value().to_string();
+                let text = this.composer.read(cx).value(cx).to_string();
                 let _ = hub(cx).read(cx).store.set_setting(&draft_key(&this.subject), &text);
             });
         }));
@@ -375,7 +462,7 @@ impl ThreadPage {
 
     /// Sends what is in the comment field, then closes or reopens if asked to.
     fn comment(&mut self, state: Option<Edit>, window: &mut Window, cx: &mut Context<Self>) {
-        let body = self.composer.read(cx).value().trim().to_string();
+        let body = self.composer.read(cx).value(cx).trim().to_string();
         if !body.is_empty() {
             self.act(Edit::Comment { body }, cx);
             self.composer.update(cx, |text, cx| text.set_value("", window, cx));
@@ -391,7 +478,7 @@ impl ThreadPage {
         self.set_tab(Tab::Conversation, window, cx);
         self.composer.update(cx, |text, cx| {
             if !quote.is_empty() {
-                let before = text.value().trim_end().to_string();
+                let before = text.value(cx).trim_end().to_string();
                 let gap = if before.is_empty() { "" } else { "\n\n" };
                 text.set_value(format!("{before}{gap}{quote}"), window, cx);
             }
@@ -407,17 +494,29 @@ impl ThreadPage {
             Target::Edit(_) => "Edit comment",
             Target::Lines(_) => "Comment on this code",
         };
+        let suggestion = match on {
+            Target::Lines(lines) => self.picked_suggestion(lines),
+            _ => None,
+        };
+        let people = self.completion_people(cx);
+        let account = self.subject.account;
+        let repo = self.subject.repo.clone();
         let text = text.to_string();
-        let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 20).placeholder(hint).default_value(text));
-        text.update(cx, |text, cx| text.focus(window, cx));
-        cx.observe(&text, |this, _, cx| {
+        let editor = cx.new(|cx| {
+            let mut ed = MarkdownEditor::new(account, repo, hint, text, (3, 20), window, cx);
+            ed.set_people(people);
+            ed.set_suggestion(suggestion);
+            ed
+        });
+        editor.update(cx, |ed, cx| ed.focus(window, cx));
+        cx.observe(&editor, |this, _, cx| {
             // The field grows with its text.
             this.list.remeasure();
             this.remeasure_files();
             cx.notify();
         })
         .detach();
-        self.writing = Some(Writing { on, text });
+        self.writing = Some(Writing { on, editor });
         self.arrange(cx);
     }
 
@@ -427,7 +526,7 @@ impl ThreadPage {
             return;
         }
         let Some(writing) = self.writing.take() else { return };
-        let body = writing.text.read(cx).value().trim().to_string();
+        let body = writing.editor.read(cx).value(cx).trim().to_string();
         if send && !body.is_empty() {
             let edit = match writing.on {
                 Target::Reply(to) => Edit::Reply { to, body },
@@ -442,12 +541,113 @@ impl ThreadPage {
 
     /// Cmd-Enter sends whatever is being typed.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.writing.as_ref().is_some_and(|w| w.text.focus_handle(cx).is_focused(window)) {
+        if self.writing.as_ref().is_some_and(|w| w.editor.read(cx).is_focused(window, cx)) {
             self.finish_writing(true, window, cx);
-        } else if self.composer.focus_handle(cx).is_focused(window) {
+        } else if self.composer.read(cx).is_focused(window, cx) {
             self.comment(None, window, cx);
         } else if self.is_reviewing(window, cx) {
             self.submit_review(window, cx);
+        }
+    }
+
+    // Sub-issues
+
+    fn show_sub_issues(&self, cx: &App) -> bool {
+        !self.model.sub_issues.is_empty()
+            || self.model.issue.as_ref().and_then(|i| i.sub_issues_summary.as_ref()).is_some_and(|s| s.total > 0)
+            || self.can_edit_meta(cx)
+    }
+
+    fn start_add_sub_issue(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = if create { "New sub-issue title" } else { "#123 or GitHub issue URL" };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        input.update(cx, |i, cx| i.focus(window, cx));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_sub_issue(window, cx);
+            }
+        })
+        .detach();
+        self.sub_issue_error = None;
+        self.sub_issue_mode =
+            Some(if create { SubIssueMode::CreateNew(input) } else { SubIssueMode::AddExisting(input) });
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    fn cancel_sub_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sub_issue_mode = None;
+        self.sub_issue_error = None;
+        self.focus.clone().focus(window, cx);
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    fn submit_sub_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mode) = &self.sub_issue_mode else { return };
+        match mode {
+            SubIssueMode::AddExisting(input) => {
+                let raw = input.read(cx).value().trim().to_string();
+                let Some((repo, num)) = parse_issue_ref(&raw, &self.subject.repo) else {
+                    self.sub_issue_error = Some("Enter an issue number like #42 or a GitHub issue URL.".into());
+                    cx.notify();
+                    return;
+                };
+                self.sub_issue_mode = None;
+                self.sub_issue_error = None;
+                self.pending_sub_issue = Some((repo.clone(), num));
+                self.want(wants::issue(&repo, num), 60, cx);
+                self.resolve_pending_sub_issue(cx);
+                self.focus.clone().focus(window, cx);
+                self.list.remeasure();
+                cx.notify();
+            }
+            SubIssueMode::CreateNew(input) => {
+                let title = input.read(cx).value().trim().to_string();
+                if title.is_empty() {
+                    return;
+                }
+                let action = Action::CreateIssue {
+                    repo: self.subject.repo.clone(),
+                    title,
+                    body: String::new(),
+                    labels: vec![],
+                    assignees: vec![],
+                    milestone: None,
+                    kind: None,
+                };
+                if let Ok(id) = hub(cx).read(cx).engine.create(self.subject.account, action) {
+                    self.creating_sub_issue = Some(id);
+                    self.sub_issue_mode = None;
+                    self.sub_issue_error = None;
+                    self.focus.clone().focus(window, cx);
+                    self.list.remeasure();
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn resolve_pending_sub_issue(&mut self, cx: &mut Context<Self>) {
+        let Some((repo, num)) = self.pending_sub_issue.clone() else { return };
+        let key = wants::issue(&repo, num).key();
+        let issue: Option<Issue> = hub(cx).read(cx).store.page_as(self.subject.account, &key).ok().flatten();
+        if let Some(issue) = issue
+            && issue.id != 0
+        {
+            self.pending_sub_issue = None;
+            self.act(Edit::AddSubIssue { id: issue.id }, cx);
+        }
+    }
+
+    fn check_created_sub_issue(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.creating_sub_issue else { return };
+        let store = hub(cx).read(cx).store.clone();
+        if let Ok(Some(created)) = store.setting::<Created>(&format!("created:{id}")) {
+            self.creating_sub_issue = None;
+            self.pending_sub_issue = Some((created.repo.clone(), created.number));
+            self.want(wants::issue(&created.repo, created.number), 0, cx);
+            self.resolve_pending_sub_issue(cx);
         }
     }
 
@@ -496,6 +696,24 @@ impl ThreadPage {
 
 fn draft_key(subject: &Subject) -> String {
     format!("draft:{}:{}#{}", subject.account, subject.repo, subject.number)
+}
+
+/// Parses `#42`, `42`, `owner/repo#42`, or a GitHub issue URL into `(repo, number)`.
+fn parse_issue_ref(raw: &str, default_repo: &str) -> Option<(String, u64)> {
+    let s = raw.trim();
+    if let Some(Route::Issue { repo, number }) = Route::from_url(s) {
+        return Some((repo, number));
+    }
+    if let Ok(num) = s.strip_prefix('#').unwrap_or(s).parse::<u64>() {
+        return Some((default_repo.to_string(), num));
+    }
+    if let Some((repo, n)) = s.split_once('#')
+        && repo.split('/').count() == 2
+        && let Ok(num) = n.parse::<u64>()
+    {
+        return Some((repo.to_string(), num));
+    }
+    None
 }
 
 impl Focusable for ThreadPage {

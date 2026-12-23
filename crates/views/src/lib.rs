@@ -3,10 +3,13 @@
 mod bits;
 mod code;
 mod content;
+mod create;
+mod editor;
 mod hub;
 mod inbox;
 mod page;
 mod patch;
+mod picker;
 mod query;
 mod route;
 pub mod rules;
@@ -18,6 +21,7 @@ mod thread;
 pub use code::{
     BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, ReleasesPage, TagsPage,
 };
+pub use create::{NewIssuePage, NewPullPage};
 pub use hub::{Hub, Open, SettingsChanged, avatar, hub, open_link};
 pub use inbox::InboxView;
 pub use page::{AnyPage, Page};
@@ -33,4 +37,6 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     thread::bind_keys(cx);
     search::bind_keys(cx);
     code::bind_keys(cx);
+    editor::bind_keys(cx);
+    create::bind_keys(cx);
 }

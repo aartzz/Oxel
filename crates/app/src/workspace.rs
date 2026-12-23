@@ -8,9 +8,9 @@ use store::Change;
 use sync::Health;
 use ui::{ActiveLook, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, RecentImages, Tooltip, color, octicon};
 use views::{
-    AnyPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, InboxView, Open,
-    Page, Place, ReleasesPage, Route, SearchView, SettingsChanged, SettingsPage, SignInView, SignedIn, TagsPage,
-    ThreadPage, avatar, hub,
+    AnyPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, InboxView,
+    NewIssuePage, NewPullPage, Open, Page, Place, ReleasesPage, Route, SearchView, SettingsChanged, SettingsPage,
+    SignInView, SignedIn, TagsPage, ThreadPage, avatar, hub,
 };
 
 use crate::palette::{Palette, PaletteEvent};
@@ -99,7 +99,11 @@ impl Workspace {
         let active = saved.active.min(tabs.len() - 1);
 
         cx.subscribe_in(&hub, window, |this, _, open: &Open, window, cx| {
-            this.open(open.place.clone(), open.background, window, cx);
+            if open.replace {
+                this.replace_active(open.place.clone(), window, cx);
+            } else {
+                this.open(open.place.clone(), open.background, window, cx);
+            }
         })
         .detach();
         cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
@@ -230,6 +234,10 @@ impl Workspace {
             Route::Issue { repo, number } => {
                 wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, false, window, cx)), cx)
             }
+            Route::NewIssue(repo) => wrap(cx.new(|cx| NewIssuePage::new(place.account, repo.clone(), window, cx)), cx),
+            Route::NewPull { repo, range } => {
+                wrap(cx.new(|cx| NewPullPage::new(place.account, repo.clone(), range.clone(), window, cx)), cx)
+            }
             Route::Pulls(query) => {
                 wrap(cx.new(|cx| SearchView::new(place.account, query.clone(), true, window, cx)), cx)
             }
@@ -315,6 +323,27 @@ impl Workspace {
         } else {
             self.show(index, window, cx);
         }
+    }
+
+    fn replace_active(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active == 0 {
+            self.open(place, false, window, cx);
+            return;
+        }
+        if let Some(existing) = self.tabs.iter().position(|t| t.place == place)
+            && existing != self.active
+        {
+            let active = self.active;
+            self.tabs.remove(active);
+            let target = if existing > active { existing - 1 } else { existing };
+            self.show(target, window, cx);
+            return;
+        }
+        let tab = &mut self.tabs[self.active];
+        tab.place = place;
+        tab.page = None;
+        tab._observe = None;
+        self.show(self.active, window, cx);
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

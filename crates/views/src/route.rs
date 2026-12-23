@@ -18,6 +18,11 @@ pub enum Route {
         repo: String,
         number: u64,
     },
+    NewIssue(String),
+    NewPull {
+        repo: String,
+        range: String,
+    },
     Repo(String),
     /// A folder or file at a ref (`rev == ""` means the default branch).
     Code {
@@ -124,6 +129,14 @@ impl Route {
             Self::Issues(q) => format!("{at}/issues?q={}", encode(q)),
             Self::Pull { repo, number } => format!("{at}/{repo}/pull/{number}"),
             Self::Issue { repo, number } => format!("{at}/{repo}/issues/{number}"),
+            Self::NewIssue(repo) => format!("{at}/{repo}/issues/new"),
+            Self::NewPull { repo, range } => {
+                if range.is_empty() {
+                    format!("{at}/{repo}/compare?expand=1")
+                } else {
+                    format!("{at}/{repo}/compare/{range}?expand=1")
+                }
+            }
             Self::Repo(repo) => format!("{at}/{repo}"),
             Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
                 (true, true) => format!("{at}/{repo}"),
@@ -166,6 +179,7 @@ impl Route {
         };
         let q = param("q");
         let kind_param = param("type");
+        let expand = param("expand").as_deref() == Some("1");
         let parts: Vec<_> = path.split('/').filter(|p| !p.is_empty()).collect();
         match parts[..] {
             ["notifications"] => Some(Self::Inbox),
@@ -179,6 +193,7 @@ impl Route {
             [owner, repo, "pull", number, ..] => {
                 Some(Self::Pull { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
             }
+            [owner, repo, "issues", "new"] => Some(Self::NewIssue(format!("{owner}/{repo}"))),
             [owner, repo, "issues", number] => {
                 Some(Self::Issue { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
             }
@@ -208,10 +223,14 @@ impl Route {
             [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
             [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
             [owner, repo, "releases", ..] => Some(Self::Releases(format!("{owner}/{repo}"))),
+            [owner, repo, "compare"] if expand => {
+                Some(Self::NewPull { repo: format!("{owner}/{repo}"), range: String::new() })
+            }
             [owner, repo, "compare"] => Some(Self::Compare { repo: format!("{owner}/{repo}"), range: String::new() }),
             [owner, repo, "compare", ref rest @ ..] => {
                 let range = rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/");
-                Some(Self::Compare { repo: format!("{owner}/{repo}"), range })
+                let repo = format!("{owner}/{repo}");
+                if expand { Some(Self::NewPull { repo, range }) } else { Some(Self::Compare { repo, range }) }
             }
             [owner, repo, "search"] if kind_param.as_deref() == Some("code") => {
                 Some(Self::CodeSearch { repo: Some(format!("{owner}/{repo}")), query: q.unwrap_or_default() })
@@ -223,8 +242,8 @@ impl Route {
     pub fn icon(&self) -> Octicon {
         match self {
             Self::Inbox => Octicon::Inbox,
-            Self::Pulls(_) | Self::Pull { .. } => Octicon::GitPullRequest,
-            Self::Issues(_) | Self::Issue { .. } => Octicon::IssueOpened,
+            Self::Pulls(_) | Self::Pull { .. } | Self::NewPull { .. } => Octicon::GitPullRequest,
+            Self::Issues(_) | Self::Issue { .. } | Self::NewIssue(_) => Octicon::IssueOpened,
             Self::Repo(_) => Octicon::Repo,
             Self::Code { .. } => Octicon::Code,
             Self::Blame { .. } => Octicon::FileCode,
@@ -250,6 +269,8 @@ impl Route {
             Self::Pull { repo, number } | Self::Issue { repo, number } => {
                 format!("{} #{number}", short_repo(repo))
             }
+            Self::NewIssue(repo) => format!("New issue · {}", short_repo(repo)),
+            Self::NewPull { repo, .. } => format!("New pull request · {}", short_repo(repo)),
             Self::Repo(repo) => repo.clone(),
             Self::Code { repo, path, .. } => {
                 if path.is_empty() {
@@ -294,6 +315,9 @@ mod tests {
             Route::Issues("a+b 100%".into()),
             Route::Pull { repo: repo(), number: 5 },
             Route::Issue { repo: repo(), number: 6 },
+            Route::NewIssue(repo()),
+            Route::NewPull { repo: repo(), range: String::new() },
+            Route::NewPull { repo: repo(), range: "main...feat/x".into() },
             Route::Repo(repo()),
             Route::Code { repo: repo(), rev: "main".into(), path: String::new() },
             Route::Code { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },

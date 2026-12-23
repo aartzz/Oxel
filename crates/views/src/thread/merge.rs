@@ -106,14 +106,19 @@ impl ThreadPage {
                 .child(words)
         };
         let white = p.fg_on_emphasis;
-        if state == ItemState::Merged {
-            let text = "The changes are in the base branch.".to_string();
-            return finished(Octicon::GitMerge, white, p.bg_done_emphasis, "Merged", text).into_any_element();
-        }
-        if state == ItemState::Closed {
-            let text = "The changes were not merged.".to_string();
-            return finished(Octicon::GitPullRequestClosed, white, p.bg_closed_emphasis, "Closed", text)
-                .into_any_element();
+        if state == ItemState::Merged || state == ItemState::Closed {
+            let (icon, bg, title, text) = if state == ItemState::Merged {
+                (Octicon::GitMerge, p.bg_done_emphasis, "Merged", "The changes are in the base branch.".to_string())
+            } else {
+                (
+                    Octicon::GitPullRequestClosed,
+                    p.bg_closed_emphasis,
+                    "Closed",
+                    "The changes were not merged.".to_string(),
+                )
+            };
+            let branch_btn = self.branch_lifecycle_button(cx);
+            return finished(icon, white, bg, title, text).children(branch_btn).into_any_element();
         }
 
         let section = |icon: Octicon, tint: u32, title: String, text: String| {
@@ -210,7 +215,16 @@ impl ThreadPage {
             ),
             _ => (Octicon::Clock, p.fg_muted, "Checking whether this can be merged", ""),
         };
-        parts.push(section(icon, tint, title.into(), text.into()).into_any_element());
+        let can_update = merge_state == "BEHIND" && (self.can_push() || extra.viewer_can_update);
+        let update_btn = can_update.then(|| {
+            let sha = self.model.sha().to_string();
+            Button::new("update-branch").label("Update branch").disabled(sha.is_empty()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.act(Edit::UpdateBranch { expected_head: sha.clone() }, cx);
+                },
+            ))
+        });
+        parts.push(section(icon, tint, title.into(), text.into()).children(update_btn).into_any_element());
 
         let ready = matches!(merge_state, "CLEAN" | "UNSTABLE" | "HAS_HOOKS") && !draft;
         if self.model.merging {
@@ -320,5 +334,37 @@ impl ThreadPage {
                         cx.notify();
                     }))),
             )
+    }
+
+    /// "Delete branch" or "Restore branch" on merged/closed PRs whose head branch lives in this repo.
+    fn branch_lifecycle_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        if !self.can_push() {
+            return None;
+        }
+        let pull = self.model.pull.as_ref()?;
+        let same_repo = pull.head.repo.as_ref().is_some_and(|r| r.full_name.eq_ignore_ascii_case(&self.subject.repo));
+        if !same_repo || pull.head.name.is_empty() || pull.head.sha.is_empty() {
+            return None;
+        }
+        let branches = self.model.branches.as_ref()?;
+        let name = pull.head.name.clone();
+        let sha = pull.head.sha.clone();
+        let default_branch =
+            self.model.templates.as_ref().and_then(|t| t.default_branch_ref.as_ref()).map(|r| r.name.as_str());
+        if default_branch == Some(name.as_str()) {
+            return None;
+        }
+        if let Some(existing) = branches.iter().find(|b| b.name == name) {
+            if existing.protected {
+                return None;
+            }
+            Some(Button::new("delete-branch").label("Delete branch").on_click(cx.listener(move |this, _, _, cx| {
+                this.act(Edit::DeleteBranch { name: name.clone(), sha: sha.clone() }, cx);
+            })))
+        } else {
+            Some(Button::new("restore-branch").label("Restore branch").on_click(cx.listener(move |this, _, _, cx| {
+                this.act(Edit::RestoreBranch { name: name.clone(), sha: sha.clone() }, cx);
+            })))
+        }
     }
 }

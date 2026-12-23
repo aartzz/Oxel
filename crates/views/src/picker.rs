@@ -1,0 +1,375 @@
+//! Reusable filterable picker popover for labels, assignees, reviewers, milestones, branches, and repos.
+
+use std::ops::Range;
+
+use gpui_kit::{prelude::*, *};
+use ui::{ActiveLook, Input, InputEvent, InputState, Octicon, Scrollbar, Spinner, color, octicon};
+
+use crate::{
+    avatar,
+    bits::{hstack, vstack},
+};
+
+const ROW_HEIGHT: f32 = 36.;
+
+/// Leading visual on a picker row.
+#[derive(Debug, Clone)]
+pub enum PickerVisual {
+    /// Six-digit RGB color (`0xRRGGBB`), drawn as a small circle.
+    Color(u32),
+    Avatar {
+        account: u64,
+        url: String,
+    },
+    Icon(Octicon),
+}
+
+/// One choice in a [`Picker`].
+#[derive(Debug, Clone)]
+pub struct PickerItem {
+    pub id: String,
+    pub title: String,
+    pub detail: Option<String>,
+    pub visual: PickerVisual,
+}
+
+/// Optional action button pinned to the bottom of the picker.
+#[derive(Debug, Clone)]
+pub struct PickerFooter {
+    pub label: SharedString,
+    pub icon: Option<Octicon>,
+}
+
+/// Events emitted by [`Picker`].
+#[derive(Debug, Clone)]
+pub enum PickerEvent {
+    /// Picker closed. Contains the final selected item IDs.
+    Close(Vec<String>),
+    /// The optional footer action was activated.
+    Footer,
+}
+
+impl EventEmitter<PickerEvent> for Picker {}
+
+pub struct Picker {
+    title: SharedString,
+    multi: bool,
+    items: Vec<PickerItem>,
+    filtered: Vec<usize>,
+    selected: Vec<String>,
+    cursor: usize,
+    loading: bool,
+    footer: Option<PickerFooter>,
+    input: Entity<InputState>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+}
+
+impl Picker {
+    pub fn new(
+        title: impl Into<SharedString>,
+        placeholder: impl Into<SharedString>,
+        multi: bool,
+        items: Vec<PickerItem>,
+        selected: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder: SharedString = placeholder.into();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
+            InputEvent::Change => {
+                this.refilter(cx);
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                this.activate_cursor(cx);
+            }
+            _ => {}
+        })
+        .detach();
+        input.update(cx, |input, cx| input.focus(window, cx));
+
+        let filtered = (0..items.len()).collect();
+        Self {
+            title: title.into(),
+            multi,
+            items,
+            filtered,
+            selected,
+            cursor: 0,
+            loading: false,
+            footer: None,
+            input,
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    pub fn with_footer(mut self, footer: Option<PickerFooter>) -> Self {
+        self.footer = footer;
+        self
+    }
+
+    pub fn with_loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    pub fn set_items(&mut self, items: Vec<PickerItem>, loading: bool, cx: &mut Context<Self>) {
+        self.items = items;
+        self.loading = loading;
+        self.refilter(cx);
+        cx.notify();
+    }
+
+    pub fn selected(&self) -> &[String] {
+        &self.selected
+    }
+
+    fn refilter(&mut self, cx: &App) {
+        let q = self.input.read(cx).value().to_lowercase();
+        let words: Vec<&str> = q.split_whitespace().collect();
+        self.filtered = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                if words.is_empty() {
+                    return true;
+                }
+                let title = item.title.to_lowercase();
+                let detail = item.detail.as_deref().unwrap_or("").to_lowercase();
+                words.iter().all(|w| title.contains(w) || detail.contains(w))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if self.cursor >= self.filtered.len() {
+            self.cursor = 0;
+        }
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.filtered.is_empty() {
+            return;
+        }
+        let max = self.filtered.len() - 1;
+        self.cursor = self.cursor.saturating_add_signed(by).min(max);
+        self.scroll.scroll_to_item(self.cursor, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn toggle_item(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.multi {
+            if let Some(pos) = self.selected.iter().position(|s| s == &id) {
+                self.selected.remove(pos);
+            } else {
+                self.selected.push(id);
+            }
+            cx.notify();
+        } else {
+            self.selected = vec![id];
+            cx.emit(PickerEvent::Close(self.selected.clone()));
+        }
+    }
+
+    fn activate_cursor(&mut self, cx: &mut Context<Self>) {
+        if let Some(&idx) = self.filtered.get(self.cursor)
+            && let Some(item) = self.items.get(idx)
+        {
+            let id = item.id.clone();
+            self.toggle_item(id, cx);
+        }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        cx.emit(PickerEvent::Close(self.selected.clone()));
+    }
+
+    fn row(&self, visible_ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(&idx) = self.filtered.get(visible_ix) else {
+            return Empty.into_any_element();
+        };
+        let Some(item) = self.items.get(idx) else {
+            return Empty.into_any_element();
+        };
+        let p = cx.palette();
+        let checked = self.selected.iter().any(|s| s == &item.id);
+        let active = self.cursor == visible_ix;
+        let id = item.id.clone();
+        let visual: AnyElement = match &item.visual {
+            PickerVisual::Color(hex) => div()
+                .size(px(12.))
+                .flex_none()
+                .rounded_full()
+                .bg(rgb(*hex))
+                .border_1()
+                .border_color(color(p.border_muted))
+                .into_any_element(),
+            PickerVisual::Avatar { account, url } => avatar(*account, url, 20., cx),
+            PickerVisual::Icon(icon) => octicon(*icon, p.fg_muted).into_any_element(),
+        };
+
+        let text = match &item.detail {
+            Some(detail) if !detail.is_empty() => vstack(0.)
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().text_size(px(13.)).line_height(px(17.)).child(item.title.clone()))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(color(p.fg_muted))
+                        .child(detail.clone()),
+                )
+                .into_any_element(),
+            _ => div().flex_1().min_w_0().truncate().text_size(px(13.)).child(item.title.clone()).into_any_element(),
+        };
+
+        hstack(8.)
+            .id(("picker-row", visible_ix))
+            .role(Role::ListItem)
+            .aria_label(item.title.clone())
+            .aria_selected(checked)
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .px(px(10.))
+            .cursor_pointer()
+            .when(active, |d| d.bg(color(p.control_transparent_bg_selected)))
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.cursor = visible_ix;
+                this.toggle_item(id.clone(), cx);
+            }))
+            .child(
+                div()
+                    .w(px(16.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |d| d.child(octicon(Octicon::Check, p.fg_default).size(px(14.)))),
+            )
+            .child(visual)
+            .child(text)
+            .into_any_element()
+    }
+}
+
+impl Focusable for Picker {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let count = self.filtered.len();
+        let list_h = (count as f32 * ROW_HEIGHT).clamp(ROW_HEIGHT, 260.);
+
+        let body: AnyElement = if count == 0 {
+            let msg: AnyElement = if self.loading {
+                hstack(8.)
+                    .justify_center()
+                    .child(Spinner::new())
+                    .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child("Loading…"))
+                    .into_any_element()
+            } else {
+                div().text_size(px(12.)).text_color(color(p.fg_muted)).child("Nothing found").into_any_element()
+            };
+            div().w_full().py(px(20.)).flex().items_center().justify_center().child(msg).into_any_element()
+        } else {
+            let rows = uniform_list(
+                "picker-list",
+                count,
+                cx.processor(|this, range: Range<usize>, _, cx| range.map(|i| this.row(i, cx)).collect::<Vec<_>>()),
+            )
+            .track_scroll(&self.scroll)
+            .size_full();
+            div()
+                .relative()
+                .w_full()
+                .h(px(list_h))
+                .child(rows)
+                .child(Scrollbar::vertical(&self.scroll))
+                .into_any_element()
+        };
+
+        let footer = self.footer.as_ref().map(|f| {
+            hstack(6.)
+                .id("picker-footer")
+                .role(Role::Button)
+                .aria_label(f.label.clone())
+                .w_full()
+                .px(px(12.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(color(p.border_muted))
+                .text_size(px(12.))
+                .text_color(color(p.fg_muted))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(p.control_transparent_bg_hover)).text_color(color(p.fg_default)))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Footer)))
+                .children(f.icon.map(|icon| octicon(icon, p.fg_muted).size(px(14.))))
+                .child(f.label.clone())
+        });
+
+        vstack(0.)
+            .id("picker-popover")
+            .occlude()
+            .w(px(300.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color(p.overlay_border))
+            .bg(color(p.overlay_bg))
+            .shadow_lg()
+            .overflow_hidden()
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| match e.keystroke.key.as_str() {
+                "up" => {
+                    cx.stop_propagation();
+                    this.step(-1, cx);
+                }
+                "down" => {
+                    cx.stop_propagation();
+                    this.step(1, cx);
+                }
+                "escape" => {
+                    cx.stop_propagation();
+                    this.close(cx);
+                }
+                _ => {}
+            }))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
+            .child(
+                hstack(6.)
+                    .px(px(12.))
+                    .py(px(8.))
+                    .bg(color(p.bg_muted))
+                    .border_b_1()
+                    .border_color(color(p.border_muted))
+                    .child(
+                        div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("picker-close")
+                            .role(Role::Button)
+                            .aria_label("Close")
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                            .child(octicon(Octicon::X, p.fg_muted).size(px(12.))),
+                    ),
+            )
+            .child(div().p(px(8.)).border_b_1().border_color(color(p.border_muted)).child(Input::new(&self.input)))
+            .child(body)
+            .children(footer)
+    }
+}

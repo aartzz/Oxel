@@ -215,12 +215,22 @@ impl ComparePage {
             })))
             .child(div().flex_1())
             .when_some(self.result.as_ref(), |d, res| {
+                let can_pr = res.ahead_by > 0 && !self.range().is_empty();
                 d.child(
                     div()
                         .text_size(px(12.))
                         .text_color(color(p.fg_muted))
                         .child(format!("{} ahead · {} behind", res.ahead_by, res.behind_by)),
                 )
+                .when(can_pr, |d| {
+                    d.child(Button::new("compare-create-pr").primary().small().label("Create pull request").on_click(
+                        cx.listener(|this, e: &ClickEvent, _, cx| {
+                            let route = Route::NewPull { repo: this.repo.clone(), range: this.range() };
+                            let account = this.account;
+                            hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                        }),
+                    ))
+                })
             })
     }
 

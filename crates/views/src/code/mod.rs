@@ -191,6 +191,9 @@ pub fn repo_header(account: u64, repo: &str, info: Option<&Repository>, active: 
 
     let repo_str = repo.to_string();
     let repo_click = repo_str.clone();
+    let repo_new_issue = repo_str.clone();
+    let repo_new_pr = repo_str.clone();
+    let archived = info.is_some_and(|r| r.archived);
     let issues_count = info.map(|r| r.open_issues_count);
 
     vstack(0.)
@@ -297,7 +300,39 @@ pub fn repo_header(account: u64, repo: &str, info: Option<&Repository>, active: 
                     None,
                     active == RepoTab::Releases,
                     Route::Releases(repo_str),
-                )),
+                ))
+                .child(div().flex_1())
+                .when(!archived, |d| {
+                    d.child(
+                        hstack(6.)
+                            .child(
+                                Button::new("repo-new-issue")
+                                    .small()
+                                    .ghost()
+                                    .icon(Octicon::IssueOpened)
+                                    .label("New issue")
+                                    .on_click(move |e, _, cx| {
+                                        let r = Route::NewIssue(repo_new_issue.clone());
+                                        hub(cx)
+                                            .clone()
+                                            .update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("repo-new-pr")
+                                    .small()
+                                    .ghost()
+                                    .icon(Octicon::GitPullRequest)
+                                    .label("New pull request")
+                                    .on_click(move |e, _, cx| {
+                                        let r = Route::NewPull { repo: repo_new_pr.clone(), range: String::new() };
+                                        hub(cx)
+                                            .clone()
+                                            .update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                                    }),
+                            ),
+                    )
+                }),
         )
 }
 

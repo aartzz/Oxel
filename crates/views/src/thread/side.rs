@@ -1,0 +1,804 @@
+//! Editable sidebar for issues and pull requests: reviewers, assignees, labels, type, milestone,
+//! development links, notifications, participants, lock, and pin.
+
+use std::collections::HashSet;
+
+use github::{
+    editing::{Branch, OrgIssueType},
+    models::{Label, Milestone, Team, User},
+};
+use gpui_kit::{prelude::*, *};
+use sync::{Edit, editing};
+use ui::{
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Sizable, Tooltip, color, octicon,
+};
+
+use super::ThreadPage;
+use crate::{
+    avatar,
+    bits::{hstack, icon_button, label_chip, person, strong, tag, vstack},
+    hub, open_link,
+    picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual},
+};
+
+pub(super) const SIDEBAR: f32 = 280.;
+const FRESH_META: u64 = 120;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PickerKind {
+    Reviewers,
+    Assignees,
+    Labels,
+    Type,
+    Milestone,
+    BaseBranch,
+}
+
+pub(super) struct ActivePicker {
+    pub kind: PickerKind,
+    pub initial: Vec<String>,
+    pub picker: Entity<Picker>,
+}
+
+/// Maps GitHub's issue type color names onto palette foreground colors.
+pub(crate) fn type_color(name: Option<&str>, p: &Palette) -> u32 {
+    match name.map(|s| s.to_ascii_uppercase()).as_deref() {
+        Some("BLUE") => p.fg_accent,
+        Some("GREEN") => p.fg_success,
+        Some("YELLOW") => p.fg_attention,
+        Some("ORANGE") => p.fg_severe,
+        Some("RED") => p.fg_danger,
+        Some("PINK") => p.fg_sponsors,
+        Some("PURPLE") => p.fg_done,
+        _ => p.fg_muted,
+    }
+}
+
+/// Formats an ISO-8601 `due_on` timestamp as `"Due YYYY-MM-DD"`.
+pub(crate) fn due_label(due_on: Option<&str>) -> Option<String> {
+    let date = due_on?.get(..10)?;
+    Some(format!("Due {date}"))
+}
+
+fn same_set(a: &[String], b: &[String]) -> bool {
+    let sa: HashSet<String> = a.iter().map(|s| s.to_lowercase()).collect();
+    let sb: HashSet<String> = b.iter().map(|s| s.to_lowercase()).collect();
+    sa == sb
+}
+
+impl ThreadPage {
+    pub(super) fn can_edit_meta(&self, cx: &App) -> bool {
+        self.can_change(cx) || self.model.templates.as_ref().is_some_and(|t| t.can_triage())
+    }
+
+    pub(super) fn can_push(&self) -> bool {
+        self.can_write() || self.model.templates.as_ref().is_some_and(|t| t.can_push())
+    }
+
+    pub(super) fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        if kind != PickerKind::BaseBranch && !self.can_edit_meta(cx) {
+            return;
+        }
+        if kind == PickerKind::Reviewers && !self.subject.is_pull {
+            return;
+        }
+        if kind == PickerKind::BaseBranch && (!self.subject.is_pull || !self.can_change(cx)) {
+            return;
+        }
+        // Toggle closed if already open for the same kind.
+        if let Some(active) = self.picker.take() {
+            if active.kind == kind {
+                let chosen = active.picker.read(cx).selected().to_vec();
+                self.apply_picker(active.kind, active.initial, chosen, cx);
+                self.focus.clone().focus(window, cx);
+                cx.notify();
+                return;
+            }
+            let chosen = active.picker.read(cx).selected().to_vec();
+            self.apply_picker(active.kind, active.initial, chosen, cx);
+        }
+
+        let repo = self.subject.repo.clone();
+        let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o).to_string();
+        match kind {
+            PickerKind::Reviewers => {
+                self.want(editing::collaborators(&repo), FRESH_META, cx);
+                self.want(editing::teams(&repo), FRESH_META, cx);
+                self.want(editing::assignees(&repo), FRESH_META, cx);
+            }
+            PickerKind::Assignees => self.want(editing::assignees(&repo), FRESH_META, cx),
+            PickerKind::Labels => self.want(editing::labels(&repo), FRESH_META, cx),
+            PickerKind::Type => self.want(editing::issue_types(&org), FRESH_META, cx),
+            PickerKind::Milestone => self.want(editing::milestones(&repo), FRESH_META, cx),
+            PickerKind::BaseBranch => self.want(editing::branches(&repo), FRESH_META, cx),
+        }
+
+        let (title, placeholder, multi, initial, footer) = match kind {
+            PickerKind::Reviewers => {
+                let mut cur = Vec::new();
+                if let Some(pull) = &self.model.pull {
+                    cur.extend(pull.requested_reviewers.iter().map(|u| format!("user:{}", u.login)));
+                    cur.extend(pull.requested_teams.iter().map(|t| format!("team:{}", t.slug)));
+                }
+                ("Request reviewers", "Filter people or teams", true, cur, None)
+            }
+            PickerKind::Assignees => {
+                let cur: Vec<String> = self.model.assignees().iter().map(|u| u.login.clone()).collect();
+                let me = self.me(cx).login;
+                let footer = (!me.is_empty() && !cur.iter().any(|u| u.eq_ignore_ascii_case(&me)))
+                    .then(|| PickerFooter { label: "Assign yourself".into(), icon: Some(Octicon::PersonAdd) });
+                ("Assignees", "Filter people", true, cur, footer)
+            }
+            PickerKind::Labels => {
+                let cur = self.model.labels().iter().map(|l| l.name.clone()).collect();
+                ("Apply labels", "Filter labels", true, cur, None)
+            }
+            PickerKind::Type => {
+                let cur: Vec<String> =
+                    self.model.issue.as_ref().and_then(|i| i.kind_name()).map(|s| s.to_string()).into_iter().collect();
+                let footer =
+                    (!cur.is_empty()).then(|| PickerFooter { label: "Clear type".into(), icon: Some(Octicon::X) });
+                ("Set issue type", "Filter types", false, cur, footer)
+            }
+            PickerKind::Milestone => {
+                let cur: Vec<String> = self.model.milestone().map(|m| m.number.to_string()).into_iter().collect();
+                let footer =
+                    (!cur.is_empty()).then(|| PickerFooter { label: "Clear milestone".into(), icon: Some(Octicon::X) });
+                ("Set milestone", "Filter milestones", false, cur, footer)
+            }
+            PickerKind::BaseBranch => {
+                let cur: Vec<String> = self.model.pull.as_ref().map(|p| p.base.name.clone()).into_iter().collect();
+                ("Change base branch", "Filter branches", false, cur, None)
+            }
+        };
+
+        let (items, loading) = self.picker_items(kind, cx);
+        let init_clone = initial.clone();
+        let picker = cx.new(|cx| {
+            Picker::new(title, placeholder, multi, items, init_clone, window, cx)
+                .with_footer(footer)
+                .with_loading(loading)
+        });
+        cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| match event {
+            PickerEvent::Close(chosen) => {
+                if let Some(active) = this.picker.take() {
+                    this.apply_picker(active.kind, active.initial, chosen.clone(), cx);
+                }
+                this.focus.clone().focus(window, cx);
+                cx.notify();
+            }
+            PickerEvent::Footer => {
+                this.picker = None;
+                match kind {
+                    PickerKind::Assignees => {
+                        let me = this.me(cx).login;
+                        if !me.is_empty() {
+                            this.act(Edit::Assignees { add: vec![me], remove: vec![] }, cx);
+                        }
+                    }
+                    PickerKind::Type => this.act(Edit::Type { name: None }, cx),
+                    PickerKind::Milestone => this.act(Edit::Milestone { number: None }, cx),
+                    _ => {}
+                }
+                this.focus.clone().focus(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.picker = Some(ActivePicker { kind, initial, picker });
+        cx.notify();
+    }
+
+    pub(super) fn refresh_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(kind) = self.picker.as_ref().map(|p| p.kind) else { return };
+        let (items, loading) = self.picker_items(kind, cx);
+        if let Some(active) = &self.picker {
+            active.picker.update(cx, |p, cx| p.set_items(items, loading, cx));
+        }
+    }
+
+    fn picker_items(&self, kind: PickerKind, cx: &App) -> (Vec<PickerItem>, bool) {
+        let hub = hub(cx).read(cx);
+        let store = &hub.store;
+        let engine = &hub.engine;
+        let account = self.subject.account;
+        let repo = &self.subject.repo;
+        let is_loading = |key: &str| engine.page_state(account, key).loading;
+
+        match kind {
+            PickerKind::Reviewers => {
+                let col_key = editing::collaborators(repo).key();
+                let team_key = editing::teams(repo).key();
+                let asg_key = editing::assignees(repo).key();
+                let author = self.model.author().map(|u| u.login.to_lowercase());
+                let mut seen = HashSet::new();
+                let mut items = Vec::new();
+                let users: Vec<User> = store
+                    .list(account, &col_key)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .chain(store.list(account, &asg_key).ok().flatten().unwrap_or_default())
+                    .chain(self.model.participants())
+                    .collect();
+                for u in users {
+                    let low = u.login.to_lowercase();
+                    if author.as_deref() == Some(low.as_str()) || !seen.insert(low) {
+                        continue;
+                    }
+                    items.push(PickerItem {
+                        id: format!("user:{}", u.login),
+                        title: u.login,
+                        detail: u.name,
+                        visual: PickerVisual::Avatar { account, url: u.avatar_url },
+                    });
+                }
+                let teams: Vec<Team> = store.list(account, &team_key).ok().flatten().unwrap_or_default();
+                for t in teams {
+                    items.push(PickerItem {
+                        id: format!("team:{}", t.slug),
+                        title: t.name,
+                        detail: Some(format!("@{}", t.slug)),
+                        visual: PickerVisual::Icon(Octicon::People),
+                    });
+                }
+                (items, is_loading(&col_key) || is_loading(&team_key))
+            }
+            PickerKind::Assignees => {
+                let key = editing::assignees(repo).key();
+                let mut seen = HashSet::new();
+                let mut items = Vec::new();
+                let users: Vec<User> = store
+                    .list(account, &key)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .chain(self.model.participants())
+                    .collect();
+                for u in users {
+                    if !seen.insert(u.login.to_lowercase()) {
+                        continue;
+                    }
+                    items.push(PickerItem {
+                        id: u.login.clone(),
+                        title: u.login,
+                        detail: u.name,
+                        visual: PickerVisual::Avatar { account, url: u.avatar_url },
+                    });
+                }
+                (items, is_loading(&key))
+            }
+            PickerKind::Labels => {
+                let key = editing::labels(repo).key();
+                let labels: Vec<Label> = store.list(account, &key).ok().flatten().unwrap_or_default();
+                let items = labels
+                    .into_iter()
+                    .map(|l| {
+                        let hex = u32::from_str_radix(&l.color, 16).unwrap_or(0x00ed_eded);
+                        PickerItem {
+                            id: l.name.clone(),
+                            title: l.name,
+                            detail: l.description.filter(|d| !d.is_empty()),
+                            visual: PickerVisual::Color(hex),
+                        }
+                    })
+                    .collect();
+                (items, is_loading(&key))
+            }
+            PickerKind::Type => {
+                let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
+                let key = editing::issue_types(org).key();
+                let types: Vec<OrgIssueType> = store.page_as(account, &key).ok().flatten().unwrap_or_default();
+                let p = cx.palette();
+                let items = types
+                    .into_iter()
+                    .filter(|t| t.is_enabled)
+                    .map(|t| {
+                        let hex = type_color(t.color.as_deref(), p) >> 8;
+                        PickerItem {
+                            id: t.name.clone(),
+                            title: t.name,
+                            detail: t.description.filter(|d| !d.is_empty()),
+                            visual: PickerVisual::Color(hex),
+                        }
+                    })
+                    .collect();
+                (items, is_loading(&key))
+            }
+            PickerKind::Milestone => {
+                let key = editing::milestones(repo).key();
+                let list: Vec<Milestone> = store.list(account, &key).ok().flatten().unwrap_or_default();
+                let items = list
+                    .into_iter()
+                    .map(|m| {
+                        let detail = due_label(m.due_on.as_deref()).or_else(|| Some("No due date".into()));
+                        PickerItem {
+                            id: m.number.to_string(),
+                            title: m.title,
+                            detail,
+                            visual: PickerVisual::Icon(Octicon::Milestone),
+                        }
+                    })
+                    .collect();
+                (items, is_loading(&key))
+            }
+            PickerKind::BaseBranch => {
+                let key = editing::branches(repo).key();
+                let list: Vec<Branch> = store.list(account, &key).ok().flatten().unwrap_or_default();
+                let items = list
+                    .into_iter()
+                    .map(|b| PickerItem {
+                        id: b.name.clone(),
+                        title: b.name,
+                        detail: b.protected.then(|| "protected".into()),
+                        visual: PickerVisual::Icon(Octicon::GitBranch),
+                    })
+                    .collect();
+                (items, is_loading(&key))
+            }
+        }
+    }
+
+    fn apply_picker(&mut self, kind: PickerKind, initial: Vec<String>, chosen: Vec<String>, cx: &mut Context<Self>) {
+        if same_set(&initial, &chosen) {
+            return;
+        }
+        match kind {
+            PickerKind::Reviewers => {
+                let split = |list: &[String]| -> (Vec<String>, Vec<String>) {
+                    let mut users = Vec::new();
+                    let mut teams = Vec::new();
+                    for id in list {
+                        if let Some(u) = id.strip_prefix("user:") {
+                            users.push(u.to_string());
+                        } else if let Some(t) = id.strip_prefix("team:") {
+                            teams.push(t.to_string());
+                        }
+                    }
+                    (users, teams)
+                };
+                let (old_u, old_t) = split(&initial);
+                let (new_u, new_t) = split(&chosen);
+                let add_users: Vec<String> =
+                    new_u.iter().filter(|u| !old_u.iter().any(|o| o.eq_ignore_ascii_case(u))).cloned().collect();
+                let remove_users: Vec<String> =
+                    old_u.iter().filter(|u| !new_u.iter().any(|n| n.eq_ignore_ascii_case(u))).cloned().collect();
+                let add_teams: Vec<String> =
+                    new_t.iter().filter(|t| !old_t.iter().any(|o| o.eq_ignore_ascii_case(t))).cloned().collect();
+                let remove_teams: Vec<String> =
+                    old_t.iter().filter(|t| !new_t.iter().any(|n| n.eq_ignore_ascii_case(t))).cloned().collect();
+                if !add_users.is_empty()
+                    || !add_teams.is_empty()
+                    || !remove_users.is_empty()
+                    || !remove_teams.is_empty()
+                {
+                    self.act(Edit::Reviewers { add_users, add_teams, remove_users, remove_teams }, cx);
+                }
+            }
+            PickerKind::Assignees => {
+                let add: Vec<String> =
+                    chosen.iter().filter(|u| !initial.iter().any(|o| o.eq_ignore_ascii_case(u))).cloned().collect();
+                let remove: Vec<String> =
+                    initial.iter().filter(|u| !chosen.iter().any(|n| n.eq_ignore_ascii_case(u))).cloned().collect();
+                if !add.is_empty() || !remove.is_empty() {
+                    self.act(Edit::Assignees { add, remove }, cx);
+                }
+            }
+            PickerKind::Labels => {
+                self.act(Edit::Labels { names: chosen }, cx);
+            }
+            PickerKind::Type => {
+                let name = chosen.into_iter().next();
+                self.act(Edit::Type { name }, cx);
+            }
+            PickerKind::Milestone => {
+                let number = chosen.first().and_then(|s| s.parse::<u64>().ok());
+                self.act(Edit::Milestone { number }, cx);
+            }
+            PickerKind::BaseBranch => {
+                if let Some(branch) = chosen.into_iter().next() {
+                    self.act(Edit::ChangeBase { branch }, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn picker_overlay(&self) -> Option<AnyElement> {
+        let active = self.picker.as_ref()?;
+        let top = match active.kind {
+            PickerKind::BaseBranch => px(64.),
+            _ => px(96.),
+        };
+        let box_el = match active.kind {
+            PickerKind::BaseBranch => div().absolute().top(top).left(px(24.)).child(active.picker.clone()),
+            _ => div().absolute().top(top).right(px(24.)).child(active.picker.clone()),
+        };
+        Some(deferred(box_el).with_priority(2).into_any_element())
+    }
+
+    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let account = self.subject.account;
+        let editable = self.can_edit_meta(cx);
+
+        let section = |title: &'static str,
+                       kind: Option<PickerKind>,
+                       none: &'static str,
+                       rows: Vec<AnyElement>,
+                       cx: &mut Context<Self>| {
+            let empty = rows.is_empty();
+            let heading = hstack(4.)
+                .w_full()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(p.fg_muted))
+                        .child(title),
+                )
+                .when_some(kind.filter(|_| editable), |d, k| {
+                    d.child(
+                        icon_button(SharedString::from(format!("gear-{title}")), Octicon::Gear, title, p)
+                            .size(px(22.))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_picker(k, window, cx))),
+                    )
+                });
+            vstack(8.)
+                .py(px(14.))
+                .border_b_1()
+                .border_color(color(p.border_muted))
+                .child(heading)
+                .children(rows)
+                .when(empty && !none.is_empty(), |d| {
+                    d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(none))
+                })
+        };
+
+        // 1. Reviewers (PRs only)
+        let mut reviewers = vec![];
+        if let Some(extra) = &self.model.extra.pull_request {
+            for (i, review) in extra.latest_reviews.iter().enumerate() {
+                let Some(author) = &review.author else { continue };
+                let asked = self.model.pull.as_ref().map(|p| &p.requested_reviewers);
+                if asked.is_some_and(|asked| asked.iter().any(|u| u.login == author.login)) {
+                    continue;
+                }
+                let (icon, tint) = match review.state.as_str() {
+                    "APPROVED" => (Octicon::Check, p.fg_success),
+                    "CHANGES_REQUESTED" => (Octicon::FileDiff, p.fg_danger),
+                    _ => (Octicon::Comment, p.fg_muted),
+                };
+                let user =
+                    User { login: author.login.clone(), avatar_url: author.avatar_url.clone(), ..Default::default() };
+                let login = author.login.clone();
+                let row = hstack(6.)
+                    .child(person(account, &user, cx).flex_1().min_w_0())
+                    .when(editable, |d| {
+                        d.child(
+                            icon_button(("rerequest", i), Octicon::Sync, "Re-request review", p)
+                                .size(px(22.))
+                                .tooltip(|window, cx| Tooltip::new("Re-request review").build(window, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.act(
+                                        Edit::Reviewers {
+                                            add_users: vec![login.clone()],
+                                            add_teams: vec![],
+                                            remove_users: vec![],
+                                            remove_teams: vec![],
+                                        },
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
+                    .child(octicon(icon, tint));
+                reviewers.push(row.into_any_element());
+            }
+        }
+        if let Some(pull) = &self.model.pull {
+            let waiting = || octicon(Octicon::DotFill, p.fg_attention);
+            for (i, user) in pull.requested_reviewers.iter().enumerate() {
+                let login = user.login.clone();
+                reviewers.push(
+                    hstack(6.)
+                        .child(person(account, user, cx).flex_1().min_w_0())
+                        .when(editable, |d| {
+                            d.child(
+                                icon_button(("rm-rev-user", i), Octicon::X, "Remove reviewer", p)
+                                    .size(px(20.))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.act(
+                                            Edit::Reviewers {
+                                                add_users: vec![],
+                                                add_teams: vec![],
+                                                remove_users: vec![login.clone()],
+                                                remove_teams: vec![],
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        })
+                        .child(waiting())
+                        .into_any_element(),
+                );
+            }
+            for (i, team) in pull.requested_teams.iter().enumerate() {
+                let slug = team.slug.clone();
+                let name =
+                    hstack(8.).flex_1().min_w_0().child(octicon(Octicon::People, p.fg_muted)).child(strong(&team.name));
+                reviewers.push(
+                    hstack(6.)
+                        .child(name)
+                        .when(editable, |d| {
+                            d.child(
+                                icon_button(("rm-rev-team", i), Octicon::X, "Remove team reviewer", p)
+                                    .size(px(20.))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.act(
+                                            Edit::Reviewers {
+                                                add_users: vec![],
+                                                add_teams: vec![],
+                                                remove_users: vec![],
+                                                remove_teams: vec![slug.clone()],
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        })
+                        .child(waiting())
+                        .into_any_element(),
+                );
+            }
+        }
+
+        // 2. Assignees (with "assign yourself")
+        let mut assignees: Vec<AnyElement> =
+            self.model.assignees().iter().map(|u| person(account, u, cx).into_any_element()).collect();
+        if assignees.is_empty() && editable {
+            let me = self.me(cx).login;
+            if !me.is_empty() {
+                assignees.push(
+                    hstack(4.)
+                        .text_size(px(12.))
+                        .text_color(color(p.fg_muted))
+                        .child("No one —")
+                        .child(
+                            div()
+                                .id("assign-yourself")
+                                .role(Role::Button)
+                                .aria_label("Assign yourself")
+                                .cursor_pointer()
+                                .text_color(color(p.fg_link))
+                                .hover(|s| s.underline())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.act(Edit::Assignees { add: vec![me.clone()], remove: vec![] }, cx);
+                                }))
+                                .child("assign yourself"),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        // 3. Labels
+        let labels = match self.model.labels() {
+            [] => vec![],
+            some => vec![
+                div().flex().flex_wrap().gap(px(4.)).children(some.iter().map(|l| label_chip(l, p))).into_any_element(),
+            ],
+        };
+
+        // 4. Type (issues only, when the org has types or one is set)
+        let show_type = !self.subject.is_pull
+            && (!self.model.issue_types.is_empty() || self.model.issue.as_ref().is_some_and(|i| i.kind.is_some()));
+        let issue_type_rows: Vec<AnyElement> = self
+            .model
+            .issue
+            .as_ref()
+            .and_then(|i| i.kind.as_ref())
+            .map(|k| {
+                let tint = type_color(k.color.as_deref(), p);
+                tag(k.name.clone(), tint, tint).into_any_element()
+            })
+            .into_iter()
+            .collect();
+
+        // 5. Milestone (with progress bar and due date)
+        let milestone: Vec<AnyElement> = self
+            .model
+            .milestone()
+            .map(|m| {
+                let total = m.open_issues + m.closed_issues;
+                let pct = if total == 0 { 0.0 } else { m.closed_issues as f32 / total as f32 };
+                let bar = div()
+                    .w_full()
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(color(p.bg_neutral_muted))
+                    .overflow_hidden()
+                    .child(div().h_full().w(relative(pct)).bg(color(p.bg_success_emphasis)));
+                vstack(4.)
+                    .w_full()
+                    .child(bar)
+                    .child(hstack(6.).child(octicon(Octicon::Milestone, p.fg_muted)).child(
+                        div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(m.title.clone()),
+                    ))
+                    .children(
+                        due_label(m.due_on.as_deref())
+                            .map(|due| div().text_size(px(11.)).text_color(color(p.fg_muted)).child(due)),
+                    )
+                    .into_any_element()
+            })
+            .into_iter()
+            .collect();
+
+        // 6. Development (linked issues/PRs)
+        let closes = self.model.extra.pull_request.iter().flat_map(|e| e.closing_issues_references.iter());
+        let development: Vec<AnyElement> = closes
+            .enumerate()
+            .map(|(i, issue)| {
+                let url = format!("https://github.com/{}/issues/{}", issue.repository.name_with_owner, issue.number);
+                let (icon, tint) = match issue.state.as_str() {
+                    "OPEN" => (Octicon::IssueOpened, p.fg_open),
+                    _ => (Octicon::IssueClosed, p.fg_done),
+                };
+                hstack(8.)
+                    .id(("dev-link", i))
+                    .role(Role::Link)
+                    .aria_label(issue.title.clone())
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(color(p.fg_link)))
+                    .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                    .child(octicon(icon, tint))
+                    .child(div().flex_1().min_w_0().truncate().child(issue.title.clone()))
+                    .into_any_element()
+            })
+            .collect();
+
+        // 7. Notifications
+        let subscribed = self.subscribed_state();
+        let notif_btn = Button::new("toggle-subscribe")
+            .small()
+            .icon(if subscribed { Octicon::BellSlash } else { Octicon::Bell })
+            .label(if subscribed { "Unsubscribe" } else { "Subscribe" })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let next = !subscribed;
+                this.subscribed_override = Some(next);
+                this.act(Edit::Subscribe { subscribed: next }, cx);
+                cx.notify();
+            }));
+        let notif_hint =
+            if subscribed { "You're receiving notifications." } else { "You're not receiving notifications." };
+        let notifications = vec![
+            vstack(6.)
+                .child(notif_btn)
+                .child(div().text_size(px(11.)).text_color(color(p.fg_muted)).child(notif_hint))
+                .into_any_element(),
+        ];
+
+        // 8. Participants
+        let participants = self.model.participants();
+        let part_title = if participants.len() == 1 {
+            "1 participant".to_string()
+        } else {
+            format!("{} participants", participants.len())
+        };
+        let part_row = div().flex().flex_wrap().gap(px(4.)).children(participants.iter().enumerate().map(|(i, u)| {
+            let login = u.login.clone();
+            div()
+                .id(("participant", i))
+                .tooltip(move |window, cx| Tooltip::new(login.clone()).build(window, cx))
+                .child(avatar(account, &u.avatar_url, 24., cx))
+        }));
+
+        // 9. Lock conversation & Pin issue
+        let locked = self.model.locked();
+        let can_push = self.can_push();
+        let pinned = self.model.issue.as_ref().is_some_and(|i| i.pinned);
+        let view = cx.weak_entity();
+        let lock_control: Option<AnyElement> = editable.then(|| {
+            if locked {
+                Button::new("unlock-conversation")
+                    .ghost()
+                    .small()
+                    .icon(Octicon::Unlock)
+                    .label("Unlock conversation")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.act(Edit::Lock { locked: false, reason: None }, cx);
+                    }))
+                    .into_any_element()
+            } else {
+                Button::new("lock-conversation")
+                    .ghost()
+                    .small()
+                    .icon(Octicon::Lock)
+                    .label("Lock conversation")
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (label, reason) in [
+                            ("Lock without reason", None),
+                            ("Off-topic", Some("off-topic")),
+                            ("Too heated", Some("too heated")),
+                            ("Resolved", Some("resolved")),
+                            ("Spam", Some("spam")),
+                        ] {
+                            let view = view.clone();
+                            let reason = reason.map(str::to_string);
+                            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.act(Edit::Lock { locked: true, reason: reason.clone() }, cx);
+                                });
+                            }));
+                        }
+                        menu
+                    })
+                    .into_any_element()
+            }
+        });
+        let pin_control: Option<AnyElement> = (!self.subject.is_pull && can_push).then(|| {
+            Button::new("pin-issue")
+                .ghost()
+                .small()
+                .icon(if pinned { Octicon::PinSlash } else { Octicon::Pin })
+                .label(if pinned { "Unpin issue" } else { "Pin issue" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(Edit::Pin { pinned: !pinned }, cx);
+                }))
+                .into_any_element()
+        });
+
+        div()
+            .id("sidebar")
+            .w(px(SIDEBAR))
+            .h_full()
+            .flex_none()
+            .overflow_y_scroll()
+            .pr(px(24.))
+            .pt(px(8.))
+            .pb(px(32.))
+            .when(self.subject.is_pull, |d| {
+                d.child(section("Reviewers", Some(PickerKind::Reviewers), "No reviews yet", reviewers, cx))
+            })
+            .child(section("Assignees", Some(PickerKind::Assignees), "No one", assignees, cx))
+            .child(section("Labels", Some(PickerKind::Labels), "None", labels, cx))
+            .when(show_type, |d| d.child(section("Type", Some(PickerKind::Type), "None", issue_type_rows, cx)))
+            .child(section("Milestone", Some(PickerKind::Milestone), "None", milestone, cx))
+            .when(!development.is_empty(), |d| d.child(section("Development", None, "", development, cx)))
+            .child(section("Notifications", None, "", notifications, cx))
+            .when(!participants.is_empty(), |d| {
+                d.child(
+                    vstack(8.)
+                        .py(px(14.))
+                        .border_b_1()
+                        .border_color(color(p.border_muted))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(p.fg_muted))
+                                .child(part_title),
+                        )
+                        .child(part_row),
+                )
+            })
+            .when(lock_control.is_some() || pin_control.is_some(), |d| {
+                d.child(vstack(4.).py(px(12.)).children(lock_control).children(pin_control))
+            })
+    }
+
+    fn subscribed_state(&self) -> bool {
+        if let Some(over) = self.subscribed_override {
+            return over;
+        }
+        self.model
+            .extra
+            .pull_request
+            .as_ref()
+            .and_then(|pr| pr.viewer_subscription.as_deref())
+            .is_some_and(|s| s == "SUBSCRIBED")
+    }
+}

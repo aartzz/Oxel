@@ -1,0 +1,1681 @@
+//! Pages for creating a new issue (`Route::NewIssue`) or pull request (`Route::NewPull`).
+
+use std::{collections::HashSet, rc::Rc, time::Duration};
+
+use github::{
+    editing::{Branch, BranchComparison, IssueTemplate, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
+    models::{Label, Milestone, Team, User},
+};
+use gpui_kit::{prelude::*, *};
+use serde::{Deserialize, Serialize};
+use store::{Change, OutboxState};
+use sync::{Action, Created, Edit, Priority, Want, editing};
+use ui::{
+    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, Octicon,
+    PopupMenuItem, Sizable, Spinner, Switch, color, octicon, time,
+};
+
+use crate::{
+    Page, Route, avatar,
+    bits::{counter, hstack, icon_button, label_chip, person, strong, tag, vstack},
+    editor::{EditorEvent, MarkdownEditor},
+    hub,
+    patch::PatchList,
+    picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual},
+    thread::side::{due_label, type_color},
+};
+
+gpui_kit::actions!(create, [Submit]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-enter", Submit, Some("CreatePage"))]);
+}
+
+const FRESH: u64 = 120;
+const SIDEBAR_W: f32 = 280.;
+
+/// Turns a branch name like `feat/add-dark-mode` into `"Add dark mode"`.
+fn humanize_branch(name: &str) -> String {
+    let tail = name.rsplit('/').next().unwrap_or(name);
+    let spaced = tail.replace(['-', '_'], " ");
+    let trimmed = spaced.trim();
+    let mut chars = trimmed.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn split_range(range: &str) -> (String, String) {
+    if let Some((a, b)) = range.split_once("...") {
+        (a.to_string(), b.to_string())
+    } else if let Some((a, b)) = range.split_once("..") {
+        (a.to_string(), b.to_string())
+    } else if !range.is_empty() {
+        (String::new(), range.to_string())
+    } else {
+        (String::new(), String::new())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NewIssuePage
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct IssueDraft {
+    title: String,
+    body: String,
+    labels: Vec<String>,
+    assignees: Vec<String>,
+    milestone: Option<u64>,
+    kind: Option<String>,
+}
+
+impl IssueDraft {
+    fn is_empty(&self) -> bool {
+        self.title.is_empty()
+            && self.body.is_empty()
+            && self.labels.is_empty()
+            && self.assignees.is_empty()
+            && self.milestone.is_none()
+            && self.kind.is_none()
+    }
+}
+
+fn issue_draft_key(account: u64, repo: &str) -> String {
+    format!("new-issue:{account}:{repo}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IssuePicker {
+    Assignees,
+    Labels,
+    Type,
+    Milestone,
+}
+
+pub struct NewIssuePage {
+    account: u64,
+    repo: String,
+    keys: HashSet<String>,
+    templates: Option<RepoTemplates>,
+    /// True once the user chose a template (or Blank issue), or when a draft existed.
+    template_chosen: bool,
+    title: Entity<InputState>,
+    body: Entity<MarkdownEditor>,
+    assignees: Vec<String>,
+    labels: Vec<String>,
+    milestone: Option<u64>,
+    kind: Option<String>,
+    known_assignees: Vec<User>,
+    known_labels: Vec<Label>,
+    known_milestones: Vec<Milestone>,
+    known_types: Vec<OrgIssueType>,
+    picker: Option<(IssuePicker, Entity<Picker>)>,
+    create_more: bool,
+    pending_id: Option<u64>,
+    error: Option<String>,
+    last_created: Option<u64>,
+    save_draft: Option<Task<()>>,
+    focus: FocusHandle,
+}
+
+impl NewIssuePage {
+    pub fn new(account: u64, repo: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub_ent = hub(cx).clone();
+        let draft: IssueDraft =
+            hub_ent.read(cx).store.setting(&issue_draft_key(account, &repo)).ok().flatten().unwrap_or_default();
+        let template_chosen = !draft.is_empty();
+
+        let title_val = draft.title.clone();
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title").default_value(title_val));
+        cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.keep_draft(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let body = cx.new(|cx| {
+            MarkdownEditor::new(account, repo.clone(), "Add a description", draft.body.clone(), (8, 28), window, cx)
+        });
+        cx.subscribe(&body, |this, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Change) {
+                this.keep_draft(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&hub_ent, |this, _, change: &Change, cx| match change {
+            Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
+                this.reload(cx);
+            }
+            Change::Outbox(acc) if *acc == this.account => {
+                this.check_outbox(cx);
+            }
+            Change::Image(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+
+        let mut this = Self {
+            account,
+            repo,
+            keys: HashSet::new(),
+            templates: None,
+            template_chosen,
+            title,
+            body,
+            assignees: draft.assignees,
+            labels: draft.labels,
+            milestone: draft.milestone,
+            kind: draft.kind,
+            known_assignees: vec![],
+            known_labels: vec![],
+            known_milestones: vec![],
+            known_types: vec![],
+            picker: None,
+            create_more: false,
+            pending_id: None,
+            error: None,
+            last_created: None,
+            save_draft: None,
+            focus: cx.focus_handle(),
+        };
+        this.reload(cx);
+        this.ask(cx);
+        this
+    }
+
+    fn want(&mut self, want: Want, max_age: u64, cx: &App) {
+        self.keys.insert(want.key());
+        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+    }
+
+    fn ask(&mut self, cx: &App) {
+        let repo = self.repo.clone();
+        let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o).to_string();
+        self.want(editing::templates(&repo), FRESH, cx);
+        self.want(editing::assignees(&repo), FRESH, cx);
+        self.want(editing::labels(&repo), FRESH, cx);
+        self.want(editing::milestones(&repo), FRESH, cx);
+        self.want(editing::issue_types(&org), FRESH, cx);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let store = hub(cx).read(cx).store.clone();
+        let org = self.repo.split_once('/').map_or(self.repo.as_str(), |(o, _)| o);
+        self.templates = store
+            .page_as::<RepoTemplatesAnswer>(self.account, &editing::templates(&self.repo).key())
+            .ok()
+            .flatten()
+            .and_then(|a| a.repository);
+        self.known_assignees =
+            store.list(self.account, &editing::assignees(&self.repo).key()).ok().flatten().unwrap_or_default();
+        self.known_labels =
+            store.list(self.account, &editing::labels(&self.repo).key()).ok().flatten().unwrap_or_default();
+        self.known_milestones =
+            store.list(self.account, &editing::milestones(&self.repo).key()).ok().flatten().unwrap_or_default();
+        self.known_types =
+            store.page_as(self.account, &editing::issue_types(org).key()).ok().flatten().unwrap_or_default();
+
+        let people = self.known_assignees.clone();
+        self.body.update(cx, |ed, _| ed.set_people(people));
+        self.refresh_picker(cx);
+        cx.notify();
+    }
+
+    fn keep_draft(&mut self, cx: &mut Context<Self>) {
+        self.save_draft = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(350)).await;
+            let _ = this.update(cx, |this, cx| {
+                let draft = IssueDraft {
+                    title: this.title.read(cx).value().to_string(),
+                    body: this.body.read(cx).value(cx).to_string(),
+                    labels: this.labels.clone(),
+                    assignees: this.assignees.clone(),
+                    milestone: this.milestone,
+                    kind: this.kind.clone(),
+                };
+                let _ = hub(cx).read(cx).store.set_setting(&issue_draft_key(this.account, &this.repo), &draft);
+            });
+        }));
+    }
+
+    fn clear_draft(&mut self, cx: &App) {
+        self.save_draft = None;
+        let _ = hub(cx).read(cx).store.set_setting(&issue_draft_key(self.account, &self.repo), &IssueDraft::default());
+    }
+
+    fn choose_template(&mut self, tpl: Option<&IssueTemplate>, window: &mut Window, cx: &mut Context<Self>) {
+        self.template_chosen = true;
+        if let Some(tpl) = tpl {
+            if let Some(t) = &tpl.title {
+                self.title.update(cx, |i, cx| i.set_value(t.clone(), window, cx));
+            }
+            if let Some(b) = &tpl.body {
+                self.body.update(cx, |ed, cx| ed.set_value(b.clone(), window, cx));
+            }
+        }
+        self.title.update(cx, |i, cx| i.focus(window, cx));
+        self.keep_draft(cx);
+        cx.notify();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.pending_id.is_some() {
+            return;
+        }
+        let title = self.title.read(cx).value().trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let body = self.body.read(cx).value(cx).to_string();
+        let action = Action::CreateIssue {
+            repo: self.repo.clone(),
+            title,
+            body,
+            labels: self.labels.clone(),
+            assignees: self.assignees.clone(),
+            milestone: self.milestone,
+            kind: self.kind.clone(),
+        };
+        match hub(cx).read(cx).engine.create(self.account, action) {
+            Ok(id) => {
+                self.pending_id = Some(id);
+                self.error = None;
+                self.last_created = None;
+                cx.notify();
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    fn check_outbox(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.pending_id else { return };
+        let hub_ent = hub(cx).clone();
+        let store = hub_ent.read(cx).store.clone();
+        if let Ok(Some(created)) = store.setting::<Created>(&format!("created:{id}")) {
+            self.pending_id = None;
+            self.error = None;
+            self.clear_draft(cx);
+            if self.create_more {
+                self.last_created = Some(created.number);
+                self.assignees.clear();
+                self.labels.clear();
+                self.milestone = None;
+                self.kind = None;
+                cx.notify();
+            } else {
+                let route = Route::Issue { repo: created.repo, number: created.number };
+                let account = self.account;
+                hub_ent.update(cx, |h, cx| h.open_replace(account, route, cx));
+            }
+            return;
+        }
+        if let Ok(entries) = store.outbox(Some(self.account))
+            && let Some(entry) = entries.into_iter().find(|e| e.id == id as i64 && e.state == OutboxState::Failed)
+        {
+            self.pending_id = None;
+            self.error = Some(entry.error.clone().unwrap_or_else(|| "GitHub refused to create this issue.".into()));
+            let _ = hub_ent.read(cx).engine.take_back(&entry);
+            cx.notify();
+        }
+    }
+
+    fn open_picker(&mut self, kind: IssuePicker, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((cur, _)) = &self.picker
+            && *cur == kind
+        {
+            self.picker = None;
+            cx.notify();
+            return;
+        }
+        let (title, placeholder, multi, selected, footer) = match kind {
+            IssuePicker::Assignees => {
+                let me = hub(cx).read(cx).account(self.account).map(|a| a.login.clone()).unwrap_or_default();
+                let footer = (!me.is_empty() && !self.assignees.iter().any(|a| a.eq_ignore_ascii_case(&me)))
+                    .then(|| PickerFooter { label: "Assign yourself".into(), icon: Some(Octicon::PersonAdd) });
+                ("Assignees", "Filter people", true, self.assignees.clone(), footer)
+            }
+            IssuePicker::Labels => ("Labels", "Filter labels", true, self.labels.clone(), None),
+            IssuePicker::Type => {
+                let footer =
+                    self.kind.is_some().then(|| PickerFooter { label: "Clear type".into(), icon: Some(Octicon::X) });
+                ("Issue type", "Filter types", false, self.kind.clone().into_iter().collect(), footer)
+            }
+            IssuePicker::Milestone => {
+                let footer = self
+                    .milestone
+                    .is_some()
+                    .then(|| PickerFooter { label: "Clear milestone".into(), icon: Some(Octicon::X) });
+                (
+                    "Milestone",
+                    "Filter milestones",
+                    false,
+                    self.milestone.map(|m| m.to_string()).into_iter().collect(),
+                    footer,
+                )
+            }
+        };
+        let items = self.picker_items(kind, cx);
+        let picker =
+            cx.new(|cx| Picker::new(title, placeholder, multi, items, selected, window, cx).with_footer(footer));
+        cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, _, cx| {
+            this.picker = None;
+            match event {
+                PickerEvent::Close(chosen) => match kind {
+                    IssuePicker::Assignees => this.assignees = chosen.clone(),
+                    IssuePicker::Labels => this.labels = chosen.clone(),
+                    IssuePicker::Type => this.kind = chosen.first().cloned(),
+                    IssuePicker::Milestone => this.milestone = chosen.first().and_then(|s| s.parse().ok()),
+                },
+                PickerEvent::Footer => match kind {
+                    IssuePicker::Assignees => {
+                        if let Some(me) = hub(cx).read(cx).account(this.account).map(|a| a.login.clone())
+                            && !this.assignees.iter().any(|a| a.eq_ignore_ascii_case(&me))
+                        {
+                            this.assignees.push(me);
+                        }
+                    }
+                    IssuePicker::Type => this.kind = None,
+                    IssuePicker::Milestone => this.milestone = None,
+                    IssuePicker::Labels => {}
+                },
+            }
+            this.keep_draft(cx);
+            cx.notify();
+        })
+        .detach();
+        self.picker = Some((kind, picker));
+        cx.notify();
+    }
+
+    fn refresh_picker(&mut self, cx: &mut Context<Self>) {
+        let Some((kind, picker)) = self.picker.as_ref().map(|(k, p)| (*k, p.clone())) else { return };
+        let items = self.picker_items(kind, cx);
+        picker.update(cx, |p, cx| p.set_items(items, false, cx));
+    }
+
+    fn picker_items(&self, kind: IssuePicker, cx: &App) -> Vec<PickerItem> {
+        let p = cx.palette();
+        match kind {
+            IssuePicker::Assignees => self
+                .known_assignees
+                .iter()
+                .map(|u| PickerItem {
+                    id: u.login.clone(),
+                    title: u.login.clone(),
+                    detail: u.name.clone(),
+                    visual: PickerVisual::Avatar { account: self.account, url: u.avatar_url.clone() },
+                })
+                .collect(),
+            IssuePicker::Labels => self
+                .known_labels
+                .iter()
+                .map(|l| {
+                    let hex = u32::from_str_radix(&l.color, 16).unwrap_or(0x00ed_eded);
+                    PickerItem {
+                        id: l.name.clone(),
+                        title: l.name.clone(),
+                        detail: l.description.clone().filter(|d| !d.is_empty()),
+                        visual: PickerVisual::Color(hex),
+                    }
+                })
+                .collect(),
+            IssuePicker::Type => self
+                .known_types
+                .iter()
+                .filter(|t| t.is_enabled)
+                .map(|t| {
+                    let hex = type_color(t.color.as_deref(), p) >> 8;
+                    PickerItem {
+                        id: t.name.clone(),
+                        title: t.name.clone(),
+                        detail: t.description.clone().filter(|d| !d.is_empty()),
+                        visual: PickerVisual::Color(hex),
+                    }
+                })
+                .collect(),
+            IssuePicker::Milestone => self
+                .known_milestones
+                .iter()
+                .map(|m| PickerItem {
+                    id: m.number.to_string(),
+                    title: m.title.clone(),
+                    detail: due_label(m.due_on.as_deref()).or_else(|| Some("No due date".into())),
+                    visual: PickerVisual::Icon(Octicon::Milestone),
+                })
+                .collect(),
+        }
+    }
+
+    fn render_template_chooser(&self, templates: &[IssueTemplate], cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let rows: Vec<AnyElement> =
+            templates
+                .iter()
+                .enumerate()
+                .map(|(i, tpl)| {
+                    let tpl_clone = tpl.clone();
+                    hstack(12.)
+                        .id(("tpl", i))
+                        .p(px(14.))
+                        .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
+                        .child(vstack(2.).flex_1().min_w_0().child(strong(tpl.name.clone())).children(
+                            tpl.about.as_ref().filter(|a| !a.is_empty()).map(|about| {
+                                div().text_size(px(12.)).text_color(color(p.fg_muted)).child(about.clone())
+                            }),
+                        ))
+                        .child(Button::new(("pick-tpl", i)).primary().small().label("Get started").on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.choose_template(Some(&tpl_clone), window, cx);
+                            }),
+                        ))
+                        .into_any_element()
+                })
+                .collect();
+
+        div()
+            .id("template-chooser")
+            .flex_1()
+            .overflow_y_scroll()
+            .p(px(24.))
+            .child(
+                vstack(12.)
+                    .max_w(px(720.))
+                    .mx_auto()
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Choose a template"))
+                    .child(
+                        vstack(0.)
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(color(p.border_default))
+                            .children(rows)
+                            .child(
+                                hstack(12.)
+                                    .p(px(14.))
+                                    .border_t_1()
+                                    .border_color(color(p.border_muted))
+                                    .bg(color(p.bg_muted))
+                                    .child(
+                                        vstack(2.).flex_1().child(strong("Blank issue")).child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(color(p.fg_muted))
+                                                .child("Start with an empty issue."),
+                                        ),
+                                    )
+                                    .child(Button::new("blank-issue").small().label("Open a blank issue").on_click(
+                                        cx.listener(|this, _, window, cx| this.choose_template(None, window, cx)),
+                                    )),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let section = |title: &'static str,
+                       kind: IssuePicker,
+                       none: &'static str,
+                       rows: Vec<AnyElement>,
+                       cx: &mut Context<Self>| {
+            let empty = rows.is_empty();
+            vstack(8.)
+                .py(px(12.))
+                .border_b_1()
+                .border_color(color(p.border_muted))
+                .child(
+                    hstack(4.)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(p.fg_muted))
+                                .child(title),
+                        )
+                        .child(
+                            icon_button(SharedString::from(format!("new-issue-gear-{title}")), Octicon::Gear, title, p)
+                                .size(px(22.))
+                                .on_click(cx.listener(move |this, _, window, cx| this.open_picker(kind, window, cx))),
+                        ),
+                )
+                .children(rows)
+                .when(empty, |d| d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(none)))
+        };
+
+        let assignees: Vec<AnyElement> = self
+            .assignees
+            .iter()
+            .map(|login| {
+                let u = self
+                    .known_assignees
+                    .iter()
+                    .find(|u| u.login.eq_ignore_ascii_case(login))
+                    .cloned()
+                    .unwrap_or_else(|| User { login: login.clone(), ..Default::default() });
+                person(self.account, &u, cx).into_any_element()
+            })
+            .collect();
+
+        let labels: Vec<AnyElement> = if self.labels.is_empty() {
+            vec![]
+        } else {
+            let chips = self.labels.iter().map(|name| {
+                let l = self
+                    .known_labels
+                    .iter()
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+                    .cloned()
+                    .unwrap_or_else(|| Label { name: name.clone(), ..Default::default() });
+                label_chip(&l, p)
+            });
+            vec![div().flex().flex_wrap().gap(px(4.)).children(chips).into_any_element()]
+        };
+
+        let types: Vec<AnyElement> = self
+            .kind
+            .as_ref()
+            .map(|name| {
+                let col = self
+                    .known_types
+                    .iter()
+                    .find(|t| t.name.eq_ignore_ascii_case(name))
+                    .and_then(|t| t.color.as_deref());
+                let tint = type_color(col, p);
+                tag(name.clone(), tint, tint).into_any_element()
+            })
+            .into_iter()
+            .collect();
+
+        let milestone: Vec<AnyElement> = self
+            .milestone
+            .map(|num| {
+                let title = self
+                    .known_milestones
+                    .iter()
+                    .find(|m| m.number == num)
+                    .map(|m| m.title.clone())
+                    .unwrap_or_else(|| format!("Milestone #{num}"));
+                hstack(6.).child(octicon(Octicon::Milestone, p.fg_muted)).child(title).into_any_element()
+            })
+            .into_iter()
+            .collect();
+
+        vstack(0.)
+            .w(px(SIDEBAR_W))
+            .flex_none()
+            .child(section("Assignees", IssuePicker::Assignees, "No one", assignees, cx))
+            .child(section("Labels", IssuePicker::Labels, "None", labels, cx))
+            .when(!self.known_types.is_empty() || self.kind.is_some(), |d| {
+                d.child(section("Type", IssuePicker::Type, "None", types, cx))
+            })
+            .child(section("Milestone", IssuePicker::Milestone, "None", milestone, cx))
+    }
+}
+
+impl Focusable for NewIssuePage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for NewIssuePage {
+    fn title(&self, _: &App) -> SharedString {
+        let short = self.repo.split('/').next_back().unwrap_or(&self.repo);
+        format!("New issue · {short}").into()
+    }
+
+    fn heading(&self, _: &App) -> SharedString {
+        format!("{} · New issue", self.repo.replace('/', " / ")).into()
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        (Octicon::IssueOpened, cx.palette().fg_open)
+    }
+
+    fn route(&self) -> Option<Route> {
+        Some(Route::NewIssue(self.repo.clone()))
+    }
+}
+
+impl Render for NewIssuePage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        // Reset inputs if `create_more` just finished creating an issue.
+        if self.last_created.is_some() && self.pending_id.is_none() && !self.title.read(cx).value().is_empty() {
+            self.title.update(cx, |i, cx| i.set_value("", window, cx));
+            self.body.update(cx, |ed, cx| ed.set_value("", window, cx));
+        }
+
+        let templates = self.templates.as_ref().map(|t| t.issue_templates.as_slice()).unwrap_or(&[]);
+        if !self.template_chosen && !templates.is_empty() {
+            return div()
+                .id("new-issue-page")
+                .key_context("CreatePage")
+                .track_focus(&self.focus)
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(color(p.bg_default))
+                .child(self.render_template_chooser(templates, cx));
+        }
+
+        let empty_title = self.title.read(cx).value().trim().is_empty();
+        let submitting = self.pending_id.is_some();
+        let account = self.account;
+        let repo = self.repo.clone();
+
+        let error_banner = self.error.as_ref().map(|err| {
+            hstack(8.)
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(p.border_danger_muted))
+                .bg(color(p.bg_danger_muted))
+                .child(octicon(Octicon::Alert, p.fg_danger))
+                .child(div().flex_1().child(err.clone()))
+        });
+
+        let created_banner = self.last_created.map(|num| {
+            hstack(8.)
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(p.border_success_muted))
+                .bg(color(p.bg_success_muted))
+                .child(octicon(Octicon::CheckCircleFill, p.fg_success))
+                .child(div().child(format!("Created issue #{num}.")))
+                .child(
+                    div()
+                        .id("open-created")
+                        .role(Role::Link)
+                        .aria_label(format!("Open issue #{num}"))
+                        .cursor_pointer()
+                        .text_color(color(p.fg_link))
+                        .hover(|s| s.underline())
+                        .on_click(move |e, _, cx| {
+                            let route = Route::Issue { repo: repo.clone(), number: num };
+                            hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                        })
+                        .child("Open"),
+                )
+        });
+
+        let picker_overlay = self.picker.as_ref().map(|(_, picker)| {
+            deferred(div().absolute().top(px(80.)).right(px(24.)).child(picker.clone())).with_priority(2)
+        });
+
+        div()
+            .id("new-issue-page")
+            .key_context("CreatePage")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(p.bg_default))
+            .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
+            .child(
+                div().id("new-issue-scroll").flex_1().min_h_0().overflow_y_scroll().p(px(24.)).child(
+                    hstack(24.)
+                        .items_start()
+                        .max_w(px(1100.))
+                        .mx_auto()
+                        .child(
+                            vstack(12.)
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    hstack(8.)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_size(px(18.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("Create new issue"),
+                                        )
+                                        .when(!templates.is_empty(), |d| {
+                                            d.child(
+                                                Button::new("switch-template")
+                                                    .ghost()
+                                                    .small()
+                                                    .label("Templates")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.template_chosen = false;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        }),
+                                )
+                                .children(error_banner)
+                                .children(created_banner)
+                                .child(Input::new(&self.title).aria_label("Issue title"))
+                                .child(self.body.clone())
+                                .child(
+                                    hstack(12.)
+                                        .justify_end()
+                                        .child(
+                                            hstack(6.)
+                                                .child(Switch::new("create-more").checked(self.create_more).on_click(
+                                                    cx.listener(|this, checked: &bool, _, cx| {
+                                                        this.create_more = *checked;
+                                                        cx.notify();
+                                                    }),
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(color(p.fg_muted))
+                                                        .child("Create more"),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("create-issue")
+                                                .primary()
+                                                .label(if submitting { "Creating…" } else { "Create issue" })
+                                                .disabled(empty_title || submitting)
+                                                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                                        ),
+                                ),
+                        )
+                        .child(self.sidebar(cx)),
+                ),
+            )
+            .children(picker_overlay)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NewPullPage
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PullPicker {
+    Base,
+    Head,
+    Reviewers,
+    Assignees,
+    Labels,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PullTab {
+    Files,
+    Commits,
+}
+
+pub struct NewPullPage {
+    account: u64,
+    repo: String,
+    base: String,
+    head: String,
+    keys: HashSet<String>,
+    templates: Option<RepoTemplates>,
+    branches: Vec<Branch>,
+    comparison: Option<BranchComparison>,
+    title: Entity<InputState>,
+    body: Entity<MarkdownEditor>,
+    title_touched: bool,
+    body_touched: bool,
+    draft: bool,
+    reviewers: Vec<String>,
+    assignees: Vec<String>,
+    labels: Vec<String>,
+    known_reviewers: Vec<User>,
+    known_teams: Vec<Team>,
+    known_assignees: Vec<User>,
+    known_labels: Vec<Label>,
+    picker: Option<(PullPicker, Entity<Picker>)>,
+    tab: PullTab,
+    patches: Entity<PatchList>,
+    pending_id: Option<u64>,
+    error: Option<String>,
+    focus: FocusHandle,
+}
+
+impl NewPullPage {
+    pub fn new(account: u64, repo: String, range: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (base, head) = split_range(&range);
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
+        cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.title_touched = true;
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let body =
+            cx.new(|cx| MarkdownEditor::new(account, repo.clone(), "Add a description", "", (6, 20), window, cx));
+        cx.subscribe(&body, |this, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Change) {
+                this.body_touched = true;
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let open_repo = repo.clone();
+        let on_open = Rc::new(move |path: &str, bg: bool, cx: &mut App| {
+            let route = Route::Code { repo: open_repo.clone(), rev: String::new(), path: path.to_string() };
+            hub(cx).clone().update(cx, |h, cx| h.open(account, route, bg, cx));
+        });
+        let patches = cx.new(|_| PatchList::new(Some(on_open)));
+
+        let hub_ent = hub(cx).clone();
+        cx.subscribe_in(&hub_ent, window, |this, _, change: &Change, window, cx| match change {
+            Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
+                this.reload(window, cx);
+            }
+            Change::Outbox(acc) if *acc == this.account => {
+                this.check_outbox(cx);
+            }
+            Change::Image(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+
+        let mut this = Self {
+            account,
+            repo,
+            base,
+            head,
+            keys: HashSet::new(),
+            templates: None,
+            branches: vec![],
+            comparison: None,
+            title,
+            body,
+            title_touched: false,
+            body_touched: false,
+            draft: false,
+            reviewers: vec![],
+            assignees: vec![],
+            labels: vec![],
+            known_reviewers: vec![],
+            known_teams: vec![],
+            known_assignees: vec![],
+            known_labels: vec![],
+            picker: None,
+            tab: PullTab::Files,
+            patches,
+            pending_id: None,
+            error: None,
+            focus: cx.focus_handle(),
+        };
+        this.reload(window, cx);
+        this.ask(cx);
+        this
+    }
+
+    fn range(&self) -> String {
+        if self.base.is_empty() || self.head.is_empty() {
+            String::new()
+        } else {
+            format!("{}...{}", self.base, self.head)
+        }
+    }
+
+    fn want(&mut self, want: Want, max_age: u64, cx: &App) {
+        self.keys.insert(want.key());
+        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+    }
+
+    fn ask(&mut self, cx: &App) {
+        let repo = self.repo.clone();
+        self.want(editing::templates(&repo), FRESH, cx);
+        self.want(editing::branches(&repo), FRESH, cx);
+        self.want(editing::collaborators(&repo), FRESH, cx);
+        self.want(editing::teams(&repo), FRESH, cx);
+        self.want(editing::assignees(&repo), FRESH, cx);
+        self.want(editing::labels(&repo), FRESH, cx);
+        self.ask_compare(cx);
+    }
+
+    fn ask_compare(&mut self, cx: &App) {
+        if !self.base.is_empty() && !self.head.is_empty() && self.base != self.head {
+            self.want(editing::branch_comparison(&self.repo, &self.base, &self.head), 30, cx);
+        }
+    }
+
+    fn set_branches(&mut self, base: String, head: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.base == base && self.head == head {
+            return;
+        }
+        self.base = base;
+        self.head = head;
+        self.comparison = None;
+        self.patches.update(cx, |p, cx| p.set_files(vec![], cx));
+        self.reload(window, cx);
+        self.ask_compare(cx);
+    }
+
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = hub(cx).read(cx).store.clone();
+        self.templates = store
+            .page_as::<RepoTemplatesAnswer>(self.account, &editing::templates(&self.repo).key())
+            .ok()
+            .flatten()
+            .and_then(|a| a.repository);
+        if self.base.is_empty()
+            && let Some(def) = self
+                .templates
+                .as_ref()
+                .and_then(|t| t.default_branch_ref.as_ref())
+                .map(|r| r.name.clone())
+                .filter(|s| !s.is_empty())
+        {
+            self.base = def;
+            self.ask_compare(cx);
+        }
+
+        self.branches =
+            store.list(self.account, &editing::branches(&self.repo).key()).ok().flatten().unwrap_or_default();
+        self.known_reviewers =
+            store.list(self.account, &editing::collaborators(&self.repo).key()).ok().flatten().unwrap_or_default();
+        self.known_teams =
+            store.list(self.account, &editing::teams(&self.repo).key()).ok().flatten().unwrap_or_default();
+        self.known_assignees =
+            store.list(self.account, &editing::assignees(&self.repo).key()).ok().flatten().unwrap_or_default();
+        self.known_labels =
+            store.list(self.account, &editing::labels(&self.repo).key()).ok().flatten().unwrap_or_default();
+
+        let people = self.known_assignees.clone();
+        self.body.update(cx, |ed, _| ed.set_people(people));
+
+        if !self.base.is_empty() && !self.head.is_empty() && self.base != self.head {
+            let key = editing::branch_comparison(&self.repo, &self.base, &self.head).key();
+            if let Ok(Some(cmp)) = store.page_as::<BranchComparison>(self.account, &key) {
+                let files = cmp.files.clone();
+                self.patches.update(cx, |p, cx| p.set_files(files, cx));
+                if !self.title_touched {
+                    let suggested = if cmp.commits.len() == 1 {
+                        cmp.commits[0].title().to_string()
+                    } else {
+                        humanize_branch(&self.head)
+                    };
+                    if !suggested.is_empty() {
+                        self.title.update(cx, |i, cx| i.set_value(suggested, window, cx));
+                    }
+                }
+                if !self.body_touched {
+                    let tpl_body = self
+                        .templates
+                        .as_ref()
+                        .and_then(|t| t.pull_request_templates.first())
+                        .and_then(|t| t.body.clone())
+                        .filter(|s| !s.trim().is_empty());
+                    let commit_body =
+                        if cmp.commits.len() == 1 { cmp.commits[0].description().map(str::to_string) } else { None };
+                    if let Some(prefill) = tpl_body.or(commit_body) {
+                        self.body.update(cx, |ed, cx| ed.set_value(prefill, window, cx));
+                    }
+                }
+                self.comparison = Some(cmp);
+            }
+        }
+        self.refresh_picker(cx);
+        cx.notify();
+    }
+
+    fn can_create(&self, cx: &App) -> bool {
+        !self.base.is_empty()
+            && !self.head.is_empty()
+            && self.base != self.head
+            && !self.title.read(cx).value().trim().is_empty()
+            && self.comparison.as_ref().is_none_or(|c| c.total_commits > 0 && c.status != "identical")
+            && self.pending_id.is_none()
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if !self.can_create(cx) {
+            return;
+        }
+        let title = self.title.read(cx).value().trim().to_string();
+        let body = self.body.read(cx).value(cx).to_string();
+        let reviewers: Vec<String> =
+            self.reviewers.iter().filter_map(|id| id.strip_prefix("user:").map(str::to_string)).collect();
+        let action = Action::CreatePull {
+            repo: self.repo.clone(),
+            head: self.head.clone(),
+            base: self.base.clone(),
+            title,
+            body,
+            draft: self.draft,
+            reviewers,
+        };
+        match hub(cx).read(cx).engine.create(self.account, action) {
+            Ok(id) => {
+                self.pending_id = Some(id);
+                self.error = None;
+                cx.notify();
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    fn check_outbox(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.pending_id else { return };
+        let hub_ent = hub(cx).clone();
+        let store = hub_ent.read(cx).store.clone();
+        if let Ok(Some(created)) = store.setting::<Created>(&format!("created:{id}")) {
+            self.pending_id = None;
+            self.error = None;
+            let engine = hub_ent.read(cx).engine.clone();
+            // Follow-up edits for team reviewers, assignees, and labels if selected.
+            let team_reviewers: Vec<String> =
+                self.reviewers.iter().filter_map(|r| r.strip_prefix("team:").map(str::to_string)).collect();
+            if !team_reviewers.is_empty() {
+                let _ = engine.act(
+                    self.account,
+                    Action::edit(
+                        &created.repo,
+                        created.number,
+                        Edit::Reviewers {
+                            add_users: vec![],
+                            add_teams: team_reviewers,
+                            remove_users: vec![],
+                            remove_teams: vec![],
+                        },
+                    ),
+                );
+            }
+            if !self.assignees.is_empty() {
+                let _ = engine.act(
+                    self.account,
+                    Action::edit(
+                        &created.repo,
+                        created.number,
+                        Edit::Assignees { add: self.assignees.clone(), remove: vec![] },
+                    ),
+                );
+            }
+            if !self.labels.is_empty() {
+                let _ = engine.act(
+                    self.account,
+                    Action::edit(&created.repo, created.number, Edit::Labels { names: self.labels.clone() }),
+                );
+            }
+            let route = Route::Pull { repo: created.repo, number: created.number };
+            let account = self.account;
+            hub_ent.update(cx, |h, cx| h.open_replace(account, route, cx));
+            return;
+        }
+        if let Ok(entries) = store.outbox(Some(self.account))
+            && let Some(entry) = entries.into_iter().find(|e| e.id == id as i64 && e.state == OutboxState::Failed)
+        {
+            self.pending_id = None;
+            self.error =
+                Some(entry.error.clone().unwrap_or_else(|| "GitHub refused to create this pull request.".into()));
+            let _ = hub_ent.read(cx).engine.take_back(&entry);
+            cx.notify();
+        }
+    }
+
+    fn open_picker(&mut self, kind: PullPicker, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((cur, _)) = &self.picker
+            && *cur == kind
+        {
+            self.picker = None;
+            cx.notify();
+            return;
+        }
+        let (title, placeholder, multi, selected) = match kind {
+            PullPicker::Base => ("Choose base branch", "Filter branches", false, vec![self.base.clone()]),
+            PullPicker::Head => ("Choose compare branch", "Filter branches", false, vec![self.head.clone()]),
+            PullPicker::Reviewers => ("Request reviewers", "Filter people or teams", true, self.reviewers.clone()),
+            PullPicker::Assignees => ("Assignees", "Filter people", true, self.assignees.clone()),
+            PullPicker::Labels => ("Labels", "Filter labels", true, self.labels.clone()),
+        };
+        let items = self.picker_items(kind);
+        let picker = cx.new(|cx| Picker::new(title, placeholder, multi, items, selected, window, cx));
+        cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| {
+            this.picker = None;
+            if let PickerEvent::Close(chosen) = event {
+                match kind {
+                    PullPicker::Base => {
+                        if let Some(b) = chosen.first().cloned() {
+                            this.set_branches(b, this.head.clone(), window, cx);
+                        }
+                    }
+                    PullPicker::Head => {
+                        if let Some(h) = chosen.first().cloned() {
+                            this.set_branches(this.base.clone(), h, window, cx);
+                        }
+                    }
+                    PullPicker::Reviewers => this.reviewers = chosen.clone(),
+                    PullPicker::Assignees => this.assignees = chosen.clone(),
+                    PullPicker::Labels => this.labels = chosen.clone(),
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.picker = Some((kind, picker));
+        cx.notify();
+    }
+
+    fn refresh_picker(&mut self, cx: &mut Context<Self>) {
+        let Some((kind, picker)) = self.picker.as_ref().map(|(k, p)| (*k, p.clone())) else { return };
+        let items = self.picker_items(kind);
+        picker.update(cx, |p, cx| p.set_items(items, false, cx));
+    }
+
+    fn picker_items(&self, kind: PullPicker) -> Vec<PickerItem> {
+        match kind {
+            PullPicker::Base | PullPicker::Head => self
+                .branches
+                .iter()
+                .map(|b| PickerItem {
+                    id: b.name.clone(),
+                    title: b.name.clone(),
+                    detail: b.protected.then(|| "protected".into()),
+                    visual: PickerVisual::Icon(Octicon::GitBranch),
+                })
+                .collect(),
+            PullPicker::Reviewers => {
+                let mut seen = HashSet::new();
+                let mut out = Vec::new();
+                for u in self.known_reviewers.iter().chain(&self.known_assignees) {
+                    if !seen.insert(u.login.to_lowercase()) {
+                        continue;
+                    }
+                    out.push(PickerItem {
+                        id: format!("user:{}", u.login),
+                        title: u.login.clone(),
+                        detail: u.name.clone(),
+                        visual: PickerVisual::Avatar { account: self.account, url: u.avatar_url.clone() },
+                    });
+                }
+                for t in &self.known_teams {
+                    out.push(PickerItem {
+                        id: format!("team:{}", t.slug),
+                        title: t.name.clone(),
+                        detail: Some(format!("@{}", t.slug)),
+                        visual: PickerVisual::Icon(Octicon::People),
+                    });
+                }
+                out
+            }
+            PullPicker::Assignees => self
+                .known_assignees
+                .iter()
+                .map(|u| PickerItem {
+                    id: u.login.clone(),
+                    title: u.login.clone(),
+                    detail: u.name.clone(),
+                    visual: PickerVisual::Avatar { account: self.account, url: u.avatar_url.clone() },
+                })
+                .collect(),
+            PullPicker::Labels => self
+                .known_labels
+                .iter()
+                .map(|l| {
+                    let hex = u32::from_str_radix(&l.color, 16).unwrap_or(0x00ed_eded);
+                    PickerItem {
+                        id: l.name.clone(),
+                        title: l.name.clone(),
+                        detail: l.description.clone().filter(|d| !d.is_empty()),
+                        visual: PickerVisual::Color(hex),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    fn compare_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let cmp_key = if !self.base.is_empty() && !self.head.is_empty() && self.base != self.head {
+            Some(editing::branch_comparison(&self.repo, &self.base, &self.head).key())
+        } else {
+            None
+        };
+        let state = cmp_key.as_ref().map(|k| hub(cx).read(cx).engine.page_state(self.account, k));
+
+        let status_el: AnyElement = if self.base.is_empty() || self.head.is_empty() || self.base == self.head {
+            div()
+                .text_size(px(12.))
+                .text_color(color(p.fg_muted))
+                .child("There isn't anything to compare.")
+                .into_any_element()
+        } else if let Some(cmp) = &self.comparison {
+            if cmp.total_commits == 0 || cmp.status == "identical" {
+                div()
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_muted))
+                    .child("There isn't anything to compare.")
+                    .into_any_element()
+            } else if cmp.status == "behind" {
+                hstack(4.)
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_attention))
+                    .child(octicon(Octicon::Alert, p.fg_attention).size(px(14.)))
+                    .child("Can't automatically merge.")
+                    .into_any_element()
+            } else {
+                hstack(4.)
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_success))
+                    .child(octicon(Octicon::Check, p.fg_success).size(px(14.)))
+                    .child("Able to merge.")
+                    .into_any_element()
+            }
+        } else if state.as_ref().is_some_and(|s| s.error.is_some()) {
+            hstack(4.)
+                .text_size(px(12.))
+                .text_color(color(p.fg_attention))
+                .child(octicon(Octicon::Alert, p.fg_attention).size(px(14.)))
+                .child("Can't automatically merge.")
+                .into_any_element()
+        } else if state.as_ref().is_some_and(|s| s.loading) {
+            hstack(6.)
+                .child(Spinner::new())
+                .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child("Comparing…"))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        hstack(8.)
+            .flex_none()
+            .px(px(24.))
+            .py(px(12.))
+            .bg(color(p.bg_muted))
+            .border_b_1()
+            .border_color(color(p.border_default))
+            .child(octicon(Octicon::GitCompare, p.fg_muted))
+            .child(
+                Button::new("new-pr-base")
+                    .small()
+                    .icon(Octicon::GitBranch)
+                    .label(if self.base.is_empty() { "base: …".into() } else { format!("base: {}", self.base) })
+                    .on_click(cx.listener(|this, _, window, cx| this.open_picker(PullPicker::Base, window, cx))),
+            )
+            .child(div().text_color(color(p.fg_muted)).child("←"))
+            .child(
+                Button::new("new-pr-head")
+                    .small()
+                    .icon(Octicon::GitBranch)
+                    .label(if self.head.is_empty() { "compare: …".into() } else { format!("compare: {}", self.head) })
+                    .on_click(cx.listener(|this, _, window, cx| this.open_picker(PullPicker::Head, window, cx))),
+            )
+            .child(div().flex_1())
+            .child(status_el)
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let section = |title: &'static str,
+                       kind: PullPicker,
+                       none: &'static str,
+                       rows: Vec<AnyElement>,
+                       cx: &mut Context<Self>| {
+            let empty = rows.is_empty();
+            vstack(8.)
+                .py(px(12.))
+                .border_b_1()
+                .border_color(color(p.border_muted))
+                .child(
+                    hstack(4.)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(p.fg_muted))
+                                .child(title),
+                        )
+                        .child(
+                            icon_button(SharedString::from(format!("new-pr-gear-{title}")), Octicon::Gear, title, p)
+                                .size(px(22.))
+                                .on_click(cx.listener(move |this, _, window, cx| this.open_picker(kind, window, cx))),
+                        ),
+                )
+                .children(rows)
+                .when(empty, |d| d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(none)))
+        };
+
+        let reviewers: Vec<AnyElement> = self
+            .reviewers
+            .iter()
+            .map(|id| {
+                if let Some(login) = id.strip_prefix("user:") {
+                    let u = self
+                        .known_reviewers
+                        .iter()
+                        .chain(&self.known_assignees)
+                        .find(|u| u.login.eq_ignore_ascii_case(login))
+                        .cloned()
+                        .unwrap_or_else(|| User { login: login.into(), ..Default::default() });
+                    person(self.account, &u, cx).into_any_element()
+                } else {
+                    let slug = id.strip_prefix("team:").unwrap_or(id);
+                    let name = self
+                        .known_teams
+                        .iter()
+                        .find(|t| t.slug.eq_ignore_ascii_case(slug))
+                        .map(|t| t.name.clone())
+                        .unwrap_or_else(|| slug.to_string());
+                    hstack(8.).child(octicon(Octicon::People, p.fg_muted)).child(strong(name)).into_any_element()
+                }
+            })
+            .collect();
+
+        let assignees: Vec<AnyElement> = self
+            .assignees
+            .iter()
+            .map(|login| {
+                let u = self
+                    .known_assignees
+                    .iter()
+                    .find(|u| u.login.eq_ignore_ascii_case(login))
+                    .cloned()
+                    .unwrap_or_else(|| User { login: login.clone(), ..Default::default() });
+                person(self.account, &u, cx).into_any_element()
+            })
+            .collect();
+
+        let labels: Vec<AnyElement> = if self.labels.is_empty() {
+            vec![]
+        } else {
+            let chips = self.labels.iter().map(|name| {
+                let l = self
+                    .known_labels
+                    .iter()
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+                    .cloned()
+                    .unwrap_or_else(|| Label { name: name.clone(), ..Default::default() });
+                label_chip(&l, p)
+            });
+            vec![div().flex().flex_wrap().gap(px(4.)).children(chips).into_any_element()]
+        };
+
+        vstack(0.)
+            .w(px(SIDEBAR_W))
+            .flex_none()
+            .child(section("Reviewers", PullPicker::Reviewers, "No one", reviewers, cx))
+            .child(section("Assignees", PullPicker::Assignees, "No one", assignees, cx))
+            .child(section("Labels", PullPicker::Labels, "None", labels, cx))
+    }
+
+    fn commits_view(&self, cmp: &BranchComparison, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let now = time::now();
+        let account = self.account;
+        let rows: Vec<AnyElement> = cmp
+            .commits
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let who = c
+                    .author
+                    .as_ref()
+                    .map(|u| u.login.clone())
+                    .or_else(|| c.commit.author.as_ref().map(|a| a.name.clone()))
+                    .unwrap_or_default();
+                let pic = c.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
+                let when = c.commit.committer.as_ref().map(|a| time::ago(&a.date, now)).unwrap_or_default();
+                let sha_short = &c.sha[..c.sha.len().min(7)];
+                hstack(10.)
+                    .id(("pr-cmp-commit", i))
+                    .w_full()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
+                    .child(avatar(account, &pic, 20., cx))
+                    .child(
+                        vstack(2.)
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(c.title().to_string()))
+                            .child(
+                                hstack(6.)
+                                    .text_size(px(12.))
+                                    .text_color(color(p.fg_muted))
+                                    .child(strong(who))
+                                    .child(format!("committed {when}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family(cx.look().code_font.clone())
+                            .text_size(px(12.))
+                            .text_color(color(p.fg_muted))
+                            .child(sha_short.to_string()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        vstack(0.)
+            .w_full()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .children(rows)
+            .into_any_element()
+    }
+}
+
+impl Focusable for NewPullPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for NewPullPage {
+    fn title(&self, _: &App) -> SharedString {
+        let short = self.repo.split('/').next_back().unwrap_or(&self.repo);
+        format!("New pull request · {short}").into()
+    }
+
+    fn heading(&self, _: &App) -> SharedString {
+        format!("{} · New pull request", self.repo.replace('/', " / ")).into()
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        (Octicon::GitPullRequest, cx.palette().fg_open)
+    }
+
+    fn route(&self) -> Option<Route> {
+        Some(Route::NewPull { repo: self.repo.clone(), range: self.range() })
+    }
+}
+
+impl Render for NewPullPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let can_create = self.can_create(cx);
+        let submitting = self.pending_id.is_some();
+        let draft = self.draft;
+        let view = cx.weak_entity();
+        let create_label = match (submitting, draft) {
+            (true, _) => "Creating…",
+            (false, true) => "Create draft pull request",
+            (false, false) => "Create pull request",
+        };
+        let mode_menu = Button::new("pr-draft-menu")
+            .icon(Octicon::TriangleDown)
+            .tooltip("Choose pull request type")
+            .dropdown_menu(move |menu, _, _| {
+                let v1 = view.clone();
+                let v2 = view.clone();
+                menu.item(PopupMenuItem::new("Create pull request").checked(!draft).on_click(move |_, _, cx| {
+                    let _ = v1.update(cx, |this, cx| {
+                        this.draft = false;
+                        cx.notify();
+                    });
+                }))
+                .item(PopupMenuItem::new("Create draft pull request").checked(draft).on_click(
+                    move |_, _, cx| {
+                        let _ = v2.update(cx, |this, cx| {
+                            this.draft = true;
+                            cx.notify();
+                        });
+                    },
+                ))
+            });
+
+        let error_banner = self.error.as_ref().map(|err| {
+            hstack(8.)
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(p.border_danger_muted))
+                .bg(color(p.bg_danger_muted))
+                .child(octicon(Octicon::Alert, p.fg_danger))
+                .child(div().flex_1().child(err.clone()))
+        });
+
+        let picker_overlay = self.picker.as_ref().map(|(kind, picker)| {
+            let el = match kind {
+                PullPicker::Base | PullPicker::Head => {
+                    div().absolute().top(px(52.)).left(px(24.)).child(picker.clone())
+                }
+                _ => div().absolute().top(px(80.)).right(px(24.)).child(picker.clone()),
+            };
+            deferred(el).with_priority(2)
+        });
+
+        let tab_btn = |id: &'static str, label: &'static str, count: usize, active: bool, target: PullTab| {
+            hstack(6.)
+                .id(id)
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(active)
+                .h(px(36.))
+                .px(px(12.))
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if active { color(p.underline_nav_border_active) } else { transparent_black() })
+                .text_size(px(13.))
+                .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(!active, |d| d.text_color(color(p.fg_muted)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab = target;
+                    cx.notify();
+                }))
+                .child(label)
+                .child(counter(count, p))
+        };
+
+        let diff_section = self.comparison.as_ref().filter(|c| c.total_commits > 0).map(|cmp| {
+            vstack(0.)
+                .w_full()
+                .border_t_1()
+                .border_color(color(p.border_default))
+                .child(
+                    hstack(4.)
+                        .px(px(24.))
+                        .border_b_1()
+                        .border_color(color(p.border_default))
+                        .child(tab_btn(
+                            "new-pr-files",
+                            "Files changed",
+                            cmp.files.len(),
+                            self.tab == PullTab::Files,
+                            PullTab::Files,
+                        ))
+                        .child(tab_btn(
+                            "new-pr-commits",
+                            "Commits",
+                            cmp.commits.len(),
+                            self.tab == PullTab::Commits,
+                            PullTab::Commits,
+                        )),
+                )
+                .child(match self.tab {
+                    PullTab::Files => div().w_full().h(px(480.)).child(self.patches.clone()).into_any_element(),
+                    PullTab::Commits => div().p(px(24.)).child(self.commits_view(cmp, cx)).into_any_element(),
+                })
+        });
+
+        div()
+            .id("new-pull-page")
+            .key_context("CreatePage")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(p.bg_default))
+            .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
+            .child(self.compare_bar(cx))
+            .child(
+                div()
+                    .id("new-pull-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div().p(px(24.)).child(
+                            hstack(24.)
+                                .items_start()
+                                .max_w(px(1100.))
+                                .mx_auto()
+                                .child(
+                                    vstack(12.)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .children(error_banner)
+                                        .child(Input::new(&self.title).aria_label("Pull request title"))
+                                        .child(self.body.clone())
+                                        .child(
+                                            hstack(4.)
+                                                .justify_end()
+                                                .child(
+                                                    Button::new("create-pr")
+                                                        .primary()
+                                                        .label(create_label)
+                                                        .disabled(!can_create)
+                                                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                                                )
+                                                .child(mode_menu),
+                                        ),
+                                )
+                                .child(self.sidebar(cx)),
+                        ),
+                    )
+                    .children(diff_section),
+            )
+            .children(picker_overlay)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn humanizes_branch_names() {
+        assert_eq!(humanize_branch("feat/add-dark-mode"), "Add dark mode");
+        assert_eq!(humanize_branch("fix_login_bug"), "Fix login bug");
+        assert_eq!(humanize_branch("main"), "Main");
+    }
+
+    #[test]
+    fn splits_compare_ranges() {
+        assert_eq!(split_range("main...feat/x"), ("main".into(), "feat/x".into()));
+        assert_eq!(split_range("main..dev"), ("main".into(), "dev".into()));
+        assert_eq!(split_range("feat/x"), ("".into(), "feat/x".into()));
+        assert_eq!(split_range(""), ("".into(), "".into()));
+    }
+}
