@@ -2,6 +2,7 @@
 
 use std::{rc::Rc, time::Duration};
 
+use github::workflow_check::{self, Problem};
 use gpui_kit::{prelude::*, *};
 use serde::{Deserialize, Serialize};
 use store::Change;
@@ -11,8 +12,9 @@ use sync::{
     files::{self as wants, Editing, Found},
 };
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Editor, EditorState, Input, InputEvent, InputState, Octicon,
-    PopupMenuItem, Selectable, TabSize, WindowExt, color, octicon,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Editor, EditorCompletion, EditorState, Input, InputEvent,
+    InputState, Octicon, PopupMenuItem, Position, Selectable, TabSize, WindowExt, color, octicon,
+    set_editor_completions,
 };
 
 use super::{
@@ -33,6 +35,8 @@ use crate::{
 
 /// How long after the last key a draft is saved.
 const PAUSE: Duration = Duration::from_millis(500);
+/// How long after the last key a workflow file is checked.
+const CHECK_PAUSE: Duration = Duration::from_millis(400);
 
 /// A version of the file on GitHub.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -78,6 +82,30 @@ struct Draft {
     text: String,
     /// What it was written on top of.
     on: Version,
+    /// Filled in from a template rather than an earlier edit.
+    #[serde(default)]
+    seeded: bool,
+}
+
+fn new_file_draft_key(account: u64, repo: &str, branch: &str, folder: &str) -> String {
+    format!("file-draft:{account}:{}:{branch}:{folder}/", repo.to_lowercase())
+}
+
+/// Opens the new-file page for `path` with `text` already filled in.
+pub fn new_file_with(account: u64, repo: String, rev: String, path: String, text: String, cx: &mut App) {
+    let folder = folder_of(&path).to_string();
+    let branch = if rev.is_empty() { "HEAD" } else { &rev };
+    let key = new_file_draft_key(account, &repo, branch, &folder);
+    let store = hub(cx).read(cx).store.clone();
+    // What somebody wrote and didn't commit is worth more than a template.
+    let old = store.setting::<Option<Draft>>(&key).ok().flatten().flatten();
+    if old.is_none_or(|old| old.seeded) {
+        let draft = Draft { path, text, on: Version::default(), seeded: true };
+        let _ = store.set_setting(&key, &Some(draft));
+    }
+    hub(cx).clone().update(cx, |hub, cx| {
+        hub.open(account, Route::NewFile { repo, rev, folder }, false, cx);
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +142,10 @@ pub struct EditPage {
     /// Something to say above the text, such as that a draft came back.
     says: Option<SharedString>,
     save: Option<Task<()>>,
+    /// Problems found in a workflow file.
+    problems: Vec<Problem>,
+    workflow_check: Option<Task<()>>,
+    workflow_completions: bool,
     focus: FocusHandle,
 }
 
@@ -181,8 +213,12 @@ impl EditPage {
             checking: false,
             says: None,
             save: None,
+            problems: Vec::new(),
+            workflow_check: None,
+            workflow_completions: false,
             focus: cx.focus_handle(),
         };
+        this.sync_workflow_completions(cx);
         this.desk.ask(0, cx);
         this.answered(window, cx);
         this
@@ -236,31 +272,46 @@ impl EditPage {
 
     /// Fills the editor for the first time: with the draft, if there is one.
     fn start(&mut self, now: Version, window: &mut Window, cx: &mut Context<Self>) {
-        let draft: Option<Draft> = hub(cx).read(cx).store.setting(&self.draft_key()).ok().flatten().flatten();
+        let store = hub(cx).read(cx).store.clone();
+        let mut draft: Option<Draft> = store.setting(&self.draft_key()).ok().flatten().flatten();
+        if self.is_new() && self.desk.branch != "HEAD" {
+            let head_key = new_file_draft_key(self.desk.account, &self.desk.repo, "HEAD", &self.desk.folder);
+            if let Some(found) = store.setting::<Option<Draft>>(&head_key).ok().flatten().flatten() {
+                let _ = store.set_setting(&head_key, &None::<Draft>);
+                draft = draft.or(Some(found));
+            }
+        }
         let draft = draft.filter(|d| d.text != now.text() || d.path != self.desk.path);
         if draft.is_none() && now.text.is_none() && !self.is_new() {
             // There is no such file.
             return;
         }
-        let (width, tabs) = indentation(&self.desk.path, now.text());
-        self.indent = TabSize { tab_size: width, hard_tabs: tabs };
         let text = draft.as_ref().map_or_else(|| now.text().to_string(), |d| d.text.clone());
+        let indent_path = draft.as_ref().map_or(self.desk.path.as_str(), |d| d.path.as_str());
+        let (width, tabs) = indentation(indent_path, &text);
+        self.indent = TabSize { tab_size: width, hard_tabs: tabs };
         let indent = self.indent;
         self.editor.update(cx, |editor, cx| {
             editor.set_tab_size(indent, cx);
             editor.set_value(text, window, cx);
         });
-        self.color(cx);
         if let Some(draft) = draft {
             self.name.update(cx, |name, cx| name.set_value(draft.path.clone(), window, cx));
+            self.color(cx);
             if draft.on.id == now.id {
-                self.says = Some("This is what you wrote last time and didn't commit.".into());
+                if !draft.seeded {
+                    self.says = Some("This is what you wrote last time and didn't commit.".into());
+                }
             } else {
                 self.on = Some(draft.on.clone());
                 self.disagree(&draft.on, now, cx);
                 return;
             }
+        } else {
+            self.color(cx);
         }
+        self.sync_workflow_completions(cx);
+        self.schedule_workflow_check(Duration::ZERO, cx);
         self.on = Some(now);
         if self.focus.is_focused(window) {
             self.focus_handle(cx).focus(window, cx);
@@ -309,13 +360,122 @@ impl EditPage {
         self.editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
         self.on = Some(conflict.theirs);
         self.says = Some("This is the version on GitHub now. What you wrote is gone.".into());
+        self.sync_workflow_completions(cx);
+        self.schedule_workflow_check(Duration::ZERO, cx);
         self.show(Tab::Edit, window, cx);
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
         self.says = None;
         self.keep_draft(cx);
+        self.sync_workflow_completions(cx);
+        self.schedule_workflow_check(CHECK_PAUSE, cx);
         cx.notify();
+    }
+
+    fn sync_workflow_completions(&mut self, cx: &mut Context<Self>) {
+        let on = workflow_check::is_workflow_path(&self.path(cx));
+        if on == self.workflow_completions {
+            return;
+        }
+        self.workflow_completions = on;
+        self.editor.update(cx, |editor, _| {
+            if on {
+                set_editor_completions(
+                    editor,
+                    Some(|text: &str, offset: usize| {
+                        workflow_check::complete(text, offset)
+                            .into_iter()
+                            .map(|c| EditorCompletion {
+                                label: c.insert.trim_end().to_string(),
+                                insert: c.insert,
+                                detail: c.detail,
+                                replace: c.replace,
+                            })
+                            .collect()
+                    }),
+                );
+            } else {
+                set_editor_completions(editor, None::<fn(&str, usize) -> Vec<EditorCompletion>>);
+            }
+        });
+    }
+
+    fn schedule_workflow_check(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if !workflow_check::is_workflow_path(&self.path(cx)) {
+            self.workflow_check = None;
+            self.problems.clear();
+            return;
+        }
+        let text = self.text(cx);
+        self.workflow_check = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let found = cx.background_spawn(async move { workflow_check::check(&text) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if workflow_check::is_workflow_path(&this.path(cx)) {
+                    this.problems = found;
+                } else {
+                    this.problems.clear();
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn jump_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let row = line.saturating_sub(1) as u32;
+        self.tab = Tab::Edit;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(Position::new(row, 0), window, cx);
+        });
+        cx.notify();
+    }
+
+    fn problems_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if self.tab != Tab::Edit || self.problems.is_empty() {
+            return None;
+        }
+        let p = cx.palette();
+        let hover_bg = p.control_transparent_bg_hover;
+        let rows = self.problems.iter().enumerate().map(|(i, problem)| {
+            let line = problem.line;
+            let message = problem.message.clone();
+            div()
+                .id(("workflow-problem", i))
+                .role(Role::Button)
+                .aria_label(format!("Go to line {line}: {message}"))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(6.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(color(hover_bg)))
+                .on_click(cx.listener(move |this, _, window, cx| this.jump_to_line(line, window, cx)))
+                .child(octicon(Octicon::Alert, p.fg_attention))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color(p.fg_default))
+                        .child(format!("Line {line}:")),
+                )
+                .child(div().flex_1().min_w_0().text_color(color(p.fg_muted)).child(message))
+        });
+        Some(
+            div()
+                .id("workflow-problems")
+                .flex_none()
+                .max_h(px(140.))
+                .overflow_y_scroll()
+                .bg(color(p.bg_muted))
+                .border_t_1()
+                .border_color(color(p.border_default))
+                .children(rows),
+        )
     }
 
     fn keep_draft(&mut self, cx: &mut Context<Self>) {
@@ -340,7 +500,7 @@ impl EditPage {
 
     fn save_draft(&self, cx: &App) {
         let Some(on) = self.on.clone() else { return };
-        let draft = Draft { path: self.path(cx), text: self.text(cx), on };
+        let draft = Draft { path: self.path(cx), text: self.text(cx), on, seeded: false };
         let draft = self.is_changed(cx).then_some(draft);
         let _ = hub(cx).read(cx).store.set_setting(&self.draft_key(), &draft);
     }
@@ -821,7 +981,8 @@ impl Render for EditPage {
             .border_color(color(p.border_default))
             .overflow_hidden()
             .child(self.tabs(cx))
-            .child(div().flex_1().min_h_0().child(self.body(cx)));
+            .child(div().flex_1().min_h_0().child(self.body(cx)))
+            .children(self.problems_list(cx));
         page.child(column.gap(px(12.)).child(self.head(window, cx)).children(notes).child(frame))
     }
 }
@@ -835,7 +996,7 @@ mod tests {
     #[test]
     fn a_draft_comes_back_as_it_was() {
         let on = Version { text: Some("a\n".into()), id: "1".into(), commit: "c".into(), mode: None, returns: true };
-        let draft = Draft { path: "docs/a.md".into(), text: "b\n".into(), on };
+        let draft = Draft { path: "docs/a.md".into(), text: "b\n".into(), on, seeded: false };
         let saved = serde_json::to_string(&Some(&draft)).unwrap();
         assert_eq!(serde_json::from_str::<Option<Draft>>(&saved).unwrap(), Some(draft));
     }

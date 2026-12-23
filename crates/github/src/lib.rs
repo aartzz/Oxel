@@ -18,6 +18,7 @@ pub mod scopes;
 pub mod session;
 pub mod spaces;
 pub mod vault;
+pub mod workflow_check;
 pub mod workflow_words;
 
 pub use http::{ApiError, Client, Fetched};

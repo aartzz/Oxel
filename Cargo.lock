@@ -2338,6 +2338,7 @@ version = "0.1.0"
 dependencies = [
  "security-framework",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -8076,6 +8077,7 @@ dependencies = [
  "gh",
  "github",
  "image",
+ "libc",
  "resvg",
  "serde",
  "serde_json",
@@ -9007,6 +9009,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "libc",
+ "lsp-types",
  "serde_json",
 ]
 
