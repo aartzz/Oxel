@@ -83,12 +83,58 @@ no comment was posted"
   exit 0
 }
 
+# `gh agent-task create`: the task comes on stdin.
+agent_create() {
+  repo='' base='' agent=''
+  for arg in "$@"; do
+    case $arg in
+      --repo=*) repo=${arg#*=} ;;
+      --base=*) base=${arg#*=} ;;
+      --custom-agent=*) agent=${arg#*=} ;;
+      --from-file=-) ;;
+      *) fail "unknown flag: $arg" ;;
+    esac
+  done
+  body=$(printf '{"prompt":"%s","base_ref":"%s","custom_agent":"%s"}' "$(quoted "$(cat)")" "$base" "$agent")
+  printf '%s' "$body" | curl -s --fail -X POST -H 'Expect:' -H "Authorization: Bearer ${GH_TOKEN:-$(token "$active")}" \
+    --data-binary @- "$server/agents/repos/$repo/tasks" >/dev/null || fail "failed to create agent task: 403"
+  echo "job 123 queued. View progress: https://github.com/copilot/agents"
+  exit
+}
+
+# `gh agent-task view SESSION --log [--follow]`. The demo's last line says whether more comes.
+agent_log() {
+  session=$1 seen=0
+  while :; do
+    text=$(curl -s --fail -H "Authorization: Bearer ${GH_TOKEN:-$(token "$active")}" "$server/agent-log/$session") ||
+      fail "session not found"
+    # The demo answers with a string in JSON.
+    text=$(printf '%s' "$text" | sed -e 's/^"//' -e 's/"$//' -e 's/\\"/"/g' -e 's/\\n/\
+/g')
+    printf '%s\n' "$text" | sed '$d' | tail -n "+$((seen + 1))"
+    seen=$(printf '%s\n' "$text" | sed '$d' | wc -l)
+    [ "${3:-}" = --follow ] && [ "$(printf '%s\n' "$text" | tail -n 1)" = running ] || exit 0
+    sleep 1
+  done
+}
+
 # For a string in JSON.
 quoted() {
   printf '%s' "$1" | tr -d '\r' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' | awk '{ printf "%s%s", gap, $0; gap = "\\n" }'
 }
 
+case "$*" in
+  "issue edit "*" --add-assignee=@copilot")
+    curl -s --fail -X POST -H 'Expect:' -H "Authorization: Bearer ${GH_TOKEN:-$(token "$active")}" \
+      -d '{"assignees":["copilot-swe-agent[bot]"]}' "$server/repos/${4#*=}/issues/$3/assignees" >/dev/null ||
+      fail "failed to update"
+    exit
+    ;;
+esac
+
 case "$1 ${2:-}" in
+  "agent-task create") shift 2; agent_create "$@" ;;
+  "agent-task view") shift 2; agent_log "$@" ;;
   "issue comment" | "issue create" | "issue edit" | "pr comment" | "pr create" | "pr edit") attach "$@" ;;
   "--version ") echo "gh version $version (2026-11-25)"; exit ;;
   "config get") echo "$active"; exit ;;

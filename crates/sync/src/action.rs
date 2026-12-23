@@ -20,6 +20,7 @@ use store::{OutboxEntry, OutboxState, Store};
 use crate::{
     Engine, Inner, Want,
     actions::RunChange,
+    agents::{self, AgentChange},
     attachments::{Attachment, SCHEME, attachments},
     editing,
     patch::Pages,
@@ -63,6 +64,11 @@ pub enum Action {
     Run {
         repo: String,
         change: RunChange,
+    },
+    /// Something for Copilot's agent.
+    Agent {
+        repo: String,
+        change: AgentChange,
     },
     /// Something in GitHub Projects (v2).
     Project {
@@ -215,6 +221,10 @@ pub enum Edit {
         add_teams: Vec<String>,
         remove_users: Vec<String>,
         remove_teams: Vec<String>,
+    },
+    /// Asks Copilot for a review. Without an effort GitHub decides.
+    AskCopilot {
+        effort: Option<String>,
     },
     Type {
         name: Option<String>,
@@ -414,6 +424,13 @@ impl Edit {
                     }
                 })?;
             }
+            Self::AskCopilot { .. } => pages.patch(&pull, |doc| {
+                if let Some(list) = doc["requested_reviewers"].as_array_mut()
+                    && let Ok(copilot) = serde_json::to_value(agents::as_user())
+                {
+                    list.push(copilot);
+                }
+            })?,
             Self::Type { name } => {
                 let val = match name {
                     None => Value::Null,
@@ -528,7 +545,14 @@ impl Edit {
         Ok(())
     }
 
-    fn send(&self, account: u64, store: &Store, repo: &str, number: u64, client: &Client) -> Result<(), ApiError> {
+    pub(crate) fn send(
+        &self,
+        account: u64,
+        store: &Store,
+        repo: &str,
+        number: u64,
+        client: &Client,
+    ) -> Result<(), ApiError> {
         let issue = format!("/repos/{repo}/issues/{number}");
         let pull = format!("/repos/{repo}/pulls/{number}");
         let at = |on: &Remark| match on {
@@ -626,10 +650,11 @@ impl Edit {
             Self::Labels { names } => rest(Method::PUT, &format!("{issue}/labels"), json!({ "labels": names })),
             Self::Assignees { add, remove } => {
                 if !add.is_empty() {
-                    rest(Method::POST, &format!("{issue}/assignees"), json!({ "assignees": add }))?;
+                    rest(Method::POST, &format!("{issue}/assignees"), json!({ "assignees": agents::assignees(add) }))?;
                 }
                 if !remove.is_empty() {
-                    rest(Method::DELETE, &format!("{issue}/assignees"), json!({ "assignees": remove }))?;
+                    let names = agents::assignees(remove);
+                    rest(Method::DELETE, &format!("{issue}/assignees"), json!({ "assignees": names }))?;
                 }
                 Ok(())
             }
@@ -637,13 +662,23 @@ impl Edit {
             Self::Reviewers { add_users, add_teams, remove_users, remove_teams } => {
                 let path = format!("{pull}/requested_reviewers");
                 if !add_users.is_empty() || !add_teams.is_empty() {
-                    rest(Method::POST, &path, json!({ "reviewers": add_users, "team_reviewers": add_teams }))?;
+                    rest(
+                        Method::POST,
+                        &path,
+                        json!({ "reviewers": agents::reviewers(add_users), "team_reviewers": add_teams }),
+                    )?;
                 }
                 if !remove_users.is_empty() || !remove_teams.is_empty() {
-                    rest(Method::DELETE, &path, json!({ "reviewers": remove_users, "team_reviewers": remove_teams }))?;
+                    rest(
+                        Method::DELETE,
+                        &path,
+                        json!({ "reviewers": agents::reviewers(remove_users), "team_reviewers": remove_teams }),
+                    )?;
                 }
                 Ok(())
             }
+            // `send_to_copilot` does this.
+            Self::AskCopilot { .. } => Ok(()),
             Self::Type { name } => rest(Method::PATCH, &issue, json!({ "type": name })),
             Self::Lock { locked: true, reason } => {
                 let body = reason.as_ref().map(|r| json!({ "lock_reason": r }));
@@ -720,7 +755,7 @@ impl Edit {
             Self::Labels { .. } | Self::Assignees { .. } | Self::Milestone { .. } | Self::Lock { .. } => {
                 vec![issue, pull, timeline]
             }
-            Self::Reviewers { .. } | Self::ChangeBase { .. } => vec![pull, extra, timeline],
+            Self::Reviewers { .. } | Self::AskCopilot { .. } | Self::ChangeBase { .. } => vec![pull, extra, timeline],
             Self::Type { .. } | Self::Pin { .. } => vec![issue, timeline],
             Self::Subscribe { .. } => vec![extra, issue, pull],
             Self::AddSubIssue { .. } | Self::RemoveSubIssue { .. } => {
@@ -778,6 +813,7 @@ impl Action {
             Self::MarkRead { .. }
             | Self::MarkDone { .. }
             | Self::Unsubscribe { .. }
+            | Self::Agent { .. }
             | Self::CreateIssue { .. }
             | Self::CreatePull { .. } => Ok(()),
         }
@@ -790,6 +826,7 @@ impl Action {
             Self::Unsubscribe { .. }
             | Self::Edit { .. }
             | Self::Run { .. }
+            | Self::Agent { .. }
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
@@ -814,6 +851,8 @@ impl Action {
             }
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
+            // `send_to_copilot` does this.
+            Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
             Self::Star { repo, starred } => {
                 let method = if *starred { Method::PUT } else { Method::DELETE };
@@ -903,6 +942,7 @@ impl Action {
         match self {
             Self::Edit { repo, number, edit } => edit.touches(repo, *number),
             Self::Run { repo, change } => change.touches(repo),
+            Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
             _ => vec![],
@@ -913,6 +953,15 @@ impl Action {
         match self {
             Self::Project { owner, number, change, .. } => change.touches_in(account, store, owner, *number),
             _ => self.touches(),
+        }
+    }
+
+    /// Whether this hands something to Copilot.
+    fn is_for_copilot(&self) -> bool {
+        match self {
+            Self::Agent { .. } | Self::Edit { edit: Edit::AskCopilot { .. }, .. } => true,
+            Self::Edit { edit: Edit::Assignees { add, .. }, .. } => add.iter().any(|login| agents::is_copilot(login)),
+            _ => false,
         }
     }
 
@@ -946,7 +995,14 @@ impl Action {
         }
         !matches!(
             self,
-            Self::Edit { edit: Edit::Comment { .. } | Edit::Reply { .. } | Edit::Review { .. } | Edit::Suggest(_), .. }
+            Self::Edit {
+                edit: Edit::Comment { .. }
+                    | Edit::Reply { .. }
+                    | Edit::Review { .. }
+                    | Edit::Suggest(_)
+                    | Edit::AskCopilot { .. },
+                ..
+            } | Self::Agent { .. }
                 | Self::CreateIssue { .. }
                 | Self::CreatePull { .. }
         )
@@ -1127,7 +1183,9 @@ impl Inner {
         };
         let since = entry.created_at.min(store::now()).saturating_sub(5);
         let files = action.files();
-        let result = if files.is_empty() || client.is_read_only() {
+        let result = if action.is_for_copilot() && !client.is_read_only() {
+            self.send_to_copilot(account, &action, &client).map(|()| None)
+        } else if files.is_empty() || client.is_read_only() {
             action.send(account, &self.store, &client)
         } else {
             self.send_with_files(account, &action, &files)

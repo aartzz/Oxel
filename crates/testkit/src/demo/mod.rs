@@ -1,4 +1,5 @@
 mod actions;
+mod agents;
 mod code;
 mod data;
 mod lists;
@@ -7,6 +8,8 @@ mod projects;
 mod walled;
 
 pub use data::now_iso;
+
+pub use agents::{Copilot, Plan};
 
 use crate::{FakeGitHub, Recorded};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
@@ -34,6 +37,7 @@ pub struct DemoState {
     pub(crate) code: code::DemoCode,
     pub(crate) actions: actions::DemoActions,
     pub(crate) projects: projects::DemoProjects,
+    pub(crate) agents: agents::DemoAgents,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
     pub(crate) starred: HashSet<String>,
@@ -108,13 +112,26 @@ pub fn start_on(port: u16) -> FakeGitHub {
     gh
 }
 
+/// With another Copilot than the usual one.
+pub fn start_with(port: u16, copilot: Copilot) -> FakeGitHub {
+    let gh = FakeGitHub::start_on(port);
+    install_with(&gh, copilot);
+    gh
+}
+
 pub fn install(gh: &FakeGitHub) {
+    install_with(gh, Copilot::default());
+}
+
+fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     gh.add_user_with_token(1, "mona-dev", "demo-1");
     gh.add_user_with_token(2, "sam-work", "demo-2");
     // The same people through GitHub's own `gh`.
     gh.add_user_with_token(1, "mona-dev", "fake-gh-mona-dev");
     gh.add_user_with_token(2, "sam-work", "fake-gh-sam-work");
-    let state = Arc::new(Mutex::new(data::build_state()));
+    let mut state = data::build_state();
+    state.agents.copilot = copilot;
+    let state = Arc::new(Mutex::new(state));
     gh.on_any(move |rec| handle_request(&state, rec));
 }
 
@@ -139,6 +156,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
 
     if let Some(refusal) = walled::refuse(rec, &segs, query) {
         return Some(refusal);
+    }
+    if let Some(answer) = agents::handle(&mut st, rec, &segs, query, &user) {
+        return Some(answer);
     }
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
         return Some(answer);

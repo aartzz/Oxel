@@ -101,6 +101,15 @@ pub enum Route {
         number: u64,
         view: Option<u64>,
     },
+    /// Tasks of Copilot's agent, the user's or those in a repository.
+    Agents {
+        repo: Option<String>,
+    },
+    AgentTask {
+        /// Empty if nothing said which one.
+        repo: String,
+        id: String,
+    },
     Clones,
     Local {
         path: PathBuf,
@@ -182,6 +191,7 @@ pub enum Section {
     Pulls,
     Actions,
     Projects,
+    Agents,
 }
 
 /// First path segments reserved by github.com (not repository owners).
@@ -406,6 +416,10 @@ impl Route {
                     None => format!("{at}/{kind}/{owner}/projects/{number}"),
                 }
             }
+            Self::Agents { repo: None } => format!("{at}/copilot/agents"),
+            Self::Agents { repo: Some(repo) } => format!("{at}/{repo}/agents"),
+            Self::AgentTask { repo, id } if repo.is_empty() => format!("{at}/copilot/tasks/{id}"),
+            Self::AgentTask { repo, id } => format!("{at}/{repo}/copilot/tasks/{id}"),
             Self::Clones | Self::Local { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
@@ -420,6 +434,8 @@ impl Route {
             Self::Issues(query) => (single_repo(query)?, Section::Issues),
             Self::Actions { repo, .. } | Self::Run { repo, .. } => (repo.clone(), Section::Actions),
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
+            Self::Agents { repo } => (repo.clone()?, Section::Agents),
+            Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
             Self::Repo(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
                 (repo.clone(), Section::Code)
             }
@@ -502,6 +518,8 @@ impl Route {
             ["search"] if kind_param.as_deref() == Some("code") => {
                 Some(Self::CodeSearch { repo: None, query: q.unwrap_or_default() })
             }
+            ["copilot", "agents"] => Some(Self::Agents { repo: None }),
+            ["copilot", "tasks", id] => Some(Self::AgentTask { repo: String::new(), id: decode_name(id) }),
             [owner, ..] if is_reserved_owner(owner) => None,
             // Apps have a page of another kind.
             [login] if !login.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') => {
@@ -578,6 +596,10 @@ impl Route {
                 };
                 Some(Self::Run { repo: format!("{owner}/{repo}"), id: id.parse().ok()?, attempt, job })
             }
+            [owner, repo, "agents"] => Some(Self::Agents { repo: Some(format!("{owner}/{repo}")) }),
+            [owner, repo, "copilot", "tasks", id] => {
+                Some(Self::AgentTask { repo: format!("{owner}/{repo}"), id: decode_name(id) })
+            }
             [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
             [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
             [owner, repo, "releases", ..] => Some(Self::Releases(format!("{owner}/{repo}"))),
@@ -615,6 +637,7 @@ impl Route {
             Self::Actions { .. } | Self::Run { .. } => Octicon::Play,
             Self::Projects { .. } => Octicon::Table,
             Self::Project { .. } => Octicon::Project,
+            Self::Agents { .. } | Self::AgentTask { .. } => Octicon::Agent,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings => Octicon::Gear,
@@ -673,6 +696,10 @@ impl Route {
             Self::Run { repo, id, .. } => format!("Run {id} · {}", short_repo(repo)),
             Self::Projects { repo, .. } => format!("Projects · {}", short_repo(repo)),
             Self::Project { owner, number, .. } => format!("{owner}/#{number}"),
+            Self::Agents { repo: None } => "Agents".into(),
+            Self::Agents { repo: Some(repo) } => format!("Agents · {}", short_repo(repo)),
+            Self::AgentTask { repo, .. } if repo.is_empty() => "Task".into(),
+            Self::AgentTask { repo, .. } => format!("Task · {}", short_repo(repo)),
             Self::Clones => "Local repositories".into(),
             Self::Local { path } => path
                 .file_name()
@@ -742,6 +769,10 @@ mod tests {
             Route::Project { owner: "acme".into(), org: true, number: 1, view: Some(3) },
             Route::Project { owner: "mona-dev".into(), org: false, number: 2, view: None },
             Route::Project { owner: "mona-dev".into(), org: false, number: 2, view: Some(5) },
+            Route::Agents { repo: None },
+            Route::Agents { repo: Some(repo()) },
+            Route::AgentTask { repo: repo(), id: "5f0c-41d2".into() },
+            Route::AgentTask { repo: String::new(), id: "5f0c-41d2".into() },
         ] {
             assert_eq!(Route::from_url(&route.url()), Some(route));
         }
@@ -760,6 +791,8 @@ mod tests {
         );
         assert_eq!(at(Route::Project { owner: "acme".into(), org: true, number: 1, view: None }), None);
         assert_eq!(at(Route::Issues(MY_ISSUES.into())), None);
+        assert_eq!(at(Route::Agents { repo: Some(rocket()) }), Some((rocket(), Section::Agents)));
+        assert_eq!(at(Route::Agents { repo: None }), None);
         assert_eq!(at(Route::Issues("repo:a/b repo:c/d".into())), None);
         assert_eq!(at(Route::profile("acme")), None);
     }
@@ -863,6 +896,7 @@ mod tests {
             "https://github.com/organizations/new",
             "https://github.com/users/mona",
             "https://github.com/codespaces/new",
+            "https://github.com/copilot/spaces",
             "https://github.com/apps/dependabot",
             "https://github.com/search/advanced",
             "https://github.com/enterprise/startups",

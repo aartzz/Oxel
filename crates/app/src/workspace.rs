@@ -17,10 +17,10 @@ use store::Change;
 use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage,
-    ComparePage, HomePage, How, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ProfilePage,
-    ProjectList, ProjectPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged,
-    SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, ThreadPage, hub, page_nav,
+    ActionsPage, AgentsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage,
+    CommitsPage, ComparePage, HomePage, How, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place,
+    ProfilePage, ProjectList, ProjectPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView,
+    SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -578,6 +578,10 @@ impl Workspace {
             Route::Project { owner, org, number, view } => {
                 let (owner, org, number, view) = (owner.clone(), *org, *number, *view);
                 wrap(cx.new(|cx| ProjectPage::new(place.account, owner, org, number, view, window, cx)), cx)
+            }
+            Route::Agents { repo } => wrap(cx.new(|cx| AgentsPage::new(place.account, repo.clone(), window, cx)), cx),
+            Route::AgentTask { repo, id } => {
+                wrap(cx.new(|cx| TaskPage::new(place.account, repo.clone(), id.clone(), window, cx)), cx)
             }
             Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
             Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),

@@ -28,6 +28,8 @@ pub const LONG: Duration = Duration::from_secs(10 * 60);
 const JSON_STATUS: Version = Version(2, 81, 0);
 /// Comments, issues and pull requests take `--attach` since this one.
 pub const ATTACH: Version = Version(2, 99, 0);
+/// The first version that hands work to Copilot.
+pub const AGENTS: Version = Version(2, 80, 0);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GhError {

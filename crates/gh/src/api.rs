@@ -119,6 +119,7 @@ fn head(text: &[u8]) -> Option<(Answer, usize)> {
 pub fn changes(args: &[&str], stdin: Option<&[u8]>) -> bool {
     match args {
         ["--version"] | ["auth", "status" | "token", ..] | ["config", "get", ..] => false,
+        ["agent-task", "view" | "list", ..] => false,
         ["api", rest @ ..] => request_changes(rest, stdin),
         _ => true,
     }

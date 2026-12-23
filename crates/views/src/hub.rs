@@ -265,6 +265,7 @@ impl Hub {
     pub fn ask_around(&self, place: &Place) {
         if let Some((repo, _)) = place.route.section() {
             self.engine.want(place.account, wants::repo_head(&repo), Priority::Now, 60);
+            self.engine.want(place.account, sync::agents::copilot(&repo), Priority::Now, 24 * 3600);
         }
         if let Route::Profile { login, .. } = &place.route {
             self.engine.want(place.account, wants::profile(login), Priority::Now, 60);

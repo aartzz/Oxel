@@ -8,7 +8,7 @@ use github::{
     models::{Label, Milestone, Team, User},
 };
 use gpui_kit::{prelude::*, *};
-use sync::{Action, Edit, editing};
+use sync::{Action, Edit, agents, editing};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Tooltip, color, octicon, time,
 };
@@ -58,6 +58,16 @@ pub(crate) fn type_color(name: Option<&str>, p: &Palette) -> u32 {
         Some("PINK") => p.fg_sponsors,
         Some("PURPLE") => p.fg_done,
         _ => p.fg_muted,
+    }
+}
+
+/// Copilot among the people of a picker.
+fn copilot_item(prefix: &str, does: &str) -> PickerItem {
+    PickerItem {
+        id: format!("{prefix}{}", agents::COPILOT),
+        title: agents::COPILOT.into(),
+        detail: Some(does.into()),
+        visual: PickerVisual::Icon(Octicon::Agent),
     }
 }
 
@@ -202,6 +212,35 @@ impl ThreadPage {
         }
     }
 
+    /// Whether Copilot can work on this repository.
+    fn has_copilot(&self, cx: &App) -> bool {
+        let want = agents::copilot(&self.subject.repo);
+        let saved = hub(cx).read(cx).saved::<serde_json::Value>(self.subject.account, &want);
+        saved.is_some_and(|answer| agents::has_copilot(&answer))
+    }
+
+    /// Asks for a review with as much effort as the user picks.
+    fn ask_copilot(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        Button::new("ask-copilot")
+            .small()
+            .icon(Octicon::Agent)
+            .label("Ask Copilot for a review")
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.label("This uses your plan's credits");
+                let usual = std::iter::once((None, "The usual effort"));
+                for (effort, words) in usual.chain(agents::EFFORTS.iter().map(|(id, words)| (Some(*id), *words))) {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(words).on_click(move |_, _, cx| {
+                        let edit = Edit::AskCopilot { effort: effort.map(String::from) };
+                        let _ = view.update(cx, |this, cx| this.act(edit, cx));
+                    }));
+                }
+                menu
+            })
+    }
+
     fn picker_items(&self, kind: PickerKind, cx: &App) -> (Vec<PickerItem>, bool) {
         let hub = hub(cx).read(cx);
         let store = &hub.store;
@@ -218,6 +257,10 @@ impl ThreadPage {
                 let author = self.model.author().map(|u| u.login.to_lowercase());
                 let mut seen = HashSet::new();
                 let mut items = Vec::new();
+                if self.has_copilot(cx) {
+                    seen.insert(agents::COPILOT.to_lowercase());
+                    items.push(copilot_item("user:", "Reviews the changes, with your plan's credits"));
+                }
                 let users: Vec<User> = store
                     .list(account, &col_key)
                     .ok()
@@ -254,6 +297,10 @@ impl ThreadPage {
                 let key = editing::assignees(repo).key();
                 let mut seen = HashSet::new();
                 let mut items = Vec::new();
+                if self.has_copilot(cx) && self.model.pull.is_none() {
+                    seen.insert(agents::COPILOT.to_lowercase());
+                    items.push(copilot_item("", "Works on it and opens a pull request, with your plan's credits"));
+                }
                 let users: Vec<User> = store
                     .list(account, &key)
                     .ok()
@@ -374,6 +421,12 @@ impl ThreadPage {
                     new_t.iter().filter(|t| !old_t.iter().any(|o| o.eq_ignore_ascii_case(t))).cloned().collect();
                 let remove_teams: Vec<String> =
                     old_t.iter().filter(|t| !new_t.iter().any(|n| n.eq_ignore_ascii_case(t))).cloned().collect();
+                // Another request than the one for people.
+                let (copilot, add_users): (Vec<_>, Vec<_>) =
+                    add_users.into_iter().partition(|login| agents::is_copilot(login));
+                if !copilot.is_empty() {
+                    self.act(Edit::AskCopilot { effort: None }, cx);
+                }
                 if !add_users.is_empty()
                     || !add_teams.is_empty()
                     || !remove_users.is_empty()
@@ -530,6 +583,10 @@ impl ThreadPage {
                         .child(waiting())
                         .into_any_element(),
                 );
+            }
+            let asked = pull.requested_reviewers.iter().any(|u| agents::is_copilot(&u.login));
+            if editable && !asked && pull.state == "open" && self.has_copilot(cx) {
+                reviewers.push(hstack(0.).child(self.ask_copilot(cx)).into_any_element());
             }
             for (i, team) in pull.requested_teams.iter().enumerate() {
                 let slug = team.slug.clone();

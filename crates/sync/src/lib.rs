@@ -5,6 +5,7 @@
 
 mod action;
 pub mod actions;
+pub mod agents;
 pub mod attachments;
 pub mod code;
 pub mod editing;

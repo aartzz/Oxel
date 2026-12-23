@@ -190,7 +190,6 @@ pub fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-/// Text that GitHub hasn't rendered yet, as it was typed.
 /// Text that GitHub hasn't rendered yet. Pictures show already.
 fn plain(body: &str) -> Vec<Block> {
     let text =
@@ -593,6 +592,7 @@ impl Loader<'_> {
             | Edit::Assignees { .. }
             | Edit::Milestone { .. }
             | Edit::Reviewers { .. }
+            | Edit::AskCopilot { .. }
             | Edit::Type { .. }
             | Edit::Lock { .. }
             | Edit::Subscribe { .. }

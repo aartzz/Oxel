@@ -1,6 +1,6 @@
 # 04 Copilot agents
 
-**Status:** not started · **Track:** A · **Size:** two sessions, tasks first · **Needs:** 01 for starting without Copilot Business
+**Status:** first half (tasks) built, 23 December 2026; automations and the rest are next · **Track:** A · **Size:** two sessions, tasks first · **Needs:** 01 for starting without Copilot Business
 
 ## Goal
 
