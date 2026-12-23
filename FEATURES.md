@@ -13,7 +13,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Projects** | Lists, table, board and roadmap views, creating and changing views and fields, local view settings, editing fields, dragging cards, table rows, columns and roadmap bars, adding items, drafts, archiving items |
 | **Writing** | Preview (GitHub Markdown with local fallback), saved replies, slash commands, continuing lists and quotes, pasting links on words and spreadsheet cells as tables, drafts that survive closing the app |
 | **Gists** | Lists (mine, starred, public), searching loaded gists, viewing with Code, Revisions and Forks tabs, writing, editing, starring, forking, commenting, deleting, cloning, embed code, creating from selected file lines, job logs or the clipboard |
-| **Actions** | Runs, jobs, logs, also step by step while a job runs, starting a workflow by hand, re-running, cancelling, approving deployments, switching workflows on or off, deleting artifacts |
+| **Actions** | Runs, jobs, logs, also step by step while a job runs, starting a workflow by hand, re-running, cancelling, approving deployments, switching workflows on or off, deleting artifacts, graph of a run, looking inside artifacts, downloading them, test results, caches, comparing two runs, starter workflows, checks and completions for workflow files |
 | **Repositories** | Creating, from a template too, forking, syncing a fork, importing, publishing a local folder |
 | **Code** | Repository page, files, README, highlighting, CSV and TSV tables, Jupyter notebooks, rendered AsciiDoc/reStructuredText/Org, images with zoom and backgrounds, zip and tar listings, hex view of binary files, blame, history, commits, branches, tags (creating and deleting), compare, code search |
 | **Releases** | Reading, writing, editing, publishing, deleting, generating notes, uploading and downloading files with checksum verification, verifying with `gh`, comparing releases, reactions |
@@ -38,7 +38,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Discussions** | Reading, writing, answers, voting in polls |
 | **Wikis** | Reading, writing and history |
 | **Code** | Jump to definition, instant search in clones, more file types such as PDF, SQLite, fonts, video, audio, 3D models and Quick Look, commit comments, activity, deployments |
-| **Actions** | Graph of a run, caches, downloading artifacts, editing workflows, attestations |
+| **Actions** | An alert for every run you start, progress in the Dock |
 | **Search** | One search for repositories, people, commits, topics and discussions |
 | **Home** | Activity feed, Explore, topics, new and popular repositories |
 | **Your account** | Editing your profile, status, star lists, SSH and GPG keys, usage |
