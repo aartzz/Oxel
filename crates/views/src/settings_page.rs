@@ -70,7 +70,7 @@ impl SettingsPage {
         });
         cx.spawn(async move |_, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let mut folders = hub(cx).read(cx).settings.git.folders.clone();
                 let mut changed = false;
                 for path in paths {

@@ -19,7 +19,7 @@ pub use clones::{Watcher, Worktree, find_clones};
 pub use graph::{GraphRow, Line, graph};
 pub use history::{BlameLine, Commit, CommitOptions, LogOptions, TreeEntry, TreeEntryKind};
 pub use patch::FileChange;
-pub use rebase::{Conflict, RebaseAction, RebaseStep, ResetMode};
+pub use rebase::{Conflict, RebaseAction, RebaseStep, ResetMode, Side};
 pub use remote::{Progress, PushOptions, Remote, parse_github_url};
 pub use stash::Stash;
 pub use status::{FileStatus, Head, Kind, Operation, Status};

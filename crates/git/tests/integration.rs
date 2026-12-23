@@ -1,5 +1,5 @@
 use git::{
-    Commit, CommitOptions, GitError, Kind, LogOptions, Operation, PushOptions, RebaseAction, Repo, ResetMode,
+    Commit, CommitOptions, GitError, Kind, LogOptions, Operation, PushOptions, RebaseAction, Repo, ResetMode, Side,
     TreeEntryKind, find_clones, graph, parse_github_url,
 };
 use std::fs;
@@ -95,7 +95,7 @@ fn status_renames_spaces_unicode_and_newline_names() {
     assert_eq!(nl_file.unstaged, Some(Kind::Untracked));
 
     // Diff on untracked file should be all-added
-    let untracked_diff = repo.diff_file(nl_name, false).unwrap();
+    let untracked_diff = repo.diff_file(nl_name, None, false).unwrap();
     assert!(untracked_diff.contains("+newline file"));
 }
 
@@ -115,7 +115,7 @@ fn stage_and_unstage_lines_edge_cases() {
     let edited = base_lines.join("\n");
     write_file(dir.path(), "doc.txt", &edited);
 
-    let patch = repo.diff_file("doc.txt", false).unwrap();
+    let patch = repo.diff_file("doc.txt", None, false).unwrap();
     let patch_lines: Vec<&str> = patch.lines().collect();
     let hunk_headers: Vec<usize> =
         patch_lines.iter().enumerate().filter(|(_, l)| l.starts_with("@@ ")).map(|(i, _)| i).collect();
@@ -130,12 +130,12 @@ fn stage_and_unstage_lines_edge_cases() {
         .collect();
     repo.stage_lines("doc.txt", &patch, &first_hunk_rows, false).unwrap();
 
-    let staged_diff = repo.diff_file("doc.txt", true).unwrap();
+    let staged_diff = repo.diff_file("doc.txt", None, true).unwrap();
     assert!(staged_diff.contains("+FIRST EDITED"));
     assert!(!staged_diff.contains("+LAST EDITED"));
 
     // Now stage the last line (no newline at EOF) from the remaining unstaged diff
-    let unstaged_patch = repo.diff_file("doc.txt", false).unwrap();
+    let unstaged_patch = repo.diff_file("doc.txt", None, false).unwrap();
     let last_rows: Vec<usize> = unstaged_patch
         .lines()
         .enumerate()
@@ -146,10 +146,10 @@ fn stage_and_unstage_lines_edge_cases() {
     repo.stage_lines("doc.txt", &unstaged_patch, &last_rows, false).unwrap();
 
     // Everything should now be staged
-    assert!(repo.diff_file("doc.txt", false).unwrap().is_empty());
+    assert!(repo.diff_file("doc.txt", None, false).unwrap().is_empty());
 
     // Unstage only the first hunk using reverse = true
-    let full_staged = repo.diff_file("doc.txt", true).unwrap();
+    let full_staged = repo.diff_file("doc.txt", None, true).unwrap();
     let unstage_rows: Vec<usize> = full_staged
         .lines()
         .enumerate()
@@ -158,7 +158,7 @@ fn stage_and_unstage_lines_edge_cases() {
         .collect();
     repo.stage_lines("doc.txt", &full_staged, &unstage_rows, true).unwrap();
 
-    let staged_after = repo.diff_file("doc.txt", true).unwrap();
+    let staged_after = repo.diff_file("doc.txt", None, true).unwrap();
     assert!(!staged_after.contains("+FIRST EDITED"));
     assert!(staged_after.contains("+LAST EDITED"));
 }
@@ -333,7 +333,7 @@ fn checkout_pull_request_ref() {
     git_cmd(dir.path(), &["push", "origin", &format!("{pr_oid1}:refs/pull/7/head")]);
 
     repo.switch("main").unwrap();
-    let branch = repo.checkout_pull("origin", 7).unwrap();
+    let branch = repo.checkout_pull("origin", 7, None).unwrap();
     assert_eq!(branch, "pr/7");
     let head = repo.head().unwrap();
     assert_eq!(head.branch.as_deref(), Some("pr/7"));
@@ -347,7 +347,7 @@ fn checkout_pull_request_ref() {
     git_cmd(dir.path(), &["push", "origin", &format!("{pr_oid2}:refs/pull/7/head")]);
 
     repo.switch("main").unwrap();
-    repo.checkout_pull("origin", 7).unwrap();
+    repo.checkout_pull("origin", 7, None).unwrap();
     assert_eq!(repo.head().unwrap().oid.as_deref(), Some(pr_oid2.as_str()));
 }
 
@@ -402,7 +402,7 @@ fn interactive_rebase_squash_reword_drop() {
 
     write_file(dir.path(), "f.txt", "1\n");
     repo.stage_all().unwrap();
-    repo.commit(&commit_opts("first")).unwrap();
+    repo.commit(&commit_opts("first\n\nWhy it was done.")).unwrap();
 
     write_file(dir.path(), "f.txt", "2\n");
     repo.stage_all().unwrap();
@@ -427,6 +427,7 @@ fn interactive_rebase_squash_reword_drop() {
     let commits = repo.log(&LogOptions::default()).unwrap();
     assert_eq!(commits.len(), 2, "expected base + 1 squashed commit, got {commits:?}");
     assert!(commits[0].subject.contains("reworded first"));
+    assert!(commits[0].body.contains("Why it was done."));
     assert!(commits[0].body.contains("second") || commits[0].subject.contains("second"));
     assert!(!dir.path().join("drop_me.txt").exists());
     assert_eq!(fs::read_to_string(dir.path().join("f.txt")).unwrap(), "2\n");
@@ -504,7 +505,7 @@ fn discard_and_reset_hard_snapshot_and_restore() {
 
     // Reset --hard also saves a snapshot
     repo.reset(&oid, ResetMode::Hard).unwrap();
-    assert_eq!(repo.snapshots().unwrap().len(), 2);
+    assert_eq!(repo.snapshots().unwrap().len(), 3);
 }
 
 #[test]
@@ -579,7 +580,7 @@ fn stash_worktrees_find_clones_and_watch() {
     let stashes = repo.stashes().unwrap();
     assert_eq!(stashes.len(), 1);
     assert!(stashes[0].message.contains("wip"));
-    repo.stash_apply(0, true).unwrap();
+    repo.stash_apply(&stashes[0].oid, true).unwrap();
     assert!(repo.stashes().unwrap().is_empty());
     assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "stashed\n");
     repo.discard(&["a.txt"]).unwrap();
@@ -613,5 +614,166 @@ fn stash_worktrees_find_clones_and_watch() {
     write_file(dir.path(), "watched.txt", "ping\n");
     std::thread::sleep(Duration::from_millis(350));
     assert!(hits.load(Ordering::Relaxed) >= 1, "expected watcher callback to fire");
+
+    // Files git ignores don't count
+    write_file(dir.path(), ".gitignore", "target/\n");
+    write_file(dir.path(), "target/first.o", "x");
+    std::thread::sleep(Duration::from_millis(900));
+    let before = hits.load(Ordering::Relaxed);
+    write_file(dir.path(), "target/second.o", "x");
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(hits.load(Ordering::Relaxed), before);
     let _: PathBuf = repo.path().to_path_buf();
+}
+
+/// Two commits that change the same line, on `main` and `side`. Leaves `main` checked out.
+fn diverged(dir: &Path, repo: &Repo) -> String {
+    write_file(dir, "f.txt", "base\n");
+    repo.stage_all().unwrap();
+    let base = repo.commit(&commit_opts("base")).unwrap();
+    repo.create_branch("side", None, true).unwrap();
+    write_file(dir, "f.txt", "side\n");
+    repo.stage_all().unwrap();
+    repo.commit(&commit_opts("side change")).unwrap();
+    repo.switch("main").unwrap();
+    write_file(dir, "f.txt", "main\n");
+    repo.stage_all().unwrap();
+    repo.commit(&commit_opts("main change")).unwrap();
+    base
+}
+
+#[test]
+fn a_reworded_rebase_survives_a_conflict_and_can_be_undone() {
+    let (dir, repo) = init_repo();
+    let base = diverged(dir.path(), &repo);
+    repo.switch("side").unwrap();
+    let old = repo.head().unwrap().oid.unwrap();
+
+    let mut plan = repo.rebase_plan(&base).unwrap();
+    plan[0].action = RebaseAction::Reword("a better message".into());
+    let err = repo.run_rebase("main", &plan).unwrap_err();
+    assert!(matches!(err, GitError::Conflict(_)), "expected Conflict, got {err:?}");
+    assert!(repo.run_rebase("main", &plan).is_err(), "a second one must not start");
+
+    repo.resolve("f.txt", b"both\n").unwrap();
+    repo.continue_operation().unwrap();
+    assert_eq!(repo.operation().unwrap(), None);
+    assert_eq!(repo.last_message().unwrap().unwrap().trim(), "a better message");
+    let left = fs::read_dir(repo.git_dir().join("oxel")).unwrap().flatten();
+    assert!(left.map(|e| e.file_name()).all(|n| !n.to_string_lossy().starts_with("re")));
+
+    repo.undo_last().unwrap();
+    assert_eq!(repo.head().unwrap().oid, Some(old));
+}
+
+#[test]
+fn a_side_can_be_taken_whole_even_if_it_deletes_the_file() {
+    let (dir, repo) = init_repo();
+    diverged(dir.path(), &repo);
+    repo.merge("side", false).unwrap_err();
+    repo.take_side("f.txt", Side::Theirs).unwrap();
+    assert!(repo.conflicts().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(dir.path().join("f.txt")).unwrap(), "side\n");
+    repo.continue_operation().unwrap();
+
+    // Changed here, deleted there. The bytes aren't text.
+    fs::write(dir.path().join("logo.bin"), [0u8, 159, 146, 150]).unwrap();
+    repo.stage_all().unwrap();
+    repo.commit(&commit_opts("add logo")).unwrap();
+    repo.create_branch("gone", None, true).unwrap();
+    fs::remove_file(dir.path().join("logo.bin")).unwrap();
+    repo.stage_all().unwrap();
+    repo.commit(&commit_opts("remove logo")).unwrap();
+    repo.switch("main").unwrap();
+    fs::write(dir.path().join("logo.bin"), [0u8, 159, 146, 151]).unwrap();
+    repo.stage_all().unwrap();
+    repo.commit(&commit_opts("change logo")).unwrap();
+
+    repo.merge("gone", false).unwrap_err();
+    repo.take_side("logo.bin", Side::Ours).unwrap();
+    assert_eq!(fs::read(dir.path().join("logo.bin")).unwrap(), [0u8, 159, 146, 151]);
+    repo.abort_operation().unwrap();
+    repo.merge("gone", false).unwrap_err();
+    repo.take_side("logo.bin", Side::Theirs).unwrap();
+    assert!(!dir.path().join("logo.bin").exists());
+    assert!(repo.conflicts().unwrap().is_empty());
+}
+
+#[test]
+fn aborting_a_merge_keeps_what_was_resolved() {
+    let (dir, repo) = init_repo();
+    diverged(dir.path(), &repo);
+    repo.merge("side", false).unwrap_err();
+    write_file(dir.path(), "f.txt", "an hour of work\n");
+    repo.abort_operation().unwrap();
+    assert_eq!(fs::read_to_string(dir.path().join("f.txt")).unwrap(), "main\n");
+    let snapshot = repo.snapshots().unwrap().remove(0);
+    repo.restore_snapshot(&snapshot.id).unwrap();
+    assert_eq!(fs::read_to_string(dir.path().join("f.txt")).unwrap(), "an hour of work\n");
+    assert_eq!(repo.snapshots().unwrap().len(), 2, "what the restore replaced is kept too");
+}
+
+#[test]
+fn a_pull_request_of_the_same_repository_can_be_pushed_back() {
+    let bare = init_bare_remote();
+    let (dir, repo) = init_repo();
+    git_cmd(dir.path(), &["remote", "add", "origin", bare.path().to_str().unwrap()]);
+    diverged(dir.path(), &repo);
+    git_cmd(dir.path(), &["push", "origin", "side"]);
+    git_cmd(dir.path(), &["branch", "-D", "side"]);
+
+    assert_eq!(repo.checkout_pull("origin", 3, Some("side")).unwrap(), "side");
+    let head = repo.head().unwrap();
+    assert_eq!(head.branch.as_deref(), Some("side"));
+    assert_eq!(head.upstream.as_deref(), Some("origin/side"));
+
+    // The branch is gone after merging, but the pull request's commits stay.
+    git_cmd(dir.path(), &["push", "origin", "side:refs/pull/3/head", ":side"]);
+    repo.switch("main").unwrap();
+    assert_eq!(repo.checkout_pull("origin", 3, Some("side")).unwrap(), "pr/3");
+
+    // Force pushed: follows, unless there are commits of one's own.
+    repo.switch("main").unwrap();
+    git_cmd(dir.path(), &["push", "-f", "origin", "main:refs/pull/3/head"]);
+    repo.checkout_pull("origin", 3, None).unwrap();
+    assert_eq!(repo.last_message().unwrap().unwrap().trim(), "main change");
+    write_file(dir.path(), "mine.txt", "mine\n");
+    repo.stage_all().unwrap();
+    let mine = repo.commit(&commit_opts("mine")).unwrap();
+    git_cmd(dir.path(), &["push", "-f", "origin", "main~1:refs/pull/3/head"]);
+    repo.checkout_pull("origin", 3, None).unwrap();
+    assert_eq!(repo.head().unwrap().oid, Some(mine));
+}
+
+#[test]
+fn lines_of_a_renamed_file_can_be_unstaged() {
+    let (dir, repo) = init_repo();
+    write_file(dir.path(), "old.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+    repo.stage_all().unwrap();
+    repo.commit(&commit_opts("init")).unwrap();
+    fs::remove_file(dir.path().join("old.txt")).unwrap();
+    write_file(dir.path(), "new.txt", "1\n2\n3\n4\n5\n6\n7\neight\n");
+    repo.stage_all().unwrap();
+
+    let patch = repo.diff_file("new.txt", Some("old.txt"), true).unwrap();
+    let changed: Vec<usize> =
+        patch.lines().enumerate().filter(|(_, l)| *l == "-8" || *l == "+eight").map(|(i, _)| i).collect();
+    assert_eq!(changed.len(), 2, "{patch}");
+    repo.stage_lines("new.txt", &patch, &changed, true).unwrap();
+    assert_eq!(git_cmd(dir.path(), &["show", ":new.txt"]).lines().last(), Some("8"));
+    assert_eq!(repo.status().unwrap().files.iter().filter(|f| f.staged == Some(Kind::Renamed)).count(), 1);
+}
+
+#[test]
+fn history_leaves_out_stashes_and_snapshots() {
+    let (dir, repo) = init_repo();
+    write_file(dir.path(), "a.txt", "1\n");
+    repo.stage_all().unwrap();
+    repo.commit(&commit_opts("init")).unwrap();
+    write_file(dir.path(), "a.txt", "2\n");
+    repo.stash(Some("wip"), true).unwrap();
+    write_file(dir.path(), "a.txt", "3\n");
+    repo.discard(&["a.txt"]).unwrap();
+    let all = LogOptions { all: true, limit: 50, ..LogOptions::default() };
+    assert_eq!(repo.log(&all).unwrap().len(), 1);
 }

@@ -1,4 +1,4 @@
-use crate::{Repo, Result};
+use crate::{GitError, Repo, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stash {
@@ -43,22 +43,29 @@ impl Repo {
         Ok(())
     }
 
-    pub fn stash_apply(&self, index: usize, drop: bool) -> Result<()> {
-        let selector = format!("stash@{{{index}}}");
+    /// Where a stash is now. Another program may have added or dropped one since it was listed.
+    fn stash_selector(&self, oid: &str) -> Result<String> {
+        let stash = self.stashes()?.into_iter().find(|s| s.oid == oid);
+        let stash = stash.ok_or_else(|| GitError::NotFound("this stash is no longer there".into()))?;
+        Ok(format!("stash@{{{}}}", stash.index))
+    }
+
+    pub fn stash_apply(&self, oid: &str, drop: bool) -> Result<()> {
+        let selector = self.stash_selector(oid)?;
         let cmd = if drop { "pop" } else { "apply" };
         self.git_write(["stash", cmd, &selector])?;
         Ok(())
     }
 
-    pub fn stash_drop(&self, index: usize) -> Result<()> {
-        let selector = format!("stash@{{{index}}}");
+    pub fn stash_drop(&self, oid: &str) -> Result<()> {
+        let selector = self.stash_selector(oid)?;
         self.git_write(["stash", "drop", &selector])?;
         Ok(())
     }
 
     /// Unified diff of a stash entry (including untracked files when present).
-    pub fn stash_diff(&self, index: usize) -> Result<String> {
-        let selector = format!("stash@{{{index}}}");
+    pub fn stash_diff(&self, oid: &str) -> Result<String> {
+        let selector = self.stash_selector(oid)?;
         let out =
             self.git_read(["stash", "show", "-p", "--include-untracked", "--no-ext-diff", "--no-color", &selector])?;
         Ok(out.stdout_string())

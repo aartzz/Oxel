@@ -7,12 +7,12 @@ use std::{
     sync::Arc,
 };
 
-use git::{CommitOptions, FileStatus, Kind, PushOptions};
+use git::{CommitOptions, FileStatus, Kind};
 use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Sizable, Spinner, Switch,
-    Textarea, TextareaState, WindowExt, color, octicon,
+    ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Sizable,
+    Spinner, Switch, Textarea, TextareaState, WindowExt, color, octicon,
 };
 
 use super::{BusyOp, LocalPage, util::open_in_editor};
@@ -106,6 +106,10 @@ fn status_color(kind: Kind, conflicted: bool, p: &Palette) -> u32 {
 pub fn subject_hint(message: &str) -> (usize, bool) {
     let len = message.lines().next().unwrap_or("").chars().count();
     (len, len > 50)
+}
+
+fn lines(n: usize) -> String {
+    if n == 1 { "1 line".into() } else { format!("{n} lines") }
 }
 
 /// Tracks picked diff rows (indices into `FileDiff::rows`) for partial stage/unstage/discard.
@@ -340,13 +344,15 @@ impl LocalPage {
             return;
         }
         let Some(repo) = self.repo.clone() else { return };
+        let entry = self.flat_entries().into_iter().find(|e| e.path == path && e.staged == staged);
+        let old = entry.and_then(|e| e.old_path);
         self.changes.diff_seq += 1;
         let seq = self.changes.diff_seq;
         self.changes.diff_loading = true;
         let palette = cx.palette();
 
         let work = cx.background_spawn(async move {
-            let patch = repo.diff_file(&path, staged)?;
+            let patch = repo.diff_file(&path, old.as_deref(), staged)?;
             let diff = Arc::new(FileDiff::parse(patch.clone().into()));
             let colors = Arc::new(work_out_colors(&diff, &path, palette));
             Ok::<_, git::GitError>((patch, diff, colors, palette.id))
@@ -359,6 +365,11 @@ impl LocalPage {
                 }
                 this.changes.diff_loading = false;
                 match res {
+                    // Another file changed. Keep the place and the picked lines.
+                    Ok((patch, _, _, theme_id))
+                        if this.changes.diff.is_some()
+                            && this.changes.diff_patch == patch
+                            && this.changes.diff_theme == theme_id => {}
                     Ok((patch, diff, colors, theme_id)) => {
                         let rows = diff.rows.len();
                         this.changes.diff_patch = patch;
@@ -408,11 +419,15 @@ impl LocalPage {
     }
 
     pub(crate) fn toggle_file_stage(&mut self, path: String, staged: bool, cx: &mut Context<Self>) {
+        // A rename is two changes to git: one file gone, one added.
+        let entries = self.flat_entries();
+        let old = entries.into_iter().find(|e| e.path == path && e.staged == staged).and_then(|e| e.old_path);
         self.run_mutation(
             BusyOp::Stage,
             false,
             move |repo| {
-                if staged { repo.unstage(&[path.as_str()]) } else { repo.stage(&[path.as_str()]) }
+                let paths: Vec<&str> = old.iter().chain([&path]).map(String::as_str).collect();
+                if staged { repo.unstage(&paths) } else { repo.stage(&paths) }
             },
             cx,
         );
@@ -449,6 +464,7 @@ impl LocalPage {
                 )
                 .show_cancel(true)
                 .ok_text("Discard")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let path = path.clone();
                     let _ = view.update(cx, |this, cx| {
@@ -506,6 +522,7 @@ impl LocalPage {
                 )
                 .show_cancel(true)
                 .ok_text("Discard")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let path = path.clone();
                     let patch = patch.clone();
@@ -568,20 +585,6 @@ impl LocalPage {
         let Some(repo) = self.repo.clone() else { return };
         let amend = self.changes.amend;
         let prev_undo = self.last_seen_undo.clone();
-        let push_info = if also_push {
-            self.status.as_ref().and_then(|s| s.head.branch.clone()).map(|branch| {
-                let set_upstream = self.status.as_ref().is_none_or(|s| s.head.upstream.is_none());
-                let remote = self
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.head.upstream.as_deref())
-                    .and_then(|u| u.split_once('/').map(|(r, _)| r.to_owned()))
-                    .unwrap_or_else(|| self.default_remote());
-                PushOptions { remote, branch, set_upstream, force_with_lease: false }
-            })
-        } else {
-            None
-        };
 
         self.busy = Some(BusyOp::Commit);
         self.error = None;
@@ -590,11 +593,7 @@ impl LocalPage {
         let work = cx.background_spawn(async move {
             let opts = CommitOptions { message, amend, sign: None, all: false };
             repo.commit(&opts)?;
-            let new_undo = repo.undo_log().ok().and_then(|v| v.into_iter().last());
-            if let Some(push_opts) = push_info {
-                repo.push(&push_opts, &mut |_| {})?;
-            }
-            Ok::<_, git::GitError>(new_undo)
+            Ok::<_, git::GitError>(repo.undo_log().ok().and_then(|v| v.into_iter().last()))
         });
         cx.spawn_in(window, async move |this, cx| {
             let res = work.await;
@@ -609,6 +608,10 @@ impl LocalPage {
                         }
                         this.last_seen_undo = new_undo;
                         this.refresh(cx);
+                        // On its own, so that a refused push doesn't look like a failed commit.
+                        if also_push {
+                            this.do_push(false, cx);
+                        }
                     }
                     Err(err) => {
                         this.set_git_error(err, cx);
@@ -1042,9 +1045,9 @@ impl LocalPage {
                                 .small()
                                 .primary()
                                 .label(if staged {
-                                    format!("Unstage {picked_count} lines")
+                                    format!("Unstage {}", lines(picked_count))
                                 } else {
-                                    format!("Stage {picked_count} lines")
+                                    format!("Stage {}", lines(picked_count))
                                 })
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| this.apply_picked_lines(staged, cx))),
@@ -1054,7 +1057,7 @@ impl LocalPage {
                                 Button::new("discard-picked")
                                     .small()
                                     .danger()
-                                    .label(format!("Discard {picked_count} lines"))
+                                    .label(format!("Discard {}", lines(picked_count)))
                                     .disabled(busy)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if let Some(diff) = this.changes.diff.clone() {
@@ -1062,7 +1065,7 @@ impl LocalPage {
                                             let label = if raw.len() == 1 {
                                                 "1 selected line".into()
                                             } else {
-                                                format!("{} selected lines", raw.len())
+                                                lines(raw.len())
                                             };
                                             this.confirm_discard_lines(raw, label, window, cx);
                                         }
@@ -1133,5 +1136,75 @@ impl LocalPage {
         };
 
         div().flex().size_full().child(left).child(right).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    const PATCH: &str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n@@ -9,2 +9,3 @@\n nine\n+ten\n eleven\n";
+
+    fn file(path: &str, staged: Option<Kind>, unstaged: Option<Kind>, conflicted: bool) -> FileStatus {
+        FileStatus { path: path.into(), old_path: None, staged, unstaged, conflicted }
+    }
+
+    #[test]
+    fn a_file_can_be_in_both_lists() {
+        let files = [
+            file("both", Some(Kind::Modified), Some(Kind::Modified), false),
+            file("new", None, Some(Kind::Untracked), false),
+            file("clash", Some(Kind::Modified), Some(Kind::Modified), true),
+        ];
+        let groups = group_files(&files);
+        let names = |list: &[FileEntry]| list.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&groups.conflicts), ["clash"]);
+        assert_eq!(names(&groups.staged), ["both"]);
+        assert_eq!(names(&groups.unstaged), ["both", "new"]);
+    }
+
+    #[test]
+    fn picked_rows_are_lines_of_the_patch() {
+        let diff = FileDiff::parse(PATCH.into());
+        let lines: Vec<&str> = PATCH.lines().collect();
+        let row = |text: &str| (0..diff.rows.len()).find(|&i| diff.line(i) == text).unwrap();
+        let mut picker = LinePicker::default();
+        picker.click(row("TWO"), false, &diff);
+        assert_eq!(picker.raw_rows(&diff).iter().map(|&i| lines[i]).collect::<Vec<_>>(), ["+TWO"]);
+        // Shift takes everything changed in between.
+        picker.click(row("ten"), true, &diff);
+        assert_eq!(picker.raw_rows(&diff).iter().map(|&i| lines[i]).collect::<Vec<_>>(), ["+TWO", "+ten"]);
+        // Unchanged lines can't be picked.
+        picker.clear();
+        picker.click(row("one"), false, &diff);
+        assert!(picker.raw_rows(&diff).is_empty());
+    }
+
+    #[test]
+    fn a_click_on_the_header_takes_the_hunk() {
+        let diff = FileDiff::parse(PATCH.into());
+        let hunk = diff.rows.iter().position(|r| r.kind == RowKind::Hunk).unwrap();
+        let mut picker = LinePicker::default();
+        picker.click(hunk, false, &diff);
+        assert_eq!(picker.selected.len(), 2);
+        picker.click(hunk, false, &diff);
+        assert!(picker.selected.is_empty());
+    }
+
+    #[test]
+    fn dragging_picks_or_unpicks() {
+        let diff = FileDiff::parse(PATCH.into());
+        let rows: Vec<usize> = (0..diff.rows.len()).filter(|&i| LinePicker::is_pickable(&diff, i)).collect();
+        let mut picker = LinePicker::default();
+        picker.drag_start(rows[0], false, &diff);
+        picker.drag_to(rows[2], &diff);
+        picker.drag_end();
+        assert_eq!(picker.selected.len(), 3);
+        picker.drag_start(rows[0], false, &diff);
+        picker.drag_to(rows[1], &diff);
+        picker.drag_end();
+        assert_eq!(picker.selected.len(), 1);
     }
 }

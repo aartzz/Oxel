@@ -8,7 +8,7 @@ use std::{
 use git::GitError;
 
 pub const EDITOR_PRESETS: &[(&str, &str)] = &[
-    ("Default app", ""),
+    ("Default text editor", ""),
     ("Zed", "zed {file}:{line}"),
     ("VS Code", "code -g {file}:{line}"),
     ("Cursor", "cursor -g {file}:{line}"),
@@ -203,33 +203,33 @@ fn resolve_program(program: &str) -> PathBuf {
     p.to_path_buf()
 }
 
-/// Opens a file or folder in the configured editor, or the default macOS app when `editor` is empty.
+/// Starts a program without waiting for it.
+fn start(command: &mut Command) -> std::io::Result<()> {
+    let mut child = command.spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// Opens a file or folder in the chosen editor. Without one, files open in the default text editor:
+/// plain `open` would run scripts that came with a repository.
 pub fn open_in_editor(editor: &str, target: &Path, line: Option<usize>) -> Result<(), String> {
     if editor.trim().is_empty() {
-        return Command::new("open")
-            .arg(target)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("Could not open {}: {e}", target.display()));
+        let mut open = Command::new("open");
+        if !target.is_dir() {
+            open.arg("-t");
+        }
+        return start(open.arg(target)).map_err(|e| format!("Could not open {}: {e}", target.display()));
     }
     let Some((program, args)) = build_editor_command(editor, target, line) else {
         return Err("Editor command is empty.".into());
     };
     let resolved = resolve_program(&program);
-    Command::new(&resolved)
-        .args(&args)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Could not start editor \"{program}\": {e}"))
+    start(Command::new(&resolved).args(&args)).map_err(|e| format!("Could not start editor \"{program}\": {e}"))
 }
 
 /// Reveals a file or folder in Finder on macOS.
 pub fn show_in_finder(path: &Path) -> Result<(), String> {
-    let mut cmd = Command::new("open");
-    if path.is_file() {
-        cmd.arg("-R");
-    }
-    cmd.arg(path).spawn().map(|_| ()).map_err(|e| format!("Could not open Finder: {e}"))
+    start(Command::new("open").arg("-R").arg(path)).map_err(|e| format!("Could not open Finder: {e}"))
 }
 
 /// Plain-English error message and raw git details (when available) for the error bar.
@@ -258,43 +258,9 @@ pub fn describe_git_error(err: &GitError) -> (String, Option<String>) {
     }
 }
 
-/// Formats a Unix timestamp as relative time ("3 hours ago", "yesterday", "Jan 4, 2025").
+/// "3 hours ago" for a time from git.
 pub fn ago_unix(unix: i64) -> String {
-    if unix <= 0 {
-        return String::new();
-    }
-    let now = ui::time::now();
-    let gone = (now - unix).max(0);
-    match gone {
-        0..60 => "now".into(),
-        60..3600 => {
-            let m = gone / 60;
-            if m == 1 { "1 minute ago".into() } else { format!("{m} minutes ago") }
-        }
-        3600..86_400 => {
-            let h = gone / 3600;
-            if h == 1 { "1 hour ago".into() } else { format!("{h} hours ago") }
-        }
-        86_400..172_800 => "yesterday".into(),
-        172_800..2_592_000 => {
-            let d = gone / 86_400;
-            format!("{d} days ago")
-        }
-        _ => {
-            let days = unix.div_euclid(86_400) + 719_468;
-            let era = days.div_euclid(146_097);
-            let doe = days - era * 146_097;
-            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-            let mp = (5 * doy + 2) / 153;
-            let month = if mp < 10 { mp + 3 } else { mp - 9 } as usize;
-            let day = doy - (153 * mp + 2) / 5 + 1;
-            let year = yoe + era * 400 + i64::from(month <= 2);
-            const MONTHS: [&str; 12] =
-                ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-            format!("{} {day}, {year}", MONTHS[(month - 1).min(11)])
-        }
-    }
+    if unix <= 0 { String::new() } else { ui::time::ago_unix(unix, ui::time::now()) }
 }
 
 /// Shortens a path by replacing the home directory prefix with `~`.

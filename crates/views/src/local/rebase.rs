@@ -197,7 +197,10 @@ impl LocalPage {
                                 .text_color(color(p.fg_muted))
                                 .child(short.to_string()),
                         )
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(step.subject.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(match &step.action {
+                            RebaseAction::Reword(new) => new.clone(),
+                            _ => step.subject.clone(),
+                        }))
                         .child(
                             hstack(2.)
                                 .child(act_btn(
@@ -298,5 +301,25 @@ impl LocalPage {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn steps_move_and_stop_at_the_ends() {
+        let step =
+            |s: &str| RebaseStep { action: RebaseAction::Pick, oid: s.into(), subject: s.into(), body: String::new() };
+        let mut steps = [step("a"), step("b"), step("c")];
+        assert_eq!(move_step(&mut steps, 0, 1), 1);
+        assert_eq!(steps.each_ref().map(|s| s.oid.as_str()), ["b", "a", "c"]);
+        assert_eq!(move_step(&mut steps, 0, -1), 0);
+        assert_eq!(move_step(&mut steps, 2, 1), 2);
+        assert_eq!(steps.each_ref().map(|s| s.oid.as_str()), ["b", "a", "c"]);
+        assert_eq!(move_step(&mut [], 0, 1), 0);
     }
 }

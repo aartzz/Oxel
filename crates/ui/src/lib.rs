@@ -13,7 +13,7 @@ pub use gpui_kit::{
     base::TestSupportExt,
     component::{
         Disableable, Sizable, WindowExt,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonVariant, ButtonVariants},
         command::{Command, CommandGroup, CommandItem, CommandState},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},

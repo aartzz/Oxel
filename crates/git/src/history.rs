@@ -223,7 +223,7 @@ fn resolve_log_tips(repo: &gix::Repository, opts: &LogOptions) -> Result<Vec<Obj
         }
         let platform = repo.references().map_err(|e| GitError::Gix(e.to_string()))?;
         if let Ok(iter) = platform.all() {
-            for r in iter.flatten() {
+            for r in iter.flatten().filter(|r| is_shown(&r.name().as_bstr().to_string())) {
                 if let Ok(id) = r.into_fully_peeled_id()
                     && repo.find_commit(id.detach()).is_ok()
                 {
@@ -251,6 +251,11 @@ fn resolve_log_tips(repo: &gix::Repository, opts: &LogOptions) -> Result<Vec<Obj
     }
 }
 
+/// Whether history shows what this points at. Stashes have a tab of their own.
+fn is_shown(name: &str) -> bool {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"].iter().any(|prefix| name.starts_with(prefix))
+}
+
 fn collect_ref_labels(repo: &gix::Repository) -> HashMap<ObjectId, Vec<String>> {
     let mut map: HashMap<ObjectId, Vec<String>> = HashMap::new();
     if let Ok(head_id) = repo.head_id() {
@@ -264,7 +269,7 @@ fn collect_ref_labels(repo: &gix::Repository) -> HashMap<ObjectId, Vec<String>> 
     };
     for mut r in iter.flatten() {
         let full = r.name().as_bstr().to_string();
-        if full.starts_with("refs/oxel/") || full.ends_with("/HEAD") {
+        if !is_shown(&full) || full.ends_with("/HEAD") {
             continue;
         }
         let short = r.name().shorten().to_string();

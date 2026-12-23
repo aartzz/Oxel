@@ -11,20 +11,21 @@ pub mod util;
 use std::{collections::HashSet, ops::Range, path::PathBuf, sync::Arc};
 
 use git::{
-    Branch, GitError, Operation, Progress, PushOptions, RebaseAction, Remote, Repo, Stash, Status, Tag, UndoEntry,
-    Watcher, Worktree,
+    Branch, GitError, Operation, Progress, PushOptions, RebaseAction, Remote, Repo, Snapshot, Stash, Status, Tag,
+    UndoEntry, Watcher, Worktree,
 };
 use gpui_kit::{prelude::*, *};
 use settings::PullMode;
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Scrollbar, Sizable,
-    Spinner, Tooltip, WindowExt, color, octicon,
+    ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Scrollbar,
+    Sizable, Spinner, Tooltip, WindowExt, color, octicon,
 };
 
 use crate::{
-    Page,
+    Page, Route,
     bits::{counter, hstack, strong, vstack},
     hub,
+    hub::CloneInfo,
     local::util::{ago_unix, describe_git_error, display_path, open_in_editor, show_in_finder},
 };
 
@@ -119,6 +120,7 @@ pub(crate) struct ErrorBar {
     pub push_rejected: bool,
 }
 
+#[derive(PartialEq)]
 struct RepoSnapshot {
     status: Status,
     operation: Option<Operation>,
@@ -128,6 +130,7 @@ struct RepoSnapshot {
     tags: Vec<Tag>,
     stashes: Vec<Stash>,
     worktrees: Vec<Worktree>,
+    snapshots: Vec<Snapshot>,
     last_undo: Option<UndoEntry>,
 }
 
@@ -142,6 +145,7 @@ pub struct LocalPage {
     pub(crate) merged_branches: HashSet<String>,
     pub(crate) tags: Vec<Tag>,
     pub(crate) stashes: Vec<Stash>,
+    pub(crate) snapshots: Vec<Snapshot>,
     pub(crate) worktrees: Vec<Worktree>,
     pub(crate) busy: Option<BusyOp>,
     pub(crate) progress: Option<Progress>,
@@ -158,6 +162,8 @@ pub struct LocalPage {
     branch_scroll: UniformListScrollHandle,
     refreshing: bool,
     refresh_again: bool,
+    /// Something changed on disk. Read again when the page is drawn next, so hidden tabs cost nothing.
+    stale: bool,
     _watcher: Option<Watcher>,
     pub(crate) focus: FocusHandle,
 }
@@ -186,6 +192,7 @@ impl LocalPage {
             merged_branches: HashSet::new(),
             tags: vec![],
             stashes: vec![],
+            snapshots: vec![],
             worktrees: vec![],
             busy: None,
             progress: None,
@@ -202,6 +209,7 @@ impl LocalPage {
             branch_scroll: UniformListScrollHandle::new(),
             refreshing: false,
             refresh_again: false,
+            stale: false,
             _watcher: None,
             focus: cx.focus_handle(),
         };
@@ -230,7 +238,8 @@ impl LocalPage {
                         while rx.recv().await.is_ok() {
                             if this
                                 .update(cx, |this, cx| {
-                                    this.refresh(cx);
+                                    this.stale = true;
+                                    cx.notify();
                                 })
                                 .is_err()
                             {
@@ -267,6 +276,7 @@ impl LocalPage {
             tags.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.name.cmp(&b.name)));
             let stashes = repo.stashes().unwrap_or_default();
             let worktrees = repo.worktrees().unwrap_or_default();
+            let snapshots = repo.snapshots().unwrap_or_default();
             let last_undo = repo.undo_log().ok().and_then(|v| v.into_iter().last());
             Ok::<_, GitError>(RepoSnapshot {
                 status,
@@ -277,6 +287,7 @@ impl LocalPage {
                 tags,
                 stashes,
                 worktrees,
+                snapshots,
                 last_undo,
             })
         });
@@ -286,6 +297,10 @@ impl LocalPage {
                 this.refreshing = false;
                 match res {
                     Ok(snap) => {
+                        let head = |s: &Status| (s.head.branch.clone(), s.head.oid.clone());
+                        let moved = this.status.as_ref().map(head) != Some(head(&snap.status))
+                            || this.branches != snap.branches
+                            || this.tags != snap.tags;
                         this.status = Some(snap.status);
                         this.operation = snap.operation;
                         this.remotes = snap.remotes;
@@ -294,6 +309,7 @@ impl LocalPage {
                         this.tags = snap.tags;
                         this.stashes = snap.stashes;
                         this.worktrees = snap.worktrees;
+                        this.snapshots = snap.snapshots;
                         this.last_seen_undo = snap.last_undo;
                         if let Some(banner) = &this.undo_banner
                             && this.last_seen_undo.as_ref() != Some(banner)
@@ -301,10 +317,11 @@ impl LocalPage {
                             this.undo_banner = None;
                         }
                         this.sync_changes_selection(cx);
-                        if this.tab == LocalTab::History || this.history.loaded_once {
-                            this.history.detail_oid = None;
+                        this.sync_conflict(cx);
+                        if this.history.loaded_once && moved {
                             this.reload_history(cx);
                         }
+                        this.tell_hub(cx);
                     }
                     Err(err) => this.set_git_error(err, cx),
                 }
@@ -315,6 +332,21 @@ impl LocalPage {
             });
         })
         .detach();
+    }
+
+    /// Keeps the list of clones right without reading them all again.
+    fn tell_hub(&self, cx: &mut Context<Self>) {
+        let Some(status) = &self.status else { return };
+        let info = CloneInfo {
+            path: self.path.clone(),
+            name: self.title(cx).to_string(),
+            github: self.github_repo(),
+            branch: status.head.branch.clone(),
+            ahead: status.head.ahead,
+            behind: status.head.behind,
+            changes: status.files.len(),
+        };
+        hub(cx).clone().update(cx, |hub, cx| hub.put_clone(info, cx));
     }
 
     pub(crate) fn set_git_error(&mut self, err: GitError, cx: &mut Context<Self>) {
@@ -499,6 +531,7 @@ impl LocalPage {
                 )
                 .show_cancel(true)
                 .ok_text("Force push")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.do_push(true, cx));
                     true
@@ -534,16 +567,48 @@ impl LocalPage {
             return;
         }
         let exact = self.branches.iter().find(|b| b.remote.is_none() && b.name == text);
-        if let Some(b) = exact {
-            let name = b.name.clone();
-            self.branch_picker_open = false;
-            self.focus.clone().focus(window, cx);
-            self.run_mutation(BusyOp::Branch, false, move |repo| repo.switch(&name), cx);
-        } else {
-            self.branch_picker_open = false;
-            self.focus.clone().focus(window, cx);
-            self.run_mutation(BusyOp::Branch, false, move |repo| repo.create_branch(&text, None, true), cx);
+        // Enter takes the first match. A new branch is only made when nothing matches.
+        let branch = exact.or_else(|| self.filtered_branches(cx).first().copied()).cloned();
+        self.branch_picker_open = false;
+        self.focus.clone().focus(window, cx);
+        match branch {
+            Some(branch) => self.switch_to(branch, cx),
+            None => self.run_mutation(BusyOp::Branch, false, move |repo| repo.create_branch(&text, None, true), cx),
         }
+    }
+
+    pub(crate) fn switch_to(&mut self, branch: Branch, cx: &mut Context<Self>) {
+        self.run_mutation(
+            BusyOp::Branch,
+            true,
+            move |repo| match &branch.remote {
+                Some(remote) => repo.switch_to_remote(remote, &branch.name),
+                None => repo.switch(&branch.name),
+            },
+            cx,
+        );
+    }
+
+    fn confirm_abort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .title("Abort and go back?")
+                .description(
+                    "The branch goes back to where it was. Conflicts you already resolved are undone. A snapshot of \
+                     the files is kept under Stashes.",
+                )
+                .show_cancel(true)
+                .ok_text("Abort")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.run_mutation(BusyOp::Operation, false, |repo| repo.abort_operation(), cx);
+                    });
+                    true
+                })
+        });
     }
 
     fn set_tab(&mut self, tab: LocalTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -663,14 +728,19 @@ impl LocalPage {
                     .on_click(cx.listener(|this, _, _, cx| this.do_push(false, cx))),
             )
             .children(github.map(|repo| {
-                let url = format!("https://github.com/{repo}");
                 Button::new("local-open-github")
                     .small()
                     .ghost()
-                    .icon(Octicon::LinkExternal)
+                    .icon(Octicon::Repo)
                     .tooltip(format!("Open {repo} on GitHub"))
                     .label("GitHub")
-                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .on_click(move |e, _, cx| {
+                        let route = Route::Repo(repo.clone());
+                        hub(cx).clone().update(cx, |h, cx| {
+                            let account = h.main_account().map_or(0, |a| a.id);
+                            h.open(account, route, e.modifiers().platform, cx);
+                        });
+                    })
             }))
             .child(
                 Button::new("local-open-editor")
@@ -736,9 +806,7 @@ impl LocalPage {
                                 Some(r) => format!("{r}/{}", b.name),
                                 None => b.name.clone(),
                             };
-                            let target = b.name.clone();
-                            let is_remote = b.remote.is_some();
-                            let remote_full = display.clone();
+                            let target = Branch::clone(b);
                             let is_head = b.is_head;
                             let when = ago_unix(b.time);
                             hstack(8.)
@@ -754,21 +822,7 @@ impl LocalPage {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.branch_picker_open = false;
                                     this.focus.clone().focus(window, cx);
-                                    let target = target.clone();
-                                    let remote_full = remote_full.clone();
-                                    this.run_mutation(
-                                        BusyOp::Branch,
-                                        false,
-                                        move |repo| {
-                                            if is_remote {
-                                                repo.switch(&target)
-                                                    .or_else(|_| repo.create_branch(&target, Some(&remote_full), true))
-                                            } else {
-                                                repo.switch(&target)
-                                            }
-                                        },
-                                        cx,
-                                    );
+                                    this.switch_to(target.clone(), cx);
                                 }))
                                 .child(
                                     div()
@@ -863,6 +917,12 @@ impl LocalPage {
             Operation::Bisect => ("Bisect in progress".to_string(), false, false),
         };
         let busy = self.busy.is_some();
+        let conflicts = self.status.as_ref().map_or(0, |s| s.files.iter().filter(|f| f.conflicted).count());
+        let label = match conflicts {
+            0 => label,
+            1 => format!("{label}. One file has conflicts."),
+            n => format!("{label}. {n} files have conflicts."),
+        };
         Some(
             hstack(8.)
                 .px(px(16.))
@@ -879,7 +939,7 @@ impl LocalPage {
                             .primary()
                             .label("Continue")
                             .loading(self.busy == Some(BusyOp::Operation))
-                            .disabled(busy)
+                            .disabled(busy || conflicts > 0)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.run_mutation(BusyOp::Operation, true, |repo| repo.continue_operation(), cx);
                             })),
@@ -892,11 +952,14 @@ impl LocalPage {
                         },
                     )))
                 })
-                .child(Button::new("op-abort").small().danger().label("Abort").disabled(busy).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.run_mutation(BusyOp::Operation, false, |repo| repo.abort_operation(), cx);
-                    },
-                ))),
+                .child(
+                    Button::new("op-abort")
+                        .small()
+                        .danger()
+                        .label("Abort…")
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.confirm_abort(window, cx))),
+                ),
         )
     }
 
@@ -1076,6 +1139,9 @@ impl Page for LocalPage {
 
 impl Render for LocalPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.stale) {
+            self.refresh(cx);
+        }
         let body = match self.tab {
             LocalTab::Changes => self.render_changes(window, cx),
             LocalTab::History => self.render_history(window, cx),
@@ -1153,10 +1219,7 @@ impl Render for LocalPage {
                     this.branch_picker_open = false;
                     this.focus.clone().focus(window, cx);
                     cx.notify();
-                } else if this.history.new_branch_at.take().is_some() {
-                    this.focus.clone().focus(window, cx);
-                    cx.notify();
-                } else if this.rebase.take().is_some() {
+                } else if this.history.new_branch_at.take().is_some() || this.rebase.take().is_some() {
                     this.focus.clone().focus(window, cx);
                     cx.notify();
                 }

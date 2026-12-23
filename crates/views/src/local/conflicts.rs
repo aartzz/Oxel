@@ -1,8 +1,10 @@
 //! Three-way conflict resolver: parses conflict blocks, shows ours/base/theirs, edits result, and writes via `resolve`.
 
+use git::{Conflict, Side};
 use gpui_kit::{prelude::*, *};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, Octicon, Sizable, Spinner, Textarea, TextareaState, color, octicon,
+    ActiveLook, Button, ButtonVariants, Disableable, InputEvent, Octicon, Sizable, Spinner, Textarea, TextareaState,
+    color, octicon,
 };
 
 use super::{BusyOp, LocalPage};
@@ -11,12 +13,13 @@ use crate::bits::{hstack, strong, tag, vstack};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictBlock {
     pub ours_label: String,
-    pub base_label: Option<String>,
     pub theirs_label: String,
     pub ours: String,
     pub base: Option<String>,
     pub theirs: String,
     pub resolved: Option<String>,
+    /// All of it as it was in the file, markers included.
+    raw: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +61,9 @@ pub fn parse_conflicts(text: &str) -> Vec<ConflictSegment> {
         let stripped = line.strip_suffix('\n').unwrap_or(line);
         let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
 
+        if let Some(block) = cur.as_mut() {
+            block.raw.push_str(line);
+        }
         match state {
             State::Common => {
                 if let Some(rest) = stripped.strip_prefix("<<<<<<<") {
@@ -66,12 +72,12 @@ pub fn parse_conflicts(text: &str) -> Vec<ConflictSegment> {
                     }
                     cur = Some(ConflictBlock {
                         ours_label: rest.trim().to_owned(),
-                        base_label: None,
                         theirs_label: String::new(),
                         ours: String::new(),
                         base: None,
                         theirs: String::new(),
                         resolved: None,
+                        raw: line.to_owned(),
                     });
                     state = State::Ours;
                 } else {
@@ -79,9 +85,8 @@ pub fn parse_conflicts(text: &str) -> Vec<ConflictSegment> {
                 }
             }
             State::Ours => {
-                if let Some(rest) = stripped.strip_prefix("|||||||") {
+                if stripped.starts_with("|||||||") {
                     if let Some(b) = cur.as_mut() {
-                        b.base_label = Some(rest.trim().to_owned());
                         b.base = Some(String::new());
                     }
                     state = State::Base;
@@ -116,7 +121,7 @@ pub fn parse_conflicts(text: &str) -> Vec<ConflictSegment> {
 
     // If a marker was left unclosed, preserve what we saw as common text.
     if let Some(b) = cur {
-        common.push_str(&format_unresolved(&b));
+        common.push_str(&b.raw);
     }
     if !common.is_empty() {
         segments.push(ConflictSegment::Common(common));
@@ -124,29 +129,21 @@ pub fn parse_conflicts(text: &str) -> Vec<ConflictSegment> {
     segments
 }
 
-fn format_unresolved(b: &ConflictBlock) -> String {
-    let mut out = String::new();
-    if b.ours_label.is_empty() {
-        out.push_str("<<<<<<<\n");
-    } else {
-        out.push_str(&format!("<<<<<<< {}\n", b.ours_label));
+/// The unchanged lines next to a conflict, with the ones further away left out.
+fn around(text: &str, conflict_above: bool, conflict_below: bool) -> String {
+    const NEAR: usize = 3;
+    let lines: Vec<&str> = text.lines().collect();
+    let top = if conflict_above { NEAR } else { 0 };
+    let bottom = if conflict_below { NEAR } else { 0 };
+    if lines.len() <= top + bottom + 1 {
+        return lines.join("\n");
     }
-    out.push_str(&b.ours);
-    if let Some(base) = &b.base {
-        match b.base_label.as_deref() {
-            Some(l) if !l.is_empty() => out.push_str(&format!("||||||| {l}\n")),
-            _ => out.push_str("|||||||\n"),
-        }
-        out.push_str(base);
-    }
-    out.push_str("=======\n");
-    out.push_str(&b.theirs);
-    if b.theirs_label.is_empty() {
-        out.push_str(">>>>>>>\n");
-    } else {
-        out.push_str(&format!(">>>>>>> {}\n", b.theirs_label));
-    }
-    out
+    let hidden = lines.len() - top - bottom;
+    let mut near = lines[..top].to_vec();
+    let gap = format!("⋯ {hidden} unchanged lines");
+    near.push(&gap);
+    near.extend(&lines[lines.len() - bottom..]);
+    near.join("\n")
 }
 
 /// Renders conflict segments back to file content. Unresolved blocks keep their markers.
@@ -157,107 +154,140 @@ pub fn render_conflicts(segments: &[ConflictSegment]) -> String {
             ConflictSegment::Common(s) => out.push_str(s),
             ConflictSegment::Conflict(b) => match &b.resolved {
                 Some(res) => out.push_str(res),
-                None => out.push_str(&format_unresolved(b)),
+                None => out.push_str(&b.raw),
             },
         }
     }
     out
 }
 
+/// A conflict that can't be settled line by line: one side deleted the file, or it isn't text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Whole {
+    pub why: &'static str,
+    pub ours_deleted: bool,
+    pub theirs_deleted: bool,
+}
+
+/// Whether a conflicted file has to be settled as a whole.
+fn whole(conflict: &Conflict, segments: &[ConflictSegment]) -> Option<Whole> {
+    let (ours_deleted, theirs_deleted) = (conflict.ours.is_none(), conflict.theirs.is_none());
+    let why = match (ours_deleted, theirs_deleted) {
+        (true, true) => "Both sides deleted or moved this file.",
+        (true, false) => "Our side deleted this file. The other side changed it.",
+        (false, true) => "The other side deleted this file. Our side changed it.",
+        _ if segments.iter().any(|s| matches!(s, ConflictSegment::Conflict(_))) => return None,
+        _ => "This file can't be merged line by line.",
+    };
+    Some(Whole { why, ours_deleted, theirs_deleted })
+}
+
 pub(crate) struct ConflictState {
     pub path: Option<String>,
     pub loading: bool,
     pub segments: Vec<ConflictSegment>,
-    pub base_blob: Option<String>,
+    pub whole: Option<Whole>,
+    /// The file as it was read, to notice changes made in an editor.
+    text: Option<String>,
     /// One editable result textarea per conflict segment index.
     pub editors: Vec<(usize, Entity<TextareaState>)>,
     seq: u64,
 }
 
+/// The text box drops nothing, but a last line without its line break would join the next one.
+fn whole_lines(mut text: String, block: &ConflictBlock) -> String {
+    let ends = |s: &str| s.is_empty() || s.ends_with('\n');
+    if !ends(&text) && ends(&block.ours) && ends(&block.theirs) {
+        text.push('\n');
+    }
+    text
+}
+
 impl ConflictState {
+    fn blocks_left(&self) -> usize {
+        let open = |s: &&ConflictSegment| matches!(s, ConflictSegment::Conflict(b) if b.resolved.is_none());
+        self.segments.iter().filter(open).count()
+    }
+
     pub fn new() -> Self {
-        Self { path: None, loading: false, segments: vec![], base_blob: None, editors: vec![], seq: 0 }
+        Self { path: None, loading: false, segments: vec![], whole: None, text: None, editors: vec![], seq: 0 }
     }
 }
 
 impl LocalPage {
+    /// Forgets the file on screen when it is settled, or changed somewhere else before any choice was
+    /// made here.
+    pub(crate) fn sync_conflict(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.conflicts.path.clone() else { return };
+        let open = self.grouped_files().conflicts.iter().any(|f| f.path == path);
+        let chosen = self
+            .conflicts
+            .segments
+            .iter()
+            .any(|s| matches!(s, ConflictSegment::Conflict(ConflictBlock { resolved: Some(_), .. })));
+        let changed = !chosen && std::fs::read_to_string(self.path.join(&path)).ok() != self.conflicts.text;
+        if !open || changed {
+            self.conflicts = ConflictState { seq: self.conflicts.seq + 1, ..ConflictState::new() };
+            cx.notify();
+        }
+    }
+
     fn load_conflict_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.conflicts.path.as_deref() == Some(path) {
             return;
         }
         let Some(repo) = self.repo.clone() else { return };
-        let path_owned = path.to_owned();
-        self.conflicts.path = Some(path_owned.clone());
-        self.conflicts.loading = true;
-        self.conflicts.segments.clear();
-        self.conflicts.editors.clear();
-        self.conflicts.base_blob = None;
-        self.conflicts.seq += 1;
-        let seq = self.conflicts.seq;
+        let seq = self.conflicts.seq + 1;
+        let path = path.to_owned();
+        self.conflicts = ConflictState { path: Some(path.clone()), loading: true, seq, ..ConflictState::new() };
 
         let work = cx.background_spawn(async move {
-            let full = repo.path().join(&path_owned);
-            let working = std::fs::read_to_string(&full).ok();
-            let list = repo.conflicts().unwrap_or_default();
-            let entry = list.into_iter().find(|c| c.path == path_owned);
-            (working, entry)
+            // `None` for files that aren't text.
+            let text = std::fs::read_to_string(repo.path().join(&path)).ok();
+            let conflict = repo.conflicts()?.into_iter().find(|c| c.path == path);
+            Ok::<_, git::GitError>((text, conflict))
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (working, entry) = work.await;
+            let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.conflicts.seq != seq {
                     return;
                 }
                 this.conflicts.loading = false;
-                let base_text =
-                    entry.as_ref().and_then(|c| c.base.as_deref()).map(|b| String::from_utf8_lossy(b).into_owned());
-                this.conflicts.base_blob = base_text.clone();
-
-                let mut segments = working.as_deref().map(parse_conflicts).unwrap_or_default();
-                let has_blocks = segments.iter().any(|s| matches!(s, ConflictSegment::Conflict(_)));
-                if !has_blocks && let Some(c) = entry {
-                    segments = vec![ConflictSegment::Conflict(ConflictBlock {
-                        ours_label: "ours".into(),
-                        base_label: c.base.as_ref().map(|_| "base".into()),
-                        theirs_label: "theirs".into(),
-                        ours: c.ours.as_deref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default(),
-                        base: base_text,
-                        theirs: c
-                            .theirs
-                            .as_deref()
-                            .map(|b| String::from_utf8_lossy(b).into_owned())
-                            .unwrap_or_default(),
-                        resolved: None,
-                    })];
-                }
-
-                let mut editors = Vec::new();
-                for (seg_idx, seg) in segments.iter().enumerate() {
-                    if let ConflictSegment::Conflict(b) = seg {
-                        let initial = b.resolved.clone().unwrap_or_else(|| b.ours.clone());
-                        let ed = cx.new(|cx| {
-                            TextareaState::new(window, cx)
-                                .auto_grow(2, 16)
-                                .placeholder("Resolved result…")
-                                .default_value(initial)
-                        });
-                        cx.observe(&ed, move |this, ed, cx| {
-                            let val = ed.read(cx).value().to_string();
-                            if let Some(ConflictSegment::Conflict(block)) = this.conflicts.segments.get_mut(seg_idx) {
-                                block.resolved = Some(val);
-                            }
-                            cx.notify();
-                        })
-                        .detach();
-                        editors.push((seg_idx, ed));
+                match result {
+                    Ok((text, conflict)) => {
+                        let segments = text.as_deref().map(parse_conflicts).unwrap_or_default();
+                        this.conflicts.whole = conflict.as_ref().and_then(|c| whole(c, &segments));
+                        let blocks = segments.iter().enumerate();
+                        let blocks = blocks.filter(|(_, s)| matches!(s, ConflictSegment::Conflict(_)));
+                        this.conflicts.editors =
+                            blocks.map(|(i, _)| (i, this.conflict_editor(i, window, cx))).collect();
+                        this.conflicts.segments = segments;
+                        this.conflicts.text = text;
                     }
+                    Err(err) => this.set_git_error(err, cx),
                 }
-                this.conflicts.segments = segments;
-                this.conflicts.editors = editors;
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn conflict_editor(&self, segment: usize, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        let editor =
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 16).placeholder("Nothing: both are left out"));
+        cx.subscribe(&editor, move |this, editor, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(ConflictSegment::Conflict(block)) = this.conflicts.segments.get_mut(segment)
+                && block.resolved.is_some()
+            {
+                let text = editor.read(cx).value().to_string();
+                block.resolved = Some(whole_lines(text, block));
+                cx.notify();
+            }
+        })
+        .detach();
+        editor
     }
 
     fn apply_conflict_choice(&mut self, seg_idx: usize, choice: u8, window: &mut Window, cx: &mut Context<Self>) {
@@ -277,18 +307,47 @@ impl LocalPage {
     }
 
     fn mark_conflict_resolved(&mut self, path: String, cx: &mut Context<Self>) {
-        // Ensure every conflict block takes its editor's text before writing.
-        for (seg_idx, ed) in &self.conflicts.editors {
-            let val = ed.read(cx).value().to_string();
-            if let Some(ConflictSegment::Conflict(block)) = self.conflicts.segments.get_mut(*seg_idx)
-                && block.resolved.is_none()
-            {
-                block.resolved = Some(val);
-            }
+        if self.conflicts.blocks_left() > 0 {
+            return;
         }
         let content = render_conflicts(&self.conflicts.segments);
-        self.conflicts.path = None;
         self.run_mutation(BusyOp::Resolve, false, move |repo| repo.resolve(&path, content.as_bytes()), cx);
+    }
+
+    fn take_side(&mut self, path: String, side: Side, cx: &mut Context<Self>) {
+        self.run_mutation(BusyOp::Resolve, false, move |repo| repo.take_side(&path, side), cx);
+    }
+
+    /// The choices for a file that is taken as a whole.
+    fn whole_file(&self, path: &str, whole: &Whole, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let busy = self.busy.is_some();
+        let label = |side: &str, deleted: bool| {
+            if deleted { format!("Delete it, like {side}") } else { format!("Keep {side} version") }
+        };
+        let (ours, theirs) = (path.to_owned(), path.to_owned());
+        vstack(12.)
+            .p(px(24.))
+            .items_start()
+            .child(div().text_color(color(p.fg_muted)).child(whole.why))
+            .child(
+                hstack(8.)
+                    .child(
+                        Button::new("whole-ours")
+                            .label(label("our", whole.ours_deleted))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.take_side(ours.clone(), Side::Ours, cx))),
+                    )
+                    .child(
+                        Button::new("whole-theirs")
+                            .label(label("their", whole.theirs_deleted))
+                            .disabled(busy)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.take_side(theirs.clone(), Side::Theirs, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn render_conflict_pane(
@@ -302,6 +361,7 @@ impl LocalPage {
         let busy = self.busy.is_some();
         let path_owned = path.to_owned();
 
+        let left = self.conflicts.blocks_left();
         let block_count = self.conflicts.segments.iter().filter(|s| matches!(s, ConflictSegment::Conflict(_))).count();
 
         let header = hstack(8.)
@@ -320,21 +380,33 @@ impl LocalPage {
                     .text_size(px(12.))
                     .child(path_owned.clone()),
             )
-            .child(tag(
-                if block_count == 1 { "1 conflict".into() } else { format!("{block_count} conflicts") },
-                p.fg_danger,
-                p.border_danger_muted,
-            ))
-            .child(
-                Button::new("conflict-resolve")
-                    .small()
-                    .primary()
-                    .icon(Octicon::Check)
-                    .label("Mark as resolved")
-                    .loading(self.busy == Some(BusyOp::Resolve))
-                    .disabled(busy || self.conflicts.loading)
-                    .on_click(cx.listener(move |this, _, _, cx| this.mark_conflict_resolved(path_owned.clone(), cx))),
-            );
+            .when(block_count > 0, |d| {
+                let done = left == 0;
+                d.child(tag(
+                    match (block_count, left) {
+                        (_, 0) => "Nothing left to choose".into(),
+                        (1, _) => "1 conflict".into(),
+                        (all, left) if all == left => format!("{all} conflicts"),
+                        (all, left) => format!("{left} of {all} conflicts left"),
+                    },
+                    if done { p.fg_success } else { p.fg_danger },
+                    if done { p.border_success_muted } else { p.border_danger_muted },
+                ))
+            })
+            .when(self.conflicts.whole.is_none(), |d| {
+                d.child(
+                    Button::new("conflict-resolve")
+                        .small()
+                        .primary()
+                        .icon(Octicon::Check)
+                        .label("Mark as resolved")
+                        .loading(self.busy == Some(BusyOp::Resolve))
+                        .disabled(busy || self.conflicts.loading || left > 0)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.mark_conflict_resolved(path_owned.clone(), cx)),
+                        ),
+                )
+            });
 
         if self.conflicts.loading {
             return vstack(0.)
@@ -345,6 +417,11 @@ impl LocalPage {
                 .into_any_element();
         }
 
+        if let Some(whole) = self.conflicts.whole.clone() {
+            let choices = self.whole_file(path, &whole, cx);
+            return vstack(0.).flex_1().min_w_0().h_full().child(header).child(choices).into_any_element();
+        }
+
         let code_font = cx.look().code_font.clone();
         let code_size = cx.look().code_size;
         let mut content = vstack(12.).p(px(16.));
@@ -353,7 +430,7 @@ impl LocalPage {
         for (seg_idx, seg) in self.conflicts.segments.iter().enumerate() {
             match seg {
                 ConflictSegment::Common(text) => {
-                    let preview: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
+                    let preview = around(text, seg_idx > 0, seg_idx + 1 < self.conflicts.segments.len());
                     if !preview.trim().is_empty() {
                         content = content.child(
                             div()
@@ -457,17 +534,19 @@ impl LocalPage {
                                         p.border_accent_muted,
                                     )),
                             )
-                            .child(
-                                vstack(4.)
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(color(p.fg_muted))
-                                            .child("Result (editable)"),
-                                    )
-                                    .children(ed.map(|e| Textarea::new(&e))),
-                            ),
+                            .when(block.resolved.is_some(), |d| {
+                                d.child(
+                                    vstack(4.)
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(color(p.fg_muted))
+                                                .child("Result, which you can edit"),
+                                        )
+                                        .children(ed.map(|e| Textarea::new(&e))),
+                                )
+                            }),
                     );
                 }
             }
@@ -480,5 +559,70 @@ impl LocalPage {
             .child(header)
             .child(div().id("conflicts-scroll").flex_1().min_h_0().overflow_y_scroll().child(content))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    const TEXT: &str = "one\n<<<<<<< HEAD\nours\n||||||| base\nold\n=======\ntheirs\n>>>>>>> side\ntwo\r\n";
+
+    fn conflict(ours: Option<&[u8]>, theirs: Option<&[u8]>) -> Conflict {
+        Conflict { path: "f".into(), base: None, ours: ours.map(Into::into), theirs: theirs.map(Into::into) }
+    }
+
+    #[test]
+    fn conflicts_survive_reading_and_writing() {
+        for text in [
+            TEXT,
+            "",
+            "plain\n",
+            "<<<<<<< a\nnever closed\n",
+            "<<<<<<< a\r\nx\r\n=======\r\n>>>>>>> b\r\n",
+            "a\n=======\nb",
+        ] {
+            assert_eq!(render_conflicts(&parse_conflicts(text)), text);
+        }
+    }
+
+    #[test]
+    fn a_choice_replaces_the_markers() {
+        let pick = |choice: fn(&mut ConflictBlock)| {
+            let mut segments = parse_conflicts(TEXT);
+            let Some(ConflictSegment::Conflict(block)) = segments.get_mut(1) else { panic!("no conflict") };
+            choice(block);
+            render_conflicts(&segments)
+        };
+        assert_eq!(pick(ConflictBlock::use_ours), "one\nours\ntwo\r\n");
+        assert_eq!(pick(ConflictBlock::use_theirs), "one\ntheirs\ntwo\r\n");
+        assert_eq!(pick(ConflictBlock::use_both), "one\nours\ntheirs\ntwo\r\n");
+    }
+
+    #[test]
+    fn edited_text_keeps_its_last_line_break() {
+        let segments = parse_conflicts(TEXT);
+        let ConflictSegment::Conflict(block) = &segments[1] else { panic!("no conflict") };
+        assert_eq!(whole_lines("edited".into(), block), "edited\n");
+        assert_eq!(whole_lines("edited\n".into(), block), "edited\n");
+        assert_eq!(whole_lines(String::new(), block), "");
+    }
+
+    #[test]
+    fn deleted_and_binary_files_are_taken_whole() {
+        let segments = parse_conflicts(TEXT);
+        assert_eq!(whole(&conflict(Some(b"a"), Some(b"b")), &segments), None);
+        assert!(whole(&conflict(Some(b"a"), None), &segments).is_some_and(|w| w.theirs_deleted));
+        assert!(whole(&conflict(Some(&[0, 159]), Some(&[0, 158])), &[]).is_some());
+    }
+
+    #[test]
+    fn only_lines_near_a_conflict_show() {
+        let text: String = (1..=20).map(|i| format!("{i}\n")).collect();
+        assert_eq!(around(&text, true, true), "1\n2\n3\n⋯ 14 unchanged lines\n18\n19\n20");
+        assert_eq!(around(&text, false, true), "⋯ 17 unchanged lines\n18\n19\n20");
+        assert_eq!(around("a\nb\n", true, true), "a\nb");
     }
 }

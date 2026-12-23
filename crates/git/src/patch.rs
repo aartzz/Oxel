@@ -2,7 +2,6 @@ use crate::run::validate_name;
 use crate::status::{Kind, parse_kind};
 use crate::{GitError, Repo, Result};
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
@@ -14,15 +13,17 @@ pub struct FileChange {
 }
 
 impl Repo {
-    /// Unified diff for a single file. Untracked files are returned as an all-added patch.
-    pub fn diff_file(&self, path: &str, staged: bool) -> Result<String> {
+    /// Unified diff for a single file. Untracked files are returned as an all-added patch. With the
+    /// old path of a renamed file, only what changed in it shows.
+    pub fn diff_file(&self, path: &str, old_path: Option<&str>, staged: bool) -> Result<String> {
         if path.is_empty() {
             return Err(GitError::InvalidInput("path cannot be empty".into()));
         }
         if staged {
-            let out =
-                self.git_read(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "--cached", "--", path])?;
-            return Ok(out.stdout_string());
+            let mut args = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "--cached", "-M", "--"];
+            args.extend(old_path);
+            args.push(path);
+            return Ok(self.git_read(args)?.stdout_string());
         }
 
         let tracked =
@@ -133,7 +134,7 @@ impl Repo {
         if paths.is_empty() {
             return Ok(());
         }
-        self.take_snapshot("discard")?;
+        self.take_snapshot("before discarding files")?;
 
         let mut tracked = Vec::new();
         let mut untracked = Vec::new();
@@ -179,7 +180,7 @@ impl Repo {
         let Some(partial) = partial else {
             return Ok(());
         };
-        self.take_snapshot("discard lines")?;
+        self.take_snapshot("before discarding lines")?;
         self.git_write_env(["apply", "--reverse", "--recount", "--unidiff-zero"], &[], Some(partial.as_bytes()))?;
         Ok(())
     }
@@ -376,7 +377,12 @@ pub(crate) fn build_partial_patch(path: &str, patch: &str, rows: &[usize], rever
 fn write_patch_header(out: &mut String, header_lines: &[&str], path: &str) {
     let has_from = header_lines.iter().any(|l| l.starts_with("--- "));
     let has_to = header_lines.iter().any(|l| l.starts_with("+++ "));
-    if has_from && has_to {
+    let renamed = header_lines.iter().any(|l| l.starts_with("rename to "));
+    if let Some(new) = header_lines.iter().find_map(|l| l.strip_prefix("+++ ")).filter(|_| renamed) {
+        // Lines of a renamed file: the index already has the new name, and it should stay.
+        let old = new.replacen("b/", "a/", 1);
+        out.push_str(&format!("diff --git {old} {new}\n--- {old}\n+++ {new}\n"));
+    } else if has_from && has_to {
         for &l in header_lines {
             // Skip `new file mode` / `deleted file mode` if we might only partially apply,
             // except keep `---` and `+++` and `diff --git`.
@@ -399,9 +405,4 @@ fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
     let old_start = old_part.split(',').next()?.parse().ok()?;
     let new_start = new_part.split(',').next()?.parse().ok()?;
     Some((old_start, new_start))
-}
-
-#[allow(dead_code)]
-fn _os(s: &str) -> OsString {
-    OsString::from(s)
 }

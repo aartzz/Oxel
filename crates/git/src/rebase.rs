@@ -6,7 +6,6 @@ use gix::ObjectId;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static REBASE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -14,6 +13,7 @@ static REBASE_SEQ: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RebaseAction {
     Pick,
+    /// A new first line. The rest of the message stays.
     Reword(String),
     Squash,
     Fixup,
@@ -25,6 +25,7 @@ pub struct RebaseStep {
     pub action: RebaseAction,
     pub oid: String,
     pub subject: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +34,13 @@ pub struct Conflict {
     pub base: Option<Vec<u8>>,
     pub ours: Option<Vec<u8>>,
     pub theirs: Option<Vec<u8>>,
+}
+
+/// One side of a conflict. In a rebase, "ours" is the branch being rebased onto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Ours,
+    Theirs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,8 +103,7 @@ impl Repo {
                 self.record_branch_move("merge", before);
             }
             Some(Operation::Rebase { .. }) => {
-                self.git_write(["rebase", "--continue"])?;
-                self.record_branch_move("rebase", before);
+                self.rebase_step("--continue")?;
             }
             Some(Operation::CherryPick) => {
                 self.git_write(["cherry-pick", "--continue"])?;
@@ -119,7 +126,7 @@ impl Repo {
     pub fn skip_operation(&self) -> Result<()> {
         match self.operation()? {
             Some(Operation::Rebase { .. }) => {
-                self.git_write(["rebase", "--skip"])?;
+                self.rebase_step("--skip")?;
             }
             Some(Operation::CherryPick) => {
                 self.git_write(["cherry-pick", "--skip"])?;
@@ -134,13 +141,50 @@ impl Repo {
         Ok(())
     }
 
+    /// Goes on with a rebase. The branch only moves with the last step.
+    fn rebase_step(&self, flag: &str) -> Result<()> {
+        let read = |name: &str| {
+            let text = ["rebase-merge", "rebase-apply"]
+                .iter()
+                .find_map(|dir| fs::read_to_string(self.git_dir().join(dir).join(name)).ok())?;
+            Some(text.trim().to_owned())
+        };
+        let branch = read("head-name").and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned));
+        let before = branch.zip(read("orig-head"));
+        let result = self.git_write(["rebase", flag]);
+        self.clean_rebase_files();
+        result?;
+        self.record_branch_move("rebase", before);
+        Ok(())
+    }
+
+    /// Removes the files written for a rebase, once git doesn't need them any more.
+    fn clean_rebase_files(&self) {
+        if matches!(self.operation(), Ok(Some(Operation::Rebase { .. })) | Err(_)) {
+            return;
+        }
+        let Ok(entries) = self.oxel_dir().and_then(|dir| Ok(fs::read_dir(dir)?)) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("rebase-todo-") || name.starts_with("reword-") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// Gives up the operation under way. Keeps a snapshot, since resolved conflicts are lost.
     pub fn abort_operation(&self) -> Result<()> {
+        if self.operation()?.is_some() {
+            self.take_snapshot("before aborting")?;
+        }
         match self.operation()? {
             Some(Operation::Merge) => {
                 self.git_write(["merge", "--abort"])?;
             }
             Some(Operation::Rebase { .. }) => {
                 self.git_write(["rebase", "--abort"])?;
+                self.clean_rebase_files();
             }
             Some(Operation::CherryPick) => {
                 self.git_write(["cherry-pick", "--abort"])?;
@@ -172,8 +216,8 @@ impl Repo {
             let info = info.map_err(|e| GitError::Gix(e.to_string()))?;
             let commit = repo.find_commit(info.id).map_err(|e| GitError::Gix(e.to_string()))?;
             let raw = commit.message_raw().map_err(|e| GitError::Gix(e.to_string()))?;
-            let (subject, _) = split_commit_message(&String::from_utf8_lossy(raw.as_ref()));
-            steps.push(RebaseStep { action: RebaseAction::Pick, oid: info.id.to_string(), subject });
+            let (subject, body) = split_commit_message(&String::from_utf8_lossy(raw.as_ref()));
+            steps.push(RebaseStep { action: RebaseAction::Pick, oid: info.id.to_string(), subject, body });
         }
         steps.reverse();
         Ok(steps)
@@ -186,12 +230,14 @@ impl Repo {
         for step in steps {
             validate_name(&step.oid, "step oid")?;
         }
+        if self.operation()?.is_some() {
+            return Err(GitError::InvalidInput("Finish or abort what is under way first.".into()));
+        }
 
         let oxel_dir = self.oxel_dir()?;
         let seq = REBASE_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let todo_path = oxel_dir.join(format!("rebase-todo-{pid}-{seq}"));
-        let mut temp_files: Vec<PathBuf> = vec![todo_path.clone()];
 
         let mut todo = String::new();
         for (idx, step) in steps.iter().enumerate() {
@@ -210,8 +256,7 @@ impl Repo {
                 }
                 RebaseAction::Reword(msg) => {
                     let msg_path = oxel_dir.join(format!("reword-{pid}-{seq}-{idx}.txt"));
-                    fs::write(&msg_path, msg)?;
-                    temp_files.push(msg_path.clone());
+                    fs::write(&msg_path, format!("{msg}\n\n{}", step.body))?;
                     let escaped = shell_single_quote(&msg_path.to_string_lossy());
                     todo.push_str(&format!("pick {}\n", step.oid));
                     todo.push_str(&format!("exec git commit --amend -F {escaped}\n"));
@@ -225,10 +270,8 @@ impl Repo {
         let res =
             self.git_write_env(["rebase", "-i", onto], &[("GIT_SEQUENCE_EDITOR", OsString::from(seq_editor))], None);
 
-        for file in temp_files {
-            let _ = fs::remove_file(file);
-        }
-
+        // After a conflict, git still needs the new messages.
+        self.clean_rebase_files();
         res?;
         self.record_branch_move(&format!("interactive rebase onto {onto}"), before);
         Ok(())
@@ -286,11 +329,29 @@ impl Repo {
         self.stage(&[path])
     }
 
+    /// Settles a conflicted file with one side as it is, which may mean deleting the file.
+    pub fn take_side(&self, path: &str, side: Side) -> Result<()> {
+        let conflicts = self.conflicts()?;
+        let conflict = conflicts.iter().find(|c| c.path == path);
+        let conflict = conflict.ok_or_else(|| GitError::NotFound(format!("a conflict in {path}")))?;
+        let (exists, flag) = match side {
+            Side::Ours => (conflict.ours.is_some(), "--ours"),
+            Side::Theirs => (conflict.theirs.is_some(), "--theirs"),
+        };
+        if exists {
+            self.git_write(["--literal-pathspecs", "checkout", flag, "--", path])?;
+            self.stage(&[path])
+        } else {
+            self.git_write(["--literal-pathspecs", "rm", "-q", "-f", "--", path])?;
+            Ok(())
+        }
+    }
+
     /// Resets HEAD to `oid`. Takes a snapshot first when `mode` is `ResetMode::Hard`.
     pub fn reset(&self, oid: &str, mode: ResetMode) -> Result<()> {
         validate_name(oid, "target oid")?;
         if mode == ResetMode::Hard {
-            self.take_snapshot("reset --hard")?;
+            self.take_snapshot("before a hard reset")?;
         }
         let before = self.current_branch_oid();
         let flag = match mode {

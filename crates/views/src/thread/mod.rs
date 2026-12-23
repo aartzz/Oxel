@@ -804,12 +804,17 @@ impl ThreadPage {
         self.checkout_error = None;
         cx.notify();
         let open_path = path.clone();
+        let head =
+            self.model.pull.as_ref().map(|pull| &pull.head).filter(|head| {
+                head.repo.as_ref().is_some_and(|r| r.full_name.eq_ignore_ascii_case(&self.subject.repo))
+            });
+        let head = head.map(|head| head.name.clone()).filter(|name| !name.is_empty());
         let work = cx.background_spawn(async move {
             let repo = git::Repo::open(&path)?;
             if stash_first {
                 repo.stash(Some(&format!("Before checkout PR #{number}")), true)?;
             }
-            repo.checkout_pull(&remote, number)?;
+            repo.checkout_pull(&remote, number, head.as_deref())?;
             Ok::<_, git::GitError>(())
         });
         cx.spawn(async move |this, cx| {

@@ -1,5 +1,5 @@
 use crate::run::validate_name;
-use crate::{GitError, Repo, Result};
+use crate::{Repo, Result};
 use std::ffi::OsString;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,29 +119,41 @@ impl Repo {
         Ok(())
     }
 
-    /// Fetches `refs/pull/<number>/head` into local branch `pr/<number>` and switches to it.
-    /// If `pr/<number>` already exists with no local commits ahead of the fetched PR head, updates it.
-    pub fn checkout_pull(&self, remote: &str, number: u64) -> Result<String> {
+    /// Switches to a pull request. `head` is its branch when that is in the same repository, so that
+    /// pushing works. Otherwise the commits go to a local branch `pr/<number>`.
+    pub fn checkout_pull(&self, remote: &str, number: u64, head: Option<&str>) -> Result<String> {
         validate_name(remote, "remote")?;
+        if let Some(head) = head {
+            validate_name(head, "branch")?;
+            // The branch may be gone after merging.
+            let spec = format!("+refs/heads/{head}:refs/remotes/{remote}/{head}");
+            if self.git_write(["fetch", remote, &spec]).is_ok() {
+                self.switch_to_remote(remote, head)?;
+                return Ok(head.to_owned());
+            }
+        }
         let pr_ref = format!("refs/pull/{number}/head");
         let branch = format!("pr/{number}");
 
         self.git_write(["fetch", remote, &pr_ref])?;
         let fetch_oid = self.git_read(["rev-parse", "FETCH_HEAD"])?.stdout_string().trim().to_owned();
 
+        // Remembers what was fetched, to tell a force push from commits made here.
+        let seen_ref = format!("refs/oxel/pulls/{number}");
+        let seen = self.git_read_raw(["rev-parse", "--verify", "--quiet", &seen_ref])?.stdout_string();
         let existing = self.local_branch_oid(&branch);
         match existing {
             None => {
                 self.git_write(["switch", "-c", &branch, &fetch_oid])?;
             }
             Some(local_oid) => {
-                let is_ancestor =
-                    self.git_read_raw(["merge-base", "--is-ancestor", &local_oid, &fetch_oid])?.status.success();
-                if is_ancestor && local_oid != fetch_oid {
+                let untouched = seen.trim() == local_oid
+                    || self.git_read_raw(["merge-base", "--is-ancestor", &local_oid, &fetch_oid])?.status.success();
+                if untouched && local_oid != fetch_oid {
                     let on_branch = self.head()?.branch.as_deref() == Some(branch.as_str());
                     if on_branch {
                         let before = Some((branch.clone(), local_oid));
-                        self.git_write(["merge", "--ff-only", &fetch_oid])?;
+                        self.git_write(["reset", "--keep", &fetch_oid])?;
                         self.record_branch_move("checkout_pull", before);
                     } else {
                         self.git_write(["branch", "-f", &branch, &fetch_oid])?;
@@ -152,7 +164,27 @@ impl Repo {
                 }
             }
         }
+        self.git_write(["update-ref", &seen_ref, &fetch_oid])?;
         Ok(branch)
+    }
+
+    /// Switches to a branch of a remote: the local one if there is one, brought up to date if that
+    /// loses nothing.
+    pub fn switch_to_remote(&self, remote: &str, branch: &str) -> Result<()> {
+        validate_name(remote, "remote")?;
+        validate_name(branch, "branch")?;
+        let theirs = format!("{remote}/{branch}");
+        let Some(local) = self.local_branch_oid(branch) else {
+            self.git_write(["switch", "-c", branch, "--track", &theirs])?;
+            return Ok(());
+        };
+        self.git_write(["switch", branch])?;
+        if self.git_read_raw(["merge-base", "--is-ancestor", &local, &theirs])?.status.success() {
+            let before = Some((branch.to_owned(), local));
+            self.git_write(["merge", "--ff-only", &theirs])?;
+            self.record_branch_move("update", before);
+        }
+        Ok(())
     }
 
     fn remote_tracking_oid(&self, remote: &str, branch: &str) -> Option<String> {
@@ -169,6 +201,3 @@ impl Repo {
         Some(r.peel_to_id().ok()?.detach().to_string())
     }
 }
-
-#[allow(dead_code)]
-fn _err_use(_: GitError) {}

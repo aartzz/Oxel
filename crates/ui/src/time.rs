@@ -40,7 +40,10 @@ pub fn day(text: &str) -> Option<String> {
 
 /// "3 hours ago", then "yesterday", then "on Dec 3", then "on Dec 3, 2024".
 pub fn ago(text: &str, now: i64) -> String {
-    let Some(then) = parse(text) else { return String::new() };
+    parse(text).map_or(String::new(), |then| ago_unix(then, now))
+}
+
+pub fn ago_unix(then: i64, now: i64) -> String {
     let gone = (now - then).max(0);
     match gone {
         0..60 => "now".into(),

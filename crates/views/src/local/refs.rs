@@ -6,12 +6,13 @@ use git::Branch;
 use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, Octicon,
-    PopupMenuItem, Sizable, Spinner, WindowExt, color, octicon,
+    ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState,
+    Octicon, PopupMenuItem, Sizable, Spinner, WindowExt, color, octicon,
 };
 
 use super::{
     BusyOp, LocalPage,
+    history::to_pull_files,
     util::{ago_unix, display_path, expand_tilde},
 };
 use crate::{
@@ -37,7 +38,8 @@ pub(crate) struct RefsState {
     pub new_wt_path: Entity<InputState>,
     pub new_wt_branch: Entity<InputState>,
     pub stash_msg: Entity<InputState>,
-    pub selected_stash: Option<usize>,
+    /// The stash or snapshot whose changes show.
+    pub selected_stash: Option<String>,
     pub stash_diff_loading: bool,
     pub stash_patch: Entity<PatchList>,
     stash_seq: u64,
@@ -179,15 +181,19 @@ impl LocalPage {
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
             let name = name.clone();
-            dialog.title(title.clone()).description(desc.clone()).show_cancel(true).ok_text(ok).on_ok(
-                move |_, _, cx| {
+            dialog
+                .title(title.clone())
+                .description(desc.clone())
+                .show_cancel(true)
+                .ok_text(ok)
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
                     let name = name.clone();
                     let _ = view.update(cx, |this, cx| {
                         this.run_mutation(BusyOp::Branch, false, move |repo| repo.delete_branch(&name, !merged), cx);
                     });
                     true
-                },
-            )
+                })
         });
     }
 
@@ -213,6 +219,7 @@ impl LocalPage {
                 .description("This removes the local tag reference. The underlying commit is kept.")
                 .show_cancel(true)
                 .ok_text("Delete tag")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let name = name.clone();
                     let _ = view.update(cx, |this, cx| {
@@ -247,6 +254,7 @@ impl LocalPage {
                 .description("This removes the linked worktree directory from disk.")
                 .show_cancel(true)
                 .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let path = path.clone();
                     let _ = view.update(cx, |this, cx| {
@@ -264,39 +272,67 @@ impl LocalPage {
         self.run_mutation(BusyOp::Stash, false, move |repo| repo.stash(msg_opt.as_deref(), true), cx);
     }
 
-    fn confirm_drop_stash(&mut self, index: usize, message: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_drop_stash(&mut self, oid: String, message: String, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
+            let oid = oid.clone();
             dialog
-                .title(format!("Drop stash@{{{index}}}?"))
+                .title("Drop this stash?")
                 .description(format!(
                     "The stashed changes in \"{message}\" will be permanently dropped from the stash list."
                 ))
                 .show_cancel(true)
                 .ok_text("Drop stash")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
+                    let oid = oid.clone();
                     let _ = view.update(cx, |this, cx| {
-                        if this.refs.selected_stash == Some(index) {
+                        if this.refs.selected_stash.as_ref() == Some(&oid) {
                             this.refs.selected_stash = None;
                         }
-                        this.run_mutation(BusyOp::Stash, false, move |repo| repo.stash_drop(index), cx);
+                        this.run_mutation(BusyOp::Stash, false, move |repo| repo.stash_drop(&oid), cx);
                     });
                     true
                 })
         });
     }
 
-    fn load_stash_diff(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn confirm_restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            let id = id.clone();
+            dialog
+                .title("Restore this snapshot?")
+                .description(
+                    "The files go back to how they were then. How they are now is kept as another snapshot. Branches \
+                     don't move.",
+                )
+                .show_cancel(true)
+                .ok_text("Restore")
+                .on_ok(move |_, _, cx| {
+                    let id = id.clone();
+                    let _ = view.update(cx, |this, cx| {
+                        this.run_mutation(BusyOp::Stash, false, move |repo| repo.restore_snapshot(&id), cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn load_stash_diff(&mut self, oid: String, snapshot: bool, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else { return };
-        self.refs.selected_stash = Some(index);
+        self.refs.selected_stash = Some(oid.clone());
         self.refs.stash_diff_loading = true;
         self.refs.stash_seq += 1;
         let seq = self.refs.stash_seq;
 
         let work = cx.background_spawn(async move {
-            let patch = repo.stash_diff(index)?;
-            Ok::<_, git::GitError>(split_patch_to_pull_files(&patch))
+            if snapshot {
+                return Ok(to_pull_files(repo.diff_commit(&oid)?));
+            }
+            Ok::<_, git::GitError>(split_patch_to_pull_files(&repo.stash_diff(&oid)?))
         });
         cx.spawn(async move |this, cx| {
             let res = work.await;
@@ -335,8 +371,7 @@ impl LocalPage {
         };
 
         let view = cx.weak_entity();
-        let name_sw = b.name.clone();
-        let full_sw = full_name.clone();
+        let chosen = b.clone();
         let full_mg = full_name.clone();
         let full_rb = full_name.clone();
         let name_rn = b.name.clone();
@@ -355,8 +390,7 @@ impl LocalPage {
                 let v_rb = view.clone();
                 let v_rn = view.clone();
                 let v_del = view.clone();
-                let name_sw = name_sw.clone();
-                let full_sw = full_sw.clone();
+                let chosen = chosen.clone();
                 let full_mg = full_mg.clone();
                 let full_rb = full_rb.clone();
                 let name_rn = name_rn.clone();
@@ -365,22 +399,7 @@ impl LocalPage {
                 if !is_head {
                     menu = menu.item(PopupMenuItem::new("Switch to branch").icon(Octicon::GitBranch).on_click(
                         move |_, _, cx| {
-                            let name = name_sw.clone();
-                            let full = full_sw.clone();
-                            let _ = v_sw.update(cx, |this, cx| {
-                                this.run_mutation(
-                                    BusyOp::Branch,
-                                    false,
-                                    move |repo| {
-                                        if is_remote {
-                                            repo.switch(&name).or_else(|_| repo.create_branch(&name, Some(&full), true))
-                                        } else {
-                                            repo.switch(&name)
-                                        }
-                                    },
-                                    cx,
-                                );
-                            });
+                            let _ = v_sw.update(cx, |this, cx| this.switch_to(chosen.clone(), cx));
                         },
                     ));
                     menu = menu.item(PopupMenuItem::new("Merge into current").icon(Octicon::GitMerge).on_click(
@@ -761,7 +780,8 @@ impl LocalPage {
         } else {
             for s in &stashes {
                 let idx = s.index;
-                let active = self.refs.selected_stash == Some(idx);
+                let [show, apply, pop, dropped] = std::array::from_fn(|_| s.oid.clone());
+                let active = self.refs.selected_stash.as_ref() == Some(&s.oid);
                 let msg_drop = s.message.clone();
                 list_col = list_col.child(
                     vstack(4.)
@@ -773,7 +793,7 @@ impl LocalPage {
                         .cursor_pointer()
                         .when(active, |d| d.bg(color(p.control_transparent_bg_selected)))
                         .hover(|st| st.bg(color(p.control_transparent_bg_hover)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.load_stash_diff(idx, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.load_stash_diff(show.clone(), false, cx)))
                         .child(
                             hstack(6.)
                                 .child(
@@ -793,10 +813,11 @@ impl LocalPage {
                                 .child(
                                     Button::new(("stash-apply", idx)).xsmall().label("Apply").disabled(busy).on_click(
                                         cx.listener(move |this, _, _, cx| {
+                                            let oid = apply.clone();
                                             this.run_mutation(
                                                 BusyOp::Stash,
                                                 false,
-                                                move |repo| repo.stash_apply(idx, false),
+                                                move |repo| repo.stash_apply(&oid, false),
                                                 cx,
                                             );
                                         }),
@@ -804,10 +825,11 @@ impl LocalPage {
                                 )
                                 .child(Button::new(("stash-pop", idx)).xsmall().label("Pop").disabled(busy).on_click(
                                     cx.listener(move |this, _, _, cx| {
+                                        let oid = pop.clone();
                                         this.run_mutation(
                                             BusyOp::Stash,
                                             false,
-                                            move |repo| repo.stash_apply(idx, true),
+                                            move |repo| repo.stash_apply(&oid, true),
                                             cx,
                                         );
                                     }),
@@ -820,12 +842,57 @@ impl LocalPage {
                                         .accessibility_label(format!("Drop stash@{{{idx}}}"))
                                         .disabled(busy)
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.confirm_drop_stash(idx, msg_drop.clone(), window, cx);
+                                            this.confirm_drop_stash(dropped.clone(), msg_drop.clone(), window, cx);
                                         })),
                                 ),
                         ),
                 );
             }
+        }
+
+        if !self.snapshots.is_empty() {
+            list_col = list_col.child(
+                vstack(2.)
+                    .px(px(12.))
+                    .py(px(8.))
+                    .bg(color(p.bg_muted))
+                    .border_b_1()
+                    .border_color(color(p.border_muted))
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Snapshots"))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(color(p.fg_muted))
+                            .child("Kept before changes were thrown away. The last 20 stay."),
+                    ),
+            );
+        }
+        for (i, s) in self.snapshots.iter().enumerate() {
+            let active = self.refs.selected_stash.as_ref() == Some(&s.oid);
+            let (show, id) = (s.oid.clone(), s.id.clone());
+            let what = s.message.strip_prefix("oxel snapshot: ").unwrap_or(&s.message);
+            let mut chars = what.chars();
+            let what: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
+            list_col = list_col.child(
+                hstack(6.)
+                    .id(("snapshot-row", i))
+                    .role(Role::ListItem)
+                    .aria_label(format!("Snapshot: {what}"))
+                    .aria_selected(active)
+                    .px(px(12.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(color(p.border_muted))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(color(p.control_transparent_bg_selected)))
+                    .hover(|st| st.bg(color(p.control_transparent_bg_hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.load_stash_diff(show.clone(), true, cx)))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(what))
+                    .child(div().flex_none().text_size(px(11.)).text_color(color(p.fg_muted)).child(ago_unix(s.time)))
+                    .child(Button::new(("snapshot-restore", i)).xsmall().label("Restore…").disabled(busy).on_click(
+                        cx.listener(move |this, _, window, cx| this.confirm_restore(id.clone(), window, cx)),
+                    )),
+            );
         }
 
         let left = vstack(0.)
@@ -844,7 +911,7 @@ impl LocalPage {
                 .items_center()
                 .justify_center()
                 .text_color(color(p.fg_muted))
-                .child("Select a stash to view its diff.")
+                .child("Select a stash or snapshot to see its changes.")
                 .into_any_element()
         } else if self.refs.stash_diff_loading {
             vstack(8.).flex_1().items_center().justify_center().child(Spinner::new()).into_any_element()

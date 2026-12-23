@@ -6,8 +6,8 @@ use git::{Commit, FileChange, GraphRow, Kind, LogOptions, ResetMode};
 use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, Octicon,
-    PopupMenuItem, Scrollbar, Sizable, Spinner, WindowExt, color,
+    ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState,
+    Octicon, PopupMenuItem, Scrollbar, Sizable, Spinner, WindowExt, color,
 };
 
 use super::{BusyOp, LocalPage, util::ago_unix};
@@ -73,7 +73,7 @@ fn lane_color(idx: usize, p: &ui::Palette) -> u32 {
     COLORS[idx % COLORS.len()](p)
 }
 
-fn to_pull_files(changes: Vec<(FileChange, String)>) -> Vec<PullFile> {
+pub(super) fn to_pull_files(changes: Vec<(FileChange, String)>) -> Vec<PullFile> {
     changes
         .into_iter()
         .map(|(fc, patch)| {
@@ -166,9 +166,11 @@ impl LocalPage {
         self.history.loaded_once = true;
         let q = self.history.filter.read(cx).value().trim().to_string();
         let search = (!q.is_empty()).then_some(q);
+        let limit = self.history.commits.len().max(PAGE_SIZE);
+        let chosen = self.history.selected.and_then(|i| self.history.commits.get(i)).map(|c| c.oid.clone());
 
         let work = cx.background_spawn(async move {
-            let opts = LogOptions { from: vec![], all: true, path: None, skip: 0, limit: PAGE_SIZE, search };
+            let opts = LogOptions { from: vec![], all: true, path: None, skip: 0, limit, search };
             let commits = repo.log(&opts)?;
             let graph = git::graph(&commits);
             Ok::<_, git::GitError>((commits, graph))
@@ -182,12 +184,11 @@ impl LocalPage {
                 this.history.loading = false;
                 match res {
                     Ok((commits, graph)) => {
-                        this.history.has_more = commits.len() >= PAGE_SIZE;
+                        this.history.has_more = commits.len() >= limit;
+                        let same = commits.iter().position(|c| Some(&c.oid) == chosen.as_ref());
+                        this.history.selected = same.or((!commits.is_empty()).then_some(0));
                         this.history.commits = commits;
                         this.history.graph = graph;
-                        if this.history.selected.is_none_or(|i| i >= this.history.commits.len()) {
-                            this.history.selected = (!this.history.commits.is_empty()).then_some(0);
-                        }
                         if let Some(ix) = this.history.selected {
                             this.load_commit_detail(ix, cx);
                         }
@@ -321,6 +322,7 @@ impl LocalPage {
                 ))
                 .show_cancel(true)
                 .ok_text("Hard reset")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let oid = oid.clone();
                     let _ = view.update(cx, |this, cx| {
@@ -407,11 +409,14 @@ impl LocalPage {
                     });
                 }))
                 .separator()
-                .item(PopupMenuItem::new("Rebase from here…").icon(Octicon::GitCompare).on_click(
-                    move |_, window, cx| {
-                        let _ = v_rb.update(cx, |this, cx| this.open_interactive_rebase(oid_rb.clone(), window, cx));
-                    },
-                ))
+                .item(
+                    PopupMenuItem::new("Rebase commits after this…").icon(Octicon::GitCompare).on_click(
+                        move |_, window, cx| {
+                            let _ =
+                                v_rb.update(cx, |this, cx| this.open_interactive_rebase(oid_rb.clone(), window, cx));
+                        },
+                    ),
+                )
             })
     }
 

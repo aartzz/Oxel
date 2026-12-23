@@ -1,5 +1,5 @@
 use crate::remote::{Progress, Remote};
-use crate::run::{run_git_progress, validate_name};
+use crate::run::{run_git, run_git_progress, validate_name};
 use crate::{GitError, Repo, Result};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as NotifyWatcher};
 use std::ffi::OsString;
@@ -19,18 +19,16 @@ pub struct Worktree {
 /// Active filesystem watcher. Stops watching when dropped.
 pub struct Watcher {
     _watcher: RecommendedWatcher,
-    stop_tx: Option<mpsc::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    /// `None` ends the thread.
+    events: mpsc::Sender<Option<Vec<PathBuf>>>,
 }
+
+/// More changed files than this at once are taken for a real change without asking git.
+const MANY: usize = 2000;
 
 impl Drop for Watcher {
     fn drop(&mut self) {
-        if let Some(tx) = self.stop_tx.take() {
-            let _ = tx.send(());
-        }
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
+        let _ = self.events.send(None);
     }
 }
 
@@ -74,17 +72,17 @@ impl Repo {
         Ok(())
     }
 
-    /// Watches the working tree and `.git` directory, firing `callback` at most once every 200 ms.
-    /// Ignores `.git/objects`, `.git/oxel`, and `*.lock` files.
+    /// Calls back after changes in the working tree or `.git`, at most every 200 ms. Says nothing
+    /// about files git ignores, so a build doesn't count.
     pub fn watch(&self, callback: Box<dyn Fn() + Send + Sync>) -> Result<Watcher> {
-        let (event_tx, event_rx) = mpsc::channel::<()>();
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
-
+        let (events, incoming) = mpsc::channel::<Option<Vec<PathBuf>>>();
+        let sender = events.clone();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            if let Ok(event) = res
-                && event.paths.iter().any(|p| !is_ignored_watch_path(p))
-            {
-                let _ = event_tx.send(());
+            if let Ok(mut event) = res {
+                event.paths.retain(|p| !is_ignored_watch_path(p));
+                if !event.paths.is_empty() {
+                    let _ = sender.send(Some(event.paths));
+                }
             }
         })
         .map_err(|e| GitError::Gix(format!("watcher init failed: {e}")))?;
@@ -98,39 +96,41 @@ impl Repo {
                 .map_err(|e| GitError::Gix(format!("watch git_dir failed: {e}")))?;
         }
 
-        let thread = std::thread::spawn(move || {
-            let interval = Duration::from_millis(200);
-            let mut last_fired: Option<Instant> = None;
-            let mut pending = false;
-
-            loop {
-                if stop_rx.try_recv().is_ok() {
-                    break;
-                }
-                let timeout = if pending {
-                    last_fired.map(|t| interval.saturating_sub(t.elapsed())).unwrap_or(Duration::ZERO)
-                } else {
-                    Duration::from_millis(100)
-                };
-
-                match event_rx.recv_timeout(timeout) {
-                    Ok(()) => {
-                        while event_rx.try_recv().is_ok() {}
-                        pending = true;
+        let repo = self.clone();
+        std::thread::spawn(move || {
+            while let Ok(Some(mut paths)) = incoming.recv() {
+                let until = Instant::now() + Duration::from_millis(200);
+                loop {
+                    match incoming.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                        Ok(Some(more)) if paths.len() < MANY => paths.extend(more),
+                        Ok(Some(_)) => {}
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-
-                if pending && last_fired.is_none_or(|t| t.elapsed() >= interval) {
+                if !repo.all_ignored(&mut paths) {
                     callback();
-                    last_fired = Some(Instant::now());
-                    pending = false;
                 }
             }
         });
+        Ok(Watcher { _watcher: watcher, events })
+    }
 
-        Ok(Watcher { _watcher: watcher, stop_tx: Some(stop_tx), thread: Some(thread) })
+    /// Whether git ignores all of these files. When in doubt, no.
+    fn all_ignored(&self, paths: &mut Vec<PathBuf>) -> bool {
+        paths.sort();
+        paths.dedup();
+        if paths.len() >= MANY || paths.iter().any(|p| p.components().any(|c| c.as_os_str() == ".git")) {
+            return false;
+        }
+        let mut list = Vec::new();
+        for path in paths.iter() {
+            list.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            list.push(0);
+        }
+        let args = ["check-ignore", "-z", "--stdin"];
+        let out = run_git(self.path(), args, Some(&list), &[], true, false);
+        out.is_ok_and(|out| out.stdout.iter().filter(|b| **b == 0).count() == paths.len())
     }
 }
 

@@ -99,7 +99,12 @@ impl Hub {
                 scan_clones: None,
             };
             hub.reload_settings();
-            hub.refresh_clones(cx);
+            // Once the window is up: looking through folders can wait.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |hub: &mut Self, cx| hub.refresh_clones(cx));
+            })
+            .detach();
             hub
         });
         cx.set_global(Shared(hub.clone()));
@@ -226,20 +231,24 @@ impl Hub {
         let work = cx.background_spawn(async move { inspect_clone(path, None) });
         cx.spawn(async move |this, cx| {
             let info = work.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(existing) = this.clones.iter_mut().find(|c| c.path == info.path) {
-                    *existing = info;
-                } else {
-                    this.clones.push(info);
-                    this.clones.sort_by(|a, b| {
-                        a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.path.cmp(&b.path))
-                    });
-                }
-                cx.emit(ClonesChanged);
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.put_clone(info, cx));
         })
         .detach();
+    }
+
+    pub fn put_clone(&mut self, info: CloneInfo, cx: &mut Context<Self>) {
+        match self.clones.iter_mut().find(|c| c.path == info.path) {
+            Some(known) if *known == info => return,
+            Some(known) => *known = info,
+            None => {
+                self.clones.push(info);
+                self.clones.sort_by(|a, b| {
+                    a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.path.cmp(&b.path))
+                });
+            }
+        }
+        cx.emit(ClonesChanged);
+        cx.notify();
     }
 
     /// Finds a local clone matching a GitHub `"owner/name"` repository.

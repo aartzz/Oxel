@@ -223,6 +223,8 @@ impl Repo {
             repo.find_reference(&ref_name).map_err(|_| GitError::NotFound(format!("snapshot '{id}'")))?;
         let snap_oid = reference.peel_to_id().map_err(|e| GitError::Gix(e.to_string()))?.detach().to_string();
 
+        // What is there now would be lost otherwise.
+        self.take_snapshot("before restoring a snapshot")?;
         let source_arg = format!("--source={snap_oid}");
         self.git_write(["--literal-pathspecs", "restore", &source_arg, "--worktree", "--", "."])?;
         Ok(())
