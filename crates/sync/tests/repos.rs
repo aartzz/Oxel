@@ -172,3 +172,26 @@ fn syncing_a_fork_shows_at_once_and_conflicts_bring_it_back() {
     assert_eq!(world.sent("/repos/ana/kit/merge-upstream"), [json!({ "branch": "main" })]);
     assert!(world.store.outbox(Some(1)).unwrap()[0].error.as_deref().unwrap().contains("conflicts"));
 }
+
+#[test]
+fn a_synced_fork_stays_up_to_date() {
+    let world = World::new();
+    let want = repos::behind("ana/kit", "acme/kit", "main");
+    let Want::One(path) = &want else { unreachable!() };
+    world.github.set(path, json!({ "ahead_by": 3, "behind_by": 12 }));
+    world.load(want.clone());
+    let apart = || {
+        let page: Value = world.store.page_as(1, &want.key()).unwrap().unwrap();
+        (page["ahead_by"].as_u64().unwrap(), page["behind_by"].as_u64().unwrap())
+    };
+    let done = json!({ "merge_type": "merge", "base_branch": "acme:main", "message": "Successfully fetched" });
+    world.github.on_write("POST", "/repos/ana/kit/merge-upstream", 200, done);
+    // GitHub's merge is a commit of its own.
+    world.github.set(path, json!({ "ahead_by": 4, "behind_by": 0 }));
+    let sync = Action::SyncFork { repo: "ana/kit".into(), upstream: "acme/kit".into(), branch: "main".into() };
+    world.engine.act(1, sync).unwrap();
+    assert_eq!(apart().1, 0, "shown at once");
+    until("GitHub's new count", || apart() == (4, 0));
+    assert_eq!(world.sent("/repos/ana/kit/merge-upstream"), [json!({ "branch": "main" })]);
+    assert!(world.store.outbox(Some(1)).unwrap().is_empty());
+}
