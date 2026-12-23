@@ -169,8 +169,8 @@ impl Engine {
             engine.open_account(*account);
         }
         engine.spawn(move |inner| {
-            inner.find_lost_accounts(&known);
             let _ = inner.store.forget_old_pages(KEEP_PAGES);
+            inner.find_lost_accounts(&known);
         });
         engine
     }
@@ -338,17 +338,22 @@ impl Inner {
     }
 
     /// Accounts with a saved sign-in but no row in the cache, for example after it was deleted.
+    /// Returns when Oxel quits: every account it finds is polled from here.
     fn find_lost_accounts(self: &Arc<Self>, known: &[u64]) {
         let saved = self.vault.accounts().unwrap_or_default();
-        for account in saved.into_iter().filter(|a| !known.contains(a)) {
-            let epoch = self.connect(account);
-            let user = self.client(account).map(|c| c.get::<User>("/user"));
-            match user {
-                Some(Ok(user)) if user.id == account && self.store.save_account(&user).is_ok() => {
-                    self.poll_inbox(account, epoch);
-                }
-                _ => drop(self.state().accounts.remove(&account)),
+        thread::scope(|threads| {
+            for account in saved.into_iter().filter(|a| !known.contains(a)) {
+                threads.spawn(move || {
+                    let epoch = self.connect(account);
+                    let user = self.client(account).map(|c| c.get::<User>("/user"));
+                    match user {
+                        Some(Ok(user)) if user.id == account && self.store.save_account(&user).is_ok() => {
+                            self.poll_inbox(account, epoch);
+                        }
+                        _ => drop(self.state().accounts.remove(&account)),
+                    }
+                });
             }
-        }
+        });
     }
 }

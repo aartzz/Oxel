@@ -100,6 +100,19 @@ fn signs_in_and_shows_the_inbox() {
 }
 
 #[test]
+fn every_account_comes_back_after_the_cache_is_deleted() {
+    let world = World::signed_in();
+    let access = world.github.add_user(2, "ben");
+    world.vault.save(2, &tokens(&access)).unwrap();
+    world.github.set("/notifications", json!([note(7, "2026-02-01T00:00:00Z")]));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("both accounts", || store.accounts().unwrap().len() == 2);
+    until("both inboxes", || (1..=2).all(|account| engine.status(account).health == Health::Fine));
+    assert_eq!(store.inbox(None).unwrap().len(), 2);
+}
+
+#[test]
 fn opens_offline_after_a_restart_and_recovers() {
     let world = World::signed_in();
     world.github.set("/notifications", json!([note(1, "2026-01-01T00:00:00Z")]));

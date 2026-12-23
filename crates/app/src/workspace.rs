@@ -114,6 +114,13 @@ impl Tab {
         Self { place, page: None, _observe: None, back: vec![], forward: vec![] }
     }
 
+    fn build(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
+        if self.page.is_none() {
+            let (page, observe) = Workspace::build(&self.place, window, cx);
+            (self.page, self._observe) = (Some(page), Some(observe));
+        }
+    }
+
     fn visit(&mut self, place: Place, page: Option<(Rc<dyn AnyPage>, Option<Subscription>)>) -> Visit {
         let observe = self._observe.take();
         let left = self.page.take().map(|page| (page, observe));
@@ -272,6 +279,15 @@ impl Workspace {
             this.accounts_changed(window, cx);
         }
         this.show(active, window, cx);
+        // The inbox tab counts what's unread, also before it's opened. After the first frame.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.tabs[0].build(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         this
     }
 
@@ -466,10 +482,7 @@ impl Workspace {
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index.min(self.tabs.len() - 1);
         let tab = &mut self.tabs[self.active];
-        if tab.page.is_none() {
-            let (page, observe) = Self::build(&tab.place, window, cx);
-            (tab.page, tab._observe) = (Some(page), Some(observe));
-        }
+        tab.build(window, cx);
         if let Some(page) = &tab.page {
             page.focus(window, cx);
         }
