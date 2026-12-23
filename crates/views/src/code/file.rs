@@ -523,16 +523,16 @@ impl FileView {
         cx.notify();
     }
 
+    fn selected_lines(&self) -> Option<String> {
+        let (start, end) = self.selection?;
+        let lines = self.raw.as_ref()?.lines().skip(start.saturating_sub(1));
+        Some(lines.take(end.saturating_sub(start) + 1).collect::<Vec<_>>().join("\n"))
+    }
+
     fn copy_selected_lines(&self, cx: &mut App) {
-        let Some((start, end)) = self.selection else { return };
-        let Some(raw) = &self.raw else { return };
-        let text: String = raw
-            .lines()
-            .skip(start.saturating_sub(1))
-            .take(end.saturating_sub(start) + 1)
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if let Some(text) = self.selected_lines() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -629,7 +629,14 @@ impl FileView {
                                 .ghost()
                                 .label("Copy lines")
                                 .on_click(cx.listener(|this, _, _, cx| this.copy_selected_lines(cx))),
-                        ),
+                        )
+                        .child(Button::new("gist-lines").small().ghost().label("Create gist").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(text) = this.selected_lines() {
+                                    crate::gists::new_gist_with(this.account, &this.path, text, cx);
+                                }
+                            },
+                        ))),
                 )
             })
             .when(raw_copy.is_some(), |d| {

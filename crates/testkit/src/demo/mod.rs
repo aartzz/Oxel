@@ -4,6 +4,7 @@ mod automations;
 mod code;
 mod data;
 mod files;
+mod gists;
 mod lists;
 mod profile;
 mod projects;
@@ -44,6 +45,7 @@ pub struct DemoState {
     pub(crate) actions: actions::DemoActions,
     pub(crate) projects: projects::DemoProjects,
     pub(crate) agents: agents::DemoAgents,
+    pub(crate) gists: gists::DemoGists,
     pub(crate) new_repos: repos::DemoRepos,
     pub(crate) files: files::DemoFiles,
     pub(crate) new_releases: releases::DemoReleases,
@@ -168,6 +170,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
 
     if let Some(refusal) = walled::refuse(rec, &segs, query) {
         return Some(refusal);
+    }
+    if let Some(answer) = gists::handle(&mut st, &rec.method, &segs, &rec.body, &user) {
+        return Some(answer);
     }
     if let Some(answer) = agents::handle(&mut st, rec, &segs, query, &user) {
         return Some(answer);

@@ -3,7 +3,7 @@
 use gpui_kit::{component::IndexPath, prelude::*, *};
 use store::{Item, ItemState};
 use ui::{ActiveLook, Command, CommandGroup, CommandItem, CommandState, Octicon, color, octicon};
-use views::{Route, hub};
+use views::{GistTab, Route, hub};
 
 use crate::workspace::*;
 
@@ -51,6 +51,8 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ("New issue…", Octicon::IssueOpened, Pick::ChooseRepo(CreateKind::Issue)),
         ("New pull request…", Octicon::GitPullRequest, Pick::ChooseRepo(CreateKind::Pull)),
         ("New repository", Octicon::Repo, Pick::Go(Route::NewRepo { template: None })),
+        ("New gist", Octicon::CodeSquare, Pick::Go(Route::NewGist)),
+        ("New gist from the clipboard", Octicon::Paste, Pick::Run(Box::new(GistFromClipboard))),
         ("Import a repository", Octicon::RepoPush, Pick::Go(Route::Import)),
         ("Publish a folder…", Octicon::FileDirectory, Pick::Run(Box::new(PublishFolder))),
         ("New tab", Octicon::Plus, Pick::Run(Box::new(NewTab))),
@@ -65,6 +67,7 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ("Issues assigned to me", Octicon::IssueOpened, Pick::Go(Route::Issues(views::MY_ISSUES.into()))),
         ("Agents", Octicon::Agent, Pick::Go(Route::Agents { repo: None })),
         ("Copilot spaces", Octicon::Stack, Pick::Go(Route::Spaces)),
+        ("Gists", Octicon::CodeSquare, Pick::Go(Route::Gists { login: String::new(), tab: GistTab::All })),
         ("Ask Copilot in the terminal", Octicon::Terminal, Pick::Run(Box::new(AskInTerminal))),
         ("Local repositories", Octicon::DeviceDesktop, Pick::Go(Route::Clones)),
         ("Settings", Octicon::Gear, Pick::Go(Route::Settings)),

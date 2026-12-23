@@ -24,6 +24,7 @@ use crate::{
     attachments::{Attachment, SCHEME, attachments},
     commit::Commit,
     editing,
+    gists::GistChange,
     patch::Pages,
     profile,
     projects::ProjectChange,
@@ -80,6 +81,9 @@ pub enum Action {
     Space {
         owner: spaces::Owner,
         change: SpaceChange,
+    },
+    Gist {
+        change: GistChange,
     },
     /// Something in GitHub Projects (v2).
     Project {
@@ -835,6 +839,7 @@ impl Action {
             Self::Run { repo, change } => change.apply(pages, repo),
             Self::Agent { repo, change: AgentChange::Automation(change) } => change.apply(pages, repo),
             Self::Space { owner, change } => change.apply(pages, owner),
+            Self::Gist { change } => change.apply(pages),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
@@ -883,6 +888,7 @@ impl Action {
             | Self::Run { .. }
             | Self::Agent { .. }
             | Self::Space { .. }
+            | Self::Gist { .. }
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
@@ -914,6 +920,7 @@ impl Action {
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
             Self::Agent { repo, change: AgentChange::Automation(change) } => change.send(repo, client).map(|()| None),
             Self::Space { owner, change } => change.send(owner, client).map(|()| None),
+            Self::Gist { change } => change.send(client),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
@@ -1012,6 +1019,7 @@ impl Action {
             Self::Run { repo, change } => change.touches(repo),
             Self::Agent { repo, change: AgentChange::Automation(change) } => change.touches(repo),
             Self::Space { owner, change } => change.touches(owner),
+            Self::Gist { change } => change.touches(),
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
@@ -1078,6 +1086,9 @@ impl Action {
         if let Self::Space { change, .. } = self {
             return change.repeatable();
         }
+        if let Self::Gist { change } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1105,6 +1116,9 @@ impl Action {
             return change.fine_if_gone();
         }
         if let Self::Release { change, .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Gist { change } = self {
             return change.fine_if_gone();
         }
         matches!(
@@ -1428,6 +1442,7 @@ impl Inner {
                 }
                 Some(Created { number: found.number, repo: repo.clone(), is_pr: true })
             }
+            Action::Gist { change } => change.recover(client, &login, since),
             Action::Commit(commit) => commit.recover(client, since),
             Action::CreateRepo(new) => new.recover(client, since),
             Action::Fork(new) => new.recover(client, since),
