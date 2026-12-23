@@ -11,10 +11,10 @@ use std::{
 use github::code::{ContentEntry, GitTree};
 use gpui_kit::{prelude::*, *};
 use store::Change;
-use sync::{Priority, Want, code as wants};
+use sync::{Priority, Want, code as wants, saving::Saved};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, RichText,
-    Scrollbar, Small, TextBetween, Tooltip, color, keep_selection, menu_item, octicon,
+    ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette,
+    RichText, Scrollbar, Small, TextBetween, Tooltip, color, keep_selection, menu_item, octicon,
 };
 
 use super::{
@@ -141,14 +141,14 @@ pub fn build_sidebar_tree(tree: &GitTree, expanded: &HashSet<String>) -> Vec<Sid
 }
 
 pub struct FileView {
-    account: u64,
-    repo: String,
-    rev: String,
+    pub(super) account: u64,
+    pub(super) repo: String,
+    pub(super) rev: String,
     commit_sha: String,
-    path: String,
+    pub(super) path: String,
     keys: HashSet<String>,
     raw: Option<Arc<String>>,
-    lines: Arc<Vec<String>>,
+    pub(super) lines: Arc<Vec<String>>,
     /// The longest line, which decides how far the list scrolls sideways.
     widest: usize,
     /// Syntax highlights computed off the main thread.
@@ -158,17 +158,19 @@ pub struct FileView {
     meta: Option<ContentEntry>,
     /// Markdown as GitHub draws it.
     preview: Entity<Document>,
-    preview_mode: bool,
+    pub(super) preview_mode: bool,
     too_large: bool,
     binary: bool,
     /// Selected 1-based line range `(start, end)`.
-    selection: Option<(usize, usize)>,
-    scroll: UniformListScrollHandle,
+    pub(super) selection: Option<(usize, usize)>,
+    pub(super) scroll: UniformListScrollHandle,
     /// Find-in-file state.
     find_open: bool,
     find_input: Entity<InputState>,
     find_matches: Vec<usize>,
     find_current: usize,
+    /// The field for a line to jump to, while it's open.
+    pub(super) jump: Option<Entity<InputState>>,
     /// A download of this file.
     save: Option<Save>,
     /// Toggleable left file tree.
@@ -240,6 +242,7 @@ impl FileView {
             find_input,
             find_matches: vec![],
             find_current: 0,
+            jump: None,
             save: None,
             show_tree: false,
             tree_data,
@@ -279,6 +282,7 @@ impl FileView {
             self.too_large = false;
             self.binary = false;
             self.selection = None;
+            self.jump = None;
             self.save = None;
             self.find_matches.clear();
             self.find_current = 0;
@@ -303,9 +307,11 @@ impl FileView {
         cx.notify();
     }
 
+    /// Closes the fields for finding and for jumping. False when none was open.
     pub fn close_find(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.find_open {
+        if self.find_open || self.jump.is_some() {
             self.find_open = false;
+            self.jump = None;
             cx.notify();
             true
         } else {
@@ -478,6 +484,12 @@ impl FileView {
             _ => Some((line, line)),
         };
         cx.notify();
+    }
+
+    pub(super) fn selected_text(&self) -> Option<String> {
+        let ((start, end), raw) = (self.selection?, self.raw.as_ref()?);
+        let lines = raw.lines().skip(start.saturating_sub(1)).take(end.saturating_sub(start) + 1);
+        Some(lines.collect::<Vec<_>>().join("\n"))
     }
 
     fn copy_selected_lines(&self, cx: &mut App) {
@@ -896,7 +908,16 @@ impl FileView {
                                             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                                                 this.click_line(line_no, e.modifiers().shift, cx);
                                             }))
-                                            .child(line_no.to_string()),
+                                            .child(line_no.to_string())
+                                            .context_menu({
+                                                let view = cx.weak_entity();
+                                                move |menu, _, cx| match view.upgrade() {
+                                                    Some(view) => {
+                                                        view.update(cx, |this, cx| this.line_menu(line_no, menu, cx))
+                                                    }
+                                                    None => menu,
+                                                }
+                                            }),
                                     ),
                             )
                             .into_any_element()
@@ -1058,6 +1079,7 @@ impl Render for FileView {
             .child(self.toolbar(window, cx))
             .when(self.find_open, |d| d.child(self.find_bar(cx)))
             .children(self.save.as_ref().map(|save| save.bar(|this: &mut Self, save| this.save = save, cx)))
+            .children(self.jump.as_ref().map(|input| self.jump_bar(input, cx)))
             .child(
                 div()
                     .flex_1()

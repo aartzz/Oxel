@@ -8,8 +8,11 @@ mod commits;
 mod compare;
 mod file;
 mod fork_bar;
+mod line_tools;
 mod refs;
 mod save;
+#[cfg(test)]
+mod testing;
 mod title;
 
 use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
@@ -54,7 +57,7 @@ pub use file::is_markdown;
 
 gpui_kit::actions!(
     code,
-    [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, EditThis, FindInFile, Leave, Refresh]
+    [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, EditThis, FindInFile, JumpToLine, Leave, Refresh]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -69,6 +72,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("t", GoToFile, nav),
         KeyBinding::new("y", CopyPermalink, nav),
         KeyBinding::new("b", OpenBlame, nav),
+        KeyBinding::new("l", JumpToLine, nav),
         KeyBinding::new("e", EditThis, nav),
         KeyBinding::new("cmd-f", FindInFile, page),
         KeyBinding::new("cmd-r", Refresh, page),
@@ -1694,6 +1698,13 @@ impl Render for CodePage {
                     && let Some(fv) = &this.file_view
                 {
                     fv.update(cx, |fv, cx| fv.open_find(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &JumpToLine, window, cx| {
+                if this.is_file
+                    && let Some(fv) = &this.file_view
+                {
+                    fv.update(cx, |fv, cx| fv.open_jump(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &Leave, window, cx| {
