@@ -23,9 +23,10 @@ File names refer to `spikes/src/`.
   line before. `richtext.rs` works around it when drawing code backgrounds.
 - **Selecting across blocks:** give every block its own `TextSelectionHandle`. A shared
   handle keeps only the last block. Set `document_order` so copied text is in order.
-- **Selection is lost when its first block scrolls far off screen**, because that block
-  is no longer drawn. Unsolved. `resolve_content_key_with` in gpui-base looks like the
-  place to start.
+- **Selection across a scrolling list:** gpui-kit forgets text that isn't drawn. Put
+  `ui::keep_selection` around every list with `RichText` in it. It keeps the two ends
+  alive and takes the text in between from the page. `RichText::order` must follow the
+  rows, because everything between two places counts as selected.
 - gpui-kit's `SelectableText` can't change font inside a line, so inline code needs our
   own element. See `richtext.rs`.
 - gpui-kit's HTML renderer has no checkboxes, collapsible sections or GitHub code

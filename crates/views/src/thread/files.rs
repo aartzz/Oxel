@@ -12,13 +12,14 @@ use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
 use sync::{Edit, LineComment, Verdict, wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Sizable, Textarea,
-    TextareaState, color, octicon,
+    ActiveLook, Button, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Sizable, TextBetween,
+    Textarea, TextareaState, color, keep_selection, octicon,
 };
 
-use super::{At, Row, Subject, Target, ThreadPage, Writing, model::LineThread};
+use super::{At, NEW_SIDE, Row, Subject, Target, ThreadPage, Writing, model::LineThread};
 use crate::{
     bits::{counter, diff_colors, hstack, icon_button, line_counts, shown_text, tag, vstack},
+    content::PART,
     hub,
     local::util::open_in_editor,
 };
@@ -608,7 +609,7 @@ impl ThreadPage {
     }
 
     /// One side of a diff line: number, sign and text.
-    fn half(&self, f: usize, row: usize, old_side: bool, both: bool, cx: &mut Context<Self>) -> Div {
+    fn half(&self, at: usize, f: usize, row: usize, old_side: bool, both: bool, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let state = self.files.as_ref().expect("drawing files");
         let line = &state.files[f].diff.rows[row];
@@ -665,7 +666,8 @@ impl ThreadPage {
                 )
                 .child(octicon(Octicon::Plus, p.fg_on_emphasis).size(px(14.)))
         });
-        let order = (f as u64) << 32 | (row as u64) << 1 | u64::from(old_side);
+        // Next to each other, a selection stays on the side where it started.
+        let order = (at as u64) << PART | if old_side && !both { 0 } else { NEW_SIDE };
         div()
             .group(group)
             .flex()
@@ -779,6 +781,32 @@ impl ThreadPage {
             )
     }
 
+    /// The text strictly between two places in the reading order, for copying.
+    fn files_text(&self, from: u64, to: u64, cx: &App) -> Vec<SharedString> {
+        let Some(state) = &self.files else { return vec![] };
+        let (new_side, place) = (from & NEW_SIDE, |order: u64| ((order & !NEW_SIDE) >> PART) as usize);
+        let mut texts = vec![];
+        for index in place(from)..=place(to) {
+            let line = |f: usize, row: usize| {
+                let order = (index as u64) << PART | new_side;
+                (from < order && order < to).then(|| shown_text(&state.files[f].diff, row).into())
+            };
+            match state.rows.get(index) {
+                Some(FileRow::Line(f, row)) => texts.extend(line(*f, *row)),
+                Some(FileRow::Pair(f, n)) => {
+                    let (left, right) = state.files[*f].pairs[*n];
+                    let row = if new_side == 0 { left } else { right };
+                    texts.extend(row.and_then(|row| line(*f, row as usize)));
+                }
+                Some(FileRow::Thread(Row::Block(at, block))) => {
+                    texts.extend(self.block_text(index, *at, *block, from, to, cx));
+                }
+                _ => {}
+            }
+        }
+        texts
+    }
+
     fn file_row(&mut self, index: usize, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = &self.files else { return div().into_any_element() };
         let Some(row) = state.rows.get(index).copied() else { return div().into_any_element() };
@@ -798,14 +826,14 @@ impl ThreadPage {
             FileRow::Head(f) => div().pt(px(16.)).child(self.file_head(f, false, cx)).into_any_element(),
             FileRow::Line(f, row) => {
                 let old_side = self.files.as_ref().is_some_and(|s| s.files[f].diff.rows[row].kind == RowKind::Removed);
-                code(div()).child(self.half(f, row, old_side, true, cx).w_full()).into_any_element()
+                code(div()).child(self.half(index, f, row, old_side, true, cx).w_full()).into_any_element()
             }
             FileRow::Pair(f, n) => {
                 let (left, right) = self.files.as_ref().map_or((None, None), |s| s.files[f].pairs[n]);
                 let whole = left == right;
                 let empty = || div().bg(color(p.diff_blob_empty_line_bg));
                 let mut side = |row: Option<u32>, old_side: bool| match row {
-                    Some(row) => self.half(f, row as usize, old_side, false, cx),
+                    Some(row) => self.half(index, f, row as usize, old_side, false, cx),
                     None => empty(),
                 };
                 let hunk = self
@@ -842,7 +870,7 @@ impl ThreadPage {
                 let content = match row {
                     Row::ThreadHead(t) => self.thread_head(t, cx),
                     Row::Head(at) => self.head(at, cx),
-                    Row::Block(at, block) => self.block(at, block, width, window, cx),
+                    Row::Block(at, block) => self.block(index, at, block, width, window, cx),
                     Row::Editor(at) => self.editor(at, width, cx),
                     Row::Foot(at) => self.foot(at, width, cx),
                     Row::ThreadFoot(t) => self.thread_foot(t, cx),
@@ -1186,7 +1214,11 @@ impl ThreadPage {
         let view = cx.entity();
         let list = list(list_state.clone(), move |index, window, cx| {
             view.update(cx, |this, cx| this.file_row(index, width, window, cx))
-        });
+        })
+        .size_full();
+        let view = cx.entity();
+        let between: TextBetween = Rc::new(move |from, to, cx| view.read(cx).files_text(from, to, cx));
+        let list = keep_selection("files", between, list);
         let stuck = stuck.map(|f| {
             div()
                 .absolute()
@@ -1222,7 +1254,7 @@ impl ThreadPage {
                             .min_w_0()
                             .h_full()
                             .overflow_hidden()
-                            .child(list.size_full())
+                            .child(list)
                             .children(stuck)
                             .child(div().absolute().inset_0().child(Scrollbar::vertical(&list_state))),
                     ),

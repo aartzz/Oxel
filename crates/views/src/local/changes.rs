@@ -12,7 +12,7 @@ use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
 use ui::{
     ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Sizable,
-    Spinner, Switch, Textarea, TextareaState, WindowExt, color, octicon,
+    Spinner, Switch, TextBetween, Textarea, TextareaState, WindowExt, color, keep_selection, octicon,
 };
 
 use super::{BusyOp, LocalPage, util::open_in_editor};
@@ -1113,6 +1113,13 @@ impl LocalPage {
                         view.update(cx, |this, cx| this.render_diff_row(i, cx))
                     })
                     .size_full();
+                    let view = cx.entity();
+                    let between: TextBetween = Rc::new(move |from, to, cx| {
+                        let Some(diff) = &view.read(cx).changes.diff else { return vec![] };
+                        (from as usize + 1..to as usize).map(|row| shown_text(diff, row).into()).collect()
+                    });
+                    let name = self.changes.selected.as_ref().map(|(path, staged, _)| format!("{staged} {path:?}"));
+                    let rows = keep_selection(name.unwrap_or_default(), between, rows);
                     div()
                         .relative()
                         .flex_1()

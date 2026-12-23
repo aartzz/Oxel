@@ -6,7 +6,10 @@ use github::code::{BlameRange, GqlBlameData};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants};
-use ui::{ActiveLook, Button, Octicon, Palette, RichText, Scrollbar, Sizable, Tooltip, color, octicon, time};
+use ui::{
+    ActiveLook, Button, Octicon, Palette, RichText, Scrollbar, Sizable, TextBetween, Tooltip, color, keep_selection,
+    octicon, time,
+};
 
 use super::{Refresh, RepoTab, max_age_for, repo_header, short_sha, state_box};
 use crate::{
@@ -368,6 +371,12 @@ impl Render for BlamePage {
             let view = cx.entity();
             let rows =
                 list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, now, cx))).size_full();
+            let view = cx.entity();
+            let between: TextBetween = Rc::new(move |from, to, cx| {
+                let lines = view.read(cx).lines.get(from as usize + 1..to as usize).unwrap_or_default();
+                lines.iter().map(|line| line.clone().into()).collect()
+            });
+            let rows = keep_selection(format!("blame {}", self.path), between, rows);
             div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
         };
 

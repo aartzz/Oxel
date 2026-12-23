@@ -7,12 +7,12 @@ use store::{ItemState, OutboxEntry, OutboxState};
 use sync::{Edit, Remark};
 use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, Octicon, Palette, PopupMenuItem, Scrollbar,
-    Sizable, badge, color, octicon, time,
+    Sizable, TextBetween, badge, color, keep_selection, octicon, time,
 };
 
 use super::{
-    At, CheckoutPull, Entry, NextTab, PickAssignees, PickLabels, PickMilestone, PickReviewers, PreviousTab, Refresh,
-    Row, Send, SubIssueMode, Tab, Target, ThreadPage,
+    At, CheckoutPull, Entry, NEW_SIDE, NextTab, PickAssignees, PickLabels, PickMilestone, PickReviewers, PreviousTab,
+    Refresh, Row, Send, SubIssueMode, Tab, Target, ThreadPage,
     model::{Note, Outcome, Piece, Post, REACTIONS, Tone, short},
     side::{PickerKind, SIDEBAR},
 };
@@ -21,7 +21,7 @@ use crate::{
     bits::{
         counter, diff_colors, hstack, icon_button, label_chip, line_counts, person, shown_text, strong, tag, vstack,
     },
-    content::{Draw, OnFold},
+    content::{Draw, OnFold, PART},
     hub, open_link,
 };
 
@@ -74,17 +74,6 @@ impl ThreadPage {
         }
     }
 
-    /// Where a row comes in the reading order.
-    fn order(&self, at: At) -> u64 {
-        match at {
-            At::Entry(i) => (i as u64) << 24,
-            At::Reply(t, n) => {
-                let entry = self.model.entries.iter().position(|e| matches!(e, Entry::Thread(i) if *i == t));
-                (entry.unwrap_or(0) as u64) << 24 | ((n as u64 + 1) << 14)
-            }
-        }
-    }
-
     /// How far a post is from the left, and how much room its text has.
     fn place(&self, at: At, width: f32) -> (f32, f32) {
         match at {
@@ -107,7 +96,7 @@ impl ThreadPage {
         let p = cx.palette();
         let content = match row {
             Row::Head(at) => self.head(at, cx),
-            Row::Block(at, block) => self.block(at, block, width, window, cx),
+            Row::Block(at, block) => self.block(index, at, block, width, window, cx),
             Row::Editor(at) => self.editor(at, width, cx),
             Row::Foot(at) => self.foot(at, width, cx),
             Row::Note(i) => self.note(i, cx),
@@ -305,8 +294,27 @@ impl ThreadPage {
             .border_color(color(if mine { p.border_accent_muted } else { p.border_default }))
     }
 
+    /// The text of a drawn block that lies strictly between two places, for copying.
+    pub(super) fn block_text(
+        &self,
+        index: usize,
+        at: At,
+        block: usize,
+        from: u64,
+        to: u64,
+        cx: &App,
+    ) -> Vec<SharedString> {
+        let post = self.post(at);
+        let Some(content) = post.blocks.get(block) else { return vec![] };
+        let place = index as u64 | NEW_SIDE >> PART;
+        let draw = Draw::new(self.subject.account, post.key, &self.folds, Rc::new(|_, _, _| {}), 0.);
+        let texts = draw.at(block, place).texts(content, cx).into_iter();
+        texts.filter(|(order, _)| from < *order && *order < to).map(|(_, text)| text).collect()
+    }
+
     pub(super) fn block(
         &self,
+        index: usize,
         at: At,
         block: usize,
         width: f32,
@@ -326,12 +334,12 @@ impl ThreadPage {
             });
         });
         let mut draw = Draw::new(self.subject.account, post.key, &self.folds, on_fold, room)
-            .at(block, self.order(at) + block as u64);
+            .at(block, index as u64 | NEW_SIDE >> PART);
         let entry = matches!(at, At::Entry(_));
         let top = if block == 0 && entry { 16. } else { 0. };
         // The row below adds the rest: rounded corners need some height.
         let bottom = if entry && block + 1 == post.blocks.len() { 10. } else { 16. };
-        let content = draw.block(&post.blocks[block], window, cx);
+        let content = draw.block(&post.blocks[block], Some(window), cx);
         div()
             .pl(px(left))
             .child(
@@ -1199,7 +1207,20 @@ impl ThreadPage {
         let view = cx.entity();
         let list = list(self.list.clone(), move |index, window, cx| {
             view.update(cx, |this, cx| this.row(index, width, window, cx))
+        })
+        .size_full();
+        let view = cx.entity();
+        let between: TextBetween = Rc::new(move |from, to, cx| {
+            let this = view.read(cx);
+            let place = |order: u64| ((order & !NEW_SIDE) >> PART) as usize;
+            let rows = place(from)..=place(to);
+            let text = |index: usize| match this.rows.get(index) {
+                Some(Row::Block(at, block)) => this.block_text(index, *at, *block, from, to, cx),
+                _ => vec![],
+            };
+            rows.flat_map(text).collect()
         });
+        let list = keep_selection("conversation", between, list);
         div()
             .flex_1()
             .min_h_0()
@@ -1214,7 +1235,7 @@ impl ThreadPage {
                     .min_w_0()
                     .h_full()
                     .bg(color(p.bg_default))
-                    .child(list.size_full())
+                    .child(list)
                     .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.list))),
             )
             .when(sidebar, |d| d.child(self.sidebar(cx)))

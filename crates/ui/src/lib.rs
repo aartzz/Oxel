@@ -4,6 +4,7 @@ mod assets;
 mod highlight;
 pub mod icons;
 mod images;
+mod keep_selection;
 mod rich_text;
 pub mod theme;
 pub mod time;
@@ -27,5 +28,6 @@ pub use gpui_kit::{
 pub use highlight::{highlight, language};
 pub use icons::Octicon;
 pub use images::RecentImages;
+pub use keep_selection::{TextBetween, keep_selection};
 pub use rich_text::{OnLink, RichText};
 pub use theme::{ActiveLook, Look, Palette, color};

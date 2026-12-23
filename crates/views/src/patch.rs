@@ -10,7 +10,7 @@ use std::{
 use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
-use ui::{ActiveLook, Octicon, Palette, RichText, Scrollbar, color};
+use ui::{ActiveLook, Octicon, Palette, RichText, Scrollbar, TextBetween, color, keep_selection};
 
 use crate::bits::{diff_colors, hstack, icon_button, line_counts, shown_text, tag};
 
@@ -331,7 +331,7 @@ impl PatchList {
                     _ => "",
                 };
                 let hunk = line.kind == RowKind::Hunk;
-                let order = (f as u64) << 32 | (r as u64);
+                let order = index as u64;
                 sides(div().w_full())
                     .flex()
                     .bg(color(bg))
@@ -401,6 +401,17 @@ impl Render for PatchList {
         }
         let view = cx.entity();
         let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
+        let view = cx.entity();
+        let between: TextBetween = Rc::new(move |from, to, cx| {
+            let this = view.read(cx);
+            let rows = this.rows.get(from as usize + 1..to as usize).unwrap_or_default();
+            let line = |row: &PatchRow| match row {
+                PatchRow::Line(f, r) => Some(shown_text(&this.files[*f].diff, *r).into()),
+                _ => None,
+            };
+            rows.iter().filter_map(line).collect()
+        });
+        let rows = keep_selection("patch", between, rows);
         div().relative().size_full().child(rows).child(Scrollbar::vertical(&self.list))
     }
 }

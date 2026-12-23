@@ -15,14 +15,14 @@ use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{
     ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Palette, RichText, Scrollbar, Sizable,
-    Tooltip, color, octicon,
+    TextBetween, Tooltip, color, keep_selection, octicon,
 };
 
 use super::{FindInFile, Leave, format_bytes, max_age_for, state_box};
 use crate::{
     Route,
     bits::{hstack, icon_button, vstack},
-    content::{Draw, Fold, OnFold},
+    content::{Draw, Fold, OnFold, text_between},
     hub,
 };
 
@@ -847,6 +847,12 @@ impl FileView {
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .track_scroll(&self.scroll)
         .size_full();
+        let view = cx.entity();
+        let between: TextBetween = Rc::new(move |from, to, cx| {
+            let lines = view.read(cx).lines.get(from as usize + 1..to as usize).unwrap_or_default();
+            lines.iter().map(|line| line.clone().into()).collect()
+        });
+        let rows = keep_selection(format!("lines {}", self.path), between, rows);
 
         div()
             .id("file-code-scroll")
@@ -887,11 +893,20 @@ impl FileView {
                     .px(px(28.))
                     .pt(px(if i == 0 { 20. } else { 0. }))
                     .pb(px(16.))
-                    .child(draw.block(block, window, cx))
+                    .child(draw.block(block, Some(window), cx))
                     .into_any_element()
             })
         })
         .size_full();
+        let view = cx.entity();
+        let between: TextBetween = Rc::new(move |from, to, cx| {
+            let this = view.read(cx);
+            text_between(from, to, cx, |i| {
+                let draw = Draw::new(this.account, 1, &this.folds, Rc::new(|_, _, _| {}), 0.);
+                Some((draw.at(i as usize, i), this.preview_blocks.get(i as usize)?))
+            })
+        });
+        let rows = keep_selection(format!("preview {}", self.path), between, rows);
 
         div()
             .relative()

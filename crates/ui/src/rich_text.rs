@@ -6,11 +6,14 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui_kit::{
-    base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun},
+    base::{TextSelectionRegistration, TextSelectionRun},
     *,
 };
 
-use crate::theme::{ActiveLook, color};
+use crate::{
+    keep_selection::Selectable,
+    theme::{ActiveLook, color},
+};
 
 /// Called with the link and whether Cmd was held.
 pub type OnLink = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
@@ -51,7 +54,7 @@ fn quads(layout: &TextLayout, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
 
 impl Element for RichText {
     // A handle holds one run, so every block owns one. gpui-kit joins them across the window.
-    type RequestLayoutState = TextSelectionHandle;
+    type RequestLayoutState = Rc<Selectable>;
     type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
@@ -68,17 +71,17 @@ impl Element for RichText {
         inspector: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, TextSelectionHandle) {
+    ) -> (LayoutId, Rc<Selectable>) {
         let global = id.expect("rich text always has an id");
-        let handle = window.with_element_state(global, |kept: Option<(TextSelectionHandle, Subscription)>, window| {
+        let block = window.with_element_state(global, |kept: Option<(Rc<Selectable>, Subscription)>, window| {
             let kept = kept.unwrap_or_else(|| {
-                let handle = TextSelectionHandle::new(self.text.clone(), cx);
-                let redraw = handle.refresh_window_on_change(window, cx);
-                (handle, redraw)
+                let block = Selectable::find_or_new(self.order, &self.text, cx);
+                let redraw = block.handle.refresh_window_on_change(window, cx);
+                (block, redraw)
             });
             (kept.0.clone(), kept)
         });
-        (self.styled.request_layout(id, inspector, window, cx).0, handle)
+        (self.styled.request_layout(id, inspector, window, cx).0, block)
     }
 
     fn prepaint(
@@ -86,7 +89,7 @@ impl Element for RichText {
         id: Option<&GlobalElementId>,
         inspector: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        handle: &mut TextSelectionHandle,
+        block: &mut Rc<Selectable>,
         window: &mut Window,
         cx: &mut App,
     ) -> Hitbox {
@@ -94,9 +97,10 @@ impl Element for RichText {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
             .with_text_bounds(vec![bounds])
-            .with_rendered_element(handle, window, cx)
+            .with_rendered_element(&block.handle, window, cx)
             .with_document_order(self.order);
-        handle.register(registration, window, cx);
+        block.handle.register(registration, window, cx);
+        block.drawn(self.order, &self.text, cx);
         hitbox
     }
 
@@ -105,7 +109,7 @@ impl Element for RichText {
         id: Option<&GlobalElementId>,
         inspector: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        handle: &mut TextSelectionHandle,
+        block: &mut Rc<Selectable>,
         hitbox: &mut Hitbox,
         window: &mut Window,
         cx: &mut App,
@@ -122,7 +126,8 @@ impl Element for RichText {
             }
         }
         let run = TextSelectionRun::new(self.text.clone(), layout.clone(), bounds).with_document_order(self.order);
-        let selected = handle.update_runs(&[run], cx);
+        let selected = block.handle.update_runs(&[run], cx);
+        block.painted(layout.clone(), selected.ranges().first().cloned().flatten(), hitbox, window, cx);
         for range in selected.ranges().iter().flatten() {
             for q in quads(&layout, range) {
                 window.paint_quad(fill(q, color(p.selection_bg)));

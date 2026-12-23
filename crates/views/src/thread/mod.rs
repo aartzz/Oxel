@@ -91,6 +91,10 @@ enum At {
     Reply(usize, usize),
 }
 
+/// Set in a place in the reading order, except on the left of two columns. That way a
+/// selection stays in the column where it started.
+const NEW_SIDE: u64 = 1 << 62;
+
 /// One row of the conversation. Long comments are split into their blocks, so that
 /// drawing never has to lay out more than what is on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

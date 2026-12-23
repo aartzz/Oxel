@@ -11,15 +11,15 @@ use render::html::Block;
 use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, Sizable, color, octicon,
-    time,
+    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, Sizable, TextBetween, color,
+    keep_selection, octicon, time,
 };
 
 use super::{FRESH, Leave, Refresh, RepoTab, format_bytes, repo_header, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
     bits::{hstack, strong, tag, vstack},
-    content::{Draw, Fold, OnFold},
+    content::{Draw, Fold, OnFold, PART, text_between},
     hub,
 };
 
@@ -791,7 +791,7 @@ impl ReleasesPage {
                     .border_color(color(p.border_default))
                     .flex()
                     .flex_col()
-                    .child(draw.block(block, window, cx))
+                    .child(draw.block(block, Some(window), cx))
                     .into_any_element()
             }
             ReleaseRow::Assets(i) => {
@@ -909,6 +909,25 @@ impl Render for ReleasesPage {
             let rows =
                 list(self.list.clone(), move |i, window, cx| view.update(cx, |this, cx| this.row(i, now, window, cx)))
                     .size_full();
+            let (view, account) = (cx.entity(), self.account);
+            let between: TextBetween = Rc::new(move |from, to, cx| {
+                let this = view.read(cx);
+                let mut texts = vec![];
+                for (i, blocks) in this.blocks.iter().enumerate() {
+                    // Only this release's part of the way.
+                    let (low, high) = ((i as u64) << 16, (i as u64) << 16 | blocks.len() as u64);
+                    let (from, to) = (from.max(low << PART), to.min(high << PART));
+                    if from < to {
+                        texts.extend(text_between(from, to, cx, |at| {
+                            let b = (at & 0xffff) as usize;
+                            let draw = Draw::new(account, 100 + i as u64, &this.folds, Rc::new(|_, _, _| {}), 0.);
+                            Some((draw.at(b, at), blocks.get(b)?))
+                        }));
+                    }
+                }
+                texts
+            });
+            let rows = keep_selection("releases", between, rows);
             div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
         };
 

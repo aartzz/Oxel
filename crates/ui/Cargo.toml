@@ -16,3 +16,6 @@ libc = "0.2"
 # Lets a script or a test click through the app and take screenshots.
 driver = ["gpui-kit/driver", "gpui-kit/driver-in-release"]
 profiler = ["gpui-kit/profiler"]
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

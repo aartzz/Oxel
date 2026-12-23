@@ -1,16 +1,16 @@
 //! The log of one job: its steps, folded output, search, and terminal colors.
 
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use github::actions::Job;
 use gpui_kit::{prelude::*, *};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenuItem,
-    RichText, Scrollbar, Sizable, Spinner, color, octicon, time,
+    RichText, Scrollbar, Sizable, Spinner, TextBetween, color, keep_selection, octicon, time,
 };
 
 use super::{
-    log::{Ink, Kind, Log, links, spans},
+    log::{Ink, Kind, Log, Paint, links, spans},
     look, seconds,
 };
 use crate::{
@@ -62,6 +62,26 @@ fn ink(ink: Ink, p: &Palette) -> u32 {
         Ink::Rgb(rgb) => rgb,
     };
     rgb << 8 | 0xff
+}
+
+/// A line as it is drawn, with the colors its program asked for.
+fn shown(log: &Log, line: usize) -> (String, Vec<(Range<usize>, Paint)>) {
+    let raw = log.text(line);
+    let (mut text, mut painted) = spans(&raw[..raw.floor_char_boundary(MAX_LINE)]);
+    if raw.len() > MAX_LINE {
+        text.push('…');
+    }
+    let label = match log.lines[line].kind {
+        Kind::Error => "Error: ",
+        Kind::Warning => "Warning: ",
+        Kind::Notice => "Notice: ",
+        _ => "",
+    };
+    if !label.is_empty() {
+        text.insert_str(0, label);
+        painted.iter_mut().for_each(|(r, _)| *r = r.start + label.len()..r.end + label.len());
+    }
+    (text, painted)
 }
 
 impl LogView {
@@ -294,23 +314,15 @@ impl LogView {
         let Some(log) = &self.log else { return div().into_any_element() };
         let (p, look) = (cx.palette(), cx.look().clone());
         let info = &log.lines[line];
-        let raw = log.text(line);
-        let (mut text, mut painted) = spans(&raw[..raw.floor_char_boundary(MAX_LINE)]);
-        if raw.len() > MAX_LINE {
-            text.push('…');
-        }
-        let (label, tint, ground) = match info.kind {
-            Kind::Error => ("Error: ", Some(p.fg_danger), Some(p.bg_danger_muted)),
-            Kind::Warning => ("Warning: ", Some(p.fg_attention), Some(p.bg_attention_muted)),
-            Kind::Notice => ("Notice: ", Some(p.fg_accent), None),
-            Kind::Debug => ("", Some(p.fg_done), None),
-            Kind::Command => ("", Some(p.fg_accent), None),
-            Kind::Plain | Kind::Group => ("", None, None),
+        let (text, painted) = shown(log, line);
+        let (tint, ground) = match info.kind {
+            Kind::Error => (Some(p.fg_danger), Some(p.bg_danger_muted)),
+            Kind::Warning => (Some(p.fg_attention), Some(p.bg_attention_muted)),
+            Kind::Notice => (Some(p.fg_accent), None),
+            Kind::Debug => (Some(p.fg_done), None),
+            Kind::Command => (Some(p.fg_accent), None),
+            Kind::Plain | Kind::Group => (None, None),
         };
-        if !label.is_empty() {
-            text.insert_str(0, label);
-            painted.iter_mut().for_each(|(r, _)| *r = r.start + label.len()..r.end + label.len());
-        }
         let colors = painted.into_iter().map(|(range, paint)| {
             let style = HighlightStyle {
                 color: paint.ink.map(|i| color(ink(i, p))),
@@ -345,7 +357,7 @@ impl LogView {
             links: urls,
             text,
             code: vec![],
-            on_link: std::rc::Rc::new(move |url, background, _, cx| open_link(account, url, background, cx)),
+            on_link: Rc::new(move |url, background, _, cx| open_link(account, url, background, cx)),
         };
         let current = self.found.get(self.current) == Some(&line);
         let ground = if current { Some(p.bg_accent_muted) } else { ground };
@@ -491,6 +503,17 @@ impl Render for LogView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
+        let view = cx.entity();
+        let between: TextBetween = Rc::new(move |from, to, cx| {
+            let this = view.read(cx);
+            let Some(log) = &this.log else { return vec![] };
+            let line = |row: &Row| match row {
+                Row::Line(_, line) if (from + 1..to).contains(&(*line as u64)) => Some(shown(log, *line).0.into()),
+                _ => None,
+            };
+            this.rows.iter().filter_map(line).collect()
+        });
+        let rows = keep_selection(format!("log {}", self.job.id), between, rows);
         div()
             .id("log")
             .flex_1()

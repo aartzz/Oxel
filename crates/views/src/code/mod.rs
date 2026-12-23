@@ -19,14 +19,14 @@ use render::html::Block;
 use store::Change;
 use sync::{Health, PageState, Priority, Want, code as wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, Sizable, Spinner, color,
-    octicon, time,
+    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, Sizable, Spinner,
+    TextBetween, color, keep_selection, octicon, time,
 };
 
 use crate::{
     Page, Route, avatar,
     bits::{counter, hstack, strong, tag, vstack},
-    content::{Draw, Fold, OnFold},
+    content::{Draw, Fold, OnFold, text_between},
     hub,
 };
 
@@ -1538,7 +1538,7 @@ impl CodePage {
                     .border_color(color(p.border_default))
                     .flex()
                     .flex_col()
-                    .child(draw.block(block, window, cx))
+                    .child(draw.block(block, Some(window), cx))
                     .into_any_element()
             }
         };
@@ -1620,6 +1620,16 @@ impl Render for CodePage {
                 view.update(cx, |this, cx| this.browse_row(i, now, window, cx))
             })
             .size_full();
+            let view = cx.entity();
+            let between: TextBetween = Rc::new(move |from, to, cx| {
+                let this = view.read(cx);
+                let account = this.account;
+                text_between(from, to, cx, |b| {
+                    let draw = Draw::new(account, 2, &this.folds, Rc::new(|_, _, _| {}), 0.);
+                    Some((draw.at(b as usize, b), this.readme_blocks.get(b as usize)?))
+                })
+            });
+            let rows = keep_selection(format!("readme {}", self.path), between, rows);
             div()
                 .flex_1()
                 .min_h_0()

@@ -19,3 +19,6 @@ settings = { path = "../settings" }
 store = { path = "../store" }
 sync = { path = "../sync" }
 ui = { path = "../ui" }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

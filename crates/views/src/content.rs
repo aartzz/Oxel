@@ -35,7 +35,12 @@ pub struct Draw<'a> {
     /// Room for tables.
     pub width: f32,
     next: u32,
+    /// Collects the text with its place in the reading order, when it is wanted for copying.
+    read: Option<Vec<(u64, SharedString)>>,
 }
+
+/// The lower bits of a place in the reading order count the pieces of text in one block.
+pub const PART: u32 = 24;
 
 const HEADINGS: [f32; 6] = [2., 1.5, 1.25, 1., 0.875, 0.85];
 
@@ -59,15 +64,35 @@ pub fn syntax_color(syntax: Syntax, p: &Palette) -> u32 {
     }
 }
 
+/// The text strictly between two places, from the blocks of one document. `draw` starts the
+/// drawing of a block.
+pub fn text_between<'a>(
+    from: u64,
+    to: u64,
+    cx: &App,
+    draw: impl Fn(u64) -> Option<(Draw<'a>, &'a Block)>,
+) -> Vec<SharedString> {
+    let blocks = (from >> PART..=to >> PART).filter_map(draw);
+    let texts = blocks.flat_map(|(draw, block)| draw.texts(block, cx));
+    texts.filter(|(at, _)| (from + 1..to).contains(at)).map(|(_, text)| text).collect()
+}
+
 impl<'a> Draw<'a> {
     pub fn new(account: u64, doc: u64, folds: &'a HashSet<Fold>, on_fold: OnFold, width: f32) -> Self {
-        Self { account, doc, block: 0, order: 0, folds, on_fold, width, next: 0 }
+        Self { account, doc, block: 0, order: 0, folds, on_fold, width, next: 0, read: None }
     }
 
     /// Moves to a top-level block.
     pub fn at(mut self, block: usize, order: u64) -> Self {
         (self.block, self.order, self.next) = (block, order, 0);
         self
+    }
+
+    /// The text of a block as it would be drawn, with its place in the reading order.
+    pub fn texts(mut self, block: &Block, cx: &App) -> Vec<(u64, SharedString)> {
+        self.read = Some(vec![]);
+        self.block(block, None, cx);
+        self.read.unwrap_or_default()
     }
 
     fn id(&mut self) -> u32 {
@@ -117,9 +142,13 @@ impl<'a> Draw<'a> {
         }
         let text = SharedString::from(text);
         let (id, account) = (self.id(), self.account);
+        let order = self.order << PART | u64::from(id);
+        if let Some(read) = &mut self.read {
+            read.push((order, text.clone()));
+        }
         RichText {
             id: ("text", id).into(),
-            order: self.order << 24 | u64::from(id),
+            order,
             styled: StyledText::new(text.clone()).with_highlights(marks).with_font_family_overrides(fonts),
             text,
             code,
@@ -220,7 +249,9 @@ impl<'a> Draw<'a> {
 
     /// Natural column widths from measured text. If they don't fit, narrow columns keep
     /// theirs and wide ones share the rest.
-    fn columns(&self, rows: &[Vec<Cell>], count: usize, window: &Window, cx: &App) -> Vec<f32> {
+    fn columns(&self, rows: &[Vec<Cell>], count: usize, window: Option<&Window>, cx: &App) -> Vec<f32> {
+        // Nothing to measure with means nobody will see it.
+        let Some(window) = window else { return vec![0.; count] };
         let look = cx.look();
         let measure = |span: &Span, header: bool| {
             let family = if span.style.code { look.code_font.clone() } else { look.ui_font.clone() };
@@ -276,7 +307,7 @@ impl<'a> Draw<'a> {
         }
     }
 
-    fn table(&mut self, rows: &[Vec<Cell>], window: &Window, cx: &App) -> AnyElement {
+    fn table(&mut self, rows: &[Vec<Cell>], window: Option<&Window>, cx: &App) -> AnyElement {
         let p = cx.palette();
         let id = self.id();
         let widths = self.columns(rows, rows.iter().map(Vec::len).max().unwrap_or(1), window, cx);
@@ -321,7 +352,13 @@ impl<'a> Draw<'a> {
             .into_any_element()
     }
 
-    fn list(&mut self, start: Option<u32>, items: &[render::html::ListItem], window: &Window, cx: &App) -> AnyElement {
+    fn list(
+        &mut self,
+        start: Option<u32>,
+        items: &[render::html::ListItem],
+        window: Option<&Window>,
+        cx: &App,
+    ) -> AnyElement {
         let p = cx.palette();
         let items: Vec<_> = items
             .iter()
@@ -352,7 +389,7 @@ impl<'a> Draw<'a> {
         div().flex().flex_col().gap(px(4.)).w_full().children(items).into_any_element()
     }
 
-    pub fn blocks(&mut self, blocks: &[Block], tight: bool, window: &Window, cx: &App) -> Vec<AnyElement> {
+    pub fn blocks(&mut self, blocks: &[Block], tight: bool, window: Option<&Window>, cx: &App) -> Vec<AnyElement> {
         let gap = if tight { 4. } else { 16. };
         blocks
             .iter()
@@ -369,7 +406,7 @@ impl<'a> Draw<'a> {
             .collect()
     }
 
-    pub fn block(&mut self, block: &Block, window: &Window, cx: &App) -> AnyElement {
+    pub fn block(&mut self, block: &Block, window: Option<&Window>, cx: &App) -> AnyElement {
         let p = cx.palette();
         let look = cx.look();
         let code = |d: Stateful<Div>| {
@@ -528,5 +565,36 @@ impl<'a> Draw<'a> {
             }
             Block::Rule => div().w_full().h(px(3.)).my(px(8.)).bg(color(p.border_default)).into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn text_between_two_places_comes_in_reading_order(cx: &mut TestAppContext) {
+        let html = "<p>One <b>bold</b></p><ul><li>two</li><li>three</li></ul><details><summary>four</summary>\
+                    <p>hidden</p></details><table><tr><td>five</td><td>six</td></tr></table><p>seven</p>";
+        let blocks = render::html::parse(html);
+        let folds = HashSet::new();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
+            let at = |i: u64| {
+                let draw = Draw::new(1, 1, &folds, Rc::new(|_, _, _| {}), 0.).at(i as usize, i);
+                Some((draw, blocks.get(i as usize)?))
+            };
+            let all: Vec<_> =
+                blocks.iter().enumerate().flat_map(|(i, b)| at(i as u64).unwrap().0.texts(b, cx)).collect();
+            let words: Vec<_> = all.iter().map(|(_, text)| text.to_string()).collect();
+            assert_eq!(words, ["One bold", "two", "three", "four", "five", "six", "seven"]);
+            assert!(all.is_sorted_by_key(|(order, _)| *order));
+            // From the first item of the list to the first cell of the table, without both.
+            let between = text_between(all[1].0, all[4].0, cx, at);
+            assert_eq!(between, ["three", "four"]);
+        });
     }
 }
