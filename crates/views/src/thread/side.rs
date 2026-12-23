@@ -16,7 +16,7 @@ use ui::{
 use super::ThreadPage;
 use crate::{
     avatar,
-    bits::{hstack, icon_button, label_chip, page_column, person, strong, tag, vstack},
+    bits::{code_title, hstack, icon_button, label_chip, page_column, person, strong, tag, vstack},
     hub, open_link,
     picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual},
 };
@@ -411,11 +411,16 @@ impl ThreadPage {
     }
 
     pub(super) fn picker_overlay(&self, window: &Window) -> Option<AnyElement> {
-        let active = self.picker.as_ref()?;
-        let base = matches!(active.kind, PickerKind::BaseBranch);
-        let column = page_column(window).flex().when(!base, |d| d.justify_end()).child(active.picker.clone());
-        let place = div().absolute().top(px(if base { 88. } else { 112. })).left_0().right_0().child(column);
+        let active = self.picker.as_ref().filter(|a| !matches!(a.kind, PickerKind::BaseBranch))?;
+        let column = page_column(window).flex().justify_end().child(active.picker.clone());
+        let place = div().absolute().top(self.picker_top()).left_0().right_0().child(column);
         Some(deferred(place).with_priority(2).into_any_element())
+    }
+
+    /// This one opens under the branch's name instead.
+    pub(super) fn base_picker(&self) -> Option<Entity<Picker>> {
+        let active = self.picker.as_ref().filter(|a| matches!(a.kind, PickerKind::BaseBranch))?;
+        Some(active.picker.clone())
     }
 
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -639,7 +644,7 @@ impl ThreadPage {
 
         // 6. Development (linked issues/PRs)
         let closes = self.model.extra.pull_request.iter().flat_map(|e| e.closing_issues_references.iter());
-        let development: Vec<AnyElement> = closes
+        let mut development: Vec<AnyElement> = closes
             .enumerate()
             .map(|(i, issue)| {
                 let url = format!("https://github.com/{}/issues/{}", issue.repository.name_with_owner, issue.number);
@@ -655,10 +660,16 @@ impl ThreadPage {
                     .hover(|s| s.text_color(color(p.fg_link)))
                     .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
                     .child(octicon(icon, tint))
-                    .child(div().flex_1().min_w_0().truncate().child(issue.title.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(code_title(&issue.title, cx)))
                     .into_any_element()
             })
             .collect();
+        if !development.is_empty() && self.model.pull.as_ref().is_some_and(|p| p.is_open()) {
+            let count = if development.len() == 1 { "this issue" } else { "these issues" };
+            let text = format!("Successfully merging this pull request may close {count}.");
+            let text = div().text_size(px(12.)).text_color(color(p.fg_muted)).child(text);
+            development.insert(0, text.into_any_element());
+        }
 
         // 7. Notifications
         let subscribed = self.subscribed_state();
@@ -786,13 +797,13 @@ impl ThreadPage {
             .pt(px(8.))
             .pb(px(32.))
             .when(self.subject.is_pull, |d| {
-                d.child(section("Reviewers", Some(PickerKind::Reviewers), "No reviews yet", reviewers, cx))
+                d.child(section("Reviewers", Some(PickerKind::Reviewers), "No reviews", reviewers, cx))
             })
-            .child(section("Assignees", Some(PickerKind::Assignees), "No one", assignees, cx))
-            .child(section("Labels", Some(PickerKind::Labels), "None", labels, cx))
-            .when(show_type, |d| d.child(section("Type", Some(PickerKind::Type), "None", issue_type_rows, cx)))
-            .child(section("Milestone", Some(PickerKind::Milestone), "None", milestone, cx))
-            .when(!development.is_empty(), |d| d.child(section("Development", None, "", development, cx)))
+            .child(section("Assignees", Some(PickerKind::Assignees), "No one assigned", assignees, cx))
+            .child(section("Labels", Some(PickerKind::Labels), "None yet", labels, cx))
+            .when(show_type, |d| d.child(section("Type", Some(PickerKind::Type), "No type", issue_type_rows, cx)))
+            .child(section("Milestone", Some(PickerKind::Milestone), "No milestone", milestone, cx))
+            .when(self.subject.is_pull, |d| d.child(section("Development", None, "None yet", development, cx)))
             .child(section("Notifications", None, "", notifications, cx))
             .when(!participants.is_empty(), |d| {
                 d.child(

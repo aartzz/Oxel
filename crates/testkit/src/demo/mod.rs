@@ -1,6 +1,7 @@
 mod actions;
 mod code;
 mod data;
+mod lists;
 mod profile;
 mod projects;
 
@@ -397,6 +398,10 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
         ));
     }
 
+    if let Some(answer) = lists::handle_graphql(st, query, &vars) {
+        return Some((200, answer));
+    }
+
     if query.contains("MyReactions") {
         let mut lists = serde_json::Map::new();
         for (i, part) in query.split("nodes(ids: ").skip(1).enumerate() {
@@ -563,6 +568,16 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
             json!({"path": p, "viewerViewedState": v})
         })
         .collect();
+    let last = d.commits.len().saturating_sub(1);
+    let commits = d.commits.iter().enumerate().map(|(i, c)| {
+        let state = if i == last { "FAILURE" } else { "SUCCESS" };
+        let user = &c["author"];
+        json!({"commit": {
+            "oid": c["sha"], "statusCheckRollup": {"state": state},
+            "author": {"user": {"login": user["login"], "avatarUrl": user["avatar_url"], "databaseId": user["id"]}},
+        }})
+    });
+    let commits: Vec<Value> = commits.collect();
     json!({
         "data": {
             "repository": {
@@ -595,6 +610,7 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                     "reviewThreads": {"nodes": threads},
                     "files": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": files},
                     "closingIssuesReferences": {"nodes": ex.closing_issues},
+                    "commits": {"nodes": commits},
                 }
             }
         }

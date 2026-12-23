@@ -195,7 +195,7 @@ impl Hub {
     /// Fetches a page the user points at or selected, unless they move on at once.
     pub fn preload(&mut self, account: u64, route: &Route, cx: &mut Context<Self>) {
         let (repo, number, is_pull) = match route {
-            Route::Pull { repo, number } => (repo.clone(), *number, true),
+            Route::Pull { repo, number, .. } => (repo.clone(), *number, true),
             Route::Issue { repo, number } => (repo.clone(), *number, false),
             _ => return,
         };

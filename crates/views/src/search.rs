@@ -13,7 +13,7 @@ use ui::{
 
 use crate::{
     Page, Route, SettingsChanged, avatar,
-    bits::{heading, hstack, label_chip, page_column, row_height, vstack},
+    bits::{grouped, heading, hstack, label_chip, page_column, row_height, vstack},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     route::single_repo,
@@ -145,20 +145,6 @@ fn query_state(query: &str) -> Option<&'static str> {
 /// Repository `"owner/name"` from a GitHub API `repository_url`.
 pub fn repo_of(repository_url: &str) -> &str {
     repository_url.split_once("/repos/").map_or("", |(_, rest)| rest.trim_end_matches('/'))
-}
-
-/// Formats a non-negative integer with thousands separators, e.g. `1234` -> `"1,234"`.
-fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let len = digits.len();
-    let mut out = String::with_capacity(len + len / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (len - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 /// Prepends `is:pr ` or `is:issue ` before sending the query to GitHub.
@@ -331,6 +317,13 @@ impl SearchView {
     }
 
     fn run_query(&mut self, query: String, sync_input: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // One repository's list is a page of its own, and so is the other kind's.
+        let route = Route::list(&query, self.pulls);
+        if single_repo(&query).is_some() || matches!(route, Route::Pulls(_)) != self.pulls {
+            let account = self.account;
+            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, false, cx));
+            return;
+        }
         self.query = query;
         self.naming = None;
         if sync_input {
@@ -424,7 +417,7 @@ impl SearchView {
         let repo = repo_of(&issue.repository_url).to_string();
         let number = issue.number;
         (!repo.is_empty()).then(|| match issue.is_pull_request() || self.pulls {
-            true => Route::Pull { repo, number },
+            true => Route::pull(repo, number),
             false => Route::Issue { repo, number },
         })
     }
@@ -533,12 +526,6 @@ impl SearchView {
     }
 
     fn open_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(repo) = single_repo(&self.query) {
-            let route = if self.pulls { Route::NewPull { repo, range: String::new() } } else { Route::NewIssue(repo) };
-            let account = self.account;
-            hub(cx).clone().update(cx, |h, cx| h.open(account, route, false, cx));
-            return;
-        }
         if self.repo_picker.take().is_some() {
             cx.notify();
             return;
@@ -652,8 +639,7 @@ impl SearchView {
         let p = cx.palette();
         let selected = self.selected == Some(index);
         let (glyph, tint) = item_icon(issue, self.pulls, p);
-        // Everything is in the same one, which the header names.
-        let repo = if single_repo(&self.query).is_some() { "" } else { repo_of(&issue.repository_url) };
+        let repo = repo_of(&issue.repository_url);
         let subtitle = item_subtitle(issue, now);
         let shown_labels: Vec<_> = issue.labels.iter().take(4).map(|l| label_chip(l, p)).collect();
         let extra_labels = issue.labels.len().saturating_sub(4);
@@ -932,28 +918,10 @@ mod tests {
     }
 
     #[test]
-    fn extracts_single_repo_from_query() {
-        assert_eq!(single_repo("repo:acme/oxel is:open"), Some("acme/oxel".into()));
-        assert_eq!(single_repo("is:open author:@me"), None);
-        assert_eq!(single_repo("repo:acme/a repo:acme/b"), None);
-        assert_eq!(single_repo("repo:acme/a repo:acme/a"), Some("acme/a".into()));
-    }
-
-    #[test]
     fn extracts_repo_from_url() {
         assert_eq!(repo_of("https://api.github.com/repos/rust-lang/rust"), "rust-lang/rust");
         assert_eq!(repo_of("https://api.github.com/repos/acme/oxel/"), "acme/oxel");
         assert_eq!(repo_of("https://github.com/acme/oxel"), "");
         assert_eq!(repo_of(""), "");
-    }
-
-    #[test]
-    fn formats_grouped_numbers() {
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(42), "42");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1_000), "1,000");
-        assert_eq!(grouped(1_234), "1,234");
-        assert_eq!(grouped(1_234_567), "1,234,567");
     }
 }

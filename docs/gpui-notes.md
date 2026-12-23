@@ -15,6 +15,12 @@ File names refer to `spikes/src/`.
   set `inactive_frame_interval: None` in `WindowOptions`.
 - **Highlight off the main thread**, newest request first. See `bin/diff.rs`.
 
+- **A border is painted over the children,** so a tab can't hide the line below it with a
+  negative margin. Draw the line as an absolute first child instead.
+- Something that moves out of its page needs `overflow_hidden()` on the page, or it's drawn over
+  the header. `deferred` children still show outside.
+- To measure children, use `on_children_prepainted`, and change state from there in `cx.defer`.
+
 ## Text
 
 - **Clicks ignore text alignment.** `position_for_index` and `index_for_position` assume
@@ -44,6 +50,10 @@ File names refer to `spikes/src/`.
 - Sideways scrolling: `with_width_from_item(...)` and
   `with_horizontal_sizing_behavior(Unconstrained)` on a `uniform_list`.
 - A hidden tab isn't drawn, so timers started from `render` stop.
+- Nor can a row change the list, with `splice` or `remeasure`. Loading the next page from a row
+  has to wait with `cx.defer`.
+- What depends on where rows ended up can be drawn in the same frame: a `canvas` after the list
+  sees `bounds_for_item` and `max_offset_for_scrollbar`. `RepoList::frame` draws its box so.
 
 ## Keyboard and focus
 
@@ -108,7 +118,7 @@ File names refer to `spikes/src/`.
   (16/24). A `list` puts its rows at the left, so its rows need `page_row`.
 - **No list touches the window's edge.** A long list scrolls inside `list_box`, a box that ends
   where its rows do. It needs their height, so rows and headings have fixed ones, and the last
-  row has no border. Beside a sidebar the box goes in `side_column` (24 at the sides, 16 in
+  row has no border. Rows that wrap have no fixed height: see `RepoList::frame`. Beside a sidebar the box goes in `side_column` (24 at the sides, 16 in
   small windows). The inbox has 16 everywhere, as on github.com.
 - Text is 14, small text 12, and nothing is smaller. READMEs, release notes and Markdown
   files are 16: `Draw::document()`.
@@ -123,7 +133,8 @@ Measured on github.com at 1240 points wide:
 | Branch button, Go to file, Code | 32 high, 14 px text |
 | Row with the last commit | 54 |
 | File rows | 41 |
-| Pull request title | 32/40 (Oxel uses 24/32) |
+| Pull request title | 32/40, in a narrow window 24/32 |
+| Pull request, slim bar after scrolling | 58 |
 | Pull request sidebar | 320 wide |
 | Workflow runs, room beside the box | 24, below about 1000 points 16 |
 | Workflow runs, widest column | 1280 with that room, in the middle |
@@ -141,7 +152,8 @@ Other commands include `drag`, `down`, `move`, `up`, `scroll x y dx dy` and `key
 Click positions are points. Screenshots are twice that size.
 
 Elements can be named: `click label:"Save search"` or `click id:record-shortcut`. Everything
-clickable needs a `.role()` and an `.aria_label()`, for this and for VoiceOver.
+clickable needs a `.role()` and an `.aria_label()`, for this and for VoiceOver. A label is only
+found on a `Button`. Anything else needs its position.
 
 macOS kills a program whose file was overwritten in place. Delete it before copying a new one.
 

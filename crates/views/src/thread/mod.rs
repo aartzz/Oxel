@@ -7,6 +7,9 @@ mod files;
 mod merge;
 mod model;
 pub(crate) mod side;
+mod top;
+
+pub(crate) use draw::role_name;
 
 use std::{
     collections::HashSet,
@@ -25,6 +28,7 @@ use crate::{
     editor::{EditorEvent, MarkdownEditor},
     hub,
     local::util::describe_git_error,
+    route::PullTab as Tab,
 };
 use files::{Files, Lines};
 use model::{Entry, Model, Post, Subject};
@@ -76,14 +80,6 @@ use crate::content::Fold;
 /// Saved answers younger than this are shown without asking again.
 const FRESH: u64 = 15;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Conversation,
-    Commits,
-    Checks,
-    Files,
-}
-
 /// A post in the conversation, or in a thread about lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum At {
@@ -99,12 +95,16 @@ const NEW_SIDE: u64 = 1 << 62;
 /// drawing never has to lay out more than what is on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
+    /// Room for the top of the page, which is drawn over the list.
+    Top,
     Head(At),
     Block(At, usize),
     /// The whole post as a text field.
     Editor(At),
     Foot(At),
     Note(usize),
+    /// Where several commits in a row start, and how many they are.
+    Commits(usize, usize),
     Commit(usize),
     ThreadHead(usize),
     Hunk(usize),
@@ -155,7 +155,13 @@ pub struct ThreadPage {
     rows: Vec<Row>,
     list: ListState,
     side_scroll: ScrollHandle,
+    /// Of the tabs that aren't lists.
+    scroll: ScrollHandle,
+    /// Height of the page's top, when none of it is scrolled away.
+    top: Pixels,
     tab: Tab,
+    /// Commits whose whole message is shown.
+    opened_commits: HashSet<String>,
     folds: HashSet<Fold>,
     /// Resolved threads the user opened, by their first comment.
     unfolded: HashSet<u64>,
@@ -186,15 +192,16 @@ pub struct ThreadPage {
 }
 
 impl ThreadPage {
+    /// `tab` is the part of a pull request to show first, `None` for an issue.
     pub fn new(
         account: u64,
         repo: String,
         number: u64,
-        is_pull: bool,
+        tab: Option<Tab>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subject = Subject { account, repo, number, is_pull };
+        let subject = Subject { account, repo, number, is_pull: tab.is_some() };
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(account, key) if *account == this.subject.account && this.keys.contains(key) => {
@@ -257,7 +264,10 @@ impl ThreadPage {
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             side_scroll: ScrollHandle::new(),
-            tab: Tab::Conversation,
+            scroll: ScrollHandle::new(),
+            top: top::USUAL,
+            tab: tab.unwrap_or_default(),
+            opened_commits: HashSet::new(),
             folds: HashSet::new(),
             unfolded: HashSet::new(),
             checks_shown: false,
@@ -284,13 +294,11 @@ impl ThreadPage {
         // Saved answers show in the first frame. Later changes load in the background.
         let model = Model::load(&hub.read(cx).store, &this.subject, &this.me(cx), None);
         this.set_model(model, cx);
+        if this.tab == Tab::Files {
+            this.open_files(cx);
+        }
         this.ask(FRESH, cx);
         this
-    }
-
-    /// Opens on a certain tab, for links to `/files` and such.
-    pub fn show_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_tab(Tab::Files, window, cx);
     }
 
     fn me(&self, cx: &App) -> User {
@@ -422,12 +430,20 @@ impl ThreadPage {
 
     /// Works out the rows, keeping the place the reader is at.
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        let mut rows = vec![];
-        for (i, entry) in self.model.entries.iter().enumerate() {
+        let entries = &self.model.entries;
+        let mut rows = if entries.is_empty() { vec![] } else { vec![Row::Top] };
+        let is_commit = |i: usize| matches!(entries.get(i), Some(Entry::Commit { .. }));
+        for (i, entry) in entries.iter().enumerate() {
             match entry {
                 Entry::Post(post) => rows.extend(self.post_rows(At::Entry(i), post)),
                 Entry::Note(_) => rows.push(Row::Note(i)),
-                Entry::Commit { .. } => rows.push(Row::Commit(i)),
+                Entry::Commit { .. } => {
+                    let count = (i..).take_while(|i| is_commit(*i)).count();
+                    if count > 1 && (i == 0 || !is_commit(i - 1)) {
+                        rows.push(Row::Commits(i, count));
+                    }
+                    rows.push(Row::Commit(i));
+                }
                 Entry::Thread(t) => rows.extend(self.thread_rows(*t, true)),
             }
             if i == 0 && !self.subject.is_pull && self.show_sub_issues(cx) {
@@ -473,6 +489,9 @@ impl ThreadPage {
     }
 
     fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
         self.tab = tab;
         if tab == Tab::Files {
             self.open_files(cx);
@@ -486,9 +505,8 @@ impl ThreadPage {
         if !self.subject.is_pull {
             return;
         }
-        let tabs = [Tab::Conversation, Tab::Commits, Tab::Checks, Tab::Files];
-        let at = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
-        self.set_tab(tabs[(at + if forward { 1 } else { 3 }) % 4], window, cx);
+        let at = Tab::ALL.iter().position(|t| *t == self.tab).unwrap_or(0);
+        self.set_tab(Tab::ALL[(at + if forward { 1 } else { 3 }) % 4], window, cx);
     }
 
     fn keep_draft(&mut self, cx: &mut Context<Self>) {
@@ -902,7 +920,17 @@ impl Focusable for ThreadPage {
 impl Page for ThreadPage {
     fn route(&self) -> Option<Route> {
         let Subject { repo, number, is_pull, .. } = self.subject.clone();
-        Some(if is_pull { Route::Pull { repo, number } } else { Route::Issue { repo, number } })
+        Some(if is_pull { Route::Pull { repo, number, tab: self.tab } } else { Route::Issue { repo, number } })
+    }
+
+    fn go(&mut self, route: &Route, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match (route, self.route()) {
+            (Route::Pull { tab, .. }, Some(here)) if route.same_page(&here) => {
+                self.set_tab(*tab, window, cx);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn title(&self, _: &App) -> SharedString {

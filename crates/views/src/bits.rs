@@ -1,6 +1,11 @@
 //! Small pieces that several pages draw.
 
-use github::models::{Label, User};
+use std::ops::Range;
+
+use github::{
+    lists::CheckState,
+    models::{Label, User},
+};
 use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind};
 use ui::{ActiveLook, Octicon, Palette, color, octicon};
@@ -88,6 +93,57 @@ pub fn strong(text: impl Into<SharedString>) -> Div {
     div().flex_none().font_weight(FontWeight::SEMIBOLD).child(text.into())
 }
 
+/// Text without its backticks, and where the code between them is.
+fn code_spans(text: &str) -> (String, Vec<Range<usize>>) {
+    let (mut out, mut spans, mut rest) = (String::new(), vec![], text);
+    while let Some((before, (code, after))) = rest.split_once('`').and_then(|(b, r)| Some((b, r.split_once('`')?))) {
+        out.push_str(before);
+        let from = out.len();
+        out.push_str(if code.is_empty() { "``" } else { code });
+        spans.extend((!code.is_empty()).then_some(from..out.len()));
+        rest = after;
+    }
+    (out + rest, spans)
+}
+
+/// The title of an issue or pull request. Backticks make code there too.
+pub fn code_title(title: &str, cx: &App) -> StyledText {
+    code_title_with(title, None, cx)
+}
+
+/// The same with the number behind it, so that both wrap as one text.
+pub fn code_title_with(title: &str, number: Option<u64>, cx: &App) -> StyledText {
+    let (mut text, spans) = code_spans(title);
+    let quiet = number.map(|number| {
+        let start = text.len();
+        text.push_str(&if start == 0 { format!("#{number}") } else { format!(" #{number}") });
+        let style = HighlightStyle {
+            color: Some(color(cx.palette().fg_muted)),
+            font_weight: Some(FontWeight::NORMAL),
+            ..Default::default()
+        };
+        (start..text.len(), style)
+    });
+    let look = cx.look();
+    let mark = HighlightStyle { background_color: Some(color(cx.palette().bg_neutral_muted)), ..Default::default() };
+    let fonts: Vec<_> = spans.iter().map(|at| (at.clone(), look.code_font.clone())).collect();
+    let marks = spans.into_iter().map(|at| (at, mark)).chain(quiet);
+    StyledText::new(text).with_highlights(marks).with_font_family_overrides(fonts)
+}
+
+/// A number with commas: `1,234`.
+pub fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// Without the line breaks and gaps that people leave in descriptions.
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -132,6 +188,39 @@ pub fn line_counts(added: u64, removed: u64, p: &Palette) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .child(div().text_color(color(p.fg_success)).child(format!("+{added}")))
         .child(div().text_color(color(p.fg_danger)).child(format!("−{removed}")))
+}
+
+/// How the changed lines divide into added and removed ones, in five squares.
+fn squares(added: u64, removed: u64) -> (usize, usize) {
+    let total = added + removed;
+    // Few lines get a square each.
+    if total <= 5 {
+        return (added as usize, removed as usize);
+    }
+    let share = |n: u64| ((n as f64 / total as f64 * 5.) as usize).max(usize::from(n > 0));
+    (share(added), share(removed).min(5 - share(added)))
+}
+
+/// Five small squares, green for added lines and red for removed ones.
+pub fn line_squares(added: u64, removed: u64, p: &Palette) -> Div {
+    let (green, red) = squares(added, removed);
+    hstack(1.).flex_none().children((0..5).map(|i| {
+        let tint = match i {
+            i if i < green => p.bg_success_emphasis,
+            i if i < green + red => p.bg_danger_emphasis,
+            _ => p.bg_neutral_muted,
+        };
+        div().size(px(8.)).bg(color(tint))
+    }))
+}
+
+/// What says how the checks of a commit went, and its color and name.
+pub fn check_mark(state: CheckState, p: &Palette) -> (Octicon, u32, &'static str) {
+    match state {
+        CheckState::Passed => (Octicon::Check, p.fg_success, "Checks passed"),
+        CheckState::Failed => (Octicon::X, p.fg_danger, "Checks failed"),
+        CheckState::Running => (Octicon::DotFill, p.fg_attention, "Checks are running"),
+    }
 }
 
 /// A label in its own color, made readable the way github.com does it.
@@ -256,4 +345,29 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Octicon, name: &'static str, 
         .cursor_pointer()
         .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
         .child(octicon(icon, p.fg_muted))
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn finds_code_in_titles() {
+        let spans = |text: &str| {
+            let (out, spans) = code_spans(text);
+            let code: Vec<_> = spans.into_iter().map(|at| out[at].to_string()).collect();
+            (out, code)
+        };
+        assert_eq!(spans("Add `é gh` to `x`!"), ("Add é gh to x!".into(), vec!["é gh".into(), "x".into()]));
+        assert_eq!(spans("An `open one"), ("An `open one".into(), vec![]));
+        assert_eq!(spans("Two `` ticks"), ("Two `` ticks".into(), vec![]));
+    }
+
+    #[test]
+    fn groups_digits() {
+        let all = [0, 42, 999, 1_000, 1_234, 1_234_567].map(grouped);
+        assert_eq!(all, ["0", "42", "999", "1,000", "1,234", "1,234,567"]);
+    }
 }

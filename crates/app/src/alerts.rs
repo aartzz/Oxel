@@ -62,7 +62,7 @@ pub fn watch(cx: &mut App, open: impl Fn(Place, &mut App) + 'static) {
 
 fn route(t: &Thread) -> Route {
     match (t.number, &*t.kind) {
-        (Some(number), "PullRequest") => Route::Pull { repo: t.repo.clone(), number },
+        (Some(number), "PullRequest") => Route::pull(&t.repo, number),
         (Some(number), "Issue") => Route::Issue { repo: t.repo.clone(), number },
         _ => Route::Inbox,
     }

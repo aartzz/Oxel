@@ -1,4 +1,4 @@
-# Next: pull requests, then projects
+# Next: projects
 
 **Built so far** (23 December 2026):
 
@@ -20,6 +20,8 @@
   themes besides GitHub's 14, each picked from a dropdown with a preview. A choice of the
   first tab and of what a new tab shows. Tried on the demo GitHub, not yet with several
   accounts.
+- **A repository's pull requests and issues as on github.com:** lists with filter menus, checks,
+  reviews and tasks, and a page whose top shrinks to a slim bar. What's left is below.
 
 The demo column is from after the new header and tabs, the inbox column from before.
 Measured on the M2 Pro with a release build and `tools/measure.py`:
@@ -36,12 +38,10 @@ The program is 108 MB. About half of that is the grammars that color code.
 
 ## Next, in this order
 
-1. A repository's pull requests as on github.com. The user finds them inaccurate. Details
-   below.
-2. The rest of customization, once the user has answered the question below.
-3. Projects: table, board, roadmap. Needs the `project` scope, so a new sign-in.
-4. Discussions, wiki, gists. Gists need the `gist` scope.
-5. Stage 5, the long tail. Profiles and stars from its list are already there.
+1. The rest of customization, once the user has answered the question below.
+2. Projects: table, board, roadmap. Needs the `project` scope, so a new sign-in.
+3. Discussions, wiki, gists. Gists need the `gist` scope.
+4. Stage 5, the long tail. Profiles and stars from its list are already there.
 
 **Ask the user before starting on projects:** adding `project` and `gist` together means one
 new sign-in for all of Stage 4 instead of two. `user:follow`, for the Follow button, could
@@ -80,63 +80,36 @@ small conveniences do they want? They are ideas, not decisions.
 - New settings go in `crates/settings/src/lib.rs`. A missing or wrong value falls back to the
   default, and the settings page says so.
 
-### A repository's pull requests as on github.com
+### Pull requests and issues: what is left
 
-Asked for by the user on 23 December 2026. Compared that day with `cli/cli` on github.com,
-in a browser that wasn't signed in. Signed in, GitHub may show more. Look again before
-building, and check the result side by side.
+A repository's lists and the page of a single pull request or issue follow github.com since
+23 December 2026. Compared with `cli/cli` in a browser that wasn't signed in, and tried on the
+demo GitHub only.
 
-**The list** (`crates/views/src/search.rs`) is what's most off. Oxel uses one layout for
-everything, and it's the one of github.com/pulls, the list across all repositories. Inside a
-repository GitHub has another one:
+**Left out:**
 
-- **Top row:** the heading "All pull requests", then on the right "Labels" and "Milestones"
-  with their counts, and "New pull request". No "Created", "Assigned", "Mentioned" and
-  "Review requests" buttons: they belong to the list across repositories. Saving a search is
-  Oxel's own and needs a quieter place.
-- **Search field:** `is:pr state:open` with the values in blue. The repository isn't in the
-  text. Oxel shows `repo:acme/rocket is:open`.
-- **Head of the list:** "Open 81" and "Closed 4,879" with counts in pills and no icons. On
-  the right the menus Author, Label, Projects, Milestones, Reviews, Assignee and the order,
-  then a switch between roomy and compact rows. Oxel has "1 result" there, the order next to
-  the search field, and no filter menus.
-- **Second line of a row:** `#15427 · BagToad opened 10 hours ago`, the author's role as a
-  pill ("Member", "Contributor", "Bot"), finished tasks ("2 of 6 tasks"), the state of the
-  review ("Review required") and the checks ("✓ 11/11"). Oxel shows
-  `#42 opened 3 days ago by ada` and nothing else.
-- **Right side of a row:** linked issues, comments, assignees. Oxel lacks the linked issues.
-- The icon lines up with the title. Oxel centers it in the row.
-- The sizes are close already: rows of 65 to 67, buttons of 32, a heading of 20/30.
+- The "Projects" filter and the sidebar's "Projects" need the `project` scope. They come with
+  projects.
+- "Labels" and "Milestones" above the list open github.com. Oxel has no such pages.
+- The "Active" tab and the order "Best match".
+- **The changed files weren't compared closely.** GitHub has menus for commits, files and
+  conversations above them.
 
-The REST search has no reviews or checks. GraphQL's `search(type: ISSUE)` has all of it in one
-request: `authorAssociation`, `reviewDecision`, `statusCheckRollup`, `isDraft`,
-`totalCommentsCount`, `closingIssuesReferences`. A second `search` in the same request with
-only `issueCount` gives the other count. Two things need care: tasks have no field, so count
-the checkboxes in `body`. And GitHub's "15/15" isn't `contexts.totalCount`, which said 40 for
-the same pull request, 30 of them skipped.
+**To check with the user's real account, reading only:** whether GitHub shows more when
+signed in, and how fast the lists are in a large repository.
 
-The issue list shares this code. It wasn't compared yet, so do that too. The list across
-repositories keeps today's layout.
+**How it works now,** for whoever changes it:
 
-**A single pull request** (`crates/views/src/thread/`) is closer. What differs:
-
-- An address ending in `/files`, `/commits` or `/checks` opens the conversation. `from_url`
-  in `route.rs` drops that part.
-- The tabs are boxes joined to the line below. Oxel underlines the active one in orange.
-- Five small squares follow "+306 −58". A button copies the branch name.
-- A branch of the same repository shows without its owner: `bagtoad/fix-logout`, not
-  `cli:bagtoad/fix-logout`. Oxel always shows `head.label`, which has the owner.
-- Comments say "commented 10 hours ago" and have a small arrow toward the picture.
-- Commits in the timeline come in groups ("added 4 commits 2 days ago") with the author's
-  picture and the message in the code font. Oxel lists each with its author and time.
-- When scrolling, one slim bar with state, title and branches stays. Oxel keeps the whole
-  head and the tabs, which takes a lot of room.
-- The sidebar has "Projects", and says "No one assigned", "None yet" and "No milestone".
-
-Keep what's Oxel's own, such as "Check out".
-
-The changed files weren't compared closely, only seen: GitHub has a file tree with a filter
-on the left, and menus for commits, files and conversations above.
+- **Lists** (`crates/views/src/repo_list/`): `Route::Pulls` and `Route::Issues` open it when the
+  search names one repository. The list across repositories is still `search.rs`. `terms.rs`
+  reads and changes the words of a search, and the filter menus only change those words.
+- **What GitHub is asked** (`crates/sync/src/lists.rs`): one request has the rows and both
+  counts. Checks, tasks and stacks come in a second one, because GitHub takes twice as long for
+  them. Its "11/11" leaves out skipped and older runs, so Oxel counts by itself.
+- **The page's top** (`crates/views/src/thread/top.rs`): it's drawn over the content and moves
+  out with it. The first row of every tab leaves room for it (`room`), and the slim bar shows
+  once it's gone. A new tab needs that room too.
+- The demo's lists have 42 made-up rows each. Those have no page of their own.
 
 ### Starting on projects
 

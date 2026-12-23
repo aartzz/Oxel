@@ -244,7 +244,7 @@ from your editor.
 - Customization: accent color, more themes with a preview, the first tab, the new tab (done).
   Small conveniences are still to be chosen, see [NEXT.md](NEXT.md)
 - A repository's pull requests as on github.com: the list with its filter menus, checks and
-  reviews, and the details of a single one. Asked for on 23 December 2026, differences in
+  reviews, the same for issues, and the details of a single one (done). What's left is in
   [NEXT.md](NEXT.md)
 - Projects: table, board and roadmap views
 - Discussions, wiki, gists

@@ -11,6 +11,9 @@ query PullExtra($owner: String!, $name: String!, $number: Int!) {
         nodes { id isResolved isOutdated viewerCanResolve viewerCanUnresolve viewerCanReply comments(first: 1) { nodes { databaseId } } }
       }
       files(first: 100) { pageInfo { hasNextPage endCursor } nodes { path viewerViewedState } }
+      commits(last: 100) {
+        nodes { commit { oid statusCheckRollup { state } author { user { login avatarUrl databaseId } } } }
+      }
       closingIssuesReferences(first: 10) { nodes { number title state repository { nameWithOwner } } }
     }
   }

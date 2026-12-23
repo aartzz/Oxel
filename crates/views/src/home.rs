@@ -266,7 +266,7 @@ impl HomePage {
             let number = issue.number;
             let detail = format!("{repo} #{number} · {}", time::ago(&issue.updated_at, now));
             let id = format!("{}-{repo}-{number}", what.title);
-            let to = if what.pulls { Route::Pull { repo, number } } else { Route::Issue { repo, number } };
+            let to = if what.pulls { Route::pull(repo, number) } else { Route::Issue { repo, number } };
             self.line(id.into(), item_icon(issue, what.pulls, p), issue.title.clone(), detail, to, cx)
         });
         let rows = rows.collect();
@@ -305,7 +305,7 @@ impl HomePage {
                 };
                 let id = format!("recent-{repo}-{number}");
                 let detail = format!("{repo} #{number}");
-                let to = if item.is_pr { Route::Pull { repo, number } } else { Route::Issue { repo, number } };
+                let to = if item.is_pr { Route::pull(repo, number) } else { Route::Issue { repo, number } };
                 self.line(id.into(), icon, item.title.clone(), detail, to, cx)
             })
             .collect();

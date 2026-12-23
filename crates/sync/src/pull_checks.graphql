@@ -1,0 +1,33 @@
+# What takes GitHub longer about the same page of pull requests: checks, tasks and stacks.
+query PullChecks($text: String!, $after: String) {
+  list: search(type: ISSUE_ADVANCED, query: $text, first: 25, after: $after) {
+    nodes {
+      ... on PullRequest {
+        number
+        body
+        stackEntry { position stack { size } }
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup {
+                state
+                contexts(first: 100) {
+                  totalCount
+                  nodes {
+                    __typename
+                    ... on CheckRun {
+                      status
+                      conclusion
+                      checkSuite { databaseId app { databaseId } workflowRun { event workflow { databaseId } } }
+                    }
+                    ... on StatusContext { state }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

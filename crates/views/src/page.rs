@@ -26,6 +26,13 @@ pub trait Page: Render + Focusable {
     fn route(&self) -> Option<Route> {
         None
     }
+    /// Goes to another part of the same page, for Back and Forward. False if `route` is none.
+    fn go(&mut self, _route: &Route, _: &mut Window, _: &mut Context<Self>) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
 }
 
 /// Any page, for a list of tabs.
@@ -37,6 +44,7 @@ pub trait AnyPage {
     fn picture(&self, cx: &App) -> Option<(u64, String, bool)>;
     fn count(&self, cx: &App) -> usize;
     fn route(&self, cx: &App) -> Option<Route>;
+    fn go(&self, route: &Route, window: &mut Window, cx: &mut App) -> bool;
     fn focus(&self, window: &mut Window, cx: &mut App);
 }
 
@@ -61,6 +69,9 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn route(&self, cx: &App) -> Option<Route> {
         self.read(cx).route()
+    }
+    fn go(&self, route: &Route, window: &mut Window, cx: &mut App) -> bool {
+        self.update(cx, |page, cx| page.go(route, window, cx))
     }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle(cx).focus(window, cx);

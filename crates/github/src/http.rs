@@ -386,7 +386,7 @@ impl Client {
         Ok(self.send(method, path, FULL, None, body.as_deref())?.body)
     }
 
-    /// Runs a query. Any error in the answer fails the whole call.
+    /// Runs a query. An error in the answer fails the whole call, unless it is about one entry of a list.
     pub fn graphql<T: DeserializeOwned>(&self, query: &str, variables: serde_json::Value) -> Result<T, ApiError> {
         let (data, error) = self.graphql_partial(query, variables)?;
         match error {
@@ -407,7 +407,8 @@ impl Client {
         let body = serde_json::json!({ "query": query, "variables": variables }).to_string();
         let reply = self.send(Method::POST, "/graphql", JSON, None, Some(&body))?;
         let mut answer: serde_json::Value = serde_json::from_str(&reply.body)?;
-        let error = answer["errors"].get(0).map(|e| match e["type"].as_str() {
+        let mut errors = answer["errors"].as_array().into_iter().flatten();
+        let error = errors.find(|e| !is_in_a_list(e)).map(|e| match e["type"].as_str() {
             Some("RATE_LIMITED") => ApiError::RateLimited { until: self.budgets().graphql.reset.max(now() + 60) },
             Some("NOT_FOUND") => ApiError::NotFound,
             Some("INSUFFICIENT_SCOPES") => {
@@ -424,6 +425,11 @@ impl Client {
             error => Ok((answer["data"].take(), error)),
         }
     }
+}
+
+/// An entry of a list that the user may not see is null there, and the rest is still right.
+fn is_in_a_list(error: &serde_json::Value) -> bool {
+    error["path"].as_array().is_some_and(|path| path.iter().any(serde_json::Value::is_u64))
 }
 
 fn offline(e: ureq::Error) -> ApiError {
@@ -482,6 +488,14 @@ mod tests {
         let link = r#"<https://api.github.com/notifications?page=1>; rel="prev", <https://api.github.com/notifications?page=3>; rel="next""#;
         assert_eq!(next_link(link).as_deref(), Some("https://api.github.com/notifications?page=3"));
         assert_eq!(next_link(r#"<https://x/?page=1>; rel="first""#), None);
+    }
+
+    #[test]
+    fn only_errors_about_an_entry_are_left_out() {
+        let error = |path: serde_json::Value| serde_json::json!({ "type": "FORBIDDEN", "path": path });
+        assert!(is_in_a_list(&error(serde_json::json!(["list", "nodes", 3, "closingIssuesReferences"]))));
+        assert!(!is_in_a_list(&error(serde_json::json!(["repository"]))));
+        assert!(!is_in_a_list(&serde_json::json!({ "type": "RATE_LIMITED" })));
     }
 
     #[test]

@@ -1,0 +1,37 @@
+# One page of a repository's issues.
+query RepoIssues($owner: String!, $name: String!, $text: String!, $open: String!, $closed: String!, $after: String, $first: Boolean!) {
+  list: search(type: ISSUE_ADVANCED, query: $text, first: 25, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on Issue {
+        number title state stateReason createdAt closedAt authorAssociation
+        author { __typename login avatarUrl }
+        issueType { name color }
+        labels(first: 20) { nodes { name color } }
+        assignees(first: 5) { nodes { login avatarUrl } }
+        milestone { number title }
+        comments { totalCount }
+        closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
+          totalCount
+          nodes { number title state isDraft repository { nameWithOwner } }
+        }
+      }
+    }
+  }
+  open: search(type: ISSUE_ADVANCED, query: $open, first: 0) @include(if: $first) { issueCount }
+  closed: search(type: ISSUE_ADVANCED, query: $closed, first: 0) @include(if: $first) { issueCount }
+  repository(owner: $owner, name: $name) @include(if: $first) {
+    labels { totalCount }
+    milestones(states: OPEN) { totalCount }
+    pinnedIssues(first: 3) {
+      nodes {
+        issue {
+          number title state stateReason createdAt closedAt
+          author { __typename login avatarUrl }
+          comments { totalCount }
+        }
+      }
+    }
+  }
+}

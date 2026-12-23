@@ -205,7 +205,7 @@ impl BranchesPage {
                 )
             })
             .child(div().flex().flex_none().justify_end().w(px(84.)).when_some(pr, |d, pr| {
-                let pr_route = Route::Pull { repo: self.repo.clone(), number: pr.number };
+                let pr_route = Route::pull(&self.repo, pr.number);
                 let (icon, tint) = match pr.state.as_str() {
                     "MERGED" => (Octicon::GitMerge, p.fg_done),
                     "CLOSED" => (Octicon::GitPullRequestClosed, p.fg_closed),

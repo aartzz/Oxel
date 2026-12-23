@@ -182,7 +182,7 @@ fn icon(t: &Thread, p: &Palette) -> (Octicon, u32) {
 fn target(t: &Thread) -> Result<Route, String> {
     let repo = t.repo.clone();
     match (&*t.kind, t.number) {
-        ("PullRequest", Some(number)) => Ok(Route::Pull { repo, number }),
+        ("PullRequest", Some(number)) => Ok(Route::pull(repo, number)),
         ("Issue", Some(number)) => Ok(Route::Issue { repo, number }),
         ("CheckSuite", _) => Ok(Route::Actions { repo, workflow: String::new(), query: runs_like(&t.title) }),
         ("Release", _) => Ok(Route::Releases(repo)),
