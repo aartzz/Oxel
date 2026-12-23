@@ -358,7 +358,7 @@ impl Render for SettingsPage {
             (h.settings.clone(), h.settings_problems.clone(), h.settings_file.path().to_path_buf());
         let off = !s.alerts.enabled;
         let themes = [self.theme_row(false, &s.theme.light, cx), self.theme_row(true, &s.theme.dark, cx)];
-        let accent = self.accent_row(&s.theme.accent, cx);
+        let accent = [self.accent_row(&s.theme.accent, cx), self.accent_links_row(&s.theme, cx)];
         let tabs = [self.tab_row(Choice::FirstTab, &s.tabs.first, cx), self.tab_row(Choice::NewTab, &s.tabs.new, cx)];
         let item = |t, d, c: Div| row(t, d, false, c, cx);
         let tog = |t, d, k, on, dis| toggle_row(t, d, k, on, dis, cx);
@@ -370,7 +370,7 @@ impl Render for SettingsPage {
                 segmented(&["theme", "mode"], s.theme.mode, MODES, cx),
             ))
             .children(themes)
-            .child(accent)
+            .children(accent)
             .child(item(
                 "Density",
                 "Adjust spacing in lists and toolbars.",

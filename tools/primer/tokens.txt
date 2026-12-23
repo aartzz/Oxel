@@ -4,6 +4,7 @@ fgColor-onEmphasis
 fgColor-disabled
 fgColor-link
 fgColor-accent
+fgColor-accent as fg_note
 fgColor-success
 fgColor-attention
 fgColor-severe
@@ -19,6 +20,7 @@ bgColor-inset
 bgColor-emphasis
 bgColor-disabled
 bgColor-accent-muted
+bgColor-accent-muted as bg_note_muted
 bgColor-accent-emphasis
 bgColor-success-muted
 bgColor-success-emphasis
@@ -41,6 +43,7 @@ borderColor-default
 borderColor-muted
 borderColor-emphasis
 borderColor-accent-muted
+borderColor-accent-muted as border_note_muted
 borderColor-accent-emphasis
 borderColor-success-muted
 borderColor-success-emphasis

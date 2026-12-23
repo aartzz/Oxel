@@ -141,7 +141,7 @@ impl LocalPage {
             let short = &step.oid[..step.oid.len().min(7)];
             let (act_label, act_color) = match &step.action {
                 RebaseAction::Pick => ("pick", p.fg_success),
-                RebaseAction::Reword(_) => ("reword", p.fg_accent),
+                RebaseAction::Reword(_) => ("reword", p.fg_note),
                 RebaseAction::Squash => ("squash", p.fg_done),
                 RebaseAction::Fixup => ("fixup", p.fg_attention),
                 RebaseAction::Drop => ("drop", p.fg_danger),

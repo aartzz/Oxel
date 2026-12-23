@@ -4,13 +4,14 @@
 use std::mem::take;
 
 use gpui_kit::{component::Selectable as _, prelude::*, *};
-use settings::Start;
+use settings::{Start, Theme};
 use sync::Priority;
 use ui::{Accent, ActiveLook, Button, Input, InputEvent, InputState, Octicon, Tooltip, color, octicon, theme};
 
 use super::{
     SettingsPage, hstack, label, set,
     themes::{ThemeEvent, ThemeMenu, swatch},
+    toggle_row,
 };
 use crate::{
     hub,
@@ -160,6 +161,16 @@ impl SettingsPage {
             )
     }
 
+    /// Without an accent there is nothing that links could take.
+    pub(super) fn accent_links_row(&self, theme: &Theme, cx: &App) -> Div {
+        let none = Accent::parse(&theme.accent).unwrap_or_default() == Accent::Theme;
+        let help = match none {
+            true => "Pick an accent color first.",
+            false => "Also on unread dots, selection and the focus ring.",
+        };
+        toggle_row("Accent on links too", help, &["theme", "accent_links"], theme.accent_links && !none, none, cx)
+    }
+
     pub(super) fn theme_row(&self, dark: bool, chosen: &str, cx: &mut Context<Self>) -> Div {
         let chosen = theme::choose(chosen, dark);
         let (choice, title, help) = match dark {
@@ -222,8 +233,7 @@ impl SettingsPage {
             Choice::LightTheme | Choice::DarkTheme => {
                 let dark = choice == Choice::DarkTheme;
                 let chosen = theme::choose(if dark { &settings.theme.dark } else { &settings.theme.light }, dark);
-                let accent = Accent::parse(&settings.theme.accent).unwrap_or_default();
-                let menu = cx.new(|cx| ThemeMenu::new(chosen, dark, accent, cx));
+                let menu = cx.new(|cx| ThemeMenu::new(chosen, dark, cx));
                 cx.subscribe_in(&menu, window, move |this, _, event: &ThemeEvent, window, cx| {
                     this.close_choice(window, cx);
                     if let ThemeEvent::Chosen(id) = event {

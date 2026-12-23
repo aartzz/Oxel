@@ -67,6 +67,8 @@ pub struct Look {
     pub dark: SharedString,
     /// In place of GitHub's green, where the green says nothing.
     pub accent: Accent,
+    /// Also in place of its blue, on links, unread dots, selection and the focus ring.
+    pub accent_links: bool,
     /// `None` follows the system.
     pub force_dark: Option<bool>,
     pub ui_font: SharedString,
@@ -82,6 +84,7 @@ impl Default for Look {
             light: "light".into(),
             dark: "dark".into(),
             accent: Accent::Theme,
+            accent_links: false,
             force_dark: None,
             ui_font: ".SystemUIFont".into(),
             code_font: if cfg!(target_os = "macos") { "Menlo".into() } else { SharedString::default() },
@@ -89,6 +92,13 @@ impl Default for Look {
             code_size: px(12.),
             compact: false,
         }
+    }
+}
+
+impl Look {
+    /// A theme with the user's accent.
+    pub fn applied(&self, theme: &Palette) -> Palette {
+        self.accent.applied(theme, self.accent_links)
     }
 }
 
@@ -118,7 +128,7 @@ pub fn apply(look: Look, appearance: WindowAppearance, cx: &mut App) {
     let system_dark = matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark);
     let dark = look.force_dark.unwrap_or(system_dark);
     let id = if dark { &look.dark } else { &look.light };
-    let p = kept(look.accent.applied(choose(id, dark)));
+    let p = kept(look.applied(choose(id, dark)));
     let fonts = look.clone();
     cx.set_global(Current { look, palette: p });
 
@@ -250,7 +260,7 @@ mod tests {
     fn a_theme_with_an_accent_is_kept_once() {
         let nord = palette("nord").unwrap();
         assert!(std::ptr::eq(kept(*nord), nord));
-        let (one, two) = (kept(Accent::Pink.applied(nord)), kept(Accent::Pink.applied(nord)));
+        let (one, two) = (kept(Accent::Pink.applied(nord, true)), kept(Accent::Pink.applied(nord, true)));
         assert!(std::ptr::eq(one, two) && !std::ptr::eq(one, nord));
     }
 

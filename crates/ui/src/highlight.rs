@@ -29,7 +29,7 @@ impl HighlightStyleResolver for GitHubColors<'_> {
                 "type" => p.prettylights_syntax_variable,
                 "tag" => p.prettylights_syntax_entity_tag,
                 "title" => p.prettylights_syntax_markup_heading,
-                "link_uri" | "link_text" => p.fg_link,
+                "link_uri" | "link_text" => p.fg_note,
                 _ => return None,
             },
         };

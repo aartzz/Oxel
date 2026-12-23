@@ -16,9 +16,10 @@
 - **github.com's sizes on every page:** the user found the proportions wrong, most of all on
   the repository page. The measures and shared pieces are in `docs/gpui-notes.md`, under
   "Sizes and spacing". New pages have to use them.
-- **Customization:** an accent color in place of GitHub's green, 20 themes besides GitHub's 14,
-  each picked from a dropdown with a preview, and a choice of the first tab and of what a new
-  tab shows. Tried on the demo GitHub, not yet with several accounts.
+- **Customization:** an accent color in place of GitHub's green, on links too if wanted. 20
+  themes besides GitHub's 14, each picked from a dropdown with a preview. A choice of the
+  first tab and of what a new tab shows. Tried on the demo GitHub, not yet with several
+  accounts.
 - **A repository's pull requests and issues as on github.com:** lists with filter menus, checks,
   reviews and tasks, and a page whose top shrinks to a slim bar. What's left is below.
 
@@ -37,7 +38,7 @@ The program is 108 MB. About half of that is the grammars that color code.
 
 ## Next, in this order
 
-1. The rest of customization, once the user has answered the questions below.
+1. The rest of customization, once the user has answered the question below.
 2. Projects: table, board, roadmap. Needs the `project` scope, so a new sign-in.
 3. Discussions, wiki, gists. Gists need the `gist` scope.
 4. Stage 5, the long tail. Profiles and stars from its list are already there.
@@ -48,19 +49,17 @@ join them.
 
 ### Customization: what is left
 
-**Two questions for the user,** asked on 23 December 2026 and not answered yet:
+**A question for the user,** asked on 23 December 2026 and not answered yet: which of these
+small conveniences do they want? They are ideas, not decisions.
 
-- Does GitHub's blue (links, unread dots, selection, focus ring) follow the accent too? Only
-  the green does now, because only the green was named.
-- Which of these small conveniences do they want? They are ideas, not decisions:
-  - Fonts for the interface and for code, and keyboard shortcuts, on the settings page. Both
-    only work through the settings file today.
-  - Whether tabs come back after a restart
-  - Unified or split diffs as the default, tab width, wrapping long lines
-  - The merge method that's selected first
-  - Dates as "3 days ago" or in full
-  - What the pull request and issue lists show first
-  - The order of the repository's tabs, and hiding the ones never used
+- Fonts for the interface and for code, and keyboard shortcuts, on the settings page. Both
+  only work through the settings file today.
+- Whether tabs come back after a restart
+- Unified or split diffs as the default, tab width, wrapping long lines
+- The merge method that's selected first
+- Dates as "3 days ago" or in full
+- What the pull request and issue lists show first
+- The order of the repository's tabs, and hiding the ones never used
 
 **How it works now,** for whoever changes it:
 
@@ -68,6 +67,10 @@ join them.
   `contribution_default_bg_*`. Use those two for anything that should follow it, and
   `fg_open`, `fg_success` and the like for a green that says something. The progress bar of
   sub-issues stayed green.
+- **Links and the accent:** the user wanted a setting for GitHub's blue, `theme.accent_links`,
+  which is off from the start. With it on, `fg_link` and everything called `accent` follow:
+  links, unread dots, selection, the focus ring. A blue that says something, such as a note
+  next to a warning, is `fg_note`, `bg_note_muted` or `border_note_muted` and never changes.
 - **Themes** (`schemes.rs` there): one more needs its twenty or so colors in `SCHEMES` and a
   line in `tools/themes/CREDITS.md`. `palette` works out the rest, and the tests fail if text
   can't be read.

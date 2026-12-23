@@ -1,15 +1,20 @@
-//! The accent color: what GitHub paints green only because green is its color. Primary
-//! buttons and the contribution graph take it. An open pull request, a passed check or an added
-//! line keeps its green, because there the green says something.
+//! The accent color: what GitHub paints green or blue only because those are its colors. Primary
+//! buttons and the contribution graph take it. Links, unread dots, selection and the focus ring
+//! do if the user wants that.
+//!
+//! A color that says something stays. For green that is an open pull request, a passed check or an
+//! added line. For blue it is a note next to a warning, or one side of a conflict: `fg_note`,
+//! `bg_note_muted` and `border_note_muted` are the same blue, but never change.
 
 use super::{
     Palette,
-    mix::{BLACK, Lab, READABLE, WHITE, contrast, lighter, readable},
+    mix::{BLACK, Lab, READABLE, WHITE, contrast, lighter, over, readable, with_alpha},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Accent {
-    /// The theme's own: GitHub's green, or blue in its themes for color blindness.
+    /// The theme's own: GitHub's green buttons, or blue ones in its themes for color blindness,
+    /// and blue links.
     #[default]
     Theme,
     Blue,
@@ -99,11 +104,14 @@ impl Accent {
         }
     }
 
-    /// A theme with this accent.
-    pub fn applied(self, theme: &Palette) -> Palette {
+    /// A theme with this accent, on links and the like too or not.
+    pub fn applied(self, theme: &Palette, links: bool) -> Palette {
         let mut p = *theme;
         if self != Self::Theme {
             paint(&mut p, self.color(theme));
+            if links {
+                mark(&mut p, self.color(theme));
+            }
         }
         p
     }
@@ -137,6 +145,58 @@ pub(super) fn paint(p: &mut Palette, accent: u32) {
         p.contribution_default_bg_3,
         p.contribution_default_bg_4,
     ] = steps(accent, p);
+}
+
+/// Gives a theme's links, dots, selection and focus ring another color than GitHub's blue.
+fn mark(p: &mut Palette, accent: u32) {
+    let page = p.bg_default;
+    // The themes with high contrast have solid lines, and ask more of text.
+    let sharp = p.border_accent_muted & 0xff == 0xff;
+    let (text, line) = if sharp { (7., READABLE) } else { (READABLE, 3.) };
+    // Quiet lines and folders are a lighter shade in GitHub's themes.
+    let softer = Lab::of(p.border_accent_muted).l - Lab::of(p.bg_accent_emphasis).l;
+
+    let strong = strong(accent, p);
+    let border = readable(accent, &[page], line);
+    p.bg_accent_muted = behind(p.fg_muted, p.bg_accent_muted, strong, page);
+    p.selection_bg = behind(p.fg_default, p.selection_bg, strong, page);
+    let below = [page, p.bg_inset, p.bg_muted, p.overlay_bg, over(p.bg_accent_muted, page)];
+    p.fg_accent = readable(accent, &below, text);
+    // Only its color tells a link from other words, so one as gray as those would be lost.
+    let stands_out = [p.fg_default, p.fg_muted].iter().all(|&words| hue_apart(accent, words) >= 0.02);
+    p.fg_link = if stands_out { p.fg_accent } else { readable(p.fg_link, &below, READABLE) };
+    p.bg_accent_emphasis = strong;
+    p.border_accent_emphasis = border;
+    p.border_accent_muted =
+        if sharp { border } else { with_alpha(lighter(strong, softer), p.border_accent_muted as u8) };
+}
+
+/// How different two colors are, apart from one being lighter.
+fn hue_apart(one: u32, other: u32) -> f32 {
+    let (one, other) = (Lab::of(one), Lab::of(other));
+    (one.a - other.a).hypot(one.b - other.b)
+}
+
+/// The accent behind words, in place of the theme's own color there: as strong as that, or as
+/// much as the words allow.
+fn behind(words: u32, own: u32, strong: u32, page: u32) -> u32 {
+    let reads = |color: u32| contrast(words, over(color, page));
+    let least = reads(own).min(READABLE);
+    // GitHub's light themes have a solid one behind a branch's name.
+    let solid = own & 0xff == 0xff;
+    let most = if solid { 0x1f } else { own as u8 };
+    let shades = (1..=most).rev().map(|alpha| with_alpha(strong, alpha));
+    let shade = shades.into_iter().find(|&shade| reads(shade) >= least).unwrap_or(with_alpha(strong, 1));
+    if solid { over(shade, page) } else { shade }
+}
+
+/// The shade closest to the accent that has readable words on it and stands out from the page as
+/// much as the theme's own does.
+fn strong(accent: u32, p: &Palette) -> u32 {
+    let seen = contrast(p.bg_accent_emphasis, p.bg_default).min(2.4);
+    let works = |shade: u32| contrast(p.fg_on_emphasis, shade) >= READABLE && contrast(shade, p.bg_default) >= seen;
+    let shades = (1..=100).flat_map(|n| [n, -n]).map(|n| lighter(accent, n as f32 * 0.01));
+    std::iter::once(accent).chain(shades).find(|&shade| works(shade)).unwrap_or(p.bg_accent_emphasis)
 }
 
 /// Four steps from the page's color to a strong one, as far apart as GitHub's greens. Only the
@@ -180,7 +240,7 @@ mod tests {
     #[test]
     fn the_default_changes_nothing() {
         for p in palettes() {
-            assert_eq!(Accent::default().applied(p), *p);
+            assert_eq!(Accent::default().applied(p, true), *p);
         }
     }
 
@@ -188,7 +248,7 @@ mod tests {
     fn words_on_a_button_can_be_read() {
         for theme in palettes() {
             for accent in accents() {
-                let p = accent.applied(theme);
+                let p = accent.applied(theme, true);
                 for background in [p.button_primary_bg_rest, p.button_primary_bg_hover, p.button_primary_bg_active] {
                     let found = contrast(p.button_primary_fg_rest, background);
                     assert!(found >= READABLE, "{} with {}: {found:.2}", p.id, accent.id());
@@ -202,7 +262,7 @@ mod tests {
     fn every_step_of_the_graph_stands_out_more() {
         for theme in palettes() {
             for accent in accents() {
-                let p = accent.applied(theme);
+                let p = accent.applied(theme, true);
                 let steps = [
                     p.contribution_default_bg_1,
                     p.contribution_default_bg_2,
@@ -217,9 +277,75 @@ mod tests {
     }
 
     #[test]
+    fn links_and_marks_can_be_read() {
+        for theme in palettes() {
+            for accent in accents() {
+                let p = accent.applied(theme, true);
+                let check = |what: &str, text: u32, below: u32, least: f32| {
+                    let found = contrast(text, over(below, p.bg_default));
+                    assert!(found >= least, "{} with {}: {what} has {found:.2}", p.id, accent.id());
+                };
+                for below in [p.bg_default, p.bg_inset, p.bg_muted, p.bg_accent_muted] {
+                    check("an accent", p.fg_accent, below, READABLE);
+                    check("a link", p.fg_link, below, READABLE);
+                    check("text", p.fg_default, below, READABLE);
+                }
+                // As in the theme itself, where that is less than readable.
+                let own = |words: u32, below: u32| contrast(words, over(below, theme.bg_default)).min(READABLE) - 0.03;
+                check("a quiet word", p.fg_muted, p.bg_accent_muted, own(theme.fg_muted, theme.bg_accent_muted));
+                check("selected text", p.fg_default, p.selection_bg, own(theme.fg_default, theme.selection_bg));
+                check("a check mark", p.fg_on_emphasis, p.bg_accent_emphasis, READABLE);
+                check("a dot", p.bg_accent_emphasis, p.bg_default, 1.7);
+                check("the focus ring", p.border_accent_emphasis, p.bg_default, 3.);
+            }
+        }
+    }
+
+    #[test]
+    fn links_keep_their_color_unless_asked() {
+        for theme in palettes() {
+            let p = Accent::Pink.applied(theme, false);
+            let blues = |p: &Palette| {
+                [p.fg_link, p.fg_accent, p.bg_accent_muted, p.bg_accent_emphasis, p.border_accent_muted]
+                    .into_iter()
+                    .chain([p.border_accent_emphasis, p.selection_bg])
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(blues(&p), blues(theme));
+            assert_ne!(p.button_primary_bg_rest, theme.button_primary_bg_rest);
+            let all = blues(&Accent::Pink.applied(theme, true));
+            assert!(all.iter().zip(blues(theme)).all(|(new, old)| *new != old), "{}", theme.id);
+        }
+    }
+
+    #[test]
+    fn a_gray_accent_leaves_links_their_color() {
+        for theme in palettes() {
+            let link = |accent: Accent| accent.applied(theme, true).fg_link;
+            assert!(hue_apart(link(Accent::Gray), theme.fg_link) < 0.03, "{}", theme.id);
+            for accent in [Accent::Purple, Accent::Pink, Accent::Red, Accent::Orange, Accent::Yellow] {
+                let moved = hue_apart(link(accent), theme.fg_link);
+                assert!(moved > 0.05, "{} with {}: {moved:.3}", theme.id, accent.id());
+            }
+        }
+    }
+
+    #[test]
+    fn what_blue_says_stays_blue() {
+        for theme in palettes() {
+            assert_eq!((theme.fg_note, theme.bg_note_muted), (theme.fg_accent, theme.bg_accent_muted));
+            let p = Accent::Red.applied(theme, true);
+            assert_eq!(
+                (p.fg_note, p.bg_note_muted, p.border_note_muted, p.diff_blob_hunk_line_bg),
+                (theme.fg_note, theme.bg_note_muted, theme.border_note_muted, theme.diff_blob_hunk_line_bg)
+            );
+        }
+    }
+
+    #[test]
     fn what_green_says_stays_green() {
         for theme in palettes() {
-            let p = Accent::Pink.applied(theme);
+            let p = Accent::Pink.applied(theme, true);
             assert_eq!(
                 (p.fg_open, p.bg_open_emphasis, p.fg_success, p.bg_success_emphasis, p.diff_blob_addition_line_bg),
                 (

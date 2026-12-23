@@ -147,7 +147,9 @@ def generate_palettes() -> None:
         for line in TOKENS_FILE.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    fields = [(token, token_to_field(token)) for token in tokens]
+    # "token as field" gives a color a name of ours, for a second field with the same one.
+    named = [token.partition(" as ") for token in tokens]
+    fields = [(token, name or token_to_field(token)) for token, _, name in named]
 
     css_files = sorted(
         THEMES_DIR.glob("*.css"),
