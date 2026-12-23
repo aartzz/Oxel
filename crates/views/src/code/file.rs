@@ -311,18 +311,12 @@ impl FileView {
     }
 
     pub fn permalink(&self) -> String {
-        let r = if !self.commit_sha.is_empty() {
-            self.commit_sha.as_str()
-        } else if !self.rev.is_empty() {
-            self.rev.as_str()
-        } else {
-            "HEAD"
-        };
-        let base = format!("https://github.com/{}/blob/{r}/{}", self.repo, self.path);
+        let rev = [&self.commit_sha, &self.rev].into_iter().find(|rev| !rev.is_empty()).cloned().unwrap_or_default();
+        let (repo, path) = (self.repo.clone(), self.path.clone());
         match self.selection {
-            Some((a, b)) if a == b => format!("{base}#L{a}"),
-            Some((a, b)) => format!("{base}#L{a}-L{b}"),
-            None => base,
+            Some((from, to)) => Route::Lines { repo, rev, path, from, to }.url(),
+            // GitHub says `blob` for a file and `tree` for a folder.
+            None => Route::Code { repo, rev, path }.url().replacen("/tree/", "/blob/", 1),
         }
     }
 

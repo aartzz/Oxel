@@ -4,6 +4,7 @@ mod alerts;
 mod frame;
 mod keys;
 mod palette;
+mod summon;
 mod workspace;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -17,7 +18,7 @@ use settings::{Density, Mode, Settings, SettingsFile};
 use store::Store;
 use sync::{Config, Engine};
 use ui::Look;
-use views::{Hub, hub};
+use views::{Hub, SettingsChanged, hub};
 
 fn default_home() -> PathBuf {
     let user = std::env::home_dir().unwrap_or_default();
@@ -76,6 +77,14 @@ pub fn since_launch() -> f64 {
     0.
 }
 
+/// Binds the shortcuts from the settings, and collects what didn't work.
+fn follow_settings(hub: &Entity<Hub>, cx: &mut App) {
+    let settings = hub.read(cx).settings.clone();
+    let mut problems = keys::apply(&settings, cx);
+    problems.extend(summon::apply(&settings.global_shortcut, cx));
+    hub.update(cx, |hub, _| hub.settings_problems.extend(problems));
+}
+
 /// `OXEL_GITHUB` points the app at a fake GitHub on this machine, with the tokens
 /// `id:token` in `OXEL_FAKE_TOKENS`. The real sign-ins are never touched then.
 fn fake_github() -> Option<(String, Arc<dyn Vault>)> {
@@ -116,18 +125,34 @@ fn main() {
     config.read_only = std::env::var_os("OXEL_READ_ONLY").is_some();
     let settings = SettingsFile::open(settings_path());
 
-    gpui_kit::application().with_assets(ui::Assets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(ui::Assets);
+    // The Dock icon was clicked while no window was open.
+    app.on_reopen(|cx| workspace::come_back(cx, |_, _| {}));
+    app.run(move |cx| {
         gpui_kit::init(cx);
         let (current, _) = settings.current();
         ui::theme::apply(look(&current), cx.window_appearance(), cx);
-        let problems = keys::apply(&current, cx);
         workspace::handle_actions(cx);
         let engine = Arc::new(Engine::start(store.clone(), vault, config));
-        Hub::install(store, engine, settings, cx).update(cx, |hub, _| hub.settings_problems.extend(problems));
+        let changes = settings.changes();
+        let shared = Hub::install(store, engine, settings, cx);
+        follow_settings(&shared, cx);
+        cx.subscribe(&shared, |hub, _: &SettingsChanged, cx| follow_settings(&hub, cx)).detach();
+        cx.spawn(async move |cx| {
+            while changes.recv().await.is_ok() {
+                shared.update(cx, |hub, cx| {
+                    hub.reload_settings();
+                    cx.emit(SettingsChanged);
+                });
+            }
+        })
+        .detach();
         keys::set_menus(cx);
-        workspace::open(cx);
+        workspace::open(cx).detach_and_log_err(cx);
         alerts::watch(cx, |place, cx| {
-            hub(cx).clone().update(cx, |hub, cx| hub.open(place.account, place.route, false, cx));
+            workspace::come_back(cx, move |_, cx| {
+                hub(cx).clone().update(cx, |hub, cx| hub.open(place.account, place.route, false, cx));
+            });
         });
         cx.activate(true);
     });

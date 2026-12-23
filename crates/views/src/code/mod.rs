@@ -1664,12 +1664,8 @@ impl Render for CodePage {
                 {
                     fv.read(cx).permalink()
                 } else {
-                    let r = this.latest_commit.as_ref().map(|c| c.sha.clone()).unwrap_or_else(|| this.effective_rev());
-                    if this.path.is_empty() {
-                        format!("https://github.com/{}/tree/{r}", this.repo)
-                    } else {
-                        format!("https://github.com/{}/tree/{r}/{}", this.repo, this.path)
-                    }
+                    let rev = this.latest_commit.as_ref().map_or_else(|| this.effective_rev(), |c| c.sha.clone());
+                    Route::Code { repo: this.repo.clone(), rev, path: this.path.clone() }.url()
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
             }))

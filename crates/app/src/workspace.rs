@@ -26,6 +26,7 @@ gpui_kit::actions!(
         HideOthers,
         Minimize,
         CloseTab,
+        CloseWindow,
         NextTab,
         PreviousTab,
         Back,
@@ -47,6 +48,35 @@ pub fn handle_actions(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    // The menus still work with the window closed. With a window, these never get here.
+    fn reopen<A: Action>(_: &A, cx: &mut App) {
+        come_back(cx, |_, _| {});
+    }
+    cx.on_action(reopen::<GoToInbox>);
+    cx.on_action(|_: &OpenSettings, cx| come_back(cx, |window, cx| window.dispatch_action(Box::new(OpenSettings), cx)));
+    cx.on_action(|_: &TogglePalette, cx| {
+        come_back(cx, |window, cx| window.dispatch_action(Box::new(TogglePalette), cx));
+    });
+}
+
+/// Brings Oxel to the front, with its window even if that was closed, then does `then` there.
+pub fn come_back(cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    cx.activate(true);
+    let here = cx.windows().first().copied();
+    let opening = here.is_none().then(|| open(cx));
+    cx.spawn(async move |cx| {
+        let window = match opening {
+            Some(opening) => opening.await.ok().map(|(window, _)| window),
+            None => here,
+        };
+        if let Some(window) = window {
+            let _ = window.update(cx, |_, window, cx| {
+                window.activate_window();
+                then(window, cx);
+            });
+        }
+    })
+    .detach();
 }
 
 struct Tab {
@@ -125,7 +155,7 @@ pub struct Workspace {
     measured: bool,
 }
 
-pub fn open(cx: &mut App) {
+pub fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Workspace>)>> {
     let (bounds, display_id) = crate::frame::restore(&hub(cx).read(cx).store, cx);
     let options = WindowOptions {
         window_bounds: Some(bounds),
@@ -138,7 +168,7 @@ pub fn open(cx: &mut App) {
         }),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(window, cx))).detach_and_log_err(cx);
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
 }
 
 impl Workspace {
@@ -180,24 +210,7 @@ impl Workspace {
         cx.subscribe_in(&hub, window, |_, hub, _: &SettingsChanged, window, cx| {
             let settings = hub.read(cx).settings.clone();
             ui::theme::apply(crate::look(&settings), window.appearance(), cx);
-            let problems = crate::keys::apply(&settings, cx);
-            hub.update(cx, |hub, _| hub.settings_problems.extend(problems));
             cx.notify();
-        })
-        .detach();
-        let changes = hub.read(cx).settings_file.changes();
-        cx.spawn_in(window, async move |this, cx| {
-            while changes.recv().await.is_ok() {
-                let alive = this.update(cx, |_, cx| {
-                    views::hub(cx).clone().update(cx, |hub, cx| {
-                        hub.reload_settings();
-                        cx.emit(SettingsChanged);
-                    });
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
         })
         .detach();
         // "3 minutes ago" has to keep moving.
@@ -447,7 +460,10 @@ impl Workspace {
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // The inbox stays.
+        // The inbox stays, but closing the last tab closes the window, as everywhere on a Mac.
+        if index == 0 && self.tabs.len() == 1 {
+            window.remove_window();
+        }
         if index == 0 || index >= self.tabs.len() {
             return;
         }
@@ -806,6 +822,7 @@ impl Render for Workspace {
             .line_height(relative(1.5))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(this.tabs.len() - 1, window, cx)))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.step(false, window, cx)))

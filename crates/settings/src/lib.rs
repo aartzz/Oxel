@@ -16,6 +16,7 @@ pub use file::SettingsFile;
 pub const TEMPLATE: &str = "\
 ## Oxel settings — uncomment any option to override its default.
 # density = \"comfortable\" # \"comfortable\" or \"compact\"
+# global_shortcut = \"\" # shows Oxel from any app, for example \"ctrl-alt-g\"
 # [theme]
 # mode = \"system\" # \"system\", \"light\" or \"dark\"
 # light = \"light\"
@@ -101,7 +102,7 @@ cfg_enum! {
     PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
-    #[derive(Default)] Settings { theme: Theme, font: Font, density: Density, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
+    #[derive(Default)] Settings { theme: Theme, font: Font, density: Density, global_shortcut: String, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
@@ -230,6 +231,13 @@ impl Settings {
                     "size" => c.num(&mut s.font.size, "font.size", v, sp, 10.0, 24.0),
                     "code_size" => c.num(&mut s.font.code_size, "font.code_size", v, sp, 9.0, 24.0)),
                 "density" => c.en(&mut s.density, "density", item, sp, "\"comfortable\" or \"compact\"", DENS),
+                "global_shortcut" => c.set(
+                    &mut s.global_shortcut,
+                    item,
+                    sp,
+                    item.as_str().map(Into::into),
+                    "global_shortcut must be a string.",
+                ),
                 "inbox" => walk!(c, "inbox", item, sp, |c, k, v, sp|
                     "group_by" => c.en(&mut s.inbox.group_by, "inbox.group_by", v, sp, "\"date\", \"repository\" or \"none\"", GRPS),
                     "mark_read_on_open" => c.bool(&mut s.inbox.mark_read_on_open, "inbox.mark_read_on_open", v, sp)),

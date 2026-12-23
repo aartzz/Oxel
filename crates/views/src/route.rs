@@ -193,7 +193,7 @@ impl Route {
                 if range.is_empty() {
                     format!("{at}/{repo}/compare?expand=1")
                 } else {
-                    format!("{at}/{repo}/compare/{range}?expand=1")
+                    format!("{at}/{repo}/compare/{}?expand=1", encode_path(range))
                 }
             }
             Self::Repo(repo) => format!("{at}/{repo}"),
@@ -218,7 +218,7 @@ impl Route {
                 if range.is_empty() {
                     format!("{at}/{repo}/compare")
                 } else {
-                    format!("{at}/{repo}/compare/{range}")
+                    format!("{at}/{repo}/compare/{}", encode_path(range))
                 }
             }
             Self::CodeSearch { repo: None, query } => format!("{at}/search?type=code&q={}", encode(query)),

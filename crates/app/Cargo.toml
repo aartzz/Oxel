@@ -20,6 +20,9 @@ sync = { path = "../sync" }
 ui = { path = "../ui" }
 views = { path = "../views" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+global-hotkey = "0.11"
+
 [features]
 # Lets a script click through the app and take screenshots. Never in a release.
 driver = ["ui/driver"]
