@@ -1,7 +1,10 @@
 //! Tests for creating and editing issues and pull requests.
 
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -349,6 +352,40 @@ fn edit_lock_and_unlock_optimistic_and_send_once() {
     assert_eq!(puts.len(), 1);
     assert_eq!(dels.len(), 1);
     assert_eq!(serde_json::from_str::<Value>(&puts[0].body).unwrap(), json!({"lock_reason": "resolved"}));
+}
+
+/// The inbox puts back its own changes after every check. It once did so with all of them, and a
+/// change the user had just taken back showed up again.
+#[test]
+fn news_in_the_inbox_leaves_other_changes_alone() {
+    let world = World::signed_in();
+    let checks = Arc::new(AtomicU32::new(0));
+    let count = checks.clone();
+    // Always something new, so every check is saved.
+    world.github.on_any(move |request| {
+        let new = || format!("2026-01-01T00:00:{:02}Z", count.fetch_add(1, Ordering::SeqCst) % 60);
+        let subject = json!({ "title": "News", "type": "Issue", "url": null });
+        let thread = |at: String| {
+            json!([{ "id": "1", "unread": true, "reason": "mention", "updated_at": at,
+                "subject": subject, "repository": { "id": 1, "full_name": "o/r" } }])
+        };
+        request.path.starts_with("/notifications").then(|| (200, thread(new())))
+    });
+    world.github.on_write("PUT", "/repos/o/r/issues/7/lock", 204, json!({}));
+    world.github.on_write("DELETE", "/repos/o/r/issues/7/lock", 204, json!({}));
+    let store = world.store();
+    seed_issue_and_pull(&store, "o/r", 7);
+    let engine = world.engine(&store, |c| c.poll_every = Duration::from_millis(1));
+    until("a few checks", || checks.load(Ordering::SeqCst) > 3);
+
+    for n in 0..200 {
+        let locked = n % 2 == 0;
+        engine.act(1, Action::edit("o/r", 7, Edit::Lock { locked, reason: None })).unwrap();
+        thread::sleep(Duration::from_millis(1));
+        let issue: Issue = store.page_as(1, &wants::issue("o/r", 7).key()).unwrap().unwrap();
+        assert_eq!(issue.locked, locked, "change {n}");
+    }
+    assert!(checks.load(Ordering::SeqCst) > 10, "the inbox kept checking");
 }
 
 #[test]

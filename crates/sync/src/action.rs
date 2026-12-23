@@ -899,10 +899,13 @@ impl Engine {
 }
 
 impl Inner {
-    /// An answer from before a change was sent would bring the old state back.
-    pub(crate) fn reapply_waiting(&self, account: u64) -> store::Result<()> {
+    /// News from before a change was sent would bring the old state of the inbox back. Only for
+    /// the inbox: changes to a page may have been taken back since, and would show up again.
+    pub(crate) fn reapply_to_inbox(&self, account: u64) -> store::Result<()> {
         for entry in self.store.outbox(Some(account))?.iter().filter(|e| e.state != OutboxState::Failed) {
-            if let Ok(action) = serde_json::from_str::<Action>(&entry.action) {
+            if let Ok(action @ (Action::MarkRead { .. } | Action::MarkDone { .. })) =
+                serde_json::from_str(&entry.action)
+            {
                 action.apply(account, &self.store)?;
             }
         }

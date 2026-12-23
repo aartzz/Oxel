@@ -152,6 +152,12 @@ Actions is the best example to copy. Each step names its file for it.
 - **A Follow button.** It needs the `user:follow` scope, so a new sign-in. Until then the
   button opens github.com.
 
+## Known gaps
+
+- A page that arrives while a change to it still waits to be sent shows the old state until
+  the change is sent. Seen in the code (`fetch_page` in `crates/sync/src/pages.rs`), not yet
+  in the app. Only the inbox puts waiting changes back.
+
 ## Never tried
 
 - Pressing the global shortcut while another app is in front, clicking a Mac alert

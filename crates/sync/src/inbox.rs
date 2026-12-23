@@ -105,7 +105,7 @@ impl Inner {
                     let part = InboxPage { threads: &threads, after: after.as_deref(), is_last: page.next.is_none() };
                     self.store
                         .save_inbox_page(account, &part)
-                        .and_then(|()| self.reapply_waiting(account))
+                        .and_then(|()| self.reapply_to_inbox(account))
                         .and_then(|()| {
                             self.store.save_page(account, &key, &oldest, page.etag.as_deref(), page.next.as_deref())
                         })
