@@ -1,0 +1,10 @@
+query RepoTemplates($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    viewerPermission
+    hasIssuesEnabled
+    isArchived
+    defaultBranchRef { name }
+    issueTemplates { name about title body filename }
+    pullRequestTemplates { filename body }
+  }
+}

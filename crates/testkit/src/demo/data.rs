@@ -130,6 +130,7 @@ pub fn build_state() -> DemoState {
     issues.insert(("acme/rocket".into(), 40), pr_rocket_40(&r_rocket));
     issues.insert(("acme/website".into(), 7), pr_website_7(&r_web));
     issues.insert(("acme/rocket".into(), 38), issue_rocket_38());
+    issues.insert(("acme/rocket".into(), 39), issue_rocket_39());
     issues.insert(("acme/website".into(), 3), issue_website_3());
 
     let (notifs_1, inbox_items) = notifications_user_1(&repos);
@@ -138,7 +139,39 @@ pub fn build_state() -> DemoState {
     notifications.insert(1, notifs_1);
     notifications.insert(2, notifs_2);
 
-    DemoState { next_id: 10_000, users, repos, issues, notifications, inbox_items }
+    let next_number = HashMap::from([
+        ("acme/rocket".into(), 43),
+        ("acme/website".into(), 10),
+        ("moonbase/api".into(), 110),
+        ("moonbase/cli".into(), 63),
+    ]);
+
+    let labels = demo_labels(&repos);
+    let milestones = demo_milestones(&repos);
+    let people = demo_people(&repos);
+    let teams = demo_teams(&repos);
+    let issue_types = demo_issue_types();
+    let templates = demo_templates(&repos);
+    let branches = demo_branches();
+    let sub_issues = HashMap::from([(("acme/rocket".into(), 38), vec![3900])]);
+
+    DemoState {
+        next_id: 10_000,
+        next_number,
+        users,
+        repos,
+        issues,
+        notifications,
+        inbox_items,
+        labels,
+        milestones,
+        people,
+        teams,
+        issue_types,
+        templates,
+        branches,
+        sub_issues,
+    }
 }
 
 const PR42_HEAD: &str = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
@@ -607,6 +640,7 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
     let extra = PullExtraState {
         node_id: "PR_acme_rocket_42".into(),
         review_decision: "CHANGES_REQUESTED".into(),
+        subscription: "SUBSCRIBED".into(),
         latest_reviews: vec![
             json!({"state": "CHANGES_REQUESTED", "author": {"login": "mona-dev", "avatarUrl": ""}}),
             json!({"state": "APPROVED", "author": {"login": "linus-k", "avatarUrl": ""}}),
@@ -681,6 +715,7 @@ fn pr_rocket_40(repo: &Value) -> IssueData {
     let extra = PullExtraState {
         node_id: "PR_acme_rocket_40".into(),
         review_decision: "APPROVED".into(),
+        subscription: "SUBSCRIBED".into(),
         latest_reviews: vec![json!({"state": "APPROVED", "author": {"login": "ada", "avatarUrl": ""}})],
         threads: vec![],
         viewed: HashMap::from([("src/ignition.rs".into(), "VIEWED".into())]),
@@ -756,6 +791,7 @@ fn pr_website_7(repo: &Value) -> IssueData {
     let extra = PullExtraState {
         node_id: "PR_acme_website_7".into(),
         review_decision: "REVIEW_REQUIRED".into(),
+        subscription: "SUBSCRIBED".into(),
         latest_reviews: vec![],
         threads: vec![],
         viewed: HashMap::from([("src/pricing.tsx".into(), "UNVIEWED".into())]),
@@ -798,6 +834,8 @@ fn issue_rocket_38() -> IssueData {
         "repository_url": "https://api.github.com/repos/acme/rocket",
         "reactions": {"total_count": 2, "+1": 2, "-1": 0, "laugh": 0, "hooray": 0, "confused": 0, "heart": 0, "rocket": 0, "eyes": 0},
         "closed_by": null,
+        "type": {"name": "Bug", "color": "red"},
+        "sub_issues_summary": {"total": 1, "completed": 0, "percent_completed": 0},
     });
     let timeline = vec![
         json!({

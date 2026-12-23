@@ -3,17 +3,30 @@
 
 use std::{sync::Arc, time::Duration};
 
-use github::{ApiError, Client, Method};
+use github::{
+    ApiError, Client, Method,
+    editing::{GitRef, OrgIssueType},
+    graph::PullExtraAnswer,
+    models::{Issue, Label, Milestone, PullRequest, Team, User},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{OutboxEntry, OutboxState, Store};
 
-use crate::{Engine, Inner, Want, wants};
+use crate::{Engine, Inner, Want, editing, wants};
 
 /// GitHub asks for at least a second between changes.
 const PAUSE: Duration = Duration::from_secs(1);
 
 const UNSURE: &str = "The connection broke while sending, so this may already be on GitHub. Check before trying again";
+
+/// Saved under store setting `created:<entry id>` once a new issue or pull request lands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Created {
+    pub number: u64,
+    pub repo: String,
+    pub is_pr: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -32,6 +45,24 @@ pub enum Action {
         repo: String,
         number: u64,
         edit: Edit,
+    },
+    CreateIssue {
+        repo: String,
+        title: String,
+        body: String,
+        labels: Vec<String>,
+        assignees: Vec<String>,
+        milestone: Option<u64>,
+        kind: Option<String>,
+    },
+    CreatePull {
+        repo: String,
+        head: String,
+        base: String,
+        title: String,
+        body: String,
+        draft: bool,
+        reviewers: Vec<String>,
     },
 }
 
@@ -96,6 +127,57 @@ pub enum Edit {
         on: Remark,
         content: String,
     },
+    /// Replaces the whole label list.
+    Labels {
+        names: Vec<String>,
+    },
+    Assignees {
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+    Milestone {
+        number: Option<u64>,
+    },
+    Reviewers {
+        add_users: Vec<String>,
+        add_teams: Vec<String>,
+        remove_users: Vec<String>,
+        remove_teams: Vec<String>,
+    },
+    Type {
+        name: Option<String>,
+    },
+    Lock {
+        locked: bool,
+        reason: Option<String>,
+    },
+    Subscribe {
+        subscribed: bool,
+    },
+    AddSubIssue {
+        id: u64,
+    },
+    RemoveSubIssue {
+        id: u64,
+    },
+    ChangeBase {
+        branch: String,
+    },
+    UpdateBranch {
+        expected_head: String,
+    },
+    /// Only deletes the branch if it still points at `sha`.
+    DeleteBranch {
+        name: String,
+        sha: String,
+    },
+    RestoreBranch {
+        name: String,
+        sha: String,
+    },
+    Pin {
+        pinned: bool,
+    },
 }
 
 /// Something with text and reactions.
@@ -131,7 +213,203 @@ pub struct LineComment {
 }
 
 impl Edit {
-    fn send(&self, repo: &str, number: u64, client: &Client) -> Result<(), ApiError> {
+    fn apply(&self, account: u64, store: &Store, repo: &str, number: u64) -> store::Result<()> {
+        let issue = wants::issue(repo, number);
+        let pull = wants::pull(repo, number);
+        let extra = wants::pull_extra(repo, number);
+        match self {
+            Self::Labels { names } => {
+                let known: Vec<Label> = store.list(account, &editing::labels(repo).key())?.unwrap_or_default();
+                let labels: Vec<Label> = names
+                    .iter()
+                    .map(|name| {
+                        known
+                            .iter()
+                            .find(|l| l.name.eq_ignore_ascii_case(name))
+                            .cloned()
+                            .unwrap_or_else(|| Label { name: name.clone(), ..Default::default() })
+                    })
+                    .collect();
+                let val = serde_json::to_value(labels)?;
+                patch_page(account, store, &issue, |doc| doc["labels"] = val.clone())?;
+                patch_page(account, store, &pull, |doc| doc["labels"] = val)?;
+            }
+            Self::Assignees { add, remove } => {
+                let known = known_users(account, store, repo);
+                let update = |doc: &mut Value| {
+                    let mut list: Vec<User> =
+                        serde_json::from_value(doc["assignees"].clone()).unwrap_or_default();
+                    list.retain(|u| !remove.iter().any(|r| r.eq_ignore_ascii_case(&u.login)));
+                    for login in add {
+                        if !list.iter().any(|u| u.login.eq_ignore_ascii_case(login)) {
+                            list.push(find_user(&known, login));
+                        }
+                    }
+                    if let Ok(v) = serde_json::to_value(list) {
+                        doc["assignees"] = v;
+                    }
+                };
+                patch_page(account, store, &issue, update)?;
+                patch_page(account, store, &pull, update)?;
+            }
+            Self::Milestone { number: ms_num } => {
+                let val = match ms_num {
+                    None => Value::Null,
+                    Some(n) => {
+                        let known: Vec<Milestone> =
+                            store.list(account, &editing::milestones(repo).key())?.unwrap_or_default();
+                        let ms = known.into_iter().find(|m| m.number == *n).unwrap_or_else(|| Milestone {
+                            number: *n,
+                            state: "open".into(),
+                            ..Default::default()
+                        });
+                        serde_json::to_value(ms)?
+                    }
+                };
+                patch_page(account, store, &issue, |doc| doc["milestone"] = val.clone())?;
+                patch_page(account, store, &pull, |doc| doc["milestone"] = val)?;
+            }
+            Self::Reviewers { add_users, add_teams, remove_users, remove_teams } => {
+                let known_u = known_users(account, store, repo);
+                let known_t: Vec<Team> = store.list(account, &editing::teams(repo).key())?.unwrap_or_default();
+                patch_page(account, store, &pull, |doc| {
+                    let mut users: Vec<User> =
+                        serde_json::from_value(doc["requested_reviewers"].clone()).unwrap_or_default();
+                    users.retain(|u| !remove_users.iter().any(|r| r.eq_ignore_ascii_case(&u.login)));
+                    for login in add_users {
+                        if !users.iter().any(|u| u.login.eq_ignore_ascii_case(login)) {
+                            users.push(find_user(&known_u, login));
+                        }
+                    }
+                    if let Ok(v) = serde_json::to_value(users) {
+                        doc["requested_reviewers"] = v;
+                    }
+                    let mut teams: Vec<Team> =
+                        serde_json::from_value(doc["requested_teams"].clone()).unwrap_or_default();
+                    teams.retain(|t| !remove_teams.iter().any(|r| r.eq_ignore_ascii_case(&t.slug)));
+                    for slug in add_teams {
+                        if !teams.iter().any(|t| t.slug.eq_ignore_ascii_case(slug)) {
+                            let team = known_t
+                                .iter()
+                                .find(|t| t.slug.eq_ignore_ascii_case(slug))
+                                .cloned()
+                                .unwrap_or_else(|| Team {
+                                    slug: slug.clone(),
+                                    name: slug.clone(),
+                                    ..Default::default()
+                                });
+                            teams.push(team);
+                        }
+                    }
+                    if let Ok(v) = serde_json::to_value(teams) {
+                        doc["requested_teams"] = v;
+                    }
+                })?;
+            }
+            Self::Type { name } => {
+                let val = match name {
+                    None => Value::Null,
+                    Some(name) => {
+                        let org = repo.split_once('/').map_or(repo, |(o, _)| o);
+                        let known: Vec<OrgIssueType> =
+                            store.page_as(account, &editing::issue_types(org).key())?.unwrap_or_default();
+                        let color = known
+                            .iter()
+                            .find(|t| t.name.eq_ignore_ascii_case(name))
+                            .and_then(|t| t.color.clone());
+                        json!({ "name": name, "color": color })
+                    }
+                };
+                patch_page(account, store, &issue, |doc| doc["type"] = val)?;
+            }
+            Self::Lock { locked, .. } => {
+                patch_page(account, store, &issue, |doc| doc["locked"] = json!(locked))?;
+                patch_page(account, store, &pull, |doc| doc["locked"] = json!(locked))?;
+            }
+            Self::Subscribe { subscribed } => {
+                let state = if *subscribed { "SUBSCRIBED" } else { "UNSUBSCRIBED" };
+                patch_page(account, store, &extra, |doc| {
+                    if let Some(pr) = doc.pointer_mut("/repository/pullRequest")
+                        && pr.is_object()
+                    {
+                        pr["viewerSubscription"] = json!(state);
+                    }
+                })?;
+            }
+            Self::AddSubIssue { id } => {
+                patch_page(account, store, &editing::sub_issues(repo, number), |doc| {
+                    if let Some(arr) = doc.as_array_mut()
+                        && !arr.iter().any(|i| i["id"].as_u64() == Some(*id))
+                    {
+                        arr.push(json!({ "id": id, "state": "open" }));
+                    }
+                })?;
+                patch_page(account, store, &issue, |doc| {
+                    let total = doc["sub_issues_summary"]["total"].as_u64().unwrap_or(0) + 1;
+                    let completed = doc["sub_issues_summary"]["completed"].as_u64().unwrap_or(0);
+                    let pct = if total > 0 { completed * 100 / total } else { 0 };
+                    doc["sub_issues_summary"] =
+                        json!({ "total": total, "completed": completed, "percent_completed": pct });
+                })?;
+            }
+            Self::RemoveSubIssue { id } => {
+                patch_page(account, store, &editing::sub_issues(repo, number), |doc| {
+                    if let Some(arr) = doc.as_array_mut() {
+                        arr.retain(|i| i["id"].as_u64() != Some(*id));
+                    }
+                })?;
+                patch_page(account, store, &issue, |doc| {
+                    if doc["sub_issues_summary"].is_object() {
+                        let total = doc["sub_issues_summary"]["total"].as_u64().unwrap_or(0).saturating_sub(1);
+                        let completed = doc["sub_issues_summary"]["completed"].as_u64().unwrap_or(0).min(total);
+                        let pct = if total > 0 { completed * 100 / total } else { 0 };
+                        doc["sub_issues_summary"] =
+                            json!({ "total": total, "completed": completed, "percent_completed": pct });
+                    }
+                })?;
+            }
+            Self::ChangeBase { branch } => {
+                patch_page(account, store, &pull, |doc| {
+                    if let Some(base) = doc.get_mut("base").and_then(Value::as_object_mut) {
+                        base.insert("ref".into(), json!(branch));
+                    }
+                })?;
+            }
+            Self::UpdateBranch { .. } => {
+                patch_page(account, store, &extra, |doc| {
+                    if let Some(pr) = doc.pointer_mut("/repository/pullRequest")
+                        && pr.is_object()
+                        && pr["mergeStateStatus"] == "BEHIND"
+                    {
+                        pr["mergeStateStatus"] = json!("UNKNOWN");
+                    }
+                })?;
+            }
+            Self::DeleteBranch { name, .. } => {
+                patch_page(account, store, &editing::branches(repo), |doc| {
+                    if let Some(arr) = doc.as_array_mut() {
+                        arr.retain(|b| b["name"].as_str() != Some(name.as_str()));
+                    }
+                })?;
+            }
+            Self::RestoreBranch { name, sha } => {
+                patch_page(account, store, &editing::branches(repo), |doc| {
+                    if let Some(arr) = doc.as_array_mut()
+                        && !arr.iter().any(|b| b["name"].as_str() == Some(name.as_str()))
+                    {
+                        arr.push(json!({ "name": name, "commit": { "sha": sha }, "protected": false }));
+                    }
+                })?;
+            }
+            Self::Pin { pinned } => {
+                patch_page(account, store, &issue, |doc| doc["pinned"] = json!(pinned))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn send(&self, account: u64, store: &Store, repo: &str, number: u64, client: &Client) -> Result<(), ApiError> {
         let issue = format!("/repos/{repo}/issues/{number}");
         let pull = format!("/repos/{repo}/pulls/{number}");
         let at = |on: &Remark| match on {
@@ -206,6 +484,84 @@ impl Edit {
             Self::React { on, content } => {
                 rest(Method::POST, &format!("{}/reactions", at(on)), json!({ "content": content }))
             }
+            Self::Labels { names } => rest(Method::PUT, &format!("{issue}/labels"), json!({ "labels": names })),
+            Self::Assignees { add, remove } => {
+                if !add.is_empty() {
+                    rest(Method::POST, &format!("{issue}/assignees"), json!({ "assignees": add }))?;
+                }
+                if !remove.is_empty() {
+                    rest(Method::DELETE, &format!("{issue}/assignees"), json!({ "assignees": remove }))?;
+                }
+                Ok(())
+            }
+            Self::Milestone { number } => rest(Method::PATCH, &issue, json!({ "milestone": number })),
+            Self::Reviewers { add_users, add_teams, remove_users, remove_teams } => {
+                let path = format!("{pull}/requested_reviewers");
+                if !add_users.is_empty() || !add_teams.is_empty() {
+                    rest(Method::POST, &path, json!({ "reviewers": add_users, "team_reviewers": add_teams }))?;
+                }
+                if !remove_users.is_empty() || !remove_teams.is_empty() {
+                    rest(Method::DELETE, &path, json!({ "reviewers": remove_users, "team_reviewers": remove_teams }))?;
+                }
+                Ok(())
+            }
+            Self::Type { name } => rest(Method::PATCH, &issue, json!({ "type": name })),
+            Self::Lock { locked: true, reason } => {
+                let body = reason.as_ref().map(|r| json!({ "lock_reason": r }));
+                client.write(Method::PUT, &format!("{issue}/lock"), body.as_ref()).map(drop)
+            }
+            Self::Lock { locked: false, .. } => client.write(Method::DELETE, &format!("{issue}/lock"), None).map(drop),
+            Self::Subscribe { subscribed } => {
+                if client.is_read_only() {
+                    return Err(ApiError::ReadOnly);
+                }
+                let id = resolve_node_id(account, store, repo, number, client)?;
+                let state = if *subscribed { "SUBSCRIBED" } else { "UNSUBSCRIBED" };
+                graph(
+                    "updateSubscription",
+                    "UpdateSubscriptionInput",
+                    json!({ "subscribableId": id, "state": state }),
+                )
+            }
+            Self::AddSubIssue { id } => {
+                rest(Method::POST, &format!("{issue}/sub_issues"), json!({ "sub_issue_id": id }))
+            }
+            Self::RemoveSubIssue { id } => {
+                rest(Method::DELETE, &format!("{issue}/sub_issue"), json!({ "sub_issue_id": id }))
+            }
+            Self::ChangeBase { branch } => rest(Method::PATCH, &pull, json!({ "base": branch })),
+            Self::UpdateBranch { expected_head } => {
+                rest(Method::PUT, &format!("{pull}/update-branch"), json!({ "expected_head_sha": expected_head }))
+            }
+            Self::DeleteBranch { name, sha } => {
+                if client.is_read_only() {
+                    return Err(ApiError::ReadOnly);
+                }
+                let current: GitRef = client.get(&format!("/repos/{repo}/git/ref/heads/{name}"))?;
+                if current.object.sha != *sha {
+                    return Err(ApiError::Status {
+                        status: 409,
+                        message: "branch moved since you last viewed it".into(),
+                    });
+                }
+                client.write(Method::DELETE, &format!("/repos/{repo}/git/refs/heads/{name}"), None).map(drop)
+            }
+            Self::RestoreBranch { name, sha } => rest(
+                Method::POST,
+                &format!("/repos/{repo}/git/refs"),
+                json!({ "ref": format!("refs/heads/{name}"), "sha": sha }),
+            ),
+            Self::Pin { pinned } => {
+                if client.is_read_only() {
+                    return Err(ApiError::ReadOnly);
+                }
+                let id = resolve_node_id(account, store, repo, number, client)?;
+                let input = json!({ "issueId": id });
+                match pinned {
+                    true => graph("pinIssue", "PinIssueInput", input),
+                    false => graph("unpinIssue", "UnpinIssueInput", input),
+                }
+            }
         }
     }
 
@@ -229,6 +585,17 @@ impl Edit {
             | Self::Merge { .. }
             | Self::Draft { .. }
             | Self::AutoMerge { .. } => vec![extra, pull, issue, timeline],
+            Self::Labels { .. } | Self::Assignees { .. } | Self::Milestone { .. } | Self::Lock { .. } => {
+                vec![issue, pull, timeline]
+            }
+            Self::Reviewers { .. } | Self::ChangeBase { .. } => vec![pull, extra, timeline],
+            Self::Type { .. } | Self::Pin { .. } => vec![issue, timeline],
+            Self::Subscribe { .. } => vec![extra, issue, pull],
+            Self::AddSubIssue { .. } | Self::RemoveSubIssue { .. } => {
+                vec![issue, editing::sub_issues(repo, number), timeline]
+            }
+            Self::UpdateBranch { .. } => vec![pull, extra, wants::commits(repo, number), timeline],
+            Self::DeleteBranch { .. } | Self::RestoreBranch { .. } => vec![pull, extra, editing::branches(repo)],
         }
     }
 }
@@ -238,13 +605,13 @@ impl Action {
         Self::Edit { repo: repo.into(), number, edit }
     }
 
-    /// Shows the change before GitHub has heard of it. Pages of issues and pull requests
-    /// draw waiting edits themselves, on top of what is saved.
+    /// Shows the change before GitHub has heard of it.
     fn apply(&self, account: u64, store: &Store) -> store::Result<()> {
         match self {
             Self::MarkRead { thread } => store.set_unread(account, thread, false),
             Self::MarkDone { thread } => store.set_archived(account, thread, true),
-            Self::Unsubscribe { .. } | Self::Edit { .. } => Ok(()),
+            Self::Edit { repo, number, edit } => edit.apply(account, store, repo, *number),
+            Self::Unsubscribe { .. } | Self::CreateIssue { .. } | Self::CreatePull { .. } => Ok(()),
         }
     }
 
@@ -252,13 +619,16 @@ impl Action {
         match self {
             Self::MarkRead { thread } => store.set_unread(account, thread, true),
             Self::MarkDone { thread } => store.set_archived(account, thread, false),
-            Self::Unsubscribe { .. } | Self::Edit { .. } => Ok(()),
+            Self::Unsubscribe { .. }
+            | Self::Edit { .. }
+            | Self::CreateIssue { .. }
+            | Self::CreatePull { .. } => Ok(()),
         }
     }
 
-    fn send(&self, client: &Client) -> Result<(), ApiError> {
+    fn send(&self, account: u64, store: &Store, client: &Client) -> Result<Option<Created>, ApiError> {
         let thread = |method, thread: &str, rest: &str, body: Option<&Value>| {
-            client.write(method, &format!("/notifications/threads/{thread}{rest}"), body).map(drop)
+            client.write(method, &format!("/notifications/threads/{thread}{rest}"), body).map(|_| None)
         };
         match self {
             Self::MarkRead { thread: id } => thread(Method::PATCH, id, "", None),
@@ -266,28 +636,90 @@ impl Action {
             Self::Unsubscribe { thread: id } => {
                 thread(Method::PUT, id, "/subscription", Some(&json!({ "ignored": true })))
             }
-            Self::Edit { repo, number, edit } => edit.send(repo, *number, client),
+            Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
+            Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind } => {
+                let mut payload = json!({ "title": title, "body": body });
+                if !labels.is_empty() {
+                    payload["labels"] = json!(labels);
+                }
+                if !assignees.is_empty() {
+                    payload["assignees"] = json!(assignees);
+                }
+                if let Some(m) = milestone {
+                    payload["milestone"] = json!(m);
+                }
+                if let Some(k) = kind {
+                    payload["type"] = json!(k);
+                }
+                let raw = client.write(Method::POST, &format!("/repos/{repo}/issues"), Some(&payload))?;
+                let issue: Issue = serde_json::from_str(&raw)?;
+                Ok(Some(Created { number: issue.number, repo: repo.clone(), is_pr: false }))
+            }
+            Self::CreatePull { repo, head, base, title, body, draft, reviewers } => {
+                let payload = json!({
+                    "title": title,
+                    "body": body,
+                    "head": head,
+                    "base": base,
+                    "draft": draft,
+                });
+                let raw = client.write(Method::POST, &format!("/repos/{repo}/pulls"), Some(&payload))?;
+                let pr: PullRequest = serde_json::from_str(&raw)?;
+                if !reviewers.is_empty() {
+                    let _ = client.write(
+                        Method::POST,
+                        &format!("/repos/{repo}/pulls/{}/requested_reviewers", pr.number),
+                        Some(&json!({ "reviewers": reviewers })),
+                    );
+                }
+                Ok(Some(Created { number: pr.number, repo: repo.clone(), is_pr: true }))
+            }
         }
     }
 
     /// Sending it twice does the same as sending it once.
     fn repeatable(&self) -> bool {
-        !matches!(self, Self::Edit { edit: Edit::Comment { .. } | Edit::Reply { .. } | Edit::Review { .. }, .. })
+        !matches!(
+            self,
+            Self::Edit { edit: Edit::Comment { .. } | Edit::Reply { .. } | Edit::Review { .. }, .. }
+                | Self::CreateIssue { .. }
+                | Self::CreatePull { .. }
+        )
     }
 
     /// "Not found" means there is nothing left to do.
     fn fine_if_gone(&self) -> bool {
-        !matches!(self, Self::Edit { .. }) || matches!(self, Self::Edit { edit: Edit::DeleteComment { .. }, .. })
+        match self {
+            Self::MarkRead { .. } | Self::MarkDone { .. } | Self::Unsubscribe { .. } => true,
+            Self::Edit {
+                edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
+                ..
+            } => true,
+            _ => false,
+        }
     }
 }
 
 impl Engine {
     /// Makes a change: visible now, sent as soon as possible.
     pub fn act(&self, account: u64, action: Action) -> store::Result<()> {
-        action.apply(account, &self.inner.store)?;
-        self.inner.store.queue(account, &serde_json::to_string(&action)?)?;
-        self.inner.outbox_changed();
+        let _ = self.create(account, action)?;
         Ok(())
+    }
+
+    /// Queues a change and returns its outbox entry id, so the caller can watch for `created:<id>`.
+    pub fn create(&self, account: u64, action: Action) -> store::Result<u64> {
+        action.apply(account, &self.inner.store)?;
+        let id = self.inner.store.queue(account, &serde_json::to_string(&action)?)?;
+        self.inner.outbox_changed();
+        Ok(id as u64)
+    }
+
+    /// Removes an outbox entry and returns its action so the user can edit and resubmit it.
+    pub fn take_back(&self, entry: &OutboxEntry) -> Option<Action> {
+        let action: Action = serde_json::from_str(&entry.action).ok()?;
+        self.inner.store.unqueue(entry.account, entry.id).ok()?;
+        Some(action)
     }
 
     pub fn retry(&self, entry: &OutboxEntry) -> store::Result<()> {
@@ -366,10 +798,25 @@ impl Inner {
             }
             pause
         };
-        match action.send(&client) {
+        let since = entry.created_at.min(store::now()).saturating_sub(5);
+        match action.send(account, &self.store, &client) {
             Err(e) if !(matches!(e, ApiError::NotFound) && action.fine_if_gone()) => match e {
                 ApiError::RateLimited { until } => wait(Duration::from_secs(until.saturating_sub(store::now()).max(1))),
                 e if e.may_have_arrived() && !action.repeatable() => {
+                    if let Some(created) = self.recover_created(&client, account, &action, since) {
+                        if let Action::CreatePull { repo, reviewers, .. } = &action
+                            && !reviewers.is_empty()
+                        {
+                            let _ = client.write(
+                                Method::POST,
+                                &format!("/repos/{repo}/pulls/{}/requested_reviewers", created.number),
+                                Some(&json!({ "reviewers": reviewers })),
+                            );
+                        }
+                        let _ = self.store.set_setting(&format!("created:{id}"), &created);
+                        let _ = self.store.unqueue(account, id);
+                        return PAUSE;
+                    }
                     let _ = self.store.fail(account, id, UNSURE);
                     PAUSE
                 }
@@ -380,7 +827,10 @@ impl Inner {
                     PAUSE
                 }
             },
-            _ => {
+            result => {
+                if let Ok(Some(created)) = result {
+                    let _ = self.store.set_setting(&format!("created:{id}"), &created);
+                }
                 // Fetch the new state before forgetting the change, or it would flicker.
                 if let Action::Edit { repo, number, edit } = &action {
                     for want in edit.touches(repo, *number) {
@@ -394,4 +844,121 @@ impl Inner {
             }
         }
     }
+
+    /// After an unknown outcome on create, checks if exactly one matching open item appeared.
+    fn recover_created(&self, client: &Client, account: u64, action: &Action, since: u64) -> Option<Created> {
+        let login = self
+            .store
+            .accounts()
+            .ok()
+            .and_then(|list| list.into_iter().find(|a| a.id == account).map(|a| a.login))
+            .or_else(|| client.get::<User>("/user").ok().map(|u| u.login))?;
+        match action {
+            Action::CreateIssue { repo, title, .. } => {
+                let path = format!(
+                    "/repos/{repo}/issues?state=open&creator={}&sort=created&direction=desc&per_page=30",
+                    wants::encode(&login)
+                );
+                let items: Vec<Issue> = client.get(&path).ok()?;
+                let mut matches = items.into_iter().filter(|i| {
+                    !i.is_pull_request()
+                        && i.is_open()
+                        && i.title == *title
+                        && i.user.as_ref().is_some_and(|u| u.login.eq_ignore_ascii_case(&login))
+                        && parse_iso_unix(&i.created_at).is_some_and(|t| t >= since)
+                });
+                let found = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                Some(Created { number: found.number, repo: repo.clone(), is_pr: false })
+            }
+            Action::CreatePull { repo, title, .. } => {
+                let path = format!("/repos/{repo}/pulls?state=open&sort=created&direction=desc&per_page=30");
+                let items: Vec<PullRequest> = client.get(&path).ok()?;
+                let mut matches = items.into_iter().filter(|p| {
+                    p.is_open()
+                        && p.title == *title
+                        && p.user.as_ref().is_some_and(|u| u.login.eq_ignore_ascii_case(&login))
+                        && parse_iso_unix(&p.created_at).is_some_and(|t| t >= since)
+                });
+                let found = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                Some(Created { number: found.number, repo: repo.clone(), is_pr: true })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn patch_page(account: u64, store: &Store, want: &Want, edit: impl FnOnce(&mut Value)) -> store::Result<()> {
+    let key = want.key();
+    let Some(saved) = store.page(account, &key)? else { return Ok(()) };
+    let Ok(mut doc) = serde_json::from_str::<Value>(&saved.body) else { return Ok(()) };
+    edit(&mut doc);
+    store.save_page(account, &key, &doc.to_string(), None, saved.next.as_deref())
+}
+
+fn known_users(account: u64, store: &Store, repo: &str) -> Vec<User> {
+    let mut users: Vec<User> = store.list(account, &editing::assignees(repo).key()).ok().flatten().unwrap_or_default();
+    if let Ok(Some(collabs)) = store.list::<User>(account, &editing::collaborators(repo).key()) {
+        users.extend(collabs);
+    }
+    users
+}
+
+fn find_user(known: &[User], login: &str) -> User {
+    known
+        .iter()
+        .find(|u| u.login.eq_ignore_ascii_case(login))
+        .cloned()
+        .unwrap_or_else(|| User { login: login.into(), ..Default::default() })
+}
+
+fn resolve_node_id(account: u64, store: &Store, repo: &str, number: u64, client: &Client) -> Result<String, ApiError> {
+    if let Ok(Some(issue)) = store.page_as::<Issue>(account, &wants::issue(repo, number).key())
+        && !issue.node_id.is_empty()
+    {
+        return Ok(issue.node_id);
+    }
+    if let Ok(Some(pr)) = store.page_as::<PullRequest>(account, &wants::pull(repo, number).key())
+        && !pr.node_id.is_empty()
+    {
+        return Ok(pr.node_id);
+    }
+    if let Ok(Some(extra)) = store.page_as::<PullExtraAnswer>(account, &wants::pull_extra(repo, number).key())
+        && let Some(id) = extra.repository.and_then(|r| r.pull_request).map(|p| p.id)
+        && !id.is_empty()
+    {
+        return Ok(id);
+    }
+    let issue: Issue = client.get(&format!("/repos/{repo}/issues/{number}"))?;
+    if issue.node_id.is_empty() { Err(ApiError::NotFound) } else { Ok(issue.node_id) }
+}
+
+fn parse_iso_unix(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let y: i64 = s[0..4].parse().ok()?;
+    let m: u64 = s[5..7].parse().ok()?;
+    let d: u64 = s[8..10].parse().ok()?;
+    let hh: u64 = s[11..13].parse().ok()?;
+    let mm: u64 = s[14..16].parse().ok()?;
+    let ss: u64 = s[17..19].parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    let secs = days.checked_mul(86_400)? + (hh * 3600 + mm * 60 + ss) as i64;
+    u64::try_from(secs).ok()
 }
