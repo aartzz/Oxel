@@ -19,6 +19,7 @@ mod pages;
 mod patch;
 pub mod profile;
 pub mod projects;
+pub mod replies;
 pub mod repos;
 pub mod suggest;
 pub mod wants;

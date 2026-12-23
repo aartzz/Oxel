@@ -54,6 +54,8 @@ pub const TEMPLATE: &str = "\
 # \"Bots\" = \"author:*bot* is:open\"
 # [searches] # your own searches in the pull request and issue lists
 # \"Release blockers\" = \"is:open label:blocker\"
+# [replies] # your own replies for the comment field, with {author}, {number} and {repo}
+# \"Needs a test\" = \"Thanks @{author}! Could you add a test to #{number}?\"
 # [[rules]]
 # name = \"Mute bot PRs\"
 # enabled = true
@@ -110,7 +112,7 @@ cfg_enum! {
     PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
-    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
+    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: BTreeMap<String, String>, replies: BTreeMap<String, String> }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool }
     #[derive(Eq)] Tabs { first: Start, new: Start }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
@@ -315,6 +317,7 @@ impl Settings {
                 "keys" => c.texts("keys", item, sp, &mut s.keys),
                 "filters" => c.texts("filters", item, sp, &mut s.filters),
                 "searches" => c.texts("searches", item, sp, &mut s.searches),
+                "replies" => c.texts("replies", item, sp, &mut s.replies),
                 "rules" => c.rules(item, sp, &mut s.rules),
                 _ => c.unk("", k, sp),
             }

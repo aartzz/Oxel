@@ -419,7 +419,12 @@ impl ThreadPage {
             self.ask_watched(FRESH, cx);
         }
         let people = self.completion_people(cx);
-        self.composer.update(cx, |e, _| e.set_people(people.clone()));
+        let about =
+            (self.model.issue.as_ref().and_then(|i| i.user.as_ref()).map(|u| u.login.clone()), self.subject.number);
+        self.composer.update(cx, |e, _| {
+            e.set_people(people.clone());
+            e.set_about(about.0, about.1);
+        });
         if let Some(w) = &self.writing {
             w.editor.update(cx, |e, _| e.set_people(people));
         }
@@ -580,6 +585,8 @@ impl ThreadPage {
         let repo = self.subject.repo.clone();
         let text = text.to_string();
         let page = self.page_on_github(on);
+        let (author, number) =
+            (self.model.issue.as_ref().and_then(|i| i.user.as_ref()).map(|u| u.login.clone()), self.subject.number);
         let editor = cx.new(|cx| {
             let mut ed = MarkdownEditor::new(account, repo, hint, text, (3, 20), window, cx);
             match on {
@@ -588,6 +595,7 @@ impl ThreadPage {
                 Target::Reply(_) | Target::Lines(_) => ed.refuse_files("to comments on code", page),
             }
             ed.set_people(people);
+            ed.set_about(author, number);
             ed.set_suggestion(suggestion);
             ed
         });
