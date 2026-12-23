@@ -17,14 +17,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{OutboxEntry, OutboxState, Store};
 
-use crate::{Engine, Inner, Want, actions::RunChange, editing, patch::Pages, profile, projects::ProjectChange, wants};
+use crate::{
+    Engine, Inner, Want,
+    actions::RunChange,
+    editing,
+    patch::Pages,
+    profile,
+    projects::ProjectChange,
+    repos,
+    repos::{NewFork, NewRepo},
+    wants,
+};
 
 /// GitHub asks for at least a second between changes.
 const PAUSE: Duration = Duration::from_secs(1);
 
 const UNSURE: &str = "The connection broke while sending, so this may already be on GitHub. Check before trying again";
 
-/// Saved under store setting `created:<entry id>` once a new issue or pull request lands.
+/// Saved under store setting `created:<entry id>` once a new issue or pull request lands. For a new
+/// repository or fork, `number` is 0.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Created {
     pub number: u64,
@@ -92,6 +103,14 @@ pub enum Action {
         body: String,
         draft: bool,
         reviewers: Vec<String>,
+    },
+    CreateRepo(NewRepo),
+    Fork(NewFork),
+    /// Brings a branch of a fork up to date with `upstream`.
+    SyncFork {
+        repo: String,
+        upstream: String,
+        branch: String,
     },
 }
 
@@ -766,6 +785,9 @@ impl Action {
                     }
                 }
             }),
+            Self::CreateRepo(new) => new.apply(pages),
+            Self::Fork(new) => new.apply(pages),
+            Self::SyncFork { repo, upstream, branch } => repos::show_synced(pages, repo, upstream, branch),
             Self::MarkRead { .. }
             | Self::MarkDone { .. }
             | Self::Unsubscribe { .. }
@@ -786,7 +808,10 @@ impl Action {
             | Self::Watch { .. }
             | Self::Follow { .. }
             | Self::CreateIssue { .. }
-            | Self::CreatePull { .. } => Ok(()),
+            | Self::CreatePull { .. }
+            | Self::CreateRepo(_)
+            | Self::Fork(_)
+            | Self::SyncFork { .. } => Ok(()),
         }
     }
 
@@ -823,6 +848,9 @@ impl Action {
                 let method = if *on { Method::PUT } else { Method::DELETE };
                 client.write(method, &format!("/user/following/{login}"), None).map(|_| None)
             }
+            Self::CreateRepo(new) => new.send(client),
+            Self::Fork(new) => new.send(client),
+            Self::SyncFork { repo, branch, .. } => repos::sync_fork(client, repo, branch).map(|()| None),
             Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind } => {
                 let mut payload = json!({ "title": title, "body": body });
                 if !labels.is_empty() {
@@ -870,6 +898,9 @@ impl Action {
             Self::Run { repo, change } => change.touches(repo),
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
+            Self::CreateRepo(_) => vec![profile::my_repos()],
+            Self::Fork(new) => vec![profile::my_repos(), profile::repo_head(&new.from)],
+            Self::SyncFork { repo, upstream, branch } => repos::touched_by_sync(repo, upstream, branch),
             _ => vec![],
         }
     }
@@ -894,6 +925,8 @@ impl Action {
             Self::Edit { edit: Edit::Comment { .. } | Edit::Reply { .. } | Edit::Review { .. } | Edit::Suggest(_), .. }
                 | Self::CreateIssue { .. }
                 | Self::CreatePull { .. }
+                | Self::CreateRepo(_)
+                | Self::Fork(_)
         )
     }
 
@@ -1156,6 +1189,8 @@ impl Inner {
                 }
                 Some(Created { number: found.number, repo: repo.clone(), is_pr: true })
             }
+            Action::CreateRepo(new) => new.recover(client, since),
+            Action::Fork(new) => new.recover(client, since),
             _ => None,
         }
     }
@@ -1204,7 +1239,7 @@ pub(crate) fn resolve_node_id(
     if issue.node_id.is_empty() { Err(ApiError::NotFound) } else { Ok(issue.node_id) }
 }
 
-fn parse_iso_unix(s: &str) -> Option<u64> {
+pub(crate) fn parse_iso_unix(s: &str) -> Option<u64> {
     let b = s.as_bytes();
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
         return None;
