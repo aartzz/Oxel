@@ -14,6 +14,7 @@ mod releases;
 mod repos;
 mod samples;
 mod spaces;
+mod starters;
 mod walled;
 
 pub use data::now_iso;
@@ -182,6 +183,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
         return Some(answer);
     }
+    if let Some(answer) = starters::handle(&rec.method, &segs, rec.accept.as_deref()) {
+        return Some(answer);
+    }
     if let Some(answer) = releases::handle(&mut st, &rec.method, &segs, query, &rec.body, &user) {
         return Some(answer);
     }
@@ -290,6 +294,24 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
                 .iter()
                 .find(|((r, _), d)| r == &repo && d.pr.as_ref().and_then(|p| p["head"]["sha"].as_str()) == Some(*sha));
             Some((200, hit.map_or_else(|| json!({"total_count": 0, "check_runs": []}), |(_, d)| d.check_runs.clone())))
+        }
+        ("POST", ["repos", owner, name, "check-runs", id, "rerequest"]) => {
+            let repo = format!("{owner}/{name}");
+            let check_id: u64 = id.parse().ok()?;
+            for ((r, _), d) in &mut st.issues {
+                if r != &repo {
+                    continue;
+                }
+                if let Some(runs) = d.check_runs["check_runs"].as_array_mut()
+                    && let Some(run) = runs.iter_mut().find(|c| c["id"].as_u64() == Some(check_id))
+                {
+                    run["status"] = json!("queued");
+                    run["conclusion"] = Value::Null;
+                    run["completed_at"] = Value::Null;
+                    return Some((201, json!({})));
+                }
+            }
+            Some((404, json!({"message": "Not Found"})))
         }
         ("GET", ["repos", owner, name, "commits", sha, "status"]) => {
             let repo = format!("{owner}/{name}");

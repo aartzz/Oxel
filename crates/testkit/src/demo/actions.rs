@@ -129,6 +129,8 @@ pub struct DemoActions {
     jobs: Vec<Job>,
     artifacts: HashMap<u64, Vec<Value>>,
     pending: HashMap<u64, Vec<Value>>,
+    concurrency: HashMap<u64, Vec<Value>>,
+    concurrency_groups: HashMap<String, Value>,
     caches: Vec<Value>,
     next: u64,
 }
@@ -316,6 +318,8 @@ pub fn build_actions() -> DemoActions {
         jobs: vec![],
         artifacts: HashMap::new(),
         pending: HashMap::new(),
+        concurrency: HashMap::new(),
+        concurrency_groups: HashMap::new(),
         caches: super::caches::build(),
         next: 20_000,
     };
@@ -369,6 +373,29 @@ pub fn build_actions() -> DemoActions {
         })],
     );
     demo.run_mut(9002).unwrap()["status"] = json!("waiting");
+    demo.add_run(9005, "release.yml", "Release 1.5.2", "workflow_dispatch", "main", 0, "priya-ops");
+    demo.add_job(5050, 9005, "deploy / production", t + 3600, steps(true));
+    demo.concurrency.insert(
+        9005,
+        vec![json!({
+            "group_name": "deploy-production",
+            "group_url": "https://api.github.com/repos/acme/rocket/actions/concurrency_groups/deploy-production",
+            "group_members": [
+                {"run_id": 9005, "run_name": "Release 1.5.2", "status": "pending", "position": 1},
+            ],
+        })],
+    );
+    demo.concurrency_groups.insert(
+        "deploy-production".into(),
+        json!({
+            "group_name": "deploy-production",
+            "group_url": "https://api.github.com/repos/acme/rocket/actions/concurrency_groups/deploy-production",
+            "group_members": [
+                {"run_id": 9002, "run_name": "Release 1.5.0", "status": "in_progress", "position": 0},
+                {"run_id": 9005, "run_name": "Release 1.5.2", "status": "pending", "position": 1},
+            ],
+        }),
+    );
     for n in 0..64_u64 {
         let (id, start) = (8900 - n, t - (n + 2) * 5400);
         let ok = n % 5 != 0;
@@ -564,6 +591,14 @@ impl DemoActions {
             ("GET", ["actions", "runs", run, "pending_deployments"]) => {
                 Some((200, json!(self.pending.get(&id(run)?).cloned().unwrap_or_default())))
             }
+            ("GET", ["actions", "runs", run, "concurrency_groups"]) => {
+                let groups = self.concurrency.get(&id(run)?).cloned().unwrap_or_default();
+                Some((200, json!({"total_count": groups.len(), "concurrency_groups": groups})))
+            }
+            ("GET", ["actions", "concurrency_groups", group]) => {
+                let name = group.replace("%2F", "/").replace("%20", " ");
+                Some((200, self.concurrency_groups.get(&name)?.clone()))
+            }
             ("GET", ["actions", "caches"]) => {
                 Some((200, json!({"total_count": self.caches.len(), "actions_caches": self.caches})))
             }
@@ -584,6 +619,7 @@ impl DemoActions {
                 self.runs.retain(|r| r["id"] != run);
                 self.jobs.retain(|j| j.run != run);
                 self.artifacts.remove(&run);
+                self.concurrency.remove(&run);
                 Some((204, json!({})))
             }
             ("GET", ["environments"]) => {

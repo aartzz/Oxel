@@ -21,7 +21,9 @@ use render::{
     html::{Block, Image, Inline, Span, Style, parse},
 };
 use store::{ItemState, OutboxEntry, OutboxState, Store};
-use sync::{Action, Edit, Remark, Suggestion, Verdict, agents, attachments::attachments, editing, wants};
+use sync::{
+    Action, Edit, Remark, Suggestion, Verdict, actions::RunChange, agents, attachments::attachments, editing, wants,
+};
 use ui::Octicon;
 
 /// Which conversation, and as whom.
@@ -161,6 +163,8 @@ pub struct LineThread {
 }
 
 pub struct Check {
+    /// Check run id when this check can be asked to run again (completed, not from GitHub Actions).
+    pub rerequest_id: Option<u64>,
     pub name: String,
     pub outcome: Outcome,
     /// What the service says about it.
@@ -838,10 +842,16 @@ impl Model {
             post.mine = names.map(|(name, ..)| *name).collect();
         }
         for entry in store.outbox(Some(account)).unwrap_or_default() {
-            if let Ok(Action::Edit { repo: r, number: n, edit }) = serde_json::from_str(&entry.action)
-                && (&r, n) == (repo, number)
-            {
-                loader.waiting(entry, edit, me);
+            match serde_json::from_str(&entry.action) {
+                Ok(Action::Edit { repo: r, number: n, edit }) if (&r, n) == (repo, number) => {
+                    loader.waiting(entry, edit, me);
+                }
+                Ok(Action::Run { repo: r, change: RunChange::RerequestCheck { sha, .. } })
+                    if r == *repo && sha == loader.model.sha() && entry.state == OutboxState::Failed =>
+                {
+                    loader.model.refused.push(entry);
+                }
+                _ => {}
             }
         }
         loader.model
@@ -1006,6 +1016,7 @@ fn checks(store: &Store, account: u64, repo: &str, sha: &str) -> Vec<Check> {
         .check_runs
         .into_iter()
         .map(|run| Check {
+            rerequest_id: super::checks::rerequest_id(&run),
             outcome: Outcome::of_run(&run.status, run.conclusion.as_deref()),
             detail: run.output.title.unwrap_or_default(),
             url: run.html_url.or(run.details_url),
@@ -1015,6 +1026,7 @@ fn checks(store: &Store, account: u64, repo: &str, sha: &str) -> Vec<Check> {
         })
         .collect();
     checks.extend(status.statuses.into_iter().map(|s| Check {
+        rerequest_id: None,
         outcome: Outcome::of_status(&s.state),
         detail: s.description.unwrap_or_default(),
         url: s.target_url,

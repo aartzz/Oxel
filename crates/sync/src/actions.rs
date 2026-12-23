@@ -98,6 +98,15 @@ pub fn pending_deployments(repo: &str, run: u64) -> Want {
     Want::One(format!("/repos/{repo}/actions/runs/{run}/pending_deployments"))
 }
 
+pub fn concurrency_groups(repo: &str, run: u64) -> Want {
+    Want::One(format!("/repos/{repo}/actions/runs/{run}/concurrency_groups"))
+}
+
+pub fn concurrency_group(repo: &str, group: &str, ahead_of_run: u64) -> Want {
+    let name = encode(group).replace('+', "%20");
+    Want::One(format!("/repos/{repo}/actions/concurrency_groups/{name}?ahead_of_run={ahead_of_run}"))
+}
+
 pub fn environments(repo: &str) -> Want {
     Want::One(format!("/repos/{repo}/environments?per_page=100"))
 }
@@ -151,6 +160,11 @@ pub enum RunChange {
         workflow: String,
         on: bool,
     },
+    /// Asks a check's app to run it again.
+    RerequestCheck {
+        check_run: u64,
+        sha: String,
+    },
 }
 
 impl RunChange {
@@ -197,7 +211,7 @@ impl RunChange {
                     }
                 }
             }),
-            Self::Cancel { .. } | Self::Approve { .. } | Self::Start { .. } => Ok(()),
+            Self::RerequestCheck { .. } | Self::Cancel { .. } | Self::Approve { .. } | Self::Start { .. } => Ok(()),
         }
     }
 
@@ -238,6 +252,9 @@ impl RunChange {
                 let what = if *on { "enable" } else { "disable" };
                 client.write(Method::PUT, &format!("{at}/workflows/{}/{what}", encode_path(workflow)), None).map(drop)
             }
+            Self::RerequestCheck { check_run, .. } => {
+                post(format!("/repos/{repo}/check-runs/{check_run}/rerequest"), None)
+            }
         }
     }
 
@@ -250,6 +267,7 @@ impl RunChange {
                 | Self::DeleteRun { .. }
                 | Self::DeleteCache { .. }
                 | Self::Enable { .. }
+                | Self::RerequestCheck { .. }
         )
     }
 
@@ -270,6 +288,13 @@ impl RunChange {
             Self::DeleteRun { .. } => vec![],
             // The new run takes a moment to appear. The list looks for it.
             Self::Start { .. } => vec![],
+            Self::RerequestCheck { sha, .. } => {
+                if sha.is_empty() {
+                    vec![]
+                } else {
+                    vec![crate::wants::check_runs(repo, sha)]
+                }
+            }
         }
     }
 }
@@ -318,6 +343,10 @@ mod tests {
             Want::One(
                 "/repos/o/r/actions/workflows/ci.yml/runs?per_page=30&page=1&branch=feat%2Fa+b&status=failure".into()
             )
+        );
+        assert_eq!(
+            concurrency_group("o/r", "deploy/prod west", 9005),
+            Want::One("/repos/o/r/actions/concurrency_groups/deploy%2Fprod%20west?ahead_of_run=9005".into())
         );
     }
 }

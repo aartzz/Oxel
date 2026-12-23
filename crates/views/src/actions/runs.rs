@@ -7,7 +7,8 @@ use std::{
 
 use github::{
     actions::{
-        Environments, Input as Asked, InputKind, Workflow, WorkflowRun, WorkflowRuns, Workflows, dispatch_inputs,
+        Environments, Input as Asked, InputKind, InputValues, Workflow, WorkflowRun, WorkflowRuns, Workflows,
+        dispatch_inputs,
     },
     editing::Branch,
     models::Repository,
@@ -25,7 +26,7 @@ use ui::{
     Octicon, PopupMenuItem, Scrollbar, Small, Spinner, Switch, WindowExt, color, octicon, time,
 };
 
-use super::{Find, Leave, Next, OpenRun, Previous, Refresh, filter, later, look, refusals, refused, seconds};
+use super::{Find, Leave, Next, OpenRun, Previous, Refresh, earlier, filter, later, look, refusals, refused, seconds};
 use crate::{
     Page, Route,
     bits::{EMPTY_LIST, heading, hstack, leads_to, list_box, row_height, side_column, strong, tag, vstack},
@@ -67,6 +68,9 @@ struct Form {
     branch: String,
     /// `None` while the workflow file is on its way.
     fields: Option<Result<Vec<Field>, String>>,
+    /// Inputs from an earlier start, waiting for the workflow file to load.
+    pending: Option<InputValues>,
+    earlier: Vec<earlier::Earlier>,
     missing: Option<String>,
 }
 
@@ -357,12 +361,26 @@ impl ActionsPage {
     fn toggle_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.form.take().is_none() {
             let branch = self.repo_info.as_ref().map(|r| r.default_branch.clone()).unwrap_or_default();
-            self.form = Some(Form { branch, fields: None, missing: None });
+            let earlier = earlier::list(&hub(cx).read(cx).store, self.account, &self.repo, &self.workflow);
+            self.form = Some(Form { branch, fields: None, pending: None, earlier, missing: None });
             self.ask_file(cx);
             self.want(wants::environments(&self.repo), 300, cx);
             self.fill_form(window, cx);
         }
         cx.notify();
+    }
+
+    fn apply_earlier(&mut self, entry: earlier::Earlier, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else { return };
+        let changed = form.branch != entry.branch;
+        form.missing = None;
+        form.pending = Some(entry.inputs);
+        if changed {
+            form.branch = entry.branch;
+            form.fields = None;
+            self.ask_file(cx);
+        }
+        self.fill_form(window, cx);
     }
 
     fn ask_file(&mut self, cx: &mut Context<Self>) {
@@ -394,33 +412,42 @@ impl ActionsPage {
             },
         };
         let Some(form) = &mut self.form else { return };
+        let pending = form.pending.take();
         let old = match form.fields.take() {
-            Some(Ok(fields)) => fields,
+            Some(Ok(fields)) if pending.is_none() => fields,
             _ => vec![],
         };
         let mut old: Vec<Option<Field>> = old.into_iter().map(Some).collect();
-        form.fields = Some(asked.map(|asked| {
-            let field = |mut asked: Asked| {
-                if asked.kind == InputKind::Environment && !environments.is_empty() {
-                    asked.kind = InputKind::Choice(environments.clone());
-                    if asked.default.is_empty() {
-                        asked.default = environments[0].clone();
+        form.fields = Some(asked.map(|mut asked| {
+            for input in &mut asked {
+                if input.kind == InputKind::Environment && !environments.is_empty() {
+                    input.kind = InputKind::Choice(environments.clone());
+                    if input.default.is_empty() {
+                        input.default = environments[0].clone();
                     }
                 }
-                if let Some(same) = old.iter_mut().find(|f| f.as_ref().is_some_and(|f| f.asked == asked)) {
-                    return same.take().expect("just found");
-                }
-                let value = match &asked.kind {
-                    InputKind::Switch => Value::Switch(asked.default == "true"),
-                    InputKind::Choice(_) => Value::Choice(asked.default.clone()),
-                    InputKind::Text | InputKind::Number | InputKind::Environment => {
-                        let text = asked.default.clone();
-                        Value::Text(cx.new(|cx| InputState::new(window, cx).default_value(text)))
-                    }
-                };
-                Field { asked, value }
+            }
+            let values: Vec<String> = match pending {
+                Some(saved) => earlier::merge(&asked, &saved),
+                None => asked.iter().map(|a| a.default.clone()).collect(),
             };
-            asked.into_iter().map(field).collect()
+            asked
+                .into_iter()
+                .zip(values)
+                .map(|(asked, initial)| {
+                    if let Some(same) = old.iter_mut().find(|f| f.as_ref().is_some_and(|f| f.asked == asked)) {
+                        return same.take().expect("just found");
+                    }
+                    let value = match &asked.kind {
+                        InputKind::Switch => Value::Switch(initial == "true"),
+                        InputKind::Choice(_) => Value::Choice(initial),
+                        InputKind::Text | InputKind::Number | InputKind::Environment => {
+                            Value::Text(cx.new(|cx| InputState::new(window, cx).default_value(initial)))
+                        }
+                    };
+                    Field { asked, value }
+                })
+                .collect()
         }));
         cx.notify();
     }
@@ -452,7 +479,10 @@ impl ActionsPage {
             }
             inputs.insert(name.clone(), value);
         }
-        let change = RunChange::Start { workflow: self.workflow.clone(), branch: form.branch.clone(), inputs };
+        let branch = form.branch.clone();
+        let store = hub(cx).read(cx).store.clone();
+        earlier::save(&store, self.account, &self.repo, &self.workflow, branch.clone(), &inputs, time::now());
+        let change = RunChange::Start { workflow: self.workflow.clone(), branch, inputs };
         self.form = None;
         self.eager_until = Some(Instant::now() + Duration::from_secs(45));
         self.tick = None;
@@ -541,6 +571,7 @@ impl ActionsPage {
                         if let Some(form) = this.form.as_mut().filter(|f| f.branch != *branch) {
                             form.branch = branch.clone();
                             form.fields = None;
+                            form.pending = None;
                             this.ask_file(cx);
                             this.fill_form(window, cx);
                         }
@@ -599,6 +630,14 @@ impl ActionsPage {
             .flex_col()
             .gap(px(2.))
             .child(heading("Actions").px(px(8.)).pb(px(8.)))
+            .when(self.can_write(), |d| {
+                d.child(Button::new("new-workflow").label("New workflow").w_full().mb(px(8.)).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let (account, route) = (this.account, Route::NewWorkflow(this.repo.clone()));
+                        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, false, cx));
+                    },
+                )))
+            })
             .child(all)
             .children(each)
             .child(div().h(px(1.)).flex_none().mx(px(8.)).my(px(8.)).bg(color(p.border_muted)))
@@ -861,6 +900,21 @@ impl ActionsPage {
             Some(Err(why)) => div().text_color(color(p.fg_danger)).child(why.clone()).into_any_element(),
             Some(Ok(fields)) => vstack(12.).children(fields.iter().enumerate().map(field)).into_any_element(),
         };
+        let earlier_menu = (!form.earlier.is_empty()).then(|| {
+            let (view, saved, now) = (cx.weak_entity(), form.earlier.clone(), time::now());
+            Button::new("form-earlier").small().ghost().label("Earlier inputs").dropdown_caret(true).dropdown_menu(
+                move |mut menu, _, _| {
+                    for entry in &saved {
+                        let (view, pick) = (view.clone(), entry.clone());
+                        let label = earlier::line(entry, now);
+                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| this.apply_earlier(pick.clone(), window, cx));
+                        }));
+                    }
+                    menu
+                },
+            )
+        });
         vstack(12.)
             .id("run-form")
             .occlude()
@@ -875,7 +929,14 @@ impl ActionsPage {
             .shadow_lg()
             .child(
                 vstack(4.)
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Use workflow from"))
+                    .child(
+                        hstack(8.)
+                            .child(
+                                div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Use workflow from"),
+                            )
+                            .child(div().flex_1())
+                            .children(earlier_menu),
+                    )
                     .child(
                         hstack(0.).child(
                             Button::new("form-branch")

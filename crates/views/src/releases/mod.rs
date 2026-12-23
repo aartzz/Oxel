@@ -1,7 +1,7 @@
 //! Releases: the list, one of them with its files, and the form that writes them.
 
 mod edit;
-mod files;
+pub(crate) mod files;
 mod list;
 
 pub use edit::EditReleasePage;

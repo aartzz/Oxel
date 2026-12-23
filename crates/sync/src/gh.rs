@@ -288,6 +288,9 @@ impl Way for Detour {
     }
 
     fn stream_file(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError> {
+        if path.contains("/actions/artifacts/") {
+            return self.stream(path, each);
+        }
         self.direct.stream_file(path, each)
     }
 

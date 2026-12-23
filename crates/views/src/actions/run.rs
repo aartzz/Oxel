@@ -2,17 +2,20 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
 use github::{
-    actions::{Annotation, Artifact, Artifacts, Job, Jobs, PendingDeployment, WorkflowRun},
+    actions::{
+        Annotation, Artifact, Artifacts, ConcurrencyGroup, ConcurrencyGroups, Job, Jobs, PendingDeployment,
+        WorkflowRun, WorkflowRuns,
+    },
     models::Repository,
     run_graph::{self, Graph},
 };
 use gpui_kit::{prelude::*, *};
 use store::{Change, OutboxEntry, Store};
+use sync::transfers::{Direction, Stage, Wanted};
 use sync::{
     Action, Priority, Want,
     actions::{self as wants, RunChange},
@@ -25,7 +28,7 @@ use ui::{
 };
 
 use super::{
-    Find, Leave, Next, Previous, Refresh,
+    Find, Leave, Next, Previous, Refresh, compare_runs,
     failures::{self, FirstError},
     graph, later,
     log::Log,
@@ -36,6 +39,7 @@ use super::{
     tries::Tries,
     watched::{self, WatchedRun},
 };
+use crate::releases::files::{download_state, origin, trouble};
 use crate::{
     Page, Route,
     bits::{counter, hstack, icon_button, leads_to, person, strong, vstack},
@@ -52,12 +56,6 @@ const REMARKS: usize = 100;
 /// Failed jobs whose first error is shown on the summary. Each needs its whole log.
 const ERRORS: usize = 3;
 
-enum Download {
-    Running,
-    Done(PathBuf),
-    Failed(String),
-}
-
 pub struct RunPage {
     account: u64,
     repo: String,
@@ -69,6 +67,7 @@ pub struct RunPage {
     keys: HashSet<String>,
     repo_info: Option<Repository>,
     run: Option<WorkflowRun>,
+    previous_run: Option<u64>,
     /// How many attempts there are.
     attempts: u64,
     jobs: Vec<Job>,
@@ -77,10 +76,11 @@ pub struct RunPage {
     remarks: Vec<(String, Annotation)>,
     artifacts: Vec<Artifact>,
     pending: Vec<PendingDeployment>,
+    concurrency: Vec<ConcurrencyGroup>,
+    blocker: Option<Blocker>,
     /// Why jobs failed, by their id. `None` while the log is read, or if it says nothing.
     errors: HashMap<u64, Option<FirstError>>,
     comment: Entity<InputState>,
-    downloads: HashMap<u64, Download>,
     refused: Vec<(OutboxEntry, RunChange)>,
     /// When the user asked to cancel. The run takes a while to stop.
     cancelling: bool,
@@ -106,15 +106,65 @@ fn saved_jobs(store: &Store, account: u64, key: &str) -> Vec<Job> {
     jobs
 }
 
-/// A name in the Downloads folder that isn't taken.
-fn free_name(folder: PathBuf, name: &str) -> PathBuf {
-    let name = name.replace(['/', ':', '\0'], "-");
-    let name = name.trim_start_matches('.');
-    let first = folder.join(format!("{name}.zip"));
-    if !first.exists() {
-        return first;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Blocker {
+    group: String,
+    run_id: u64,
+    run_number: Option<u64>,
+}
+
+fn is_waiting(run: &WorkflowRun) -> bool {
+    matches!(run.status.as_str(), "queued" | "pending" | "waiting")
+}
+
+/// The run holding one concurrency group ahead of `run_id`, if any.
+fn group_blocker(group: &ConcurrencyGroup, run_id: u64) -> Option<Blocker> {
+    if group.group_name.is_empty() {
+        return None;
     }
-    (2..).map(|n| folder.join(format!("{name} {n}.zip"))).find(|p| !p.exists()).unwrap_or(first)
+    let member = group
+        .group_members
+        .iter()
+        .filter(|m| m.run_id.is_some_and(|id| id != run_id))
+        .min_by_key(|m| (m.status != "in_progress", m.position.unwrap_or(u64::MAX)))?;
+    Some(Blocker { group: group.group_name.clone(), run_id: member.run_id?, run_number: member.run_number })
+}
+
+/// Whether this group lists no other run yet, and `run_id` may be waiting behind one.
+fn needs_group_lookup(group: &ConcurrencyGroup, run_id: u64) -> bool {
+    if group.group_name.is_empty() || group_blocker(group, run_id).is_some() {
+        return false;
+    }
+    match group.group_members.iter().find(|m| m.run_id == Some(run_id)) {
+        Some(mine) => mine.position.is_none_or(|p| p > 0),
+        None => true,
+    }
+}
+
+/// The run holding a concurrency group ahead of `run_id`, checking the run's list first and
+/// any follow-up group answers second.
+fn find_blocker(groups: &[ConcurrencyGroup], extra: &[ConcurrencyGroup], run_id: u64) -> Option<Blocker> {
+    groups.iter().find_map(|g| group_blocker(g, run_id)).or_else(|| extra.iter().find_map(|g| group_blocker(g, run_id)))
+}
+
+/// Finds a run's number in pages that are already in the store.
+fn saved_run_number(store: &Store, account: u64, repo: &str, run_id: u64) -> Option<u64> {
+    if let Some(run) = store.page_as::<WorkflowRun>(account, &wants::run(repo, run_id, None).key()).ok().flatten()
+        && run.run_number > 0
+    {
+        return Some(run.run_number);
+    }
+    let pages = store.pages_under(account, &format!("/repos/{repo}/actions/")).ok()?;
+    for entry in pages {
+        if !entry.key.contains("/runs?") {
+            continue;
+        }
+        let Ok(list) = serde_json::from_str::<WorkflowRuns>(&entry.page.body) else { continue };
+        if let Some(run) = list.workflow_runs.iter().find(|r| r.id == run_id && r.run_number > 0) {
+            return Some(run.run_number);
+        }
+    }
+    None
 }
 
 impl RunPage {
@@ -130,7 +180,7 @@ impl RunPage {
         cx.subscribe(&hub(cx).clone(), |this, _, change: &Change, cx| match change {
             Change::Page(account, key) if *account == this.account && this.keys.contains(key) => this.reload(cx),
             Change::Outbox(account) if *account == this.account => this.reload(cx),
-            Change::Image(_) => cx.notify(),
+            Change::Image(_) | Change::Transfers => cx.notify(),
             _ => {}
         })
         .detach();
@@ -152,15 +202,17 @@ impl RunPage {
             keys: HashSet::new(),
             repo_info: None,
             run: None,
+            previous_run: None,
             attempts: 1,
             jobs: vec![],
             graph: None,
             remarks: vec![],
             artifacts: vec![],
             pending: vec![],
+            concurrency: vec![],
+            blocker: None,
             errors: HashMap::new(),
             comment: cx.new(|cx| InputState::new(window, cx).placeholder("Leave a comment (optional)")),
-            downloads: HashMap::new(),
             refused: vec![],
             cancelling: false,
             log,
@@ -184,6 +236,18 @@ impl RunPage {
         self.want(code::repository(&self.repo), FRESH, cx);
         self.want(wants::artifacts(&self.repo, self.id), max_age, cx);
         self.want(wants::pending_deployments(&self.repo, self.id), max_age, cx);
+        if self.attempt.is_none() && self.run.as_ref().is_some_and(is_waiting) {
+            self.want(wants::concurrency_groups(&self.repo, self.id), max_age, cx);
+            let names: Vec<String> = self
+                .concurrency
+                .iter()
+                .filter(|g| needs_group_lookup(g, self.id))
+                .map(|g| g.group_name.clone())
+                .collect();
+            for name in names {
+                self.want(wants::concurrency_group(&self.repo, &name, self.id), max_age, cx);
+            }
+        }
         self.want(wants::jobs(&self.repo, self.id, self.attempt), max_age, cx);
         self.want(wants::run(&self.repo, self.id, None), max_age, cx);
         if self.attempt.is_some() {
@@ -319,6 +383,14 @@ impl RunPage {
         if self.run.as_ref().is_some_and(WorkflowRun::is_done) {
             self.cancelling = false;
         }
+        if let Some(run) = self.run.as_ref() {
+            let list = compare_runs::previous_run_want(&repo, run);
+            if let Some(runs) = store.page_as::<WorkflowRuns>(account, &list.key()).ok().flatten() {
+                self.previous_run = compare_runs::previous_run_id(&runs, self.id);
+            } else if !self.keys.contains(&list.key()) {
+                self.want(list, 300, cx);
+            }
+        }
         let jobs = saved_jobs(&store, account, &wants::jobs(&repo, self.id, self.attempt).key());
         if !jobs.is_empty() {
             self.jobs = jobs;
@@ -332,6 +404,42 @@ impl RunPage {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let groups_want = wants::concurrency_groups(&repo, self.id);
+        self.concurrency = store
+            .page_as::<ConcurrencyGroups>(account, &groups_want.key())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .concurrency_groups;
+        let mut extra = vec![];
+        if self.attempt.is_none() && self.run.as_ref().is_some_and(is_waiting) {
+            if !self.keys.contains(&groups_want.key()) {
+                self.want(groups_want, 4, cx);
+            }
+            let names: Vec<String> = self
+                .concurrency
+                .iter()
+                .filter(|g| needs_group_lookup(g, self.id))
+                .map(|g| g.group_name.clone())
+                .collect();
+            for name in names {
+                let want = wants::concurrency_group(&repo, &name, self.id);
+                if let Some(mut detail) = store.page_as::<ConcurrencyGroup>(account, &want.key()).ok().flatten() {
+                    if detail.group_name.is_empty() {
+                        detail.group_name = name;
+                    }
+                    extra.push(detail);
+                } else if !self.keys.contains(&want.key()) {
+                    self.want(want, 4, cx);
+                }
+            }
+        }
+        self.blocker = find_blocker(&self.concurrency, &extra, self.id).map(|mut b| {
+            if b.run_number.is_none() {
+                b.run_number = saved_run_number(&store, account, &repo, b.run_id);
+            }
+            b
+        });
         self.ask_about_jobs(cx);
         self.remarks = self
             .jobs
@@ -358,7 +466,10 @@ impl RunPage {
             | RunChange::Review { run: id, .. }
             | RunChange::DeleteRun { run: id }
             | RunChange::DeleteArtifact { run: id, .. } => *id == run,
-            RunChange::Start { .. } | RunChange::Enable { .. } | RunChange::DeleteCache { .. } => false,
+            RunChange::Start { .. }
+            | RunChange::Enable { .. }
+            | RunChange::DeleteCache { .. }
+            | RunChange::RerequestCheck { .. } => false,
         });
         if self.refused.iter().any(|(_, change)| matches!(change, RunChange::Cancel { .. })) {
             self.cancelling = false;
@@ -639,21 +750,9 @@ impl RunPage {
         });
     }
 
-    fn download(&mut self, artifact: &Artifact, cx: &mut Context<Self>) {
-        let Some(home) = std::env::home_dir() else { return };
-        let to = free_name(home.join("Downloads"), &artifact.name);
-        let answer = hub(cx).read(cx).engine.download_artifact(self.account, &self.repo, artifact.id, to);
-        let id = artifact.id;
-        self.downloads.insert(id, Download::Running);
-        cx.spawn(async move |this, cx| {
-            let result = answer.recv().await.unwrap_or_else(|_| Err("the download stopped".into()));
-            let _ = this.update(cx, |this, cx| {
-                this.downloads.insert(id, result.map_or_else(Download::Failed, Download::Done));
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+    fn download(&self, artifact: &Artifact, cx: &App) {
+        let wanted = Wanted::artifact(&self.repo, self.id, artifact);
+        hub(cx).read(cx).engine.download(self.account, wanted);
     }
 
     // Drawing
@@ -763,6 +862,25 @@ impl RunPage {
                 .tooltip(|w, cx| Tooltip::new("Delete run").build(w, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.delete_run(window, cx)))
         });
+        let more = {
+            let (account, repo, before, after) = (self.account, self.repo.clone(), self.previous_run, self.id);
+            Button::new("run-more")
+                .small()
+                .ghost()
+                .icon(Octicon::KebabHorizontal)
+                .accessibility_label("More")
+                .dropdown_menu(move |menu, _, _| {
+                    let repo = repo.clone();
+                    menu.item(PopupMenuItem::new("Compare with the run before").disabled(before.is_none()).on_click(
+                        move |_, _, cx| {
+                            if let Some(before) = before {
+                                let route = Route::CompareRuns { repo: repo.clone(), before, after };
+                                hub(cx).clone().update(cx, |h, cx| h.open(account, route, false, cx));
+                            }
+                        },
+                    ))
+                })
+        };
         let web = run.html_url.clone();
         vstack(4.)
             .flex_none()
@@ -803,6 +921,7 @@ impl RunPage {
                     .children(rerun)
                     .children(cancel)
                     .children(delete)
+                    .child(more)
                     .child(
                         icon_button("run-web", Octicon::LinkExternal, "Open in browser", p)
                             .tooltip(|w, cx| Tooltip::new("Open in browser").build(w, cx))
@@ -1014,8 +1133,42 @@ impl RunPage {
         )
     }
 
+    fn concurrency_notice(&self, run: &WorkflowRun, cx: &App) -> Option<AnyElement> {
+        if self.attempt.is_some() || !is_waiting(run) {
+            return None;
+        }
+        let blocker = self.blocker.as_ref()?;
+        let p = cx.palette();
+        let route = Route::Run { repo: self.repo.clone(), id: blocker.run_id, attempt: None, job: None };
+        let label = match blocker.run_number {
+            Some(n) => format!("run #{n}"),
+            None => "another run".to_string(),
+        };
+        let link = self.link("concurrency-run", label, route, cx);
+        Some(
+            hstack(8.)
+                .flex_none()
+                .px(px(16.))
+                .py(px(10.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(p.border_attention_muted))
+                .bg(color(p.bg_attention_muted))
+                .child(octicon(Octicon::Clock, p.fg_attention))
+                .child(
+                    hstack(4.)
+                        .flex_wrap()
+                        .child("Waits for")
+                        .child(link)
+                        .child(format!("in the group {}", blocker.group)),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn job_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = cx.palette();
+        let has_group = self.attempt.is_none() && self.blocker.is_some();
         let row =
             |(i, job): (usize, &Job)| {
                 let (icon, tint, state) = look(&job.status, job.conclusion.as_deref(), p);
@@ -1025,7 +1178,16 @@ impl RunPage {
                     None => s.status == "in_progress",
                     _ => false,
                 });
-                let detail = step.map_or(state.to_string(), |s| s.name.clone());
+                let detail = step.map_or_else(
+                    || {
+                        if job.status == "queued" && !has_group && !job.labels.is_empty() {
+                            format!("Waits for a runner: {}", job.labels.join(", "))
+                        } else {
+                            state.to_string()
+                        }
+                    },
+                    |s| s.name.clone(),
+                );
                 let took = seconds(job.started_at.as_deref(), job.completed_at.as_deref(), job.is_done())
                     .filter(|_| job.status != "queued" && job.conclusion.as_deref() != Some("skipped"));
                 let id = job.id;
@@ -1090,47 +1252,50 @@ impl RunPage {
     }
 
     fn artifact_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let transfers = hub(cx).read(cx).engine.transfers();
         let p = cx.palette();
         let writable = self.can_write();
-        let row =
-            |(i, artifact): (usize, &Artifact)| {
-                let (get, delete, id) = (artifact.clone(), artifact.clone(), artifact.id);
-                let state: AnyElement = match self.downloads.get(&id) {
-                    _ if artifact.expired => div().text_color(color(p.fg_muted)).child("Expired").into_any_element(),
-                    Some(Download::Running) => Spinner::new().small().into_any_element(),
-                    Some(Download::Done(path)) => {
-                        let path = path.clone();
-                        Button::new(("artifact-show", id))
-                            .small()
-                            .label("Show in Finder")
-                            .on_click(move |_, _, cx| cx.reveal_path(&path))
-                            .into_any_element()
-                    }
-                    other => hstack(8.)
-                        .child(leads_to(
-                            icon_button(("artifact-look", id), Octicon::Eye, "Look inside", p)
-                                .tooltip(|w, cx| Tooltip::new("Look inside").build(w, cx)),
-                            self.account,
-                            Route::Artifact { repo: self.repo.clone(), run: self.id, id },
-                        ))
-                        .children(match other {
-                            Some(Download::Failed(why)) => {
-                                Some(div().text_size(px(12.)).text_color(color(p.fg_danger)).child(why.clone()))
-                            }
-                            _ => None,
-                        })
-                        .child(
-                            icon_button(("artifact-get", id), Octicon::Download, "Download", p)
-                                .tooltip(|w, cx| Tooltip::new("Save to Downloads").build(w, cx))
-                                .on_click(cx.listener(move |this, _, _, cx| this.download(&get, cx))),
-                        )
-                        .into_any_element(),
-                };
-                let kept = artifact.expires_at.as_deref().and_then(time::day);
+        let row = |(i, artifact): (usize, &Artifact)| {
+            let (get, delete, id) = (artifact.clone(), artifact.clone(), artifact.id);
+            let path = Wanted::artifact(&self.repo, self.id, artifact).path;
+            let transfer = transfers.iter().rfind(|t| {
+                t.account == self.account && matches!(&t.way, Direction::Down { path: from, .. } if *from == path)
+            });
+            let look = leads_to(
+                icon_button(("artifact-look", id), Octicon::Eye, "Look inside", p)
+                    .tooltip(|w, cx| Tooltip::new("Look inside").build(w, cx)),
+                self.account,
+                Route::Artifact { repo: self.repo.clone(), run: self.id, id },
+            );
+            // Only gh can check signatures.
+            let verify = transfer
+                .filter(|t| matches!(t.stage, Stage::Done { .. }) && t.origin.is_none())
+                .filter(|_| matches!(hub(cx).read(cx).engine.gh_for(self.account), Some(Ok(()))))
+                .map(|t| {
+                    let id = t.id;
+                    Button::new(("artifact-verify", id))
+                        .small()
+                        .label("Verify")
+                        .tooltip("Ask gh which workflow built it")
+                        .on_click(move |_, _, cx| hub(cx).read(cx).engine.verify(id))
+                });
+            let state = match transfer {
+                _ if artifact.expired => hstack(8.).text_color(color(p.fg_muted)).child("Expired"),
+                Some(transfer) => hstack(8.).child(look).children(verify).child(download_state(transfer, cx)),
+                None => hstack(8.).child(look).child(
+                    icon_button(("artifact-get", id), Octicon::Download, "Download", p)
+                        .tooltip(|w, cx| Tooltip::new("Save to Downloads").build(w, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.download(&get, cx))),
+                ),
+            };
+            let below = div()
+                .children(transfer.and_then(|t| trouble(t, cx)))
+                .children(transfer.and_then(|t| origin(self.account, t, cx)));
+            let kept = artifact.expires_at.as_deref().and_then(time::day);
+            let row =
                 hstack(10.)
                     .h(px(44.))
                     .px(px(16.))
-                    .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
                     .child(octicon(Octicon::Package, p.fg_muted))
                     .child(div().flex_1().min_w_0().truncate().child(artifact.name.clone()))
                     .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(match kept {
@@ -1144,15 +1309,20 @@ impl RunPage {
                         d.child(icon_button(("artifact-delete", id), Octicon::Trash, "Delete artifact", p).on_click(
                             cx.listener(move |this, _, window, cx| this.delete_artifact(&delete, window, cx)),
                         ))
-                    })
-                    .into_any_element()
-            };
+                    });
+            vstack(0.)
+                .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
+                .child(row)
+                .child(below)
+                .into_any_element()
+        };
         self.artifacts.iter().enumerate().map(row).collect()
     }
 
     fn summary(&self, run: &WorkflowRun, cx: &mut Context<Self>) -> AnyElement {
         let mut parts = vec![self.facts(run, cx).into_any_element()];
         parts.extend(self.waiting(cx));
+        parts.extend(self.concurrency_notice(run, cx));
         let errors = self.error_rows(cx);
         if !errors.is_empty() {
             parts.push(self.card("What went wrong first".into(), None, cx).children(errors).into_any_element());
@@ -1210,10 +1380,11 @@ impl RunPage {
         let (icon, tint, state) = look(&job.status, job.conclusion.as_deref(), p);
         let took = seconds(job.started_at.as_deref(), job.completed_at.as_deref(), job.is_done()).map(time::took);
         let when = job.completed_at.as_deref().map(|at| time::ago(at, time::now()));
+        let has_group = self.attempt.is_none() && self.blocker.is_some();
         let about = match (&when, &took) {
-            _ if job.status == "queued" => match job.labels.join(", ") {
-                labels if labels.is_empty() => "Waiting for a runner".to_string(),
-                labels => format!("Waiting for a runner with {labels}"),
+            _ if job.status == "queued" && !has_group => match job.labels.join(", ") {
+                labels if labels.is_empty() => "Waits for a runner".to_string(),
+                labels => format!("Waits for a runner: {labels}"),
             },
             (Some(when), Some(took)) => format!("{state} {when} in {took}"),
             (_, Some(took)) => format!("{state} for {took}"),
@@ -1368,14 +1539,74 @@ mod tests {
     use super::*;
 
     #[test]
-    fn downloads_never_replace_a_file_or_leave_the_folder() {
-        let dir = std::env::temp_dir().join(format!("oxel-names-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(free_name(dir.clone(), "app"), dir.join("app.zip"));
-        std::fs::write(dir.join("app.zip"), "").unwrap();
-        std::fs::write(dir.join("app 2.zip"), "").unwrap();
-        assert_eq!(free_name(dir.clone(), "app"), dir.join("app 3.zip"));
-        assert_eq!(free_name(dir.clone(), "../../x:y"), dir.join("-..-x-y.zip"));
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn finds_the_run_holding_a_group() {
+        let member = |run_id, run_number, status: &str, position| github::actions::ConcurrencyMember {
+            run_id: Some(run_id),
+            run_number,
+            status: status.into(),
+            position,
+            ..Default::default()
+        };
+        // Shape 1: the run's concurrency_groups response already includes the holder.
+        let direct = vec![ConcurrencyGroup {
+            group_name: "deploy-production".into(),
+            group_url: None,
+            group_members: vec![
+                member(9005, Some(5), "pending", Some(2)),
+                member(9002, Some(41), "in_progress", Some(0)),
+                member(9004, Some(40), "pending", Some(1)),
+            ],
+        }];
+        assert!(!needs_group_lookup(&direct[0], 9005));
+        assert_eq!(
+            find_blocker(&direct, &[], 9005),
+            Some(Blocker { group: "deploy-production".into(), run_id: 9002, run_number: Some(41) })
+        );
+        assert_eq!(find_blocker(&[], &[], 9005), None);
+
+        // Shape 2: the first response lists only the asked run, and the follow-up lists the holder.
+        let only_self_waiting = vec![ConcurrencyGroup {
+            group_name: "deploy/prod west".into(),
+            group_url: None,
+            group_members: vec![member(9005, None, "pending", Some(1))],
+        }];
+        assert!(needs_group_lookup(&only_self_waiting[0], 9005));
+        let only_self_front = ConcurrencyGroup {
+            group_name: "deploy/prod west".into(),
+            group_url: None,
+            group_members: vec![member(9005, None, "pending", Some(0))],
+        };
+        assert!(!needs_group_lookup(&only_self_front, 9005));
+        let only_self_unknown_pos = ConcurrencyGroup {
+            group_name: "deploy/prod west".into(),
+            group_url: None,
+            group_members: vec![member(9005, None, "pending", None)],
+        };
+        assert!(needs_group_lookup(&only_self_unknown_pos, 9005));
+        let follow_up = vec![ConcurrencyGroup {
+            group_name: "deploy/prod west".into(),
+            group_url: None,
+            group_members: vec![member(9002, None, "in_progress", Some(0)), member(9005, None, "pending", Some(1))],
+        }];
+        assert_eq!(find_blocker(&only_self_waiting, &[], 9005), None);
+        assert_eq!(
+            find_blocker(&only_self_waiting, &follow_up, 9005),
+            Some(Blocker { group: "deploy/prod west".into(), run_id: 9002, run_number: None })
+        );
+    }
+
+    #[test]
+    fn looks_up_missing_run_number_in_store() {
+        let dir = std::env::temp_dir().join(format!("oxel-blocker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir.join("cache.db")).unwrap();
+        store.save_account(&github::models::User { id: 1, ..Default::default() }).unwrap();
+        assert_eq!(saved_run_number(&store, 1, "acme/rocket", 9002), None);
+        let list_key = wants::runs("acme/rocket", &wants::RunFilter::default(), 1).key();
+        store
+            .save_page(1, &list_key, r#"{"total_count":1,"workflow_runs":[{"id":9002,"run_number":41}]}"#, None, None)
+            .unwrap();
+        assert_eq!(saved_run_number(&store, 1, "acme/rocket", 9002), Some(41));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
