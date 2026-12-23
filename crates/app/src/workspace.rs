@@ -6,7 +6,10 @@ use gpui_kit::{component::TitleBar, prelude::*, *};
 use serde::{Deserialize, Serialize};
 use store::Change;
 use sync::Health;
-use ui::{ActiveLook, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, RecentImages, Tooltip, color, octicon};
+use ui::{
+    ActiveLook, ButtonVariants, Disableable, DropdownMenu, Octicon, PopupMenuItem, RecentImages, Sizable, Tooltip,
+    color, octicon,
+};
 use views::{
     AnyPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, InboxView,
     NewIssuePage, NewPullPage, Open, Page, Place, ReleasesPage, Route, SearchView, SettingsChanged, SettingsPage,
@@ -25,6 +28,8 @@ gpui_kit::actions!(
         CloseTab,
         NextTab,
         PreviousTab,
+        Back,
+        Forward,
         GoToInbox,
         ReopenTab,
         CopyLink,
@@ -49,6 +54,54 @@ struct Tab {
     /// Built when the tab is first shown, so restoring many tabs costs nothing.
     page: Option<Rc<dyn AnyPage>>,
     _observe: Option<Subscription>,
+    back: Vec<Visit>,
+    forward: Vec<Visit>,
+}
+
+/// A page that was left inside a tab.
+struct Visit {
+    place: Place,
+    page: Option<(Rc<dyn AnyPage>, Option<Subscription>)>,
+}
+
+/// Visits remembered per tab, and how many of them keep their page in memory.
+const VISITS: usize = 50;
+const PAGES_KEPT: usize = 3;
+
+impl Tab {
+    fn new(place: Place) -> Self {
+        Self { place, page: None, _observe: None, back: vec![], forward: vec![] }
+    }
+
+    fn visit(&mut self, place: Place, page: Option<(Rc<dyn AnyPage>, Option<Subscription>)>) -> Visit {
+        let observe = self._observe.take();
+        let left = self.page.take().map(|page| (page, observe));
+        (self.page, self._observe) = page.map_or((None, None), |(page, observe)| (Some(page), observe));
+        Visit { place: std::mem::replace(&mut self.place, place), page: left }
+    }
+
+    /// Goes to another place in the same tab.
+    fn go(&mut self, place: Place) {
+        let left = self.visit(place, None);
+        self.remember(left);
+    }
+
+    fn remember(&mut self, left: Visit) {
+        self.forward.clear();
+        self.back.push(left);
+        if self.back.len() > VISITS {
+            self.back.remove(0);
+        }
+        let old = self.back.len().saturating_sub(PAGES_KEPT);
+        self.back[..old].iter_mut().for_each(|v| v.page = None);
+    }
+
+    fn step(&mut self, forward: bool) -> bool {
+        let Some(next) = (if forward { &mut self.forward } else { &mut self.back }).pop() else { return false };
+        let left = self.visit(next.place, next.page);
+        if forward { &mut self.back } else { &mut self.forward }.push(left);
+        true
+    }
 }
 
 /// What comes back after a restart.
@@ -95,7 +148,7 @@ impl Workspace {
         let saved: Saved = store.setting("tabs").ok().flatten().unwrap_or_default();
         let inbox = Place { account: 0, route: Route::Inbox };
         let places = std::iter::once(inbox).chain(saved.places.into_iter().filter(|p| p.route != Route::Inbox));
-        let tabs: Vec<_> = places.map(|place| Tab { place, page: None, _observe: None }).collect();
+        let tabs: Vec<_> = places.map(Tab::new).collect();
         let active = saved.active.min(tabs.len() - 1);
 
         cx.subscribe_in(&hub, window, |this, _, open: &Open, window, cx| {
@@ -278,7 +331,12 @@ impl Workspace {
         let mut moved = None;
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             if let Some(route) = tab.page.as_ref().and_then(|p| p.route(cx)).filter(|r| *r != tab.place.route) {
-                tab.place.route = route;
+                let old = std::mem::replace(&mut tab.place.route, route);
+                // A branch name with slashes is worked out later, at the same address.
+                if old.url() != tab.place.route.url() {
+                    let place = Place { account: tab.place.account, route: old };
+                    tab.remember(Visit { place, page: None });
+                }
                 moved = Some(i);
             }
         }
@@ -310,11 +368,21 @@ impl Workspace {
     }
 
     fn open(&mut self, place: Place, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Browsing one repository stays in its tab. Issues and pull requests get their own.
+        let here = &mut self.tabs[self.active];
+        let same_repo = here.place.route.browses().is_some_and(|repo| place.route.browses() == Some(repo));
+        if same_repo && !background && here.place.account == place.account {
+            if here.place != place {
+                here.go(place);
+            }
+            self.show(self.active, window, cx);
+            return;
+        }
         let existing = self.tabs.iter().position(|t| t.place == place);
         let index = existing.unwrap_or_else(|| {
             // Next to where it came from, like a browser.
             let at = if background { self.tabs.len() } else { self.active + 1 };
-            self.tabs.insert(at, Tab { place, page: None, _observe: None });
+            self.tabs.insert(at, Tab::new(place));
             at
         });
         if background {
@@ -340,10 +408,14 @@ impl Workspace {
             return;
         }
         let tab = &mut self.tabs[self.active];
-        tab.place = place;
-        tab.page = None;
-        tab._observe = None;
+        *tab = Tab::new(place);
         self.show(self.active, window, cx);
+    }
+
+    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs[self.active].step(forward) {
+            self.show(self.active, window, cx);
+        }
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -496,6 +568,26 @@ impl Workspace {
             .child(octicon(icon, p.fg_muted))
     }
 
+    /// The back and forward buttons, once there is somewhere to go.
+    fn steps(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let tab = &self.tabs[self.active];
+        let (back, forward) = (tab.back.is_empty(), tab.forward.is_empty());
+        let button =
+            |id, icon, tip, off: bool| ui::Button::new(id).ghost().small().icon(icon).tooltip(tip).disabled(off);
+        (!back || !forward).then(|| {
+            div()
+                .flex()
+                .child(
+                    button("back", Octicon::ArrowLeft, "Back", back)
+                        .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))),
+                )
+                .child(
+                    button("forward", Octicon::ArrowRight, "Forward", forward)
+                        .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx))),
+                )
+        })
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let hub_ref = hub(cx).read(cx);
@@ -519,6 +611,7 @@ impl Workspace {
             .bg(color(p.bg_default))
             .border_b_1()
             .border_color(color(p.border_default))
+            .children(self.steps(cx))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
             .children(self.trouble(cx).map(|(icon, tint, text)| {
                 div()
@@ -668,6 +761,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(this.tabs.len() - 1, window, cx)))
+            .on_action(cx.listener(|this, _: &Back, window, cx| this.step(false, window, cx)))
+            .on_action(cx.listener(|this, _: &Forward, window, cx| this.step(true, window, cx)))
             .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.show(0, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| {
                 if let Some(place) = this.closed.pop() {

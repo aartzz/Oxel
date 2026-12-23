@@ -25,8 +25,7 @@ enum CommitRow {
 }
 
 fn day_label(iso: &str) -> String {
-    let Some(day) = iso.get(0..10) else { return "Commits".into() };
-    format!("Commits on {day}")
+    time::day(iso).map_or("Commits".into(), |day| format!("Commits on {day}"))
 }
 
 pub struct CommitsPage {

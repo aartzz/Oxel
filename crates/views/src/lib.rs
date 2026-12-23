@@ -39,4 +39,5 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     code::bind_keys(cx);
     editor::bind_keys(cx);
     create::bind_keys(cx);
+    picker::bind_keys(cx);
 }

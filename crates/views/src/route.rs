@@ -168,6 +168,20 @@ impl Route {
         }
     }
 
+    /// The repository this page browses. Issues and pull requests are places of their own.
+    pub fn browses(&self) -> Option<&str> {
+        match self {
+            Self::Repo(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => Some(repo),
+            Self::Code { repo, .. }
+            | Self::Blame { repo, .. }
+            | Self::Commits { repo, .. }
+            | Self::Commit { repo, .. }
+            | Self::Compare { repo, .. } => Some(repo),
+            Self::CodeSearch { repo, .. } => repo.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The page for a github.com address, if Oxel can show it.
     pub fn from_url(url: &str) -> Option<Self> {
         let rest = url.trim().strip_prefix("https://").or(url.trim().strip_prefix("http://")).unwrap_or(url.trim());

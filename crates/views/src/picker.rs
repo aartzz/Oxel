@@ -10,6 +10,20 @@ use crate::{
     bits::{hstack, vstack},
 };
 
+gpui_kit::actions!(picker, [Next, Previous, Dismiss]);
+
+/// Bound after the pages' own keys, so that escape closes the picker first.
+pub fn bind_keys(cx: &mut App) {
+    let field = Some("Picker > Input");
+    cx.bind_keys([
+        KeyBinding::new("down", Next, field),
+        KeyBinding::new("ctrl-n", Next, field),
+        KeyBinding::new("up", Previous, field),
+        KeyBinding::new("ctrl-p", Previous, field),
+        KeyBinding::new("escape", Dismiss, field),
+    ]);
+}
+
 const ROW_HEIGHT: f32 = 36.;
 
 /// Leading visual on a picker row.
@@ -326,21 +340,10 @@ impl Render for Picker {
             .bg(color(p.overlay_bg))
             .shadow_lg()
             .overflow_hidden()
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| match e.keystroke.key.as_str() {
-                "up" => {
-                    cx.stop_propagation();
-                    this.step(-1, cx);
-                }
-                "down" => {
-                    cx.stop_propagation();
-                    this.step(1, cx);
-                }
-                "escape" => {
-                    cx.stop_propagation();
-                    this.close(cx);
-                }
-                _ => {}
-            }))
+            .key_context("Picker")
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.close(cx)))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(
                 hstack(6.)

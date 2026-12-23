@@ -32,6 +32,12 @@ fn count(n: i64, unit: &str) -> String {
     if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") }
 }
 
+/// "Dec 3, 2024". The date as written, whatever the time zone.
+pub fn day(text: &str) -> Option<String> {
+    let (y, m, d) = date(parse(text)?);
+    Some(format!("{} {d}, {y}", MONTHS[(m - 1).min(11)]))
+}
+
 /// "3 hours ago", then "yesterday", then "on Dec 3", then "on Dec 3, 2024".
 pub fn ago(text: &str, now: i64) -> String {
     let Some(then) = parse(text) else { return String::new() };

@@ -32,6 +32,8 @@ pub fn apply(settings: &Settings, cx: &mut App) -> Vec<String> {
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new("cmd-[", Back, None),
+        KeyBinding::new("cmd-]", Forward, None),
         KeyBinding::new("cmd-shift-t", ReopenTab, None),
         KeyBinding::new("cmd-shift-i", GoToInbox, None),
         KeyBinding::new("cmd-shift-c", CopyLink, None),
@@ -104,6 +106,9 @@ pub fn set_menus(cx: &mut App) {
             "Window",
             vec![
                 MenuItem::action("Minimize", Minimize),
+                MenuItem::separator(),
+                MenuItem::action("Back", Back),
+                MenuItem::action("Forward", Forward),
                 MenuItem::separator(),
                 MenuItem::action("Next Tab", NextTab),
                 MenuItem::action("Previous Tab", PreviousTab),

@@ -10,7 +10,8 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use sync::{Edit, editing};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Sizable, Tooltip, color, octicon,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Sizable, Tooltip, color,
+    octicon, time,
 };
 
 use super::ThreadPage;
@@ -54,10 +55,8 @@ pub(crate) fn type_color(name: Option<&str>, p: &Palette) -> u32 {
     }
 }
 
-/// Formats an ISO-8601 `due_on` timestamp as `"Due YYYY-MM-DD"`.
 pub(crate) fn due_label(due_on: Option<&str>) -> Option<String> {
-    let date = due_on?.get(..10)?;
-    Some(format!("Due {date}"))
+    Some(format!("Due by {}", time::day(due_on?)?))
 }
 
 fn same_set(a: &[String], b: &[String]) -> bool {
@@ -603,7 +602,7 @@ impl ThreadPage {
             .and_then(|i| i.kind.as_ref())
             .map(|k| {
                 let tint = type_color(k.color.as_deref(), p);
-                tag(k.name.clone(), tint, tint).into_any_element()
+                div().flex().child(tag(k.name.clone(), tint, tint)).into_any_element()
             })
             .into_iter()
             .collect();
