@@ -573,7 +573,10 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                     "path": path,
                     "mode": if super::files::PROGRAMS.contains(&&**path) { "100755" } else { "100644" },
                     "type": "blob",
-                    "sha": SHA_HEAD,
+                    "sha": super::samples::bytes(path).map_or_else(
+                        || blob_sha(content),
+                        |bytes| blob_sha(&String::from_utf8_lossy(bytes)),
+                    ),
                     "size": super::samples::bytes(path).map_or(content.len(), <[u8]>::len),
                 }));
             }

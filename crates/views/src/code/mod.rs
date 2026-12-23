@@ -1,15 +1,25 @@
 //! Code browsing pages: repository home, folder/file browser, blame, commits, commit, compare, refs, and code search.
 
 mod about;
+mod about_form;
 mod blame;
+mod branch_tools;
+mod cite;
 mod code_search;
 mod commit;
+mod commit_filter;
 mod commits;
 mod compare;
+mod documents;
 pub(crate) mod file;
 mod fork_bar;
 mod kinds;
+mod line_tools;
+mod people;
 mod refs;
+mod save;
+#[cfg(test)]
+mod testing;
 mod title;
 
 use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
@@ -24,7 +34,7 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use render::html::Block;
 use store::Change;
-use sync::{Action, Health, PageState, Priority, Want, code as wants, profile};
+use sync::{Action, Health, PageState, Priority, Want, code as wants, profile, transfers::Wanted};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Scrollbar, Spinner,
     TextBetween, color, keep_selection, menu_item, octicon, time,
@@ -45,6 +55,7 @@ pub use code_search::CodeSearchPage;
 pub use commit::CommitPage;
 pub use commits::CommitsPage;
 pub use compare::ComparePage;
+pub use people::PeoplePage;
 pub use refs::{BranchesPage, TagsPage};
 pub use title::page_heading;
 pub(crate) use title::releases_or_tags;
@@ -55,7 +66,7 @@ pub use file::is_markdown;
 
 gpui_kit::actions!(
     code,
-    [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, EditThis, FindInFile, Leave, Refresh]
+    [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, EditThis, FindInFile, JumpToLine, Leave, Refresh]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -70,6 +81,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("t", GoToFile, nav),
         KeyBinding::new("y", CopyPermalink, nav),
         KeyBinding::new("b", OpenBlame, nav),
+        KeyBinding::new("l", JumpToLine, nav),
         KeyBinding::new("e", EditThis, nav),
         KeyBinding::new("cmd-f", FindInFile, page),
         KeyBinding::new("cmd-r", Refresh, page),
@@ -348,6 +360,9 @@ enum BrowseRow {
     Rest,
 }
 
+/// Folders with more entries than this many batches show the rest without their last commits.
+const MOST_BATCHES: usize = 10;
+
 /// The user's forks rarely change, and making one asks again.
 const MY_FORKS_FRESH: u64 = 10 * 60;
 /// Where the column on the right starts: below the name, level with the branch.
@@ -378,6 +393,10 @@ pub struct CodePage {
     /// Commits up to `rev`. Only known at the top of the repository.
     commit_count: Option<u64>,
     readme_blocks: Vec<Block>,
+    /// README, license and the like of this folder, and which one shows.
+    documents: Vec<documents::Document>,
+    document: usize,
+    citation: Option<cite::Citation>,
     folds: HashSet<Fold>,
     languages: Languages,
     latest_release: Option<Release>,
@@ -395,6 +414,7 @@ pub struct CodePage {
     /// True once we know `path` points to a file (not a folder).
     is_file: bool,
     file_view: Option<Entity<FileView>>,
+    /// A download of the whole repository.
     /// Branch names with slashes: attempted once when GitHub answers 404.
     branch_repair_tried: bool,
     rows: Vec<BrowseRow>,
@@ -458,7 +478,7 @@ impl CodePage {
                 this.reload(window, cx);
             }
             Change::Outbox(acc) if *acc == this.account && this.apart.is_some() => this.follow_sync(cx),
-            Change::Image(_) => cx.notify(),
+            Change::Image(_) | Change::Transfers => cx.notify(),
             _ => {}
         })
         .detach();
@@ -477,6 +497,9 @@ impl CodePage {
             latest_commit: None,
             commit_count: None,
             readme_blocks: vec![],
+            documents: vec![],
+            document: 0,
+            citation: None,
             folds: HashSet::new(),
             languages: Languages::new(),
             latest_release: None,
@@ -623,6 +646,7 @@ impl CodePage {
         self.path = path.trim_matches('/').to_string();
         self.lines = None;
         self.is_file = false;
+        self.document = 0;
         self.entries.clear();
         self.entry_commits.clear();
         self.latest_commit = None;
@@ -730,15 +754,20 @@ impl CodePage {
             self.latest_commit = list.into_iter().next();
         }
 
-        // Last commit per folder entry (GraphQL batch up to 60 entries).
+        // Last commit per folder entry, a batch of them at a time.
         if !self.is_file && !self.entries.is_empty() {
             let paths: Vec<String> = self.entries.iter().map(|e| e.path.clone()).collect();
-            let fc_want = wants::folder_commits(&self.repo, &rev, &paths);
-            let fc_key = fc_want.key();
-            if let Ok(Some(val)) = store.page_as::<serde_json::Value>(self.account, &fc_key) {
-                self.entry_commits = parse_folder_commits(&val, self.entries.len());
-            } else if !self.keys.contains(&fc_key) {
-                self.want(fc_want, max_age_for(&rev), cx);
+            self.entry_commits = vec![None; paths.len()];
+            for (n, batch) in paths.chunks(wants::MAX_FOLDER_COMMITS).take(MOST_BATCHES).enumerate() {
+                let want = wants::folder_commits(&self.repo, &rev, batch);
+                let key = want.key();
+                if let Ok(Some(val)) = store.page_as::<serde_json::Value>(self.account, &key) {
+                    let from = n * wants::MAX_FOLDER_COMMITS;
+                    let found = parse_folder_commits(&val, batch.len());
+                    self.entry_commits.splice(from..from + batch.len(), found);
+                } else if !self.keys.contains(&key) {
+                    self.want(want, max_age_for(&rev), cx);
+                }
             }
         }
 
@@ -748,10 +777,6 @@ impl CodePage {
             if let Ok(Some(answer)) = store.page_as::<serde_json::Value>(self.account, &count_key) {
                 self.commit_count = parse_commit_count(&answer);
             }
-            let readme_key = wants::readme(&self.repo, &rev).key();
-            if let Ok(Some(saved)) = store.page(self.account, &readme_key) {
-                self.readme_blocks = render::html::parse(&saved.body);
-            }
             let lang_key = wants::languages(&self.repo).key();
             if let Ok(Some(langs)) = store.page_as::<Languages>(self.account, &lang_key) {
                 self.languages = langs;
@@ -760,9 +785,13 @@ impl CodePage {
             if let Ok(Some(rels)) = store.list::<Release>(self.account, &rel_key) {
                 self.latest_release = rels.into_iter().find(|r| !r.draft);
             }
-        } else {
-            self.readme_blocks.clear();
         }
+        if self.is_file {
+            self.readme_blocks.clear();
+        } else {
+            self.reload_documents(&rev, cx);
+        }
+        self.reload_citation(&rev, cx);
 
         // Ensure FileView exists when viewing a file.
         let sha = self.latest_commit.as_ref().map(|c| c.sha.clone()).unwrap_or_default();
@@ -825,7 +854,7 @@ impl CodePage {
         if self.entries.is_empty() {
             rows.push(BrowseRow::State);
         }
-        if !self.readme_blocks.is_empty() {
+        if !self.readme_blocks.is_empty() || self.document > 0 {
             rows.push(BrowseRow::ReadmeHead);
             rows.extend((0..self.readme_blocks.len()).map(BrowseRow::ReadmeBlock));
         }
@@ -901,6 +930,10 @@ impl CodePage {
     }
 
     /// The branch for a page that changes files. An empty one is the default branch there too.
+    fn zip(&self) -> Wanted {
+        Wanted::zip(&self.repo, &self.rev, &self.effective_rev())
+    }
+
     fn upload_route(&self) -> Route {
         Route::UploadFiles { repo: self.repo.clone(), rev: self.rev.clone(), folder: self.path.clone() }
     }
@@ -1098,10 +1131,18 @@ impl CodePage {
             .children(add.map(|add| div().flex_none().child(add)))
             .child(more)
             .when(parts.is_empty(), |d| {
+                let wanted = self.zip();
+                let zip: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                    hub(cx).read(cx).engine.download(account, wanted.clone());
+                });
                 let head = hub(cx).read(cx).repo_head(account, &self.repo);
                 let template = head.is_some_and(|h| h.is_template);
-                d.when(template, |d| d.child(title::use_template(account, &self.repo)))
-                    .child(title::code_button(&self.repo, !template, cx))
+                d.when(template, |d| d.child(title::use_template(account, &self.repo))).child(title::code_button(
+                    &self.repo,
+                    !template,
+                    zip.clone(),
+                    cx,
+                ))
             })
     }
 
@@ -1438,21 +1479,7 @@ impl CodePage {
                     )
                     .into_any_element()
             }
-            BrowseRow::ReadmeHead => {
-                // A tab, as on github.com, where the license and others are next to it.
-                let line = div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).rounded_full();
-                let tab = hstack(8.).relative().h_full().px(px(8.)).child(octicon(Octicon::Book, p.fg_muted));
-                hstack(0.)
-                    .w_full()
-                    .h(px(48.))
-                    .px(px(8.))
-                    .mt(px(16.))
-                    .border_1()
-                    .border_color(color(p.border_default))
-                    .rounded_t(px(6.))
-                    .child(tab.child(strong("README")).child(line.bg(color(p.underline_nav_border_active))))
-                    .into_any_element()
-            }
+            BrowseRow::ReadmeHead => self.document_tabs(cx),
             BrowseRow::ReadmeBlock(b) => {
                 let Some(block) = self.readme_blocks.get(b) else { return div().into_any_element() };
                 let last = b + 1 == self.readme_blocks.len();
@@ -1679,6 +1706,13 @@ impl Render for CodePage {
                     fv.update(cx, |fv, cx| fv.open_find(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &JumpToLine, window, cx| {
+                if this.is_file
+                    && let Some(fv) = &this.file_view
+                {
+                    fv.update(cx, |fv, cx| fv.open_jump(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &Leave, window, cx| {
                 let mut handled = false;
                 if this.finder_open {
@@ -1706,6 +1740,7 @@ impl Render for CodePage {
                 }
                 cx.notify();
             }))
+            .children(save::bar(self.account, &self.zip(), cx))
             .child(body)
             .when(self.finder_open, |d| {
                 d.child(

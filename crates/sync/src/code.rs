@@ -123,6 +123,27 @@ pub fn commits(repo: &str, rev: &str, path: &str, page: u64) -> Want {
     Want::One(url)
 }
 
+/// Which commits a list shows. Empty texts leave it open.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CommitFilter {
+    /// A login, or the email address of a commit.
+    pub author: String,
+    /// The first day, such as `2026-12-01`.
+    pub since: String,
+}
+
+/// Paged commits list with a filter. Without one it's the same as `commits`.
+pub fn commits_by(repo: &str, rev: &str, path: &str, page: u64, filter: &CommitFilter) -> Want {
+    let Want::One(mut url) = commits(repo, rev, path, page) else { unreachable!("a list of commits is one page") };
+    if !filter.author.is_empty() {
+        url.push_str(&format!("&author={}", encode(&filter.author)));
+    }
+    if !filter.since.is_empty() {
+        url.push_str(&format!("&since={}T00:00:00Z", filter.since));
+    }
+    Want::One(url)
+}
+
 /// Single commit with stats and file diffs.
 pub fn commit(repo: &str, sha: &str) -> Want {
     Want::One(format!("/repos/{repo}/commits/{sha}"))
@@ -163,6 +184,18 @@ pub fn branches(repo: &str, default_branch: &str) -> Want {
     let base = if default_branch.is_empty() { "HEAD" } else { default_branch };
     let variables = serde_json::json!({ "owner": owner, "name": name, "base": base }).to_string();
     Want::Graph { name: "RepoBranches".into(), query: BRANCHES_GQL.into(), variables }
+}
+
+pub const PEOPLE_PER_PAGE: usize = 60;
+
+/// Who starred a repository, the first ones first.
+pub fn stargazers(repo: &str, page: u64) -> Want {
+    Want::One(format!("/repos/{repo}/stargazers?per_page={PEOPLE_PER_PAGE}&page={page}"))
+}
+
+/// Who watches a repository. GitHub calls them subscribers here.
+pub fn watchers(repo: &str, page: u64) -> Want {
+    Want::One(format!("/repos/{repo}/subscribers?per_page={PEOPLE_PER_PAGE}&page={page}"))
 }
 
 pub fn tags(repo: &str) -> Want {
@@ -238,6 +271,15 @@ mod tests {
         assert_ne!(raw.key(), html.key());
         assert_ne!(raw.key(), meta.key());
         assert_ne!(html.key(), meta.key());
+    }
+
+    #[test]
+    fn commits_are_filtered_by_person_and_day() {
+        let none = CommitFilter::default();
+        assert_eq!(commits_by("o/r", "main", "src", 2, &none), commits("o/r", "main", "src", 2));
+        let filter = CommitFilter { author: "a b@c.d".into(), since: "2026-12-01".into() };
+        let path = "/repos/o/r/commits?per_page=30&page=1&author=a+b%40c.d&since=2026-12-01T00:00:00Z";
+        assert_eq!(commits_by("o/r", "", "", 1, &filter), Want::One(path.into()));
     }
 
     #[test]

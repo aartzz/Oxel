@@ -193,6 +193,9 @@ fn reading(st: &DemoState, repo: &str, rest: &[&str], query: &str, accept: Optio
             let sets = st.files.commits.values().map(|c| c.files.clone()).chain([files_at(st, "")]);
             let found = sets.flat_map(Files::into_values).find(|f| f.sha() == *sha);
             let Some(file) = found else { return not_found() };
+            if raw {
+                return answer(200, json!(String::from_utf8_lossy(&file.bytes)));
+            }
             let content = BASE64_STANDARD.encode(&file.bytes);
             answer(200, json!({ "sha": sha, "size": file.bytes.len(), "encoding": "base64", "content": content }))
         }
@@ -242,6 +245,11 @@ fn reading(st: &DemoState, repo: &str, rest: &[&str], query: &str, accept: Optio
             let mut list: Vec<Value> =
                 own.iter().filter(|(_, c)| touches(c)).map(|(sha, c)| commit_json(sha, c)).collect();
             list.extend(st.code.commits.iter().cloned());
+            let (author, since) = (param("author"), param("since"));
+            list.retain(|c| {
+                let day = c["commit"]["committer"]["date"].as_str().unwrap_or_default();
+                (author.is_empty() || c["author"]["login"] == *author) && day >= since.as_str()
+            });
             answer(200, json!(list))
         }
         ["commits", rev @ ..] if !matches!(rev, [.., "check-runs" | "status"]) => {

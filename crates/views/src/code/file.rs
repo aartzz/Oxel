@@ -11,16 +11,16 @@ use std::{
 use github::code::{ContentEntry, GitTree};
 use gpui_kit::{prelude::*, *};
 use store::Change;
-use sync::{Priority, Want, code as wants};
+use sync::{Priority, Want, code as wants, transfers::Wanted};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, RichText,
-    Scrollbar, Small, TextBetween, Tooltip, color, keep_selection, menu_item, octicon,
+    ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette,
+    RichText, Scrollbar, Small, TextBetween, Tooltip, color, keep_selection, menu_item, octicon,
 };
 
 use super::{
     FindInFile, Leave, format_bytes,
     kinds::{KindView, has_kind},
-    max_age_for, state_box,
+    max_age_for, save, state_box,
 };
 use crate::{
     Route,
@@ -160,14 +160,14 @@ pub fn build_sidebar_tree(tree: &GitTree, expanded: &HashSet<String>) -> Vec<Sid
 }
 
 pub struct FileView {
-    account: u64,
-    repo: String,
-    rev: String,
+    pub(super) account: u64,
+    pub(super) repo: String,
+    pub(super) rev: String,
     commit_sha: String,
-    path: String,
+    pub(super) path: String,
     keys: HashSet<String>,
     raw: Option<Arc<String>>,
-    lines: Arc<Vec<String>>,
+    pub(super) lines: Arc<Vec<String>>,
     /// The longest line, which decides how far the list scrolls sideways.
     widest: usize,
     /// Syntax highlights computed off the main thread.
@@ -177,19 +177,21 @@ pub struct FileView {
     meta: Option<ContentEntry>,
     /// Markdown as GitHub draws it.
     preview: Entity<Document>,
-    preview_mode: bool,
+    pub(super) preview_mode: bool,
     /// Tables, notebooks, and files without text.
     kind: Option<KindView>,
     too_large: bool,
     binary: bool,
     /// Selected 1-based line range `(start, end)`.
-    selection: Option<(usize, usize)>,
-    scroll: UniformListScrollHandle,
+    pub(super) selection: Option<(usize, usize)>,
+    pub(super) scroll: UniformListScrollHandle,
     /// Find-in-file state.
     find_open: bool,
     find_input: Entity<InputState>,
     find_matches: Vec<usize>,
     find_current: usize,
+    /// The field for a line to jump to, while it's open.
+    pub(super) jump: Option<Entity<InputState>>,
     /// Toggleable left file tree.
     show_tree: bool,
     tree_data: Option<Arc<GitTree>>,
@@ -225,7 +227,7 @@ impl FileView {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
                 this.reload(cx);
             }
-            Change::Image(_) => cx.notify(),
+            Change::Image(_) | Change::Transfers => cx.notify(),
             _ => {}
         })
         .detach();
@@ -260,6 +262,7 @@ impl FileView {
             find_input,
             find_matches: vec![],
             find_current: 0,
+            jump: None,
             show_tree: false,
             tree_data,
             expanded_dirs,
@@ -299,6 +302,7 @@ impl FileView {
             self.too_large = false;
             self.binary = false;
             self.selection = None;
+            self.jump = None;
             self.find_matches.clear();
             self.find_current = 0;
             self.keys.clear();
@@ -325,9 +329,11 @@ impl FileView {
         cx.notify();
     }
 
+    /// Closes the fields for finding and for jumping. False when none was open.
     pub fn close_find(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.find_open {
+        if self.find_open || self.jump.is_some() {
             self.find_open = false;
+            self.jump = None;
             cx.notify();
             true
         } else {
@@ -523,16 +529,26 @@ impl FileView {
         cx.notify();
     }
 
-    fn selected_lines(&self) -> Option<String> {
-        let (start, end) = self.selection?;
-        let lines = self.raw.as_ref()?.lines().skip(start.saturating_sub(1));
-        Some(lines.take(end.saturating_sub(start) + 1).collect::<Vec<_>>().join("\n"))
+    pub(super) fn selected_text(&self) -> Option<String> {
+        let ((start, end), raw) = (self.selection?, self.raw.as_ref()?);
+        let lines = raw.lines().skip(start.saturating_sub(1)).take(end.saturating_sub(start) + 1);
+        Some(lines.collect::<Vec<_>>().join("\n"))
     }
 
     fn copy_selected_lines(&self, cx: &mut App) {
-        if let Some(text) = self.selected_lines() {
+        if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+
+    /// This file as a download, once the tree is there and says which content it has.
+    fn wanted(&self) -> Option<Wanted> {
+        let entry = self.tree_data.as_ref()?.tree.iter().find(|e| e.path == self.path && !e.sha.is_empty())?;
+        Some(Wanted::blob(&self.repo, &self.rev, &self.path, &entry.sha, entry.size.unwrap_or_default()))
+    }
+
+    fn rev_or_head(&self) -> String {
+        if self.rev.is_empty() { "HEAD".into() } else { self.rev.clone() }
     }
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -553,6 +569,8 @@ impl FileView {
         let blame_route = Route::Blame { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() };
         let history_route = Route::Commits { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() };
         let web_url = self.permalink();
+        let raw_url = Route::Code { repo: self.repo.clone(), rev: self.rev_or_head(), path: self.path.clone() };
+        let raw_url = raw_url.url().replacen("/tree/", "/raw/", 1);
         // Nothing changes at a commit or in an archive.
         let archived = hub(cx).read(cx).repo_head(account, &self.repo).is_some_and(|head| head.is_archived);
         let can_change = !archived && !wants::is_full_sha(&self.rev);
@@ -632,7 +650,7 @@ impl FileView {
                         )
                         .child(Button::new("gist-lines").small().ghost().label("Create gist").on_click(cx.listener(
                             |this, _, _, cx| {
-                                if let Some(text) = this.selected_lines() {
+                                if let Some(text) = this.selected_text() {
                                     crate::gists::new_gist_with(this.account, &this.path, text, cx);
                                 }
                             },
@@ -650,6 +668,21 @@ impl FileView {
                         }),
                 )
             })
+            .child(
+                Button::new("open-raw")
+                    .small()
+                    .ghost()
+                    .label("Raw")
+                    .tooltip("Open the raw file in the browser")
+                    .on_click(move |_, _, cx| crate::leave(&raw_url, crate::Gap::SamePage, cx)),
+            )
+            .children(self.wanted().map(|wanted| {
+                icon_button("download-file", Octicon::Download, "Download this file", p)
+                    .tooltip(|w, cx| Tooltip::new("Download this file").build(w, cx))
+                    .on_click(move |_, _, cx| {
+                        hub(cx).read(cx).engine.download(account, wanted.clone());
+                    })
+            }))
             .child(
                 Button::new("copy-file-path")
                     .small()
@@ -920,7 +953,16 @@ impl FileView {
                                             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                                                 this.click_line(line_no, e.modifiers().shift, cx);
                                             }))
-                                            .child(line_no.to_string()),
+                                            .child(line_no.to_string())
+                                            .context_menu({
+                                                let view = cx.weak_entity();
+                                                move |menu, _, cx| match view.upgrade() {
+                                                    Some(view) => {
+                                                        view.update(cx, |this, cx| this.line_menu(line_no, menu, cx))
+                                                    }
+                                                    None => menu,
+                                                }
+                                            }),
                                     ),
                             )
                             .into_any_element()
@@ -1045,6 +1087,8 @@ impl Render for FileView {
             }))
             .child(self.toolbar(window, cx))
             .when(self.find_open, |d| d.child(self.find_bar(cx)))
+            .children(self.wanted().and_then(|wanted| save::bar(self.account, &wanted, cx)))
+            .children(self.jump.as_ref().map(|input| self.jump_bar(input, cx)))
             .child(
                 div()
                     .flex_1()

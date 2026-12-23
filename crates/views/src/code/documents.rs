@@ -1,0 +1,240 @@
+//! README, license and the like below the files, as tabs, with the contents of what is shown.
+
+use gpui_kit::{prelude::*, *};
+use render::html::{Block, Inline};
+use sync::{Want, code as wants};
+use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, color, octicon};
+
+use super::{BrowseRow, CodePage, is_markdown, max_age_for};
+use crate::bits::{hstack, strong};
+
+/// A file that says something about the folder it's found from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Document {
+    pub label: String,
+    pub path: String,
+}
+
+/// Whether `name` is `stem`, with an ending for text or with none.
+fn is_called(name: &str, stem: &str) -> bool {
+    let name = name.to_lowercase();
+    let ending = name.strip_prefix(stem);
+    ending.is_some_and(|rest| matches!(rest, "" | ".md" | ".markdown" | ".rst" | ".txt" | ".adoc" | ".org"))
+}
+
+/// The documents of a folder, in the order github.com has them. Only the top of a repository has more
+/// than a README.
+pub(super) fn documents(files: &[String], dir: &str) -> Vec<Document> {
+    let find = |folder: &str, stem: &str| {
+        files.iter().find(|path| {
+            let (at, name) = path.rsplit_once('/').unwrap_or(("", path));
+            at == folder && is_called(name, stem)
+        })
+    };
+    let one = |label: &str, path: &String| Document { label: label.into(), path: path.clone() };
+    if !dir.is_empty() {
+        return find(dir, "readme").map(|path| one("README", path)).into_iter().collect();
+    }
+    let anywhere = |stem: &str| [".github", "", "docs"].iter().find_map(|folder| find(folder, stem));
+    let named = |label: &str, stem: &str| anywhere(stem).map(|path| one(label, path));
+    let mut found: Vec<Document> = named("README", "readme").into_iter().collect();
+    found.extend(named("Code of conduct", "code_of_conduct"));
+    found.extend(named("Contributing", "contributing"));
+    // Some projects have two licenses: LICENSE-MIT and LICENSE-APACHE.
+    let is_license = |path: &&String| {
+        let name = path.to_lowercase();
+        let stems = ["license", "licence", "copying"];
+        !name.contains('/') && stems.iter().any(|s| is_called(&name, s) || name.starts_with(&format!("{s}-")))
+    };
+    let licenses: Vec<&String> = files.iter().filter(is_license).collect();
+    let single = licenses.len() == 1;
+    found.extend(licenses.into_iter().map(|path| one(if single { "License" } else { path }, path)));
+    found.extend(named("Security", "security"));
+    found
+}
+
+/// Plain text as HTML that keeps its lines.
+pub(super) fn plain(text: &str) -> String {
+    let safe = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<pre>{safe}</pre>")
+}
+
+fn words(text: &[Inline]) -> String {
+    text.iter().map(|item| if let Inline::Text(span) = item { span.text.as_str() } else { "" }).collect()
+}
+
+/// The headings of a document: which block, how deep, and what it says.
+fn outline(blocks: &[Block]) -> Vec<(usize, u8, String)> {
+    let headings = blocks.iter().enumerate().filter_map(|(i, block)| match block {
+        Block::Heading { level, text, .. } => Some((i, *level, words(text).trim().to_string())),
+        _ => None,
+    });
+    headings.filter(|(_, _, text)| !text.is_empty()).collect()
+}
+
+impl CodePage {
+    /// Finds the documents of this folder, and shows the chosen one.
+    pub(super) fn reload_documents(&mut self, rev: &str, cx: &App) {
+        self.documents = documents(&self.finder_files, &self.path);
+        self.document = self.document.min(self.documents.len().saturating_sub(1));
+        let chosen = self.documents.get(self.document).cloned();
+        let readme = chosen.as_ref().is_none_or(|doc| doc.label == "README") && self.path.is_empty();
+        let path = chosen.map(|doc| doc.path).unwrap_or_default();
+        if path.is_empty() && !readme {
+            self.readme_blocks.clear();
+            return;
+        }
+        let drawn = readme || is_markdown(&path);
+        let want: Want = match drawn {
+            _ if readme => wants::readme(&self.repo, rev),
+            true => wants::blob_html(&self.repo, rev, &path),
+            false => wants::blob_raw(&self.repo, rev, &path),
+        };
+        let key = want.key();
+        if !self.keys.contains(&key) {
+            self.want(want, max_age_for(rev), cx);
+        }
+        let saved = crate::hub(cx).read(cx).store.page(self.account, &key).ok().flatten();
+        self.readme_blocks = match saved {
+            Some(saved) if drawn => render::html::parse(&saved.body),
+            Some(saved) => render::html::parse(&plain(&saved.body)),
+            None => vec![],
+        };
+    }
+
+    fn show_document(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index != self.document {
+            self.document = index;
+            self.folds.clear();
+            let rev = self.effective_rev();
+            self.reload_documents(&rev, cx);
+            self.arrange_rows();
+            cx.notify();
+        }
+    }
+
+    fn scroll_to_block(&mut self, block: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.iter().position(|row| *row == BrowseRow::ReadmeBlock(block)) {
+            self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+            cx.notify();
+        }
+    }
+
+    /// The tabs above the text, and its contents at the right.
+    pub(super) fn document_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let labels: Vec<String> = match self.documents.len() {
+            0 => vec!["README".into()],
+            _ => self.documents.iter().map(|doc| doc.label.clone()).collect(),
+        };
+        let tabs = labels.into_iter().enumerate().map(|(i, label)| {
+            let (active, line) = (i == self.document, div().absolute().left_0().right_0().bottom(px(-1.)));
+            let icon = match label.as_str() {
+                "README" => Octicon::Book,
+                "Code of conduct" => Octicon::CodeOfConduct,
+                "Contributing" => Octicon::People,
+                "Security" => Octicon::Shield,
+                _ => Octicon::Law,
+            };
+            hstack(8.)
+                .id(("document", i))
+                .role(Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(active)
+                .relative()
+                .flex_none()
+                .h_full()
+                .px(px(8.))
+                .cursor_pointer()
+                .child(octicon(icon, p.fg_muted))
+                .map(|d| if active { d.child(strong(label)) } else { d.child(label) })
+                .when(active, |d| d.child(line.h(px(2.)).rounded_full().bg(color(p.underline_nav_border_active))))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_document(i, cx)))
+        });
+        let tabs: Vec<_> = tabs.collect();
+        let headings = outline(&self.readme_blocks);
+        let view = cx.weak_entity();
+        let contents = (headings.len() > 1).then(|| {
+            let button = Button::new("contents").small().ghost().icon(Octicon::ListUnordered);
+            button.accessibility_label("Contents").tooltip("Contents").dropdown_menu(move |menu, _, _| {
+                let menu = menu.scrollable(true).max_h(px(420.));
+                headings.iter().fold(menu, |menu, (block, level, text)| {
+                    let (view, block) = (view.clone(), *block);
+                    let text = format!("{}{text}", "    ".repeat(usize::from(level.saturating_sub(1))));
+                    menu.item(PopupMenuItem::new(text).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.scroll_to_block(block, cx));
+                    }))
+                })
+            })
+        });
+        hstack(0.)
+            .w_full()
+            .h(px(48.))
+            .px(px(8.))
+            .mt(px(16.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .rounded_t(px(6.))
+            .child(hstack(4.).h_full().flex_1().min_w_0().overflow_hidden().children(tabs))
+            .children(contents)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    fn labels(files: &[&str], dir: &str) -> Vec<(String, String)> {
+        let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        documents(&files, dir).into_iter().map(|doc| (doc.label, doc.path)).collect()
+    }
+
+    #[test]
+    fn documents_are_found_where_github_looks_for_them() {
+        let files = [
+            ".github/SECURITY.md",
+            "CONTRIBUTING.md",
+            "LICENSE",
+            "README.md",
+            "SECURITY.md",
+            "docs/CODE_OF_CONDUCT.md",
+            "docs/README.md",
+            "readme.png",
+            "src/license.rs",
+        ];
+        let found = labels(&files, "");
+        let found: Vec<(&str, &str)> = found.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert_eq!(
+            found,
+            [
+                ("README", "README.md"),
+                ("Code of conduct", "docs/CODE_OF_CONDUCT.md"),
+                ("Contributing", "CONTRIBUTING.md"),
+                ("License", "LICENSE"),
+                ("Security", ".github/SECURITY.md"),
+            ]
+        );
+        assert_eq!(labels(&files, "docs"), [("README".to_string(), "docs/README.md".to_string())]);
+        assert!(labels(&files, "src").is_empty());
+        let two = labels(&["LICENSE-APACHE", "LICENSE-MIT"], "");
+        assert_eq!(two.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), ["LICENSE-APACHE", "LICENSE-MIT"]);
+    }
+
+    #[test]
+    fn a_license_keeps_its_lines_and_signs() {
+        assert_eq!(plain("MIT\n\n<a> & b"), "<pre>MIT\n\n&lt;a&gt; &amp; b</pre>");
+    }
+
+    #[test]
+    fn the_contents_are_the_headings() {
+        let blocks = render::html::parse("<h1>One</h1><p>a</p><h2>Two <code>x</code></h2><h3></h3>");
+        let found = outline(&blocks);
+        let last = blocks.len() - 1;
+        assert_eq!(found[0], (0, 1, "One".into()));
+        assert_eq!((found.len(), found[1].1, found[1].2.as_str()), (2, 2, "Two x"));
+        assert!(found[1].0 <= last);
+    }
+}

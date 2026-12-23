@@ -412,6 +412,18 @@ fn downloads_are_checked_and_can_be_canceled() {
         assert_eq!(ended(id), Some(Stage::Done { at: Some(folder.join(name)), checked: false }));
         assert_eq!(folder.join(name).metadata().unwrap().len(), 300_000);
     }
+
+    // A branch as a zip, and one file of it.
+    let id = world.engine().download(1, Wanted::zip(REPO, "", "main"));
+    assert_eq!(ended(id), Some(Stage::Done { at: Some(folder.join("rocket-main.zip")), checked: false }));
+    world.engine().want(1, code::tree(REPO, "main", true), Priority::Now, 0);
+    let tree = || world.store.page_as::<Value>(1, &code::tree(REPO, "main", true).key()).unwrap();
+    until("the tree", || tree().is_some());
+    let tree = tree().unwrap();
+    let file = tree["tree"].as_array().unwrap().iter().find(|e| e["path"] == "SECURITY.md").unwrap();
+    let id = world.engine().download(1, Wanted::blob(REPO, "main", "SECURITY.md", file["sha"].as_str().unwrap(), 0));
+    assert_eq!(ended(id), Some(Stage::Done { at: Some(folder.join("SECURITY.md")), checked: false }));
+    assert!(std::fs::read_to_string(folder.join("SECURITY.md")).unwrap().starts_with("# Security"));
 }
 
 #[test]

@@ -1,5 +1,7 @@
 //! What is at the top of a repository's main page: its name, and Watch, Fork and Star.
 
+use std::rc::Rc;
+
 use gpui_kit::{prelude::*, *};
 use sync::{Action, Watching};
 use ui::{
@@ -21,7 +23,7 @@ fn act(account: u64, action: Action, cx: &App) {
 
 /// The green button of github.com: everything about getting the code onto this Mac.
 /// On a template it's the plain one: starting from the template comes first there.
-pub fn code_button(repo: &str, primary: bool, cx: &App) -> impl IntoElement + use<> {
+pub fn code_button(repo: &str, primary: bool, zip: Rc<dyn Fn(&mut App)>, cx: &App) -> impl IntoElement + use<> {
     let clone = hub(cx).read(cx).clone_of(repo).map(|c| c.path.clone());
     let repo = repo.to_string();
     Button::new("get-code")
@@ -60,6 +62,10 @@ pub fn code_button(repo: &str, primary: bool, cx: &App) -> impl IntoElement + us
                 .item(copy("Copy HTTPS address", https))
                 .item(copy("Copy SSH address", format!("git@github.com:{repo}.git")))
                 .separator()
+                .item(menu_item("Download ZIP", Octicon::FileZip).on_click({
+                    let zip = zip.clone();
+                    move |_, _, cx| zip(cx)
+                }))
                 .item(
                     menu_item("Open on github.com", Octicon::LinkExternal)
                         .on_click(move |_, _, cx| crate::leave(&web, crate::Gap::SamePage, cx)),
@@ -120,12 +126,18 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
         line.child("forked from").child(link)
     });
 
-    let small = |id, icon, label: &'static str, count: u64, says: String| {
+    // The number is a link of its own, to the people it counts.
+    let who = |id: &'static str, count: u64, what: &str, route: Route| {
+        let who = leads_to(counter(format_count(count), p).id(id), account, route);
+        let who = who.aria_label(format!("{count} {what}")).hover(|s| s.text_color(color(p.fg_link)));
+        who.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    };
+    let small = |id, icon, label: &'static str, count: u64, says: String, who: Stateful<Div>| {
         Button::new(id)
             .small()
             .icon(icon)
             .label(label)
-            .child(counter(format_count(count), p))
+            .child(who)
             .accessibility_label(format!("{says}, {count} so far"))
     };
     let watching = head.viewer_subscription.clone().unwrap_or_default();
@@ -134,7 +146,8 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
         "IGNORED" => (Octicon::BellSlash, "Ignoring"),
         _ => (Octicon::Eye, "Watch"),
     };
-    let watch = small("watch", icon, label, head.watchers.total_count, label.into());
+    let watchers = who("watchers", head.watchers.total_count, "watching", Route::Watchers(repo.into()));
+    let watch = small("watch", icon, label, head.watchers.total_count, label.into(), watchers);
     let name_for_menu = repo.to_string();
     let watch = watch.dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
         let choices = [
@@ -155,11 +168,12 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
     let mine = fork::my_fork(account, repo, cx);
     let says = mine.map_or("Fork this repository".into(), |fork| format!("Open your fork, {fork}"));
     let (to_fork, forks) = (repo.to_string(), Route::Forks(repo.into()));
-    let who = leads_to(counter(format_count(head.fork_count), p).id("forks"), account, forks);
-    let who = who.aria_label(format!("{} forks", head.fork_count)).hover(|s| s.text_color(color(p.fg_link)));
-    // The number is a link of its own.
-    let who = who.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    let fork = Button::new("fork").small().icon(Octicon::RepoForked).label("Fork").child(who);
+    let fork = Button::new("fork").small().icon(Octicon::RepoForked).label("Fork").child(who(
+        "forks",
+        head.fork_count,
+        "forks",
+        forks,
+    ));
     let fork = fork
         .accessibility_label(says.clone())
         .tooltip(says)
@@ -167,10 +181,12 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
     let starred = head.viewer_has_starred;
     let (icon, label) = if starred { (Octicon::StarFill, "Starred") } else { (Octicon::Star, "Star") };
     let name_to_star = repo.to_string();
-    let star =
-        small("star", icon, label, head.stargazer_count, label.into()).selected(starred).on_click(move |_, _, cx| {
+    let gazers = who("stargazers", head.stargazer_count, "stars", Route::Stargazers(repo.into()));
+    let star = small("star", icon, label, head.stargazer_count, label.into(), gazers).selected(starred).on_click(
+        move |_, _, cx| {
             act(account, Action::Star { repo: name_to_star.clone(), starred: !starred }, cx);
-        });
+        },
+    );
     row.child(picture(account, &head.owner.avatar_url, 24., 6., cx))
         .child(title)
         .child(tag(kind, tint.0, tint.1))
