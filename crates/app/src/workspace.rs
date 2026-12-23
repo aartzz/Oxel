@@ -18,11 +18,11 @@ use store::Change;
 use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, AgentsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage,
-    CommitsPage, ComparePage, DeletePage, EditPage, ForksPage, HomePage, How, ImportPage, InboxView, LocalPage,
-    NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage, ProjectList, ProjectPage, PublishPage,
-    ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain,
-    SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub, page_nav,
+    ActionsPage, AgentsPage, AnyPage, ArtifactPage, BlamePage, BranchesPage, CachesPage, ClonesPage, CodePage,
+    CodeSearchPage, CommitPage, CommitsPage, ComparePage, DeletePage, EditPage, ForksPage, HomePage, How, ImportPage,
+    InboxView, LocalPage, NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage, ProjectList,
+    ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged,
+    SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -579,6 +579,10 @@ impl Workspace {
             }
             Route::Run { repo, id, attempt, job } => {
                 wrap(cx.new(|cx| RunPage::new(place.account, repo.clone(), *id, *attempt, *job, window, cx)), cx)
+            }
+            Route::Caches(repo) => wrap(cx.new(|cx| CachesPage::new(place.account, repo.clone(), window, cx)), cx),
+            Route::Artifact { repo, run, id } => {
+                wrap(cx.new(|cx| ArtifactPage::new(place.account, repo.clone(), *run, *id, cx)), cx)
             }
             Route::Projects { repo, closed, words } => {
                 let (repo, closed, words) = (repo.clone(), *closed, words.clone());

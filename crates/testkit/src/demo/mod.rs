@@ -1,5 +1,7 @@
 mod actions;
 mod agents;
+pub(crate) mod artifacts;
+mod caches;
 mod code;
 mod data;
 mod files;

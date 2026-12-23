@@ -203,6 +203,43 @@ pub struct Artifacts {
     pub artifacts: Vec<Artifact>,
 }
 
+/// Files a workflow keeps for its next run.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cache {
+    #[serde(deserialize_with = "null_default")]
+    pub id: u64,
+    /// `refs/heads/main` or `refs/pull/42/merge`.
+    #[serde(rename = "ref", deserialize_with = "null_default")]
+    pub reference: String,
+    #[serde(deserialize_with = "null_default")]
+    pub key: String,
+    #[serde(deserialize_with = "null_default")]
+    pub last_accessed_at: String,
+    #[serde(deserialize_with = "null_default")]
+    pub created_at: String,
+    #[serde(deserialize_with = "null_default")]
+    pub size_in_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Caches {
+    #[serde(deserialize_with = "null_default")]
+    pub total_count: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub actions_caches: Vec<Cache>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CacheUsage {
+    #[serde(deserialize_with = "null_default")]
+    pub active_caches_size_in_bytes: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub active_caches_count: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Environment {

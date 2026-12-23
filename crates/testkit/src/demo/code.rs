@@ -116,6 +116,7 @@ pub fn build_code() -> DemoCode {
     let mut files = BTreeMap::new();
     files.insert(".github/workflows/ci.yml".into(), super::actions::CI.into());
     files.insert(".github/workflows/release.yml".into(), super::actions::RELEASE.into());
+    files.insert(".github/workflows/ship.yml".into(), super::actions::SHIP.into());
 
     files.insert(
         "README.md".into(),

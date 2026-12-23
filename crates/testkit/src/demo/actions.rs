@@ -56,6 +56,55 @@ jobs:
       - run: ./deploy.sh
 "#;
 
+/// 12 jobs with a matrix and a workflow that another one calls.
+pub const SHIP: &str = r#"name: Ship
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  schedule:
+    - cron: "30 4 * * 1-5"
+  workflow_dispatch:
+
+jobs:
+  fmt:
+    name: Formatting
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo fmt --check
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo clippy
+  test:
+    needs: [fmt, clippy]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+        rust: [stable, beta]
+    steps:
+      - run: cargo test
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo doc
+  package:
+    needs: [clippy, test]
+    uses: ./.github/workflows/package.yml
+  smoke:
+    name: Smoke test
+    needs: package
+    runs-on: macos-latest
+    steps:
+      - run: ./smoke.sh
+  publish:
+    needs: [package, smoke, docs]
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./publish.sh
+"#;
+
 struct Step {
     name: &'static str,
     seconds: u64,
@@ -80,6 +129,7 @@ pub struct DemoActions {
     jobs: Vec<Job>,
     artifacts: HashMap<u64, Vec<Value>>,
     pending: HashMap<u64, Vec<Value>>,
+    caches: Vec<Value>,
     next: u64,
 }
 
@@ -259,12 +309,14 @@ pub fn build_actions() -> DemoActions {
         workflows: vec![
             workflow(71, "CI", "ci.yml", "active"),
             workflow(72, "Release", "release.yml", "active"),
+            workflow(74, "Ship", "ship.yml", "active"),
             workflow(73, "Nightly soak test", "nightly.yml", "disabled_manually"),
         ],
         runs: vec![],
         jobs: vec![],
         artifacts: HashMap::new(),
         pending: HashMap::new(),
+        caches: super::caches::build(),
         next: 20_000,
     };
     let t = now();
@@ -331,10 +383,28 @@ pub fn build_actions() -> DemoActions {
         demo.artifacts.insert(
             id,
             vec![
-                json!({"id": id * 100, "name": "test-results", "size_in_bytes": 48_211, "expired": n > 40, "created_at": at(start + 140), "expires_at": at(start + 140)}),
-                json!({"id": id * 100 + 1, "name": "rocket-macos-dmg", "size_in_bytes": 19_619_124, "expired": n > 40, "created_at": at(start + 140), "expires_at": at(start + 140)}),
+                json!({"id": id * 100, "name": "test-results", "size_in_bytes": 48_211, "expired": n > 40, "created_at": at(start + 140), "expires_at": "2027-03-23T04:00:00Z"}),
+                json!({"id": id * 100 + 1, "name": "rocket-macos-dmg", "size_in_bytes": 19_619_124, "expired": n > 40, "created_at": at(start + 140), "expires_at": "2027-03-23T04:00:00Z"}),
             ],
         );
+    }
+    demo.add_run(9004, "ship.yml", "Ship 1.5.1", "push", "main", 0, "mona-dev");
+    let ship = [
+        ("Formatting", 60, true),
+        ("clippy", 60, true),
+        ("docs", 60, true),
+        ("test (macos-latest, stable)", 57, true),
+        ("test (macos-latest, beta)", 57, false),
+        ("test (ubuntu-latest, stable)", 57, true),
+        ("test (ubuntu-latest, beta)", 57, true),
+        ("package / build / macos", 54, true),
+        ("package / build / linux", 54, true),
+        ("package / checksums", 51, true),
+        ("Smoke test", 48, true),
+        ("publish", 45, true),
+    ];
+    for (i, (name, minutes, ok)) in ship.into_iter().enumerate() {
+        demo.add_job(5030 + i as u64, 9004, name, t - minutes * 60, steps(ok));
     }
     demo.runs.sort_by_key(|r| std::cmp::Reverse(r["id"].as_u64()));
     demo
@@ -493,6 +563,28 @@ impl DemoActions {
             }
             ("GET", ["actions", "runs", run, "pending_deployments"]) => {
                 Some((200, json!(self.pending.get(&id(run)?).cloned().unwrap_or_default())))
+            }
+            ("GET", ["actions", "caches"]) => {
+                Some((200, json!({"total_count": self.caches.len(), "actions_caches": self.caches})))
+            }
+            ("GET", ["actions", "cache", "usage"]) => Some((200, super::caches::usage(&self.caches))),
+            ("DELETE", ["actions", "caches", cache]) => {
+                let cache = id(cache)?;
+                self.caches.iter().any(|c| c["id"] == cache).then_some(())?;
+                self.caches.retain(|c| c["id"] != cache);
+                Some((204, json!({})))
+            }
+            ("DELETE", ["actions", "runs", run]) => {
+                let run = id(run)?;
+                let live = self.jobs.iter().any(|j| j.run == run && j.cancelled.is_none() && j.end() > now());
+                if live {
+                    return Some((403, json!({"message": "Cannot delete a workflow run that is not completed"})));
+                }
+                self.run_mut(run)?;
+                self.runs.retain(|r| r["id"] != run);
+                self.jobs.retain(|j| j.run != run);
+                self.artifacts.remove(&run);
+                Some((204, json!({})))
             }
             ("GET", ["environments"]) => {
                 Some((200, json!({"environments": [{"id": 60, "name": "staging"}, {"id": 61, "name": "production"}]})))

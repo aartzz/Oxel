@@ -85,6 +85,15 @@ pub fn artifacts(repo: &str, run: u64) -> Want {
     Want::One(format!("/repos/{repo}/actions/runs/{run}/artifacts?per_page=100"))
 }
 
+/// The least used ones are the first that GitHub throws away, so the order is the last use.
+pub fn caches(repo: &str) -> Want {
+    Want::rest(format!("/repos/{repo}/actions/caches?per_page=100&sort=last_accessed_at&direction=desc"))
+}
+
+pub fn cache_usage(repo: &str) -> Want {
+    Want::One(format!("/repos/{repo}/actions/cache/usage"))
+}
+
 pub fn pending_deployments(repo: &str, run: u64) -> Want {
     Want::One(format!("/repos/{repo}/actions/runs/{run}/pending_deployments"))
 }
@@ -126,6 +135,13 @@ pub enum RunChange {
         run: u64,
         artifact: u64,
     },
+    /// With its logs and artifacts, for everyone.
+    DeleteRun {
+        run: u64,
+    },
+    DeleteCache {
+        cache: u64,
+    },
     Start {
         workflow: String,
         branch: String,
@@ -152,6 +168,26 @@ impl RunChange {
             Self::DeleteArtifact { run, artifact } => pages.patch(&artifacts(repo, *run), |doc| {
                 if let Some(list) = doc["artifacts"].as_array_mut() {
                     list.retain(|a| a["id"].as_u64() != Some(*artifact));
+                }
+            }),
+            Self::DeleteRun { run } => {
+                pages.patch_under(&format!("/repos/{repo}/actions/"), |key, doc| {
+                    // Only the lists. The run's own page says that it's gone once GitHub agrees.
+                    if key.contains("/runs?")
+                        && let Some(list) = doc["workflow_runs"].as_array_mut()
+                    {
+                        let before = list.len();
+                        list.retain(|r| r["id"].as_u64() != Some(*run));
+                        let gone = (before - list.len()) as u64;
+                        if gone > 0 {
+                            doc["total_count"] = doc["total_count"].as_u64().unwrap_or(0).saturating_sub(gone).into();
+                        }
+                    }
+                })
+            }
+            Self::DeleteCache { cache } => pages.patch_under(&caches(repo).key(), |_, doc| {
+                if let Some(list) = doc["actions_caches"].as_array_mut() {
+                    list.retain(|c| c["id"].as_u64() != Some(*cache));
                 }
             }),
             Self::Enable { workflow, on } => pages.patch(&workflows(repo), |doc| {
@@ -190,6 +226,10 @@ impl RunChange {
             Self::DeleteArtifact { artifact, .. } => {
                 client.write(Method::DELETE, &format!("{at}/artifacts/{artifact}"), None).map(drop)
             }
+            Self::DeleteRun { run } => client.write(Method::DELETE, &format!("{at}/runs/{run}"), None).map(drop),
+            Self::DeleteCache { cache } => {
+                client.write(Method::DELETE, &format!("{at}/caches/{cache}"), None).map(drop)
+            }
             Self::Start { workflow, branch, inputs } => post(
                 format!("{at}/workflows/{}/dispatches", encode_path(workflow)),
                 Some(json!({ "ref": branch, "inputs": inputs })),
@@ -203,7 +243,14 @@ impl RunChange {
 
     /// Each of these would start work twice.
     pub(crate) fn repeatable(&self) -> bool {
-        matches!(self, Self::Cancel { .. } | Self::DeleteArtifact { .. } | Self::Enable { .. })
+        matches!(
+            self,
+            Self::Cancel { .. }
+                | Self::DeleteArtifact { .. }
+                | Self::DeleteRun { .. }
+                | Self::DeleteCache { .. }
+                | Self::Enable { .. }
+        )
     }
 
     /// Saved answers that are out of date once this is done.
@@ -218,6 +265,9 @@ impl RunChange {
             }
             Self::DeleteArtifact { run, .. } => vec![artifacts(repo, *run)],
             Self::Enable { .. } => vec![workflows(repo)],
+            Self::DeleteCache { .. } => vec![caches(repo), cache_usage(repo)],
+            // The lists are asked for again while they are on screen.
+            Self::DeleteRun { .. } => vec![],
             // The new run takes a moment to appear. The list looks for it.
             Self::Start { .. } => vec![],
         }

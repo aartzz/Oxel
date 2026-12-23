@@ -1005,6 +1005,13 @@ impl Action {
     fn touches_in(&self, account: u64, store: &Store) -> Vec<Want> {
         match self {
             Self::Project { owner, number, change, .. } => change.touches_in(account, store, owner, *number),
+            // Which lists the run was in depends on what was looked at. The newest ones are enough.
+            Self::Run { repo, change: RunChange::DeleteRun { .. } } => {
+                let mut lists = store.pages_under(account, &format!("/repos/{repo}/actions/")).unwrap_or_default();
+                lists.retain(|l| l.key.contains("/runs?"));
+                lists.sort_by_key(|l| std::cmp::Reverse(l.page.fetched_at));
+                lists.into_iter().take(3).map(|l| Want::One(l.key)).collect()
+            }
             _ => self.touches(),
         }
     }
@@ -1077,7 +1084,12 @@ impl Action {
                 | Self::Star { starred: false, .. }
                 | Self::Watch { watching: Watching::Unsubscribed, .. }
                 | Self::Follow { on: false, .. }
-                | Self::Run { change: RunChange::DeleteArtifact { .. }, .. }
+                | Self::Run {
+                    change: RunChange::DeleteArtifact { .. }
+                        | RunChange::DeleteRun { .. }
+                        | RunChange::DeleteCache { .. },
+                    ..
+                }
                 | Self::Edit {
                     edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
                     ..
