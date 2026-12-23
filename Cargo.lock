@@ -7130,8 +7130,10 @@ name = "render"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "html5ever",
  "markup5ever_rcdom",
+ "roxmltree",
  "serde_json",
 ]
 
@@ -8215,6 +8217,7 @@ name = "testkit"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "serde_json",
  "sha2",
  "similar",

@@ -36,7 +36,7 @@ mod terms;
 mod thread;
 pub mod updates;
 
-pub use actions::{ActionsPage, RunPage};
+pub use actions::{ActionsPage, ArtifactPage, CachesPage, RunPage, WatchedRun, watch_run, watched_runs};
 pub use agents::{
     AgentsPage, AutomationPage, AutomationsPage, NewAutomationPage, NewSpacePage, SpacePage, SpacesPage, TaskPage,
 };

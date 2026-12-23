@@ -9,12 +9,14 @@ use std::{
 use github::{
     actions::{Annotation, Artifact, Artifacts, Job, Jobs, PendingDeployment, WorkflowRun},
     models::Repository,
+    run_graph::{self, Graph},
 };
 use gpui_kit::{prelude::*, *};
 use store::{Change, OutboxEntry, Store};
 use sync::{
     Action, Priority, Want,
     actions::{self as wants, RunChange},
+    agents::{self, AgentChange},
     code,
 };
 use ui::{
@@ -23,16 +25,20 @@ use ui::{
 };
 
 use super::{
-    Find, Leave, Next, Previous, Refresh, later,
+    Find, Leave, Next, Previous, Refresh,
+    failures::{self, FirstError},
+    graph, later,
+    log::Log,
     log_view::{LogEvent, LogView, Need},
     look, refusals, refused,
     runs::cause,
     seconds,
     tries::Tries,
+    watched::{self, WatchedRun},
 };
 use crate::{
     Page, Route,
-    bits::{counter, hstack, icon_button, person, strong, vstack},
+    bits::{counter, hstack, icon_button, leads_to, person, strong, vstack},
     code::{FRESH, format_bytes, short_sha, state_box},
     hub,
 };
@@ -43,6 +49,8 @@ const ASK_ABOUT: usize = 30;
 const JUST_ENDED: i64 = 120;
 /// Remarks shown on the summary.
 const REMARKS: usize = 100;
+/// Failed jobs whose first error is shown on the summary. Each needs its whole log.
+const ERRORS: usize = 3;
 
 enum Download {
     Running,
@@ -64,9 +72,13 @@ pub struct RunPage {
     /// How many attempts there are.
     attempts: u64,
     jobs: Vec<Job>,
+    /// How the jobs depend on each other, once the workflow file is here.
+    graph: Option<Graph>,
     remarks: Vec<(String, Annotation)>,
     artifacts: Vec<Artifact>,
     pending: Vec<PendingDeployment>,
+    /// Why jobs failed, by their id. `None` while the log is read, or if it says nothing.
+    errors: HashMap<u64, Option<FirstError>>,
     comment: Entity<InputState>,
     downloads: HashMap<u64, Download>,
     refused: Vec<(OutboxEntry, RunChange)>,
@@ -142,9 +154,11 @@ impl RunPage {
             run: None,
             attempts: 1,
             jobs: vec![],
+            graph: None,
             remarks: vec![],
             artifacts: vec![],
             pending: vec![],
+            errors: HashMap::new(),
             comment: cx.new(|cx| InputState::new(window, cx).placeholder("Leave a comment (optional)")),
             downloads: HashMap::new(),
             refused: vec![],
@@ -174,6 +188,47 @@ impl RunPage {
         self.want(wants::run(&self.repo, self.id, None), max_age, cx);
         if self.attempt.is_some() {
             self.want(wants::run(&self.repo, self.id, self.attempt), FRESH, cx);
+        }
+    }
+
+    /// The workflow file as it was for this run. It never changes, so it's asked for once.
+    fn read_graph(&mut self, store: &Store, cx: &App) {
+        self.graph = None;
+        let Some(run) = self.run.as_ref().filter(|r| r.path.starts_with(".github/")) else { return };
+        let want = code::blob_raw(&self.repo, &run.head_sha, run.path.split('@').next().unwrap_or_default());
+        let Some(page) = store.page(self.account, &want.key()).ok().flatten() else {
+            if !self.keys.contains(&want.key()) {
+                self.want(want, u64::MAX, cx);
+            }
+            return;
+        };
+        let Ok(file) = serde_saphyr::from_str::<serde_json::Value>(&page.body) else { return };
+        let names: Vec<_> = self.jobs.iter().map(|j| j.name.clone()).collect();
+        self.graph = Some(run_graph::layout(&run_graph::planned(&file), &names));
+    }
+
+    /// Looks for the first error of the jobs that failed, while the summary is open.
+    fn find_errors(&mut self, cx: &mut Context<Self>) {
+        if self.job.is_some() {
+            return;
+        }
+        let failed = |j: &&Job| j.is_done() && j.conclusion.as_deref() == Some("failure");
+        let failed: Vec<Job> = self.jobs.iter().filter(failed).take(ERRORS).cloned().collect();
+        for job in failed.into_iter().filter(|j| !self.errors.contains_key(&j.id)).collect::<Vec<_>>() {
+            let ended = job.completed_at.as_deref().and_then(time::parse);
+            let fresh = ended.is_some_and(|at| time::now() - at < JUST_ENDED);
+            let Some(text) = self.text(wants::log(&self.repo, job.id), fresh, cx) else { continue };
+            let id = job.id;
+            self.errors.insert(id, None);
+            let read = cx.background_spawn(async move { failures::first_error(&Log::parse(text, &job.steps), &job) });
+            cx.spawn(async move |this, cx| {
+                let found = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.errors.insert(id, found);
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 
@@ -269,6 +324,7 @@ impl RunPage {
             self.jobs = jobs;
         }
         self.find_job(&store, cx);
+        self.read_graph(&store, cx);
         let artifacts = store.page_as::<Artifacts>(account, &wants::artifacts(&repo, self.id).key()).ok().flatten();
         self.artifacts = artifacts.unwrap_or_default().artifacts;
         self.pending = store
@@ -292,6 +348,7 @@ impl RunPage {
             _ => 2,
         });
         self.feed_log(cx);
+        self.find_errors(cx);
         let run = self.id;
         self.refused = refused(&store, account, &repo, |change| match change {
             RunChange::Rerun { run: id, .. }
@@ -299,8 +356,9 @@ impl RunPage {
             | RunChange::Cancel { run: id, .. }
             | RunChange::Approve { run: id }
             | RunChange::Review { run: id, .. }
+            | RunChange::DeleteRun { run: id }
             | RunChange::DeleteArtifact { run: id, .. } => *id == run,
-            RunChange::Start { .. } | RunChange::Enable { .. } => false,
+            RunChange::Start { .. } | RunChange::Enable { .. } | RunChange::DeleteCache { .. } => false,
         });
         if self.refused.iter().any(|(_, change)| matches!(change, RunChange::Cancel { .. })) {
             self.cancelling = false;
@@ -355,6 +413,7 @@ impl RunPage {
             }
             if this.tries.values().any(Tries::is_waiting) {
                 this.feed_log(cx);
+                this.find_errors(cx);
             }
             cx.notify();
         }));
@@ -393,6 +452,14 @@ impl RunPage {
         self.reload(cx);
     }
 
+    fn as_watched(&self) -> WatchedRun {
+        WatchedRun { account: self.account, repo: self.repo.clone(), run: self.id }
+    }
+
+    fn is_watched(&self, cx: &App) -> bool {
+        watched::watched(&hub(cx).read(cx).store).contains(&self.as_watched())
+    }
+
     fn can_write(&self) -> bool {
         self.repo_info.as_ref().is_some_and(|r| r.permissions.push && !r.archived)
     }
@@ -424,6 +491,134 @@ impl RunPage {
                     true
                 })
         });
+    }
+
+    fn delete_run(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let (run, view) = (self.id, cx.weak_entity());
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .title("Delete this run?")
+                .description("Its logs and artifacts go with it, for everyone. This can't be undone.")
+                .show_cancel(true)
+                .ok_text("Delete run")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.change(RunChange::DeleteRun { run }, cx);
+                        let workflow = this.run.as_ref().map(|r| r.path.clone()).unwrap_or_default();
+                        let workflow = workflow.rsplit('/').next().unwrap_or_default();
+                        let list = Route::Actions {
+                            repo: this.repo.clone(),
+                            workflow: workflow.split('@').next().unwrap_or_default().into(),
+                            query: String::new(),
+                        };
+                        let account = this.account;
+                        // The run's page has nothing left to show.
+                        cx.defer(move |cx| hub(cx).clone().update(cx, |h, cx| h.open(account, list, false, cx)));
+                    });
+                    true
+                })
+        });
+    }
+
+    /// Hands a failure to Copilot, after asking: it costs credits of the user's plan.
+    fn fix_with_copilot(&self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (account, repo) = (self.account, self.repo.clone());
+        let base = self.run.as_ref().and_then(|r| r.head_branch.clone()).unwrap_or_default();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (repo, base, prompt) = (repo.clone(), base.clone(), prompt.clone());
+            dialog
+                .title("Ask Copilot to fix this?")
+                .description(
+                    "It gets the error above, works on GitHub and opens a pull request. This uses your plan's credits.",
+                )
+                .show_cancel(true)
+                .ok_text("Ask Copilot")
+                .ok_variant(ButtonVariant::Primary)
+                .on_ok(move |_, _, cx| {
+                    let (prompt, base) = (prompt.clone(), base.clone());
+                    let change = AgentChange::Start { prompt, base, agent: None, model: None };
+                    let _ = hub(cx).read(cx).engine.act(account, Action::Agent { repo: repo.clone(), change });
+                    let tasks = Route::Agents { repo: Some(repo.clone()) };
+                    cx.defer(move |cx| hub(cx).clone().update(cx, |h, cx| h.open(account, tasks, false, cx)));
+                    true
+                })
+        });
+    }
+
+    fn error_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = cx.palette();
+        let Some(run) = &self.run else { return vec![] };
+        let copilot = hub(cx).read(cx).saved::<serde_json::Value>(self.account, &agents::copilot(&self.repo));
+        let copilot = self.can_write() && copilot.is_some_and(|answer| agents::has_copilot(&answer));
+        let found = self.jobs.iter().filter_map(|j| Some((j, self.errors.get(&j.id)?.as_ref()?)));
+        let row = |(i, (job, error)): (usize, (&Job, &FirstError))| {
+            let (id, last) = (job.id, error.lines.len().saturating_sub(1));
+            let text = failures::as_markdown(run, job, error);
+            let task = failures::as_task(run, job, error);
+            let lines = error
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(n, line)| div().when(n == last, |d| d.text_color(color(p.fg_danger))).child(line.clone()));
+            vstack(8.)
+                .px(px(16.))
+                .py(px(12.))
+                .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
+                .child(
+                    hstack(8.)
+                        .flex_wrap()
+                        .child(octicon(Octicon::XCircleFill, p.fg_danger))
+                        .child(strong(job.name.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(60.))
+                                .truncate()
+                                .text_color(color(p.fg_muted))
+                                .child(error.step.clone()),
+                        )
+                        .child(
+                            Button::new(("copy-error", id))
+                                .small()
+                                .icon(Octicon::Copy)
+                                .label("Copy for an issue")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                }),
+                        )
+                        .when(copilot, |d| {
+                            d.child(
+                                Button::new(("fix-error", id))
+                                    .small()
+                                    .icon(Octicon::Agent)
+                                    .label("Fix with Copilot…")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.fix_with_copilot(task.clone(), window, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new(("open-error", id))
+                                .small()
+                                .label("Open log")
+                                .on_click(cx.listener(move |this, _, _, cx| this.select(Some(id), cx))),
+                        ),
+                )
+                .child(
+                    vstack(0.)
+                        .p(px(12.))
+                        .rounded(px(6.))
+                        .bg(color(p.bg_muted))
+                        .font_family(cx.look().code_font.clone())
+                        .text_size(px(12.))
+                        .line_height(px(20.))
+                        .children(lines),
+                )
+                .into_any_element()
+        };
+        found.enumerate().map(row).collect()
     }
 
     fn delete_artifact(&self, artifact: &Artifact, window: &mut Window, cx: &mut Context<Self>) {
@@ -551,6 +746,23 @@ impl RunPage {
                     )
                 })
         });
+        let alert = (!done && self.attempt.is_none()).then(|| {
+            let on = self.is_watched(cx);
+            Button::new("alert-me")
+                .small()
+                .icon(if on { Octicon::BellFill } else { Octicon::Bell })
+                .label(if on { "You'll be told" } else { "Tell me when it ends" })
+                .tooltip(if on { "Click to not be told" } else { "Shows an alert on this Mac" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    watched::watch(&hub(cx).read(cx).store, &this.as_watched(), !on);
+                    cx.notify();
+                }))
+        });
+        let delete = (writable && done).then(|| {
+            icon_button("delete-run", Octicon::Trash, "Delete run", p)
+                .tooltip(|w, cx| Tooltip::new("Delete run").build(w, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.delete_run(window, cx)))
+        });
         let web = run.html_url.clone();
         vstack(4.)
             .flex_none()
@@ -587,8 +799,10 @@ impl RunPage {
                     )
                     .child(div().flex_1())
                     .children(attempt_menu)
+                    .children(alert)
                     .children(rerun)
                     .children(cancel)
+                    .children(delete)
                     .child(
                         icon_button("run-web", Octicon::LinkExternal, "Open in browser", p)
                             .tooltip(|w, cx| Tooltip::new("Open in browser").build(w, cx))
@@ -878,58 +1092,79 @@ impl RunPage {
     fn artifact_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = cx.palette();
         let writable = self.can_write();
-        let row = |(i, artifact): (usize, &Artifact)| {
-            let (get, delete, id) = (artifact.clone(), artifact.clone(), artifact.id);
-            let state: AnyElement = match self.downloads.get(&id) {
-                _ if artifact.expired => div().text_color(color(p.fg_muted)).child("Expired").into_any_element(),
-                Some(Download::Running) => Spinner::new().small().into_any_element(),
-                Some(Download::Done(path)) => {
-                    let path = path.clone();
-                    Button::new(("artifact-show", id))
-                        .small()
-                        .label("Show in Finder")
-                        .on_click(move |_, _, cx| cx.reveal_path(&path))
-                        .into_any_element()
-                }
-                other => hstack(8.)
-                    .children(match other {
-                        Some(Download::Failed(why)) => {
-                            Some(div().text_size(px(12.)).text_color(color(p.fg_danger)).child(why.clone()))
+        let row =
+            |(i, artifact): (usize, &Artifact)| {
+                let (get, delete, id) = (artifact.clone(), artifact.clone(), artifact.id);
+                let state: AnyElement = match self.downloads.get(&id) {
+                    _ if artifact.expired => div().text_color(color(p.fg_muted)).child("Expired").into_any_element(),
+                    Some(Download::Running) => Spinner::new().small().into_any_element(),
+                    Some(Download::Done(path)) => {
+                        let path = path.clone();
+                        Button::new(("artifact-show", id))
+                            .small()
+                            .label("Show in Finder")
+                            .on_click(move |_, _, cx| cx.reveal_path(&path))
+                            .into_any_element()
+                    }
+                    other => hstack(8.)
+                        .child(leads_to(
+                            icon_button(("artifact-look", id), Octicon::Eye, "Look inside", p)
+                                .tooltip(|w, cx| Tooltip::new("Look inside").build(w, cx)),
+                            self.account,
+                            Route::Artifact { repo: self.repo.clone(), run: self.id, id },
+                        ))
+                        .children(match other {
+                            Some(Download::Failed(why)) => {
+                                Some(div().text_size(px(12.)).text_color(color(p.fg_danger)).child(why.clone()))
+                            }
+                            _ => None,
+                        })
+                        .child(
+                            icon_button(("artifact-get", id), Octicon::Download, "Download", p)
+                                .tooltip(|w, cx| Tooltip::new("Save to Downloads").build(w, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| this.download(&get, cx))),
+                        )
+                        .into_any_element(),
+                };
+                let kept = artifact.expires_at.as_deref().and_then(time::day);
+                hstack(10.)
+                    .h(px(44.))
+                    .px(px(16.))
+                    .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
+                    .child(octicon(Octicon::Package, p.fg_muted))
+                    .child(div().flex_1().min_w_0().truncate().child(artifact.name.clone()))
+                    .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(match kept {
+                        Some(day) if !artifact.expired => {
+                            format!("{} · until {day}", format_bytes(artifact.size_in_bytes))
                         }
-                        _ => None,
-                    })
-                    .child(
-                        icon_button(("artifact-get", id), Octicon::Download, "Download", p)
-                            .tooltip(|w, cx| Tooltip::new("Save to Downloads").build(w, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| this.download(&get, cx))),
-                    )
-                    .into_any_element(),
-            };
-            hstack(10.)
-                .h(px(44.))
-                .px(px(16.))
-                .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
-                .child(octicon(Octicon::Package, p.fg_muted))
-                .child(div().flex_1().min_w_0().truncate().child(artifact.name.clone()))
-                .child(
-                    div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format_bytes(artifact.size_in_bytes)),
-                )
-                .child(state)
-                .when(writable, |d| {
-                    d.child(
-                        icon_button(("artifact-delete", id), Octicon::Trash, "Delete artifact", p).on_click(
+                        _ => format_bytes(artifact.size_in_bytes),
+                    }))
+                    .child(state)
+                    .when(writable, |d| {
+                        d.child(icon_button(("artifact-delete", id), Octicon::Trash, "Delete artifact", p).on_click(
                             cx.listener(move |this, _, window, cx| this.delete_artifact(&delete, window, cx)),
-                        ),
-                    )
-                })
-                .into_any_element()
-        };
+                        ))
+                    })
+                    .into_any_element()
+            };
         self.artifacts.iter().enumerate().map(row).collect()
     }
 
     fn summary(&self, run: &WorkflowRun, cx: &mut Context<Self>) -> AnyElement {
         let mut parts = vec![self.facts(run, cx).into_any_element()];
         parts.extend(self.waiting(cx));
+        let errors = self.error_rows(cx);
+        if !errors.is_empty() {
+            parts.push(self.card("What went wrong first".into(), None, cx).children(errors).into_any_element());
+        }
+        // A single job needs no picture.
+        if let Some(graph) = self.graph.as_ref().filter(|g| g.stages.len() > 1 && !self.jobs.is_empty()) {
+            let view = cx.weak_entity();
+            let open = move |id, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.select(Some(id), cx));
+            };
+            parts.push(graph::draw(graph, &self.jobs, open, cx));
+        }
         if !self.jobs.is_empty() {
             let rows = self.job_rows(cx);
             parts.push(self.card("Jobs".into(), Some(self.jobs.len()), cx).children(rows).into_any_element());
@@ -976,7 +1211,10 @@ impl RunPage {
         let took = seconds(job.started_at.as_deref(), job.completed_at.as_deref(), job.is_done()).map(time::took);
         let when = job.completed_at.as_deref().map(|at| time::ago(at, time::now()));
         let about = match (&when, &took) {
-            _ if job.status == "queued" => "Waiting for a runner".to_string(),
+            _ if job.status == "queued" => match job.labels.join(", ") {
+                labels if labels.is_empty() => "Waiting for a runner".to_string(),
+                labels => format!("Waiting for a runner with {labels}"),
+            },
             (Some(when), Some(took)) => format!("{state} {when} in {took}"),
             (_, Some(took)) => format!("{state} for {took}"),
             _ => state.to_string(),
