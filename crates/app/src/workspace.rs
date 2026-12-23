@@ -20,9 +20,9 @@ use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AgentsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage,
     CommitsPage, ComparePage, DeletePage, EditPage, ForksPage, HomePage, How, ImportPage, InboxView, LocalPage,
-    NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage, ProjectList, ProjectPage, PublishPage,
-    ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain,
-    SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub, page_nav,
+    NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage, ProjectFieldsPage, ProjectList,
+    ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged,
+    SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -587,6 +587,10 @@ impl Workspace {
             Route::Project { owner, org, number, view } => {
                 let (owner, org, number, view) = (owner.clone(), *org, *number, *view);
                 wrap(cx.new(|cx| ProjectPage::new(place.account, owner, org, number, view, window, cx)), cx)
+            }
+            Route::ProjectFields { owner, org, number } => {
+                let (owner, org, number) = (owner.clone(), *org, *number);
+                wrap(cx.new(|cx| ProjectFieldsPage::new(place.account, owner, org, number, window, cx)), cx)
             }
             Route::Agents { repo } => wrap(cx.new(|cx| AgentsPage::new(place.account, repo.clone(), window, cx)), cx),
             Route::AgentTask { repo, id } => {
