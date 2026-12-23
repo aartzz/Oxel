@@ -9,6 +9,7 @@ mod create;
 mod document;
 mod editor;
 mod files;
+mod gists;
 mod home;
 mod hub;
 mod inbox;
@@ -40,6 +41,7 @@ pub use code::{
 };
 pub use create::{NewIssuePage, NewPullPage};
 pub use files::{DeletePage, EditPage, UploadPage};
+pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};
 pub use home::{HomePage, Search as SearchFromHome};
 pub use hub::{CloneInfo, ClonesChanged, How, Hub, Open, SettingsChanged, avatar, hub, open_link, picture};
 pub use inbox::InboxView;
@@ -50,7 +52,8 @@ pub use profile::ProfilePage;
 pub use project::{ProjectList, ProjectPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
-pub use route::{MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section};
+pub use route::{GistTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section};
+
 pub use search::SearchView;
 pub use settings_page::SettingsPage;
 pub use sign_in::{SignInAgain, SignInView, SignedIn};
@@ -74,4 +77,5 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     picker::bind_keys(cx);
     repos::bind_keys(cx);
     files::bind_keys(cx);
+    gists::bind_keys(cx);
 }

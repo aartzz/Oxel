@@ -4,7 +4,7 @@
 mod commit;
 mod delete;
 mod edit;
-mod text;
+pub(crate) mod text;
 mod upload;
 
 use std::rc::Rc;

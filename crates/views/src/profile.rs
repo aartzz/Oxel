@@ -474,6 +474,19 @@ impl ProfilePage {
                     .child(div().text_color(color(p.fg_muted)).child("·"))
                     .child(people("following", profile.following.total_count, "following", ProfileTab::Following)),
             )
+            .child(
+                leads_to(
+                    hstack(4.).id("gists").aria_label("Gists").hover(|s| s.text_color(color(p.fg_link))),
+                    self.account,
+                    Route::Gists {
+                        // The user's own list has the secret ones too.
+                        login: if profile.is_viewer { String::new() } else { self.login.clone() },
+                        tab: Default::default(),
+                    },
+                )
+                .child(octicon(Octicon::CodeSquare, p.fg_muted))
+                .child("Gists"),
+            )
             .child(vstack(4.).children(self.facts(profile, cx)).when(profile.is_following_viewer, |d| {
                 d.child(div().pt(px(4.)).flex().child(tag("Follows you", p.fg_muted, p.border_default)))
             }))

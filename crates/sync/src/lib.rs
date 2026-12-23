@@ -12,6 +12,7 @@ pub mod commit;
 pub mod editing;
 pub mod files;
 mod gh;
+pub mod gists;
 mod images;
 mod inbox;
 pub mod lists;

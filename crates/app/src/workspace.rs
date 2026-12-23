@@ -19,10 +19,11 @@ use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AgentsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage,
-    CommitsPage, ComparePage, DeletePage, EditPage, ForksPage, HomePage, How, ImportPage, InboxView, LocalPage,
-    NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage, ProjectList, ProjectPage, PublishPage,
-    ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain,
-    SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub, page_nav,
+    CommitsPage, ComparePage, DeletePage, EditPage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How,
+    ImportPage, InboxView, LocalPage, NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage,
+    ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView,
+    SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub,
+    new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -54,6 +55,7 @@ gpui_kit::actions!(
         OpenSettings,
         TogglePalette,
         AskInTerminal,
+        GistFromClipboard,
         AddAccount
     ]
 );
@@ -616,6 +618,18 @@ impl Workspace {
                 wrap(cx.new(|cx| DeletePage::new(place.account, repo, rev, path, window, cx)), cx)
             }
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
+            Route::Gists { login, tab } => {
+                wrap(cx.new(|cx| GistsPage::new(place.account, login.clone(), *tab, window, cx)), cx)
+            }
+            Route::Gist { owner, id, sha } => {
+                let (owner, id, sha) = (owner.clone(), id.clone(), sha.clone());
+                wrap(cx.new(|cx| GistPage::new(place.account, owner, id, sha, window, cx)), cx)
+            }
+            Route::NewGist => wrap(cx.new(|cx| GistForm::new(place.account, None, window, cx)), cx),
+            Route::EditGist { owner, id } => {
+                let of = Some((owner.clone(), id.clone()));
+                wrap(cx.new(|cx| GistForm::new(place.account, of, window, cx)), cx)
+            }
             Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
             Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),
             Route::Inbox => wrap(self.the_inbox(window, cx), cx),
@@ -908,6 +922,14 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, ask: &SignInAgain, window, cx| this.sign_in_again(ask, window, cx)))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &GistFromClipboard, _, cx| {
+                // Local pages belong to no account.
+                let here = Some(this.tabs[this.active].place.account).filter(|id| *id != 0);
+                let Some(account) = here.or(hub(cx).read(cx).main_account().map(|a| a.id)) else { return };
+                // Without text it is just an empty form.
+                let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+                new_gist_with(account, "", text, cx);
+            }))
             .on_action(cx.listener(|this, _: &AskInTerminal, window, cx| this.ask_in_terminal(window, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
                 let url = route_url(&this.tabs[this.active].place.route, cx);

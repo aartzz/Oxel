@@ -782,6 +782,11 @@ impl LogView {
                         cx.write_to_clipboard(ClipboardItem::new_string(log.copy(0..log.lines.len())));
                     }
                 }))
+                .item(item("Create gist of the log", |this, cx| {
+                    if let Some(log) = &this.log {
+                        crate::gists::new_gist_with(this.account, "log.txt", log.copy(0..log.lines.len()), cx);
+                    }
+                }))
                 .when_some(web.clone(), |menu, web| {
                     let open = PopupMenuItem::new("Open on github.com").on_click(move |_, _, cx| cx.open_url(&web));
                     menu.separator().item(open)

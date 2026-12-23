@@ -6,7 +6,7 @@ mod code_search;
 mod commit;
 mod commits;
 mod compare;
-mod file;
+pub(crate) mod file;
 mod fork_bar;
 mod refs;
 mod title;

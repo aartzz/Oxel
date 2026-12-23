@@ -145,6 +145,23 @@ pub enum Route {
         repo: String,
         id: String,
     },
+    /// The gists of someone, or of the user if `login` is empty.
+    Gists {
+        login: String,
+        tab: GistTab,
+    },
+    Gist {
+        /// Empty if nothing said whose it is.
+        owner: String,
+        id: String,
+        /// An earlier revision. `None` is the last one.
+        sha: Option<String>,
+    },
+    NewGist,
+    EditGist {
+        owner: String,
+        id: String,
+    },
     Clones,
     Local {
         path: PathBuf,
@@ -183,6 +200,16 @@ impl ProfileTab {
         let all = [Self::Repositories, Self::Projects, Self::Stars, Self::Followers, Self::Following, Self::People];
         all.into_iter().find(|t| t.name() == name).unwrap_or_default()
     }
+}
+
+/// The lists of gists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum GistTab {
+    #[default]
+    All,
+    Starred,
+    /// Everybody's.
+    Public,
 }
 
 /// The parts of a pull request's page.
@@ -370,6 +397,8 @@ fn list_url(query: &str, page: &str, kind: &str) -> String {
     }
 }
 
+const GIST: &str = "https://gist.github.com";
+
 impl Route {
     pub fn url(&self) -> String {
         let at = "https://github.com";
@@ -466,6 +495,17 @@ impl Route {
             Self::Agents { repo: Some(repo) } => format!("{at}/{repo}/agents"),
             Self::AgentTask { repo, id } if repo.is_empty() => format!("{at}/copilot/tasks/{id}"),
             Self::AgentTask { repo, id } => format!("{at}/{repo}/copilot/tasks/{id}"),
+            Self::Gists { tab: GistTab::Starred, .. } => format!("{GIST}/starred"),
+            Self::Gists { tab: GistTab::Public, .. } => format!("{GIST}/discover"),
+            Self::Gists { login, .. } if login.is_empty() => format!("{GIST}/mine"),
+            Self::Gists { login, .. } => format!("{GIST}/{login}"),
+            Self::Gist { owner, id, sha } => {
+                let parts = [owner, id, sha.as_ref().unwrap_or(owner)];
+                let parts = &parts[usize::from(owner.is_empty())..if sha.is_some() { 3 } else { 2 }];
+                parts.iter().fold(GIST.to_string(), |url, part| format!("{url}/{part}"))
+            }
+            Self::NewGist => format!("{GIST}/"),
+            Self::EditGist { owner, id } => format!("{GIST}/{owner}/{id}/edit"),
             Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
@@ -535,9 +575,43 @@ impl Route {
         Self::Profile { login: login.into(), tab: ProfileTab::Overview }
     }
 
+    /// The page for what comes after `gist.github.com`.
+    fn from_gist_path(path: &str) -> Option<Self> {
+        // Another host, such as `gist.github.com.example.org`.
+        if !path.is_empty() && !path.starts_with(['/', '?', '#']) {
+            return None;
+        }
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let parts: Vec<_> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let is_hash = |text: &str| text.len() >= 20 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        // Old gists have a number.
+        let is_id = |text: &str| is_hash(text) || (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
+        let gist = |owner: &str, id: &str, sha: Option<&str>| {
+            Some(Self::Gist { owner: owner.into(), id: id.into(), sha: sha.map(Into::into) })
+        };
+        match parts[..] {
+            [] => Some(Self::NewGist),
+            ["mine"] => Some(Self::Gists { login: String::new(), tab: GistTab::All }),
+            ["starred"] => Some(Self::Gists { login: String::new(), tab: GistTab::Starred }),
+            ["discover"] => Some(Self::Gists { login: String::new(), tab: GistTab::Public }),
+            ["forked" | "search" | "login" | "join" | "auth" | "stars"] => None,
+            [id] if is_id(id) => gist("", id, None),
+            [login] if !login.contains('.') => Some(Self::Gists { login: login.into(), tab: GistTab::All }),
+            [id, sha] if is_id(id) && is_hash(sha) => gist("", id, Some(sha)),
+            [owner, id] if is_id(id) => gist(owner, id, None),
+            [owner, id, "edit"] if is_id(id) => Some(Self::EditGist { owner: owner.into(), id: id.into() }),
+            [owner, id, "revisions" | "forks" | "stargazers"] if is_id(id) => gist(owner, id, None),
+            [owner, id, sha] if is_id(id) && is_hash(sha) => gist(owner, id, Some(sha)),
+            _ => None,
+        }
+    }
+
     /// The page for a github.com address, if Oxel can show it.
     pub fn from_url(url: &str) -> Option<Self> {
         let rest = url.trim().strip_prefix("https://").or(url.trim().strip_prefix("http://")).unwrap_or(url.trim());
+        if let Some(rest) = rest.strip_prefix("gist.github.com") {
+            return Self::from_gist_path(rest);
+        }
         let rest = rest.strip_prefix("www.").unwrap_or(rest).strip_prefix("github.com")?;
         let (rest, fragment) = rest.split_once('#').unwrap_or((rest, ""));
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -713,6 +787,7 @@ impl Route {
             Self::Projects { .. } => Octicon::Table,
             Self::Project { .. } => Octicon::Project,
             Self::Agents { .. } | Self::AgentTask { .. } => Octicon::Agent,
+            Self::Gists { .. } | Self::Gist { .. } | Self::NewGist | Self::EditGist { .. } => Octicon::CodeSquare,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings => Octicon::Gear,
@@ -789,6 +864,12 @@ impl Route {
             Self::Agents { repo: Some(repo) } => format!("Agents · {}", short_repo(repo)),
             Self::AgentTask { repo, .. } if repo.is_empty() => "Task".into(),
             Self::AgentTask { repo, .. } => format!("Task · {}", short_repo(repo)),
+            Self::Gists { login, .. } if login.is_empty() => "Gists".into(),
+            Self::Gists { login, .. } => format!("Gists · {login}"),
+            Self::Gist { owner, .. } if owner.is_empty() => "Gist".into(),
+            Self::Gist { owner, .. } => format!("Gist · {owner}"),
+            Self::NewGist => "New gist".into(),
+            Self::EditGist { .. } => "Edit gist".into(),
             Self::Clones => "Local repositories".into(),
             Self::Local { path } => path
                 .file_name()
@@ -871,9 +952,32 @@ mod tests {
             Route::Agents { repo: Some(repo()) },
             Route::AgentTask { repo: repo(), id: "5f0c-41d2".into() },
             Route::AgentTask { repo: String::new(), id: "5f0c-41d2".into() },
+            Route::Gists { login: String::new(), tab: GistTab::All },
+            Route::Gists { login: String::new(), tab: GistTab::Starred },
+            Route::Gists { login: String::new(), tab: GistTab::Public },
+            Route::Gists { login: "mona-dev".into(), tab: GistTab::All },
+            Route::Gist { owner: "mona-dev".into(), id: "aa5a315d61ae9438b18d".into(), sha: None },
+            Route::Gist { owner: String::new(), id: "aa5a315d61ae9438b18d".into(), sha: None },
+            Route::Gist {
+                owner: "mona-dev".into(),
+                id: "aa5a315d61ae9438b18d".into(),
+                sha: Some("57a7f021a713b1c5a6a199b54cc514735d2d462f".into()),
+            },
+            Route::NewGist,
+            Route::EditGist { owner: "mona-dev".into(), id: "aa5a315d61ae9438b18d".into() },
         ] {
             assert_eq!(Route::from_url(&route.url()), Some(route));
         }
+    }
+
+    #[test]
+    fn only_gists_live_on_the_gist_host() {
+        let id = "aa5a315d61ae9438b18d";
+        let gist = |owner: &str| Some(Route::Gist { owner: owner.into(), id: id.into(), sha: None });
+        assert_eq!(Route::from_url(&format!("https://gist.github.com/ana/{id}#file-a-rs-L3")), gist("ana"));
+        assert_eq!(Route::from_url(&format!("https://gist.github.com/ana/{id}/revisions")), gist("ana"));
+        assert_eq!(Route::from_url(&format!("https://gist.github.com/{id}.git")), None);
+        assert_eq!(Route::from_url("https://gist.github.com.example.org/ana"), None);
     }
 
     #[test]
