@@ -325,9 +325,9 @@ impl LogView {
         let (tint, ground) = match info.kind {
             Kind::Error => (Some(p.fg_danger), Some(p.bg_danger_muted)),
             Kind::Warning => (Some(p.fg_attention), Some(p.bg_attention_muted)),
-            Kind::Notice => (Some(p.fg_accent), None),
+            Kind::Notice => (Some(p.fg_note), None),
             Kind::Debug => (Some(p.fg_done), None),
-            Kind::Command => (Some(p.fg_accent), None),
+            Kind::Command => (Some(p.fg_note), None),
             Kind::Plain | Kind::Group => (None, None),
         };
         let colors = painted.into_iter().map(|(range, paint)| {

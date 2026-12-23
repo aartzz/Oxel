@@ -42,6 +42,7 @@ pub fn look(settings: &Settings) -> Look {
         light: settings.theme.light.clone().into(),
         dark: settings.theme.dark.clone().into(),
         accent: Accent::parse(&settings.theme.accent).unwrap_or_default(),
+        accent_links: settings.theme.accent_links,
         force_dark: match settings.theme.mode {
             Mode::System => None,
             Mode::Light => Some(false),

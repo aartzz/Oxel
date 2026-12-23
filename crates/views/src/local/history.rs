@@ -69,7 +69,7 @@ impl HistoryState {
 
 fn lane_color(idx: usize, p: &ui::Palette) -> u32 {
     const COLORS: [fn(&ui::Palette) -> u32; 6] =
-        [|p| p.fg_accent, |p| p.fg_success, |p| p.fg_done, |p| p.fg_attention, |p| p.fg_sponsors, |p| p.fg_severe];
+        [|p| p.fg_note, |p| p.fg_success, |p| p.fg_done, |p| p.fg_attention, |p| p.fg_sponsors, |p| p.fg_severe];
     COLORS[idx % COLORS.len()](p)
 }
 
@@ -145,7 +145,7 @@ fn graph_canvas(row: GraphRow, max_lanes: usize, p: &ui::Palette) -> AnyElement 
                 .lanes
                 .iter()
                 .find(|l| l.from == row.lane || l.to == row.lane)
-                .map_or(p.fg_accent, |l| lane_color(l.color, &p));
+                .map_or(p.fg_note, |l| lane_color(l.color, &p));
             let center = point(x_of(row.lane), mid);
             let dot = Bounds::centered_at(center, size(px(8.), px(8.)));
             window.paint_quad(fill(dot, color(dot_color)).corner_radii(Corners::all(px(4.))));

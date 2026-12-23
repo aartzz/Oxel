@@ -50,7 +50,7 @@ pub(super) struct ActivePicker {
 /// Maps GitHub's issue type color names onto palette foreground colors.
 pub(crate) fn type_color(name: Option<&str>, p: &Palette) -> u32 {
     match name.map(|s| s.to_ascii_uppercase()).as_deref() {
-        Some("BLUE") => p.fg_accent,
+        Some("BLUE") => p.fg_note,
         Some("GREEN") => p.fg_success,
         Some("YELLOW") => p.fg_attention,
         Some("ORANGE") => p.fg_severe,

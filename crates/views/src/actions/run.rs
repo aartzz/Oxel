@@ -774,7 +774,7 @@ impl RunPage {
             let (icon, tint) = match remark.annotation_level.as_str() {
                 "failure" => (Octicon::XCircleFill, p.fg_danger),
                 "warning" => (Octicon::Alert, p.fg_attention),
-                _ => (Octicon::Info, p.fg_accent),
+                _ => (Octicon::Info, p.fg_note),
             };
             let place = remark.file().map(|file| {
                 let line = remark.start_line.max(1) as usize;

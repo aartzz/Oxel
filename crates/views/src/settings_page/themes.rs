@@ -2,7 +2,7 @@
 //! under the pointer or the arrow keys, so a theme can be seen before it is chosen.
 
 use gpui_kit::{prelude::*, *};
-use ui::{Accent, ActiveLook, Octicon, Palette, Scrollbar, color, emblem_on, octicon, theme};
+use ui::{ActiveLook, Octicon, Palette, Scrollbar, color, emblem_on, octicon, theme};
 
 use crate::bits::{hstack, subheading, vstack};
 
@@ -33,7 +33,6 @@ pub enum ThemeEvent {
 pub struct ThemeMenu {
     themes: Vec<&'static Palette>,
     chosen: &'static str,
-    accent: Accent,
     /// The one that is previewed.
     at: usize,
     scroll: ScrollHandle,
@@ -49,11 +48,10 @@ impl Focusable for ThemeMenu {
 }
 
 impl ThemeMenu {
-    pub fn new(chosen: &'static Palette, dark: bool, accent: Accent, cx: &mut Context<Self>) -> Self {
+    pub fn new(chosen: &'static Palette, dark: bool, cx: &mut Context<Self>) -> Self {
         let themes: Vec<_> = theme::palettes().iter().filter(|p| p.dark == dark).collect();
         let at = themes.iter().position(|p| p.id == chosen.id).unwrap_or(0);
-        let this =
-            Self { themes, chosen: chosen.id, accent, at, scroll: ScrollHandle::new(), focus: cx.focus_handle() };
+        let this = Self { themes, chosen: chosen.id, at, scroll: ScrollHandle::new(), focus: cx.focus_handle() };
         this.reveal();
         this
     }
@@ -138,7 +136,7 @@ impl Render for ThemeMenu {
             }
             rows.push(self.row(index, cx).into_any_element());
         }
-        let shown = self.accent.applied(self.themes[self.at]);
+        let shown = cx.look().applied(self.themes[self.at]);
         let list = div()
             .id("themes")
             .role(Role::List)

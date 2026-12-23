@@ -512,7 +512,7 @@ impl<'a> Draw<'a> {
                 .into_any_element(),
             Block::Alert { kind, blocks } => {
                 let (name, icon, tint) = match kind {
-                    AlertKind::Note => ("Note", Octicon::Info, p.fg_accent),
+                    AlertKind::Note => ("Note", Octicon::Info, p.fg_note),
                     AlertKind::Tip => ("Tip", Octicon::LightBulb, p.fg_success),
                     AlertKind::Important => ("Important", Octicon::Report, p.fg_done),
                     AlertKind::Warning => ("Warning", Octicon::Alert, p.fg_attention),

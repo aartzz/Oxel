@@ -530,8 +530,8 @@ impl LocalPage {
                                     .child(side_box(
                                         theirs_title,
                                         block.theirs.clone(),
-                                        p.bg_accent_muted,
-                                        p.border_accent_muted,
+                                        p.bg_note_muted,
+                                        p.border_note_muted,
                                     )),
                             )
                             .when(block.resolved.is_some(), |d| {

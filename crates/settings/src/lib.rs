@@ -22,6 +22,7 @@ pub const TEMPLATE: &str = "\
 # light = \"light\" # or \"catppuccin-latte\", \"gruvbox-light\" and more, see the settings page
 # dark = \"dark\" # or \"dark-dimmed\", \"catppuccin-mocha\", \"darcula\", \"nord\" and more
 # accent = \"default\" # the theme's own, or \"blue\", \"purple\", \"pink\", \"red\", \"orange\", \"yellow\", \"teal\", \"gray\" or a color such as \"#8957e5\"
+# accent_links = false # true gives links, unread dots, selection and the focus ring the accent too
 # [tabs]
 # first = \"inbox\" # the tab that doesn't close: \"inbox\", \"home\", \"pull_requests\", \"issues\", \"profile\" or a repository such as \"rust-lang/rust\"
 # new = \"home\" # what a new tab shows, one of the same
@@ -107,7 +108,7 @@ cfg_enum! {
 }
 cfg_struct! {
     #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
-    #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String }
+    #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool }
     #[derive(Eq)] Tabs { first: Start, new: Start }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
@@ -117,7 +118,7 @@ cfg_struct! {
     #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String>, label: Vec<String>, checks: Vec<String> }
 }
 defaults!(
-    Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into(), accent: "default".into() },
+    Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into(), accent: "default".into(), accent_links: false },
     Tabs => Self { first: Start::Inbox, new: Start::Home },
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0 },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
@@ -271,7 +272,8 @@ impl Settings {
                     "mode" => c.en(&mut s.theme.mode, "theme.mode", v, sp, "\"system\", \"light\" or \"dark\"", MODES),
                     "light" => c.set(&mut s.theme.light, v, sp, v.as_str().map(Into::into), "theme.light must be a string."),
                     "dark" => c.set(&mut s.theme.dark, v, sp, v.as_str().map(Into::into), "theme.dark must be a string."),
-                    "accent" => c.set(&mut s.theme.accent, v, sp, v.as_str().map(Into::into), "theme.accent must be a string.")),
+                    "accent" => c.set(&mut s.theme.accent, v, sp, v.as_str().map(Into::into), "theme.accent must be a string."),
+                    "accent_links" => c.bool(&mut s.theme.accent_links, "theme.accent_links", v, sp)),
                 "tabs" => walk!(c, "tabs", item, sp, |c, k, v, sp|
                     "first" => c.start(&mut s.tabs.first, "tabs.first", v, sp),
                     "new" => c.start(&mut s.tabs.new, "tabs.new", v, sp)),

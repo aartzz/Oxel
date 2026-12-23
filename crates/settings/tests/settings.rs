@@ -41,6 +41,16 @@ fn wait_change(rx: &async_channel::Receiver<()>, timeout: Duration) -> bool {
 }
 
 #[test]
+fn links_take_the_accent_only_when_asked() {
+    let (on, problems) = Settings::parse("[theme]\naccent = \"purple\"\naccent_links = true");
+    assert!(on.theme.accent_links && problems.is_empty());
+    let (wrong, problems) = Settings::parse("[theme]\naccent = \"purple\"\naccent_links = \"yes\"");
+    assert!(!wrong.theme.accent_links && wrong.theme.accent == "purple");
+    assert_eq!(problems.len(), 1);
+    assert_eq!((problems[0].line, &*problems[0].message), (3, "theme.accent_links must be true or false."));
+}
+
+#[test]
 fn defaults_and_missing_file_not_created() {
     let (s, probs) = Settings::parse("");
     assert!(probs.is_empty());
@@ -48,6 +58,7 @@ fn defaults_and_missing_file_not_created() {
     assert_eq!(s.theme.light, "light");
     assert_eq!(s.theme.dark, "dark");
     assert_eq!(s.theme.accent, "default");
+    assert!(!s.theme.accent_links);
     assert_eq!((s.tabs.first, s.tabs.new), (Start::Inbox, Start::Home));
     assert_eq!(s.font.ui, None);
     assert_eq!(s.font.code, None);
