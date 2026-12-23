@@ -4,7 +4,8 @@
 # Prints the program's path with PRINT=1 instead of running it.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build -q -p oxel "$@"
+# Shows its progress: a release build takes about a minute.
+cargo build ${PRINT:+-q} -p oxel "$@"
 profile=debug
 for arg in "$@"; do [ "$arg" = --release ] && profile=release; done
 built="${CARGO_TARGET_DIR:-target}/$profile"
