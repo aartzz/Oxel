@@ -2,6 +2,7 @@ mod actions;
 mod code;
 mod data;
 mod profile;
+mod projects;
 
 pub use data::now_iso;
 
@@ -30,6 +31,7 @@ pub struct DemoState {
     pub(crate) sub_issues: HashMap<(String, u64), Vec<u64>>,
     pub(crate) code: code::DemoCode,
     pub(crate) actions: actions::DemoActions,
+    pub(crate) projects: projects::DemoProjects,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
     pub(crate) starred: HashSet<String>,
@@ -163,9 +165,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
             Some((200, json!({"subscribed": false, "ignored": true})))
         }
         ("GET", ["search", "issues"]) => Some((200, handle_search(&st, query))),
-        ("POST", ["graphql"]) => {
-            profile::handle_graphql(&st, &rec.body, &user).or_else(|| handle_graphql(&mut st, &rec.body))
-        }
+        ("POST", ["graphql"]) => projects::handle_graphql(&mut st, &rec.body, &user)
+            .or_else(|| profile::handle_graphql(&st, &rec.body, &user))
+            .or_else(|| handle_graphql(&mut st, &rec.body)),
         ("GET", ["orgs", org, "issue-types"]) => st.issue_types.get(*org).cloned().map(|v| (200, Value::Array(v))),
         ("GET", ["repos", owner, name]) => {
             let repo = format!("{owner}/{name}");

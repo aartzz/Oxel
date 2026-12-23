@@ -64,6 +64,13 @@ pub struct SavedPage {
     pub fetched_at: u64,
 }
 
+/// A saved API answer together with its store key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedPage {
+    pub key: String,
+    pub page: SavedPage,
+}
+
 pub struct Store {
     write: Mutex<Connection>,
     /// Views read through this one, so a long write never makes them wait.
@@ -154,6 +161,38 @@ impl Store {
         .optional()?)
     }
 
+    /// Every saved page of `account` whose key starts with `prefix`. Uses a range query so
+    /// `_` and `%` in names are matched literally.
+    pub fn pages_under(&self, account: u64, prefix: &str) -> Result<Vec<KeyedPage>> {
+        let conn = self.reader();
+        let map_row = |r: &rusqlite::Row<'_>| {
+            Ok(KeyedPage {
+                key: r.get(0)?,
+                page: SavedPage {
+                    body: r.get(1)?,
+                    etag: r.get(2)?,
+                    next: r.get(3)?,
+                    fetched_at: r.get::<_, i64>(4)? as u64,
+                },
+            })
+        };
+        if let Some(upper) = next_prefix(prefix) {
+            let mut q = conn.prepare_cached(
+                "SELECT key, body, etag, next, fetched_at FROM page \
+                 WHERE account = ?1 AND key >= ?2 AND key < ?3 ORDER BY key",
+            )?;
+            let rows = q.query_map(params![account as i64, prefix, upper], map_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        } else {
+            let mut q = conn.prepare_cached(
+                "SELECT key, body, etag, next, fetched_at FROM page \
+                 WHERE account = ?1 AND key >= ?2 ORDER BY key",
+            )?;
+            let rows = q.query_map(params![account as i64, prefix], map_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        }
+    }
+
     /// A list that GitHub split into pages, put back together. `None` until the first page is here.
     pub fn list<T: DeserializeOwned>(&self, account: u64, key: &str) -> Result<Option<Vec<T>>> {
         let Some(mut page) = self.page(account, key)? else { return Ok(None) };
@@ -238,6 +277,18 @@ impl Store {
     }
 }
 
+fn next_prefix(prefix: &str) -> Option<String> {
+    let mut chars: Vec<char> = prefix.chars().collect();
+    while let Some(c) = chars.pop() {
+        let next = if c == '\u{D7FF}' { Some('\u{E000}') } else { char::from_u32(c as u32 + 1) };
+        if let Some(next) = next {
+            chars.push(next);
+            return Some(chars.into_iter().collect());
+        }
+    }
+    None
+}
+
 fn connect(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -312,6 +363,29 @@ pub(crate) mod tests {
             let bytes = std::fs::read(file.unwrap().path()).unwrap();
             assert!(!bytes.windows(16).any(|w| w == b"very-secret-text"));
         }
+    }
+
+    #[test]
+    fn pages_under_matches_literal_prefix_without_wildcards() {
+        let (_dir, store) = open();
+        for key in [
+            "graphql:ProjectItems:a_b/1:{\"q\":1}",
+            "graphql:ProjectItems:aXb/1:{\"q\":1}",
+            "graphql:ProjectItems:a%b/1:{\"q\":1}",
+            "graphql:ProjectItems:a%b/1:{\"q\":2}",
+            "graphql:ProjectItems:aZZb/1:{\"q\":1}",
+        ] {
+            store.save_page(1, key, "{}", None, None).unwrap();
+        }
+        store.save_page(2, "graphql:ProjectItems:a_b/1:{\"q\":1}", "{}", None, None).unwrap();
+
+        let under_underscore = store.pages_under(1, "graphql:ProjectItems:a_b/1:").unwrap();
+        assert_eq!(under_underscore.len(), 1);
+        assert_eq!(under_underscore[0].key, "graphql:ProjectItems:a_b/1:{\"q\":1}");
+
+        let under_percent = store.pages_under(1, "graphql:ProjectItems:a%b/1:").unwrap();
+        assert_eq!(under_percent.len(), 2);
+        assert!(under_percent.iter().all(|p| p.key.starts_with("graphql:ProjectItems:a%b/1:")));
     }
 
     #[cfg(unix)]

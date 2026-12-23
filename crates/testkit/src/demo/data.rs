@@ -73,6 +73,7 @@ fn repo_json(id: u64, owner: &str, owner_id: u64, name: &str, lang: &str, desc: 
     let full = format!("{owner}/{name}");
     json!({
         "id": id,
+        "node_id": format!("R_{id}"),
         "name": name,
         "full_name": full,
         "owner": user(owner_id, owner, owner, "Organization"),
@@ -175,6 +176,7 @@ pub fn build_state() -> DemoState {
         sub_issues,
         code: super::code::build_code(),
         actions: super::actions::build_actions(),
+        projects: super::projects::build_projects(),
         my_reactions: [("IC_808".into(), "+1".into()), ("PR_acme_rocket_42".into(), "rocket".into())].into(),
         starred: ["acme/rocket".to_string()].into(),
         watching: HashMap::new(),

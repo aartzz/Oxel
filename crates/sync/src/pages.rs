@@ -54,6 +54,8 @@ pub enum Priority {
 pub struct PageState {
     pub loading: bool,
     pub error: Option<String>,
+    /// True when the error is a missing OAuth scope and signing in again will fix it.
+    pub needs_scope: bool,
 }
 
 pub(crate) struct Job {
@@ -79,10 +81,15 @@ impl Engine {
     pub fn page_state(&self, account: u64, key: &str) -> PageState {
         let state = self.inner.state();
         let id = (account, key.to_string());
+        let (error, needs_scope) = match state.page_errors.get(&id) {
+            Some((msg, scope)) => (Some(msg.clone()), *scope),
+            None => (None, false),
+        };
         PageState {
             loading: state.busy.contains(&id)
                 || state.wants.iter().any(|j| j.account == account && j.want.key() == key),
-            error: state.page_errors.get(&id).cloned(),
+            error,
+            needs_scope,
         }
     }
 }
@@ -139,7 +146,7 @@ impl Inner {
             let mut state = self.state();
             state.busy.remove(&id);
             if let Err(e) = &result {
-                state.page_errors.insert(id.clone(), e.to_string());
+                state.page_errors.insert(id.clone(), (e.to_string(), matches!(e, ApiError::NeedsScope(_))));
             }
             drop(state);
             // Views also need to hear that loading ended without news.

@@ -12,6 +12,7 @@ mod inbox;
 mod pages;
 mod patch;
 pub mod profile;
+pub mod projects;
 pub mod suggest;
 pub mod wants;
 
@@ -131,7 +132,7 @@ struct State {
     accounts: HashMap<u64, Live>,
     wants: VecDeque<pages::Job>,
     busy: HashSet<(u64, String)>,
-    page_errors: HashMap<(u64, String), String>,
+    page_errors: HashMap<(u64, String), (String, bool)>,
     /// Threads that were fetched before anyone opened them.
     loaded_ahead: HashSet<(u64, String)>,
     outbox_version: u64,

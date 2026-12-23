@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{OutboxEntry, OutboxState, Store};
 
-use crate::{Engine, Inner, Want, actions::RunChange, editing, patch::Pages, profile, wants};
+use crate::{Engine, Inner, Want, actions::RunChange, editing, patch::Pages, profile, projects::ProjectChange, wants};
 
 /// GitHub asks for at least a second between changes.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -54,6 +54,14 @@ pub enum Action {
     Run {
         repo: String,
         change: RunChange,
+    },
+    /// Something in GitHub Projects (v2).
+    Project {
+        owner: String,
+        number: u64,
+        /// GraphQL node id of the project.
+        project: String,
+        change: ProjectChange,
     },
     Star {
         repo: String,
@@ -730,6 +738,7 @@ impl Action {
         match self {
             Self::Edit { repo, number, edit } => edit.apply(pages, repo, *number),
             Self::Run { repo, change } => change.apply(pages, repo),
+            Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
                 if head.is_object() && head["viewerHasStarred"].as_bool() != Some(*starred) {
@@ -758,6 +767,7 @@ impl Action {
             Self::Unsubscribe { .. }
             | Self::Edit { .. }
             | Self::Run { .. }
+            | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
             | Self::CreateIssue { .. }
@@ -780,6 +790,7 @@ impl Action {
             }
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
+            Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
             Self::Star { repo, starred } => {
                 let method = if *starred { Method::PUT } else { Method::DELETE };
                 client.write(method, &format!("/user/starred/{repo}"), None).map(|_| None)
@@ -843,9 +854,19 @@ impl Action {
         }
     }
 
+    fn touches_in(&self, account: u64, store: &Store) -> Vec<Want> {
+        match self {
+            Self::Project { owner, number, change, .. } => change.touches_in(account, store, owner, *number),
+            _ => self.touches(),
+        }
+    }
+
     /// Sending it twice does the same as sending it once.
     fn repeatable(&self) -> bool {
         if let Self::Run { change, .. } = self {
+            return change.repeatable();
+        }
+        if let Self::Project { change, .. } = self {
             return change.repeatable();
         }
         !matches!(
@@ -858,6 +879,9 @@ impl Action {
 
     /// "Not found" means there is nothing left to do.
     fn fine_if_gone(&self) -> bool {
+        if let Self::Project { change, .. } = self {
+            return change.fine_if_gone();
+        }
         matches!(
             self,
             Self::MarkRead { .. }
@@ -1044,8 +1068,11 @@ impl Inner {
                     let _ = action.undo(account, &self.store);
                     let _ = self.store.fail(account, id, &e.to_string());
                     // The page already shows it as done.
-                    if matches!(action, Action::Run { .. } | Action::Star { .. } | Action::Watch { .. }) {
-                        for want in action.touches() {
+                    if matches!(
+                        action,
+                        Action::Run { .. } | Action::Star { .. } | Action::Watch { .. } | Action::Project { .. }
+                    ) {
+                        for want in action.touches_in(account, &self.store) {
                             self.refetch(&client, account, want, None);
                         }
                     }
@@ -1057,7 +1084,7 @@ impl Inner {
                     let _ = self.store.set_setting(&format!("created:{id}"), &created);
                 }
                 // Fetch the new state before forgetting the change, or it would flicker.
-                for want in action.touches() {
+                for want in action.touches_in(account, &self.store) {
                     if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
                         self.refetch(&client, account, want, Some(id));
                     }
@@ -1132,7 +1159,13 @@ fn find_user(known: &[User], login: &str) -> User {
         .unwrap_or_else(|| User { login: login.into(), ..Default::default() })
 }
 
-fn resolve_node_id(account: u64, store: &Store, repo: &str, number: u64, client: &Client) -> Result<String, ApiError> {
+pub(crate) fn resolve_node_id(
+    account: u64,
+    store: &Store,
+    repo: &str,
+    number: u64,
+    client: &Client,
+) -> Result<String, ApiError> {
     if let Ok(Some(issue)) = store.page_as::<Issue>(account, &wants::issue(repo, number).key())
         && !issue.node_id.is_empty()
     {

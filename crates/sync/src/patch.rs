@@ -49,6 +49,32 @@ impl<'a> Pages<'a> {
         self.store.save_page(self.account, &key, &doc.to_string(), None, saved.next.as_deref())
     }
 
+    /// Changes every saved answer whose key starts with `prefix`, or the arriving page if its key does.
+    pub fn patch_under(&mut self, prefix: &str, mut edit: impl FnMut(&str, &mut Value)) -> store::Result<()> {
+        if let Some(page) = &mut self.arriving {
+            if page.key.starts_with(prefix) {
+                if page.doc.is_none() {
+                    page.doc = serde_json::from_str(page.body).ok();
+                }
+                if let Some(doc) = &mut page.doc {
+                    edit(page.key, doc);
+                }
+            }
+            return Ok(());
+        }
+        for saved in self.store.pages_under(self.account, prefix)? {
+            let Ok(mut doc) = serde_json::from_str::<Value>(&saved.page.body) else { continue };
+            edit(&saved.key, &mut doc);
+            self.store.save_page(self.account, &saved.key, &doc.to_string(), None, saved.page.next.as_deref())?;
+        }
+        Ok(())
+    }
+
+    /// Whether these pages represent a single arriving answer rather than the saved store.
+    pub fn is_arriving(&self) -> bool {
+        self.arriving.is_some()
+    }
+
     /// The answer that arrived, if a change was about it.
     pub fn changed(self) -> Option<String> {
         self.arriving?.doc.map(|doc| doc.to_string())

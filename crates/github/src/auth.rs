@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Oxel's OAuth App. Public by design.
 pub const CLIENT_ID: &str = "Ov23liHAlVrrrbfTHUoZ";
-/// `read:user` is what makes GitHub name the private repositories someone contributed to.
-pub const SCOPES: &str = "repo notifications read:org read:user";
+/// `read:user` makes GitHub name the private repositories someone contributed to.
+/// `project` reads and edits GitHub Projects, `gist` is for gists, and `user:follow`
+/// is for following people.
+pub const SCOPES: &str = "repo notifications read:org read:user project gist user:follow";
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {

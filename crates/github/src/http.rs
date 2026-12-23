@@ -37,6 +37,9 @@ pub enum ApiError {
     /// The organization needs a single sign-on session. The link starts one.
     #[error("this organization needs single sign-on: {}", url.as_deref().unwrap_or_default())]
     NeedsSso { url: Option<String> },
+    /// The token lacks an OAuth scope that this query or change requires.
+    #[error("sign in again to grant the needed permission: {0}")]
+    NeedsScope(String),
     #[error("Oxel is in read-only mode, so nothing was sent")]
     ReadOnly,
     #[error("not found, or you have no access")]
@@ -407,6 +410,9 @@ impl Client {
         let error = answer["errors"].get(0).map(|e| match e["type"].as_str() {
             Some("RATE_LIMITED") => ApiError::RateLimited { until: self.budgets().graphql.reset.max(now() + 60) },
             Some("NOT_FOUND") => ApiError::NotFound,
+            Some("INSUFFICIENT_SCOPES") => {
+                ApiError::NeedsScope(e["message"].as_str().unwrap_or("missing required OAuth scope").to_string())
+            }
             _ => match e["message"].as_str().unwrap_or("no explanation").to_string() {
                 message if message.contains("OAuth App access restrictions") => ApiError::AppBlocked(message),
                 message if message.contains("SAML enforcement") => ApiError::NeedsSso { url: None },
