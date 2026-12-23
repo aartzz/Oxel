@@ -174,8 +174,8 @@ pub enum ProjectChange {
     Set { item: String, field: String, value: NewValue },
     Clear { item: String, field: String },
     Move { item: String, after: Option<String> },
-    AddDraft { title: String, set: Option<(String, NewValue)> },
-    Add { repo: String, item_number: u64, set: Option<(String, NewValue)> },
+    AddDraft { title: String, set: Vec<(String, NewValue)> },
+    Add { repo: String, item_number: u64, set: Vec<(String, NewValue)> },
     EditDraft { draft: String, item: String, title: String, body: String },
     Convert { item: String, repo: String },
     Archive { item: String },
@@ -213,10 +213,8 @@ impl ProjectChange {
             Self::AddDraft { title, set } => {
                 let meta = saved_project(pages.account, pages.store, owner, number);
                 let id = format!("pending:{title}");
-                let mut fvs = Vec::new();
-                if let Some((field, val)) = set {
-                    fvs.push(field_value_json(meta.as_ref(), field, val));
-                }
+                let fvs: Vec<Value> =
+                    set.iter().map(|(field, val)| field_value_json(meta.as_ref(), field, val)).collect();
                 let pending = json!({
                     "id": id,
                     "type": "DRAFT_ISSUE",
@@ -234,10 +232,8 @@ impl ProjectChange {
             Self::Add { repo, item_number, set } => {
                 let meta = saved_project(pages.account, pages.store, owner, number);
                 let id = format!("pending:{repo}#{item_number}");
-                let mut fvs = Vec::new();
-                if let Some((field, val)) = set {
-                    fvs.push(field_value_json(meta.as_ref(), field, val));
-                }
+                let fvs: Vec<Value> =
+                    set.iter().map(|(field, val)| field_value_json(meta.as_ref(), field, val)).collect();
                 let (kind, content) = pending_content(pages.account, pages.store, repo, *item_number);
                 let pending = json!({
                     "id": id,
@@ -316,10 +312,10 @@ impl ProjectChange {
                              addProjectV2DraftIssue(input: $input) { projectItem { id } } }";
                 let reply: Value =
                     client.graphql(query, json!({ "input": { "projectId": project_id, "title": title } }))?;
-                if let Some((field, value)) = set
-                    && let Some(id) = reply.pointer("/addProjectV2DraftIssue/projectItem/id").and_then(Value::as_str)
-                {
-                    let _ = send_set(client, project_id, id, field, value);
+                if let Some(id) = reply.pointer("/addProjectV2DraftIssue/projectItem/id").and_then(Value::as_str) {
+                    for (field, value) in set {
+                        let _ = send_set(client, project_id, id, field, value);
+                    }
                 }
                 Ok(())
             }
@@ -329,10 +325,10 @@ impl ProjectChange {
                              addProjectV2ItemById(input: $input) { item { id } } }";
                 let reply: Value =
                     client.graphql(query, json!({ "input": { "projectId": project_id, "contentId": content_id } }))?;
-                if let Some((field, value)) = set
-                    && let Some(id) = reply.pointer("/addProjectV2ItemById/item/id").and_then(Value::as_str)
-                {
-                    let _ = send_set(client, project_id, id, field, value);
+                if let Some(id) = reply.pointer("/addProjectV2ItemById/item/id").and_then(Value::as_str) {
+                    for (field, value) in set {
+                        let _ = send_set(client, project_id, id, field, value);
+                    }
                 }
                 Ok(())
             }

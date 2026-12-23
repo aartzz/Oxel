@@ -256,12 +256,32 @@ fn every_change_shows_at_once_and_reaches_demo_server() {
     world.wait_outbox_empty();
     assert_eq!(world.items("", None).items().unwrap().nodes[0].as_ref().unwrap().id, "PVTI_3");
 
-    // AddDraft with field set
+    // AddDraft with multiple field values set (e.g. swimlane column + lane)
     world.act(ProjectChange::AddDraft {
         title: "New launch check".into(),
-        set: Some(("F_STATUS".into(), NewValue::Choice("OPT_READY".into()))),
+        set: vec![
+            ("F_STATUS".into(), NewValue::Choice("OPT_READY".into())),
+            ("F_PRIORITY".into(), NewValue::Choice("OPT_P1".into())),
+        ],
     });
-    assert!(world.items("", None).items().unwrap().nodes.iter().flatten().any(|i| i.id == "pending:New launch check"));
+    let pending_draft = world
+        .items("", None)
+        .items()
+        .unwrap()
+        .nodes
+        .iter()
+        .flatten()
+        .find(|i| i.id == "pending:New launch check")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        pending_draft.value("F_STATUS"),
+        Some(FieldVal::Choice { id: "OPT_READY".into(), name: "Ready".into(), color: "BLUE".into() })
+    );
+    assert_eq!(
+        pending_draft.value("F_PRIORITY"),
+        Some(FieldVal::Choice { id: "OPT_P1".into(), name: "P1".into(), color: "ORANGE".into() })
+    );
     world.wait_outbox_empty();
     let created = world
         .items("", None)
@@ -277,9 +297,13 @@ fn every_change_shows_at_once_and_reaches_demo_server() {
         created.value("F_STATUS"),
         Some(FieldVal::Choice { id: "OPT_READY".into(), name: "Ready".into(), color: "BLUE".into() })
     );
+    assert_eq!(
+        created.value("F_PRIORITY"),
+        Some(FieldVal::Choice { id: "OPT_P1".into(), name: "P1".into(), color: "ORANGE".into() })
+    );
 
     // Add existing issue
-    world.act(ProjectChange::Add { repo: "acme/rocket".into(), item_number: 38, set: None });
+    world.act(ProjectChange::Add { repo: "acme/rocket".into(), item_number: 38, set: vec![] });
     let pending_add = world
         .items("", None)
         .items()
@@ -476,4 +500,88 @@ fn missing_scope_is_distinguishable_in_page_state() {
     let state = world.engine.page_state(1, &key);
     assert!(state.needs_scope, "UI must be able to tell missing scope apart");
     assert!(state.error.as_deref().is_some_and(|m| m.contains("sign in again") && m.contains("read:project")));
+}
+
+#[test]
+fn failed_field_set_after_add_still_shows_github_state_from_refetch() {
+    let world = World::custom();
+    let added = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let added_flag = added.clone();
+    world.github.on_any(move |rec| {
+        if rec.path != "/graphql" {
+            return None;
+        }
+        let body: Value = serde_json::from_str(&rec.body).ok()?;
+        let query = body["query"].as_str()?;
+        if query.contains("ProjectItems") {
+            let mut nodes = vec![];
+            if added_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                // Server has the new item with Status set, but Priority was refused so it's absent.
+                nodes.push(json!({
+                    "id": "PVTI_NEW",
+                    "type": "DRAFT_ISSUE",
+                    "isArchived": false,
+                    "updatedAt": "",
+                    "content": { "__typename": "DraftIssue", "id": "DI_NEW", "title": "Half set" },
+                    "fieldValues": { "nodes": [
+                        {
+                            "__typename": "ProjectV2ItemFieldSingleSelectValue",
+                            "field": { "id": "F_STATUS" },
+                            "optionId": "OPT_READY",
+                            "name": "Ready",
+                            "color": "BLUE"
+                        }
+                    ]}
+                }));
+            }
+            return Some((
+                200,
+                json!({
+                    "data": { "repositoryOwner": { "projectV2": { "items": {
+                        "totalCount": nodes.len(),
+                        "pageInfo": { "hasNextPage": false, "endCursor": null },
+                        "nodes": nodes
+                    }}}}
+                }),
+            ));
+        }
+        if query.contains("addProjectV2DraftIssue") {
+            added_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Some((
+                200,
+                json!({ "data": { "addProjectV2DraftIssue": { "projectItem": { "id": "PVTI_NEW" } } } }),
+            ));
+        }
+        if query.contains("updateProjectV2ItemFieldValue") {
+            if body["variables"]["input"]["fieldId"].as_str() == Some("F_PRIORITY") {
+                return Some((200, json!({ "errors": [{ "type": "FORBIDDEN", "message": "cannot set priority" }] })));
+            }
+            return Some((200, json!({ "data": { "updateProjectV2ItemFieldValue": { "clientMutationId": null } } })));
+        }
+        None
+    });
+
+    world.fetch(projects::items("acme", 1, "", None));
+    world.act(ProjectChange::AddDraft {
+        title: "Half set".into(),
+        set: vec![
+            ("F_STATUS".into(), NewValue::Choice("OPT_READY".into())),
+            ("F_PRIORITY".into(), NewValue::Choice("OPT_P1".into())),
+        ],
+    });
+    // Optimistically both fields appear on the pending item.
+    let pending = world.items("", None).items().unwrap().nodes[0].as_ref().unwrap().clone();
+    assert_eq!(pending.id, "pending:Half set");
+    assert!(pending.value("F_STATUS").is_some());
+    assert!(pending.value("F_PRIORITY").is_some());
+
+    // After sending and refetching, the item is confirmed with GitHub's real state: Status set, Priority unset.
+    world.wait_outbox_empty();
+    let real = world.items("", None).items().unwrap().nodes[0].as_ref().unwrap().clone();
+    assert_eq!(real.id, "PVTI_NEW");
+    assert_eq!(
+        real.value("F_STATUS"),
+        Some(FieldVal::Choice { id: "OPT_READY".into(), name: "Ready".into(), color: "BLUE".into() })
+    );
+    assert_eq!(real.value("F_PRIORITY"), None);
 }

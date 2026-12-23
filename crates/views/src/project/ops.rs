@@ -173,6 +173,30 @@ pub fn drop_changes(spec: &DropSpec<'_>) -> Vec<ProjectChange> {
     changes
 }
 
+/// Computes `ProjectChange::Move` for "Move to top" (`top = true`) or "Move to bottom"
+/// (`top = false`) in the project's order. Never picks a `pending:` id as `after`, never moves
+/// to top when only pending items exist, and returns `None` when the item is pending or already
+/// at that end among confirmed items.
+pub fn move_to_end(item_id: &str, project_order: &[String], top: bool) -> Option<ProjectChange> {
+    if is_pending(item_id) {
+        return None;
+    }
+    let known: Vec<&str> = project_order.iter().map(String::as_str).filter(|id| !is_pending(id)).collect();
+    let pos = known.iter().position(|&id| id == item_id)?;
+    if top {
+        if pos == 0 {
+            return None;
+        }
+        Some(ProjectChange::Move { item: item_id.into(), after: None })
+    } else {
+        if pos + 1 >= known.len() {
+            return None;
+        }
+        let last = *known.last()?;
+        Some(ProjectChange::Move { item: item_id.into(), after: Some(last.into()) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +488,34 @@ mod tests {
             })
             .is_empty()
         );
+    }
+
+    #[test]
+    fn move_to_end_skips_pending_and_noops_at_ends() {
+        let order = s(&["A", "B", "C"]);
+        assert_eq!(move_to_end("A", &order, true), None);
+        assert_eq!(move_to_end("C", &order, true), Some(ProjectChange::Move { item: "C".into(), after: None }));
+        assert_eq!(move_to_end("C", &order, false), None);
+        assert_eq!(
+            move_to_end("A", &order, false),
+            Some(ProjectChange::Move { item: "A".into(), after: Some("C".into()) })
+        );
+
+        // Trailing pending item is ignored; B is already last among confirmed items.
+        let with_pending = s(&["pending:First", "A", "B", "pending:Last"]);
+        assert_eq!(move_to_end("A", &with_pending, true), None);
+        assert_eq!(move_to_end("B", &with_pending, false), None);
+        assert_eq!(
+            move_to_end("A", &with_pending, false),
+            Some(ProjectChange::Move { item: "A".into(), after: Some("B".into()) })
+        );
+        assert_eq!(move_to_end("B", &with_pending, true), Some(ProjectChange::Move { item: "B".into(), after: None }));
+
+        // Only pending neighbors: never falls back to after: None (moving to top).
+        let only_pending = s(&["A", "pending:New"]);
+        assert_eq!(move_to_end("A", &only_pending, false), None);
+        assert_eq!(move_to_end("A", &only_pending, true), None);
+        assert_eq!(move_to_end("pending:New", &only_pending, true), None);
+        assert_eq!(move_to_end("pending:New", &only_pending, false), None);
     }
 }

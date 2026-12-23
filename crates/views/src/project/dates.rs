@@ -52,6 +52,16 @@ fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
+/// Formats `days` as `"YYYY-MM-DD"` only if its Gregorian year is in `1..=9999`.
+fn format_valid_day(days: i64) -> Option<String> {
+    let min_day = ymd_to_days(1, 1, 1);
+    let max_day = ymd_to_days(9999, 12, 31);
+    if !(min_day..=max_day).contains(&days) {
+        return None;
+    }
+    Some(format_iso_day(days))
+}
+
 /// Parses user-entered date text into `"YYYY-MM-DD"`:
 /// - `YYYY-MM-DD`
 /// - `today`, `tomorrow`
@@ -64,21 +74,21 @@ pub fn parse_user_date(input: &str, today: i64) -> Option<String> {
     }
     let low = s.to_ascii_lowercase();
     if low == "today" {
-        return Some(format_iso_day(today));
+        return format_valid_day(today);
     }
     if low == "tomorrow" {
-        return Some(format_iso_day(today + 1));
+        return today.checked_add(1).and_then(format_valid_day);
     }
     if (low.starts_with('+') || low.starts_with('-')) && low.len() > 1 {
         let delta: i64 = low.parse().ok()?;
-        return Some(format_iso_day(today + delta));
+        return today.checked_add(delta).and_then(format_valid_day);
     }
     // Strict YYYY-MM-DD
     if s.len() == 10 && s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-') {
         let y: i64 = s[0..4].parse().ok()?;
         let m: u32 = s[5..7].parse().ok()?;
         let d: u32 = s[8..10].parse().ok()?;
-        if (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m) {
+        if (1..=9999).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m) {
             return Some(format!("{y:04}-{m:02}-{d:02}"));
         }
         return None;
@@ -141,9 +151,14 @@ pub fn is_weekend(days: i64) -> bool {
     weekday(days) >= 5
 }
 
-/// Today's UTC day number (days since 1970-01-01).
+/// Local day number (days since 1970-01-01) for Unix timestamp `now` and timezone `offset` seconds.
+pub fn local_day(now: i64, offset: i64) -> i64 {
+    now.saturating_add(offset).div_euclid(86_400)
+}
+
+/// Today's local day number (days since 1970-01-01).
 pub fn today_day() -> i64 {
-    time::now().div_euclid(86_400)
+    local_day(time::now(), time::local_offset())
 }
 
 /// `"Dec 2026"` or `"December 2026"`.
@@ -428,5 +443,32 @@ mod tests {
         assert_eq!(parse_user_date("2025-02-29", today), None);
         assert_eq!(parse_user_date("Feb 30, 2026", today), None);
         assert_eq!(parse_user_date("not a date", today), None);
+        // Overflow and out-of-range years are rejected cleanly.
+        assert_eq!(parse_user_date("+9999999999999999999", today), None);
+        assert_eq!(parse_user_date("-9999999999999999999", today), None);
+        assert_eq!(parse_user_date("+9223372036854775807", today), None);
+        assert_eq!(parse_user_date("-9223372036854775808", today), None);
+        assert_eq!(parse_user_date("+4000000", today), None);
+        assert_eq!(parse_user_date("-4000000", today), None);
+        assert_eq!(parse_user_date("0000-01-01", today), None);
+        assert_eq!(parse_user_date("10000-01-01", today), None);
+        assert_eq!(parse_user_date("Dec 23, 0", today), None);
+        assert_eq!(parse_user_date("Dec 23, 10000", today), None);
+        assert_eq!(parse_user_date("Dec 23, -5", today), None);
+        assert_eq!(parse_user_date("0001-01-01", today), Some("0001-01-01".into()));
+        assert_eq!(parse_user_date("9999-12-31", today), Some("9999-12-31".into()));
+    }
+
+    #[test]
+    fn local_day_follows_timezone_offset() {
+        // 2026-12-23 23:30 UTC is already Dec 24 at +2h, and still Dec 23 at -5h.
+        let late_utc = time::parse("2026-12-23T23:30:00Z").unwrap();
+        assert_eq!(days_to_ymd(local_day(late_utc, 0)), (2026, 12, 23));
+        assert_eq!(days_to_ymd(local_day(late_utc, 2 * 3600)), (2026, 12, 24));
+        assert_eq!(days_to_ymd(local_day(late_utc, -5 * 3600)), (2026, 12, 23));
+        // 2026-12-24 01:00 UTC is still Dec 23 at -5h.
+        let early_utc = time::parse("2026-12-24T01:00:00Z").unwrap();
+        assert_eq!(days_to_ymd(local_day(early_utc, 0)), (2026, 12, 24));
+        assert_eq!(days_to_ymd(local_day(early_utc, -5 * 3600)), (2026, 12, 23));
     }
 }

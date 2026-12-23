@@ -227,8 +227,8 @@ impl ProjectList {
                 break;
             }
         }
-        let prev_rows = self.row_count();
-        let same = self.items.iter().zip(&items).take_while(|(a, b)| a.id == b.id).count();
+        let prev_rows = self.list.item_count();
+        let same = self.items.iter().zip(&items).take_while(|(a, b)| a.id == b.id).count().min(prev_rows);
         self.items = items;
         let next_rows = self.row_count();
         self.list.splice(same..prev_rows, next_rows.saturating_sub(same));

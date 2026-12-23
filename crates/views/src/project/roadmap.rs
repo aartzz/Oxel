@@ -162,6 +162,7 @@ impl RoadmapData {
 
         if let Some(gf) = group_field {
             let groups = model::group(items, &indices, gf, false);
+            let empty_groups = groups.is_empty();
             for g in groups {
                 let collapsed = folded.contains(&g.key);
                 let sums: Vec<(String, String)> = number_cols
@@ -187,6 +188,9 @@ impl RoadmapData {
                         rows.push(RoadmapRow::AddItem { group_key: gkey, grouped: true });
                     }
                 }
+            }
+            if empty_groups && can_update {
+                rows.push(RoadmapRow::AddItem { group_key: None, grouped: false });
             }
         } else {
             for idx in indices {
@@ -772,7 +776,7 @@ impl ProjectPage {
             RoadmapRow::AddItem { group_key, grouped } => {
                 let slot = if *grouped { AddSlot::Group(group_key.clone()) } else { AddSlot::Bottom };
                 let is_adding = self.adding.as_ref().is_some_and(|a| a.slot == slot);
-                let set = if *grouped { self.add_set_for_group(group_key) } else { None };
+                let set = if *grouped { self.add_set_for_group(group_key) } else { Vec::new() };
                 let left_inner: AnyElement = if is_adding && let Some(input_box) = self.render_add_input(cx) {
                     div().w_full().py(px(4.)).key_context("AddInput").child(input_box).into_any_element()
                 } else {

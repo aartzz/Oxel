@@ -6,7 +6,7 @@ use github::projects::{DraftAnswer, DraftIssue};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{
-    Priority,
+    Action, Priority,
     projects::{self as wants, ProjectChange},
 };
 use ui::{
@@ -54,7 +54,8 @@ pub struct DraftPanel {
     body_editor: Entity<MarkdownEditor>,
     saved_title: String,
     saved_body: String,
-    dirty: bool,
+    /// `(title, body)` last sent via `Save`, kept until confirmed or reverted by GitHub.
+    pending_save: Option<(String, String)>,
     preview: bool,
     folds: HashSet<Fold>,
     repo_picker: Option<Entity<Picker>>,
@@ -75,9 +76,8 @@ impl DraftPanel {
         let DraftInit { account, item_id, draft_id, initial_title, can_update, project_repos } = init;
         let title_for_input = initial_title.clone();
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Title").default_value(title_for_input));
-        cx.subscribe(&title_input, |this, _, event: &InputEvent, cx| {
+        cx.subscribe(&title_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.dirty = true;
                 cx.notify();
             }
         })
@@ -86,9 +86,8 @@ impl DraftPanel {
         let default_repo = project_repos.first().cloned().unwrap_or_default();
         let body_editor =
             cx.new(|cx| MarkdownEditor::new(account, default_repo, "Add a description…", "", (8, 24), window, cx));
-        cx.subscribe(&body_editor, |this, _, event: &EditorEvent, cx| {
+        cx.subscribe(&body_editor, |_, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Change) {
-                this.dirty = true;
                 cx.notify();
             }
         })
@@ -99,13 +98,17 @@ impl DraftPanel {
         hub(cx).read(cx).engine.want(account, want, Priority::Now, 30);
 
         let shared = hub(cx).clone();
-        cx.subscribe_in(&shared, window, |this, _, change: &Change, window, cx| {
-            if let Change::Page(acc, key) = change
-                && *acc == this.account
-                && *key == this.draft_key
-            {
+        cx.subscribe_in(&shared, window, |this, _, change: &Change, window, cx| match change {
+            Change::Page(acc, key) if *acc == this.account && *key == this.draft_key => {
                 this.reload(window, cx);
             }
+            Change::Outbox(acc) if *acc == this.account => {
+                if this.pending_save.is_some() && !this.has_outbox_edit(cx) {
+                    this.pending_save = None;
+                }
+                cx.notify();
+            }
+            _ => {}
         })
         .detach();
 
@@ -122,7 +125,7 @@ impl DraftPanel {
             body_editor,
             saved_title: initial_title,
             saved_body: String::new(),
-            dirty: false,
+            pending_save: None,
             preview: false,
             folds: HashSet::new(),
             repo_picker: None,
@@ -132,38 +135,77 @@ impl DraftPanel {
         this
     }
 
+    pub fn draft_id(&self) -> &str {
+        &self.draft_id
+    }
+
+    fn can_edit(&self) -> bool {
+        self.can_update && self.loaded && self.draft.is_some()
+    }
+
+    fn has_outbox_edit(&self, cx: &App) -> bool {
+        let entries = hub(cx).read(cx).store.outbox(Some(self.account)).unwrap_or_default();
+        entries.into_iter().any(|e| {
+            matches!(
+                serde_json::from_str::<Action>(&e.action).ok(),
+                Some(Action::Project { change: ProjectChange::EditDraft { draft, .. }, .. }) if draft == self.draft_id
+            )
+        })
+    }
+
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let want = wants::draft(&self.draft_id);
         let Some(answer) = hub(cx).read(cx).saved::<DraftAnswer>(self.account, &want) else {
+            cx.notify();
             return;
         };
+        let cur_title = self.title_input.read(cx).value().to_string();
+        let cur_body = self.body_editor.read(cx).value(cx).to_string();
+        // Each on its own, or saving a new title would put back a body that changed on GitHub meanwhile.
+        let title_untouched = !self.loaded || cur_title.trim() == self.saved_title;
+        let body_untouched = !self.loaded || cur_body == self.saved_body;
         self.loaded = true;
         if let Some(d) = &answer.node {
             self.draft = Some(d.clone());
-            if !self.dirty {
-                self.saved_title = d.title.clone();
-                self.saved_body = d.body.clone();
-                let t = d.title.clone();
-                let b = d.body.clone();
-                self.title_input.update(cx, |inp, cx| inp.set_value(t, window, cx));
-                self.body_editor.update(cx, |ed, cx| ed.set_value(b, window, cx));
-                self.dirty = false;
+            self.saved_title = d.title.clone();
+            self.saved_body = d.body.clone();
+            if let Some((pt, pb)) = &self.pending_save {
+                if d.title == *pt && d.body == *pb {
+                    if !self.has_outbox_edit(cx) {
+                        self.pending_save = None;
+                    }
+                } else {
+                    // Save was refused or superseded; keep the user's text in the fields as unsaved.
+                    self.pending_save = None;
+                }
+            } else {
+                // Setting the same text again would move the cursor.
+                if title_untouched && cur_title.trim() != d.title {
+                    let t = d.title.clone();
+                    self.title_input.update(cx, |inp, cx| inp.set_value(t, window, cx));
+                }
+                if body_untouched && cur_body != d.body {
+                    let b = d.body.clone();
+                    self.body_editor.update(cx, |ed, cx| ed.set_value(b, window, cx));
+                }
             }
+        } else {
+            self.draft = None;
         }
         cx.notify();
     }
 
-    fn has_unsaved_changes(&self, cx: &App) -> bool {
-        if !self.can_update {
+    pub fn has_unsaved_changes(&self, cx: &App) -> bool {
+        if !self.can_edit() {
             return false;
         }
         let title = self.title_input.read(cx).value().to_string();
         let body = self.body_editor.read(cx).value(cx).to_string();
-        title != self.saved_title || body != self.saved_body
+        title.trim() != self.saved_title || body != self.saved_body
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if !self.can_update {
+        if !self.can_edit() {
             return;
         }
         let title = self.title_input.read(cx).value().trim().to_string();
@@ -174,9 +216,7 @@ impl DraftPanel {
         if title == self.saved_title && body == self.saved_body {
             return;
         }
-        self.saved_title = title.clone();
-        self.saved_body = body.clone();
-        self.dirty = false;
+        self.pending_save = Some((title.clone(), body.clone()));
         cx.emit(DraftPanelEvent::Act(ProjectChange::EditDraft {
             draft: self.draft_id.clone(),
             item: self.item_id.clone(),
@@ -204,6 +244,7 @@ impl DraftPanel {
                 .description("You have unsaved edits to this draft.")
                 .show_cancel(true)
                 .ok_text("Discard")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |_, cx| cx.emit(DraftPanelEvent::Close));
                     true
@@ -345,8 +386,27 @@ impl Render for DraftPanel {
                     .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx))),
             );
 
-        let body_section: AnyElement = if !self.loaded && self.draft.is_none() {
-            div().py(px(24.)).flex().justify_center().child(Spinner::new()).into_any_element()
+        let state = hub(cx).read(cx).engine.page_state(self.account, &self.draft_key);
+        let can_edit = self.can_edit();
+        let body_section: AnyElement = if self.draft.is_none() {
+            if let Some(error) = state.error {
+                let again = Button::new("draft-try-again").small().label("Try again").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        hub(cx).read(cx).engine.want(this.account, wants::draft(&this.draft_id), Priority::Now, 0);
+                        cx.notify();
+                    },
+                ));
+                vstack(10.)
+                    .py(px(24.))
+                    .items_center()
+                    .child(crate::refused::failed(&error, Octicon::Alert, cx))
+                    .child(again)
+                    .into_any_element()
+            } else if !self.loaded || state.loading {
+                div().py(px(24.)).flex().justify_center().child(Spinner::new()).into_any_element()
+            } else {
+                div().py(px(24.)).text_color(color(p.fg_muted)).child("Draft not found.").into_any_element()
+            }
         } else if !self.can_update {
             let html = self
                 .draft
@@ -454,7 +514,7 @@ impl Render for DraftPanel {
                             .primary()
                             .small()
                             .label("Save")
-                            .disabled(!dirty)
+                            .disabled(!can_edit || !dirty)
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     )
                     .child(div().relative().child(convert_btn).children(picker_el))
@@ -497,7 +557,7 @@ impl Render for DraftPanel {
                     .overflow_y_scroll()
                     .p(px(16.))
                     .child(if self.can_update {
-                        Input::new(&self.title_input).aria_label("Draft title").into_any_element()
+                        Input::new(&self.title_input).disabled(!can_edit).aria_label("Draft title").into_any_element()
                     } else {
                         div()
                             .text_size(px(18.))

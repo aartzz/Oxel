@@ -58,9 +58,9 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     editor::bind_keys(cx);
     create::bind_keys(cx);
     local::bind_keys(cx);
-    picker::bind_keys(cx);
     profile::bind_keys(cx);
     project::bind_keys(cx);
     home::bind_keys(cx);
     settings_page::bind_keys(cx);
+    picker::bind_keys(cx);
 }

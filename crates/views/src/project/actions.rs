@@ -1,6 +1,6 @@
 //! Editing, pickers, adding items, item menus, draft panel wiring, and refused changes.
 
-use std::collections::HashSet;
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use github::projects::{Field, Item, Value as FieldVal};
 use gpui_kit::{prelude::*, *};
@@ -20,7 +20,9 @@ use super::{
     dates::{format_iso_day, parse_day, parse_user_date, today_day},
     draft::{DraftInit, DraftPanel, DraftPanelEvent},
     model::{self, Cell, ItemKind},
-    ops::{AddTarget, field_new_value, is_pending, parse_add_input, parse_number_input, single_project_repo},
+    ops::{
+        AddTarget, field_new_value, is_pending, move_to_end, parse_add_input, parse_number_input, single_project_repo,
+    },
 };
 use crate::{
     bits::vstack,
@@ -30,14 +32,14 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum AddSlot {
-    BoardColumn(Option<String>),
+    BoardColumn { col: Option<String>, lane: Option<Option<String>> },
     Group(Option<String>),
     Bottom,
 }
 
 pub(super) struct AddState {
     pub slot: AddSlot,
-    pub set: Option<(String, NewValue)>,
+    pub set: Vec<(String, NewValue)>,
     pub input: Entity<InputState>,
 }
 
@@ -167,7 +169,63 @@ impl ProjectPage {
         }
     }
 
+    /// Runs `then` immediately unless the open draft panel has unsaved changes, in which case it
+    /// asks for confirmation first and only runs `then` if the user chooses to discard.
+    pub(super) fn confirm_leave_draft(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let dirty = self.draft_panel.as_ref().is_some_and(|p| p.read(cx).has_unsaved_changes(cx));
+        if !dirty {
+            then(self, window, cx);
+            return;
+        }
+        let view = cx.weak_entity();
+        let next =
+            Rc::new(RefCell::new(Some(Box::new(then) as Box<dyn FnOnce(&mut Self, &mut Window, &mut Context<Self>)>)));
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            let next = next.clone();
+            dialog
+                .title("Discard changes?")
+                .description("You have unsaved edits to this draft.")
+                .show_cancel(true)
+                .ok_text("Discard")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    if let Some(f) = next.borrow_mut().take() {
+                        let _ = view.update(cx, |this, cx| {
+                            this.draft_panel = None;
+                            f(this, window, cx);
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
     pub(super) fn open_draft_panel(
+        &mut self,
+        item_id: String,
+        draft_id: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = &self.draft_panel
+            && panel.read(cx).draft_id() == draft_id
+        {
+            panel.focus_handle(cx).focus(window, cx);
+            return;
+        }
+        self.confirm_leave_draft(window, cx, move |this, window, cx| {
+            this.open_draft_panel_now(item_id, draft_id, title, window, cx);
+        });
+    }
+
+    fn open_draft_panel_now(
         &mut self,
         item_id: String,
         draft_id: String,
@@ -444,7 +502,7 @@ impl ProjectPage {
     pub(super) fn start_add(
         &mut self,
         slot: AddSlot,
-        set: Option<(String, NewValue)>,
+        set: Vec<(String, NewValue)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -504,58 +562,120 @@ impl ProjectPage {
         if !self.can_update() {
             return;
         }
-        let (slot, set) = match &self.layout {
+        enum Pick {
+            Ready(AddSlot, Vec<(String, NewValue)>),
+            UnfoldGroup(Option<String>),
+            UnfoldLane { col: Option<String>, lane: Option<String> },
+        }
+        let pick = match &self.layout {
             Layout::Board(board) => {
-                let col = board.columns.first().cloned();
-                let col_key = col.as_ref().and_then(|c| c.key.clone());
-                let set = self.add_set_for_board_col(&col_key);
-                (AddSlot::BoardColumn(col_key), set)
+                let col_key = board.columns.first().and_then(|c| c.key.clone());
+                if let Some(lanes) = &board.lanes {
+                    let open = lanes.iter().find_map(|r| match r {
+                        super::board::LaneRow::GroupHead { key, collapsed: false, .. } => Some(key.clone()),
+                        _ => None,
+                    });
+                    if let Some(lane_key) = open {
+                        let set = self.add_set_for_swimlane(&col_key, &lane_key);
+                        Pick::Ready(AddSlot::BoardColumn { col: col_key, lane: Some(lane_key) }, set)
+                    } else if let Some(first_folded) = lanes.iter().find_map(|r| match r {
+                        super::board::LaneRow::GroupHead { key, collapsed: true, .. } => Some(key.clone()),
+                        _ => None,
+                    }) {
+                        Pick::UnfoldLane { col: col_key, lane: first_folded }
+                    } else {
+                        let set = self.add_set_for_board_col(&col_key);
+                        Pick::Ready(AddSlot::BoardColumn { col: col_key, lane: None }, set)
+                    }
+                } else {
+                    let set = self.add_set_for_board_col(&col_key);
+                    Pick::Ready(AddSlot::BoardColumn { col: col_key, lane: None }, set)
+                }
             }
             Layout::Table(table) => {
-                if let Some(first_group) = table.rows.iter().find_map(|r| match r {
-                    super::table::TableRow::Group { key, .. } => Some(key.clone()),
+                let open = table.rows.iter().find_map(|r| match r {
+                    super::table::TableRow::Group { key, collapsed: false, .. } => Some(key.clone()),
+                    _ => None,
+                });
+                if let Some(gk) = open {
+                    let set = self.add_set_for_group(&gk);
+                    Pick::Ready(AddSlot::Group(gk), set)
+                } else if let Some(first_folded) = table.rows.iter().find_map(|r| match r {
+                    super::table::TableRow::Group { key, collapsed: true, .. } => Some(key.clone()),
                     _ => None,
                 }) {
-                    let set = self.add_set_for_group(&first_group);
-                    (AddSlot::Group(first_group), set)
+                    Pick::UnfoldGroup(first_folded)
                 } else {
-                    (AddSlot::Bottom, None)
+                    Pick::Ready(AddSlot::Bottom, Vec::new())
                 }
             }
             Layout::Roadmap(roadmap) => {
-                if let Some(first_group) = roadmap.rows.iter().find_map(|r| match r {
-                    super::roadmap::RoadmapRow::Group { key, .. } => Some(key.clone()),
+                let open = roadmap.rows.iter().find_map(|r| match r {
+                    super::roadmap::RoadmapRow::Group { key, collapsed: false, .. } => Some(key.clone()),
+                    _ => None,
+                });
+                if let Some(gk) = open {
+                    let set = self.add_set_for_group(&gk);
+                    Pick::Ready(AddSlot::Group(gk), set)
+                } else if let Some(first_folded) = roadmap.rows.iter().find_map(|r| match r {
+                    super::roadmap::RoadmapRow::Group { key, collapsed: true, .. } => Some(key.clone()),
                     _ => None,
                 }) {
-                    let set = self.add_set_for_group(&first_group);
-                    (AddSlot::Group(first_group), set)
+                    Pick::UnfoldGroup(first_folded)
                 } else {
-                    (AddSlot::Bottom, None)
+                    Pick::Ready(AddSlot::Bottom, Vec::new())
                 }
+            }
+        };
+        let (slot, set) = match pick {
+            Pick::Ready(slot, set) => (slot, set),
+            Pick::UnfoldGroup(gk) => {
+                self.toggle_group(gk.clone(), cx);
+                let set = self.add_set_for_group(&gk);
+                (AddSlot::Group(gk), set)
+            }
+            Pick::UnfoldLane { col, lane } => {
+                self.toggle_group(lane.clone(), cx);
+                let set = self.add_set_for_swimlane(&col, &lane);
+                (AddSlot::BoardColumn { col, lane: Some(lane) }, set)
             }
         };
         self.start_add(slot, set, window, cx);
     }
 
-    pub(super) fn add_set_for_board_col(&self, col_key: &Option<String>) -> Option<(String, NewValue)> {
-        let project = self.project.as_ref()?;
-        let cf = super::board::resolve_column_field(project, self.active_view())?;
+    pub(super) fn add_set_for_board_col(&self, col_key: &Option<String>) -> Vec<(String, NewValue)> {
+        let Some(project) = self.project.as_ref() else { return Vec::new() };
+        let Some(cf) = super::board::resolve_column_field(project, self.active_view()) else { return Vec::new() };
         if !cf.editable() {
-            return None;
+            return Vec::new();
         }
-        let val_id = col_key.as_deref()?;
-        Some((cf.id.clone(), field_new_value(cf, val_id)?))
+        let Some(val_id) = col_key.as_deref() else { return Vec::new() };
+        field_new_value(cf, val_id).map(|v| vec![(cf.id.clone(), v)]).unwrap_or_default()
     }
 
-    pub(super) fn add_set_for_group(&self, group_key: &Option<String>) -> Option<(String, NewValue)> {
-        let project = self.project.as_ref()?;
-        let fid = self.active_view()?.group_by.first()?;
-        let gf = project.fields.iter().find(|f| f.id == *fid)?;
+    pub(super) fn add_set_for_group(&self, group_key: &Option<String>) -> Vec<(String, NewValue)> {
+        let Some(project) = self.project.as_ref() else { return Vec::new() };
+        let Some(fid) = self.active_view().and_then(|v| v.group_by.first()) else { return Vec::new() };
+        let Some(gf) = project.fields.iter().find(|f| f.id == *fid) else { return Vec::new() };
         if !gf.editable() {
-            return None;
+            return Vec::new();
         }
-        let val_id = group_key.as_deref()?;
-        Some((gf.id.clone(), field_new_value(gf, val_id)?))
+        let Some(val_id) = group_key.as_deref() else { return Vec::new() };
+        field_new_value(gf, val_id).map(|v| vec![(gf.id.clone(), v)]).unwrap_or_default()
+    }
+
+    pub(super) fn add_set_for_swimlane(
+        &self,
+        col_key: &Option<String>,
+        lane_key: &Option<String>,
+    ) -> Vec<(String, NewValue)> {
+        let mut out = self.add_set_for_board_col(col_key);
+        for (fid, val) in self.add_set_for_group(lane_key) {
+            if !out.iter().any(|(existing, _)| existing == &fid) {
+                out.push((fid, val));
+            }
+        }
+        out
     }
 
     pub(super) fn render_add_input(&self, cx: &App) -> Option<Div> {
@@ -638,23 +758,35 @@ impl ProjectPage {
                 }
             }
 
-            if free_order && self.items.len() > 1 {
+            let order: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
+            let can_top = move_to_end(&item_id, &order, true).is_some();
+            let can_bottom = move_to_end(&item_id, &order, false).is_some();
+            if free_order && (can_top || can_bottom) {
                 menu = menu.separator();
                 let v = view.clone();
                 let id = item_id.clone();
-                menu = menu.item(menu_item("Move to top", Octicon::MoveToTop).on_click(move |_, _, cx| {
-                    let _ = v.update(cx, |this, cx| {
-                        this.act(ProjectChange::Move { item: id.clone(), after: None }, cx);
-                    });
-                }));
+                menu = menu.item(menu_item("Move to top", Octicon::MoveToTop).disabled(!can_top).on_click(
+                    move |_, _, cx| {
+                        let _ = v.update(cx, |this, cx| {
+                            let order: Vec<String> = this.items.iter().map(|i| i.id.clone()).collect();
+                            if let Some(change) = move_to_end(&id, &order, true) {
+                                this.act(change, cx);
+                            }
+                        });
+                    },
+                ));
                 let v = view.clone();
                 let id = item_id.clone();
-                menu = menu.item(menu_item("Move to bottom", Octicon::MoveToBottom).on_click(move |_, _, cx| {
-                    let _ = v.update(cx, |this, cx| {
-                        let last = this.items.iter().rev().find(|i| i.id != id).map(|i| i.id.clone());
-                        this.act(ProjectChange::Move { item: id.clone(), after: last }, cx);
-                    });
-                }));
+                menu = menu.item(menu_item("Move to bottom", Octicon::MoveToBottom).disabled(!can_bottom).on_click(
+                    move |_, _, cx| {
+                        let _ = v.update(cx, |this, cx| {
+                            let order: Vec<String> = this.items.iter().map(|i| i.id.clone()).collect();
+                            if let Some(change) = move_to_end(&id, &order, false) {
+                                this.act(change, cx);
+                            }
+                        });
+                    },
+                ));
             }
 
             menu = menu.separator();

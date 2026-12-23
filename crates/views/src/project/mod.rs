@@ -25,7 +25,7 @@ use sync::{
 };
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, PopupMenuItem, Spinner,
-    Tooltip, color, octicon,
+    Tooltip, WindowExt, color, octicon,
 };
 
 use crate::{
@@ -68,8 +68,9 @@ gpui_kit::actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
-    let nav = Some("Project && !Input");
+    let nav = Some("Project && !Input && !DraftPanel && !Picker");
     let page = Some("Project");
+    let filter_ctx = Some("Project && !DraftPanel && !Picker");
     cx.bind_keys([
         KeyBinding::new("down", Next, nav),
         KeyBinding::new("j", Next, nav),
@@ -93,7 +94,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CancelEdit, Some("CellInput > Input")),
         KeyBinding::new("escape", CancelEdit, Some("AddInput > Input")),
         KeyBinding::new("t", GoToday, nav),
-        KeyBinding::new("cmd-f", FocusFilter, page),
+        KeyBinding::new("cmd-f", FocusFilter, filter_ctx),
         KeyBinding::new("/", FocusFilter, nav),
         KeyBinding::new("escape", LeaveFilter, Some("ProjectFilter > Input")),
         KeyBinding::new("cmd-r", Refresh, page),
@@ -429,7 +430,7 @@ impl ProjectPage {
         let kind = view.map_or("TABLE_LAYOUT", |v| v.layout.as_str());
 
         let can_update = self.can_update();
-        let old_len = self.layout.main_list_len();
+        let old_len = self.list.item_count();
         let next = match kind {
             "BOARD_LAYOUT" => {
                 let empty_limits = HashMap::new();
@@ -486,7 +487,25 @@ impl ProjectPage {
         cx.notify();
     }
 
+    fn resolve_view_number(&self, view: Option<u64>) -> u64 {
+        let Some(project) = &self.project else { return view.unwrap_or(0) };
+        view.and_then(|n| project.views.iter().find(|v| v.number == n))
+            .or_else(|| project.views.first())
+            .map_or(view.unwrap_or(0), |v| v.number)
+    }
+
     fn switch_view(&mut self, view: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.active_view_number();
+        let next = self.resolve_view_number(view);
+        if current == next {
+            return;
+        }
+        self.confirm_leave_draft(window, cx, move |this, window, cx| {
+            this.switch_view_now(view, window, cx);
+        });
+    }
+
+    fn switch_view_now(&mut self, view: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.active_view_number();
         self.view_number = view;
         let next = self.active_view_number();
@@ -507,6 +526,7 @@ impl ProjectPage {
         self.roadmap_drag = None;
         self.adding = None;
         self.cell_edit = None;
+        self.draft_panel = None;
         self.end_drag();
         self.load_roadmap_prefs(next, cx);
         let saved_scroll = self.scrolls.get(&next).cloned().unwrap_or_default();
@@ -561,6 +581,10 @@ impl ProjectPage {
         let entry = map.entry((lane_key, col_key)).or_insert(INITIAL_SWIMLANE_CARDS);
         *entry += SWIMLANE_MORE_STEP;
         self.rebuild_layout(cx);
+    }
+
+    fn overlay_open(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.draft_panel.is_some() || self.cell_edit.is_some() || window.has_active_dialog(cx)
     }
 
     fn step_vertical(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -827,12 +851,11 @@ impl ProjectPage {
             if self.items_loaded == 0 || state.loading {
                 return center(Spinner::new().into_any_element());
             }
-            let msg = if self.active_filter().trim().is_empty() {
-                "No items in this project yet."
-            } else {
-                "No items match this filter."
-            };
-            return center(div().text_color(color(p.fg_muted)).child(msg).into_any_element());
+            let empty_filter = self.active_filter().trim().is_empty();
+            if !empty_filter || !self.can_update() {
+                let msg = if empty_filter { "No items in this project yet." } else { "No items match this filter." };
+                return center(div().text_color(color(p.fg_muted)).child(msg).into_any_element());
+            }
         }
 
         match &self.layout {
@@ -950,32 +973,82 @@ impl Render for ProjectPage {
             .flex()
             .flex_col()
             .bg(color(p.bg_default))
-            .on_action(cx.listener(|this, _: &Next, _, cx| this.step_vertical(1, cx)))
-            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step_vertical(-1, cx)))
-            .on_action(cx.listener(|this, _: &Left, window, cx| this.step_horizontal(-1, window, cx)))
-            .on_action(cx.listener(|this, _: &Right, window, cx| this.step_horizontal(1, window, cx)))
-            .on_action(cx.listener(|this, _: &Open, window, cx| this.open_selected(false, window, cx)))
-            .on_action(cx.listener(|this, _: &OpenBackground, window, cx| this.open_selected(true, window, cx)))
-            .on_action(cx.listener(|this, _: &ClearCell, _, cx| this.clear_selected_cell(cx)))
-            .on_action(cx.listener(|this, _: &AddItem, window, cx| this.start_add_shortcut(window, cx)))
-            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_board_card_vertical(-1, cx)))
-            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_board_card_vertical(1, cx)))
-            .on_action(cx.listener(|this, _: &MoveLeft, _, cx| this.move_board_card_horizontal(-1, cx)))
-            .on_action(cx.listener(|this, _: &MoveRight, _, cx| this.move_board_card_horizontal(1, cx)))
+            .on_action(cx.listener(|this, _: &Next, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.step_vertical(1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Previous, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.step_vertical(-1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Left, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.step_horizontal(-1, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Right, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.step_horizontal(1, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Open, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.open_selected(false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenBackground, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.open_selected(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ClearCell, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.clear_selected_cell(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AddItem, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.start_add_shortcut(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.move_board_card_vertical(-1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.move_board_card_vertical(1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveLeft, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.move_board_card_horizontal(-1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveRight, window, cx| {
+                if !this.overlay_open(window, cx) {
+                    this.move_board_card_horizontal(1, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &TabNext, window, cx| this.commit_text_edit(true, window, cx)))
             .on_action(cx.listener(|this, _: &CancelEdit, window, cx| {
                 this.cancel_text_edit(window, cx);
                 this.cancel_add(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoToday, window, cx| {
-                if matches!(this.layout, Layout::Roadmap(_)) {
+                if !this.overlay_open(window, cx) && matches!(this.layout, Layout::Roadmap(_)) {
                     let w = this.timeline_width(window);
                     this.roadmap_go_today(w, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
-                this.filter_input.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
+                if !this.overlay_open(window, cx) {
+                    this.filter_input.update(cx, |input, cx| input.focus(window, cx));
+                    cx.notify();
+                }
             }))
             .on_action(cx.listener(|this, _: &LeaveFilter, window, cx| {
                 this.focus.clone().focus(window, cx);

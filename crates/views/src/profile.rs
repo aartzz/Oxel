@@ -8,7 +8,7 @@ use std::{collections::HashSet, rc::Rc};
 use github::profile::{Contributions, ContributionsAnswer, InRepo, NewRepo, Person, Profile, ProfileAnswer, RepoCard};
 use gpui_kit::{prelude::*, *};
 use render::html::Block;
-use store::Change;
+use store::{Change, OutboxEntry, OutboxState};
 use sync::{Action, Priority, Want, code, profile as wants};
 use ui::{
     ActiveLook, Button, InputEvent, InputState, Octicon, Scrollbar, TextBetween, Tooltip, color, keep_selection,
@@ -22,6 +22,7 @@ use crate::{
     content::{Draw, Fold, OnFold, text_between},
     hub, picture,
     project::ProjectList,
+    refused,
     route::ProfileTab,
     sign_in::SignInAgain,
 };
@@ -106,6 +107,7 @@ impl ProfilePage {
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(account, key) if *account == this.account && this.keys.contains(key) => this.reload(cx),
+            Change::Outbox(account) if *account == this.account => cx.notify(),
             Change::Image(_) => cx.notify(),
             _ => {}
         })
@@ -904,6 +906,29 @@ impl ProfilePage {
         }
     }
 
+    fn refused_follows(&self, cx: &App) -> Vec<(OutboxEntry, String)> {
+        let store = &hub(cx).read(cx).store;
+        let entries = store.outbox(Some(self.account)).unwrap_or_default();
+        entries
+            .into_iter()
+            .filter(|e| e.state == OutboxState::Failed)
+            .filter_map(|entry| {
+                let Action::Follow { login, on } = serde_json::from_str(&entry.action).ok()? else {
+                    return None;
+                };
+                if !login.eq_ignore_ascii_case(&self.login) {
+                    return None;
+                }
+                let label = if on {
+                    format!("Couldn't follow {}", self.login)
+                } else {
+                    format!("Couldn't unfollow {}", self.login)
+                };
+                Some((entry, label))
+            })
+            .collect()
+    }
+
     fn nothing_yet(&self, cx: &mut Context<Self>) -> AnyElement {
         let hub = hub(cx).read(cx);
         let key = wants::profile(&self.login).key();
@@ -923,7 +948,9 @@ impl ProfilePage {
 
 impl Focusable for ProfilePage {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if let Some(projects) = &self.projects {
+        if self.profile.is_some()
+            && let Some(projects) = &self.projects
+        {
             return projects.focus_handle(cx);
         }
         self.focus.clone()
@@ -1015,6 +1042,8 @@ impl Render for ProfilePage {
                         .into_any_element(),
                 })
         };
+        let refused_strip = refused::banners(&self.refused_follows(cx), cx)
+            .map(|strip| div().flex_none().w(px(whole)).pt(px(16.)).child(strip));
         page.flex()
             .flex_col()
             .items_center()
@@ -1023,6 +1052,7 @@ impl Render for ProfilePage {
                 let head = div().w_full().flex().justify_center().border_b_1().border_color(color(p.border_muted));
                 d.child(head.child(div().w(px(whole)).child(self.org_head(&profile, cx))))
             })
+            .children(refused_strip)
             .child(
                 div()
                     .w(px(whole))

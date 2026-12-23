@@ -79,6 +79,7 @@ impl TableData {
         if let Some(gf) = group_field {
             let number_cols: Vec<&Field> = columns.iter().filter(|f| f.data_type == "NUMBER").collect();
             let groups = model::group(items, &indices, gf, false);
+            let empty_groups = groups.is_empty();
             for g in groups {
                 let collapsed = folded.contains(&g.key);
                 let sums: Vec<(String, String)> = number_cols
@@ -100,6 +101,9 @@ impl TableData {
                         rows.push(TableRow::AddItem { group_key: gkey });
                     }
                 }
+            }
+            if empty_groups && can_update {
+                rows.push(TableRow::AddItem { group_key: None });
             }
         } else {
             for idx in indices {
@@ -358,7 +362,7 @@ impl ProjectPage {
                     .text_color(color(p.fg_muted))
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)).text_color(color(p.fg_default)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let set = if is_grouped { this.add_set_for_group(&gkey) } else { None };
+                        let set = if is_grouped { this.add_set_for_group(&gkey) } else { Vec::new() };
                         this.start_add(slot.clone(), set, window, cx);
                     }))
                     .child(

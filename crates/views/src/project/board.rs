@@ -217,43 +217,45 @@ impl BoardData {
         let group_field =
             view.and_then(|v| v.group_by.first()).and_then(|fid| project.fields.iter().find(|f| f.id == *fid));
 
-        let lanes = group_field.map(|gf| {
-            let groups = model::group(items, &indices, gf, false);
-            let mut rows = Vec::new();
-            for g in groups {
-                let collapsed = folded.contains(&g.key);
-                let sums: Vec<(String, String)> = number_cols
-                    .iter()
-                    .filter_map(|nf| Some((nf.name.clone(), format_number(model::sum(items, &g.items, nf)?))))
-                    .collect();
-                let count = g.items.len();
-                let lane_key = g.key.clone();
-                rows.push(LaneRow::GroupHead { key: g.key, name: g.name, color: g.color, count, sums, collapsed });
-                if !collapsed {
-                    let lane_cols = build_columns(items, &g.items, col_field);
-                    let cells: Vec<SwimlaneCell> = columns
+        let lanes = group_field
+            .map(|gf| {
+                let groups = model::group(items, &indices, gf, false);
+                let mut rows = Vec::new();
+                for g in groups {
+                    let collapsed = folded.contains(&g.key);
+                    let sums: Vec<(String, String)> = number_cols
                         .iter()
-                        .map(|col| {
-                            let matched = lane_cols.iter().find(|lc| lc.key == col.key);
-                            let all_indices = matched.map(|m| m.items.as_slice()).unwrap_or(&[]);
-                            let limit = cell_limits
-                                .get(&(lane_key.clone(), col.key.clone()))
-                                .copied()
-                                .unwrap_or(INITIAL_SWIMLANE_CARDS);
-                            let shown = all_indices.len().min(limit);
-                            let hidden = all_indices.len().saturating_sub(shown);
-                            let cards = all_indices[..shown]
-                                .iter()
-                                .map(|&idx| make_card(&items[idx], &chip_fields, shared_owner.as_deref()))
-                                .collect();
-                            SwimlaneCell { col_key: col.key.clone(), cards, hidden }
-                        })
+                        .filter_map(|nf| Some((nf.name.clone(), format_number(model::sum(items, &g.items, nf)?))))
                         .collect();
-                    rows.push(LaneRow::Cards { lane_key, cells });
+                    let count = g.items.len();
+                    let lane_key = g.key.clone();
+                    rows.push(LaneRow::GroupHead { key: g.key, name: g.name, color: g.color, count, sums, collapsed });
+                    if !collapsed {
+                        let lane_cols = build_columns(items, &g.items, col_field);
+                        let cells: Vec<SwimlaneCell> = columns
+                            .iter()
+                            .map(|col| {
+                                let matched = lane_cols.iter().find(|lc| lc.key == col.key);
+                                let all_indices = matched.map(|m| m.items.as_slice()).unwrap_or(&[]);
+                                let limit = cell_limits
+                                    .get(&(lane_key.clone(), col.key.clone()))
+                                    .copied()
+                                    .unwrap_or(INITIAL_SWIMLANE_CARDS);
+                                let shown = all_indices.len().min(limit);
+                                let hidden = all_indices.len().saturating_sub(shown);
+                                let cards = all_indices[..shown]
+                                    .iter()
+                                    .map(|&idx| make_card(&items[idx], &chip_fields, shared_owner.as_deref()))
+                                    .collect();
+                                SwimlaneCell { col_key: col.key.clone(), cards, hidden }
+                            })
+                            .collect();
+                        rows.push(LaneRow::Cards { lane_key, cells });
+                    }
                 }
-            }
-            rows
-        });
+                rows
+            })
+            .filter(|rows| !rows.is_empty());
 
         Self { columns, lanes, item_count: items.len() }
     }
@@ -795,7 +797,7 @@ impl ProjectPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = cx.palette();
-        let slot = AddSlot::BoardColumn(col_key.clone());
+        let slot = AddSlot::BoardColumn { col: col_key.clone(), lane: None };
         let is_adding = self.adding.as_ref().is_some_and(|a| a.slot == slot);
         if is_adding && let Some(input_box) = self.render_add_input(cx) {
             return div().flex_none().w_full().p(px(8.)).key_context("AddInput").child(input_box);
@@ -1220,8 +1222,8 @@ impl ProjectPage {
                         let add_btn = can_update.then(|| {
                             let col_name = col_names.get(ci).map(String::as_str).unwrap_or("column");
                             let ck = cell.col_key.clone();
-                            let set = self.add_set_for_board_col(&ck);
-                            let slot = AddSlot::BoardColumn(ck.clone());
+                            let set = self.add_set_for_swimlane(&ck, &lane_key);
+                            let slot = AddSlot::BoardColumn { col: ck.clone(), lane: Some(lane_key.clone()) };
                             let is_adding = self.adding.as_ref().is_some_and(|a| a.slot == slot);
                             if is_adding && let Some(input_box) = self.render_add_input(cx) {
                                 div().w_full().key_context("AddInput").child(input_box).into_any_element()
