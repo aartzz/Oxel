@@ -85,7 +85,11 @@ fn repo_json(id: u64, owner: &str, owner_id: u64, name: &str, lang: &str, desc: 
         "language": lang,
         "stargazers_count": 420 + id,
         "forks_count": 32,
+        "subscribers_count": 18,
         "open_issues_count": 14,
+        "homepage": "https://acme.example/rocket",
+        "topics": ["rust", "propulsion", "telemetry", "embedded"],
+        "license": {"key": "mit", "name": "MIT License", "spdx_id": "MIT"},
         "pushed_at": mins_ago(12),
         "updated_at": mins_ago(12),
         "visibility": "public",
@@ -171,6 +175,7 @@ pub fn build_state() -> DemoState {
         templates,
         branches,
         sub_issues,
+        code: super::code::build_code(),
     }
 }
 

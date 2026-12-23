@@ -1,10 +1,12 @@
 //! One module per GitHub page. Draws from the store, never from the network.
 
 mod bits;
+mod code;
 mod content;
 mod hub;
 mod inbox;
 mod page;
+mod patch;
 mod route;
 pub mod rules;
 mod search;
@@ -12,6 +14,9 @@ mod settings_page;
 mod sign_in;
 mod thread;
 
+pub use code::{
+    BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, ReleasesPage, TagsPage,
+};
 pub use hub::{Hub, Open, SettingsChanged, avatar, hub, open_link};
 pub use inbox::InboxView;
 pub use page::{AnyPage, Page};
@@ -26,4 +31,5 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     inbox::bind_keys(cx);
     thread::bind_keys(cx);
     search::bind_keys(cx);
+    code::bind_keys(cx);
 }

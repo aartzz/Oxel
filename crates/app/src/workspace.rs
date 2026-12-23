@@ -8,7 +8,8 @@ use store::Change;
 use sync::Health;
 use ui::{ActiveLook, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, RecentImages, Tooltip, color, octicon};
 use views::{
-    AnyPage, InboxView, Open, Page, Place, Route, SearchView, SettingsChanged, SettingsPage, SignInView, SignedIn,
+    AnyPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, InboxView, Open,
+    Page, Place, ReleasesPage, Route, SearchView, SettingsChanged, SettingsPage, SignInView, SignedIn, TagsPage,
     ThreadPage, avatar, hub,
 };
 
@@ -234,6 +235,31 @@ impl Workspace {
             }
             Route::Issues(query) => {
                 wrap(cx.new(|cx| SearchView::new(place.account, query.clone(), false, window, cx)), cx)
+            }
+            Route::Repo(repo) => wrap(
+                cx.new(|cx| CodePage::new(place.account, repo.clone(), String::new(), String::new(), window, cx)),
+                cx,
+            ),
+            Route::Code { repo, rev, path } => {
+                wrap(cx.new(|cx| CodePage::new(place.account, repo.clone(), rev.clone(), path.clone(), window, cx)), cx)
+            }
+            Route::Blame { repo, rev, path } => {
+                wrap(cx.new(|cx| BlamePage::new(place.account, repo.clone(), rev.clone(), path.clone(), cx)), cx)
+            }
+            Route::Commits { repo, rev, path } => {
+                wrap(cx.new(|cx| CommitsPage::new(place.account, repo.clone(), rev.clone(), path.clone(), cx)), cx)
+            }
+            Route::Commit { repo, sha } => {
+                wrap(cx.new(|cx| CommitPage::new(place.account, repo.clone(), sha.clone(), cx)), cx)
+            }
+            Route::Branches(repo) => wrap(cx.new(|cx| BranchesPage::new(place.account, repo.clone(), window, cx)), cx),
+            Route::Tags(repo) => wrap(cx.new(|cx| TagsPage::new(place.account, repo.clone(), window, cx)), cx),
+            Route::Releases(repo) => wrap(cx.new(|cx| ReleasesPage::new(place.account, repo.clone(), cx)), cx),
+            Route::Compare { repo, range } => {
+                wrap(cx.new(|cx| ComparePage::new(place.account, repo.clone(), range.clone(), cx)), cx)
+            }
+            Route::CodeSearch { repo, query } => {
+                wrap(cx.new(|cx| CodeSearchPage::new(place.account, repo.clone(), query.clone(), window, cx)), cx)
             }
             Route::Inbox => wrap(cx.new(|cx| InboxView::new(window, cx)), cx),
         }

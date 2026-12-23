@@ -78,6 +78,16 @@ pub struct Permissions {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct License {
+    #[serde(deserialize_with = "null_default")]
+    pub key: String,
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    pub spdx_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Repository {
     #[serde(deserialize_with = "null_default")]
     pub id: u64,
@@ -96,6 +106,7 @@ pub struct Repository {
     #[serde(deserialize_with = "null_default")]
     pub html_url: String,
     pub description: Option<String>,
+    pub homepage: Option<String>,
     #[serde(deserialize_with = "null_default")]
     pub default_branch: String,
     pub language: Option<String>,
@@ -104,7 +115,12 @@ pub struct Repository {
     #[serde(deserialize_with = "null_default")]
     pub forks_count: u64,
     #[serde(deserialize_with = "null_default")]
+    pub subscribers_count: u64,
+    #[serde(deserialize_with = "null_default")]
     pub open_issues_count: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub topics: Vec<String>,
+    pub license: Option<License>,
     pub pushed_at: Option<String>,
     pub updated_at: Option<String>,
     #[serde(deserialize_with = "null_default")]

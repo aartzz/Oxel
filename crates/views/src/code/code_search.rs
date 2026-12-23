@@ -1,0 +1,350 @@
+//! Code search page: results grouped by file with matched lines highlighted.
+
+use std::{collections::HashSet, ops::Range, rc::Rc};
+
+use github::{code::CodeSearchItem, models::SearchPage};
+use gpui_kit::{prelude::*, *};
+use store::Change;
+use sync::{Priority, Want, code as wants};
+use ui::{ActiveLook, Button, Input, InputEvent, InputState, Octicon, Scrollbar, color, octicon};
+
+use super::{FRESH, Leave, Next, Open, Previous, Refresh, state_box};
+use crate::{
+    Page, Route,
+    bits::{hstack, strong, vstack},
+    hub,
+};
+
+pub struct CodeSearchPage {
+    account: u64,
+    repo: Option<String>,
+    query: String,
+    page: u64,
+    keys: HashSet<String>,
+    input: Entity<InputState>,
+    items: Vec<CodeSearchItem>,
+    total_count: Option<u64>,
+    selected: Option<usize>,
+    list: ListState,
+    focus: FocusHandle,
+}
+
+impl CodeSearchPage {
+    pub fn new(account: u64, repo: Option<String>, query: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let initial = query.clone();
+        let placeholder = match &repo {
+            Some(r) => format!("Search code in {r}…"),
+            None => "Search code…".into(),
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(initial));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let next = this.input.read(cx).value().trim().to_string();
+                this.run_query(next, window, cx);
+            }
+        })
+        .detach();
+
+        let hub = hub(cx).clone();
+        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
+            Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => this.reload(cx),
+            _ => {}
+        })
+        .detach();
+
+        let mut this = Self {
+            account,
+            repo,
+            query,
+            page: 1,
+            keys: HashSet::new(),
+            input,
+            items: vec![],
+            total_count: None,
+            selected: None,
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            focus: cx.focus_handle(),
+        };
+        this.reload(cx);
+        if !this.query.is_empty() {
+            this.ask(FRESH, cx);
+        }
+        this
+    }
+
+    fn want(&mut self, want: Want, max_age: u64, cx: &App) {
+        self.keys.insert(want.key());
+        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+    }
+
+    fn ask(&mut self, max_age: u64, cx: &App) {
+        if self.query.trim().is_empty() {
+            return;
+        }
+        self.want(wants::code_search(self.repo.as_deref(), &self.query, self.page), max_age, cx);
+    }
+
+    fn run_query(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.query = query;
+        self.page = 1;
+        self.items.clear();
+        self.total_count = None;
+        self.selected = None;
+        self.list.reset(0);
+        self.reload(cx);
+        self.ask(FRESH, cx);
+        self.focus.clone().focus(window, cx);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.query.trim().is_empty() {
+            return;
+        }
+        let store = hub(cx).read(cx).store.clone();
+        let key = wants::code_search(self.repo.as_deref(), &self.query, self.page).key();
+        if let Ok(Some(page)) = store.page_as::<SearchPage<CodeSearchItem>>(self.account, &key) {
+            self.total_count = Some(page.total_count);
+            self.items = page.items;
+            self.list.reset(self.items.len());
+        }
+        cx.notify();
+    }
+
+    fn open_item(&self, index: usize, background: bool, cx: &mut App) {
+        let Some(item) = self.items.get(index) else { return };
+        let repo = if !item.repository.full_name.is_empty() {
+            item.repository.full_name.clone()
+        } else {
+            self.repo.clone().unwrap_or_default()
+        };
+        if repo.is_empty() {
+            return;
+        }
+        let route = Route::Code { repo, rev: String::new(), path: item.path.clone() };
+        let account = self.account;
+        hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.items.is_empty() {
+            return;
+        }
+        let next = match self.selected {
+            Some(i) => i.saturating_add_signed(by).min(self.items.len() - 1),
+            None => 0,
+        };
+        self.selected = Some(next);
+        self.list.scroll_to_reveal_item(next);
+        cx.notify();
+    }
+
+    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.items.get(index) else { return div().into_any_element() };
+        let p = cx.palette();
+        let look = cx.look().clone();
+        let selected = self.selected == Some(index);
+        let repo = &item.repository.full_name;
+
+        let fragments: Vec<AnyElement> = item
+            .text_matches
+            .iter()
+            .map(|tm| {
+                let text = SharedString::from(tm.fragment.clone());
+                let mut marks: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+                for m in &tm.matches {
+                    if m.indices.len() == 2 {
+                        let (s, e) = (m.indices[0], m.indices[1]);
+                        if s < e
+                            && e <= tm.fragment.len()
+                            && tm.fragment.is_char_boundary(s)
+                            && tm.fragment.is_char_boundary(e)
+                        {
+                            marks.push((
+                                s..e,
+                                HighlightStyle {
+                                    background_color: Some(color(p.bg_attention_emphasis)),
+                                    font_weight: Some(FontWeight::SEMIBOLD),
+                                    ..Default::default()
+                                },
+                            ));
+                        }
+                    }
+                }
+                div()
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(color(p.border_muted))
+                    .font_family(look.code_font.clone())
+                    .text_size(look.code_size)
+                    .line_height(look.code_size * 1.55)
+                    .child(StyledText::new(text).with_highlights(marks))
+                    .into_any_element()
+            })
+            .collect();
+
+        div()
+            .id(("code-hit", index))
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(
+                vstack(0.)
+                    .w_full()
+                    .max_w(px(1020.))
+                    .mx(px(20.))
+                    .mt(px(12.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(color(if selected { p.border_accent_emphasis } else { p.border_default }))
+                    .overflow_hidden()
+                    .child(
+                        hstack(8.)
+                            .id(("code-hit-head", index))
+                            .role(Role::Link)
+                            .aria_label(format!("{repo} {}", item.path))
+                            .px(px(12.))
+                            .py(px(8.))
+                            .bg(color(p.bg_muted))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                this.open_item(index, e.modifiers().platform, cx);
+                            }))
+                            .child(octicon(Octicon::FileCode, p.fg_muted).size(px(14.)))
+                            .when(!repo.is_empty(), |d| {
+                                d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(repo.clone()))
+                            })
+                            .child(
+                                div()
+                                    .font_family(look.code_font.clone())
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color(p.fg_link))
+                                    .child(item.path.clone()),
+                            ),
+                    )
+                    .children(fragments),
+            )
+            .into_any_element()
+    }
+}
+
+impl Focusable for CodeSearchPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for CodeSearchPage {
+    fn title(&self, _: &App) -> SharedString {
+        if self.query.is_empty() { "Code search".into() } else { format!("Search: {}", self.query).into() }
+    }
+
+    fn heading(&self, _: &App) -> SharedString {
+        match &self.repo {
+            Some(r) => format!("{} · Code search", r.replace('/', " / ")).into(),
+            None => "Code search".into(),
+        }
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        (Octicon::Search, cx.palette().fg_muted)
+    }
+
+    fn route(&self) -> Option<Route> {
+        Some(Route::CodeSearch { repo: self.repo.clone(), query: self.query.clone() })
+    }
+}
+
+impl Render for CodeSearchPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+
+        let body: AnyElement = if self.query.trim().is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().text_color(color(p.fg_muted)).child("Type a query and press Enter to search code."))
+                .into_any_element()
+        } else if self.items.is_empty() {
+            let key = wants::code_search(self.repo.as_deref(), &self.query, self.page).key();
+            let state = hub(cx).read(cx).engine.page_state(self.account, &key);
+            let view = cx.weak_entity();
+            state_box(
+                self.account,
+                &state,
+                "No code matched that search.",
+                Rc::new(move |cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.ask(0, cx);
+                        cx.notify();
+                    });
+                }),
+                cx,
+            )
+        } else {
+            let view = cx.entity();
+            let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
+            div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
+        };
+
+        div()
+            .id("code-search-page")
+            .key_context("Code")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(p.bg_default))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Open, _, cx| {
+                if let Some(i) = this.selected {
+                    this.open_item(i, false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Leave, window, cx| this.focus.clone().focus(window, cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.ask(0, cx);
+                cx.notify();
+            }))
+            .child(
+                vstack(8.)
+                    .flex_none()
+                    .px(px(20.))
+                    .py(px(12.))
+                    .bg(color(p.bg_muted))
+                    .border_b_1()
+                    .border_color(color(p.border_default))
+                    .child(
+                        hstack(8.)
+                            .child(
+                                div().flex_1().child(
+                                    Input::new(&self.input)
+                                        .prefix(octicon(Octicon::Search, p.fg_muted))
+                                        .aria_label("Search code")
+                                        .cleanable(true),
+                                ),
+                            )
+                            .child(Button::new("run-code-search").label("Search").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    let next = this.input.read(cx).value().trim().to_string();
+                                    this.run_query(next, window, cx);
+                                },
+                            ))),
+                    )
+                    .child(
+                        hstack(8.)
+                            .text_size(px(12.))
+                            .text_color(color(p.fg_muted))
+                            .when_some(self.total_count, |d, n| d.child(strong(format!("{n} results"))))
+                            .child("GitHub's code search API searches default branches only."),
+                    ),
+            )
+            .child(body)
+    }
+}

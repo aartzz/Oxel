@@ -14,6 +14,9 @@ pub const API: &str = "https://api.github.com";
 /// Adds `body_html` next to `body`, which is what the app draws.
 pub const FULL: &str = "application/vnd.github.full+json";
 pub const JSON: &str = "application/vnd.github+json";
+pub const HTML: &str = "application/vnd.github.html+json";
+pub const RAW: &str = "application/vnd.github.raw+json";
+pub const TEXT_MATCH: &str = "application/vnd.github.text-match+json";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {

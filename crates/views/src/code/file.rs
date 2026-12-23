@@ -1,0 +1,1083 @@
+//! File viewer: line numbers, background syntax highlighting, line selection, Markdown preview,
+//! image preview, find in file, and toggleable left file tree.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
+
+use github::code::{ContentEntry, GitTree};
+use gpui_kit::{prelude::*, *};
+use render::html::Block;
+use store::Change;
+use sync::{Priority, Want, code as wants};
+use ui::{
+    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Palette, RichText, Scrollbar, Sizable,
+    Tooltip, color, octicon,
+};
+
+use super::{FindInFile, Leave, format_bytes, max_age_for, state_box};
+use crate::{
+    Route,
+    bits::{hstack, icon_button, vstack},
+    content::{Draw, Fold, OnFold},
+    hub,
+};
+
+const MAX_LINE: usize = 2_000;
+const MAX_HIGHLIGHT_LINES: usize = 15_000;
+
+type Highlighted = Vec<Vec<(Range<usize>, Hsla)>>;
+
+/// Callback when the user picks another file from the left tree sidebar.
+pub type OnPickFile = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// Parses GitHub line fragments such as `#L10`, `#L10-L20`, or `L20-L10` into 1-based `(start, end)`.
+pub fn parse_line_range(fragment: &str) -> Option<(usize, usize)> {
+    let trimmed = fragment.trim().trim_start_matches('#');
+    let rest = trimmed.strip_prefix('L').or_else(|| trimmed.strip_prefix('l'))?;
+    if let Some((a, b)) = rest.split_once('-') {
+        let start = a.parse::<usize>().ok().filter(|&n| n > 0)?;
+        let b = b.strip_prefix('L').or_else(|| b.strip_prefix('l')).unwrap_or(b);
+        let end = b.parse::<usize>().ok().filter(|&n| n > 0)?;
+        Some((start.min(end), start.max(end)))
+    } else {
+        let line = rest.parse::<usize>().ok().filter(|&n| n > 0)?;
+        Some((line, line))
+    }
+}
+
+pub fn is_markdown(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx")
+}
+
+pub fn is_image(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp")
+}
+
+pub fn is_binary_ext(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "zip"
+            | "tar"
+            | "gz"
+            | "xz"
+            | "7z"
+            | "pdf"
+            | "wasm"
+            | "exe"
+            | "dll"
+            | "so"
+            | "dylib"
+            | "o"
+            | "a"
+            | "bin"
+            | "dmg"
+            | "pkg"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+            | "mp3"
+            | "mp4"
+            | "mov"
+            | "avi"
+            | "sqlite"
+            | "db"
+    )
+}
+
+fn clean_line(line: &str) -> String {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let mut text = line[..line.floor_char_boundary(MAX_LINE)].replace('\t', "    ");
+    if line.len() > MAX_LINE {
+        text.push('…');
+    }
+    text
+}
+
+/// One row of the collapsible left file tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidebarNode {
+    Folder { path: String, name: String, depth: usize, expanded: bool },
+    File { path: String, name: String, depth: usize },
+}
+
+/// Builds a sorted, collapsible tree from a recursive `GitTree`.
+pub fn build_sidebar_tree(tree: &GitTree, expanded: &HashSet<String>) -> Vec<SidebarNode> {
+    #[derive(Default)]
+    struct Dir {
+        dirs: BTreeMap<String, Dir>,
+        files: BTreeMap<String, String>,
+    }
+    fn walk(dir: &Dir, prefix: &str, depth: usize, expanded: &HashSet<String>, out: &mut Vec<SidebarNode>) {
+        for (name, sub) in &dir.dirs {
+            let full = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            let open = expanded.contains(&full);
+            out.push(SidebarNode::Folder { path: full.clone(), name: name.clone(), depth, expanded: open });
+            if open {
+                walk(sub, &full, depth + 1, expanded, out);
+            }
+        }
+        for (name, path) in &dir.files {
+            out.push(SidebarNode::File { path: path.clone(), name: name.clone(), depth });
+        }
+    }
+    let mut root = Dir::default();
+    for entry in &tree.tree {
+        if entry.kind == "tree" {
+            let mut cur = &mut root;
+            for part in entry.path.split('/').filter(|s| !s.is_empty()) {
+                cur = cur.dirs.entry(part.to_string()).or_default();
+            }
+        } else if entry.kind == "blob" {
+            let (folder, name) = entry.path.rsplit_once('/').unwrap_or(("", &entry.path));
+            let mut cur = &mut root;
+            for part in folder.split('/').filter(|s| !s.is_empty()) {
+                cur = cur.dirs.entry(part.to_string()).or_default();
+            }
+            cur.files.insert(name.to_string(), entry.path.clone());
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root, "", 0, expanded, &mut out);
+    out
+}
+
+pub struct FileView {
+    account: u64,
+    repo: String,
+    rev: String,
+    commit_sha: String,
+    path: String,
+    keys: HashSet<String>,
+    raw: Option<Arc<String>>,
+    lines: Arc<Vec<String>>,
+    /// Syntax highlights computed off the main thread.
+    colors: Option<Arc<Highlighted>>,
+    theme: &'static str,
+    highlighting: bool,
+    meta: Option<ContentEntry>,
+    /// Rendered HTML blocks for Markdown preview.
+    preview_blocks: Vec<Block>,
+    preview_list: ListState,
+    folds: HashSet<Fold>,
+    preview_mode: bool,
+    too_large: bool,
+    binary: bool,
+    /// Selected 1-based line range `(start, end)`.
+    selection: Option<(usize, usize)>,
+    scroll: UniformListScrollHandle,
+    /// Find-in-file state.
+    find_open: bool,
+    find_input: Entity<InputState>,
+    find_matches: Vec<usize>,
+    find_current: usize,
+    /// Toggleable left file tree.
+    show_tree: bool,
+    tree_data: Option<Arc<GitTree>>,
+    expanded_dirs: HashSet<String>,
+    sidebar_nodes: Vec<SidebarNode>,
+    sidebar_scroll: UniformListScrollHandle,
+    on_pick: OnPickFile,
+}
+
+impl FileView {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        account: u64,
+        repo: String,
+        rev: String,
+        path: String,
+        tree_data: Option<Arc<GitTree>>,
+        on_pick: OnPickFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in file…"));
+        cx.subscribe_in(&find_input, window, |this, _, event: &InputEvent, _, cx| match event {
+            InputEvent::Change => this.update_find(cx),
+            InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, cx),
+            _ => {}
+        })
+        .detach();
+
+        let hub = hub(cx).clone();
+        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
+            Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
+                this.reload(cx);
+            }
+            Change::Image(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+
+        let (path, initial_selection) = match path.split_once('#') {
+            Some((p, frag)) => (p.to_string(), parse_line_range(frag)),
+            None => (path, None),
+        };
+        let mut expanded_dirs = HashSet::new();
+        expand_ancestors(&path, &mut expanded_dirs);
+        let sidebar_nodes = tree_data.as_ref().map(|t| build_sidebar_tree(t, &expanded_dirs)).unwrap_or_default();
+        let preview_mode = is_markdown(&path);
+
+        let mut this = Self {
+            account,
+            repo,
+            rev,
+            commit_sha: String::new(),
+            path,
+            keys: HashSet::new(),
+            raw: None,
+            lines: Arc::default(),
+            colors: None,
+            theme: "",
+            highlighting: false,
+            meta: None,
+            preview_blocks: vec![],
+            preview_list: ListState::new(0, ListAlignment::Top, px(600.)),
+            folds: HashSet::new(),
+            preview_mode,
+            too_large: false,
+            binary: false,
+            selection: initial_selection,
+            scroll: UniformListScrollHandle::new(),
+            find_open: false,
+            find_input,
+            find_matches: vec![],
+            find_current: 0,
+            show_tree: false,
+            tree_data,
+            expanded_dirs,
+            sidebar_nodes,
+            sidebar_scroll: UniformListScrollHandle::new(),
+            on_pick,
+        };
+        this.reload(cx);
+        this.ask(max_age_for(&this.rev), cx);
+        this
+    }
+
+    pub fn set_target(
+        &mut self,
+        rev: String,
+        commit_sha: String,
+        path: String,
+        tree_data: Option<Arc<GitTree>>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.rev != rev || self.path != path;
+        self.commit_sha = commit_sha;
+        if let Some(tree) = tree_data {
+            self.tree_data = Some(tree);
+        }
+        if changed {
+            self.rev = rev;
+            self.path = path;
+            self.raw = None;
+            self.lines = Arc::default();
+            self.colors = None;
+            self.highlighting = false;
+            self.meta = None;
+            self.preview_blocks.clear();
+            self.preview_list.reset(0);
+            self.preview_mode = is_markdown(&self.path);
+            self.too_large = false;
+            self.binary = false;
+            self.selection = None;
+            self.find_matches.clear();
+            self.find_current = 0;
+            self.keys.clear();
+            expand_ancestors(&self.path, &mut self.expanded_dirs);
+            self.rebuild_sidebar();
+            self.reload(cx);
+            self.ask(max_age_for(&self.rev), cx);
+        } else {
+            self.rebuild_sidebar();
+            cx.notify();
+        }
+    }
+
+    pub fn set_commit_sha(&mut self, sha: String) {
+        self.commit_sha = sha;
+    }
+
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = true;
+        self.find_input.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn close_find(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.find_open {
+            self.find_open = false;
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn permalink(&self) -> String {
+        let r = if !self.commit_sha.is_empty() {
+            self.commit_sha.as_str()
+        } else if !self.rev.is_empty() {
+            self.rev.as_str()
+        } else {
+            "HEAD"
+        };
+        let base = format!("https://github.com/{}/blob/{r}/{}", self.repo, self.path);
+        match self.selection {
+            Some((a, b)) if a == b => format!("{base}#L{a}"),
+            Some((a, b)) => format!("{base}#L{a}-L{b}"),
+            None => base,
+        }
+    }
+
+    fn want(&mut self, want: Want, max_age: u64, cx: &App) {
+        self.keys.insert(want.key());
+        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.ask(0, cx);
+        cx.notify();
+    }
+
+    fn ask(&mut self, max_age: u64, cx: &App) {
+        // Check size from recursive tree if available.
+        let known_size =
+            self.tree_data.as_ref().and_then(|t| t.tree.iter().find(|e| e.path == self.path)).and_then(|e| e.size);
+        if known_size.is_some_and(|s| s as usize > wants::MAX_BLOB_BYTES) {
+            self.too_large = true;
+            return;
+        }
+        if is_image(&self.path) {
+            self.want(wants::contents(&self.repo, &self.rev, &self.path), max_age, cx);
+            return;
+        }
+        if is_binary_ext(&self.path) {
+            self.binary = true;
+            return;
+        }
+        self.want(wants::blob_raw(&self.repo, &self.rev, &self.path), max_age, cx);
+        if is_markdown(&self.path) {
+            self.want(wants::blob_html(&self.repo, &self.rev, &self.path), max_age, cx);
+        }
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let store = hub(cx).read(cx).store.clone();
+        if is_image(&self.path) {
+            let key = wants::contents(&self.repo, &self.rev, &self.path).key();
+            self.meta = store.page_as::<ContentEntry>(self.account, &key).ok().flatten();
+            cx.notify();
+            return;
+        }
+        let raw_key = wants::blob_raw(&self.repo, &self.rev, &self.path).key();
+        if let Ok(Some(saved)) = store.page(self.account, &raw_key) {
+            if saved.body.len() > wants::MAX_BLOB_BYTES {
+                self.too_large = true;
+            } else if saved.body.as_bytes().contains(&0) {
+                self.binary = true;
+            } else {
+                let same = self.raw.as_ref().is_some_and(|r| **r == saved.body);
+                if !same {
+                    let lines: Vec<String> = saved.body.split('\n').map(clean_line).collect();
+                    self.raw = Some(Arc::new(saved.body));
+                    self.lines = Arc::new(lines);
+                    self.colors = None;
+                    self.highlighting = false;
+                    self.update_find(cx);
+                    self.start_highlight(cx);
+                }
+            }
+        }
+        if is_markdown(&self.path) {
+            let html_key = wants::blob_html(&self.repo, &self.rev, &self.path).key();
+            if let Ok(Some(saved)) = store.page(self.account, &html_key) {
+                let blocks = render::html::parse(&saved.body);
+                self.preview_list.reset(blocks.len());
+                self.preview_blocks = blocks;
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_highlight(&mut self, cx: &mut Context<Self>) {
+        if self.highlighting || self.lines.is_empty() || self.lines.len() > MAX_HIGHLIGHT_LINES {
+            return;
+        }
+        let Some(lang) = ui::language(&self.path) else { return };
+        let palette = cx.palette();
+        self.theme = palette.id;
+        self.highlighting = true;
+        let lines = self.lines.clone();
+        let path = self.path.clone();
+        let work = cx.background_spawn(async move { ui::highlight(lang, &lines, palette) });
+        cx.spawn(async move |this, cx| {
+            let colors = Arc::new(work.await);
+            let _ = this.update(cx, |this, cx| {
+                this.highlighting = false;
+                if this.path == path && this.theme == palette.id {
+                    this.colors = Some(colors);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn rebuild_sidebar(&mut self) {
+        self.sidebar_nodes =
+            self.tree_data.as_ref().map(|t| build_sidebar_tree(t, &self.expanded_dirs)).unwrap_or_default();
+        if let Some(idx) =
+            self.sidebar_nodes.iter().position(|n| matches!(n, SidebarNode::File { path, .. } if path == &self.path))
+        {
+            self.sidebar_scroll.scroll_to_item(idx, ScrollStrategy::Center);
+        }
+    }
+
+    fn toggle_dir(&mut self, dir_path: &str, cx: &mut Context<Self>) {
+        if !self.expanded_dirs.remove(dir_path) {
+            self.expanded_dirs.insert(dir_path.to_string());
+        }
+        self.rebuild_sidebar();
+        cx.notify();
+    }
+
+    fn update_find(&mut self, cx: &mut Context<Self>) {
+        let needle = self.find_input.read(cx).value().to_lowercase();
+        if needle.is_empty() {
+            self.find_matches.clear();
+            self.find_current = 0;
+        } else {
+            self.find_matches = self
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, line)| line.to_lowercase().contains(&needle).then_some(i))
+                .collect();
+            self.find_current = 0;
+            if let Some(&line) = self.find_matches.first() {
+                self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+            }
+        }
+        cx.notify();
+    }
+
+    fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.find_matches.is_empty() {
+            return;
+        }
+        let len = self.find_matches.len();
+        self.find_current = if forward { (self.find_current + 1) % len } else { (self.find_current + len - 1) % len };
+        let line = self.find_matches[self.find_current];
+        self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    fn click_line(&mut self, line: usize, shift: bool, cx: &mut Context<Self>) {
+        self.selection = match (shift, self.selection) {
+            (true, Some((anchor, _))) => Some((anchor.min(line), anchor.max(line))),
+            _ => Some((line, line)),
+        };
+        cx.notify();
+    }
+
+    fn copy_selected_lines(&self, cx: &mut App) {
+        let Some((start, end)) = self.selection else { return };
+        let Some(raw) = &self.raw else { return };
+        let text: String = raw
+            .lines()
+            .skip(start.saturating_sub(1))
+            .take(end.saturating_sub(start) + 1)
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let md = is_markdown(&self.path);
+        let line_count = self.lines.len();
+        let bytes = self.raw.as_ref().map(|r| r.len() as u64).or_else(|| self.meta.as_ref().map(|m| m.size));
+        let info = match (line_count > 0 && !self.binary && !is_image(&self.path), bytes) {
+            (true, Some(b)) => format!("{line_count} lines · {}", format_bytes(b)),
+            (true, None) => format!("{line_count} lines"),
+            (false, Some(b)) => format_bytes(b),
+            (false, None) => String::new(),
+        };
+        let path_copy = self.path.clone();
+        let raw_copy = self.raw.clone();
+        let account = self.account;
+        let blame_route = Route::Blame { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() };
+        let history_route = Route::Commits { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() };
+        let web_url = self.permalink();
+
+        hstack(8.)
+            .flex_none()
+            .h(px(42.))
+            .px(px(12.))
+            .bg(color(p.bg_muted))
+            .border_b_1()
+            .border_color(color(p.border_default))
+            .when(self.tree_data.is_some(), |d| {
+                d.child(
+                    icon_button(
+                        "toggle-tree",
+                        if self.show_tree { Octicon::SidebarExpand } else { Octicon::SidebarCollapse },
+                        "Toggle file tree",
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_tree = !this.show_tree;
+                        cx.notify();
+                    })),
+                )
+            })
+            .when(md, |d| {
+                d.child(
+                    hstack(2.)
+                        .p(px(2.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(color(p.border_default))
+                        .bg(color(p.bg_default))
+                        .child(mode_pill("preview-tab", "Preview", self.preview_mode, p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.preview_mode = true;
+                                cx.notify();
+                            },
+                        )))
+                        .child(mode_pill("code-tab", "Code", !self.preview_mode, p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.preview_mode = false;
+                                cx.notify();
+                            },
+                        ))),
+                )
+            })
+            .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(info))
+            .child(div().flex_1())
+            .when_some(self.selection, |d, (a, b)| {
+                let label = if a == b { format!("L{a}") } else { format!("L{a}–L{b}") };
+                let link = self.permalink();
+                d.child(
+                    hstack(4.)
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(6.))
+                        .bg(color(p.bg_attention_muted))
+                        .text_size(px(12.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                        .child(
+                            Button::new("copy-line-link").small().ghost().label("Copy link").on_click(
+                                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone())),
+                            ),
+                        )
+                        .child(
+                            Button::new("copy-lines")
+                                .small()
+                                .ghost()
+                                .label("Copy lines")
+                                .on_click(cx.listener(|this, _, _, cx| this.copy_selected_lines(cx))),
+                        ),
+                )
+            })
+            .when(raw_copy.is_some(), |d| {
+                d.child(
+                    icon_button("copy-raw", Octicon::Copy, "Copy raw file", p)
+                        .tooltip(|w, cx| Tooltip::new("Copy raw file").build(w, cx))
+                        .on_click(move |_, _, cx| {
+                            if let Some(raw) = &raw_copy {
+                                cx.write_to_clipboard(ClipboardItem::new_string((**raw).clone()));
+                            }
+                        }),
+                )
+            })
+            .child(
+                Button::new("copy-file-path")
+                    .small()
+                    .ghost()
+                    .label("Copy path")
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path_copy.clone()))),
+            )
+            .child(Button::new("open-blame").small().ghost().label("Blame").on_click(move |e, _, cx| {
+                let route = blame_route.clone();
+                hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+            }))
+            .child(Button::new("open-history").small().ghost().icon(Octicon::History).label("History").on_click(
+                move |e, _, cx| {
+                    let route = history_route.clone();
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                },
+            ))
+            .child(
+                icon_button("open-web", Octicon::LinkExternal, "Open in browser", p)
+                    .tooltip(|w, cx| Tooltip::new("Open in browser").build(w, cx))
+                    .on_click(move |_, _, cx| cx.open_url(&web_url)),
+            )
+    }
+
+    fn find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let count_text = if self.find_input.read(cx).value().is_empty() {
+            String::new()
+        } else if self.find_matches.is_empty() {
+            "0 matches".into()
+        } else {
+            format!("{} of {}", self.find_current + 1, self.find_matches.len())
+        };
+        hstack(8.)
+            .flex_none()
+            .px(px(12.))
+            .py(px(6.))
+            .bg(color(p.bg_muted))
+            .border_b_1()
+            .border_color(color(p.border_default))
+            .child(div().w(px(260.)).child(Input::new(&self.find_input).aria_label("Find in file").small()))
+            .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(count_text))
+            .child(
+                icon_button("find-prev", Octicon::ChevronUp, "Previous match", p)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
+            )
+            .child(
+                icon_button("find-next", Octicon::ChevronDown, "Next match", p)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
+            )
+            .child(div().flex_1())
+            .child(icon_button("find-close", Octicon::X, "Close find", p).on_click(cx.listener(|this, _, _, cx| {
+                this.close_find(cx);
+            })))
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let count = self.sidebar_nodes.len();
+        let rows = uniform_list(
+            "file-tree-list",
+            count,
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                let p = cx.palette();
+                range
+                    .map(|i| match &this.sidebar_nodes[i] {
+                        SidebarNode::Folder { path, name, depth, expanded } => {
+                            let path_click = path.clone();
+                            hstack(4.)
+                                .id(("tree-dir", i))
+                                .role(Role::Button)
+                                .aria_label(format!("Folder {name}"))
+                                .aria_expanded(*expanded)
+                                .w_full()
+                                .h(px(26.))
+                                .pl(px(8. + *depth as f32 * 14.))
+                                .pr(px(8.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_dir(&path_click, cx)))
+                                .child(
+                                    octicon(
+                                        if *expanded { Octicon::ChevronDown } else { Octicon::ChevronRight },
+                                        p.fg_muted,
+                                    )
+                                    .size(px(12.)),
+                                )
+                                .child(
+                                    octicon(
+                                        if *expanded {
+                                            Octicon::FileDirectoryOpenFill
+                                        } else {
+                                            Octicon::FileDirectoryFill
+                                        },
+                                        p.fg_accent,
+                                    )
+                                    .size(px(14.)),
+                                )
+                                .child(div().min_w_0().truncate().text_size(px(13.)).child(name.clone()))
+                                .into_any_element()
+                        }
+                        SidebarNode::File { path, name, depth } => {
+                            let active = path == &this.path;
+                            let path_click = path.clone();
+                            let on_pick = this.on_pick.clone();
+                            hstack(6.)
+                                .id(("tree-file", i))
+                                .role(Role::Link)
+                                .aria_label(format!("Open {name}"))
+                                .aria_selected(active)
+                                .w_full()
+                                .h(px(26.))
+                                .pl(px(24. + *depth as f32 * 14.))
+                                .pr(px(8.))
+                                .cursor_pointer()
+                                .when(active, |d| {
+                                    d.bg(color(p.control_transparent_bg_selected)).font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                                .on_click(move |_, window, cx| on_pick(path_click.clone(), window, cx))
+                                .child(octicon(Octicon::File, p.fg_muted).size(px(14.)))
+                                .child(div().min_w_0().truncate().text_size(px(13.)).child(name.clone()))
+                                .into_any_element()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.sidebar_scroll)
+        .size_full();
+
+        div()
+            .id("file-tree-sidebar")
+            .w(px(250.))
+            .flex_none()
+            .h_full()
+            .relative()
+            .border_r_1()
+            .border_color(color(p.border_default))
+            .bg(color(p.bg_muted))
+            .child(rows)
+            .child(Scrollbar::vertical(&self.sidebar_scroll))
+    }
+
+    fn code_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = cx.look().clone();
+        let count = self.lines.len();
+        let line_h = f32::from(look.code_size) * 1.667;
+        let current_match_line = self.find_matches.get(self.find_current).copied();
+
+        let rows = uniform_list(
+            "code-lines",
+            count,
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                let p = cx.palette();
+                let look = cx.look().clone();
+                let needle =
+                    if this.find_open { this.find_input.read(cx).value().to_lowercase() } else { String::new() };
+                range
+                    .map(|idx| {
+                        let line_no = idx + 1;
+                        let selected = this.selection.is_some_and(|(a, b)| line_no >= a && line_no <= b);
+                        let is_find_hit = current_match_line == Some(idx);
+                        let bg = if selected {
+                            p.bg_attention_muted
+                        } else if is_find_hit {
+                            p.bg_accent_muted
+                        } else {
+                            p.bg_default
+                        };
+                        let text = SharedString::from(this.lines[idx].clone());
+                        let mut marks: Vec<(Range<usize>, HighlightStyle)> = this
+                            .colors
+                            .as_ref()
+                            .and_then(|c| c.get(idx))
+                            .into_iter()
+                            .flatten()
+                            .map(|(r, c)| (r.clone(), HighlightStyle { color: Some(*c), ..Default::default() }))
+                            .collect();
+                        if !needle.is_empty() {
+                            let lower = this.lines[idx].to_lowercase();
+                            let mut pos = 0;
+                            while let Some(found) = lower[pos..].find(&needle) {
+                                let start = pos + found;
+                                let end = (start + needle.len()).min(this.lines[idx].len());
+                                if this.lines[idx].is_char_boundary(start) && this.lines[idx].is_char_boundary(end) {
+                                    marks.push((
+                                        start..end,
+                                        HighlightStyle {
+                                            background_color: Some(color(p.bg_attention_emphasis)),
+                                            ..Default::default()
+                                        },
+                                    ));
+                                }
+                                pos = start + needle.len().max(1);
+                            }
+                        }
+                        let rich = RichText {
+                            id: ("file-line", idx as u64).into(),
+                            order: idx as u64,
+                            styled: StyledText::new(text.clone()).with_highlights(marks),
+                            text,
+                            code: vec![],
+                            links: [].into(),
+                            on_link: Rc::new(|_, _, _, _| {}),
+                        };
+                        div()
+                            .id(("line-row", idx))
+                            .w_full()
+                            .h(px(line_h))
+                            .flex()
+                            .items_center()
+                            .bg(color(bg))
+                            .font_family(look.code_font.clone())
+                            .text_size(look.code_size)
+                            .line_height(px(line_h))
+                            .whitespace_nowrap()
+                            .child(
+                                div()
+                                    .id(("ln", line_no))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Select line {line_no}"))
+                                    .w(px(56.))
+                                    .flex_none()
+                                    .pr(px(12.))
+                                    .text_right()
+                                    .text_color(color(p.fg_muted))
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(color(p.fg_default)))
+                                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                        this.click_line(line_no, e.modifiers().shift, cx);
+                                    }))
+                                    .child(line_no.to_string()),
+                            )
+                            .child(div().flex_1().min_w_0().pr(px(16.)).overflow_hidden().child(rich))
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+
+        div()
+            .id("file-code-scroll")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(rows)
+            .child(Scrollbar::vertical(&self.scroll))
+            .into_any_element()
+    }
+
+    fn markdown_preview(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let rows = list(self.preview_list.clone(), move |i, window, cx| {
+            view.update(cx, |this, cx| {
+                let Some(block) = this.preview_blocks.get(i) else { return div().into_any_element() };
+                let weak = cx.weak_entity();
+                let on_fold: OnFold = Rc::new(move |fold, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if !this.folds.remove(&fold) {
+                            this.folds.insert(fold);
+                        }
+                        this.preview_list.remeasure();
+                        cx.notify();
+                    });
+                });
+                let width = (f32::from(window.viewport_size().width) - 80.).clamp(320., 920.);
+                let mut draw = Draw::new(this.account, 1, &this.folds, on_fold, width).at(i, i as u64);
+                div()
+                    .id(("md-block", i))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .max_w(px(960.))
+                    .mx_auto()
+                    .px(px(28.))
+                    .pt(px(if i == 0 { 20. } else { 0. }))
+                    .pb(px(16.))
+                    .child(draw.block(block, window, cx))
+                    .into_any_element()
+            })
+        })
+        .size_full();
+
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(rows)
+            .child(Scrollbar::vertical(&self.preview_list))
+            .into_any_element()
+    }
+
+    fn main_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let web_url = self.permalink();
+        if self.too_large {
+            return vstack(12.)
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .p(px(32.))
+                .child(octicon(Octicon::FileBinary, p.fg_muted).size(px(28.)))
+                .child(div().text_color(color(p.fg_muted)).child("This file is larger than 1 MB and isn't shown here."))
+                .child(
+                    Button::new("open-large")
+                        .label("Open in browser")
+                        .icon(Octicon::LinkExternal)
+                        .on_click(move |_, _, cx| cx.open_url(&web_url)),
+                )
+                .into_any_element();
+        }
+        if self.binary {
+            return vstack(12.)
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .p(px(32.))
+                .child(octicon(Octicon::FileBinary, p.fg_muted).size(px(28.)))
+                .child(div().text_color(color(p.fg_muted)).child("Binary file not shown."))
+                .child(
+                    Button::new("open-binary")
+                        .label("Open in browser")
+                        .icon(Octicon::LinkExternal)
+                        .on_click(move |_, _, cx| cx.open_url(&web_url)),
+                )
+                .into_any_element();
+        }
+        if is_image(&self.path) {
+            let download = self.meta.as_ref().and_then(|m| m.download_url.clone());
+            let picture = download.as_deref().and_then(|u| hub(cx).read(cx).engine.image(self.account, u));
+            return vstack(12.)
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .p(px(24.))
+                .map(|d| match picture {
+                    Some(pic) => d.child(img(pic.file).max_w(px(800.)).max_h(px(600.)).object_fit(ObjectFit::Contain)),
+                    None => d
+                        .child(octicon(Octicon::FileMedia, p.fg_muted).size(px(28.)))
+                        .child(div().text_color(color(p.fg_muted)).child("Image preview unavailable."))
+                        .child(
+                            Button::new("open-image")
+                                .label("Open in browser")
+                                .icon(Octicon::LinkExternal)
+                                .on_click(move |_, _, cx| cx.open_url(&web_url)),
+                        ),
+                })
+                .into_any_element();
+        }
+        if self.preview_mode && !self.preview_blocks.is_empty() {
+            return self.markdown_preview(cx);
+        }
+        if self.raw.is_some() {
+            return self.code_body(cx);
+        }
+        let key = wants::blob_raw(&self.repo, &self.rev, &self.path).key();
+        let state = hub(cx).read(cx).engine.page_state(self.account, &key);
+        let view = cx.weak_entity();
+        state_box(
+            self.account,
+            &state,
+            "This file is empty.",
+            Rc::new(move |cx| {
+                let _ = view.update(cx, |this, cx| this.refresh(cx));
+            }),
+            cx,
+        )
+    }
+}
+
+fn expand_ancestors(path: &str, expanded: &mut HashSet<String>) {
+    let mut cur = String::new();
+    let parts: Vec<&str> = path.split('/').collect();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        if !cur.is_empty() {
+            cur.push('/');
+        }
+        cur.push_str(part);
+        expanded.insert(cur.clone());
+    }
+}
+
+fn mode_pill(id: &'static str, label: &'static str, active: bool, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Tab)
+        .aria_label(label)
+        .aria_selected(active)
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(px(4.))
+        .text_size(px(12.))
+        .cursor_pointer()
+        .map(|d| {
+            if active {
+                d.bg(color(p.bg_neutral_muted)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.fg_default))
+            } else {
+                d.text_color(color(p.fg_muted)).hover(|s| s.text_color(color(p.fg_default)))
+            }
+        })
+        .child(label)
+}
+
+impl Render for FileView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.palette().id;
+        if self.theme != theme && self.raw.is_some() {
+            self.colors = None;
+            self.highlighting = false;
+            self.start_highlight(cx);
+        }
+        let p = cx.palette();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_action(cx.listener(|this, _: &FindInFile, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &Leave, _, cx| {
+                this.close_find(cx);
+            }))
+            .child(self.toolbar(cx))
+            .when(self.find_open, |d| d.child(self.find_bar(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .bg(color(p.bg_default))
+                    .when(self.show_tree && self.tree_data.is_some(), |d| d.child(self.sidebar(cx)))
+                    .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.main_content(cx))),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use github::code::TreeEntry;
+
+    use super::*;
+
+    #[test]
+    fn parses_line_ranges() {
+        assert_eq!(parse_line_range("#L10-L20"), Some((10, 20)));
+        assert_eq!(parse_line_range("#L20-L10"), Some((10, 20)));
+        assert_eq!(parse_line_range("#L42"), Some((42, 42)));
+        assert_eq!(parse_line_range("L5-12"), Some((5, 12)));
+        assert_eq!(parse_line_range("#L0"), None);
+        assert_eq!(parse_line_range("not-a-line"), None);
+    }
+
+    #[test]
+    fn builds_collapsible_sidebar_tree() {
+        let tree = GitTree {
+            sha: "abc".into(),
+            truncated: false,
+            tree: vec![
+                TreeEntry { path: "src".into(), kind: "tree".into(), ..Default::default() },
+                TreeEntry { path: "src/lib.rs".into(), kind: "blob".into(), ..Default::default() },
+                TreeEntry { path: "README.md".into(), kind: "blob".into(), ..Default::default() },
+            ],
+        };
+        let collapsed = build_sidebar_tree(&tree, &HashSet::new());
+        assert_eq!(collapsed.len(), 2);
+        assert!(matches!(&collapsed[0], SidebarNode::Folder { name, expanded: false, .. } if name == "src"));
+        assert!(matches!(&collapsed[1], SidebarNode::File { name, .. } if name == "README.md"));
+
+        let mut open = HashSet::new();
+        open.insert("src".into());
+        let expanded = build_sidebar_tree(&tree, &open);
+        assert_eq!(expanded.len(), 3);
+        assert!(matches!(&expanded[1], SidebarNode::File { path, depth: 1, .. } if path == "src/lib.rs"));
+    }
+}

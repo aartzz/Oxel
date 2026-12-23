@@ -125,8 +125,8 @@ impl Palette {
             .filter(|r| fits(r))
             .take(if words.is_empty() { 4 } else { 10 })
             .map(|r| {
-                let route = Route::Pulls(format!("repo:{r} is:open"));
-                (row(Octicon::Repo, p.fg_muted, r.into(), "Pull requests".into()), Pick::Go(route))
+                let route = Route::Repo(r.clone());
+                (row(Octicon::Repo, p.fg_muted, r.into(), "Repository".into()), Pick::Go(route))
             })
             .collect();
         let acts: Vec<_> = actions()

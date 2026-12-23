@@ -4,6 +4,7 @@
 //! which never wait for the network, and learn about results through the store's changes.
 
 mod action;
+pub mod code;
 pub mod editing;
 mod images;
 mod inbox;

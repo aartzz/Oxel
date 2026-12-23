@@ -25,6 +25,7 @@ pub struct Recorded {
     pub path: String,
     pub if_none_match: Option<String>,
     pub authorization: Option<String>,
+    pub accept: Option<String>,
     pub body: String,
     pub status: u16,
 }
@@ -216,13 +217,14 @@ fn handle_request(mut req: Request, state: &Mutex<State>) {
     let path = req.url().to_string();
     let inm = find_header(&req, "if-none-match");
     let auth = find_header(&req, "authorization");
+    let accept = find_header(&req, "accept");
     let mut body = String::new();
     let read_ok = req.as_reader().read_to_string(&mut body).is_ok();
 
     let (status, headers, resp_body) = if !read_ok {
         let mut st = state.lock().unwrap();
         let (status, hdrs, resp_body) = reply(400, json!({"message": "Bad Request"}));
-        finalize(&mut st, method, path, inm, auth, body, status, hdrs, resp_body)
+        finalize(&mut st, method, path, inm, auth, accept, body, status, hdrs, resp_body)
     } else {
         let hook = {
             let st = state.lock().unwrap();
@@ -240,19 +242,24 @@ fn handle_request(mut req: Request, state: &Mutex<State>) {
                 path: path.clone(),
                 if_none_match: inm.clone(),
                 authorization: auth.clone(),
+                accept: accept.clone(),
                 body: body.clone(),
                 status: 0,
             };
             h(&rec)
         });
+        let raw_accept = accept.as_deref().is_some_and(|a| a.contains(".html+json") || a.contains(".raw+json"));
         let mut st = state.lock().unwrap();
         let (status, hdrs, resp_body) = match hook_reply {
+            Some((200, Value::String(raw))) if method == "GET" && raw_accept => {
+                etag_reply(raw, Vec::new(), inm.as_deref())
+            }
             Some((200, val)) if method == "GET" => etag_reply(val.to_string(), Vec::new(), inm.as_deref()),
             Some((204, _)) => (204, Vec::new(), String::new()),
             Some((status, val)) => reply(status, val),
             None => route(&mut st, &method, &path, inm.as_deref(), auth.as_deref(), &body),
         };
-        finalize(&mut st, method, path, inm, auth, body, status, hdrs, resp_body)
+        finalize(&mut st, method, path, inm, auth, accept, body, status, hdrs, resp_body)
     };
 
     let mut resp = Response::from_string(resp_body).with_status_code(status);
@@ -273,6 +280,7 @@ fn finalize(
     path: String,
     inm: Option<String>,
     auth: Option<String>,
+    accept: Option<String>,
     body: String,
     status: u16,
     mut hdrs: Headers,
@@ -290,7 +298,7 @@ fn finalize(
             ("X-RateLimit-Resource".into(), "core".into()),
         ]);
     }
-    st.recorded.push(Recorded { method, path, if_none_match: inm, authorization: auth, body, status });
+    st.recorded.push(Recorded { method, path, if_none_match: inm, authorization: auth, accept, body, status });
     (status, hdrs, resp_body)
 }
 
