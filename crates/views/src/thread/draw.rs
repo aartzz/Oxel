@@ -358,8 +358,8 @@ impl ThreadPage {
         {
             let before = render::tasks::drawn(&post.blocks[..block]).len();
             let view = cx.weak_entity();
-            let on_tick: OnTick = Rc::new(move |index, _, cx| {
-                let _ = view.update(cx, |this, cx| this.tick(on, index, cx));
+            let on_tick: OnTick = Rc::new(move |index, to, cx| {
+                let _ = view.update(cx, |this, cx| this.tick(on, index, to, cx));
             });
             draw = draw.tickable(before, on_tick);
         }

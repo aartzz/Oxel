@@ -18,8 +18,32 @@ pub type Fold = (u64, usize, u32);
 /// Folds or unfolds a section.
 pub type OnFold = Rc<dyn Fn(Fold, &mut Window, &mut App)>;
 
-/// Ticks a box of a task list, counted from the top of the document.
-pub type OnTick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+/// Ticks a box of a task list, counted from the top of the document, or moves its item to the
+/// place of another box.
+pub type OnTick = Rc<dyn Fn(usize, Option<usize>, &mut App)>;
+
+/// An item of a task list on its way to another place in the same list.
+#[derive(Clone)]
+struct DraggedTask {
+    doc: u64,
+    /// The first box in the list, or in what is before it there.
+    list: usize,
+    index: usize,
+}
+
+impl Render for DraggedTask {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let grip = octicon(Octicon::Grabber, p.fg_muted).size(px(16.));
+        div()
+            .p(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .bg(color(p.bg_default))
+            .child(grip)
+    }
+}
 
 /// Draws one top-level block, handing out ids and reading order as it goes.
 ///
@@ -135,7 +159,7 @@ impl<'a> Draw<'a> {
         square
             .cursor_pointer()
             .when(!done, |d| d.hover(|s| s.border_color(color(p.border_accent_emphasis))))
-            .on_click(move |_, window, cx| tick(index, window, cx))
+            .on_click(move |_, _, cx| tick(index, None, cx))
             .into_any_element()
     }
 
@@ -496,24 +520,62 @@ impl<'a> Draw<'a> {
         window: Option<&Window>,
         cx: &App,
     ) -> AnyElement {
+        let list = self.boxes;
         let items: Vec<_> = items
             .iter()
             .enumerate()
             .map(|(i, item)| {
+                let index = self.boxes;
                 let mark = match (item.task, start) {
                     (Some(done), _) => self.task_box(done, cx),
                     (None, Some(start)) => div().child(format!("{}.", u64::from(start) + i as u64)).into_any_element(),
                     (None, None) => div().child("•").into_any_element(),
                 };
                 let content = self.blocks(&item.blocks, true, window, cx);
-                div()
+                let row = div()
                     .flex()
                     .w_full()
                     .child(div().w(px(28. * self.scale)).flex_none().pr(px(8.)).flex().justify_end().child(mark))
-                    .child(div().flex_1().min_w_0().children(content))
+                    .child(div().flex_1().min_w_0().children(content));
+                match self.tick.clone().filter(|_| item.task.is_some()) {
+                    Some(tick) => {
+                        self.movable(row, DraggedTask { doc: self.doc, list, index }, tick, cx).into_any_element()
+                    }
+                    None => row.into_any_element(),
+                }
             })
             .collect();
         div().flex().flex_col().gap(px(4.)).w_full().children(items).into_any_element()
+    }
+
+    /// Under the pointer an item shows a grip. It can be dropped on the others in its list.
+    fn movable(&self, row: Div, task: DraggedTask, tick: OnTick, cx: &App) -> Stateful<Div> {
+        let p = cx.palette();
+        let (accent, group) = (color(p.bg_accent_muted), SharedString::from(format!("task-{}", task.index)));
+        let to = task.clone();
+        row.id(("item", task.index))
+            .group(group.clone())
+            .relative()
+            .rounded(px(4.))
+            .can_drop(move |dragged, _, _| {
+                dragged
+                    .downcast_ref::<DraggedTask>()
+                    .is_some_and(|d| (d.doc, d.list) == (to.doc, to.list) && d.index != to.index)
+            })
+            .drag_over::<DraggedTask>(move |style, _, _, _| style.bg(accent))
+            .on_drop(move |dragged: &DraggedTask, _, cx| tick(dragged.index, Some(task.index), cx))
+            .child(
+                div()
+                    .id(("grip", task.index))
+                    .absolute()
+                    .left(px(-8.))
+                    .top(px(3.))
+                    .cursor_grab()
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .child(octicon(Octicon::Grabber, p.fg_muted).size(px(14.)))
+                    .on_drag(task, |d, _, _, cx| cx.new(|_| d.clone())),
+            )
     }
 
     pub fn blocks(&mut self, blocks: &[Block], tight: bool, window: Option<&Window>, cx: &App) -> Vec<AnyElement> {

@@ -541,7 +541,11 @@ impl Loader<'_> {
             }
             Edit::Tick(tick) => {
                 for post in posts(model).filter(|p| p.on == Some(tick.on)) {
-                    tasks::toggle_drawn(Arc::make_mut(&mut post.blocks).as_mut_slice(), tick.index);
+                    let blocks = Arc::make_mut(&mut post.blocks).as_mut_slice();
+                    match tick.to {
+                        Some(to) => tasks::move_drawn(blocks, tick.index, to),
+                        None => tasks::toggle_drawn(blocks, tick.index),
+                    }
                     post.source.clone_from(&tick.after);
                 }
             }
@@ -1092,7 +1096,7 @@ mod tests {
     #[test]
     fn a_tick_shows_before_it_is_sent_and_goes_when_refused() {
         let after = tasks::toggle_task(SOURCE, 0).unwrap();
-        let tick = Tick { on: Remark::Comment(5), index: 0, before: SOURCE.into(), after };
+        let tick = Tick { on: Remark::Comment(5), index: 0, to: None, before: SOURCE.into(), after };
         for (state, expected) in [(OutboxState::Waiting, [true, true]), (OutboxState::Failed, [false, true])] {
             let mut loader = Loader { old: None, model: model(HTML, SOURCE) };
             loader.waiting(entry(state), Edit::Tick(tick.clone()), &User::default());

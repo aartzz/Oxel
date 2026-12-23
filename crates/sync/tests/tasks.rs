@@ -74,7 +74,7 @@ impl World {
 
 fn tick(on: Remark, index: usize, before: &str) -> (Edit, String) {
     let after = render::tasks::toggle_task(before, index).unwrap();
-    (Edit::Tick(Tick { on, index, before: before.into(), after: after.clone() }), after)
+    (Edit::Tick(Tick { on, index, to: None, before: before.into(), after: after.clone() }), after)
 }
 
 #[test]
@@ -127,4 +127,15 @@ fn what_is_ticked_already_is_not_sent_again() {
     world.settle();
     assert!(world.store.outbox(None).unwrap().is_empty());
     assert_eq!(world.sent(), 1);
+}
+
+#[test]
+fn an_item_moves_and_its_neighbours_stay() {
+    let world = World::new();
+    let before = world.text();
+    let after = render::tasks::move_task(&before, 4, 0).unwrap();
+    world.act(Edit::Tick(Tick { on: Remark::Description, index: 4, to: Some(0), before, after: after.clone() }));
+    world.settle();
+    assert_eq!(world.text(), after);
+    assert!(after.contains("- [ ] Count down\n- [x] Fuel the tanks\n- [ ] Check the valves\n  - [x] Left"));
 }

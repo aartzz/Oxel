@@ -506,11 +506,15 @@ impl ThreadPage {
         self.act(Edit::React { on, content: content.into(), node, remove }, cx);
     }
 
-    fn tick(&mut self, on: Remark, index: usize, cx: &mut Context<Self>) {
+    fn tick(&mut self, on: Remark, index: usize, to: Option<usize>, cx: &mut Context<Self>) {
         let Some(post) = self.model.post(on).filter(|post| post.tickable) else { return };
         let before = post.source.clone();
-        if let Some(after) = render::tasks::toggle_task(&before, index) {
-            self.act(Edit::Tick(Tick { on, index, before, after }), cx);
+        let after = match to {
+            Some(to) => render::tasks::move_task(&before, index, to),
+            None => render::tasks::toggle_task(&before, index),
+        };
+        if let Some(after) = after {
+            self.act(Edit::Tick(Tick { on, index, to, before, after }), cx);
         }
     }
 

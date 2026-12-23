@@ -1,4 +1,4 @@
-//! Ticking a box of a task list, which changes the text it is in.
+//! Ticking a box of a task list or moving it, which changes the text it is in.
 
 use github::{ApiError, Client, Method};
 use serde::{Deserialize, Serialize};
@@ -6,12 +6,15 @@ use serde_json::json;
 
 use crate::Remark;
 
-/// One box ticked in a text, or its tick taken back.
+/// One box ticked in a text, its tick taken back, or its item moved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tick {
     pub on: Remark,
     /// Which box, counted from the top of the text.
     pub index: usize,
+    /// The box whose place it takes. `None` ticks it.
+    #[serde(default)]
+    pub to: Option<usize>,
     /// The whole text as the user saw it.
     pub before: String,
     /// The whole text with the change.
@@ -34,7 +37,7 @@ impl Tick {
         if !same(&now, &self.before) {
             return Err(ApiError::Status {
                 status: 409,
-                message: "somebody changed this text since you saw it, so the box stays as it was".into(),
+                message: "somebody changed this text since you saw it, so it stays as it was".into(),
             });
         }
         client.write(Method::PATCH, at, Some(&json!({ "body": self.after }))).map(drop)
