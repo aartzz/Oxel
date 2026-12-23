@@ -26,15 +26,15 @@
   roadmap, with editing, dragging, adding items and drafts. **Only tried on the demo GitHub.**
 - **A Follow button** that follows at once.
 
-The demo column is from after the new header and tabs, the inbox column from before.
+The demo column is from after projects were built, the inbox column from before the new header.
 Measured on the M2 Pro with a release build and `tools/measure.py`:
 
 | | Real inbox, 199 threads | Ten demo tabs | Target |
 |---|---|---|---|
-| Launch, median | 209 ms | 203 ms | 500 ms |
-| Open a cached page, median | – | 18 ms | 50 ms |
-| Memory | 102 MB | 112 MB | 250 MB |
-| CPU when idle | 0.3% | 1.5%, it asks for news every second | 0.5% |
+| Launch, median | 209 ms | 212 ms | 500 ms |
+| Open a cached page, median | – | 23 ms | 50 ms |
+| Memory | 102 MB | 110 MB | 250 MB |
+| CPU when idle | 0.3% | 1.3%, it asks for news every second | 0.5% |
 
 CI repeats the demo measurement and fails above the limits in `tools/measure.py`.
 The program is 108 MB. About half of that is the grammars that color code.
@@ -122,10 +122,16 @@ signed in, and how fast the lists are in a large repository.
 - How fast a large project is. Up to 2,000 items are loaded, 100 at a time, and it was only tried
   with 45.
 
+**Never tried, not even on the demo:** editing a date or text cell in the table (no demo view has such a
+column), "Show more" in a lane, more than 30 projects in a list.
+
 **Left out:**
 
 - GitHub's API doesn't say which date fields a roadmap uses, nor the width of columns. Oxel guesses the
   dates by name, and "Date fields" changes them.
+- "Set Status…" and the like in an item's menu open their picker in the middle of the window, not at the item.
+- Closing a tab with unsaved text in a draft doesn't ask. Leaving the draft or the view does.
+- If GitHub adds an item but refuses its field, the item shows without the value and without a message.
 - Changing views, fields and options, charts, workflows, status updates and the archive open on
   github.com.
 - Dragging rows in the table and bars in the roadmap.
