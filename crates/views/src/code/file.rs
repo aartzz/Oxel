@@ -688,7 +688,7 @@ impl FileView {
             .child(
                 icon_button("open-web", Octicon::LinkExternal, "Open in browser", p)
                     .tooltip(|w, cx| Tooltip::new("Open in browser").build(w, cx))
-                    .on_click(move |_, _, cx| cx.open_url(&web_url)),
+                    .on_click(move |_, _, cx| crate::leave(&web_url, crate::Gap::SamePage, cx)),
             )
     }
 
@@ -955,12 +955,7 @@ impl FileView {
                 .p(px(32.))
                 .child(octicon(Octicon::FileBinary, p.fg_muted).size(px(28.)))
                 .child(div().text_color(color(p.fg_muted)).child("This file is larger than 1 MB and isn't shown here."))
-                .child(
-                    Button::new("open-large")
-                        .label("Open in browser")
-                        .icon(Octicon::LinkExternal)
-                        .on_click(move |_, _, cx| cx.open_url(&web_url)),
-                )
+                .child(crate::outside("open-large", "Open in browser", crate::Gap::FileType, web_url))
                 .into_any_element();
         }
         if let Some(kind) = self.kind.as_ref().filter(|_| self.preview_mode || self.binary || is_image(&self.path)) {

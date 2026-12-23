@@ -783,7 +783,8 @@ impl LogView {
                     }
                 }))
                 .when_some(web.clone(), |menu, web| {
-                    let open = PopupMenuItem::new("Open on github.com").on_click(move |_, _, cx| cx.open_url(&web));
+                    let open = PopupMenuItem::new("Open on github.com")
+                        .on_click(move |_, _, cx| crate::leave(&web, crate::Gap::SamePage, cx));
                     menu.separator().item(open)
                 })
             });

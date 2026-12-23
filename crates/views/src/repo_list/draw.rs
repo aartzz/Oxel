@@ -9,7 +9,7 @@ use ui::{
 
 use super::{RepoList, View, filters::Filter, views};
 use crate::{
-    Route, avatar,
+    Gap, Route, avatar,
     bits::{
         check_mark, code_title, counter, grouped, gutter, heading, hstack, icon_button, label_chip, page_column, tag,
         vstack,
@@ -93,6 +93,11 @@ fn event(item: &ListItem) -> (&'static str, &str) {
     }
 }
 
+/// What is missing for the pages of a list that open in the browser.
+fn gap_of(path: &str) -> Gap {
+    if path == "labels" { Gap::Labels } else { Gap::Milestones }
+}
+
 impl RepoList {
     fn has_sidebar(&self, window: &Window) -> bool {
         !self.pulls && self.sidebar && window.viewport_size().width >= px(1012.)
@@ -106,12 +111,13 @@ impl RepoList {
         let expand = !self.pulls && !self.sidebar && window.viewport_size().width >= px(1012.);
         let site = |id: &'static str, icon, label: &'static str, count: Option<u64>| {
             let url = format!("https://github.com/{}/{id}", self.repo);
+            let gap = gap_of(id);
             Button::new(id)
                 .icon(icon)
                 .label(label)
                 .children(count.map(|n| counter(grouped(n), p)))
                 .tooltip("Opens github.com")
-                .on_click(move |_, _, cx| cx.open_url(&url))
+                .on_click(move |_, _, cx| crate::leave(&url, gap, cx))
         };
         let new = if self.pulls {
             Route::NewPull { repo: self.repo.clone(), range: String::new() }
@@ -376,11 +382,12 @@ impl RepoList {
         let above = self.above.as_ref();
         let site = |icon, name: &'static str, path: &'static str, count: Option<u64>| {
             let url = format!("https://github.com/{}/{path}", self.repo);
+            let gap = gap_of(path);
             row(path.into(), icon, name.into(), false)
                 .role(Role::Link)
                 .tooltip(|window, cx| Tooltip::new("Opens github.com").build(window, cx))
                 .children(count.map(|n| counter(grouped(n), p)))
-                .on_click(move |_, _, cx| cx.open_url(&url))
+                .on_click(move |_, _, cx| crate::leave(&url, gap, cx))
         };
         vstack(0.)
             .w(px(SIDEBAR))

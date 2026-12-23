@@ -7,7 +7,7 @@ use sync::profile as wants;
 use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, color, menu_item, octicon};
 
 use crate::{
-    Place, Route,
+    Gap, Place, Route,
     bits::{counter, hstack},
     hub,
     route::{ProfileTab, Section},
@@ -92,14 +92,14 @@ fn elsewhere(account: u64, repo: &str, cx: &App) -> AnyElement {
     let has = |on: fn(&github::profile::RepoHead) -> bool| head.as_ref().is_none_or(on);
     let mut links = vec![];
     if has(|h| h.has_discussions_enabled) {
-        links.push((Octicon::CommentDiscussion, "Discussions", "discussions"));
+        links.push((Octicon::CommentDiscussion, "Discussions", "discussions", Gap::Discussions));
     }
     if has(|h| h.has_wiki_enabled) {
-        links.push((Octicon::Book, "Wiki", "wiki"));
+        links.push((Octicon::Book, "Wiki", "wiki", Gap::Wiki));
     }
-    links.push((Octicon::Shield, "Security", "security"));
-    links.push((Octicon::Graph, "Insights", "pulse"));
-    links.push((Octicon::Gear, "Settings", "settings"));
+    links.push((Octicon::Shield, "Security", "security", Gap::Security));
+    links.push((Octicon::Graph, "Insights", "pulse", Gap::Insights));
+    links.push((Octicon::Gear, "Settings", "settings", Gap::RepoSettings));
     let base = format!("https://github.com/{repo}");
     Button::new("elsewhere")
         .ghost()
@@ -108,9 +108,9 @@ fn elsewhere(account: u64, repo: &str, cx: &App) -> AnyElement {
         .dropdown_caret(true)
         .dropdown_menu(move |mut menu, _, _| {
             menu = menu.label("These open on github.com");
-            for (icon, name, path) in &links {
+            for &(icon, name, path, gap) in &links {
                 let url = format!("{base}/{path}");
-                menu = menu.item(menu_item(*name, *icon).on_click(move |_, _, cx| cx.open_url(&url)));
+                menu = menu.item(menu_item(name, icon).on_click(move |_, _, cx| crate::leave(&url, gap, cx)));
             }
             menu
         })

@@ -497,6 +497,9 @@ impl Render for SettingsPage {
                 .child(gh)
                 .children(permissions)
                 .child(updates)
+                .child(
+                    section("What opens in the browser", cx).child(crate::leave::settings_section(cx.entity_id(), cx)),
+                )
                 .child(settings_file_section(path, cx)),
         )
     }

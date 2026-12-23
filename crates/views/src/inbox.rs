@@ -12,7 +12,7 @@ use ui::{
 };
 
 use crate::{
-    Page, Route, SettingsChanged, avatar,
+    Gap, Page, Route, SettingsChanged, avatar,
     bits::{EMPTY_LIST, icon_button, list_box},
     hub,
     query::Query,
@@ -179,19 +179,19 @@ fn icon(t: &Thread, p: &Palette) -> (Octicon, u32) {
 }
 
 /// Where a thread leads: a page in Oxel, or an address for the browser.
-fn target(t: &Thread) -> Result<Route, String> {
+fn target(t: &Thread) -> Result<Route, (String, Gap)> {
     let repo = t.repo.clone();
     match (&*t.kind, t.number) {
         ("PullRequest", Some(number)) => Ok(Route::pull(repo, number)),
         ("Issue", Some(number)) => Ok(Route::Issue { repo, number }),
         ("CheckSuite", _) => Ok(Route::Actions { repo, workflow: String::new(), query: runs_like(&t.title) }),
         ("Release", _) => Ok(Route::Releases(repo)),
-        ("Discussion", _) => Err(format!("https://github.com/{repo}/discussions")),
-        ("RepositoryInvitation", _) => Err(format!("https://github.com/{repo}/invitations")),
+        ("Discussion", _) => Err((format!("https://github.com/{repo}/discussions"), Gap::Discussions)),
+        ("RepositoryInvitation", _) => Err((format!("https://github.com/{repo}/invitations"), Gap::Invitations)),
         (kind, _) if kind.contains("Vulnerability") || kind.contains("Dependabot") => {
-            Err(format!("https://github.com/{repo}/security/dependabot"))
+            Err((format!("https://github.com/{repo}/security/dependabot"), Gap::Security))
         }
-        _ => Err(format!("https://github.com/{repo}")),
+        _ => Err((format!("https://github.com/{repo}"), Gap::Notification)),
     }
 }
 
@@ -597,7 +597,7 @@ impl InboxView {
         self.selected = Some((t.account, t.id.clone()));
         match target(t) {
             Ok(route) => hub(cx).clone().update(cx, |hub, cx| hub.open(t.account, route, background, cx)),
-            Err(url) => cx.open_url(&url),
+            Err((url, gap)) => crate::leave(&url, gap, cx),
         }
         if hub(cx).read(cx).settings.inbox.mark_read_on_open {
             self.mark_read(std::slice::from_ref(t), cx);

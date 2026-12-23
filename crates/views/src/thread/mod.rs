@@ -2,6 +2,7 @@
 
 mod checks;
 mod commits;
+mod drafts;
 mod draw;
 mod files;
 mod merge;
@@ -119,6 +120,8 @@ enum Row {
 struct Writing {
     on: Target,
     editor: Entity<MarkdownEditor>,
+    /// What the text was before.
+    source: String,
 }
 
 /// Inline input open inside the sub-issues card.
@@ -192,6 +195,7 @@ pub struct ThreadPage {
     reload: Option<Task<()>>,
     reload_again: bool,
     save_draft: Option<Task<()>>,
+    save_writing: Option<Task<()>>,
 }
 
 impl ThreadPage {
@@ -297,6 +301,7 @@ impl ThreadPage {
             reload: None,
             reload_again: false,
             save_draft: None,
+            save_writing: None,
         };
         // Saved answers show in the first frame. Later changes load in the background.
         let model = Model::load(&hub.read(cx).store, &this.subject, &this.me(cx), None);
@@ -420,7 +425,12 @@ impl ThreadPage {
             self.ask_watched(FRESH, cx);
         }
         let people = self.completion_people(cx);
-        self.composer.update(cx, |e, _| e.set_people(people.clone()));
+        let about =
+            (self.model.issue.as_ref().and_then(|i| i.user.as_ref()).map(|u| u.login.clone()), self.subject.number);
+        self.composer.update(cx, |e, _| {
+            e.set_people(people.clone());
+            e.set_about(about.0, about.1);
+        });
         if let Some(w) = &self.writing {
             w.editor.update(cx, |e, _| e.set_people(people));
         }
@@ -579,8 +589,13 @@ impl ThreadPage {
         let people = self.completion_people(cx);
         let account = self.subject.account;
         let repo = self.subject.repo.clone();
-        let text = text.to_string();
+        // Something else may be half written.
+        self.keep_writing(cx);
+        let source = text.to_string();
+        let text = self.drafted(on, text, cx);
         let page = self.page_on_github(on);
+        let (author, number) =
+            (self.model.issue.as_ref().and_then(|i| i.user.as_ref()).map(|u| u.login.clone()), self.subject.number);
         let editor = cx.new(|cx| {
             let mut ed = MarkdownEditor::new(account, repo, hint, text, (3, 20), window, cx);
             match on {
@@ -589,6 +604,7 @@ impl ThreadPage {
                 Target::Reply(_) | Target::Lines(_) => ed.refuse_files("to comments on code", page),
             }
             ed.set_people(people);
+            ed.set_about(author, number);
             ed.set_suggestion(suggestion);
             ed
         });
@@ -600,7 +616,13 @@ impl ThreadPage {
             cx.notify();
         })
         .detach();
-        self.writing = Some(Writing { on, editor });
+        cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Change) {
+                this.keep_writing_soon(cx);
+            }
+        })
+        .detach();
+        self.writing = Some(Writing { on, editor, source });
         self.arrange(cx);
     }
 
@@ -622,6 +644,12 @@ impl ThreadPage {
         if send && matches!(self.writing, Some(Writing { on: Target::Lines(_), .. })) {
             self.finish_line_comment(false, window, cx);
             return;
+        }
+        // Cancel gives up an edit, but keeps a reply for later.
+        match self.writing.as_ref().map(|w| w.on) {
+            Some(on @ Target::Edit(_)) => self.forget_writing(on, cx),
+            Some(on) if send => self.forget_writing(on, cx),
+            _ => self.keep_writing(cx),
         }
         let Some(writing) = self.writing.take() else { return };
         let body = writing.editor.read(cx).value(cx).trim().to_string();

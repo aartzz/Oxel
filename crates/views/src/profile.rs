@@ -400,8 +400,8 @@ impl ProfilePage {
                 })
         });
         let action = if profile.is_viewer {
-            let edit = Button::new("edit-profile").w_full().label("Edit profile").icon(Octicon::LinkExternal);
-            edit.on_click(|_, _, cx| cx.open_url("https://github.com/settings/profile"))
+            let page = "https://github.com/settings/profile";
+            crate::outside("edit-profile", "Edit profile", crate::Gap::EditProfile, page).w_full()
         } else {
             self.follow_button(profile, true, cx)
         };

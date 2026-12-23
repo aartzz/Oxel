@@ -61,7 +61,8 @@ pub fn code_button(repo: &str, primary: bool, cx: &App) -> impl IntoElement + us
                 .item(copy("Copy SSH address", format!("git@github.com:{repo}.git")))
                 .separator()
                 .item(
-                    menu_item("Open on github.com", Octicon::LinkExternal).on_click(move |_, _, cx| cx.open_url(&web)),
+                    menu_item("Open on github.com", Octicon::LinkExternal)
+                        .on_click(move |_, _, cx| crate::leave(&web, crate::Gap::SamePage, cx)),
                 )
         })
 }

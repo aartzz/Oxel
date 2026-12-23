@@ -240,6 +240,11 @@ pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Va
             let answer = json!({ "data": { "repository": { "discussionCategories": { "nodes": nodes } } } });
             return Some((200, answer));
         }
+        "SavedReplies" => json!({"viewer": {"savedReplies": {"nodes": [
+            {"id": "SR_1", "title": "Thanks for the report", "body": "Thanks for the report! We'll look into it this week."},
+            {"id": "SR_2", "title": "Needs steps", "body": "Could you add:\n\n1. What you did\n2. What you saw\n3. Which version you use"},
+            {"id": "SR_3", "title": "Stale", "body": "Closing this because nothing happened here for a while. Please open a new issue if it comes back."},
+        ]}}}),
         "MyForks" => return Some((200, super::repos::my_forks(st))),
         "RepoHead" => {
             let full = format!("{}/{}", vars["owner"].as_str()?, vars["name"].as_str()?);
