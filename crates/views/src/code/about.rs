@@ -1,0 +1,168 @@
+//! What is right of a repository's files: what it is about, its latest release, and its languages.
+
+use gpui_kit::{prelude::*, *};
+use ui::{ActiveLook, Octicon, color, octicon, time};
+
+use super::{CodePage, format_count, language_color};
+use crate::{
+    Route,
+    bits::{counter, hstack, leads_to, one_line, strong, subheading, tag, vstack},
+    hub,
+};
+
+/// How wide this column is, and how far from the files.
+pub const WIDTH: f32 = 272.;
+pub const GAP: f32 = 40.;
+
+impl CodePage {
+    /// What the repository says about itself, if anything.
+    pub(super) fn description(&self) -> Option<String> {
+        let text = self.repo_info.as_ref()?.description.as_deref().map(one_line)?;
+        Some(text).filter(|s| !s.is_empty())
+    }
+
+    pub(super) fn about(&self, cx: &App) -> Div {
+        let p = cx.palette();
+        let section = |first: bool| {
+            vstack(12.).pb(px(16.)).when(!first, |d| d.pt(px(16.)).border_t_1().border_color(color(p.border_muted)))
+        };
+        vstack(0.)
+            .w(px(WIDTH))
+            .child(self.what_it_is(section(true), cx))
+            .children(self.newest_release(section(false), cx))
+            .children(self.written_in(section(false), cx))
+    }
+
+    fn what_it_is(&self, section: Div, cx: &App) -> Div {
+        let p = cx.palette();
+        let info = self.repo_info.as_ref();
+        let line = |icon, text: String| {
+            let text = div().min_w_0().truncate().child(text);
+            hstack(8.).text_color(color(p.fg_muted)).child(octicon(icon, p.fg_muted)).child(text)
+        };
+        let homepage = info.and_then(|r| r.homepage.clone()).filter(|s| !s.is_empty()).map(|url| {
+            let open = url.clone();
+            hstack(8.)
+                .id("repo-homepage")
+                .role(Role::Link)
+                .aria_label(url.clone())
+                .cursor_pointer()
+                .text_color(color(p.fg_link))
+                .font_weight(FontWeight::SEMIBOLD)
+                .hover(|s| s.underline())
+                .on_click(move |_, _, cx| cx.open_url(&open))
+                .child(octicon(Octicon::Link, p.fg_muted))
+                .child(div().min_w_0().truncate().child(url))
+        });
+        let topics = info.filter(|r| !r.topics.is_empty()).map(|r| {
+            hstack(4.).flex_wrap().children(r.topics.iter().map(|topic| {
+                div()
+                    .px(px(10.))
+                    .rounded_full()
+                    .bg(color(p.bg_accent_muted))
+                    .text_color(color(p.fg_accent))
+                    .text_size(px(12.))
+                    .line_height(px(22.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(topic.clone())
+            }))
+        });
+        let license = info.and_then(|r| r.license.as_ref()).filter(|l| !l.name.is_empty());
+        let head = hub(cx).read(cx).repo_head(self.account, &self.repo);
+        let numbers = head.into_iter().flat_map(|head| {
+            let count =
+                |n: u64, one: &str, many: &str| format!("{} {}", format_count(n), if n == 1 { one } else { many });
+            [
+                line(Octicon::Star, count(head.stargazer_count, "star", "stars")),
+                line(Octicon::Eye, count(head.watchers.total_count, "watching", "watching")),
+                line(Octicon::RepoForked, count(head.fork_count, "fork", "forks")),
+            ]
+        });
+        let text = div().text_size(px(16.)).line_height(px(24.));
+        section
+            .child(subheading("About"))
+            .child(match self.description() {
+                Some(about) => text.child(about),
+                None => text.text_color(color(p.fg_muted)).child("No description provided."),
+            })
+            .children(homepage)
+            .children(topics)
+            .child(vstack(8.).children(license.map(|l| line(Octicon::Law, l.name.clone()))).children(numbers))
+    }
+
+    fn newest_release(&self, section: Div, cx: &App) -> Option<Div> {
+        let p = cx.palette();
+        let release = self.latest_release.as_ref()?;
+        let name = release.name.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| release.tag_name.clone());
+        let when = release.published_at.as_deref().unwrap_or(&release.created_at);
+        let total = hub(cx).read(cx).repo_head(self.account, &self.repo).map_or(0, |h| h.releases.total_count);
+        let to_releases = |id: &'static str, says: String| {
+            leads_to(div().id(id).aria_label(says), self.account, Route::Releases(self.repo.clone()))
+        };
+        let more = (total > 1).then(|| {
+            let text = format!("+ {} {}", total - 1, if total == 2 { "release" } else { "releases" });
+            to_releases("more-releases", text.clone())
+                .text_size(px(12.))
+                .text_color(color(p.fg_link))
+                .hover(|s| s.underline())
+                .child(text)
+        });
+        let title = hstack(8.).child(subheading("Releases")).children((total > 0).then(|| counter(total, p)));
+        Some(
+            section
+                .child(to_releases("releases", "Releases".into()).child(title))
+                .child(
+                    to_releases("sidebar-release", format!("Latest release {name}"))
+                        .flex()
+                        .gap(px(8.))
+                        .child(div().pt(px(3.)).child(octicon(Octicon::Tag, p.fg_open)))
+                        .child(
+                            vstack(2.)
+                                .flex_1()
+                                .min_w_0()
+                                .child(hstack(8.).child(strong(name).flex_initial().min_w_0().truncate()).child(tag(
+                                    "Latest",
+                                    p.fg_success,
+                                    p.border_success_muted,
+                                )))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(color(p.fg_muted))
+                                        .child(time::ago(when, time::now())),
+                                ),
+                        ),
+                )
+                .children(more),
+        )
+    }
+
+    fn written_in(&self, section: Div, cx: &App) -> Option<Div> {
+        let p = cx.palette();
+        let total: u64 = self.languages.values().sum();
+        if total == 0 {
+            return None;
+        }
+        let mut languages: Vec<(&String, &u64)> = self.languages.iter().collect();
+        languages.sort_by(|a, b| b.1.cmp(a.1));
+        let parts = languages.iter().map(|(name, bytes)| {
+            let share = (**bytes as f32 / total as f32).max(0.01);
+            div().h_full().flex_grow(1.).flex_basis(px(share * WIDTH)).bg(color(language_color(name)))
+        });
+        let legend = languages.iter().take(6).map(|(name, bytes)| {
+            let percent = **bytes as f64 * 100.0 / total as f64;
+            hstack(8.)
+                .text_size(px(12.))
+                .child(div().size(px(8.)).rounded_full().bg(color(language_color(name))))
+                .child(strong((*name).clone()))
+                .child(div().text_color(color(p.fg_muted)).child(format!("{percent:.1}%")))
+        });
+        let bar = div().w_full().h(px(8.)).rounded_full().overflow_hidden().flex().gap(px(2.)).children(parts);
+        Some(
+            section
+                .child(subheading("Languages"))
+                .child(bar)
+                .child(div().flex().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).children(legend)),
+        )
+    }
+}

@@ -34,6 +34,8 @@ pub struct Draw<'a> {
     pub on_fold: OnFold,
     /// Room for tables.
     pub width: f32,
+    /// 1 for comments. READMEs and release notes are larger.
+    scale: f32,
     next: u32,
     /// Collects the text with its place in the reading order, when it is wanted for copying.
     read: Option<Vec<(u64, SharedString)>>,
@@ -79,7 +81,13 @@ pub fn text_between<'a>(
 
 impl<'a> Draw<'a> {
     pub fn new(account: u64, doc: u64, folds: &'a HashSet<Fold>, on_fold: OnFold, width: f32) -> Self {
-        Self { account, doc, block: 0, order: 0, folds, on_fold, width, next: 0, read: None }
+        Self { account, doc, block: 0, order: 0, folds, on_fold, width, scale: 1., next: 0, read: None }
+    }
+
+    /// For a document that is a page of its own: 16 px text where comments have 14.
+    pub fn document(mut self) -> Self {
+        self.scale = 16. / 14.;
+        self
     }
 
     /// Moves to a top-level block.
@@ -212,7 +220,7 @@ impl<'a> Draw<'a> {
             .into_iter()
             .map(|line| {
                 if line.is_empty() {
-                    return div().h(cx.look().text_size * 1.5).into_any_element();
+                    return div().h(cx.look().text_size * self.scale * 1.5).into_any_element();
                 }
                 if !line.iter().any(|i| matches!(i, Inline::Image(_))) {
                     let spans: Vec<_> = line
@@ -270,7 +278,7 @@ impl<'a> Draw<'a> {
                 strikethrough: None,
             };
             let line = span.text.replace('\n', " ").into();
-            f32::from(window.text_system().shape_line(line, look.text_size, &[run], None).width)
+            f32::from(window.text_system().shape_line(line, look.text_size * self.scale, &[run], None).width)
         };
         let line_width = |line: &[Inline], header: bool| -> f32 {
             line.iter()
@@ -384,7 +392,7 @@ impl<'a> Draw<'a> {
                 div()
                     .flex()
                     .w_full()
-                    .child(div().w(px(28.)).flex_none().pr(px(8.)).flex().justify_end().child(mark))
+                    .child(div().w(px(28. * self.scale)).flex_none().pr(px(8.)).flex().justify_end().child(mark))
                     .child(div().flex_1().min_w_0().children(content))
             })
             .collect();
@@ -409,8 +417,18 @@ impl<'a> Draw<'a> {
     }
 
     pub fn block(&mut self, block: &Block, window: Option<&Window>, cx: &App) -> AnyElement {
+        let drawn = self.block_at_size(block, window, cx);
+        if self.scale == 1. {
+            return drawn;
+        }
+        div().w_full().min_w_0().text_size(cx.look().text_size * self.scale).child(drawn).into_any_element()
+    }
+
+    fn block_at_size(&mut self, block: &Block, window: Option<&Window>, cx: &App) -> AnyElement {
         let p = cx.palette();
         let look = cx.look();
+        // GitHub sets code at 85% of the text around it.
+        let code_size = look.code_size * self.scale;
         let code = |d: Stateful<Div>| {
             d.w_full()
                 .p(px(16.))
@@ -418,21 +436,21 @@ impl<'a> Draw<'a> {
                 .bg(color(p.bg_muted))
                 .overflow_x_scroll()
                 .font_family(look.code_font.clone())
-                .text_size(look.code_size)
-                .line_height(look.code_size * 1.45)
+                .text_size(code_size)
+                .line_height(code_size * 1.45)
                 .whitespace_nowrap()
         };
         match block {
             Block::Para { text, align } => self.inline(text, *align, cx),
             Block::Heading { level, text, align, .. } => {
-                let size = look.text_size * HEADINGS[usize::from(level.clamp(&1, &6) - 1)];
+                let size = look.text_size * self.scale * HEADINGS[usize::from(level.clamp(&1, &6) - 1)];
                 div()
                     .w_full()
                     .mt(px(8.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(size)
                     .line_height(size * 1.25)
-                    .when(*level <= 2, |d| d.pb(px(6.)).border_b_1().border_color(color(p.border_muted)))
+                    .when(*level <= 2, |d| d.pb(size * 0.3).border_b_1().border_color(color(p.border_muted)))
                     .when(*level == 6, |d| d.text_color(color(p.fg_muted)))
                     .child(self.inline(text, *align, cx))
                     .into_any_element()
@@ -451,9 +469,7 @@ impl<'a> Draw<'a> {
                         let spans: Vec<_> = line.iter().collect();
                         let sign = div().w(px(28.)).flex_none().text_center().bg(color(side)).child(sign);
                         let text = div().px(px(8.)).child(self.text(&spans, true, cx));
-                        lines.push(
-                            div().flex().min_h(look.code_size * 1.6).bg(color(background)).child(sign).child(text),
-                        );
+                        lines.push(div().flex().min_h(code_size * 1.6).bg(color(background)).child(sign).child(text));
                     }
                 }
                 let title = div()
@@ -478,8 +494,8 @@ impl<'a> Draw<'a> {
                             .flex()
                             .overflow_x_scroll()
                             .font_family(look.code_font.clone())
-                            .text_size(look.code_size)
-                            .line_height(look.code_size * 1.6)
+                            .text_size(code_size)
+                            .line_height(code_size * 1.6)
                             .whitespace_nowrap()
                             .child(div().flex_none().min_w_full().children(lines)),
                     )

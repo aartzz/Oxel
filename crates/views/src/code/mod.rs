@@ -1,5 +1,6 @@
 //! Code browsing pages: repository home, folder/file browser, blame, commits, commit, compare, refs, and code search.
 
+mod about;
 mod blame;
 mod code_search;
 mod commit;
@@ -20,13 +21,15 @@ use render::html::Block;
 use store::Change;
 use sync::{Health, PageState, Priority, Want, code as wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, Sizable, Spinner,
-    TextBetween, color, keep_selection, octicon, time,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Scrollbar, Spinner,
+    TextBetween, color, keep_selection, menu_item, octicon, time,
 };
 
 use crate::{
     Page, Route, avatar,
-    bits::{author, hstack, leads_to, one_line, strong, tag, vstack},
+    bits::{
+        author, folder_tint, gutter, hstack, leads_to, page_column, page_room, page_row, row_height, strong, vstack,
+    },
     content::{Draw, Fold, OnFold, text_between},
     hub, refused,
 };
@@ -289,12 +292,25 @@ fn entries_from_contents(contents: &[ContentEntry]) -> Vec<FolderRow> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrowseRow {
+    /// The repository's name, across the page.
+    Title,
+    /// The branch, and ways to a file.
+    Controls,
+    /// Why there are no files to show.
+    State,
     LatestCommit,
     ParentDir,
     Entry(usize),
     ReadmeHead,
     ReadmeBlock(usize),
+    /// Room below, for when what is about the repository is longer than its files.
+    Rest,
 }
+
+/// Where the column on the right starts: below the name, level with the branch.
+const ABOUT_TOP: f32 = title::HEIGHT + 24.;
+/// Room below the last thing on the page.
+const REST: f32 = 32.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RefPickerTab {
@@ -329,6 +345,7 @@ pub struct CodePage {
     branch_repair_tried: bool,
     rows: Vec<BrowseRow>,
     list: ListState,
+    rest: Pixels,
     selected: Option<usize>,
     /// Branch / tag picker dropdown.
     picker_open: bool,
@@ -414,6 +431,7 @@ impl CodePage {
             branch_repair_tried: false,
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
+            rest: px(REST),
             selected: None,
             picker_open: false,
             picker_tab: RefPickerTab::Branches,
@@ -470,6 +488,8 @@ impl CodePage {
         self.entries.clear();
         self.entry_commits.clear();
         self.latest_commit = None;
+        // Another place starts at its top.
+        self.rows.clear();
         self.selected = None;
         self.picker_open = false;
         self.finder_open = false;
@@ -634,22 +654,35 @@ impl CodePage {
 
     fn arrange_rows(&mut self) {
         let mut rows = Vec::new();
+        if self.path.is_empty() {
+            rows.push(BrowseRow::Title);
+        }
+        rows.push(BrowseRow::Controls);
         if self.latest_commit.is_some() {
             rows.push(BrowseRow::LatestCommit);
         }
         if !self.path.is_empty() {
             rows.push(BrowseRow::ParentDir);
         }
-        for i in 0..self.entries.len() {
-            rows.push(BrowseRow::Entry(i));
+        rows.extend((0..self.entries.len()).map(BrowseRow::Entry));
+        if self.entries.is_empty() {
+            rows.push(BrowseRow::State);
         }
         if !self.readme_blocks.is_empty() {
             rows.push(BrowseRow::ReadmeHead);
-            for i in 0..self.readme_blocks.len() {
-                rows.push(BrowseRow::ReadmeBlock(i));
-            }
+            rows.extend((0..self.readme_blocks.len()).map(BrowseRow::ReadmeBlock));
         }
+        rows.push(BrowseRow::Rest);
+        if rows == self.rows {
+            self.list.remeasure();
+            return;
+        }
+        // News from GitHub must not move what is being read.
+        let at = (!self.rows.is_empty()).then(|| self.list.logical_scroll_top());
         self.list.reset(rows.len());
+        if let Some(at) = at {
+            self.list.scroll_to(at);
+        }
         self.rows = rows;
     }
 
@@ -706,7 +739,7 @@ impl CodePage {
         cx.notify();
     }
 
-    fn controls_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls_bar(&self, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let rev_label = if self.rev.is_empty() {
             self.repo_info
@@ -720,7 +753,7 @@ impl CodePage {
         let repo_name = self.repo.split('/').next_back().unwrap_or(&self.repo).to_string();
         let parts: Vec<&str> = self.path.split('/').filter(|s| !s.is_empty()).collect();
 
-        let mut crumbs = hstack(4.).flex_1().min_w_0().overflow_hidden().text_size(px(13.));
+        let mut crumbs = hstack(4.).flex_1().min_w_0().overflow_hidden().text_size(px(16.));
         if !parts.is_empty() {
             crumbs = crumbs.child(
                 div()
@@ -770,12 +803,13 @@ impl CodePage {
         let head = hub(cx).read(cx).repo_head(account, &self.repo).filter(|_| parts.is_empty());
         let links = head.into_iter().flat_map(|head| {
             let link = |id: &'static str, icon, n: u64, one: &str, many: &str, route: Route| {
-                let text = if n == 1 { format!("1 {one}") } else { format!("{} {many}", format_count(n)) };
-                let link = hstack(6.).id(id).aria_label(text.clone()).flex_none().px(px(6.)).py(px(2.));
-                leads_to(link.rounded(px(6.)).text_size(px(13.)), account, route)
+                let (count, word) = (format_count(n), if n == 1 { one } else { many });
+                let link = hstack(4.).id(id).aria_label(format!("{count} {word}")).flex_none().h(px(32.)).px(px(8.));
+                leads_to(link.rounded(px(6.)).text_color(color(p.fg_muted)), account, route)
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                    .child(octicon(icon, p.fg_muted))
-                    .child(text)
+                    .child(octicon(icon, p.fg_muted).mr(px(4.)))
+                    .child(strong(count).text_color(color(p.fg_default)))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(word.to_string()))
             };
             let (branches, tags) = (head.branches.total_count, head.tags.total_count);
             [
@@ -792,26 +826,58 @@ impl CodePage {
         });
         let links: Vec<_> = links.collect();
 
+        let field = hstack(8.)
+            .id("go-to-file")
+            .role(Role::Button)
+            .aria_label("Go to file")
+            .flex_initial()
+            .w(px(206.))
+            .min_w(px(110.))
+            .h(px(32.))
+            .px(px(12.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(p.control_border_rest))
+            .text_color(color(p.fg_muted))
+            .cursor_text()
+            .hover(|s| s.border_color(color(p.border_emphasis)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_finder(window, cx)))
+            .child(octicon(Octicon::Search, p.fg_muted))
+            .child(div().flex_1().min_w_0().truncate().child("Go to file"))
+            .child(title::key_hint("t", p));
+        let more = Button::new("more").icon(Octicon::KebabHorizontal).accessibility_label("More").dropdown_menu(
+            move |menu, _, _| {
+                let to = |route: Route| {
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let route = route.clone();
+                        hub(cx).clone().update(cx, |h, cx| h.open(account, route, false, cx));
+                    }
+                };
+                let compare = menu_item("Compare changes", Octicon::GitCompare);
+                let search = menu_item("Search code", Octicon::Search);
+                menu.item(compare.on_click(to(compare_route.clone()))).item(search.on_click(to(search_route.clone())))
+            },
+        );
+
         hstack(8.)
+            .w_full()
             .flex_none()
-            .px(px(20.))
-            .py(px(10.))
-            .border_b_1()
-            .border_color(color(p.border_muted))
+            .pt(px(if parts.is_empty() { 24. } else { 16. }))
+            .pb(px(16.))
             .child(
                 div()
                     .relative()
                     .flex_none()
                     .child(
                         Button::new("ref-picker")
-                            .small()
                             .icon(Octicon::GitBranch)
                             .label(rev_label)
+                            .max_w(px(240.))
                             .dropdown_caret(true)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx))),
                     )
                     .when(self.picker_open, |d| {
-                        let below = div().absolute().top(px(32.)).left_0();
+                        let below = div().absolute().top(px(36.)).left_0();
                         let below = below.on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.picker_open = false;
                             cx.notify();
@@ -819,27 +885,11 @@ impl CodePage {
                         d.child(deferred(below.child(self.picker_popover(cx))).with_priority(1))
                     }),
             )
-            .children(links)
+            .child(hstack(0.).flex_none().children(links))
             .child(crumbs)
-            .child(
-                Button::new("go-to-file")
-                    .small()
-                    .icon(Octicon::Search)
-                    .label("Go to file")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_finder(window, cx))),
-            )
-            .child(Button::new("open-compare").small().icon(Octicon::GitCompare).label("Compare").on_click(
-                move |e, _, cx| {
-                    let r = compare_route.clone();
-                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                },
-            ))
-            .child(Button::new("open-code-search").small().icon(Octicon::Code).label("Search code").on_click(
-                move |e, _, cx| {
-                    let r = search_route.clone();
-                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                },
-            ))
+            .child(field)
+            .child(more)
+            .when(parts.is_empty(), |d| d.child(title::code_button(&self.repo, cx)))
     }
 
     fn picker_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -903,7 +953,7 @@ impl CodePage {
                     .child(
                         div().w(px(14.)).children(active.then(|| octicon(Octicon::Check, p.fg_default).size(px(13.)))),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(name))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
                     .into_any_element()
             })
             .collect();
@@ -919,7 +969,7 @@ impl CodePage {
             .border_color(color(p.overlay_border))
             .bg(color(p.overlay_bg))
             .shadow_lg()
-            .child(Input::new(&self.picker_input).small().aria_label("Filter branches or tags"))
+            .child(Input::new(&self.picker_input).aria_label("Filter branches or tags"))
             .child(hstack(4.).child(tab_btn("pick-branches", "Branches", RefPickerTab::Branches)).child(tab_btn(
                 "pick-tags",
                 "Tags",
@@ -1006,239 +1056,119 @@ impl CodePage {
             )
     }
 
-    fn right_sidebar(&self, cx: &App) -> impl IntoElement {
+    fn latest_commit_row(&self, c: &CommitItem, now: i64, cx: &App) -> Div {
         let p = cx.palette();
-        let info = self.repo_info.as_ref();
         let account = self.account;
-
-        let total_lang: u64 = self.languages.values().sum();
-        let mut langs: Vec<(&String, &u64)> = self.languages.iter().collect();
-        langs.sort_by(|a, b| b.1.cmp(a.1));
-
-        vstack(16.)
-            .w(px(280.))
-            .flex_none()
-            .pl(px(20.))
-            .pt(px(16.))
-            .pb(px(24.))
+        let who = c
+            .author
+            .as_ref()
+            .map(|u| u.login.clone())
+            .or_else(|| c.commit.author.as_ref().map(|a| a.name.clone()))
+            .unwrap_or_default();
+        let pic = c.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
+        let when = c.commit.committer.as_ref().map(|a| time::ago(&a.date, now)).unwrap_or_default();
+        let commit_route = Route::Commit { repo: self.repo.clone(), sha: c.sha.clone() };
+        let history = Route::Commits { repo: self.repo.clone(), rev: self.effective_rev(), path: self.path.clone() };
+        let message = div().id("latest-commit-msg").aria_label(c.title().to_string()).flex_1().min_w_0().truncate();
+        let small = || div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted));
+        let history = Button::new("folder-history").small().ghost().icon(Octicon::History).label("History").on_click(
+            move |e, _, cx| {
+                let r = history.clone();
+                hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+            },
+        );
+        hstack(8.)
+            .w_full()
+            .h(px(54.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .bg(color(p.bg_muted))
+            .border_1()
+            .border_color(color(p.border_default))
+            .rounded_t(px(6.))
+            .child(avatar(account, &pic, 20., cx))
+            .child(author(account, c.author.as_ref(), &who))
             .child(
-                vstack(8.)
-                    .pb(px(16.))
-                    .border_b_1()
-                    .border_color(color(p.border_muted))
-                    .child(strong("About"))
-                    .child(
-                        div().text_size(px(13.)).text_color(color(p.fg_muted)).child(
-                            info.and_then(|r| r.description.as_deref().map(one_line))
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or_else(|| "No description provided.".into()),
-                        ),
-                    )
-                    .when_some(info.and_then(|r| r.homepage.clone()).filter(|s| !s.is_empty()), |d, url| {
-                        let open = url.clone();
-                        d.child(
-                            hstack(6.)
-                                .id("repo-homepage")
-                                .role(Role::Link)
-                                .aria_label(url.clone())
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(color(p.fg_link))
-                                .on_click(move |_, _, cx| cx.open_url(&open))
-                                .child(octicon(Octicon::Link, p.fg_muted).size(px(13.)))
-                                .child(div().truncate().child(url)),
-                        )
-                    })
-                    .when_some(info.filter(|r| !r.topics.is_empty()), |d, r| {
-                        d.child(hstack(4.).flex_wrap().children(r.topics.iter().map(|t| {
-                            div()
-                                .px(px(8.))
-                                .py(px(2.))
-                                .rounded_full()
-                                .bg(color(p.bg_accent_muted))
-                                .text_color(color(p.fg_accent))
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(t.clone())
-                        })))
-                    })
-                    .when_some(info.and_then(|r| r.license.as_ref()).filter(|l| !l.name.is_empty()), |d, lic| {
-                        d.child(
-                            hstack(6.)
-                                .text_size(px(12.))
-                                .text_color(color(p.fg_muted))
-                                .child(octicon(Octicon::Law, p.fg_muted).size(px(13.)))
-                                .child(lic.name.clone()),
-                        )
-                    }),
+                leads_to(message, account, commit_route)
+                    .text_color(color(p.fg_muted))
+                    .hover(|s| s.text_color(color(p.fg_link)))
+                    .child(c.title().to_string()),
             )
-            .when_some(self.latest_release.as_ref(), |d, rel| {
-                let rel_route = Route::Releases(self.repo.clone());
-                let title = rel.name.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| rel.tag_name.clone());
-                let when = rel.published_at.as_deref().unwrap_or(&rel.created_at);
-                d.child(
-                    vstack(6.)
-                        .pb(px(16.))
-                        .border_b_1()
-                        .border_color(color(p.border_muted))
-                        .child(strong("Releases"))
-                        .child(
-                            hstack(6.)
-                                .id("sidebar-release")
-                                .role(Role::Link)
-                                .aria_label(format!("Latest release {title}"))
-                                .cursor_pointer()
-                                .on_click(move |e, _, cx| {
-                                    let r = rel_route.clone();
-                                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                                })
-                                .child(octicon(Octicon::Tag, p.fg_open).size(px(14.)))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).child(title))
-                                .child(tag("Latest", p.fg_success, p.border_success_muted)),
-                        )
-                        .child(
-                            div().text_size(px(12.)).text_color(color(p.fg_muted)).child(time::ago(when, time::now())),
-                        ),
-                )
-            })
-            .when(total_lang > 0, |d| {
-                let segments: Vec<AnyElement> = langs
-                    .iter()
-                    .map(|(name, bytes)| {
-                        let frac = (**bytes as f32 / total_lang as f32).max(0.01);
-                        div()
-                            .h_full()
-                            .flex_grow(1.)
-                            .flex_basis(px(frac * 240.))
-                            .bg(color(language_color(name)))
-                            .into_any_element()
-                    })
-                    .collect();
-                let legend: Vec<AnyElement> = langs
-                    .iter()
-                    .take(6)
-                    .map(|(name, bytes)| {
-                        let pct = **bytes as f64 * 100.0 / total_lang as f64;
-                        hstack(5.)
-                            .text_size(px(12.))
-                            .child(div().size(px(8.)).rounded_full().bg(color(language_color(name))))
-                            .child(div().font_weight(FontWeight::MEDIUM).child((*name).clone()))
-                            .child(div().text_color(color(p.fg_muted)).child(format!("{pct:.1}%")))
-                            .into_any_element()
-                    })
-                    .collect();
-                d.child(
-                    vstack(8.)
-                        .child(strong("Languages"))
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(8.))
-                                .rounded_full()
-                                .overflow_hidden()
-                                .flex()
-                                .gap(px(1.))
-                                .children(segments),
-                        )
-                        .child(hstack(10.).flex_wrap().children(legend)),
-                )
-            })
+            .child(small().font_family(cx.look().code_font.clone()).child(short_sha(&c.sha).to_string()))
+            .child(small().child(when))
+            .child(history)
+    }
+
+    /// A line of the file table. The columns are GitHub's: 40% for the name, 136 for the time.
+    fn file_line(&self, id: impl Into<ElementId>, icon: Octicon, tint: u32, cx: &App) -> Stateful<Div> {
+        let p = cx.palette();
+        hstack(8.)
+            .id(id)
+            .role(Role::ListItem)
+            .w_full()
+            .h(row_height(41., 32., cx))
+            .px(px(16.))
+            .border_l_1()
+            .border_r_1()
+            .border_b_1()
+            .border_color(color(p.border_default))
+            .cursor_pointer()
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .child(octicon(icon, tint))
     }
 
     fn browse_row(&self, index: usize, now: i64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(index).copied() else { return div().into_any_element() };
         let p = cx.palette();
         let account = self.account;
-        let is_last_entry = matches!(row, BrowseRow::Entry(i) if i + 1 == self.entries.len());
+        let first = !self.rows[..index].iter().any(|r| matches!(r, BrowseRow::LatestCommit | BrowseRow::ParentDir));
+        let last = !matches!(self.rows.get(index + 1), Some(BrowseRow::Entry(_)));
 
         let inner = match row {
+            BrowseRow::Title => {
+                let about = (!self.has_about(window)).then(|| self.description()).flatten();
+                div()
+                    .w_full()
+                    .child(repo_title(account, &self.repo, cx))
+                    .children(about.map(|text| div().pt(px(16.)).text_size(px(16.)).line_height(px(24.)).child(text)))
+                    .into_any_element()
+            }
+            BrowseRow::Controls => self.controls_bar(cx).into_any_element(),
+            BrowseRow::Rest => div().h(self.rest).into_any_element(),
+            BrowseRow::State => {
+                let key = wants::contents(&self.repo, &self.effective_rev(), &self.path).key();
+                let state = hub(cx).read(cx).engine.page_state(account, &key);
+                let view = cx.weak_entity();
+                let retry = move |cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.ask(0, cx);
+                        cx.notify();
+                    });
+                };
+                let state = state_box(account, &state, "This folder is empty.", Rc::new(retry), cx);
+                div().w_full().min_h(px(240.)).flex().child(state).into_any_element()
+            }
             BrowseRow::LatestCommit => {
                 let Some(c) = &self.latest_commit else { return div().into_any_element() };
-                let who = c
-                    .author
-                    .as_ref()
-                    .map(|u| u.login.clone())
-                    .or_else(|| c.commit.author.as_ref().map(|a| a.name.clone()))
-                    .unwrap_or_default();
-                let pic = c.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
-                let when = c.commit.committer.as_ref().map(|a| time::ago(&a.date, now)).unwrap_or_default();
-                let commit_route = Route::Commit { repo: self.repo.clone(), sha: c.sha.clone() };
-                let hist_route =
-                    Route::Commits { repo: self.repo.clone(), rev: self.effective_rev(), path: self.path.clone() };
-                hstack(8.)
-                    .w_full()
-                    .h(px(44.))
-                    .px(px(12.))
-                    .mt(px(16.))
-                    .bg(color(p.bg_muted))
-                    .border_1()
-                    .border_color(color(p.border_default))
-                    .rounded_t(px(6.))
-                    .text_size(px(13.))
-                    .child(avatar(account, &pic, 20., cx))
-                    .child(author(account, c.author.as_ref(), &who))
-                    .child(
-                        div()
-                            .id("latest-commit-msg")
-                            .role(Role::Link)
-                            .aria_label(c.title().to_string())
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .cursor_pointer()
-                            .text_color(color(p.fg_muted))
-                            .hover(|s| s.text_color(color(p.fg_link)))
-                            .on_click(move |e, _, cx| {
-                                let r = commit_route.clone();
-                                hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                            })
-                            .child(c.title().to_string()),
-                    )
-                    .child(
-                        div()
-                            .font_family(cx.look().code_font.clone())
-                            .text_size(px(12.))
-                            .text_color(color(p.fg_muted))
-                            .child(short_sha(&c.sha).to_string()),
-                    )
-                    .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(when))
-                    .child(
-                        Button::new("folder-history").small().ghost().icon(Octicon::History).label("History").on_click(
-                            move |e, _, cx| {
-                                let r = hist_route.clone();
-                                hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                            },
-                        ),
-                    )
-                    .into_any_element()
+                self.latest_commit_row(c, now, cx).into_any_element()
             }
             BrowseRow::ParentDir => {
                 let parent = self.path.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string());
-                hstack(10.)
-                    .id("parent-dir")
-                    .role(Role::ListItem)
+                self.file_line("parent-dir", Octicon::FileDirectoryFill, folder_tint(p), cx)
                     .aria_label("Parent folder")
-                    .w_full()
-                    .h(px(38.))
-                    .px(px(14.))
-                    .border_l_1()
-                    .border_r_1()
-                    .border_b_1()
-                    .border_color(color(p.border_default))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                    .when(self.latest_commit.is_none(), |d| d.border_t_1().rounded_t(px(6.)))
+                    .when(last, |d| d.rounded_b(px(6.)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.navigate(this.rev.clone(), parent.clone(), window, cx);
                     }))
-                    .child(octicon(Octicon::FileDirectoryFill, p.fg_accent))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(".."))
+                    .child(strong(".."))
                     .into_any_element()
             }
             BrowseRow::Entry(i) => {
                 let entry = &self.entries[i];
                 let selected = self.selected == Some(i);
                 let (icon, tint) = match entry.kind.as_str() {
-                    "dir" => (Octicon::FileDirectoryFill, p.fg_accent),
+                    "dir" => (Octicon::FileDirectoryFill, folder_tint(p)),
                     "symlink" => (Octicon::FileSymlinkFile, p.fg_muted),
                     "submodule" => (Octicon::FileSubmodule, p.fg_muted),
                     _ => (Octicon::File, p.fg_muted),
@@ -1249,25 +1179,12 @@ impl CodePage {
                 let target_path = entry.path.clone();
                 let target_rev = self.rev.clone();
                 let repo_clone = self.repo.clone();
-                let is_first_without_commit = i == 0 && self.latest_commit.is_none() && self.path.is_empty();
-
-                hstack(10.)
-                    .id(("entry", i))
-                    .role(Role::ListItem)
+                self.file_line(("entry", i), icon, tint, cx)
                     .aria_label(format!("{} {}", if entry.is_dir { "Folder" } else { "File" }, entry.name))
                     .aria_selected(selected)
-                    .w_full()
-                    .h(px(38.))
-                    .px(px(14.))
-                    .border_l_1()
-                    .border_r_1()
-                    .border_b_1()
-                    .when(is_first_without_commit, |d| d.mt(px(16.)).border_t_1().rounded_t(px(6.)))
-                    .when(is_last_entry, |d| d.rounded_b(px(6.)))
-                    .border_color(color(p.border_default))
-                    .bg(color(if selected { p.control_transparent_bg_selected } else { p.bg_default }))
-                    .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                    .cursor_pointer()
+                    .when(first && i == 0, |d| d.border_t_1().rounded_t(px(6.)))
+                    .when(last, |d| d.rounded_b(px(6.)))
+                    .when(selected, |d| d.bg(color(p.control_transparent_bg_selected)))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         if e.modifiers().platform {
                             let r = Route::Code {
@@ -1280,34 +1197,34 @@ impl CodePage {
                             this.navigate(this.rev.clone(), target_path.clone(), window, cx);
                         }
                     }))
-                    .child(octicon(icon, tint))
-                    .child(div().w(px(220.)).flex_none().truncate().text_size(px(13.)).child(entry.name.clone()))
-                    .child(
-                        div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(color(p.fg_muted)).child(msg),
-                    )
+                    .child(div().w(relative(0.38)).flex_none().pr(px(8.)).truncate().child(entry.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_muted)).child(msg))
                     .child(
                         div()
-                            .w(px(100.))
+                            .w(px(120.))
                             .flex_none()
+                            .whitespace_nowrap()
                             .text_right()
-                            .text_size(px(12.))
                             .text_color(color(p.fg_muted))
                             .child(ago),
                     )
                     .into_any_element()
             }
-            BrowseRow::ReadmeHead => hstack(8.)
-                .w_full()
-                .h(px(40.))
-                .px(px(16.))
-                .mt(px(20.))
-                .bg(color(p.bg_muted))
-                .border_1()
-                .border_color(color(p.border_default))
-                .rounded_t(px(6.))
-                .child(octicon(Octicon::Book, p.fg_muted))
-                .child(strong("README"))
-                .into_any_element(),
+            BrowseRow::ReadmeHead => {
+                // A tab, as on github.com, where the license and others are next to it.
+                let line = div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).rounded_full();
+                let tab = hstack(8.).relative().h_full().px(px(8.)).child(octicon(Octicon::Book, p.fg_muted));
+                hstack(0.)
+                    .w_full()
+                    .h(px(48.))
+                    .px(px(8.))
+                    .mt(px(16.))
+                    .border_1()
+                    .border_color(color(p.border_default))
+                    .rounded_t(px(6.))
+                    .child(tab.child(strong("README")).child(line.bg(color(p.underline_nav_border_active))))
+                    .into_any_element()
+            }
             BrowseRow::ReadmeBlock(b) => {
                 let Some(block) = self.readme_blocks.get(b) else { return div().into_any_element() };
                 let last = b + 1 == self.readme_blocks.len();
@@ -1321,18 +1238,20 @@ impl CodePage {
                         cx.notify();
                     });
                 });
-                let room = (f32::from(window.viewport_size().width) - 360.).clamp(320., 860.);
-                let mut draw = Draw::new(account, 2, &self.folds, on_fold, room).at(b, b as u64);
+                let side = gutter(window);
+                let room = self.room(window) - 2. - 2. * f32::from(side);
+                let mut draw = Draw::new(account, 2, &self.folds, on_fold, room).document().at(b, b as u64);
+                // A heading brings its own room above it.
+                let above = if matches!(block, Block::Heading { .. }) { px(8.) } else { px(0.) };
                 div()
                     .id(("readme-block", b))
                     .w_full()
-                    .px(px(24.))
-                    .pt(px(if b == 0 { 20. } else { 0. }))
-                    .pb(px(16.))
-                    .bg(color(p.bg_default))
+                    .px(side)
+                    .when(b == 0, |d| d.pt(side - above))
+                    .pb(if last { side } else { px(16.) })
                     .border_l_1()
                     .border_r_1()
-                    .when(last, |d| d.mb(px(24.)).border_b_1().rounded_b(px(6.)))
+                    .when(last, |d| d.border_b_1().rounded_b(px(6.)))
                     .border_color(color(p.border_default))
                     .flex()
                     .flex_col()
@@ -1341,7 +1260,48 @@ impl CodePage {
             }
         };
 
-        div().id(("browse-row", index)).w_full().flex().flex_col().child(inner).into_any_element()
+        let beside = self.has_about(window) && row != BrowseRow::Title;
+        let inner = div().w_full().flex().flex_col().when(beside, |d| d.pr(px(about::WIDTH + about::GAP))).child(inner);
+        page_row(window, inner).id(("browse-row", index)).into_any_element()
+    }
+
+    /// Whether there is a column on the right.
+    fn has_about(&self, window: &Window) -> bool {
+        self.path.is_empty() && window.viewport_size().width >= px(1012.)
+    }
+
+    /// How wide the files are.
+    fn room(&self, window: &Window) -> f32 {
+        page_room(window) - if self.has_about(window) { about::WIDTH + about::GAP } else { 0. }
+    }
+
+    /// The column on the right. It isn't in the list, but scrolls with it.
+    fn about_beside(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let scrolled = self.list.scroll_px_offset_for_scrollbar().y;
+        let (list, view) = (self.list.clone(), cx.weak_entity());
+        let last = self.rows.len().saturating_sub(2);
+        let measure = move |bounds: Vec<Bounds<Pixels>>, _: &mut Window, cx: &mut App| {
+            // The page ends where the longer of the two sides does.
+            let Some((about, files)) = bounds.first().zip(list.bounds_for_item(last)) else { return };
+            let end = list.viewport_bounds().top() + list.scroll_px_offset_for_scrollbar().y + px(ABOUT_TOP);
+            let rest = (end + about.size.height - files.bottom()).max(px(REST));
+            let view = view.clone();
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if (this.rest - rest).abs() > px(0.5) {
+                        this.rest = rest;
+                        cx.notify();
+                    }
+                });
+            });
+        };
+        let column = page_column(window).flex().justify_end();
+        div()
+            .absolute()
+            .top(px(ABOUT_TOP) + scrolled)
+            .left_0()
+            .right_0()
+            .child(column.on_children_prepainted(measure).child(self.about(cx)))
     }
 }
 
@@ -1393,30 +1353,12 @@ impl Page for CodePage {
 impl Render for CodePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let wide = window.viewport_size().width > px(1000.);
-        let show_sidebar = self.path.is_empty() && !self.is_file && wide;
-
         let body: AnyElement = if self.is_file
             && let Some(fv) = &self.file_view
         {
-            div().flex_1().min_h_0().w_full().child(fv.clone()).into_any_element()
-        } else if self.rows.is_empty() {
-            let rev = self.effective_rev();
-            let key = wants::contents(&self.repo, &rev, &self.path).key();
-            let state = hub(cx).read(cx).engine.page_state(self.account, &key);
-            let view = cx.weak_entity();
-            state_box(
-                self.account,
-                &state,
-                "This folder is empty.",
-                Rc::new(move |cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.ask(0, cx);
-                        cx.notify();
-                    });
-                }),
-                cx,
-            )
+            let bar = page_column(window).max_w_full().child(self.controls_bar(cx));
+            let file = div().flex_1().min_h_0().w_full().child(fv.clone());
+            div().size_full().flex().flex_col().child(bar).child(file).into_any_element()
         } else {
             let now = time::now();
             let view = cx.entity();
@@ -1429,19 +1371,18 @@ impl Render for CodePage {
                 let this = view.read(cx);
                 let account = this.account;
                 text_between(from, to, cx, |b| {
-                    let draw = Draw::new(account, 2, &this.folds, Rc::new(|_, _, _| {}), 0.);
+                    let draw = Draw::new(account, 2, &this.folds, Rc::new(|_, _, _| {}), 0.).document();
                     Some((draw.at(b as usize, b), this.readme_blocks.get(b as usize)?))
                 })
             });
             let rows = keep_selection(format!("readme {}", self.path), between, rows);
             div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .px(px(20.))
-                .child(div().relative().flex_1().min_w_0().h_full().child(rows).child(Scrollbar::vertical(&self.list)))
-                .when(show_sidebar, |d| d.child(self.right_sidebar(cx)))
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .child(rows)
+                .when(self.has_about(window), |d| d.child(self.about_beside(window, cx)))
+                .child(Scrollbar::vertical(&self.list))
                 .into_any_element()
         };
 
@@ -1525,8 +1466,6 @@ impl Render for CodePage {
                 }
                 cx.notify();
             }))
-            .when(self.path.is_empty(), |d| d.child(repo_title(self.account, &self.repo, cx)))
-            .child(self.controls_bar(cx))
             .child(body)
             .when(self.finder_open, |d| {
                 d.child(

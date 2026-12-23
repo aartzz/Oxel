@@ -8,12 +8,12 @@ use store::Change;
 use sync::{Priority, Want, wants};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenuItem,
-    Scrollbar, Sizable, Spinner, color, octicon, time,
+    Scrollbar, Spinner, color, octicon, time,
 };
 
 use crate::{
     Page, Route, SettingsChanged, avatar,
-    bits::{hstack, label_chip, row_height, vstack},
+    bits::{heading, hstack, label_chip, page_column, row_height, vstack},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     route::single_repo,
@@ -42,7 +42,8 @@ const FRESH: u64 = 30;
 const PER_PAGE: u64 = 50;
 /// GitHub's Search API stops at 1,000 results.
 const MAX_RESULTS: u64 = 1_000;
-const ROW_HEIGHT: f32 = 62.;
+const ROW_HEIGHT: f32 = 65.;
+const HEAD_HEIGHT: f32 = 49.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Preset {
@@ -459,20 +460,19 @@ impl SearchView {
                     .role(Role::Tab)
                     .aria_label(label.clone())
                     .aria_selected(on)
-                    .h(px(28.))
+                    .h(px(32.))
                     .px(px(12.))
                     .flex()
                     .items_center()
                     .rounded(px(6.))
                     .border_1()
                     .cursor_pointer()
-                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
                     .map(|d| {
                         if on {
                             d.bg(color(p.bg_accent_emphasis))
                                 .border_color(color(p.border_accent_emphasis))
                                 .text_color(color(p.fg_on_emphasis))
-                                .font_weight(FontWeight::SEMIBOLD)
                         } else {
                             d.bg(color(p.control_bg_rest))
                                 .border_color(color(p.border_default))
@@ -486,21 +486,31 @@ impl SearchView {
                     .child(label)
             })
             .collect();
-        hstack(6.).flex_none().children(tabs).children(self.keep_search(cx))
+        let new = Button::new("search-new-item")
+            .primary()
+            .label(if self.pulls { "New pull request" } else { "New issue" })
+            .on_click(cx.listener(|this, _, window, cx| this.open_new(window, cx)));
+        hstack(8.)
+            .flex_none()
+            .child(heading(if self.pulls { "Pull requests" } else { "Issues" }).mr(px(8.)))
+            .children(tabs)
+            .children(self.keep_search(cx))
+            .child(div().flex_1())
+            .child(new)
     }
 
     /// Keeps the search as a tab, or takes it away again.
     fn keep_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(input) = &self.naming {
-            let save = Button::new("save-named").small().primary().label("Save");
+            let save = Button::new("save-named").primary().label("Save");
             let save = save.on_click(cx.listener(|this, _, _, cx| {
                 if let Some(input) = &this.naming {
                     input.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: false }));
                 }
             }));
-            let cancel = Button::new("cancel-name").small().ghost().label("Cancel");
+            let cancel = Button::new("cancel-name").ghost().label("Cancel");
             let cancel = cancel.on_click(cx.listener(|this, _, window, cx| this.stop_naming(window, cx)));
-            let field = Input::new(input).small().aria_label("Name of this search");
+            let field = Input::new(input).aria_label("Name of this search");
             return Some(hstack(6.).child(div().w(px(200.)).child(field)).child(save).child(cancel).into_any_element());
         }
         let query = self.query.trim().to_string();
@@ -508,7 +518,7 @@ impl SearchView {
             return None;
         }
         let saved = hub(cx).read(cx).settings.searches.iter().find(|(_, q)| **q == query).map(|(name, _)| name.clone());
-        let button = Button::new("keep-search").small().ghost();
+        let button = Button::new("keep-search").ghost();
         let button = match saved {
             Some(name) => button.icon(Octicon::BookmarkSlash).label("Remove search").on_click(move |_, _, cx| {
                 hub(cx).clone().update(cx, |hub, cx| {
@@ -589,12 +599,6 @@ impl SearchView {
                 ),
             )
             .child(sort_menu)
-            .child(
-                Button::new("search-new-item")
-                    .primary()
-                    .label(if self.pulls { "New pull request" } else { "New issue" })
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new(window, cx))),
-            )
     }
 
     fn box_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -629,8 +633,9 @@ impl SearchView {
 
         hstack(8.)
             .flex_none()
-            .h(px(44.))
-            .px(px(12.))
+            .h(px(HEAD_HEIGHT))
+            .pl(px(8.))
+            .pr(px(16.))
             .bg(color(p.bg_muted))
             .border_b_1()
             .border_color(color(p.border_default))
@@ -673,7 +678,7 @@ impl SearchView {
             .flex()
             .items_center()
             .gap(px(12.))
-            .border_b_1()
+            .when(index + 1 < self.items.len(), |d| d.border_b_1())
             .border_color(color(p.border_muted))
             .bg(color(if selected { p.control_transparent_bg_selected } else { p.bg_default }))
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
@@ -687,7 +692,7 @@ impl SearchView {
             }))
             .child(div().flex_none().child(octicon(glyph, tint)))
             .child(
-                vstack(4.)
+                vstack(if cx.look().compact { 0. } else { 2. })
                     .flex_1()
                     .min_w_0()
                     .child(
@@ -705,7 +710,12 @@ impl SearchView {
                                 )
                             })
                             .child(
-                                div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(issue.title.clone()),
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(!cx.look().compact, |d| d.text_size(px(16.)).line_height(px(24.)))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(issue.title.clone()),
                             )
                             .children(shown_labels)
                             .when(extra_labels > 0, |d| {
@@ -825,11 +835,15 @@ impl Page for SearchView {
 }
 
 impl Render for SearchView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let picker_overlay = self.repo_picker.as_ref().map(|picker| {
-            deferred(div().absolute().top(px(96.)).right(px(16.)).child(picker.clone())).with_priority(2)
+            let place = page_column(window).flex().justify_end().child(picker.clone());
+            deferred(div().absolute().top(px(52.)).left_0().right_0().child(place)).with_priority(2)
         });
+        // The box ends where the list does.
+        let rows = row_height(ROW_HEIGHT, 46., cx) * self.items.len() as f32;
+        let tallest = px(HEAD_HEIGHT + 2.) + if self.items.is_empty() { px(240.) } else { rows };
         div()
             .id("search")
             .key_context("Search")
@@ -837,10 +851,6 @@ impl Render for SearchView {
             .relative()
             .size_full()
             .bg(color(p.bg_default))
-            .p(px(16.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Open, _, cx| {
@@ -861,20 +871,29 @@ impl Render for SearchView {
                 this.ask_page(1, 0, cx);
                 cx.notify();
             }))
-            .child(self.presets_bar(cx))
-            .child(self.search_bar(cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
+                page_column(window)
+                    .h_full()
+                    .py(px(16.))
                     .flex()
                     .flex_col()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(color(p.border_default))
-                    .overflow_hidden()
-                    .child(self.box_header(cx))
-                    .child(self.body(cx)),
+                    .gap(px(16.))
+                    .child(self.presets_bar(cx))
+                    .child(self.search_bar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .max_h(tallest)
+                            .flex()
+                            .flex_col()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(color(p.border_default))
+                            .overflow_hidden()
+                            .child(self.box_header(cx))
+                            .child(self.body(cx)),
+                    ),
             )
             .children(picker_overlay)
     }

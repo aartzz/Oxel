@@ -7,7 +7,7 @@ use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use ui::{
     ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState,
-    Octicon, PopupMenuItem, Sizable, Spinner, WindowExt, color, octicon,
+    Octicon, Spinner, WindowExt, color, menu_item, octicon,
 };
 
 use super::{
@@ -397,42 +397,34 @@ impl LocalPage {
                 let name_del = name_del.clone();
 
                 if !is_head {
-                    menu = menu.item(PopupMenuItem::new("Switch to branch").icon(Octicon::GitBranch).on_click(
+                    menu = menu.item(menu_item("Switch to branch", Octicon::GitBranch).on_click(move |_, _, cx| {
+                        let _ = v_sw.update(cx, |this, cx| this.switch_to(chosen.clone(), cx));
+                    }));
+                    menu = menu.item(menu_item("Merge into current", Octicon::GitMerge).on_click(move |_, _, cx| {
+                        let target = full_mg.clone();
+                        let _ = v_mg.update(cx, |this, cx| {
+                            this.run_mutation(BusyOp::Branch, true, move |repo| repo.merge(&target, false), cx);
+                        });
+                    }));
+                    menu = menu.item(menu_item("Rebase current onto this", Octicon::GitCompare).on_click(
                         move |_, _, cx| {
-                            let _ = v_sw.update(cx, |this, cx| this.switch_to(chosen.clone(), cx));
-                        },
-                    ));
-                    menu = menu.item(PopupMenuItem::new("Merge into current").icon(Octicon::GitMerge).on_click(
-                        move |_, _, cx| {
-                            let target = full_mg.clone();
-                            let _ = v_mg.update(cx, |this, cx| {
-                                this.run_mutation(BusyOp::Branch, true, move |repo| repo.merge(&target, false), cx);
+                            let target = full_rb.clone();
+                            let _ = v_rb.update(cx, |this, cx| {
+                                this.run_mutation(BusyOp::Branch, true, move |repo| repo.rebase(&target), cx);
                             });
                         },
                     ));
-                    menu =
-                        menu.item(PopupMenuItem::new("Rebase current onto this").icon(Octicon::GitCompare).on_click(
-                            move |_, _, cx| {
-                                let target = full_rb.clone();
-                                let _ = v_rb.update(cx, |this, cx| {
-                                    this.run_mutation(BusyOp::Branch, true, move |repo| repo.rebase(&target), cx);
-                                });
-                            },
-                        ));
                 }
                 if !is_remote {
-                    menu = menu.separator().item(PopupMenuItem::new("Rename…").icon(Octicon::Pencil).on_click(
-                        move |_, window, cx| {
+                    menu =
+                        menu.separator().item(menu_item("Rename…", Octicon::Pencil).on_click(move |_, window, cx| {
                             let _ = v_rn.update(cx, |this, cx| this.start_rename_branch(name_rn.clone(), window, cx));
-                        },
-                    ));
+                        }));
                     if !is_head {
-                        menu = menu.item(PopupMenuItem::new("Delete…").icon(Octicon::Trash).on_click(
-                            move |_, window, cx| {
-                                let _ = v_del
-                                    .update(cx, |this, cx| this.confirm_delete_branch(name_del.clone(), window, cx));
-                            },
-                        ));
+                        menu = menu.item(menu_item("Delete…", Octicon::Trash).on_click(move |_, window, cx| {
+                            let _ =
+                                v_del.update(cx, |this, cx| this.confirm_delete_branch(name_del.clone(), window, cx));
+                        }));
                     }
                 }
                 menu
@@ -479,7 +471,7 @@ impl LocalPage {
                             .children(ab.map(|s| {
                                 div()
                                     .font_family(cx.look().code_font.clone())
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(color(p.fg_muted))
                                     .child(s)
                             })),
@@ -546,7 +538,6 @@ impl LocalPage {
                             .child(div().w(px(260.)).child(Input::new(&self.refs.new_branch)))
                             .child(
                                 Button::new("refs-create-branch")
-                                    .small()
                                     .primary()
                                     .icon(Octicon::Plus)
                                     .label("New branch")
@@ -601,7 +592,6 @@ impl LocalPage {
                         .child(div().flex_1().max_w(px(300.)).child(Input::new(&self.refs.new_tag_msg)))
                         .child(
                             Button::new("refs-create-tag")
-                                .small()
                                 .primary()
                                 .icon(Octicon::Tag)
                                 .label("Create tag at HEAD")
@@ -633,7 +623,7 @@ impl LocalPage {
                                             hstack(8.).child(strong(t.name.clone())).child(
                                                 div()
                                                     .font_family(cx.look().code_font.clone())
-                                                    .text_size(px(11.))
+                                                    .text_size(px(12.))
                                                     .text_color(color(p.fg_muted))
                                                     .child(short.to_string()),
                                             ),
@@ -671,7 +661,6 @@ impl LocalPage {
                         .child(div().w(px(180.)).child(Input::new(&self.refs.new_wt_branch)))
                         .child(
                             Button::new("refs-add-wt")
-                                .small()
                                 .primary()
                                 .icon(Octicon::Plus)
                                 .label("Add worktree")
@@ -709,7 +698,7 @@ impl LocalPage {
                                             .child(
                                                 div()
                                                     .font_family(cx.look().code_font.clone())
-                                                    .text_size(px(11.))
+                                                    .text_size(px(12.))
                                                     .text_color(color(p.fg_muted))
                                                     .child(short.to_string()),
                                             ),
@@ -756,7 +745,7 @@ impl LocalPage {
         let stashes = self.stashes.clone();
 
         let create_bar = hstack(8.)
-            .px(px(12.))
+            .px(px(16.))
             .py(px(10.))
             .bg(color(p.bg_muted))
             .border_b_1()
@@ -789,7 +778,7 @@ impl LocalPage {
                         .role(Role::ListItem)
                         .aria_label(format!("Stash {idx}: {}", s.message))
                         .aria_selected(active)
-                        .px(px(12.))
+                        .px(px(16.))
                         .py(px(8.))
                         .border_b_1()
                         .border_color(color(p.border_muted))
@@ -802,12 +791,12 @@ impl LocalPage {
                                 .child(
                                     div()
                                         .font_family(cx.look().code_font.clone())
-                                        .text_size(px(11.))
+                                        .text_size(px(12.))
                                         .text_color(color(p.fg_accent))
                                         .child(format!("stash@{{{idx}}}")),
                                 )
                                 .child(div().flex_1())
-                                .child(div().text_size(px(11.)).text_color(color(p.fg_muted)).child(ago_unix(s.time))),
+                                .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(ago_unix(s.time))),
                         )
                         .child(div().truncate().text_size(px(12.)).child(s.message.clone()))
                         .child(
@@ -856,7 +845,7 @@ impl LocalPage {
         if !self.snapshots.is_empty() {
             list_col = list_col.child(
                 vstack(2.)
-                    .px(px(12.))
+                    .px(px(16.))
                     .py(px(8.))
                     .bg(color(p.bg_muted))
                     .border_b_1()
@@ -864,7 +853,7 @@ impl LocalPage {
                     .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Snapshots"))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(color(p.fg_muted))
                             .child("Kept before changes were thrown away. The last 20 stay."),
                     ),
@@ -882,7 +871,7 @@ impl LocalPage {
                     .role(Role::ListItem)
                     .aria_label(format!("Snapshot: {what}"))
                     .aria_selected(active)
-                    .px(px(12.))
+                    .px(px(16.))
                     .py(px(6.))
                     .border_b_1()
                     .border_color(color(p.border_muted))
@@ -891,7 +880,7 @@ impl LocalPage {
                     .hover(|st| st.bg(color(p.control_transparent_bg_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.load_stash_diff(show.clone(), true, cx)))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(what))
-                    .child(div().flex_none().text_size(px(11.)).text_color(color(p.fg_muted)).child(ago_unix(s.time)))
+                    .child(div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(ago_unix(s.time)))
                     .child(Button::new(("snapshot-restore", i)).xsmall().label("Restore…").disabled(busy).on_click(
                         cx.listener(move |this, _, window, cx| this.confirm_restore(id.clone(), window, cx)),
                     )),

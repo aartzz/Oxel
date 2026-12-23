@@ -88,7 +88,8 @@ pub fn apply(look: Look, appearance: WindowAppearance, cx: &mut App) {
         if !fonts.code_font.is_empty() {
             t.mono_font_family = fonts.code_font;
         }
-        t.font_size = fonts.text_size;
+        // The kit measures in units of this and expects 16, where its own text is 14.
+        t.font_size = fonts.text_size * (16. / 14.);
         t.mono_font_size = fonts.code_size;
         t.radius = px(6.);
         t.radius_lg = px(12.);

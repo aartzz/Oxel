@@ -141,7 +141,7 @@ impl ProfilePage {
         let link = div().id(("repo", index)).aria_label(repo.name_with_owner.clone()).min_w_0().truncate();
         let link = leads_to(link, self.account, Route::Repo(repo.name_with_owner.clone()))
             .text_size(px(20.))
-            .line_height(px(28.))
+            .line_height(px(32.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(color(p.fg_link))
             .hover(|s| s.underline())

@@ -4,8 +4,7 @@
 use gpui_kit::{prelude::*, *};
 use sync::Health;
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, Sizable, Tooltip, WindowExt, color,
-    emblem, octicon,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Tooltip, WindowExt, color, emblem, menu_item, octicon,
 };
 use views::{How, ProfileTab, Route, avatar, hub};
 
@@ -156,7 +155,7 @@ impl Workspace {
             .dropdown_menu(move |menu, _, _| {
                 let make = |label: &'static str, icon, kind: CreateKind| {
                     let (view, repo, account) = (view.clone(), repo.clone(), place.account);
-                    PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+                    menu_item(label, icon).on_click(move |_, window, cx| {
                         let Some(repo) = repo.clone() else {
                             let _ = view.update(cx, |this, cx| this.choose_repo(kind, window, cx));
                             return;
@@ -169,17 +168,15 @@ impl Workspace {
                     .item(make("New pull request", Octicon::GitPullRequest, CreateKind::Pull))
                     .separator()
                     .item(
-                        PopupMenuItem::new("New repository on github.com")
-                            .icon(Octicon::Repo)
+                        menu_item("New repository on github.com", Octicon::Repo)
                             .on_click(|_, _, cx| cx.open_url("https://github.com/new")),
                     )
                     .item(
-                        PopupMenuItem::new("Clone a repository…")
-                            .icon(Octicon::RepoClone)
+                        menu_item("Clone a repository…", Octicon::RepoClone)
                             .on_click(|_, _, cx| open(How::Tab, 0, Route::Clones, cx)),
                     )
                     .separator()
-                    .item(PopupMenuItem::new("New tab").icon(Octicon::Plus).action(Box::new(NewTab)))
+                    .item(menu_item("New tab", Octicon::Plus).action(Box::new(NewTab)))
             })
     }
 
@@ -201,9 +198,7 @@ impl Workspace {
             .dropdown_menu(move |menu, _, _| {
                 let to = |label: &'static str, icon, tab| {
                     let route = Route::Profile { login: login.clone(), tab };
-                    PopupMenuItem::new(label)
-                        .icon(icon)
-                        .on_click(move |_, _, cx| open(How::Here, account, route.clone(), cx))
+                    menu_item(label, icon).on_click(move |_, _, cx| open(How::Here, account, route.clone(), cx))
                 };
                 let mut menu = menu
                     .min_w(px(260.))
@@ -212,31 +207,28 @@ impl Workspace {
                     .item(to("Your repositories", Octicon::Repo, ProfileTab::Repositories))
                     .item(to("Your stars", Octicon::Star, ProfileTab::Stars))
                     .item(
-                        PopupMenuItem::new("Local repositories")
-                            .icon(Octicon::DeviceDesktop)
+                        menu_item("Local repositories", Octicon::DeviceDesktop)
                             .on_click(|_, _, cx| open(How::Tab, 0, Route::Clones, cx)),
                     )
                     .separator()
-                    .item(PopupMenuItem::new("Settings").icon(Octicon::Gear).action(Box::new(OpenSettings)))
+                    .item(menu_item("Settings", Octicon::Gear).action(Box::new(OpenSettings)))
                     .separator();
                 if accounts.len() > 1 {
-                    let all = PopupMenuItem::new("All accounts").checked(scope.is_none());
+                    let all = menu_item("All accounts", scope.is_none().then_some(Octicon::Check));
                     menu = menu.label("Switch account").item(all.on_click(|_, _, cx| set_scope(None, cx)));
                     for a in &accounts {
                         let id = a.id;
-                        let item = PopupMenuItem::new(a.login.clone()).checked(scope == Some(id));
+                        let item = menu_item(a.login.clone(), (scope == Some(id)).then_some(Octicon::Check));
                         menu = menu.item(item.on_click(move |_, _, cx| set_scope(Some(id), cx)));
                     }
                 }
-                menu =
-                    menu.item(PopupMenuItem::new("Add account…").icon(Octicon::PersonAdd).action(Box::new(AddAccount)));
+                menu = menu.item(menu_item("Add account…", Octicon::PersonAdd).action(Box::new(AddAccount)));
                 for a in &accounts {
                     let (id, login) = (a.id, a.login.clone());
                     let label =
                         if accounts.len() > 1 { format!("Sign out of {login}…") } else { "Sign out…".into() };
                     menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .icon(Octicon::SignOut)
+                        menu_item(label, Octicon::SignOut)
                             .on_click(move |_, window, cx| confirm_sign_out(id, &login, window, cx)),
                     );
                 }
@@ -279,7 +271,6 @@ impl Workspace {
             .rounded(px(6.))
             .border_1()
             .border_color(color(p.border_default))
-            .text_size(px(13.))
             .text_color(color(p.fg_muted))
             .cursor_pointer()
             .hover(|s| s.border_color(color(p.border_emphasis)))

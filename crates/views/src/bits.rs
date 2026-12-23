@@ -15,6 +15,53 @@ pub fn vstack(gap: f32) -> Div {
     div().flex().flex_col().gap(px(gap))
 }
 
+/// How wide a page's content gets, as on github.com.
+pub const PAGE: f32 = 1216.;
+
+/// The room left and right of a page's content. Small windows get less of it.
+pub fn gutter(window: &Window) -> Pixels {
+    let width = window.viewport_size().width;
+    px(if width >= px(1012.) {
+        32.
+    } else if width >= px(768.) {
+        24.
+    } else {
+        16.
+    })
+}
+
+/// A page's content: in the middle, with the same edges on every page.
+pub fn page_column(window: &Window) -> Div {
+    let side = gutter(window);
+    div().w_full().max_w(px(PAGE) + side * 2.).mx_auto().px(side)
+}
+
+/// A row of a list in that column. A list puts its rows at the left, so the column needs
+/// something to be in the middle of.
+pub fn page_row(window: &Window, inner: impl IntoElement) -> Div {
+    div().w_full().child(page_column(window).flex().flex_col().child(inner))
+}
+
+/// How wide the content of a page is in this window.
+pub fn page_room(window: &Window) -> f32 {
+    f32::from(window.viewport_size().width - gutter(window) * 2.).min(PAGE)
+}
+
+/// The name of a page, or of a large part of one.
+pub fn heading(text: impl Into<SharedString>) -> Div {
+    strong(text).text_size(px(20.)).line_height(px(32.))
+}
+
+/// The name of a section, such as "About".
+pub fn subheading(text: impl Into<SharedString>) -> Div {
+    strong(text).text_size(px(16.)).line_height(px(24.))
+}
+
+/// Folders are blue in the light looks only, as on github.com.
+pub fn folder_tint(p: &Palette) -> u32 {
+    if p.dark { p.fg_muted } else { 0x54_ae_ff_ff }
+}
+
 pub fn strong(text: impl Into<SharedString>) -> Div {
     div().flex_none().font_weight(FontWeight::SEMIBOLD).child(text.into())
 }

@@ -7,27 +7,25 @@ use store::{ItemState, OutboxEntry, OutboxState};
 use sync::{Edit, Remark};
 use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, Octicon, Palette, PopupMenuItem, Scrollbar,
-    Sizable, TextBetween, badge, color, keep_selection, octicon, time,
+    TextBetween, badge, color, keep_selection, octicon, time,
 };
 
 use super::{
     At, CheckoutPull, Entry, NEW_SIDE, NextTab, PickAssignees, PickLabels, PickMilestone, PickReviewers, PreviousTab,
     Refresh, Row, Send, SubIssueMode, Tab, Target, ThreadPage,
     model::{Note, Outcome, Piece, Post, REACTIONS, Tone, short},
-    side::{PickerKind, SIDEBAR},
+    side::{PickerKind, SIDE_GAP, SIDEBAR, has_sidebar},
 };
 use crate::{
     Route, avatar,
     bits::{
-        counter, diff_colors, hstack, icon_button, label_chip, line_counts, login, person, shown_text, strong, tag,
-        vstack,
+        PAGE, counter, diff_colors, gutter, hstack, icon_button, label_chip, line_counts, login, page_column,
+        page_room, page_row, person, shown_text, strong, tag, vstack,
     },
     content::{Draw, OnFold, PART},
     hub, open_link,
 };
 
-/// The conversation never gets wider than on github.com.
-const MAX_WIDTH: f32 = 960.;
 /// Space left of the comments, for pictures.
 const GUTTER: f32 = 56.;
 /// Lines of code shown above a comment on them.
@@ -89,7 +87,7 @@ impl ThreadPage {
     }
 
     fn thread_width(&self) -> f32 {
-        if self.tab == Tab::Files { 760. } else { MAX_WIDTH }
+        if self.tab == Tab::Files { 760. } else { PAGE }
     }
 
     fn row(&self, index: usize, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -111,16 +109,13 @@ impl ThreadPage {
         };
         // The line that ties the timeline together, behind everything.
         let line = !matches!(row, Row::Composer) && index > 0;
+        let beside = if has_sidebar(window) { px(SIDEBAR + SIDE_GAP) } else { px(0.) };
         div()
             .id(("row", index))
             .w_full()
-            .flex()
-            .justify_center()
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(MAX_WIDTH))
-                    .px(px(24.))
+                page_column(window)
+                    .pr(gutter(window) + beside)
                     .relative()
                     // Without this a child's margin leaks out of the row.
                     .flex()
@@ -131,7 +126,7 @@ impl ThreadPage {
                                 .absolute()
                                 .top_0()
                                 .bottom_0()
-                                .left(px(24. + GUTTER + 15.))
+                                .left(gutter(window) + px(GUTTER + 15.))
                                 .w(px(2.))
                                 .bg(color(p.border_muted)),
                         )
@@ -975,7 +970,7 @@ impl ThreadPage {
 
     // Around the conversation
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let state = self.model.state();
         let is_pull = self.subject.is_pull;
@@ -1068,8 +1063,8 @@ impl ThreadPage {
                 ),
             None => hstack(8.)
                 .group("title")
-                .text_size(px(20.))
-                .line_height(px(28.))
+                .text_size(px(24.))
+                .line_height(px(32.))
                 .child(
                     div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.model.title().to_string()),
                 )
@@ -1105,13 +1100,14 @@ impl ThreadPage {
                 .child(div().truncate().child(parent.title.clone()))
                 .child(div().flex_none().child(format!("#{number}")))
         });
-        vstack(8.)
-            .flex_none()
-            .px(px(24.))
+        // The changed files use the whole window, and the title goes along.
+        let column = page_column(window).when(self.tab == Tab::Files, |d| d.max_w_full());
+        let content = column
+            .flex()
+            .flex_col()
+            .gap(px(8.))
             .pt(px(16.))
-            .when(!is_pull, |d| d.pb(px(12.)))
-            .border_b_1()
-            .border_color(color(p.border_default))
+            .when(!is_pull, |d| d.pb(px(16.)))
             .children(parent_row)
             .child(title)
             .child(
@@ -1156,10 +1152,11 @@ impl ThreadPage {
                             })),
                     )
             }))
-            .when(is_pull, |d| d.child(self.tabs(cx)))
+            .when(is_pull, |d| d.child(self.tabs(cx).mt(px(8.))));
+        div().flex_none().w_full().border_b_1().border_color(color(p.border_default)).child(content)
     }
 
-    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = cx.palette();
         let pull = self.model.pull.as_ref();
         let failing = self.model.checks.iter().any(|c| c.outcome == Outcome::Failed);
@@ -1208,9 +1205,8 @@ impl ThreadPage {
         if self.rows.is_empty() {
             return self.nothing_yet(cx);
         }
-        let total = f32::from(window.viewport_size().width);
-        let sidebar = total >= 1000.;
-        let width = (total - if sidebar { SIDEBAR } else { 0. }).min(MAX_WIDTH) - 48.;
+        let sidebar = has_sidebar(window);
+        let width = page_room(window) - if sidebar { SIDEBAR + SIDE_GAP } else { 0. };
         let view = cx.entity();
         let list = list(self.list.clone(), move |index, window, cx| {
             view.update(cx, |this, cx| this.row(index, width, window, cx))
@@ -1228,24 +1224,22 @@ impl ThreadPage {
             rows.flat_map(text).collect()
         });
         let list = keep_selection("conversation", between, list);
+        // The list has the whole width, so that the wheel works everywhere.
+        let beside = sidebar.then(|| {
+            let column = page_column(window).h_full().flex().justify_end().child(self.sidebar(cx));
+            div().absolute().inset_0().child(column)
+        });
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
-            .flex()
+            .bg(color(p.bg_default))
             .text_size(cx.look().text_size)
             .line_height(cx.look().text_size * 1.5)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .bg(color(p.bg_default))
-                    .child(list)
-                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.list))),
-            )
-            .when(sidebar, |d| d.child(self.sidebar(cx)))
+            .child(list)
+            .children(beside)
+            .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.list)))
             .into_any_element()
     }
 
@@ -1279,12 +1273,12 @@ impl Render for ThreadPage {
             .model
             .refused
             .iter()
-            .map(|entry| div().px(px(24.)).pt(px(12.)).child(self.refusal("That didn't work", entry, cx)))
+            .map(|entry| page_row(window, self.refusal("That didn't work", entry, cx)).flex_none().pt(px(12.)))
             .collect();
         let body = match self.tab {
             Tab::Conversation => self.conversation(window, cx),
-            Tab::Commits => self.commits(cx),
-            Tab::Checks => self.checks(cx),
+            Tab::Commits => self.commits(window, cx),
+            Tab::Checks => self.checks(window, cx),
             Tab::Files => self.files_tab(window, cx),
         };
         div()
@@ -1316,9 +1310,9 @@ impl Render for ThreadPage {
             )
             .on_action(cx.listener(|this, _: &CheckoutPull, window, cx| this.checkout_pull(window, cx)))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
-            .child(self.header(cx))
+            .child(self.header(window, cx))
             .children(refused)
             .child(body)
-            .children(self.picker_overlay())
+            .children(self.picker_overlay(window))
     }
 }

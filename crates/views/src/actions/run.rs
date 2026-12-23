@@ -19,7 +19,7 @@ use sync::{
 };
 use ui::{
     ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, DropdownMenu, Input, InputState, Octicon,
-    PopupMenuItem, Sizable, Spinner, Tooltip, WindowExt, color, octicon, time,
+    PopupMenuItem, Small, Spinner, Tooltip, WindowExt, color, octicon, time,
 };
 
 use super::{
@@ -485,8 +485,9 @@ impl RunPage {
         let web = run.html_url.clone();
         vstack(4.)
             .flex_none()
-            .px(px(20.))
-            .py(px(12.))
+            .px(px(24.))
+            .pt(px(12.))
+            .pb(px(16.))
             .border_b_1()
             .border_color(color(p.border_default))
             .child(
@@ -502,14 +503,16 @@ impl RunPage {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(18.))
+                            .text_size(px(20.))
+                            .line_height(px(32.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(run.display_title.clone()),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(18.))
+                            .text_size(px(20.))
+                            .line_height(px(32.))
                             .text_color(color(p.fg_muted))
                             .child(format!("#{}", run.run_number)),
                     )
@@ -525,7 +528,7 @@ impl RunPage {
             )
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let entry = |id: ElementId, icon: AnyElement, name: String, job: Option<u64>, cx: &mut Context<Self>| {
             let active = self.job == job;
@@ -535,10 +538,9 @@ impl RunPage {
                 .aria_label(name.clone())
                 .aria_selected(active)
                 .min_h(px(32.))
-                .px(px(10.))
+                .px(px(8.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .text_size(px(13.))
                 .when(active, |d| d.bg(color(p.control_transparent_bg_selected)).font_weight(FontWeight::SEMIBOLD))
                 .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                 .on_click(cx.listener(move |this, _, _, cx| this.select(job, cx)))
@@ -560,19 +562,19 @@ impl RunPage {
             let path = run.path.split('@').next().unwrap_or_default().to_string();
             let route = Route::Code { repo: self.repo.clone(), rev: run.head_sha.clone(), path };
             let link = self.link("run-file", "Workflow file".into(), route, cx);
-            hstack(8.).h(px(32.)).px(px(10.)).child(octicon(Octicon::FileCode, p.fg_muted)).child(link)
+            hstack(8.).h(px(32.)).px(px(8.)).child(octicon(Octicon::FileCode, p.fg_muted)).child(link)
         });
         let label = |text: &'static str| {
-            let look = div().px(px(10.)).pt(px(12.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD);
+            let look = div().px(px(8.)).pt(px(12.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD);
             look.text_color(color(p.fg_muted)).child(text)
         };
         div()
             .id("run-jobs")
             .flex_none()
-            .w(px(250.))
+            .w(px(if window.viewport_size().width >= px(1012.) { 280. } else { 216. }))
             .h_full()
             .overflow_y_scroll()
-            .p(px(12.))
+            .p(px(16.))
             .border_r_1()
             .border_color(color(p.border_default))
             .flex()
@@ -608,7 +610,7 @@ impl RunPage {
         let fact = |label: String, value: AnyElement| {
             vstack(4.)
                 .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(label))
-                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(value))
+                .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(value))
         };
         let who = run.triggering_actor.as_ref().or(run.actor.as_ref());
         let commit = Route::Commit { repo: self.repo.clone(), sha: run.head_sha.clone() };
@@ -891,7 +893,7 @@ impl RunPage {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
-            .p(px(20.))
+            .p(px(24.))
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -1043,8 +1045,8 @@ impl Render for RunPage {
             None => self.summary(&run, cx),
         };
         page.child(self.head(&run, cx))
-            .children(refusals(&self.refused, cx).map(|d| d.flex_none().px(px(20.)).py(px(8.))))
-            .child(div().flex().flex_1().min_h_0().child(self.sidebar(cx)).child(main))
+            .children(refusals(&self.refused, cx).map(|d| d.flex_none().px(px(24.)).py(px(8.))))
+            .child(div().flex().flex_1().min_h_0().child(self.sidebar(window, cx)).child(main))
     }
 }
 

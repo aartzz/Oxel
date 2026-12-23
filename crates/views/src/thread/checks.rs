@@ -7,7 +7,10 @@ use super::{
     ThreadPage,
     model::{Check, Outcome},
 };
-use crate::{bits::hstack, open_link};
+use crate::{
+    bits::{hstack, page_row},
+    open_link,
+};
 
 pub(super) fn outcome_icon(outcome: Outcome, p: &Palette) -> (Octicon, u32) {
     match outcome {
@@ -74,9 +77,9 @@ impl ThreadPage {
         self.model.checks.iter().enumerate().map(row).collect()
     }
 
-    pub(super) fn checks(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn checks(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
-        let body = div().id("checks").flex_1().min_h_0().w_full().overflow_y_scroll().p(px(24.));
+        let body = div().id("checks").flex_1().min_h_0().w_full().overflow_y_scroll().py(px(24.));
         if self.model.checks.is_empty() {
             let text = "No checks have run on this commit.";
             return body.child(div().text_center().text_color(color(p.fg_muted)).child(text)).into_any_element();
@@ -91,6 +94,6 @@ impl ThreadPage {
             .font_weight(FontWeight::SEMIBOLD)
             .child(summary(&self.model.checks));
         let list = div().rounded(px(6.)).border_1().border_color(color(p.border_default)).child(head);
-        body.child(div().max_w(px(1100.)).mx_auto().child(list.children(self.check_rows(cx)))).into_any_element()
+        body.child(page_row(window, list.children(self.check_rows(cx)))).into_any_element()
     }
 }

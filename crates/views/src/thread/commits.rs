@@ -8,12 +8,12 @@ use ui::{ActiveLook, color, time};
 use super::{ThreadPage, model::short};
 use crate::{
     avatar,
-    bits::{author, hstack},
+    bits::{author, hstack, page_row},
     hub, open_link,
 };
 
 impl ThreadPage {
-    pub(super) fn commits(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn commits(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let account = self.subject.account;
         let key = wants::commits(&self.subject.repo, self.subject.number).key();
@@ -43,7 +43,9 @@ impl ThreadPage {
                                 .role(Role::Link)
                                 .truncate()
                                 .cursor_pointer()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(16.))
+                                .line_height(px(24.))
+                                .font_weight(FontWeight::MEDIUM)
                                 .hover(|s| s.text_color(color(p.fg_link)))
                                 .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
                                 .child(commit.title().to_string()),
@@ -63,7 +65,10 @@ impl ThreadPage {
                         .role(Role::Button)
                         .aria_label("Copy the commit's id")
                         .flex_none()
+                        .h(px(28.))
                         .px(px(8.))
+                        .flex()
+                        .items_center()
                         .rounded(px(6.))
                         .cursor_pointer()
                         .font_family(cx.look().code_font.clone())
@@ -82,8 +87,8 @@ impl ThreadPage {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
-            .p(px(24.))
-            .child(div().max_w(px(1100.)).mx_auto().child(list))
+            .py(px(24.))
+            .child(page_row(window, list))
             .into_any_element()
     }
 }

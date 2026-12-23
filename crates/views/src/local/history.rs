@@ -7,7 +7,7 @@ use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use ui::{
     ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState,
-    Octicon, PopupMenuItem, Scrollbar, Sizable, Spinner, WindowExt, color,
+    Octicon, PopupMenuItem, Scrollbar, Spinner, WindowExt, color, menu_item,
 };
 
 use super::{BusyOp, LocalPage, util::ago_unix};
@@ -365,26 +365,26 @@ impl LocalPage {
                 let v_rh = view.clone();
                 let v_rb = view.clone();
 
-                menu.item(PopupMenuItem::new("Copy SHA").icon(Octicon::Copy).on_click(move |_, _, cx| {
+                menu.item(menu_item("Copy SHA", Octicon::Copy).on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(oid_copy.clone()));
                 }))
-                .item(PopupMenuItem::new("New branch here…").icon(Octicon::GitBranch).on_click(move |_, window, cx| {
+                .item(menu_item("New branch here…", Octicon::GitBranch).on_click(move |_, window, cx| {
                     let _ = v_br.update(cx, |this, cx| this.start_new_branch_at(oid_br.clone(), window, cx));
                 }))
-                .item(PopupMenuItem::new("Check out commit").icon(Octicon::GitCommit).on_click(move |_, _, cx| {
+                .item(menu_item("Check out commit", Octicon::GitCommit).on_click(move |_, _, cx| {
                     let oid = oid_co.clone();
                     let _ = v_co.update(cx, |this, cx| {
                         this.run_mutation(BusyOp::History, false, move |repo| repo.switch_detached(&oid), cx);
                     });
                 }))
                 .separator()
-                .item(PopupMenuItem::new("Cherry-pick").icon(Octicon::GitPullRequest).on_click(move |_, _, cx| {
+                .item(menu_item("Cherry-pick", Octicon::GitPullRequest).on_click(move |_, _, cx| {
                     let oid = oid_cp.clone();
                     let _ = v_cp.update(cx, |this, cx| {
                         this.run_mutation(BusyOp::History, true, move |repo| repo.cherry_pick(&[oid.as_str()]), cx);
                     });
                 }))
-                .item(PopupMenuItem::new("Revert").icon(Octicon::History).on_click(move |_, _, cx| {
+                .item(menu_item("Revert", Octicon::History).on_click(move |_, _, cx| {
                     let oid = oid_rv.clone();
                     let _ = v_rv.update(cx, |this, cx| {
                         this.run_mutation(BusyOp::History, true, move |repo| repo.revert(&oid), cx);
@@ -409,14 +409,11 @@ impl LocalPage {
                     });
                 }))
                 .separator()
-                .item(
-                    PopupMenuItem::new("Rebase commits after this…").icon(Octicon::GitCompare).on_click(
-                        move |_, window, cx| {
-                            let _ =
-                                v_rb.update(cx, |this, cx| this.open_interactive_rebase(oid_rb.clone(), window, cx));
-                        },
-                    ),
-                )
+                .item(menu_item("Rebase commits after this…", Octicon::GitCompare).on_click(
+                    move |_, window, cx| {
+                        let _ = v_rb.update(cx, |this, cx| this.open_interactive_rebase(oid_rb.clone(), window, cx));
+                    },
+                ))
             })
     }
 
@@ -441,7 +438,7 @@ impl LocalPage {
         let new_branch_bar = self.history.new_branch_at.as_ref().map(|(oid, input)| {
             let short = &oid[..oid.len().min(7)];
             hstack(8.)
-                .px(px(12.))
+                .px(px(16.))
                 .py(px(8.))
                 .bg(color(p.bg_muted))
                 .border_b_1()
@@ -526,7 +523,7 @@ impl LocalPage {
                                 }))
                                 .child(graph_canvas(grow, max_lanes, p))
                                 .children(pills)
-                                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(c.subject.clone()))
+                                .child(div().flex_1().min_w_0().truncate().child(c.subject.clone()))
                                 .child(
                                     div()
                                         .flex_none()
@@ -539,7 +536,7 @@ impl LocalPage {
                                         .w(px(62.))
                                         .flex_none()
                                         .font_family(cx.look().code_font.clone())
-                                        .text_size(px(11.))
+                                        .text_size(px(12.))
                                         .text_color(color(p.fg_muted))
                                         .child(short.to_string()),
                                 )
@@ -548,7 +545,7 @@ impl LocalPage {
                                         .w(px(86.))
                                         .flex_none()
                                         .text_right()
-                                        .text_size(px(11.))
+                                        .text_size(px(12.))
                                         .text_color(color(p.fg_muted))
                                         .child(when),
                                 )
@@ -576,7 +573,7 @@ impl LocalPage {
             .border_color(color(p.border_default))
             .child(
                 hstack(8.)
-                    .px(px(12.))
+                    .px(px(16.))
                     .py(px(8.))
                     .bg(color(p.bg_default))
                     .border_b_1()

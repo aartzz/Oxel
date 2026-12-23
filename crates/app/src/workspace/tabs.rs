@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui_kit::{component::TitleBar, prelude::*, *};
-use ui::{ActiveLook, ContextMenuExt, Octicon, PopupMenuItem, Tooltip, color, octicon};
+use ui::{ActiveLook, ContextMenuExt, Octicon, Tooltip, color, menu_item, octicon};
 use views::{Route, avatar, hub, picture};
 
 use super::{NewTab, ReopenTab, Workspace, route_url};
@@ -123,7 +123,6 @@ impl Workspace {
             .gap(px(8.))
             .overflow_hidden()
             .rounded(px(8.))
-            .text_size(px(13.))
             .text_color(color(if active { p.fg_default } else { p.fg_muted }))
             .when(!active, |d| d.hover(|s| s.bg(color(p.control_transparent_bg_hover)).text_color(color(p.fg_default))))
             .on_mouse_down(
@@ -161,7 +160,7 @@ impl Workspace {
             .context_menu(move |menu, _, _| {
                 let entry = |label: &'static str, icon, does: fn(&mut Self, u64, &mut Window, &mut Context<Self>)| {
                     let view = view.clone();
-                    PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+                    menu_item(label, icon).on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| does(this, id, window, cx));
                     })
                 };
@@ -170,12 +169,11 @@ impl Workspace {
                     .item(entry("New tab", Octicon::Plus, |this, _, window, cx| this.new_tab(window, cx)))
                     .when(!pinned, |menu| menu.item(entry("Duplicate tab", Octicon::Copy, Self::duplicate)))
                     .separator()
-                    .item(PopupMenuItem::new("Copy link").icon(Octicon::Link).on_click(move |_, _, cx| {
+                    .item(menu_item("Copy link", Octicon::Link).on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
                     }))
                     .item(
-                        PopupMenuItem::new("Open in browser")
-                            .icon(Octicon::LinkExternal)
+                        menu_item("Open in browser", Octicon::LinkExternal)
                             .on_click(move |_, _, cx| cx.open_url(&page)),
                     )
                     .separator();
@@ -188,7 +186,7 @@ impl Workspace {
                 if !last {
                     menu = menu.item(entry("Close tabs to the right", Octicon::X, Self::close_right));
                 }
-                menu.item(PopupMenuItem::new("Reopen closed tab").icon(Octicon::History).action(Box::new(ReopenTab)))
+                menu.item(menu_item("Reopen closed tab", Octicon::History).action(Box::new(ReopenTab)))
             });
         // The highlight fades in, so changing tabs is a change of light and not of furniture.
         let lit = color(p.fg_default).opacity(if p.dark { 0.13 } else { 0.09 });

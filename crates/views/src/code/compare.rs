@@ -9,12 +9,12 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants};
-use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, Sizable, color, octicon, time};
+use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, color, octicon, time};
 
 use super::{FRESH, Next, Previous, Refresh, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{author, counter, hstack, vstack},
+    bits::{author, counter, gutter, hstack, page_row, row_height, vstack},
     hub,
     patch::PatchList,
 };
@@ -154,7 +154,7 @@ impl ComparePage {
         cx.notify();
     }
 
-    fn picker_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn picker_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let branches: Vec<String> = self.branches.iter().map(|b| b.name.clone()).collect();
         let base_cur = self.base.clone();
@@ -165,7 +165,6 @@ impl ComparePage {
         let branches_head = branches;
 
         let base_menu = Button::new("compare-base")
-            .small()
             .icon(Octicon::GitBranch)
             .label(if base_cur.is_empty() { "base: …".into() } else { format!("base: {base_cur}") })
             .dropdown_menu(move |mut menu, _, _| {
@@ -182,7 +181,6 @@ impl ComparePage {
             });
 
         let head_menu = Button::new("compare-head")
-            .small()
             .icon(Octicon::GitBranch)
             .label(if head_cur.is_empty() { "compare: …".into() } else { format!("compare: {head_cur}") })
             .dropdown_menu(move |mut menu, _, _| {
@@ -200,7 +198,7 @@ impl ComparePage {
 
         hstack(8.)
             .flex_none()
-            .px(px(24.))
+            .px(gutter(window))
             .py(px(12.))
             .bg(color(p.bg_muted))
             .border_b_1()
@@ -209,7 +207,7 @@ impl ComparePage {
             .child(base_menu)
             .child(div().text_color(color(p.fg_muted)).child("←"))
             .child(head_menu)
-            .child(Button::new("compare-swap").small().ghost().label("Swap").on_click(cx.listener(|this, _, _, cx| {
+            .child(Button::new("compare-swap").ghost().label("Swap").on_click(cx.listener(|this, _, _, cx| {
                 let (b, h) = (this.head.clone(), this.base.clone());
                 this.set_refs(b, h, cx);
             })))
@@ -223,7 +221,7 @@ impl ComparePage {
                         .child(format!("{} ahead · {} behind", res.ahead_by, res.behind_by)),
                 )
                 .when(can_pr, |d| {
-                    d.child(Button::new("compare-create-pr").primary().small().label("Create pull request").on_click(
+                    d.child(Button::new("compare-create-pr").primary().label("Create pull request").on_click(
                         cx.listener(|this, e: &ClickEvent, _, cx| {
                             let route = Route::NewPull { repo: this.repo.clone(), range: this.range() };
                             let account = this.account;
@@ -234,7 +232,7 @@ impl ComparePage {
             })
     }
 
-    fn commits_view(&self, res: &CompareResult, cx: &App) -> AnyElement {
+    fn commits_view(&self, res: &CompareResult, window: &Window, cx: &App) -> AnyElement {
         let p = cx.palette();
         let now = time::now();
         let account = self.account;
@@ -257,8 +255,8 @@ impl ComparePage {
                     .role(Role::ListItem)
                     .aria_label(c.title().to_string())
                     .w_full()
-                    .px(px(14.))
-                    .py(px(10.))
+                    .px(px(16.))
+                    .py(row_height(10., 5., cx))
                     .border_b_1()
                     .border_color(color(p.border_muted))
                     .cursor_pointer()
@@ -297,11 +295,10 @@ impl ComparePage {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p(px(24.))
-            .child(
+            .py(px(16.))
+            .child(page_row(
+                window,
                 div()
-                    .max_w(px(1020.))
-                    .mx_auto()
                     .rounded(px(6.))
                     .border_1()
                     .border_color(color(p.border_default))
@@ -315,7 +312,7 @@ impl ComparePage {
                         )
                     })
                     .children(rows),
-            )
+            ))
             .into_any_element()
     }
 }
@@ -347,7 +344,7 @@ impl Page for ComparePage {
 }
 
 impl Render for ComparePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let tab_btn = |id: &'static str, label: &'static str, count: usize, active: bool, target: CompareTab| {
             hstack(6.)
@@ -355,12 +352,11 @@ impl Render for ComparePage {
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(active)
-                .h(px(36.))
+                .h(px(40.))
                 .px(px(12.))
                 .cursor_pointer()
                 .border_b_2()
                 .border_color(if active { color(p.underline_nav_border_active) } else { transparent_black() })
-                .text_size(px(13.))
                 .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .when(!active, |d| d.text_color(color(p.fg_muted)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -380,7 +376,7 @@ impl Render for ComparePage {
                 .child(
                     hstack(4.)
                         .flex_none()
-                        .px(px(24.))
+                        .px(gutter(window))
                         .border_b_1()
                         .border_color(color(p.border_default))
                         .child(tab_btn(
@@ -400,7 +396,7 @@ impl Render for ComparePage {
                 )
                 .child(match self.tab {
                     CompareTab::Files => div().flex_1().min_h_0().child(self.patches.clone()).into_any_element(),
-                    CompareTab::Commits => self.commits_view(res, cx),
+                    CompareTab::Commits => self.commits_view(res, window, cx),
                 })
                 .into_any_element(),
             None => {
@@ -455,7 +451,7 @@ impl Render for ComparePage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(self.picker_bar(cx))
+            .child(self.picker_bar(window, cx))
             .child(body)
     }
 }

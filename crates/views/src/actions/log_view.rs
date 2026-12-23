@@ -6,7 +6,7 @@ use github::actions::Job;
 use gpui_kit::{prelude::*, *};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenuItem,
-    RichText, Scrollbar, Sizable, Spinner, TextBetween, color, keep_selection, octicon, time,
+    RichText, Scrollbar, Small, Spinner, TextBetween, color, keep_selection, octicon, time,
 };
 
 use super::{
@@ -281,7 +281,6 @@ impl LogView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.))
                     .when(!has_log, |d| d.text_color(color(p.fg_muted)))
                     .child(step.name.clone()),
             )

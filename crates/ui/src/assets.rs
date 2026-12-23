@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 
 use gpui_kit::{
-    App, AssetSource, Img, IntoElement, Result, SharedString, Styled, Svg, assets::Assets as KitAssets,
-    component::Icon, img, px, svg,
+    App, AssetSource, Img, IntoElement, Result, SharedString, Styled, Svg,
+    assets::Assets as KitAssets,
+    component::{Icon, menu::PopupMenuItem},
+    img, px, svg,
 };
 
 use crate::{
@@ -59,6 +61,13 @@ impl From<Octicon> for Icon {
     fn from(icon: Octicon) -> Self {
         Icon::empty().path(icon.path())
     }
+}
+
+/// An entry of a menu, with GitHub's room around the icon. The component's own is smaller.
+/// Without an icon the words still line up with the other entries.
+pub fn menu_item(label: impl Into<SharedString>, icon: impl Into<Option<Octicon>>) -> PopupMenuItem {
+    let icon = icon.into().map_or_else(Icon::empty, Icon::from);
+    PopupMenuItem::new(label).icon(icon.size(px(16.)).mr(px(4.)))
 }
 
 /// An icon inside a circle, as GitHub's timeline uses.

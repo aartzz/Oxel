@@ -2,12 +2,14 @@
 
 use gpui_kit::{prelude::*, *};
 use sync::{Action, Watching};
-use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, Selectable, Sizable, color};
+use ui::{
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Selectable, color, menu_item,
+};
 
 use super::format_count;
 use crate::{
     How, Route,
-    bits::{counter, hstack, leads_to, tag},
+    bits::{counter, heading, hstack, leads_to, page_row, tag},
     hub, picture,
 };
 
@@ -16,33 +18,74 @@ fn act(account: u64, action: Action, cx: &App) {
     let _ = hub(cx).read(cx).engine.act(account, action);
 }
 
-fn clone_button(repo: &str, cx: &App) -> Button {
-    if let Some(path) = hub(cx).read(cx).clone_of(repo).map(|c| c.path.clone()) {
-        let open = Button::new("open-clone").small().icon(Octicon::DeviceDesktop).label("Open clone");
-        return open.on_click(move |_, _, cx| {
-            let route = Route::Local { path: path.clone() };
-            hub(cx).clone().update(cx, |hub, cx| hub.open_as(How::Tab, 0, route, cx));
-        });
-    }
-    let url = format!("https://github.com/{repo}.git");
-    Button::new("clone").small().icon(Octicon::RepoClone).label("Clone…").on_click(move |_, _, cx| {
-        let url = url.clone();
-        hub(cx).clone().update(cx, |hub, cx| {
-            hub.clone_prefill = Some(url);
-            hub.open_as(How::Tab, 0, Route::Clones, cx);
-        });
-    })
+/// The green button of github.com: everything about getting the code onto this Mac.
+pub fn code_button(repo: &str, cx: &App) -> impl IntoElement + use<> {
+    let clone = hub(cx).read(cx).clone_of(repo).map(|c| c.path.clone());
+    let repo = repo.to_string();
+    Button::new("get-code").primary().icon(Octicon::Code).label("Code").dropdown_caret(true).dropdown_menu(
+        move |menu, _, _| {
+            let web = format!("https://github.com/{repo}");
+            let https = format!("{web}.git");
+            let first = match clone.clone() {
+                Some(path) => {
+                    menu_item("Open the clone on this Mac", Octicon::DeviceDesktop).on_click(move |_, _, cx| {
+                        let route = Route::Local { path: path.clone() };
+                        hub(cx).clone().update(cx, |hub, cx| hub.open_as(How::Tab, 0, route, cx));
+                    })
+                }
+                None => {
+                    let url = https.clone();
+                    menu_item("Clone to this Mac…", Octicon::RepoClone).on_click(move |_, _, cx| {
+                        let url = url.clone();
+                        hub(cx).clone().update(cx, |hub, cx| {
+                            hub.clone_prefill = Some(url);
+                            hub.open_as(How::Tab, 0, Route::Clones, cx);
+                        });
+                    })
+                }
+            };
+            let copy = |name: &'static str, text: String| {
+                menu_item(name, Octicon::Copy)
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+            };
+            menu.item(first)
+                .separator()
+                .item(copy("Copy HTTPS address", https))
+                .item(copy("Copy SSH address", format!("git@github.com:{repo}.git")))
+                .separator()
+                .item(
+                    menu_item("Open on github.com", Octicon::LinkExternal).on_click(move |_, _, cx| cx.open_url(&web)),
+                )
+        },
+    )
 }
 
+/// The key that does the same, at the end of a field.
+pub fn key_hint(key: &'static str, p: &Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(color(p.border_default))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(color(p.fg_muted))
+        .child(key)
+}
+
+/// How tall the row with the name is, with the line under it.
+pub const HEIGHT: f32 = 65.;
+
 /// The owner's picture, the name, and the buttons on the right, as on github.com.
-pub fn repo_title(account: u64, repo: &str, cx: &App) -> AnyElement {
+pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
     let p = cx.palette();
     let name = repo.split('/').next_back().unwrap_or(repo).to_string();
     let head = hub(cx).read(cx).repo_head(account, repo);
-    let title = div().text_size(px(20.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).truncate();
-    let row = hstack(8.).flex_none().px(px(20.)).pt(px(16.)).pb(px(8.));
+    let title = heading(name).flex_initial().min_w_0().truncate();
+    let row = hstack(8.).w_full().h(px(HEIGHT)).border_b_1().border_color(color(p.border_muted));
     let Some(head) = head else {
-        return row.child(title.child(name)).into_any_element();
+        return row.child(title);
     };
     let kind = match (head.is_private, head.is_archived) {
         (false, false) => "Public",
@@ -104,31 +147,24 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> AnyElement {
             act(account, Action::Star { repo: name_to_star.clone(), starred: !starred }, cx);
         });
     row.child(picture(account, &head.owner.avatar_url, 24., 6., cx))
-        .child(title.child(name))
+        .child(title)
         .child(tag(kind, tint.0, tint.1))
         .children(parent)
         .child(div().flex_1())
-        .child(clone_button(repo, cx))
         .child(watch)
         .child(fork)
         .child(star)
-        .into_any_element()
-}
-
-/// A row above what a page shows, as wide as that, so the two line up.
-fn above(width: f32, row: Div) -> Div {
-    div().flex_none().w_full().px(px(20.)).pt(px(20.)).pb(px(4.)).child(row.w_full().max_w(px(width)).mx_auto())
 }
 
 /// The name of a page inside a repository, and a word on what it shows.
-pub fn page_heading(text: impl Into<SharedString>, about: impl Into<SharedString>, width: f32, cx: &App) -> Div {
-    let about = div().min_w_0().truncate().text_color(color(cx.palette().fg_muted)).child(about.into());
-    let title = div().flex_none().text_size(px(24.)).line_height(px(32.)).child(text.into());
-    above(width, hstack(12.).items_baseline().child(title).child(about))
+pub fn page_heading(text: impl Into<SharedString>, about: impl Into<SharedString>, window: &Window, cx: &App) -> Div {
+    let about = div().min_w_0().truncate().pt(px(3.)).text_color(color(cx.palette().fg_muted)).child(about.into());
+    let title = hstack(8.).child(heading(text)).child(about);
+    page_row(window, title).flex_none().pt(px(16.)).pb(px(8.))
 }
 
 /// Releases and tags are two sides of one page on github.com.
-pub fn releases_or_tags(account: u64, repo: &str, tags: bool) -> Div {
+pub fn releases_or_tags(account: u64, repo: &str, tags: bool, window: &Window) -> Div {
     let one = |id: &'static str, icon, label: &'static str, on: bool, route: Route| {
         let button = Button::new(id).icon(icon).label(label).when(!on, ButtonVariants::ghost);
         button.selected(on).on_click(move |e, _, cx| {
@@ -137,8 +173,6 @@ pub fn releases_or_tags(account: u64, repo: &str, tags: bool) -> Div {
         })
     };
     let releases = one("releases", Octicon::Package, "Releases", !tags, Route::Releases(repo.into()));
-    above(
-        if tags { 960. } else { 940. },
-        hstack(4.).child(releases).child(one("tags", Octicon::Tag, "Tags", tags, Route::Tags(repo.into()))),
-    )
+    let row = hstack(4.).child(releases).child(one("tags", Octicon::Tag, "Tags", tags, Route::Tags(repo.into())));
+    page_row(window, row).flex_none().pt(px(16.)).pb(px(8.))
 }

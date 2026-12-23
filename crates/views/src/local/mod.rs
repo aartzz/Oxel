@@ -18,7 +18,7 @@ use gpui_kit::{prelude::*, *};
 use settings::PullMode;
 use ui::{
     ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Scrollbar,
-    Sizable, Spinner, Tooltip, WindowExt, color, octicon,
+    Spinner, Tooltip, WindowExt, color, octicon,
 };
 
 use crate::{
@@ -788,7 +788,7 @@ impl LocalPage {
 
         let list_el: AnyElement = if count == 0 {
             div()
-                .p(px(14.))
+                .p(px(16.))
                 .text_center()
                 .text_size(px(12.))
                 .text_color(color(p.fg_muted))
@@ -834,8 +834,8 @@ impl LocalPage {
                                         .flex_none()
                                         .when(is_head, |d| d.child(octicon(Octicon::Check, p.fg_accent).size(px(14.)))),
                                 )
-                                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(display))
-                                .child(div().flex_none().text_size(px(11.)).text_color(color(p.fg_muted)).child(when))
+                                .child(div().flex_1().min_w_0().truncate().child(display))
+                                .child(div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(when))
                                 .into_any_element()
                         })
                         .collect::<Vec<_>>()
@@ -859,7 +859,7 @@ impl LocalPage {
                 .role(Role::Button)
                 .aria_label(format!("Create branch {create_name}"))
                 .w_full()
-                .px(px(12.))
+                .px(px(16.))
                 .py(px(8.))
                 .border_t_1()
                 .border_color(color(p.border_muted))
@@ -935,7 +935,7 @@ impl LocalPage {
                 .border_b_1()
                 .border_color(color(p.border_attention_muted))
                 .child(octicon(Octicon::Alert, p.fg_attention))
-                .child(div().flex_1().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(label))
+                .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(label))
                 .when(can_continue, |d| {
                     d.child(
                         Button::new("op-continue")
@@ -982,9 +982,7 @@ impl LocalPage {
                 .child(
                     hstack(8.)
                         .child(octicon(Octicon::Alert, p.fg_danger))
-                        .child(
-                            div().flex_1().text_size(px(13.)).text_color(color(p.fg_danger)).child(err.summary.clone()),
-                        )
+                        .child(div().flex_1().text_color(color(p.fg_danger)).child(err.summary.clone()))
                         .when(err.push_rejected, |d| {
                             d.when(!err.rewritten, |d| {
                                 d.child(
@@ -1057,11 +1055,7 @@ impl LocalPage {
                 .border_b_1()
                 .border_color(color(p.border_accent_muted))
                 .child(octicon(Octicon::History, p.fg_accent))
-                .child(div().flex_1().text_size(px(13.)).child(format!(
-                    "Completed {} on {}.",
-                    short_ids(&entry.what),
-                    entry.branch
-                )))
+                .child(div().flex_1().child(format!("Completed {} on {}.", short_ids(&entry.what), entry.branch)))
                 .child(
                     Button::new("local-undo-last")
                         .small()
@@ -1096,12 +1090,11 @@ impl LocalPage {
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(active)
-                .h(px(36.))
+                .h(px(40.))
                 .px(px(12.))
                 .cursor_pointer()
                 .border_b_2()
                 .border_color(if active { color(p.underline_nav_border_active) } else { transparent_black() })
-                .text_size(px(13.))
                 .when(active, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(color(p.fg_default)))
                 .when(!active, |d| {
                     d.text_color(color(p.fg_muted))

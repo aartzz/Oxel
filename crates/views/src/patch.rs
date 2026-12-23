@@ -12,7 +12,7 @@ use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
 use ui::{ActiveLook, Octicon, Palette, RichText, Scrollbar, TextBetween, color, keep_selection};
 
-use crate::bits::{diff_colors, hstack, icon_button, line_counts, shown_text, tag};
+use crate::bits::{diff_colors, gutter, hstack, icon_button, line_counts, shown_text, tag};
 
 const WORKERS: usize = 3;
 const MAX_COLORED: usize = 20_000;
@@ -260,7 +260,7 @@ impl PatchList {
         hstack(8.)
             .id(("patch-head", f))
             .w_full()
-            .h(px(40.))
+            .h(px(44.))
             .px(px(8.))
             .bg(color(p.bg_muted))
             .border_1()
@@ -302,7 +302,7 @@ impl PatchList {
             .child(line_counts(info.additions, info.deletions, p))
     }
 
-    fn row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(index).copied() else { return div().into_any_element() };
         if let PatchRow::Line(f, _) = row {
             self.want_colors(f, cx);
@@ -311,7 +311,7 @@ impl PatchList {
         let look = cx.look().clone();
         let sides = |d: Div| d.border_l_1().border_r_1().border_color(color(p.border_default));
         let content = match row {
-            PatchRow::Head(f) => div().pt(px(12.)).child(self.file_head(f, cx)).into_any_element(),
+            PatchRow::Head(f) => div().pt(px(16.)).child(self.file_head(f, cx)).into_any_element(),
             PatchRow::Line(f, r) => {
                 let line = &self.files[f].diff.rows[r];
                 let (bg, gutter) = diff_colors(line.kind, p);
@@ -384,7 +384,7 @@ impl PatchList {
                 }
             }
         };
-        div().id(("patch-row", index)).w_full().flex().flex_col().px(px(24.)).child(content).into_any_element()
+        div().id(("patch-row", index)).w_full().flex().flex_col().px(gutter(window)).child(content).into_any_element()
     }
 }
 
@@ -400,7 +400,8 @@ impl Render for PatchList {
             }
         }
         let view = cx.entity();
-        let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
+        let rows = list(self.list.clone(), move |i, window, cx| view.update(cx, |this, cx| this.row(i, window, cx)))
+            .size_full();
         let view = cx.entity();
         let between: TextBetween = Rc::new(move |from, to, cx| {
             let this = view.read(cx);

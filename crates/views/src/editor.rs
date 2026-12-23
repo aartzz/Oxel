@@ -808,7 +808,6 @@ impl MarkdownEditor {
                     .px(px(10.))
                     .py(px(6.))
                     .cursor_pointer()
-                    .text_size(px(13.))
                     .when(active, |d| d.bg(color(p.control_transparent_bg_selected)))
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .on_mouse_down(
@@ -824,7 +823,7 @@ impl MarkdownEditor {
                     .children(
                         item.detail
                             .as_ref()
-                            .map(|d| div().text_size(px(11.)).text_color(color(p.fg_muted)).child(d.clone())),
+                            .map(|d| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(d.clone())),
                     )
                     .into_any_element()
             })

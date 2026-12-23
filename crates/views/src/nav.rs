@@ -4,7 +4,7 @@
 use github::profile::ProfileAnswer;
 use gpui_kit::{prelude::*, *};
 use sync::profile as wants;
-use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, Sizable, color, octicon};
+use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, color, menu_item, octicon};
 
 use crate::{
     Place, Route,
@@ -97,14 +97,14 @@ fn elsewhere(account: u64, repo: &str, cx: &App) -> AnyElement {
     let base = format!("https://github.com/{repo}");
     Button::new("elsewhere")
         .ghost()
-        .small()
+        .font_weight(FontWeight::NORMAL)
         .label("More")
         .dropdown_caret(true)
         .dropdown_menu(move |mut menu, _, _| {
             menu = menu.label("These open on github.com");
             for (icon, name, path) in &links {
                 let url = format!("{base}/{path}");
-                menu = menu.item(PopupMenuItem::new(*name).icon(*icon).on_click(move |_, _, cx| cx.open_url(&url)));
+                menu = menu.item(menu_item(*name, *icon).on_click(move |_, _, cx| cx.open_url(&url)));
             }
             menu
         })

@@ -6,12 +6,12 @@ use github::{code::CommitFull, models::Repository};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants};
-use ui::{ActiveLook, Button, Octicon, Sizable, color, time};
+use ui::{ActiveLook, Button, Octicon, color, time};
 
 use super::{FRESH, Next, Previous, Refresh, max_age_for, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{author, hstack, line_counts, tag, vstack},
+    bits::{author, gutter, heading, hstack, line_counts, tag, vstack},
     hub,
     patch::PatchList,
 };
@@ -84,7 +84,7 @@ impl CommitPage {
         cx.notify();
     }
 
-    fn summary_card(&self, commit: &CommitFull, cx: &App) -> impl IntoElement {
+    fn summary_card(&self, commit: &CommitFull, window: &Window, cx: &App) -> impl IntoElement {
         let p = cx.palette();
         let account = self.account;
         let who = commit
@@ -126,27 +126,19 @@ impl CommitPage {
 
         vstack(8.)
             .flex_none()
-            .mx(px(24.))
+            .mx(gutter(window))
             .mt(px(16.))
             .p(px(16.))
             .rounded(px(6.))
             .border_1()
             .border_color(color(p.border_default))
             .bg(color(p.bg_muted))
-            .child(
-                hstack(8.)
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(commit.title().to_string()),
-                    )
-                    .child(Button::new("browse-files").small().label("Browse files").on_click(move |e, _, cx| {
-                        let r = browse_route.clone();
-                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                    })),
-            )
+            .child(hstack(8.).child(heading(commit.title().to_string()).flex_1().min_w_0()).child(
+                Button::new("browse-files").small().label("Browse files").on_click(move |e, _, cx| {
+                    let r = browse_route.clone();
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                }),
+            ))
             .when_some(commit.description(), |d, body| {
                 d.child(
                     div()
@@ -158,8 +150,6 @@ impl CommitPage {
             })
             .child(
                 hstack(10.)
-                    .pt(px(4.))
-                    .text_size(px(12.))
                     .text_color(color(p.fg_muted))
                     .child(avatar(account, &pic, 20., cx))
                     .child(author(account, commit.author.as_ref(), &who))
@@ -172,12 +162,16 @@ impl CommitPage {
                             .id("commit-full-sha")
                             .role(Role::Button)
                             .aria_label("Copy commit SHA")
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
+                            .h(px(28.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
                             .border_1()
                             .border_color(color(p.border_default))
                             .cursor_pointer()
+                            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                            .text_size(px(12.))
                             .font_family(cx.look().code_font.clone())
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(sha_copy.clone()))
@@ -187,10 +181,10 @@ impl CommitPage {
             )
             .child(
                 hstack(8.)
-                    .pt(px(4.))
+                    .pt(px(12.))
+                    .mt(px(4.))
                     .border_t_1()
                     .border_color(color(p.border_muted))
-                    .text_size(px(12.))
                     .text_color(color(p.fg_muted))
                     .child(format!("Showing {file_count} changed {}", if file_count == 1 { "file" } else { "files" }))
                     .when_some(stats, |d, s| d.child(line_counts(s.additions, s.deletions, p))),
@@ -228,7 +222,7 @@ impl Page for CommitPage {
 }
 
 impl Render for CommitPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let body: AnyElement = match &self.commit {
             Some(commit) => div()
@@ -236,7 +230,7 @@ impl Render for CommitPage {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(self.summary_card(commit, cx))
+                .child(self.summary_card(commit, window, cx))
                 .child(div().flex_1().min_h_0().child(self.patches.clone()))
                 .into_any_element(),
             None => {

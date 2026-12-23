@@ -12,12 +12,14 @@ use store::{Change, OutboxState};
 use sync::{Action, Created, Edit, Priority, Want, editing};
 use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, Octicon,
-    PopupMenuItem, Sizable, Spinner, Switch, color, octicon, time,
+    PopupMenuItem, Spinner, Switch, color, octicon, time,
 };
 
 use crate::{
     How, Page, Route, avatar,
-    bits::{counter, hstack, icon_button, label_chip, person, strong, tag, vstack},
+    bits::{
+        counter, gutter, heading, hstack, icon_button, label_chip, page_column, page_row, person, strong, tag, vstack,
+    },
     editor::{EditorEvent, MarkdownEditor},
     hub,
     patch::PatchList,
@@ -32,7 +34,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 const FRESH: u64 = 120;
-const SIDEBAR_W: f32 = 280.;
+const SIDEBAR_W: f32 = 296.;
 
 /// Turns a branch name like `feat/add-dark-mode` into `"Add dark mode"`.
 fn humanize_branch(name: &str) -> String {
@@ -486,37 +488,31 @@ impl NewIssuePage {
             .id("template-chooser")
             .flex_1()
             .overflow_y_scroll()
-            .p(px(24.))
+            .px(px(24.))
+            .py(px(16.))
             .child(
-                vstack(12.)
-                    .max_w(px(720.))
-                    .mx_auto()
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Choose a template"))
-                    .child(
-                        vstack(0.)
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(color(p.border_default))
-                            .children(rows)
+                vstack(12.).max_w(px(720.)).mx_auto().child(heading("Choose a template")).child(
+                    vstack(0.).rounded(px(6.)).border_1().border_color(color(p.border_default)).children(rows).child(
+                        hstack(12.)
+                            .p(px(14.))
+                            .border_t_1()
+                            .border_color(color(p.border_muted))
+                            .bg(color(p.bg_muted))
                             .child(
-                                hstack(12.)
-                                    .p(px(14.))
-                                    .border_t_1()
-                                    .border_color(color(p.border_muted))
-                                    .bg(color(p.bg_muted))
-                                    .child(
-                                        vstack(2.).flex_1().child(strong("Blank issue")).child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(color(p.fg_muted))
-                                                .child("Start with an empty issue."),
-                                        ),
-                                    )
-                                    .child(Button::new("blank-issue").small().label("Open a blank issue").on_click(
-                                        cx.listener(|this, _, window, cx| this.choose_template(None, window, cx)),
-                                    )),
+                                vstack(2.).flex_1().child(strong("Blank issue")).child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(color(p.fg_muted))
+                                        .child("Start with an empty issue."),
+                                ),
+                            )
+                            .child(
+                                Button::new("blank-issue").small().label("Open a blank issue").on_click(
+                                    cx.listener(|this, _, window, cx| this.choose_template(None, window, cx)),
+                                ),
                             ),
                     ),
+                ),
             )
             .into_any_element()
     }
@@ -545,7 +541,7 @@ impl NewIssuePage {
                         )
                         .child(
                             icon_button(SharedString::from(format!("new-issue-gear-{title}")), Octicon::Gear, title, p)
-                                .size(px(22.))
+                                .size(px(24.))
                                 .on_click(cx.listener(move |this, _, window, cx| this.open_picker(kind, window, cx))),
                         ),
                 )
@@ -730,37 +726,25 @@ impl Render for NewIssuePage {
             .bg(color(p.bg_default))
             .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
             .child(
-                div().id("new-issue-scroll").flex_1().min_h_0().overflow_y_scroll().p(px(24.)).child(
+                div().id("new-issue-scroll").flex_1().min_h_0().overflow_y_scroll().py(px(16.)).child(page_row(
+                    window,
                     hstack(24.)
                         .items_start()
-                        .max_w(px(1100.))
-                        .mx_auto()
                         .child(
                             vstack(12.)
                                 .flex_1()
                                 .min_w_0()
-                                .child(
-                                    hstack(8.)
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .text_size(px(18.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child("Create new issue"),
-                                        )
-                                        .when(!templates.is_empty(), |d| {
-                                            d.child(
-                                                Button::new("switch-template")
-                                                    .ghost()
-                                                    .small()
-                                                    .label("Templates")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.template_chosen = false;
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                        }),
-                                )
+                                .child(hstack(8.).child(heading("Create new issue").flex_1()).when(
+                                    !templates.is_empty(),
+                                    |d| {
+                                        d.child(Button::new("switch-template").ghost().label("Templates").on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.template_chosen = false;
+                                                cx.notify();
+                                            }),
+                                        ))
+                                    },
+                                ))
                                 .children(error_banner)
                                 .children(created_banner)
                                 .child(Input::new(&self.title).aria_label("Issue title"))
@@ -793,7 +777,7 @@ impl Render for NewIssuePage {
                                 ),
                         )
                         .child(self.sidebar(cx)),
-                ),
+                )),
             )
             .children(picker_overlay)
     }
@@ -1240,7 +1224,7 @@ impl NewPullPage {
         }
     }
 
-    fn compare_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn compare_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let cmp_key = if !self.base.is_empty() && !self.head.is_empty() && self.base != self.head {
             Some(editing::branch_comparison(&self.repo, &self.base, &self.head).key())
@@ -1295,7 +1279,7 @@ impl NewPullPage {
 
         hstack(8.)
             .flex_none()
-            .px(px(24.))
+            .px(gutter(window))
             .py(px(12.))
             .bg(color(p.bg_muted))
             .border_b_1()
@@ -1303,7 +1287,6 @@ impl NewPullPage {
             .child(octicon(Octicon::GitCompare, p.fg_muted))
             .child(
                 Button::new("new-pr-base")
-                    .small()
                     .icon(Octicon::GitBranch)
                     .label(if self.base.is_empty() { "base: …".into() } else { format!("base: {}", self.base) })
                     .on_click(cx.listener(|this, _, window, cx| this.open_picker(PullPicker::Base, window, cx))),
@@ -1311,7 +1294,6 @@ impl NewPullPage {
             .child(div().text_color(color(p.fg_muted)).child("←"))
             .child(
                 Button::new("new-pr-head")
-                    .small()
                     .icon(Octicon::GitBranch)
                     .label(if self.head.is_empty() { "compare: …".into() } else { format!("compare: {}", self.head) })
                     .on_click(cx.listener(|this, _, window, cx| this.open_picker(PullPicker::Head, window, cx))),
@@ -1344,7 +1326,7 @@ impl NewPullPage {
                         )
                         .child(
                             icon_button(SharedString::from(format!("new-pr-gear-{title}")), Octicon::Gear, title, p)
-                                .size(px(22.))
+                                .size(px(24.))
                                 .on_click(cx.listener(move |this, _, window, cx| this.open_picker(kind, window, cx))),
                         ),
                 )
@@ -1500,7 +1482,7 @@ impl Page for NewPullPage {
 }
 
 impl Render for NewPullPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let can_create = self.can_create(cx);
         let submitting = self.pending_id.is_some();
@@ -1548,9 +1530,12 @@ impl Render for NewPullPage {
         let picker_overlay = self.picker.as_ref().map(|(kind, picker)| {
             let el = match kind {
                 PullPicker::Base | PullPicker::Head => {
-                    div().absolute().top(px(52.)).left(px(24.)).child(picker.clone())
+                    div().absolute().top(px(52.)).left(gutter(window)).child(picker.clone())
                 }
-                _ => div().absolute().top(px(80.)).right(px(24.)).child(picker.clone()),
+                _ => {
+                    let column = page_column(window).flex().justify_end().child(picker.clone());
+                    div().absolute().top(px(80.)).left_0().right_0().child(column)
+                }
             };
             deferred(el).with_priority(2)
         });
@@ -1561,12 +1546,11 @@ impl Render for NewPullPage {
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(active)
-                .h(px(36.))
+                .h(px(40.))
                 .px(px(12.))
                 .cursor_pointer()
                 .border_b_2()
                 .border_color(if active { color(p.underline_nav_border_active) } else { transparent_black() })
-                .text_size(px(13.))
                 .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .when(!active, |d| d.text_color(color(p.fg_muted)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1584,7 +1568,7 @@ impl Render for NewPullPage {
                 .border_color(color(p.border_default))
                 .child(
                     hstack(4.)
-                        .px(px(24.))
+                        .px(gutter(window))
                         .border_b_1()
                         .border_color(color(p.border_default))
                         .child(tab_btn(
@@ -1604,7 +1588,7 @@ impl Render for NewPullPage {
                 )
                 .child(match self.tab {
                     PullTab::Files => div().w_full().h(px(480.)).child(self.patches.clone()).into_any_element(),
-                    PullTab::Commits => div().p(px(24.)).child(self.commits_view(cmp, cx)).into_any_element(),
+                    PullTab::Commits => page_row(window, self.commits_view(cmp, cx)).py(px(24.)).into_any_element(),
                 })
         });
 
@@ -1618,7 +1602,7 @@ impl Render for NewPullPage {
             .flex_col()
             .bg(color(p.bg_default))
             .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
-            .child(self.compare_bar(cx))
+            .child(self.compare_bar(window, cx))
             .child(
                 div()
                     .id("new-pull-scroll")
@@ -1626,11 +1610,10 @@ impl Render for NewPullPage {
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(
-                        div().p(px(24.)).child(
+                        div().py(px(16.)).child(page_row(
+                            window,
                             hstack(24.)
                                 .items_start()
-                                .max_w(px(1100.))
-                                .mx_auto()
                                 .child(
                                     vstack(12.)
                                         .flex_1()
@@ -1652,7 +1635,7 @@ impl Render for NewPullPage {
                                         ),
                                 )
                                 .child(self.sidebar(cx)),
-                        ),
+                        )),
                     )
                     .children(diff_section),
             )

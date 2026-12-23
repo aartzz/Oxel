@@ -1,6 +1,7 @@
 //! Theme, icons and components. The only crate that uses gpui-kit's components.
 
 mod assets;
+mod button;
 mod highlight;
 pub mod icons;
 mod images;
@@ -9,12 +10,13 @@ mod rich_text;
 pub mod theme;
 pub mod time;
 
-pub use assets::{Assets, badge, emblem, octicon};
+pub use assets::{Assets, badge, emblem, menu_item, octicon};
+pub use button::{Button, Small};
 pub use gpui_kit::{
     base::TestSupportExt,
     component::{
-        Disableable, Selectable, Sizable, WindowExt,
-        button::{Button, ButtonVariant, ButtonVariants},
+        Disableable, Selectable, WindowExt,
+        button::{ButtonVariant, ButtonVariants},
         command::{Command, CommandGroup, CommandItem, CommandState},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},

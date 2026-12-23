@@ -14,14 +14,14 @@ use render::html::Block;
 use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Palette, RichText, Scrollbar, Sizable,
+    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Palette, RichText, Scrollbar, Small,
     TextBetween, Tooltip, color, keep_selection, octicon,
 };
 
 use super::{FindInFile, Leave, format_bytes, max_age_for, state_box};
 use crate::{
     Route,
-    bits::{hstack, icon_button, vstack},
+    bits::{folder_tint, gutter, hstack, icon_button, row_height, vstack},
     content::{Draw, Fold, OnFold, text_between},
     hub,
 };
@@ -491,7 +491,7 @@ impl FileView {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let md = is_markdown(&self.path);
         let line_count = self.lines.len();
@@ -511,8 +511,9 @@ impl FileView {
 
         hstack(8.)
             .flex_none()
-            .h(px(42.))
-            .px(px(12.))
+            .h(px(48.))
+            // An icon's button is a little wider than the icon.
+            .px(gutter(window) - px(6.))
             .bg(color(p.bg_muted))
             .border_b_1()
             .border_color(color(p.border_default))
@@ -664,8 +665,8 @@ impl FileView {
                                 .aria_label(format!("Folder {name}"))
                                 .aria_expanded(*expanded)
                                 .w_full()
-                                .h(px(26.))
-                                .pl(px(8. + *depth as f32 * 14.))
+                                .h(row_height(32., 26., cx))
+                                .pl(px(8. + *depth as f32 * 12.))
                                 .pr(px(8.))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
@@ -675,7 +676,7 @@ impl FileView {
                                         if *expanded { Octicon::ChevronDown } else { Octicon::ChevronRight },
                                         p.fg_muted,
                                     )
-                                    .size(px(12.)),
+                                    .size(px(16.)),
                                 )
                                 .child(
                                     octicon(
@@ -684,25 +685,25 @@ impl FileView {
                                         } else {
                                             Octicon::FileDirectoryFill
                                         },
-                                        p.fg_accent,
+                                        folder_tint(p),
                                     )
-                                    .size(px(14.)),
+                                    .mr(px(4.)),
                                 )
-                                .child(div().min_w_0().truncate().text_size(px(13.)).child(name.clone()))
+                                .child(div().min_w_0().truncate().child(name.clone()))
                                 .into_any_element()
                         }
                         SidebarNode::File { path, name, depth } => {
                             let active = path == &this.path;
                             let path_click = path.clone();
                             let on_pick = this.on_pick.clone();
-                            hstack(6.)
+                            hstack(8.)
                                 .id(("tree-file", i))
                                 .role(Role::Link)
                                 .aria_label(format!("Open {name}"))
                                 .aria_selected(active)
                                 .w_full()
-                                .h(px(26.))
-                                .pl(px(24. + *depth as f32 * 14.))
+                                .h(row_height(32., 26., cx))
+                                .pl(px(28. + *depth as f32 * 12.))
                                 .pr(px(8.))
                                 .cursor_pointer()
                                 .when(active, |d| {
@@ -710,8 +711,8 @@ impl FileView {
                                 })
                                 .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                                 .on_click(move |_, window, cx| on_pick(path_click.clone(), window, cx))
-                                .child(octicon(Octicon::File, p.fg_muted).size(px(14.)))
-                                .child(div().min_w_0().truncate().text_size(px(13.)).child(name.clone()))
+                                .child(octicon(Octicon::File, p.fg_muted))
+                                .child(div().min_w_0().truncate().child(name.clone()))
                                 .into_any_element()
                         }
                     })
@@ -723,7 +724,7 @@ impl FileView {
 
         div()
             .id("file-tree-sidebar")
-            .w(px(250.))
+            .w(px(280.))
             .flex_none()
             .h_full()
             .relative()
@@ -881,19 +882,16 @@ impl FileView {
                         cx.notify();
                     });
                 });
-                let width = (f32::from(window.viewport_size().width) - 80.).clamp(320., 920.);
-                let mut draw = Draw::new(this.account, 1, &this.folds, on_fold, width).at(i, i as u64);
+                let width = (f32::from(window.viewport_size().width) - 80.).clamp(320., 948.);
+                let mut draw = Draw::new(this.account, 1, &this.folds, on_fold, width).document().at(i, i as u64);
+                let column = div().w_full().max_w(px(1012.)).mx_auto().px(px(32.)).flex().flex_col();
+                let block = draw.block(block, Some(window), cx);
                 div()
                     .id(("md-block", i))
                     .w_full()
-                    .flex()
-                    .flex_col()
-                    .max_w(px(960.))
-                    .mx_auto()
-                    .px(px(28.))
-                    .pt(px(if i == 0 { 20. } else { 0. }))
+                    .pt(px(if i == 0 { 24. } else { 0. }))
                     .pb(px(16.))
-                    .child(draw.block(block, Some(window), cx))
+                    .child(column.child(block))
                     .into_any_element()
             })
         })
@@ -902,7 +900,7 @@ impl FileView {
         let between: TextBetween = Rc::new(move |from, to, cx| {
             let this = view.read(cx);
             text_between(from, to, cx, |i| {
-                let draw = Draw::new(this.account, 1, &this.folds, Rc::new(|_, _, _| {}), 0.);
+                let draw = Draw::new(this.account, 1, &this.folds, Rc::new(|_, _, _| {}), 0.).document();
                 Some((draw.at(i as usize, i), this.preview_blocks.get(i as usize)?))
             })
         });
@@ -1029,7 +1027,7 @@ fn mode_pill(id: &'static str, label: &'static str, active: bool, p: &Palette) -
 }
 
 impl Render for FileView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.palette().id;
         if self.theme != theme && self.raw.is_some() {
             self.colors = None;
@@ -1045,7 +1043,7 @@ impl Render for FileView {
             .on_action(cx.listener(|this, _: &Leave, _, cx| {
                 this.close_find(cx);
             }))
-            .child(self.toolbar(cx))
+            .child(self.toolbar(window, cx))
             .when(self.find_open, |d| d.child(self.find_bar(cx)))
             .child(
                 div()

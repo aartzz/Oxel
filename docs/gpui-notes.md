@@ -93,6 +93,33 @@ File names refer to `spikes/src/`.
 - `Hsla::opacity` multiplies what the color has already.
 - `sh` gives a program started with `&` no input. `tools/shot.sh` hands it over by itself.
 
+## Sizes and spacing
+
+- **gpui-kit sizes its controls in rems and expects a rem of 16.** Its `Root` sets the rem to
+  `theme.font_size`. With our text size of 14 there, every button, field and menu came out
+  an eighth too small. `ui::theme` therefore sets `font_size` to the text size times 16/14.
+- Use `ui::Button`, not the kit's: 32 high with 14 px text, `.small()` 28 with 12 px,
+  `.xsmall()` 24 with 12 px. Fields are 32 high, so a button beside a field has no `.small()`.
+- Menu rows come from `ui::menu_item`, which gives icons 16 px and room before the words.
+- Pages use the pieces in `views::bits`: `page_column` or `page_row` (1216 wide at most, in
+  the middle), `gutter` (32, 24 or 16 by window width), `heading` (20/32) and `subheading`
+  (16/24). A `list` puts its rows at the left, so its rows need `page_row`.
+- Text is 14, small text 12, and nothing is smaller. READMEs, release notes and Markdown
+  files are 16: `Draw::document()`.
+- A row's bottom border doubles the box's own border on the last row. Put the rows in a
+  `vstack(0.).mb(px(-1.))` inside a box with `overflow_hidden`.
+
+Measured on github.com at 1240 points wide:
+
+| Part | Size |
+|---|---|
+| Buttons beside the repository's name | 28 high, 12 px text |
+| Branch button, Go to file, Code | 32 high, 14 px text |
+| Row with the last commit | 54 |
+| File rows | 41 |
+| Pull request title | 32/40 (Oxel uses 24/32) |
+| Pull request sidebar | 320 wide |
+
 ## Checking the interface
 
 Build with `--features shots`, then control the app through standard input:

@@ -11,14 +11,14 @@ use render::html::Block;
 use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, Sizable, TextBetween, color,
+    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, TextBetween, color,
     keep_selection, octicon, time,
 };
 
 use super::{FRESH, Leave, Refresh, format_bytes, page_heading, releases_or_tags, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{hstack, login, tag, vstack},
+    bits::{counter, hstack, login, page_column, page_room, page_row, row_height, strong, tag, vstack},
     content::{Draw, Fold, OnFold, PART, text_between},
     hub,
 };
@@ -140,8 +140,8 @@ impl BranchesPage {
             .role(Role::ListItem)
             .aria_label(b.name.clone())
             .w_full()
-            .px(px(14.))
-            .py(px(10.))
+            .px(px(16.))
+            .min_h(row_height(56., 44., cx))
             .border_b_1()
             .border_color(color(p.border_muted))
             .child(
@@ -186,7 +186,7 @@ impl BranchesPage {
                         .flex_none()
                         .w(px(150.))
                         .justify_center()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(color(p.fg_muted))
                         .child(
                             hstack(4.)
@@ -204,7 +204,7 @@ impl BranchesPage {
                         ),
                 )
             })
-            .when_some(pr, |d, pr| {
+            .child(div().flex().flex_none().justify_end().w(px(84.)).when_some(pr, |d, pr| {
                 let pr_route = Route::Pull { repo: self.repo.clone(), number: pr.number };
                 let (icon, tint) = match pr.state.as_str() {
                     "MERGED" => (Octicon::GitMerge, p.fg_done),
@@ -229,10 +229,10 @@ impl BranchesPage {
                             let r = pr_route.clone();
                             hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
                         })
-                        .child(octicon(icon, tint).size(px(12.)))
+                        .child(octicon(icon, tint).size(px(14.)))
                         .child(format!("#{}", pr.number)),
                 )
-            })
+            }))
             .when(!is_default && !self.default_branch.is_empty(), |d| {
                 d.child(Button::new(("cmp-branch", idx)).small().ghost().label("Compare").on_click(move |e, _, cx| {
                     let r = cmp_route.clone();
@@ -268,7 +268,7 @@ impl Page for BranchesPage {
 }
 
 impl Render for BranchesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let needle = self.filter.read(cx).value().to_lowercase();
         let now = time::now();
@@ -309,16 +309,16 @@ impl Render for BranchesPage {
                     .overflow_hidden()
                     .child(
                         div()
-                            .px(px(14.))
-                            .py(px(8.))
+                            .px(px(16.))
+                            .py(px(9.))
                             .bg(color(p.bg_muted))
                             .border_b_1()
                             .border_color(color(p.border_default))
-                            .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{title} ({})", items.len())),
+                            .child(hstack(8.).child(title).child(counter(items.len(), p))),
                     )
-                    .children(rows)
+                    // The last line lies under the box's own.
+                    .child(vstack(0.).w_full().mb(px(-1.)).children(rows))
                     .into_any_element(),
             )
         };
@@ -346,16 +346,16 @@ impl Render for BranchesPage {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(px(20.))
+                .pt(px(8.))
+                .pb(px(32.))
                 .child(
-                    div()
-                        .max_w(px(1020.))
-                        .mx_auto()
+                    page_column(window)
                         .child(
-                            div()
-                                .mb(px(12.))
-                                .max_w(px(340.))
-                                .child(Input::new(&self.filter).small().aria_label("Filter branches")),
+                            div().mb(px(16.)).child(
+                                Input::new(&self.filter)
+                                    .aria_label("Filter branches")
+                                    .prefix(octicon(Octicon::Search, p.fg_muted)),
+                            ),
                         )
                         .children(section("Default", &default_list, 0))
                         .children(section("Active branches", &active_list, 1000))
@@ -377,7 +377,7 @@ impl Render for BranchesPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(page_heading("Branches", "", 1020., cx))
+            .child(page_heading("Branches", "", window, cx))
             .child(body)
     }
 }
@@ -474,7 +474,7 @@ impl Page for TagsPage {
 }
 
 impl Render for TagsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let needle = self.filter.read(cx).value().to_lowercase();
         let account = self.account;
@@ -510,8 +510,8 @@ impl Render for TagsPage {
                         .role(Role::ListItem)
                         .aria_label(t.name.clone())
                         .w_full()
-                        .px(px(14.))
-                        .py(px(10.))
+                        .px(px(16.))
+                        .h(row_height(48., 36., cx))
                         .border_b_1()
                         .border_color(color(p.border_muted))
                         .child(octicon(Octicon::Tag, p.fg_muted))
@@ -565,16 +565,16 @@ impl Render for TagsPage {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(px(20.))
+                .pt(px(8.))
+                .pb(px(32.))
                 .child(
-                    div()
-                        .max_w(px(960.))
-                        .mx_auto()
+                    page_column(window)
                         .child(
-                            div()
-                                .mb(px(12.))
-                                .max_w(px(340.))
-                                .child(Input::new(&self.filter).small().aria_label("Filter tags")),
+                            div().mb(px(16.)).child(
+                                Input::new(&self.filter)
+                                    .aria_label("Filter tags")
+                                    .prefix(octicon(Octicon::Search, p.fg_muted)),
+                            ),
                         )
                         .child(
                             div()
@@ -582,7 +582,7 @@ impl Render for TagsPage {
                                 .border_1()
                                 .border_color(color(p.border_default))
                                 .overflow_hidden()
-                                .children(rows),
+                                .child(vstack(0.).w_full().mb(px(-1.)).children(rows)),
                         ),
                 )
                 .into_any_element()
@@ -601,7 +601,7 @@ impl Render for TagsPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(releases_or_tags(self.account, &self.repo, true))
+            .child(releases_or_tags(self.account, &self.repo, true, window))
             .child(body)
     }
 }
@@ -719,16 +719,18 @@ impl ReleasesPage {
                 let who = r.author.as_ref().map(|u| u.login.clone()).unwrap_or_default();
                 let pic = r.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
                 let tag_route = Route::Code { repo: self.repo.clone(), rev: r.tag_name.clone(), path: String::new() };
-                vstack(6.)
-                    .mt(px(16.))
-                    .p(px(16.))
-                    .bg(color(p.bg_muted))
-                    .border_1()
+                vstack(8.)
+                    .mt(px(if i == 0 { 8. } else { 0. }))
+                    .px(px(16.))
+                    .pt(px(16.))
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
                     .border_color(color(p.border_default))
                     .rounded_t(px(6.))
                     .child(
                         hstack(8.)
-                            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(strong(title).flex_initial().min_w_0().text_size(px(24.)).line_height(px(32.)))
                             .when(latest_idx == Some(i), |d| {
                                 d.child(tag("Latest", p.fg_success, p.border_success_muted))
                             })
@@ -739,9 +741,11 @@ impl ReleasesPage {
                     )
                     .child(
                         hstack(8.)
-                            .text_size(px(12.))
+                            .pb(px(16.))
+                            .border_b_1()
+                            .border_color(color(p.border_muted))
                             .text_color(color(p.fg_muted))
-                            .child(avatar(account, &pic, 18., cx))
+                            .child(avatar(account, &pic, 20., cx))
                             .when(!who.is_empty(), |d| d.child(login(account, &who)))
                             .child(format!("released {}", time::ago(when, now)))
                             .child("·")
@@ -758,7 +762,7 @@ impl ReleasesPage {
                                             .clone()
                                             .update(cx, |h, cx| h.open(account, rt, e.modifiers().platform, cx));
                                     })
-                                    .child(octicon(Octicon::Tag, p.fg_muted).size(px(12.)))
+                                    .child(octicon(Octicon::Tag, p.fg_muted))
                                     .child(r.tag_name.clone()),
                             ),
                     )
@@ -776,15 +780,16 @@ impl ReleasesPage {
                         cx.notify();
                     });
                 });
-                let room = (f32::from(window.viewport_size().width) - 100.).clamp(320., 920.);
-                let mut draw =
-                    Draw::new(account, 100 + i as u64, &self.folds, on_fold, room).at(b, ((i as u64) << 16) | b as u64);
+                let room = page_room(window) - 34.;
+                let mut draw = Draw::new(account, 100 + i as u64, &self.folds, on_fold, room)
+                    .document()
+                    .at(b, ((i as u64) << 16) | b as u64);
                 div()
                     .id(("rel-block", (i << 16) | b))
                     .w_full()
-                    .px(px(20.))
+                    .px(px(16.))
                     .pt(px(if b == 0 { 16. } else { 0. }))
-                    .pb(px(12.))
+                    .pb(px(16.))
                     .bg(color(p.bg_default))
                     .border_l_1()
                     .border_r_1()
@@ -807,15 +812,17 @@ impl ReleasesPage {
                             .role(Role::Link)
                             .aria_label(format!("Download {}", a.name))
                             .w_full()
-                            .px(px(12.))
-                            .py(px(6.))
+                            .px(px(16.))
+                            .h(row_height(40., 32., cx))
                             .border_t_1()
                             .border_color(color(p.border_muted))
                             .cursor_pointer()
                             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                             .on_click(move |_, _, cx| cx.open_url(&url))
-                            .child(octicon(Octicon::Package, p.fg_muted).size(px(14.)))
-                            .child(div().flex_1().text_size(px(13.)).text_color(color(p.fg_link)).child(a.name.clone()))
+                            .child(octicon(Octicon::Package, p.fg_muted))
+                            .child(
+                                div().flex_1().min_w_0().truncate().text_color(color(p.fg_link)).child(a.name.clone()),
+                            )
                             .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format_bytes(a.size)))
                             .into_any_element()
                     })
@@ -824,7 +831,7 @@ impl ReleasesPage {
                 let has_assets = !assets.is_empty();
                 div()
                     .w_full()
-                    .mb(px(8.))
+                    .mb(px(16.))
                     .border_l_1()
                     .border_r_1()
                     .border_b_1()
@@ -834,14 +841,11 @@ impl ReleasesPage {
                     .when(has_assets, |d| {
                         d.child(
                             div()
-                                .px(px(12.))
-                                .py(px(6.))
-                                .bg(color(p.bg_muted))
+                                .px(px(16.))
+                                .py(px(9.))
                                 .border_t_1()
                                 .border_color(color(p.border_default))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("Assets ({})", assets.len())),
+                                .child(hstack(8.).child(strong("Assets")).child(counter(assets.len(), p))),
                         )
                         .children(assets)
                     })
@@ -850,13 +854,7 @@ impl ReleasesPage {
             }
         };
 
-        div()
-            .id(("rel-row", index))
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(div().w_full().max_w(px(980.)).px(px(20.)).flex().flex_col().child(inner))
-            .into_any_element()
+        div().id(("rel-row", index)).w_full().child(page_row(window, inner)).into_any_element()
     }
 }
 
@@ -885,7 +883,7 @@ impl Page for ReleasesPage {
 }
 
 impl Render for ReleasesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let body: AnyElement = if self.releases.is_empty() {
             let key = wants::releases(&self.repo).key();
@@ -920,7 +918,8 @@ impl Render for ReleasesPage {
                     if from < to {
                         texts.extend(text_between(from, to, cx, |at| {
                             let b = (at & 0xffff) as usize;
-                            let draw = Draw::new(account, 100 + i as u64, &this.folds, Rc::new(|_, _, _| {}), 0.);
+                            let draw =
+                                Draw::new(account, 100 + i as u64, &this.folds, Rc::new(|_, _, _| {}), 0.).document();
                             Some((draw.at(b, at), blocks.get(b)?))
                         }));
                     }
@@ -943,7 +942,7 @@ impl Render for ReleasesPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(releases_or_tags(self.account, &self.repo, false))
+            .child(releases_or_tags(self.account, &self.repo, false, window))
             .child(body)
     }
 }

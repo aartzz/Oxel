@@ -154,6 +154,7 @@ pub struct ThreadPage {
     reacted: Option<(Vec<(String, Reactions)>, usize)>,
     rows: Vec<Row>,
     list: ListState,
+    side_scroll: ScrollHandle,
     tab: Tab,
     folds: HashSet<Fold>,
     /// Resolved threads the user opened, by their first comment.
@@ -255,6 +256,7 @@ impl ThreadPage {
             reacted: None,
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
+            side_scroll: ScrollHandle::new(),
             tab: Tab::Conversation,
             folds: HashSet::new(),
             unfolded: HashSet::new(),

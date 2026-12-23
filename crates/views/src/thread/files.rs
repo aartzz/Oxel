@@ -12,13 +12,13 @@ use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
 use sync::{Edit, LineComment, Verdict, wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Sizable, TextBetween,
-    Textarea, TextareaState, color, keep_selection, octicon,
+    ActiveLook, Button, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, TextBetween, Textarea,
+    TextareaState, color, keep_selection, octicon,
 };
 
 use super::{At, NEW_SIDE, Row, Subject, Target, ThreadPage, Writing, model::LineThread};
 use crate::{
-    bits::{counter, diff_colors, hstack, icon_button, line_counts, shown_text, tag, vstack},
+    bits::{counter, diff_colors, gutter, hstack, icon_button, line_counts, row_height, shown_text, tag, vstack},
     content::PART,
     hub,
     local::util::open_in_editor,
@@ -28,7 +28,7 @@ use crate::{
 const WORKERS: usize = 3;
 /// Longer files stay plain: coloring them takes seconds.
 const MAX_COLORED: usize = 20_000;
-const TREE: f32 = 260.;
+const TREE: f32 = 296.;
 
 type Colors = Vec<Vec<(Range<usize>, Hsla)>>;
 
@@ -895,7 +895,7 @@ impl ThreadPage {
         div()
             .id(("file-row", index))
             .w_full()
-            .px(px(24.))
+            .px(gutter(window))
             .flex()
             .flex_col()
             .text_size(look.text_size)
@@ -1061,7 +1061,13 @@ impl ThreadPage {
             )
     }
 
-    fn file_tree(&self, tree: Rc<Vec<Branch>>, current: Option<usize>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn file_tree(
+        &self,
+        tree: Rc<Vec<Branch>>,
+        current: Option<usize>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let p = cx.palette();
         let count = tree.len();
         let rows = cx.processor(move |this, range: Range<usize>, _, cx: &mut Context<Self>| {
@@ -1069,13 +1075,12 @@ impl ThreadPage {
             range
                 .map(|i| {
                     let row = |depth: usize| {
-                        hstack(6.)
+                        hstack(8.)
                             .w_full()
-                            .h(px(28.))
-                            .pl(px(8. + 14. * depth as f32))
+                            .h(row_height(32., 26., cx))
+                            .pl(px(8. + 12. * depth as f32))
                             .pr(px(8.))
                             .rounded(px(6.))
-                            .text_size(px(13.))
                     };
                     match &tree[i] {
                         Branch::Folder { name, depth } => row(*depth)
@@ -1116,13 +1121,14 @@ impl ThreadPage {
             .h_full()
             .flex_none()
             .py(px(8.))
-            .px(px(8.))
+            .pl(gutter(window) - px(8.))
+            .pr(px(8.))
             .border_r_1()
             .border_color(color(p.border_default))
             .child(uniform_list("file-tree", count, rows).size_full())
     }
 
-    fn files_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn files_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = cx.palette();
         let state = self.files.as_ref().expect("drawing files");
         let total = state.files.len();
@@ -1135,8 +1141,8 @@ impl ThreadPage {
                 .role(Role::Button)
                 .aria_label(name)
                 .aria_selected(on)
-                .px(px(10.))
-                .h(px(24.))
+                .px(px(12.))
+                .h(px(28.))
                 .flex()
                 .items_center()
                 .rounded(px(5.))
@@ -1156,7 +1162,8 @@ impl ThreadPage {
         hstack(12.)
             .flex_none()
             .h(px(48.))
-            .px(px(16.))
+            .pl(gutter(window) - px(6.))
+            .pr(gutter(window))
             .border_b_1()
             .border_color(color(p.border_default))
             .child(icon_button("tree", Octicon::SidebarCollapse, "Show or hide the file list", p).on_click(
@@ -1201,7 +1208,7 @@ impl ThreadPage {
         }
         let total = f32::from(window.viewport_size().width);
         let show_tree = state.show_tree && total >= 900.;
-        let width = total - if show_tree { TREE } else { 0. } - 48.;
+        let width = total - if show_tree { TREE } else { 0. } - f32::from(gutter(window)) * 2.;
         let top = state.list.logical_scroll_top();
         let current = state.file_at(top.item_ix);
         // The name of a file stays in view while its lines scroll past.
@@ -1225,7 +1232,7 @@ impl ThreadPage {
                 .top_0()
                 .left_0()
                 .right_0()
-                .px(px(24.))
+                .px(gutter(window))
                 .bg(color(p.bg_default))
                 .child(self.file_head(f, true, cx).rounded(px(0.)))
         });
@@ -1239,14 +1246,14 @@ impl ThreadPage {
             .flex()
             .flex_col()
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.finish_pick(window, cx)))
-            .child(self.files_bar(cx))
+            .child(self.files_bar(window, cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .when(show_tree, |d| d.child(self.file_tree(tree, current, cx)))
+                    .when(show_tree, |d| d.child(self.file_tree(tree, current, window, cx)))
                     .child(
                         div()
                             .relative()

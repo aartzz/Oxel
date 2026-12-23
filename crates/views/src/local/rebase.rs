@@ -2,9 +2,7 @@
 
 use git::{RebaseAction, RebaseStep};
 use gpui_kit::{prelude::*, *};
-use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Sizable, color, octicon,
-};
+use ui::{ActiveLook, Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, color, octicon};
 
 use super::{BusyOp, LocalPage};
 use crate::bits::{hstack, icon_button, strong, vstack};
@@ -200,7 +198,7 @@ impl LocalPage {
                                 .text_color(color(p.fg_muted))
                                 .child(short.to_string()),
                         )
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(match &step.action {
+                        .child(div().flex_1().min_w_0().truncate().child(match &step.action {
                             RebaseAction::Reword(new) => new.clone(),
                             _ => step.subject.clone(),
                         }))

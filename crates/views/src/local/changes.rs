@@ -11,8 +11,8 @@ use git::{CommitOptions, FileStatus, Kind};
 use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
 use ui::{
-    ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Sizable,
-    Spinner, Switch, TextBetween, Textarea, TextareaState, WindowExt, color, keep_selection, octicon,
+    ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Spinner,
+    Switch, TextBetween, Textarea, TextareaState, WindowExt, color, keep_selection, octicon,
 };
 
 use super::{BusyOp, LocalPage, util::open_in_editor};
@@ -673,8 +673,8 @@ impl LocalPage {
             .aria_label(display.clone())
             .aria_selected(active)
             .w_full()
-            .h(px(30.))
-            .px(px(10.))
+            .h(px(32.))
+            .px(px(16.))
             .cursor_pointer()
             .when(active, |d| d.bg(color(p.control_transparent_bg_selected)))
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
@@ -688,7 +688,7 @@ impl LocalPage {
                     .flex_none()
                     .text_center()
                     .font_family(cx.look().code_font.clone())
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(color(letter_col))
                     .child(letter),
@@ -876,7 +876,7 @@ impl LocalPage {
         if !grouped.conflicts.is_empty() {
             sections = sections.child(
                 hstack(6.)
-                    .px(px(10.))
+                    .px(px(16.))
                     .py(px(6.))
                     .bg(color(p.bg_danger_muted))
                     .border_b_1()
@@ -899,7 +899,7 @@ impl LocalPage {
 
         sections = sections.child(
             hstack(6.)
-                .px(px(10.))
+                .px(px(16.))
                 .py(px(6.))
                 .bg(color(p.bg_muted))
                 .border_b_1()
@@ -921,7 +921,7 @@ impl LocalPage {
 
         sections = sections.child(
             hstack(6.)
-                .px(px(10.))
+                .px(px(16.))
                 .py(px(6.))
                 .bg(color(p.bg_muted))
                 .border_t_1()
@@ -943,14 +943,15 @@ impl LocalPage {
         }
 
         let commit_box = vstack(8.)
-            .p(px(10.))
+            .px(px(16.))
+            .py(px(12.))
             .border_t_1()
             .border_color(color(p.border_default))
             .bg(color(p.bg_muted))
             .child(
                 hstack(6.)
                     .justify_between()
-                    .child(div().text_size(px(11.)).text_color(color(p.fg_muted)).child("Commit message (⌘↩)"))
+                    .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child("Commit message (⌘↩)"))
                     .when(subj_len > 0, |d| {
                         let tint = if subj_len > 72 {
                             p.fg_danger
@@ -959,7 +960,7 @@ impl LocalPage {
                         } else {
                             p.fg_muted
                         };
-                        d.child(div().text_size(px(11.)).text_color(color(tint)).child(format!("{subj_len}/50")))
+                        d.child(div().text_size(px(12.)).text_color(color(tint)).child(format!("{subj_len}/50")))
                     }),
             )
             .child(Textarea::new(&self.changes.commit_msg))
@@ -997,7 +998,7 @@ impl LocalPage {
             );
 
         let left = vstack(0.)
-            .w(px(290.))
+            .w(px(320.))
             .flex_none()
             .h_full()
             .border_r_1()
@@ -1020,7 +1021,7 @@ impl LocalPage {
                 let path_discard = path.clone();
 
                 let diff_header = hstack(8.)
-                    .px(px(12.))
+                    .px(px(16.))
                     .py(px(8.))
                     .bg(color(p.bg_muted))
                     .border_b_1()

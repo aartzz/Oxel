@@ -7,14 +7,14 @@ use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{
-    ActiveLook, Button, Octicon, Palette, RichText, Scrollbar, Sizable, TextBetween, Tooltip, color, keep_selection,
-    octicon, time,
+    ActiveLook, Button, Octicon, Palette, RichText, Scrollbar, TextBetween, Tooltip, color, keep_selection, octicon,
+    time,
 };
 
 use super::{Refresh, max_age_for, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{hstack, vstack},
+    bits::{gutter, hstack, vstack},
     hub,
 };
 
@@ -278,7 +278,7 @@ impl BlamePage {
                             )
                             .child(
                                 hstack(6.)
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(color(p.fg_muted))
                                     .child(author_name)
                                     .child("·")
@@ -339,7 +339,7 @@ impl Page for BlamePage {
 }
 
 impl Render for BlamePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.palette().id;
         if self.theme != theme && !self.lines.is_empty() {
             self.colors = None;
@@ -395,8 +395,8 @@ impl Render for BlamePage {
             .child(
                 hstack(8.)
                     .flex_none()
-                    .px(px(16.))
-                    .py(px(8.))
+                    .px(gutter(window))
+                    .h(px(48.))
                     .bg(color(p.bg_muted))
                     .border_b_1()
                     .border_color(color(p.border_default))
@@ -404,7 +404,6 @@ impl Render for BlamePage {
                     .child(
                         div()
                             .font_family(cx.look().code_font.clone())
-                            .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.path.clone()),
                     )

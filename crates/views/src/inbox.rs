@@ -8,7 +8,7 @@ use store::{Change, ItemState, Thread};
 use sync::{Action, Health};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenu,
-    PopupMenuItem, Scrollbar, Sizable, Tooltip, color, octicon, time,
+    PopupMenuItem, Scrollbar, Tooltip, color, octicon, time,
 };
 
 use crate::{

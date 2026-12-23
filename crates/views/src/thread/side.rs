@@ -10,19 +10,25 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use sync::{Edit, editing};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Sizable, Tooltip, color,
-    octicon, time,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Tooltip, color, octicon, time,
 };
 
 use super::ThreadPage;
 use crate::{
     avatar,
-    bits::{hstack, icon_button, label_chip, person, strong, tag, vstack},
+    bits::{hstack, icon_button, label_chip, page_column, person, strong, tag, vstack},
     hub, open_link,
     picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual},
 };
 
-pub(super) const SIDEBAR: f32 = 280.;
+pub(super) const SIDEBAR: f32 = 320.;
+/// Between the conversation and the sidebar.
+pub(super) const SIDE_GAP: f32 = 24.;
+
+/// Whether the window has room for the sidebar.
+pub(super) fn has_sidebar(window: &Window) -> bool {
+    window.viewport_size().width >= px(1012.)
+}
 const FRESH_META: u64 = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,17 +410,12 @@ impl ThreadPage {
         }
     }
 
-    pub(super) fn picker_overlay(&self) -> Option<AnyElement> {
+    pub(super) fn picker_overlay(&self, window: &Window) -> Option<AnyElement> {
         let active = self.picker.as_ref()?;
-        let top = match active.kind {
-            PickerKind::BaseBranch => px(64.),
-            _ => px(96.),
-        };
-        let box_el = match active.kind {
-            PickerKind::BaseBranch => div().absolute().top(top).left(px(24.)).child(active.picker.clone()),
-            _ => div().absolute().top(top).right(px(24.)).child(active.picker.clone()),
-        };
-        Some(deferred(box_el).with_priority(2).into_any_element())
+        let base = matches!(active.kind, PickerKind::BaseBranch);
+        let column = page_column(window).flex().when(!base, |d| d.justify_end()).child(active.picker.clone());
+        let place = div().absolute().top(px(if base { 88. } else { 112. })).left_0().right_0().child(column);
+        Some(deferred(place).with_priority(2).into_any_element())
     }
 
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -441,12 +442,12 @@ impl ThreadPage {
                 .when_some(kind.filter(|_| editable), |d, k| {
                     d.child(
                         icon_button(SharedString::from(format!("gear-{title}")), Octicon::Gear, title, p)
-                            .size(px(22.))
+                            .size(px(24.))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_picker(k, window, cx))),
                     )
                 });
             vstack(8.)
-                .py(px(14.))
+                .py(px(16.))
                 .border_b_1()
                 .border_color(color(p.border_muted))
                 .child(heading)
@@ -478,7 +479,7 @@ impl ThreadPage {
                     .when(editable, |d| {
                         d.child(
                             icon_button(("rerequest", i), Octicon::Sync, "Re-request review", p)
-                                .size(px(22.))
+                                .size(px(24.))
                                 .tooltip(|window, cx| Tooltip::new("Re-request review").build(window, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.act(
@@ -616,7 +617,7 @@ impl ThreadPage {
                 let pct = if total == 0 { 0.0 } else { m.closed_issues as f32 / total as f32 };
                 let bar = div()
                     .w_full()
-                    .h(px(6.))
+                    .h(px(8.))
                     .rounded_full()
                     .bg(color(p.bg_neutral_muted))
                     .overflow_hidden()
@@ -629,7 +630,7 @@ impl ThreadPage {
                     ))
                     .children(
                         due_label(m.due_on.as_deref())
-                            .map(|due| div().text_size(px(11.)).text_color(color(p.fg_muted)).child(due)),
+                            .map(|due| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(due)),
                     )
                     .into_any_element()
             })
@@ -676,7 +677,7 @@ impl ThreadPage {
         let notifications = vec![
             vstack(6.)
                 .child(notif_btn)
-                .child(div().text_size(px(11.)).text_color(color(p.fg_muted)).child(notif_hint))
+                .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(notif_hint))
                 .into_any_element(),
         ];
 
@@ -704,6 +705,8 @@ impl ThreadPage {
             if locked {
                 Button::new("unlock-conversation")
                     .ghost()
+                    .justify_start()
+                    .px_0()
                     .small()
                     .icon(Octicon::Unlock)
                     .label("Unlock conversation")
@@ -714,6 +717,8 @@ impl ThreadPage {
             } else {
                 Button::new("lock-conversation")
                     .ghost()
+                    .justify_start()
+                    .px_0()
                     .small()
                     .icon(Octicon::Lock)
                     .label("Lock conversation")
@@ -741,6 +746,8 @@ impl ThreadPage {
         let pin_control: Option<AnyElement> = (!self.subject.is_pull && can_push).then(|| {
             Button::new("pin-issue")
                 .ghost()
+                .justify_start()
+                .px_0()
                 .small()
                 .icon(if pinned { Octicon::PinSlash } else { Octicon::Pin })
                 .label(if pinned { "Unpin issue" } else { "Pin issue" })
@@ -757,6 +764,8 @@ impl ThreadPage {
             let pull = e.id.clone();
             Button::new("to-draft")
                 .ghost()
+                .justify_start()
+                .px_0()
                 .small()
                 .icon(Octicon::GitPullRequestDraft)
                 .label("Convert to draft")
@@ -768,10 +777,12 @@ impl ThreadPage {
         div()
             .id("sidebar")
             .w(px(SIDEBAR))
-            .h_full()
+            .max_h_full()
             .flex_none()
             .overflow_y_scroll()
-            .pr(px(24.))
+            .track_scroll(&self.side_scroll)
+            // It scrolls on its own only if it has to.
+            .when(self.side_scroll.max_offset().y > px(0.), |d| d.occlude())
             .pt(px(8.))
             .pb(px(32.))
             .when(self.subject.is_pull, |d| {
@@ -786,7 +797,7 @@ impl ThreadPage {
             .when(!participants.is_empty(), |d| {
                 d.child(
                     vstack(8.)
-                        .py(px(14.))
+                        .py(px(16.))
                         .border_b_1()
                         .border_color(color(p.border_muted))
                         .child(

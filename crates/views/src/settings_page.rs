@@ -5,13 +5,12 @@ use std::path::PathBuf;
 use gpui_kit::{prelude::*, *};
 use settings::{Density, GroupBy, Mode, PullMode};
 use ui::{
-    ActiveLook, Button, Disableable, Input, InputEvent, InputState, Octicon, Sizable, Switch, color, octicon,
-    theme::PALETTES,
+    ActiveLook, Button, Disableable, Input, InputEvent, InputState, Octicon, Switch, color, octicon, theme::PALETTES,
 };
 
 use crate::{
     Page, Route, SettingsChanged,
-    bits::icon_button,
+    bits::{heading, icon_button},
     hub,
     local::util::EDITOR_PRESETS,
     rules,
@@ -186,16 +185,7 @@ fn set(key: &[&str], value: impl Into<settings::Value>, cx: &mut App) {
 
 fn section(title: &'static str, cx: &App) -> Div {
     let p = cx.palette();
-    vstack(16.).child(
-        div()
-            .pb(px(8.))
-            .border_b_1()
-            .border_color(color(p.border_muted))
-            .text_size(px(20.))
-            .line_height(px(28.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(title),
-    )
+    vstack(16.).child(div().pb(px(8.)).border_b_1().border_color(color(p.border_muted)).child(heading(title)))
 }
 
 fn label(title: &'static str, desc: &'static str, disabled: bool, cx: &App) -> Div {
@@ -203,7 +193,7 @@ fn label(title: &'static str, desc: &'static str, disabled: bool, cx: &App) -> D
     let (fg, muted) = if disabled { (p.fg_disabled, p.fg_disabled) } else { (p.fg_default, p.fg_muted) };
     vstack(2.)
         .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(color(fg)).child(title))
-        .child(div().text_size(px(13.)).text_color(color(muted)).child(desc))
+        .child(div().text_color(color(muted)).child(desc))
 }
 
 fn row(title: &'static str, desc: &'static str, disabled: bool, control: impl IntoElement, cx: &App) -> Div {
@@ -242,7 +232,6 @@ fn segmented<T: Copy + PartialEq + 'static>(
                 .px(px(10.))
                 .py(px(4.))
                 .rounded(px(4.))
-                .text_size(px(13.))
                 .cursor_pointer()
                 .map(|d| match active {
                     true => d.bg(color(p.bg_default)).text_color(color(p.fg_default)).font_weight(FontWeight::SEMIBOLD),
@@ -316,7 +305,7 @@ fn problems_box(problems: &[String], cx: &App) -> Div {
         .child("Some settings were ignored");
     card(12., p.bg_danger_muted, p.border_danger_muted, vstack(6.))
         .child(heading)
-        .children(problems.iter().map(|m| div().text_size(px(13.)).text_color(color(p.fg_default)).child(m.clone())))
+        .children(problems.iter().map(|m| div().text_color(color(p.fg_default)).child(m.clone())))
 }
 
 fn rules_section(cx: &App) -> Div {
@@ -339,7 +328,7 @@ fn rules_section(cx: &App) -> Div {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(div().truncate().text_size(px(13.)).text_color(color(p.fg_muted)).child(what)),
+                    .child(div().truncate().text_color(color(p.fg_muted)).child(what)),
             )
             .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format!("catches {caught} now")))
             .child(Switch::new(("rule", i)).checked(rule.enabled).on_click(move |on, _, cx| change(Some(*on), cx)))
@@ -350,9 +339,7 @@ fn rules_section(cx: &App) -> Div {
     });
     let help = "To make one, search the inbox for what it should catch, then choose Save. Rules only change what you \
                 see here, and removing one brings everything back.";
-    section("Inbox rules", cx)
-        .child(div().text_size(px(13.)).text_color(color(p.fg_muted)).child(help))
-        .child(vstack(0.).children(rows))
+    section("Inbox rules", cx).child(div().text_color(color(p.fg_muted)).child(help)).child(vstack(0.).children(rows))
 }
 
 fn settings_file_section(path: PathBuf, cx: &App) -> Div {
@@ -372,7 +359,7 @@ fn settings_file_section(path: PathBuf, cx: &App) -> Div {
         .on_click(move |_, _, cx| cx.open_with_system(&path));
     section("Settings file", cx)
         .child(
-            div().text_size(px(13.)).text_color(color(p.fg_muted)).child(
+            div().text_color(color(p.fg_muted)).child(
                 "Keyboard shortcuts are edited directly in the settings file. Everything above is saved there too.",
             ),
         )
@@ -485,7 +472,7 @@ impl Render for SettingsPage {
         div().id("settings-page").track_focus(&self.focus).size_full().overflow_y_scroll().child(
             vstack(28.)
                 .w_full()
-                .max_w(px(760.))
+                .max_w(px(800.))
                 .mx_auto()
                 .p(px(24.))
                 .when(!problems.is_empty(), |d| d.child(problems_box(&problems, cx)))

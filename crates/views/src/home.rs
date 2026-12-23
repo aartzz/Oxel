@@ -6,11 +6,11 @@ use github::models::{Issue, Repository, SearchPage};
 use gpui_kit::{prelude::*, *};
 use store::{Change, Item, ItemState};
 use sync::{Priority, Want, profile as wants, wants::search};
-use ui::{ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Sizable, color, octicon, time};
+use ui::{ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, color, octicon, time};
 
 use crate::{
     Page, Route,
-    bits::{counter, hstack, leads_to, strong, vstack},
+    bits::{counter, heading, hstack, leads_to, strong, vstack},
     hub, picture,
     route::{MY_ISSUES, MY_PULLS, ProfileTab},
     search::{api_query, item_icon, repo_of},
@@ -182,7 +182,7 @@ impl HomePage {
             .child(
                 hstack(8.).child(strong("Top repositories")).child(div().flex_1()).child(
                     Button::new("new-repo")
-                        .success()
+                        .primary()
                         .small()
                         .icon(Octicon::Repo)
                         .label("New")
@@ -190,8 +190,8 @@ impl HomePage {
                         .on_click(|_, _, cx| cx.open_url("https://github.com/new")),
                 ),
             )
-            .child(Input::new(&self.filter).small().aria_label("Find a repository"))
-            .child(vstack(2.).text_size(px(13.)).children(lines))
+            .child(Input::new(&self.filter).aria_label("Find a repository"))
+            .child(vstack(2.).children(lines))
             .children(nothing.map(|text| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(text)))
             .when(more, |d| {
                 let button = div().id("more").role(Role::Button).aria_label("Show more").cursor_pointer();
@@ -369,9 +369,10 @@ impl Render for HomePage {
                     vstack(24.)
                         .mx_auto()
                         .w_full()
-                        .max_w(px(860.))
-                        .p(px(32.))
-                        .child(div().text_size(px(24.)).line_height(px(32.)).child("Home"))
+                        .max_w(px(928.))
+                        .px(px(32.))
+                        .py(px(24.))
+                        .child(heading("Home"))
                         .child(search)
                         .children((0..WAITING.len()).map(|i| self.waiting_box(i, cx)))
                         .children(self.recent_box(cx)),

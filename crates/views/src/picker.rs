@@ -228,17 +228,17 @@ impl Picker {
             Some(detail) if !detail.is_empty() => vstack(0.)
                 .flex_1()
                 .min_w_0()
-                .child(div().truncate().text_size(px(13.)).line_height(px(17.)).child(item.title.clone()))
+                .child(div().truncate().line_height(px(20.)).child(item.title.clone()))
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .line_height(px(14.))
                         .text_color(color(p.fg_muted))
                         .child(detail.clone()),
                 )
                 .into_any_element(),
-            _ => div().flex_1().min_w_0().truncate().text_size(px(13.)).child(item.title.clone()).into_any_element(),
+            _ => div().flex_1().min_w_0().truncate().child(item.title.clone()).into_any_element(),
         };
 
         hstack(8.)

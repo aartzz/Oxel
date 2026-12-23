@@ -1,7 +1,7 @@
 //! What to do when an organization keeps Oxel out, in words that help.
 
 use gpui_kit::{prelude::*, *};
-use ui::{ActiveLook, Button, Octicon, Sizable, color, octicon};
+use ui::{ActiveLook, Button, Octicon, color, octicon};
 
 use crate::bits::vstack;
 

@@ -3,8 +3,8 @@
 use git::{Conflict, Side};
 use gpui_kit::{prelude::*, *};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, InputEvent, Octicon, Sizable, Spinner, Textarea, TextareaState,
-    color, octicon,
+    ActiveLook, Button, ButtonVariants, Disableable, InputEvent, Octicon, Spinner, Textarea, TextareaState, color,
+    octicon,
 };
 
 use super::{BusyOp, LocalPage};
@@ -365,7 +365,7 @@ impl LocalPage {
         let block_count = self.conflicts.segments.iter().filter(|s| matches!(s, ConflictSegment::Conflict(_))).count();
 
         let header = hstack(8.)
-            .px(px(14.))
+            .px(px(16.))
             .py(px(8.))
             .bg(color(p.bg_danger_muted))
             .border_b_1()
@@ -463,7 +463,7 @@ impl LocalPage {
                                     .py(px(4.))
                                     .border_b_1()
                                     .border_color(color(border))
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title),
                             )
@@ -539,7 +539,7 @@ impl LocalPage {
                                     vstack(4.)
                                         .child(
                                             div()
-                                                .text_size(px(11.))
+                                                .text_size(px(12.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(color(p.fg_muted))
                                                 .child("Result, which you can edit"),

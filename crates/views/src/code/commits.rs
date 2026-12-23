@@ -6,12 +6,12 @@ use github::models::{CommitItem, Repository};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants};
-use ui::{ActiveLook, Button, Disableable, Octicon, Scrollbar, Sizable, Tooltip, color, octicon, time};
+use ui::{ActiveLook, Button, Disableable, Octicon, Scrollbar, Tooltip, color, octicon, time};
 
 use super::{FRESH, Next, Open, Previous, Refresh, max_age_for, page_heading, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{author, hstack, row_height, tag, vstack},
+    bits::{author, hstack, page_row, row_height, tag, vstack},
     hub,
 };
 
@@ -154,17 +154,15 @@ impl CommitsPage {
         hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
     }
 
-    fn row(&self, index: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, index: usize, now: i64, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(index) else { return div().into_any_element() };
         let p = cx.palette();
         let inner = match row {
             CommitRow::Day(day) => hstack(8.)
                 .pt(px(16.))
-                .pb(px(6.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .pb(px(8.))
                 .text_color(color(p.fg_muted))
-                .child(octicon(Octicon::GitCommit, p.fg_muted).size(px(14.)))
+                .child(octicon(Octicon::GitCommit, p.fg_muted))
                 .child(day.clone())
                 .into_any_element(),
             CommitRow::Item(i) => {
@@ -184,25 +182,30 @@ impl CommitsPage {
                 let sha_toggle = c.sha.clone();
                 let sha_copy = c.sha.clone();
                 let idx = *i;
+                // The commits of a day share one box.
+                let day = |at: Option<usize>| matches!(at.and_then(|i| self.rows.get(i)), Some(CommitRow::Item(_)));
+                let (first, last) = (!day(index.checked_sub(1)), !day(Some(index + 1)));
 
-                vstack(6.)
+                vstack(8.)
                     .id(("commit-item", idx))
                     .role(Role::ListItem)
                     .aria_label(c.title().to_string())
                     .aria_selected(selected)
                     .w_full()
-                    .px(px(14.))
+                    .px(px(16.))
                     .py(row_height(10., 5., cx))
-                    .border_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_b_1()
+                    .when(first, |d| d.border_t_1().rounded_t(px(6.)))
+                    .when(last, |d| d.rounded_b(px(6.)))
                     .border_color(color(p.border_default))
-                    .rounded(px(6.))
-                    .mb(px(4.))
                     .bg(color(if selected { p.control_transparent_bg_selected } else { p.bg_default }))
                     .child(
                         hstack(10.)
                             .w_full()
                             .child(
-                                vstack(4.)
+                                vstack(2.)
                                     .flex_1()
                                     .min_w_0()
                                     .child(
@@ -215,7 +218,9 @@ impl CommitsPage {
                                                     .min_w_0()
                                                     .truncate()
                                                     .cursor_pointer()
-                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_size(px(16.))
+                                                    .line_height(px(24.))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .hover(|s| s.text_color(color(p.fg_link)))
                                                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                                                         this.open_commit(idx, e.modifiers().platform, cx);
@@ -232,7 +237,8 @@ impl CommitsPage {
                                                         .px(px(6.))
                                                         .rounded(px(4.))
                                                         .bg(color(p.bg_neutral_muted))
-                                                        .text_size(px(11.))
+                                                        .text_size(px(12.))
+                                                        .line_height(px(16.))
                                                         .cursor_pointer()
                                                         .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -262,8 +268,10 @@ impl CommitsPage {
                                         .id(("copy-sha", idx))
                                         .role(Role::Button)
                                         .aria_label("Copy commit SHA")
+                                        .h(px(28.))
                                         .px(px(8.))
-                                        .py(px(3.))
+                                        .flex()
+                                        .items_center()
                                         .rounded(px(6.))
                                         .border_1()
                                         .border_color(color(p.border_default))
@@ -283,8 +291,7 @@ impl CommitsPage {
                     .when(is_expanded, |d| {
                         d.children(body.map(|text| {
                             div()
-                                .mt(px(4.))
-                                .p(px(10.))
+                                .p(px(12.))
                                 .rounded(px(6.))
                                 .bg(color(p.bg_muted))
                                 .font_family(cx.look().code_font.clone())
@@ -316,13 +323,7 @@ impl CommitsPage {
                 .into_any_element(),
         };
 
-        div()
-            .id(("commits-row", index))
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(div().w_full().max_w(px(1020.)).px(px(20.)).flex().flex_col().child(inner))
-            .into_any_element()
+        page_row(window, inner).id(("commits-row", index)).into_any_element()
     }
 }
 
@@ -352,7 +353,7 @@ impl Page for CommitsPage {
 }
 
 impl Render for CommitsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let subtitle = match (self.rev.is_empty(), self.path.is_empty()) {
             (true, true) => "on the default branch".to_string(),
@@ -381,7 +382,8 @@ impl Render for CommitsPage {
             let now = time::now();
             let view = cx.entity();
             let rows =
-                list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, now, cx))).size_full();
+                list(self.list.clone(), move |i, window, cx| view.update(cx, |this, cx| this.row(i, now, window, cx)))
+                    .size_full();
             div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
         };
 
@@ -404,7 +406,7 @@ impl Render for CommitsPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(page_heading("Commits", subtitle, 980., cx))
+            .child(page_heading("Commits", subtitle, window, cx))
             .child(body)
     }
 }

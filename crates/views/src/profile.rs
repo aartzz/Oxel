@@ -800,7 +800,7 @@ impl ProfilePage {
                         cx.notify();
                     });
                 });
-                let mut draw = Draw::new(self.account, 2, &self.folds, on_fold, width - 50.).at(b, b as u64);
+                let mut draw = Draw::new(self.account, 2, &self.folds, on_fold, width - 50.).document().at(b, b as u64);
                 div()
                     .when(last, |d| d.pb(px(24.)))
                     .child(
@@ -933,7 +933,7 @@ impl Render for ProfilePage {
         let between: TextBetween = Rc::new(move |from, to, cx| {
             let this = view.read(cx);
             text_between(from, to, cx, |b| {
-                let draw = Draw::new(this.account, 2, &this.folds, Rc::new(|_, _, _| {}), 0.);
+                let draw = Draw::new(this.account, 2, &this.folds, Rc::new(|_, _, _| {}), 0.).document();
                 Some((draw.at(b as usize, b), this.readme.get(b as usize)?))
             })
         });

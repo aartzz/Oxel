@@ -11,7 +11,7 @@ use ui::{ActiveLook, Button, Disableable, Input, InputEvent, InputState, Octicon
 use super::{FRESH, Leave, Next, Open, Previous, Refresh, state_box};
 use crate::{
     Page, Route,
-    bits::{hstack, strong, vstack},
+    bits::{hstack, page_row, strong, vstack},
     hub,
 };
 
@@ -182,7 +182,7 @@ impl CodeSearchPage {
         cx.notify();
     }
 
-    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(index) else { return self.pager(cx) };
         let p = cx.palette();
         let look = cx.look().clone();
@@ -225,50 +225,45 @@ impl CodeSearchPage {
             })
             .collect();
 
-        div()
-            .id(("code-hit", index))
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(
-                vstack(0.)
-                    .w_full()
-                    .max_w(px(1020.))
-                    .mx(px(20.))
-                    .mt(px(12.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(color(if selected { p.border_accent_emphasis } else { p.border_default }))
-                    .overflow_hidden()
-                    .child(
-                        hstack(8.)
-                            .id(("code-hit-head", index))
-                            .role(Role::Link)
-                            .aria_label(format!("{repo} {}", item.path))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .bg(color(p.bg_muted))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                                this.open_item(index, e.modifiers().platform, cx);
-                            }))
-                            .child(octicon(Octicon::FileCode, p.fg_muted).size(px(14.)))
-                            .when(!repo.is_empty(), |d| {
-                                d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(repo.clone()))
-                            })
-                            .child(
-                                div()
-                                    .font_family(look.code_font.clone())
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(color(p.fg_link))
-                                    .child(item.path.clone()),
-                            ),
-                    )
-                    .children(fragments),
-            )
-            .into_any_element()
+        page_row(
+            window,
+            vstack(0.)
+                .w_full()
+                .mt(px(16.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(if selected { p.border_accent_emphasis } else { p.border_default }))
+                .overflow_hidden()
+                .child(
+                    hstack(8.)
+                        .id(("code-hit-head", index))
+                        .role(Role::Link)
+                        .aria_label(format!("{repo} {}", item.path))
+                        .px(px(16.))
+                        .py(px(8.))
+                        .bg(color(p.bg_muted))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            this.open_item(index, e.modifiers().platform, cx);
+                        }))
+                        .child(octicon(Octicon::FileCode, p.fg_muted))
+                        .when(!repo.is_empty(), |d| {
+                            d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(repo.clone()))
+                        })
+                        .child(
+                            div()
+                                .font_family(look.code_font.clone())
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(p.fg_link))
+                                .child(item.path.clone()),
+                        ),
+                )
+                .children(fragments),
+        )
+        .id(("code-hit", index))
+        .into_any_element()
     }
 }
 
@@ -301,7 +296,7 @@ impl Page for CodeSearchPage {
 }
 
 impl Render for CodeSearchPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
 
         let body: AnyElement = if self.query.trim().is_empty() {
@@ -330,7 +325,9 @@ impl Render for CodeSearchPage {
             )
         } else {
             let view = cx.entity();
-            let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
+            let rows =
+                list(self.list.clone(), move |i, window, cx| view.update(cx, |this, cx| this.row(i, window, cx)))
+                    .size_full();
             div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
         };
 
@@ -355,39 +352,39 @@ impl Render for CodeSearchPage {
                 cx.notify();
             }))
             .child(
-                vstack(8.)
-                    .flex_none()
-                    .px(px(20.))
-                    .py(px(12.))
-                    .bg(color(p.bg_muted))
-                    .border_b_1()
-                    .border_color(color(p.border_default))
-                    .child(
-                        hstack(8.)
-                            .child(
-                                div().flex_1().child(
-                                    Input::new(&self.input)
-                                        .prefix(octicon(Octicon::Search, p.fg_muted))
-                                        .aria_label("Search code")
-                                        .cleanable(true),
-                                ),
-                            )
-                            .child(Button::new("run-code-search").label("Search").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    let next = this.input.read(cx).value().trim().to_string();
-                                    this.run_query(next, window, cx);
-                                },
-                            ))),
-                    )
-                    .child(
-                        hstack(8.)
-                            .text_size(px(12.))
-                            .text_color(color(p.fg_muted))
-                            .when_some(self.total_count, |d, n| {
-                                d.child(strong(if n == 1 { "1 result".into() } else { format!("{n} results") }))
-                            })
-                            .child("GitHub's code search API searches default branches only."),
-                    ),
+                page_row(
+                    window,
+                    vstack(8.)
+                        .flex_none()
+                        .pt(px(16.))
+                        .child(
+                            hstack(8.)
+                                .child(
+                                    div().flex_1().child(
+                                        Input::new(&self.input)
+                                            .prefix(octicon(Octicon::Search, p.fg_muted))
+                                            .aria_label("Search code")
+                                            .cleanable(true),
+                                    ),
+                                )
+                                .child(Button::new("run-code-search").label("Search").on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        let next = this.input.read(cx).value().trim().to_string();
+                                        this.run_query(next, window, cx);
+                                    },
+                                ))),
+                        )
+                        .child(
+                            hstack(8.)
+                                .text_size(px(12.))
+                                .text_color(color(p.fg_muted))
+                                .when_some(self.total_count, |d, n| {
+                                    d.child(strong(if n == 1 { "1 result".into() } else { format!("{n} results") }))
+                                })
+                                .child("GitHub's code search API searches default branches only."),
+                        ),
+                )
+                .flex_none(),
             )
             .child(body)
     }

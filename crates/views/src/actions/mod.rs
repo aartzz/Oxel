@@ -11,7 +11,7 @@ use std::time::Duration;
 use gpui_kit::{prelude::*, *};
 use store::{OutboxEntry, OutboxState, Store};
 use sync::{Action, actions::RunChange};
-use ui::{ActiveLook, Button, Octicon, Palette, Sizable, color, octicon, time};
+use ui::{ActiveLook, Button, Octicon, Palette, color, octicon, time};
 
 use crate::{
     bits::{hstack, vstack},

@@ -5,13 +5,13 @@ use std::{ops::Range, path::PathBuf};
 use git::{Progress, Repo};
 use gpui_kit::{prelude::*, *};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Scrollbar, Sizable,
-    Spinner, color, octicon,
+    ActiveLook, Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Scrollbar, Spinner, color,
+    octicon,
 };
 
 use crate::{
     CloneInfo, ClonesChanged, Page, Route, SettingsChanged,
-    bits::{counter, hstack, row_height, strong, tag, vstack},
+    bits::{counter, heading, hstack, row_height, strong, tag, vstack},
     hub,
     local::util::{describe_git_error, display_path, expand_tilde, scan_roots},
 };
@@ -260,7 +260,7 @@ impl ClonesPage {
             .aria_label(format!("Open local repository {}", info.name))
             .w_full()
             .h(row_height(ROW_HEIGHT, 48., cx))
-            .px(px(20.))
+            .px(px(24.))
             .border_b_1()
             .border_color(color(p.border_muted))
             .cursor_pointer()
@@ -379,7 +379,7 @@ impl Render for ClonesPage {
         let error_bar = self.error.as_ref().map(|err| {
             let show = err.show_details;
             vstack(6.)
-                .px(px(16.))
+                .px(px(24.))
                 .py(px(10.))
                 .bg(color(p.bg_danger_muted))
                 .border_b_1()
@@ -387,9 +387,7 @@ impl Render for ClonesPage {
                 .child(
                     hstack(8.)
                         .child(octicon(Octicon::Alert, p.fg_danger))
-                        .child(
-                            div().flex_1().text_size(px(13.)).text_color(color(p.fg_danger)).child(err.summary.clone()),
-                        )
+                        .child(div().flex_1().text_color(color(p.fg_danger)).child(err.summary.clone()))
                         .when(err.details.is_some(), |d| {
                             d.child(
                                 Button::new("clone-err-details")
@@ -435,7 +433,7 @@ impl Render for ClonesPage {
                 None => format!("{}…", pr.phase),
             });
             vstack(10.)
-                .px(px(20.))
+                .px(px(24.))
                 .py(px(14.))
                 .bg(color(p.bg_muted))
                 .border_b_1()
@@ -526,18 +524,17 @@ impl Render for ClonesPage {
             .size_full()
             .child(
                 hstack(10.)
-                    .px(px(20.))
+                    .px(px(24.))
                     .py(px(12.))
                     .border_b_1()
                     .border_color(color(p.border_default))
                     .bg(color(p.bg_default))
-                    .child(strong("Local repositories"))
+                    .child(heading("Local repositories"))
                     .child(counter(count, p))
                     .child(div().flex_1().max_w(px(320.)).child(Input::new(&self.filter)))
                     .child(div().flex_1())
                     .child(
                         Button::new("clones-refresh")
-                            .small()
                             .icon(Octicon::Sync)
                             .label("Refresh")
                             .loading(scanning)
@@ -548,7 +545,6 @@ impl Render for ClonesPage {
                     )
                     .child(
                         Button::new("clones-clone")
-                            .small()
                             .primary()
                             .icon(Octicon::RepoClone)
                             .label("Clone a repository…")

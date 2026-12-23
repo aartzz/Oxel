@@ -21,13 +21,13 @@ use sync::{
 };
 use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, Octicon,
-    PopupMenuItem, Scrollbar, Sizable, Spinner, Switch, color, octicon, time,
+    PopupMenuItem, Scrollbar, Small, Spinner, Switch, color, octicon, time,
 };
 
 use super::{Find, Leave, Next, OpenRun, Previous, Refresh, filter, later, look, refusals, refused, seconds};
 use crate::{
     Page, Route,
-    bits::{hstack, row_height, strong, tag, vstack},
+    bits::{heading, hstack, row_height, strong, tag, vstack},
     code::{short_sha, state_box},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
@@ -491,7 +491,7 @@ impl ActionsPage {
 
     // Drawing
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let entry = |id: ElementId, file: String, name: String, disabled: bool, cx: &mut Context<Self>| {
             let active = self.workflow == file;
@@ -501,10 +501,9 @@ impl ActionsPage {
                 .aria_label(name.clone())
                 .aria_selected(active)
                 .h(px(32.))
-                .px(px(10.))
+                .px(px(8.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .text_size(px(13.))
                 .when(active, |d| d.bg(color(p.control_transparent_bg_selected)).font_weight(FontWeight::SEMIBOLD))
                 .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -524,16 +523,16 @@ impl ActionsPage {
         div()
             .id("workflows")
             .flex_none()
-            .w(px(230.))
+            .w(px(if window.viewport_size().width >= px(1012.) { 280. } else { 216. }))
             .h_full()
             .overflow_y_scroll()
-            .p(px(12.))
+            .p(px(16.))
             .border_r_1()
             .border_color(color(p.border_default))
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(div().px(px(10.)).pb(px(6.)).font_weight(FontWeight::SEMIBOLD).child("Actions"))
+            .child(heading("Actions").px(px(8.)).pb(px(8.)))
             .child(all)
             .children(each)
     }
@@ -545,7 +544,6 @@ impl ActionsPage {
             let shown = current.as_ref().and_then(|v| options.iter().find(|(id, _)| id == v)).map(|(_, l)| l.clone());
             let view = cx.weak_entity();
             Button::new(id)
-                .small()
                 .ghost()
                 .label(match shown.or(current.clone()) {
                     Some(value) => format!("{label}: {value}"),
@@ -578,8 +576,9 @@ impl ActionsPage {
         let count = if self.total == 1 { "1 workflow run".into() } else { format!("{} workflow runs", self.total) };
         hstack(4.)
             .flex_none()
-            .h(px(44.))
-            .px(px(16.))
+            .h(px(49.))
+            .pl(px(24.))
+            .pr(px(16.))
             .bg(color(p.bg_muted))
             .border_t_1()
             .border_b_1()
@@ -590,7 +589,6 @@ impl ActionsPage {
             .child(menu("filter-status", "Status", "is", states))
             .child(
                 Button::new("filter-branch")
-                    .small()
                     .ghost()
                     .label(branch.map_or("Branch".into(), |b| format!("Branch: {b}")))
                     .dropdown_caret(true)
@@ -640,30 +638,25 @@ impl ActionsPage {
         let off = current.as_ref().is_some_and(Workflow::is_disabled);
         let search = div().w(px(300.)).flex_shrink(1.).min_w(px(140.)).child(
             Input::new(&self.input)
-                .small()
                 .prefix(octicon(Octicon::Search, p.fg_muted))
                 .aria_label("Filter workflow runs")
                 .cleanable(true),
         );
         let started_by_hand = self.by_hand && !off && writable;
-        vstack(10.)
+        vstack(16.)
             .flex_none()
-            .px(px(16.))
-            .py(px(12.))
+            .px(px(24.))
+            .pt(px(16.))
+            .pb(px(8.))
             .child(
-                hstack(10.)
-                    .child(div().flex_none().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .children(file)
-                    .child(div().flex_1())
-                    .child(search)
-                    .children(switch),
+                hstack(10.).child(heading(title)).children(file).child(div().flex_1()).child(search).children(switch),
             )
             .children(refusals(&self.refused, cx))
             .when(off, |d| {
                 d.child(
                     hstack(10.)
-                        .px(px(12.))
-                        .py(px(8.))
+                        .px(px(16.))
+                        .py(px(12.))
                         .rounded(px(6.))
                         .border_1()
                         .border_color(color(p.border_attention_muted))
@@ -682,8 +675,8 @@ impl ActionsPage {
             .when(started_by_hand, |d| {
                 d.child(
                     hstack(10.)
-                        .px(px(12.))
-                        .py(px(8.))
+                        .px(px(16.))
+                        .py(px(12.))
                         .rounded(px(6.))
                         .border_1()
                         .border_color(color(p.border_default))
@@ -821,7 +814,7 @@ impl ActionsPage {
         let started = run.run_started_at.as_deref().unwrap_or(&run.created_at);
         let took = seconds(Some(started), Some(&run.updated_at), run.is_done());
         let fact = |icon: Octicon, text: String| {
-            hstack(4.).child(octicon(icon, p.fg_muted).size(px(12.))).child(div().truncate().child(text))
+            hstack(6.).child(octicon(icon, p.fg_muted).size(px(14.))).child(div().truncate().child(text))
         };
         hstack(12.)
             .id(("run", id))
@@ -829,8 +822,8 @@ impl ActionsPage {
             .aria_label(format!("{state}: {}", run.display_title))
             .aria_selected(selected)
             .w_full()
-            .h(row_height(62., 46., cx))
-            .px(px(16.))
+            .h(row_height(64., 46., cx))
+            .px(px(24.))
             .border_b_1()
             .border_color(color(p.border_muted))
             .cursor_pointer()
@@ -871,7 +864,7 @@ impl ActionsPage {
             .child(
                 vstack(2.)
                     .flex_none()
-                    .w(px(120.))
+                    .w(px(128.))
                     .text_size(px(12.))
                     .text_color(color(p.fg_muted))
                     .child(fact(Octicon::Calendar, time::ago(started, now)))
@@ -956,7 +949,7 @@ impl Render for ActionsPage {
             div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
         };
         let overlay = |top: f32, view: AnyElement, order| {
-            deferred(div().absolute().top(px(top)).right(px(16.)).child(view)).with_priority(order)
+            deferred(div().absolute().top(px(top)).right(px(24.)).child(view)).with_priority(order)
         };
         let form = self.form.as_ref().map(|form| overlay(104., self.form(form, cx).into_any_element(), 1));
         let picker = self.picker.as_ref().map(|(_, picker)| overlay(140., picker.clone().into_any_element(), 2));
@@ -988,7 +981,7 @@ impl Render for ActionsPage {
                 cx.notify();
             }))
             .child(
-                div().flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
+                div().flex().flex_1().min_h_0().child(self.sidebar(window, cx)).child(
                     vstack(0.)
                         .relative()
                         .flex_1()
