@@ -65,7 +65,10 @@ so that comes first.
 
 Each track writes only under its own name, so that the branches merge without trouble.
 
-**Track A:** nothing yet.
+**Track A:**
+
+- **The gh login (01).** An organization that blocks Oxel opens through the user's `gh` after one click, for reading and for
+  changes. Settings shows which gh is used and where. Extra permissions can be asked for and given up one at a time.
 
 **Track B:** nothing yet.
 
@@ -183,7 +186,7 @@ Actions is the best example to copy. Each step names its file for it.
 - **Automatic updates and notarization** need a paid Apple Developer account. Until then
   Oxel only says that a newer version is out.
 - **An organization that blocks Oxel.** Its pages explain why and link to the request.
-  That was only tried on the demo GitHub. The `gh` fallback is spec 01.
+  That, and opening it through `gh`, was only tried on the demo GitHub.
 - **Signing in again,** for projects and the Follow button.
 
 ## Known gaps

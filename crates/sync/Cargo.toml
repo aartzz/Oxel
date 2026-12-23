@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 async-channel.workspace = true
 base64 = "0.22"
+gh = { path = "../gh" }
 github = { path = "../github" }
 serde.workspace = true
 serde_json.workspace = true

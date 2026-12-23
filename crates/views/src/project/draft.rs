@@ -399,7 +399,7 @@ impl Render for DraftPanel {
                 vstack(10.)
                     .py(px(24.))
                     .items_center()
-                    .child(crate::refused::failed(&error, Octicon::Alert, cx))
+                    .child(crate::refused::failed(self.account, &error, Octicon::Alert, cx))
                     .child(again)
                     .into_any_element()
             } else if !self.loaded || state.loading {

@@ -51,6 +51,15 @@ fn links_take_the_accent_only_when_asked() {
 }
 
 #[test]
+fn gh_is_used_unless_told_otherwise() {
+    assert!(Settings::default().gh.enabled);
+    let (s, problems) = Settings::parse("[gh]\nenabled = false\npath = \"~/bin/gh\"");
+    assert!(!s.gh.enabled && s.gh.path == "~/bin/gh" && problems.is_empty());
+    let (s, problems) = Settings::parse("[gh]\nenabled = \"no\"");
+    assert!(s.gh.enabled && problems.len() == 1);
+}
+
+#[test]
 fn defaults_and_missing_file_not_created() {
     let (s, probs) = Settings::parse("");
     assert!(probs.is_empty());

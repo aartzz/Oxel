@@ -1,6 +1,7 @@
 //! Settings, written to the settings file.
 
 mod choices;
+mod gh;
 mod themes;
 
 use std::path::PathBuf;
@@ -38,6 +39,7 @@ const PULLS: &[(&str, &str, PullMode)] = &[
 
 pub struct SettingsPage {
     editor_input: Entity<InputState>,
+    gh_input: Entity<InputState>,
     accent_input: Entity<InputState>,
     /// What was typed there last is not a color.
     accent_wrong: bool,
@@ -68,10 +70,28 @@ impl SettingsPage {
             }
         })
         .detach();
+        let gh_path = hub(cx).read(cx).settings.gh.path.clone();
+        let gh_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("/opt/homebrew/bin/gh").default_value(gh_path));
+        cx.subscribe_in(&gh_input, window, |_, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                let path = input.read(cx).value().trim().to_string();
+                if path != hub(cx).read(cx).settings.gh.path {
+                    set(&["gh", "path"], path, cx);
+                }
+            }
+        })
+        .detach();
+        // It takes a moment to find gh, and to hear who is signed in.
+        cx.observe(&hub(cx).clone(), |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&hub(cx).clone(), window, |this, _, _: &SettingsChanged, window, cx| {
             let editor = hub(cx).read(cx).settings.git.editor.clone();
             if this.editor_input.read(cx).value().as_ref() != editor.as_str() {
                 this.editor_input.update(cx, |input, cx| input.set_value(editor, window, cx));
+            }
+            let gh = hub(cx).read(cx).settings.gh.path.clone();
+            if this.gh_input.read(cx).value().as_ref() != gh.as_str() {
+                this.gh_input.update(cx, |input, cx| input.set_value(gh, window, cx));
             }
             this.refresh_accent(window, cx);
             cx.notify();
@@ -80,6 +100,7 @@ impl SettingsPage {
         choices::ask_repos(cx);
         Self {
             editor_input,
+            gh_input,
             accent_input: choices::accent_input(window, cx),
             accent_wrong: false,
             open: None,
@@ -455,6 +476,7 @@ impl Render for SettingsPage {
             );
 
         let git_section = self.git_section(&s.git, cx);
+        let (gh, permissions) = (self.gh_section(&s.gh, cx), self.permissions_section(cx));
         let shortcut = section("Shortcut", cx).child(self.shortcut_row(&s.global_shortcut, cx));
 
         div().id("settings-page").track_focus(&self.focus).size_full().overflow_y_scroll().child(
@@ -472,6 +494,8 @@ impl Render for SettingsPage {
                 .child(alerts)
                 .children(cfg!(target_os = "macos").then_some(shortcut))
                 .child(git_section)
+                .child(gh)
+                .children(permissions)
                 .child(updates)
                 .child(settings_file_section(path, cx)),
         )

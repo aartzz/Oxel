@@ -10,8 +10,12 @@ pub mod lists;
 pub mod models;
 pub mod profile;
 pub mod projects;
+pub mod scopes;
 pub mod session;
 pub mod vault;
 
 pub use http::{ApiError, Client, Fetched};
-pub use ureq::http::Method;
+pub use ureq::{
+    self,
+    http::{HeaderMap, HeaderName, HeaderValue, Method},
+};

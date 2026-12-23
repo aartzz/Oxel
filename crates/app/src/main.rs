@@ -93,6 +93,7 @@ fn unknown_looks(theme: &settings::Theme) -> Vec<String> {
 /// Binds the shortcuts from the settings, and collects what didn't work.
 fn follow_settings(hub: &Entity<Hub>, cx: &mut App) {
     let settings = hub.read(cx).settings.clone();
+    hub.read(cx).engine.set_gh(settings.gh.enabled, &settings.gh.path);
     let mut problems = unknown_looks(&settings.theme);
     problems.extend(keys::apply(&settings, cx));
     problems.extend(summon::apply(&settings.global_shortcut, cx));

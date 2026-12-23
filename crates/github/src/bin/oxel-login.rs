@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let client = AuthClient::default();
-    let code = client.start()?;
+    let code = client.start(&[])?;
     println!("CODE {} at {}", code.user_code, code.verification_uri);
     std::io::stdout().flush()?;
     let mut wait = Duration::from_secs(code.interval);

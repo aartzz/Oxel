@@ -1,6 +1,6 @@
 # 01 The gh login
 
-**Status:** not started · **Track:** A · **Size:** one session · **Needs:** nothing · **Used by:** 02, 04, 05, 09, 10, 23, 24, 28, 35, 38, 39
+**Status:** built on 23 December 2026, see the end · **Track:** A · **Size:** one session · **Needs:** nothing · **Used by:** 02, 04, 05, 09, 10, 23, 24, 28, 35, 38, 39
 
 ## Goal
 
@@ -75,3 +75,18 @@ it a repository, block it in REST too, and let the fake gh answer for it.
 ## Left out
 
 Enterprise hosts (52). Signing in to Oxel with gh's token instead of its own.
+
+## Built
+
+In `crates/gh`, and `crates/sync/src/gh.rs` for who goes which way. Settings has "GitHub CLI" and "Extra permissions".
+
+- **The way a request goes** is a `github::http::Way` below `Client`. Pages, the outbox and the cache don't know which one it was.
+- **Read-only mode** decides by the command (`gh::changes`). A command it doesn't know counts as a change, so a feature
+  that reads through a new command adds it there.
+- **Tests** use `crates/gh/tests/fake_gh.sh`. With `OXEL_GITHUB` set it passes requests on to the fake GitHub, as the
+  logins `mona-dev` and `sam-work`. On a fake GitHub the installed gh is only used when `gh.path` names it.
+- **The installed gh** (2.106.0) was tried for reading only, in a test that is run by hand.
+- **Decided on the way:** what a search finds in an organization goes through gh only when the search names it with
+  `org:`, `user:` or `repo:`. Images and avatars never go through gh.
+- **Never tried:** a real organization that blocks Oxel, and a sign-in that asks for an extra permission. The first needs
+  such an organization, the second the user's approval on GitHub.

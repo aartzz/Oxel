@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use github::{ApiError, Client, Fetched, http::FULL};
+use github::{
+    ApiError, Client, Fetched,
+    http::{FULL, blocking_owner},
+};
 use serde::{Deserialize, Serialize};
 use store::now;
 
@@ -116,7 +119,9 @@ impl Inner {
             Priority::Now => state.wants.push_front(job),
             Priority::Background => state.wants.push_back(job),
         }
-        state.page_errors.remove(&(account, key));
+        let id = (account, key);
+        state.page_errors.remove(&id);
+        state.blocked.remove(&id);
         drop(state);
         self.wake.notify_all();
     }
@@ -147,6 +152,11 @@ impl Inner {
             state.busy.remove(&id);
             if let Err(e) = &result {
                 state.page_errors.insert(id.clone(), (e.to_string(), matches!(e, ApiError::NeedsScope(_))));
+                if let ApiError::AppBlocked(message) = e
+                    && let Some(owner) = blocking_owner(message)
+                {
+                    state.blocked.insert(id.clone(), (job.want.clone(), owner.to_lowercase()));
+                }
             }
             drop(state);
             // Views also need to hear that loading ended without news.

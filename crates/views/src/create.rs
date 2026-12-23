@@ -682,7 +682,8 @@ impl Render for NewIssuePage {
                 .border_color(color(p.border_danger_muted))
                 .bg(color(p.bg_danger_muted))
                 .child(octicon(Octicon::Alert, p.fg_danger))
-                .child(div().flex_1().child(err.clone()))
+                .child(div().flex_1().min_w_0().child(crate::refused::why(err)))
+                .children(crate::refused::use_gh(self.account, err, None, cx))
         });
 
         let created_banner = self.last_created.map(|num| {
@@ -1524,7 +1525,8 @@ impl Render for NewPullPage {
                 .border_color(color(p.border_danger_muted))
                 .bg(color(p.bg_danger_muted))
                 .child(octicon(Octicon::Alert, p.fg_danger))
-                .child(div().flex_1().child(err.clone()))
+                .child(div().flex_1().min_w_0().child(crate::refused::why(err)))
+                .children(crate::refused::use_gh(self.account, err, None, cx))
         });
 
         let picker_overlay = self.picker.as_ref().map(|(kind, picker)| {

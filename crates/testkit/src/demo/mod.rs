@@ -4,6 +4,7 @@ mod data;
 mod lists;
 mod profile;
 mod projects;
+mod walled;
 
 pub use data::now_iso;
 
@@ -110,6 +111,9 @@ pub fn start_on(port: u16) -> FakeGitHub {
 pub fn install(gh: &FakeGitHub) {
     gh.add_user_with_token(1, "mona-dev", "demo-1");
     gh.add_user_with_token(2, "sam-work", "demo-2");
+    // The same people through GitHub's own `gh`.
+    gh.add_user_with_token(1, "mona-dev", "fake-gh-mona-dev");
+    gh.add_user_with_token(2, "sam-work", "fake-gh-sam-work");
     let state = Arc::new(Mutex::new(data::build_state()));
     gh.on_any(move |rec| handle_request(&state, rec));
 }
@@ -133,6 +137,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
     let (base, query) = rec.path.split_once('?').unwrap_or((&rec.path, ""));
     let segs: Vec<&str> = base.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
 
+    if let Some(refusal) = walled::refuse(rec, &segs, query) {
+        return Some(refusal);
+    }
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
         return Some(answer);
     }
@@ -324,8 +331,6 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("POST", ["repos", owner, name, "pulls", "comments", cid, "reactions"]) => {
             post_comment_reaction(&mut st, &format!("{owner}/{name}"), cid.parse().ok()?, true, &user, &rec.body)
         }
-        // An organization that hasn't approved Oxel, in GitHub's words.
-        (_, ["repos", "walled", ..]) => Some((403, json!({"message": WALLED}))),
         // To see how an update is offered.
         ("GET", ["repos", "froziiik", "Oxel", "releases", "latest"]) => {
             std::env::var("OXEL_DEMO_UPDATE").ok().map(|version| {
@@ -364,7 +369,7 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
                 && (!want_issue || !is_pr)
                 && (!want_open || state == "open")
                 && (!want_closed || state == "closed")
-                && want_repo.is_none_or(|r| r.eq_ignore_ascii_case(repo))
+                && want_repo.map_or(repo != walled::REPO, |r| r.eq_ignore_ascii_case(repo))
                 && terms.iter().all(|t| title.contains(t) || body.contains(t))
         })
         .map(|(_, d)| d.issue.clone())
@@ -382,22 +387,10 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
     json!({"total_count": items.len(), "incomplete_results": false, "items": items})
 }
 
-const WALLED: &str = "Although you appear to have the correct authorization credentials, the `walled` organization \
-                      has enabled OAuth App access restrictions, meaning that data access to third-parties is limited. \
-                      For more information on these restrictions, including how to enable this app, visit \
-                      https://docs.github.com/articles/restricting-access-to-your-organization-s-data/";
-
 fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
     let req: Value = serde_json::from_str(body).ok()?;
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
-
-    if vars.get("owner").and_then(Value::as_str) == Some("walled") {
-        return Some((
-            200,
-            json!({"data": {"repository": null}, "errors": [{"type": "FORBIDDEN", "message": WALLED}]}),
-        ));
-    }
 
     if let Some(answer) = lists::handle_graphql(st, query, &vars) {
         return Some((200, answer));

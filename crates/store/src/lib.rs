@@ -275,6 +275,11 @@ impl Store {
             .execute(params![key, serde_json::to_string(value)?])?;
         Ok(())
     }
+
+    pub fn forget_setting(&self, key: &str) -> Result<()> {
+        self.writer().execute("DELETE FROM setting WHERE key = ?1", [key])?;
+        Ok(())
+    }
 }
 
 fn next_prefix(prefix: &str) -> Option<String> {

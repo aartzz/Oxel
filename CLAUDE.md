@@ -60,7 +60,8 @@ Zed's GPL crates may be reused with credit.
   older call is used. `vault.rs` does that, and signing in again makes the item anew.
 - `spikes/login_check.py` is a working example of the flow. Never print tokens.
 - Not seen yet: what an organization that blocks Oxel answers, for reading or
-  commenting. Planned fallback: the user's `gh` login.
+  commenting. The user's `gh` login gets around it: `crates/gh`,
+  tested with `crates/gh/tests/fake_gh.sh`.
 
 ## This machine
 

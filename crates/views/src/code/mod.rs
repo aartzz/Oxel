@@ -171,9 +171,9 @@ pub fn state_box(
             .justify_center()
             .p(px(24.))
             .child(if offline {
-                refused::failed("You're offline. Nothing saved for this page yet.", Octicon::CloudOffline, cx)
+                refused::failed(account, "You're offline. Nothing saved for this page yet.", Octicon::CloudOffline, cx)
             } else {
-                refused::failed(error, Octicon::Alert, cx)
+                refused::failed(account, error, Octicon::Alert, cx)
             })
             .child(Button::new("retry-page").small().label("Try again").on_click(move |_, _, cx| on_retry(cx)))
             .into_any_element();
