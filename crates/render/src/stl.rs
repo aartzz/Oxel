@@ -54,6 +54,14 @@ pub fn draw(source: &str, color: u32) -> Result<Model, String> {
     Ok(Model { pixels, width: WIDTH as u32, height: HEIGHT as u32, size })
 }
 
+/// Width, depth and height of the object in its own units.
+pub fn size(source: &str) -> Result<[f32; 3], String> {
+    if source.len() > LONGEST {
+        return Err("it is too long".into());
+    }
+    normalize(&mut parse(source)?)
+}
+
 /// Reads triangles from whitespace-separated ASCII STL words, ignoring normals.
 fn parse(source: &str) -> Result<Vec<Tri>, String> {
     let mut words = source.split_whitespace();

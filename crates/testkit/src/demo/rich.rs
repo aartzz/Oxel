@@ -247,6 +247,20 @@ pub(crate) fn launch_plan(user: &Value, other: &Value) -> IssueData {
 
 const CLIP_PLACEHOLDER: &str = "https://clip.invalid/clip.mp4";
 const PIC_PLACEHOLDER: &str = "https://pic.invalid/site.png";
+const BADGE_PLACEHOLDER: &str = "https://pic.invalid/badge.svg";
+const BEACON_PLACEHOLDER: &str = "https://pic.invalid/beacon.gif";
+
+const BADGE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="20" viewBox="0 0 90 20">
+  <clipPath id="r"><rect width="90" height="20" rx="3" fill="#fff"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="37" height="20" fill="#555"/>
+    <rect x="37" width="53" height="20" fill="#4c1"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+    <text x="18.5" y="14">build</text>
+    <text x="63.5" y="14">passing</text>
+  </g>
+</svg>"##;
 
 /// A 32x32 `#0969da` PNG served alongside `clip.mp4` for the landing site issue.
 const SITE_PNG: &[u8] = &[
@@ -446,6 +460,8 @@ https://clip.invalid/clip.mp4
 
 Reference swatch of the pad marker: ![Pad marker](https://pic.invalid/site.png)
 
+![Build status](https://pic.invalid/badge.svg) ![Beacon](https://pic.invalid/beacon.gif)
+
 [^1]: Surveyed from the north ridge benchmark in April.
 [^wind]: Measured at 10 m above ground level; gusts above 12 m/s hold the launch.
 "##;
@@ -475,12 +491,18 @@ pub(crate) fn landing_site(user: &Value) -> IssueData {
     }
 }
 
-/// Uploads the demo video and picture into the fake server and puts their real addresses into issue 10.
+/// Uploads the demo video and pictures into the fake server and puts their real addresses into issue 10.
 pub(crate) fn attach_media(gh: &FakeGitHub, state: &mut DemoState) {
     let clip = gh.add_asset("clip.mp4", include_bytes!("clip.mp4").to_vec());
     let pic = gh.add_asset("site.png", SITE_PNG.to_vec());
+    let badge = gh.add_asset("badge.svg", BADGE_SVG.as_bytes().to_vec());
+    let beacon = gh.add_asset("beacon.gif", include_bytes!("beacon.gif").to_vec());
     if let Some(d) = state.issues.get_mut(&("acme/website".into(), 10)) {
-        let body = SITE.replace(CLIP_PLACEHOLDER, &clip).replace(PIC_PLACEHOLDER, &pic);
+        let body = SITE
+            .replace(CLIP_PLACEHOLDER, &clip)
+            .replace(PIC_PLACEHOLDER, &pic)
+            .replace(BADGE_PLACEHOLDER, &badge)
+            .replace(BEACON_PLACEHOLDER, &beacon);
         d.issue["body_html"] = json!(to_html(&body));
         d.issue["body"] = json!(body);
     }
@@ -508,8 +530,12 @@ mod tests {
 
         let clip_url = format!("{}/user-attachments/assets/demo-1/clip.mp4", gh.url());
         let pic_url = format!("{}/user-attachments/assets/demo-2/site.png", gh.url());
+        let badge_url = format!("{}/user-attachments/assets/demo-3/badge.svg", gh.url());
+        let beacon_url = format!("{}/user-attachments/assets/demo-4/beacon.gif", gh.url());
         assert!(body.contains(&clip_url));
         assert!(body.contains(&pic_url));
+        assert!(body.contains(&badge_url));
+        assert!(body.contains(&beacon_url));
 
         let ordered = [
             "<code>#0969da</code>",
@@ -525,6 +551,8 @@ mod tests {
                 "<details open class=\"details-reset border rounded-2\"><summary>clip.mp4</summary><video src=\"{clip_url}\" controls muted class=\"d-block rounded-bottom-2\"></video></details>"
             ),
             &format!("<img src=\"{pic_url}\" alt=\"Pad marker\""),
+            &format!("<img src=\"{badge_url}\" alt=\"Build status\""),
+            &format!("<img src=\"{beacon_url}\" alt=\"Beacon\""),
             "<section data-footnotes class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\">Footnotes</h2><ol><li id=\"user-content-fn-1-abc\"><p>",
         ];
         let mut last = 0;
@@ -545,5 +573,14 @@ mod tests {
         let mut pic_resp = a.get(&pic_url).call().unwrap();
         assert_eq!(pic_resp.status(), 200);
         assert_eq!(&pic_resp.body_mut().read_to_vec().unwrap()[..4], b"\x89PNG");
+
+        let mut badge_resp = a.get(&badge_url).call().unwrap();
+        assert_eq!(badge_resp.status(), 200);
+        let badge_body = badge_resp.body_mut().read_to_string().unwrap();
+        assert!(badge_body.starts_with("<svg") && badge_body.contains("passing"));
+
+        let mut beacon_resp = a.get(&beacon_url).call().unwrap();
+        assert_eq!(beacon_resp.status(), 200);
+        assert_eq!(&beacon_resp.body_mut().read_to_vec().unwrap()[..6], b"GIF89a");
     }
 }

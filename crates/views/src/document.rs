@@ -6,7 +6,7 @@ use gpui_kit::{prelude::*, *};
 use render::html::Block;
 use ui::{Scrollbar, TextBetween, keep_selection};
 
-use crate::content::{Draw, Fold, OnFold, text_between};
+use crate::content::{Draw, Fold, OnFold, OnJump, text_between};
 
 pub struct Document {
     account: u64,
@@ -54,7 +54,17 @@ impl Document {
             });
         });
         let width = (f32::from(window.viewport_size().width) - 80.).clamp(320., 948.);
-        let mut draw = Draw::new(self.account, 1, &self.folds, on_fold, width).document().at(i, i as u64);
+        let view = cx.weak_entity();
+        let on_jump: OnJump = Rc::new(move |place, cx| {
+            let _ = view.update(cx, |this, cx| {
+                let Some(block) = render::html::place_of(&this.blocks, place) else { return };
+                let row = block;
+                this.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+                cx.notify();
+            });
+        });
+        let mut draw =
+            Draw::new(self.account, 1, &self.folds, on_fold, width).document().jumps(on_jump).at(i, i as u64);
         let column = div().w_full().max_w(px(1012.)).mx_auto().px(px(32.)).flex().flex_col();
         let block = draw.block(block, Some(window), cx);
         div()

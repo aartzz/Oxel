@@ -35,7 +35,7 @@ use crate::{
     bits::{
         author, folder_tint, gutter, hstack, leads_to, page_column, page_room, page_row, row_height, strong, vstack,
     },
-    content::{Draw, Fold, OnFold, text_between},
+    content::{Draw, Fold, OnFold, OnJump, text_between},
     hub, refused,
     repos::{Making, setup},
 };
@@ -1468,7 +1468,19 @@ impl CodePage {
                 });
                 let side = gutter(window);
                 let room = self.room(window) - 2. - 2. * f32::from(side);
-                let mut draw = Draw::new(account, 2, &self.folds, on_fold, room).document().at(b, b as u64);
+                let view = cx.weak_entity();
+                let on_jump: OnJump = Rc::new(move |place, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        let Some(block) = render::html::place_of(&this.readme_blocks, place) else { return };
+                        let Some(row) = this.rows.iter().position(|row| *row == BrowseRow::ReadmeBlock(block)) else {
+                            return;
+                        };
+                        this.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+                        cx.notify();
+                    });
+                });
+                let mut draw =
+                    Draw::new(account, 2, &self.folds, on_fold, room).document().jumps(on_jump).at(b, b as u64);
                 // A heading brings its own room above it.
                 let above = if matches!(block, Block::Heading { .. }) { px(8.) } else { px(0.) };
                 div()
