@@ -150,6 +150,8 @@ impl ThreadPage {
         let url = post.url.clone();
         let when = div()
             .id("when")
+            .role(Role::Button)
+            .aria_label("Copy link")
             .text_color(color(p.fg_muted))
             .cursor_pointer()
             .hover(|s| s.text_color(color(p.fg_link)))
@@ -574,6 +576,8 @@ impl ThreadPage {
                     .child(
                         div()
                             .id("commit")
+                            .role(Role::Link)
+                            .aria_label(title.clone())
                             .ml(px(8.))
                             .flex_1()
                             .min_w_0()
@@ -638,6 +642,8 @@ impl ThreadPage {
                     .child(
                         div()
                             .id("place")
+                            .role(Role::Link)
+                            .aria_label(place.clone())
                             .flex_1()
                             .min_w_0()
                             .truncate()

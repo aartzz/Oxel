@@ -184,6 +184,8 @@ impl<'a> Draw<'a> {
         let link = image.link.clone().unwrap_or_else(|| image.src.clone());
         div()
             .id(("image", id))
+            .role(Role::Link)
+            .aria_label(if image.alt.is_empty() { "Image".into() } else { image.alt.clone() })
             .max_w_full()
             .cursor_pointer()
             .on_click(move |e, _, cx| open_link(account, &link, e.modifiers().platform, cx))

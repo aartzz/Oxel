@@ -165,6 +165,9 @@ impl LocalPage {
 
             vstack(4.)
                 .id(("rebase-step", i))
+                .role(Role::ListItem)
+                .aria_label(format!("{act_label} {short}: {}", step.subject))
+                .aria_selected(active)
                 .px(px(12.))
                 .py(px(6.))
                 .border_b_1()

@@ -786,6 +786,9 @@ impl LocalPage {
                 list_col = list_col.child(
                     vstack(4.)
                         .id(("stash-row", idx))
+                        .role(Role::ListItem)
+                        .aria_label(format!("Stash {idx}: {}", s.message))
+                        .aria_selected(active)
                         .px(px(12.))
                         .py(px(8.))
                         .border_b_1()
