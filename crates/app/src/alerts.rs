@@ -18,7 +18,8 @@ struct Alerts {
     waiting: HashMap<(u64, String), (Thread, &'static str)>,
 }
 
-struct Shared(Entity<Alerts>);
+/// Keeps the watcher alive.
+struct Shared(#[expect(dead_code)] Entity<Alerts>);
 impl Global for Shared {}
 
 /// Starts watching the inbox. `open` runs when an alert is clicked.

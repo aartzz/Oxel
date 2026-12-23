@@ -131,13 +131,18 @@ fn polling_without_news_is_free_and_silent() {
     let polls: Vec<_> = world.github.requests().into_iter().filter(|r| r.path.starts_with("/notifications")).collect();
     assert_eq!(polls[0].status, 200);
     assert!(polls[1..].iter().all(|r| r.status == 304));
+    // The unread pull request is fetched ahead, once.
+    until("everything ahead", || world.count("GET", "/repos/o/r/issues/1/timeline") == 1);
+    std::thread::sleep(Duration::from_millis(50));
     let changes = store.changes();
     let seen = world.count("GET", "/notifications");
     until("another poll", || world.count("GET", "/notifications") > seen + 1);
     while let Ok(change) = changes.try_recv() {
         assert_eq!(change, Change::Status(1));
     }
-    assert_eq!(world.count("POST", "/graphql"), 1, "an unreadable pull request is asked for once");
+    assert_eq!(world.count("GET", "/repos/o/r/issues/1/timeline"), 1);
+    let looked_up = world.github.requests().iter().filter(|r| r.body.contains("issueOrPullRequest")).count();
+    assert_eq!(looked_up, 1, "an unreadable pull request is asked for once");
     drop(engine);
 }
 
