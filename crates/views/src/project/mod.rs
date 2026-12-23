@@ -1,0 +1,667 @@
+//! GitHub Projects (v2): project lists and the project page with its table view.
+
+mod cells;
+mod list;
+mod model;
+mod table;
+
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
+
+use github::projects::{Item, ItemsAnswer, Project, ProjectAnswer, View};
+use gpui_kit::{prelude::*, *};
+use store::Change;
+use sync::{PageState, Priority, Want, projects as wants};
+use ui::{
+    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Spinner, Tooltip, color, octicon,
+};
+
+use crate::{
+    Page, Route, SettingsChanged,
+    bits::{counter, grouped, gutter, heading, hstack, icon_button, tag, vstack},
+    hub,
+    sign_in::SignInAgain,
+    terms,
+};
+use table::{TableData, layout_icon};
+
+pub use list::ProjectList;
+
+gpui_kit::actions!(project, [Next, Previous, Left, Right, Open, OpenBackground, FocusFilter, LeaveFilter, Refresh]);
+
+pub fn bind_keys(cx: &mut App) {
+    let nav = Some("Project && !Input");
+    let page = Some("Project");
+    cx.bind_keys([
+        KeyBinding::new("down", Next, nav),
+        KeyBinding::new("j", Next, nav),
+        KeyBinding::new("up", Previous, nav),
+        KeyBinding::new("k", Previous, nav),
+        KeyBinding::new("left", Left, nav),
+        KeyBinding::new("h", Left, nav),
+        KeyBinding::new("right", Right, nav),
+        KeyBinding::new("l", Right, nav),
+        KeyBinding::new("enter", Open, nav),
+        KeyBinding::new("cmd-enter", OpenBackground, nav),
+        KeyBinding::new("cmd-f", FocusFilter, page),
+        KeyBinding::new("/", FocusFilter, nav),
+        KeyBinding::new("escape", LeaveFilter, Some("Project > Input")),
+        KeyBinding::new("cmd-r", Refresh, page),
+    ]);
+}
+
+/// Saved answers younger than this are shown without asking again.
+const FRESH: u64 = 30;
+/// Cap at 20 pages (2,000 items).
+const MAX_ITEM_PAGES: usize = 20;
+
+/// True when the account lacks the `project` scope or GitHub reported an insufficient scope error.
+pub(super) fn needs_project_scope(account: u64, state: &PageState, cx: &App) -> bool {
+    state.needs_scope || hub(cx).read(cx).engine.has_scope(account, "project") == Some(false)
+}
+
+/// Shown in place of a project or project list when the account needs the `project` scope.
+pub(super) fn permission_box(github_url: String, cx: &App) -> AnyElement {
+    let p = cx.palette();
+    vstack(12.)
+        .items_center()
+        .max_w(px(440.))
+        .child(octicon(Octicon::Lock, p.fg_muted).size(px(24.)))
+        .child(heading("Oxel needs your permission to show projects"))
+        .child(
+            div()
+                .text_center()
+                .text_color(color(p.fg_muted))
+                .child("Sign in again and GitHub asks for it. Nothing else changes."),
+        )
+        .child(
+            hstack(8.)
+                .pt(px(4.))
+                .child(
+                    Button::new("project-sign-in-again")
+                        .primary()
+                        .label("Sign in again")
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain), cx)),
+                )
+                .child(
+                    Button::new("project-open-github")
+                        .icon(Octicon::LinkExternal)
+                        .label("Open on github.com")
+                        .on_click(move |_, _, cx| cx.open_url(&github_url)),
+                ),
+        )
+        .into_any_element()
+}
+
+pub struct ProjectPage {
+    account: u64,
+    owner: String,
+    org: bool,
+    number: u64,
+    /// The view in the address. `None` is the first one, and stays `None`: a page that changes its
+    /// own address adds a step to Back.
+    view_number: Option<u64>,
+    project: Option<Project>,
+    items: Vec<Item>,
+    items_loaded: usize,
+    capped: bool,
+    keys: HashSet<String>,
+    project_key: String,
+    first_items_key: String,
+    filter_overrides: HashMap<u64, String>,
+    filter_input: Entity<InputState>,
+    folded: HashMap<u64, HashSet<Option<String>>>,
+    scrolls: HashMap<u64, ListOffset>,
+    h_scroll: ScrollHandle,
+    tab_scroll: ScrollHandle,
+    list: ListState,
+    table: TableData,
+    selected: Option<(String, usize)>,
+    focus: FocusHandle,
+    seen: Instant,
+    stale: bool,
+}
+
+impl ProjectPage {
+    pub fn new(
+        account: u64,
+        owner: String,
+        org: bool,
+        number: u64,
+        view: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by keyword or by field"));
+        cx.subscribe_in(&filter_input, window, |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let text = input.read(cx).value().trim().to_string();
+                this.focus.clone().focus(window, cx);
+                this.apply_filter(text, cx);
+            }
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        let hub = hub(cx).clone();
+        cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
+            Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
+                this.reload(None, Some(window), cx);
+            }
+            Change::Outbox(account) if *account == this.account => this.stale = true,
+            Change::Image(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| {
+            this.list.remeasure();
+            cx.notify();
+        })
+        .detach();
+
+        let mut this = Self {
+            account,
+            owner,
+            org,
+            number,
+            view_number: view,
+            project: None,
+            items: vec![],
+            items_loaded: 0,
+            capped: false,
+            keys: HashSet::new(),
+            project_key: String::new(),
+            first_items_key: String::new(),
+            filter_overrides: HashMap::new(),
+            filter_input,
+            folded: HashMap::new(),
+            scrolls: HashMap::new(),
+            h_scroll: ScrollHandle::new(),
+            tab_scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            table: TableData::default(),
+            selected: None,
+            focus: cx.focus_handle(),
+            seen: Instant::now(),
+            stale: false,
+        };
+        this.reload(Some(FRESH), Some(window), cx);
+        this
+    }
+
+    fn github_url(&self) -> String {
+        if let Some(p) = &self.project
+            && !p.url.is_empty()
+        {
+            return p.url.clone();
+        }
+        Route::Project { owner: self.owner.clone(), org: self.org, number: self.number, view: self.view_number }.url()
+    }
+
+    fn active_view(&self) -> Option<&View> {
+        let project = self.project.as_ref()?;
+        self.view_number.and_then(|n| project.views.iter().find(|v| v.number == n)).or_else(|| project.views.first())
+    }
+
+    fn active_view_number(&self) -> u64 {
+        self.active_view().map_or(self.view_number.unwrap_or(0), |v| v.number)
+    }
+
+    fn active_filter(&self) -> String {
+        let vn = self.active_view_number();
+        if let Some(over) = self.filter_overrides.get(&vn) {
+            return over.clone();
+        }
+        self.active_view().and_then(|v| v.filter.clone()).unwrap_or_default()
+    }
+
+    fn filter_is_modified(&self) -> bool {
+        let vn = self.active_view_number();
+        let Some(over) = self.filter_overrides.get(&vn) else { return false };
+        let base = self.active_view().and_then(|v| v.filter.as_deref()).unwrap_or("");
+        over.trim() != base.trim()
+    }
+
+    fn ask(&mut self, want: Want, max_age: Option<u64>, cx: &App) {
+        let new = self.keys.insert(want.key());
+        if let Some(max_age) = max_age.or(new.then_some(FRESH)) {
+            hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+        }
+    }
+
+    fn reload(&mut self, max_age: Option<u64>, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let had_project = self.project.is_some();
+        let pwant = wants::project(&self.owner, self.number);
+        self.project_key = pwant.key();
+        self.ask(pwant.clone(), max_age, cx);
+        if let Some(answer) = hub(cx).read(cx).saved::<ProjectAnswer>(self.account, &pwant) {
+            self.project = answer.project().cloned();
+        }
+        if !had_project
+            && self.project.is_some()
+            && let Some(window) = window
+        {
+            let filter = self.active_filter();
+            self.filter_input.update(cx, |input, cx| input.set_value(filter, window, cx));
+        }
+
+        let filter = self.active_filter();
+        let (mut items, mut seen, mut cursor) = (Vec::new(), HashSet::new(), None::<String>);
+        self.items_loaded = 0;
+        self.capped = false;
+        for page in 0..MAX_ITEM_PAGES {
+            let want = wants::items(&self.owner, self.number, &filter, cursor.as_deref());
+            self.ask(want.clone(), max_age, cx);
+            if page == 0 {
+                self.first_items_key = want.key();
+            }
+            let Some(answer) = hub(cx).read(cx).saved::<ItemsAnswer>(self.account, &want) else { break };
+            self.items_loaded = page + 1;
+            let Some(page_data) = answer.items() else { break };
+            for item in page_data.nodes.iter().flatten() {
+                if !item.is_archived && seen.insert(item.id.clone()) {
+                    items.push(item.clone());
+                }
+            }
+            cursor = page_data.page_info.end_cursor.clone().filter(|_| page_data.page_info.has_next_page);
+            if cursor.is_none() {
+                break;
+            }
+            if page + 1 == MAX_ITEM_PAGES {
+                self.capped = true;
+            }
+        }
+        self.items = items;
+        self.rebuild_table(cx);
+    }
+
+    fn rebuild_table(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else {
+            self.table = TableData::default();
+            self.list.reset(0);
+            cx.notify();
+            return;
+        };
+        let vn = self.active_view_number();
+        let empty = HashSet::new();
+        let folded = self.folded.get(&vn).unwrap_or(&empty);
+        let view = self.active_view();
+        let next = TableData::build(project, view, &self.items, folded);
+
+        // Update list item count without resetting scroll position so rows don't jump as pages arrive.
+        let old_len = self.table.rows.len();
+        let new_len = next.rows.len();
+        self.table = next;
+        if old_len != new_len {
+            let keep = old_len.min(new_len);
+            self.list.splice(keep..old_len, new_len - keep);
+        }
+        // Groups and items differ in height, and a row may have changed from one to the other.
+        self.list.remeasure();
+        if let Some((id, col)) = &self.selected {
+            if self.table.row_index_of(id).is_none() {
+                self.selected = None;
+            } else if *col >= self.table.columns.len() {
+                self.selected = Some((id.clone(), self.table.columns.len().saturating_sub(1)));
+            }
+        }
+        cx.notify();
+    }
+
+    fn switch_view(&mut self, view: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.active_view_number();
+        self.view_number = view;
+        let next = self.active_view_number();
+        if current == next {
+            return;
+        }
+        self.scrolls.insert(current, self.list.logical_scroll_top());
+        self.selected = None;
+        let filter = self.active_filter();
+        self.filter_input.update(cx, |input, cx| input.set_value(filter, window, cx));
+        self.reload(None, None, cx);
+        let offset = self.scrolls.get(&next).copied().unwrap_or_default();
+        self.list.scroll_to(offset);
+        cx.notify();
+    }
+
+    fn apply_filter(&mut self, text: String, cx: &mut Context<Self>) {
+        let vn = self.active_view_number();
+        let base = self.active_view().and_then(|v| v.filter.as_deref()).unwrap_or("").trim();
+        if text.trim() == base {
+            self.filter_overrides.remove(&vn);
+        } else {
+            self.filter_overrides.insert(vn, text);
+        }
+        self.reload(None, None, cx);
+    }
+
+    fn discard_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let vn = self.active_view_number();
+        self.filter_overrides.remove(&vn);
+        let base = self.active_filter();
+        self.filter_input.update(cx, |input, cx| input.set_value(base, window, cx));
+        self.reload(None, None, cx);
+    }
+
+    pub(super) fn toggle_group(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        let vn = self.active_view_number();
+        let set = self.folded.entry(vn).or_default();
+        if !set.remove(&key) {
+            set.insert(key);
+        }
+        self.rebuild_table(cx);
+    }
+
+    // Drawing
+
+    fn head(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let p = cx.palette();
+        let side = gutter(window);
+        let title =
+            self.project.as_ref().map_or_else(|| format!("{}/#{}", self.owner, self.number), |pr| pr.title.clone());
+        let public = self.project.as_ref().is_none_or(|pr| pr.public);
+        let closed = self.project.as_ref().is_some_and(|pr| pr.closed);
+        let desc =
+            self.project.as_ref().and_then(|pr| pr.short_description.as_deref()).filter(|s| !s.trim().is_empty());
+        let url = self.github_url();
+
+        let row1 = hstack(8.)
+            .w_full()
+            .px(side)
+            .pt(px(16.))
+            .child(octicon(if public { Octicon::Globe } else { Octicon::Lock }, p.fg_muted))
+            .child(div().min_w_0().truncate().child(heading(title)))
+            .when(closed, |d| d.child(tag("Closed", p.fg_done, p.border_done_emphasis)))
+            .child(div().flex_1())
+            .child(
+                icon_button("open-project-github", Octicon::LinkExternal, "Open on github.com", p)
+                    .tooltip(|window, cx| Tooltip::new("Open on github.com").build(window, cx))
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+
+        let desc_row = desc.map(|d| {
+            div()
+                .w_full()
+                .px(side)
+                .pt(px(4.))
+                .text_size(px(14.))
+                .text_color(color(p.fg_muted))
+                .truncate()
+                .child(d.to_string())
+        });
+
+        let active_vn = self.active_view_number();
+        let views = self.project.as_ref().map(|pr| pr.views.as_slice()).unwrap_or(&[]);
+        let tabs = hstack(2.)
+            .id("project-view-tabs")
+            .role(Role::TabList)
+            .w_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
+            .px(side)
+            .pt(px(12.))
+            .children(views.iter().enumerate().map(|(i, v)| {
+                let on = v.number == active_vn;
+                let vn = v.number;
+                let icon = layout_icon(&v.layout);
+                hstack(8.)
+                    .id(("view-tab", i))
+                    .role(Role::Tab)
+                    .aria_label(v.name.clone())
+                    .aria_selected(on)
+                    .flex_none()
+                    .h(px(37.))
+                    .px(px(16.))
+                    .py(px(8.))
+                    .rounded_t(px(6.))
+                    .cursor_pointer()
+                    .text_color(color(if on { p.fg_default } else { p.fg_muted }))
+                    .when(on, |d| {
+                        d.bg(color(p.bg_default))
+                            .border_t_1()
+                            .border_x_1()
+                            .border_color(color(p.border_default))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!on, |d| d.hover(|s| s.bg(color(p.control_transparent_bg_hover))))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.active_view_number() != vn {
+                            this.switch_view(Some(vn), window, cx);
+                        }
+                    }))
+                    .child(octicon(icon, p.fg_muted))
+                    .child(v.name.clone())
+            }));
+
+        // Draw the bottom border as an absolute first child so the active tab covers it seamlessly.
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .bg(color(p.bg_muted))
+            .child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(color(p.border_default)))
+            .child(vstack(0.).w_full().child(row1).children(desc_row).child(tabs))
+    }
+
+    fn filter_row(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let p = cx.palette();
+        let side = gutter(window);
+        let text = self.filter_input.read(cx).value();
+        let focused = self.filter_input.focus_handle(cx).is_focused(window);
+        let count_badge = counter(grouped(self.table.item_count as u64), p);
+
+        let field: AnyElement = if text.is_empty() || focused {
+            Input::new(&self.filter_input)
+                .aria_label("Filter items")
+                .prefix(octicon(Octicon::Filter, p.fg_muted))
+                .suffix(count_badge)
+                .into_any_element()
+        } else {
+            let blue = HighlightStyle {
+                color: Some(color(p.fg_accent)),
+                background_color: Some(color(p.bg_accent_muted)),
+                ..Default::default()
+            };
+            let marks: Vec<_> = terms::colored(&text).into_iter().map(|at| (at, blue)).collect();
+            let input = self.filter_input.clone();
+            hstack(8.)
+                .id("project-filter-text")
+                .role(Role::TextInput)
+                .aria_label("Filter items")
+                .w_full()
+                .h(px(32.))
+                .px(px(11.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(p.border_default))
+                .bg(color(p.bg_default))
+                .cursor_text()
+                .on_click(move |_, window, cx| input.update(cx, |input, cx| input.focus(window, cx)))
+                .child(octicon(Octicon::Filter, p.fg_muted))
+                .child(div().flex_1().min_w_0().truncate().child(StyledText::new(text).with_highlights(marks)))
+                .child(count_badge)
+                .into_any_element()
+        };
+
+        let discard = self.filter_is_modified().then(|| {
+            Button::new("discard-filter")
+                .label("Discard")
+                .on_click(cx.listener(|this, _, window, cx| this.discard_filter(window, cx)))
+        });
+
+        let capped_note = self.capped.then(|| {
+            div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child("Showing the first 2,000 items")
+        });
+
+        hstack(8.)
+            .flex_none()
+            .w_full()
+            .px(side)
+            .py(px(10.))
+            .border_b_1()
+            .border_color(color(p.border_muted))
+            .child(div().flex_1().min_w_0().child(field))
+            .children(discard)
+            .children(capped_note)
+    }
+
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let center = |inner: AnyElement| {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(32.))
+                .child(inner)
+                .into_any_element()
+        };
+
+        if self.project.is_none() {
+            let state = hub(cx).read(cx).engine.page_state(self.account, &self.project_key);
+            if needs_project_scope(self.account, &state, cx) {
+                return center(permission_box(self.github_url(), cx));
+            }
+            if let Some(error) = state.error {
+                let again = Button::new("project-try-again").small().label("Try again");
+                return center(
+                    vstack(10.)
+                        .items_center()
+                        .child(crate::refused::failed(&error, Octicon::Alert, cx))
+                        .child(again.on_click(cx.listener(|this, _, _, cx| this.reload(Some(0), None, cx))))
+                        .into_any_element(),
+                );
+            }
+            if state.loading {
+                return center(Spinner::new().into_any_element());
+            }
+            return center(
+                vstack(4.)
+                    .items_center()
+                    .child(heading("Project not found"))
+                    .child(
+                        div()
+                            .text_color(color(p.fg_muted))
+                            .child("This project doesn't exist or you don't have access."),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if self.items.is_empty() {
+            let state = hub(cx).read(cx).engine.page_state(self.account, &self.first_items_key);
+            if needs_project_scope(self.account, &state, cx) {
+                return center(permission_box(self.github_url(), cx));
+            }
+            if let Some(error) = state.error {
+                let again = Button::new("items-try-again").small().label("Try again");
+                return center(
+                    vstack(10.)
+                        .items_center()
+                        .child(crate::refused::failed(&error, Octicon::Alert, cx))
+                        .child(again.on_click(cx.listener(|this, _, _, cx| this.reload(Some(0), None, cx))))
+                        .into_any_element(),
+                );
+            }
+            if self.items_loaded == 0 || state.loading {
+                return center(Spinner::new().into_any_element());
+            }
+            let msg = if self.active_filter().trim().is_empty() {
+                "No items in this project yet."
+            } else {
+                "No items match this filter."
+            };
+            return center(div().text_color(color(p.fg_muted)).child(msg).into_any_element());
+        }
+
+        let layout = self.active_view().map_or("TABLE_LAYOUT", |v| v.layout.as_str());
+        match layout {
+            "BOARD_LAYOUT" => self.render_table(window, cx),
+            "ROADMAP_LAYOUT" => self.render_table(window, cx),
+            _ => self.render_table(window, cx),
+        }
+    }
+}
+
+impl Focusable for ProjectPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for ProjectPage {
+    fn route(&self) -> Option<Route> {
+        Some(Route::Project { owner: self.owner.clone(), org: self.org, number: self.number, view: self.view_number })
+    }
+
+    fn go(&mut self, route: &Route, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Route::Project { owner, org, number, view } = route else { return false };
+        if !owner.eq_ignore_ascii_case(&self.owner) || *org != self.org || *number != self.number {
+            return false;
+        }
+        self.switch_view(*view, window, cx);
+        true
+    }
+
+    fn title(&self, _: &App) -> SharedString {
+        match &self.project {
+            Some(p) if !p.title.is_empty() => p.title.clone().into(),
+            _ => format!("{}/#{}", self.owner, self.number).into(),
+        }
+    }
+
+    fn heading(&self, _: &App) -> SharedString {
+        match &self.project {
+            Some(p) if !p.title.is_empty() => p.title.clone().into(),
+            _ => format!("#{}", self.number).into(),
+        }
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        (Octicon::Project, cx.palette().fg_muted)
+    }
+}
+
+impl Render for ProjectPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let away = self.seen.elapsed() > Duration::from_secs(FRESH);
+        self.seen = Instant::now();
+        if std::mem::take(&mut self.stale) || away {
+            cx.defer_in(window, |this, _, cx| this.reload(Some(FRESH), None, cx));
+        }
+        let p = cx.palette();
+        div()
+            .id("project-page")
+            .key_context("Project")
+            .track_focus(&self.focus)
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .bg(color(p.bg_default))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step_row(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step_row(-1, cx)))
+            .on_action(cx.listener(|this, _: &Left, _, cx| this.step_col(-1, cx)))
+            .on_action(cx.listener(|this, _: &Right, _, cx| this.step_col(1, cx)))
+            .on_action(cx.listener(|this, _: &Open, _, cx| this.open_selected(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenBackground, _, cx| this.open_selected(true, cx)))
+            .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
+                this.filter_input.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &LeaveFilter, window, cx| {
+                this.focus.clone().focus(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(Some(0), None, cx)))
+            .child(self.head(window, cx))
+            .when(self.project.is_some(), |d| d.child(self.filter_row(window, cx)))
+            .child(self.body(window, cx))
+    }
+}

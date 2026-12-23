@@ -15,6 +15,7 @@ mod page;
 mod patch;
 mod picker;
 mod profile;
+mod project;
 mod query;
 mod refused;
 mod repo_list;
@@ -39,6 +40,7 @@ pub use local::{ClonesPage, LocalPage};
 pub use nav::page_nav;
 pub use page::{AnyPage, Page};
 pub use profile::ProfilePage;
+pub use project::{ProjectList, ProjectPage};
 pub use repo_list::RepoList;
 pub use route::{MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section};
 pub use search::SearchView;
@@ -58,6 +60,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     local::bind_keys(cx);
     picker::bind_keys(cx);
     profile::bind_keys(cx);
+    project::bind_keys(cx);
     home::bind_keys(cx);
     settings_page::bind_keys(cx);
 }

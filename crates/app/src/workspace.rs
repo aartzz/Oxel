@@ -18,8 +18,8 @@ use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage,
     ComparePage, HomePage, How, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ProfilePage,
-    ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain,
-    SignInView, SignedIn, TagsPage, ThreadPage, hub, page_nav,
+    ProjectList, ProjectPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged,
+    SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, ThreadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -437,8 +437,10 @@ impl Workspace {
             this.sign_in = None;
             // The new sign-in may see more of a profile. Other pages can hold unsent words, so
             // they stay, and ask GitHub again the next time they look.
-            let profile = |t: &&mut Tab| matches!(t.place.route, Route::Profile { .. });
-            for tab in this.tabs.iter_mut().filter(profile).filter(|t| t.place.account == account) {
+            let rebuild = |t: &&mut Tab| {
+                matches!(t.place.route, Route::Profile { .. } | Route::Projects { .. } | Route::Project { .. })
+            };
+            for tab in this.tabs.iter_mut().filter(rebuild).filter(|t| t.place.account == account) {
                 (tab.page, tab._observe) = (None, None);
             }
             // Signed in again from one of its pages: go on there.
@@ -559,6 +561,14 @@ impl Workspace {
             }
             Route::Run { repo, id, attempt, job } => {
                 wrap(cx.new(|cx| RunPage::new(place.account, repo.clone(), *id, *attempt, *job, window, cx)), cx)
+            }
+            Route::Projects { repo, closed, words } => {
+                let (repo, closed, words) = (repo.clone(), *closed, words.clone());
+                wrap(cx.new(|cx| ProjectList::new_repo(place.account, repo, closed, words, window, cx)), cx)
+            }
+            Route::Project { owner, org, number, view } => {
+                let (owner, org, number, view) = (owner.clone(), *org, *number, *view);
+                wrap(cx.new(|cx| ProjectPage::new(place.account, owner, org, number, view, window, cx)), cx)
             }
             Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
             Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),

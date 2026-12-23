@@ -73,6 +73,10 @@ fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
     items.push(item(Octicon::GitPullRequest, "Pull requests", pulls, Section::Pulls, Route::list_of(repo, true)));
     let actions = Route::Actions { repo: repo.into(), workflow: String::new(), query: String::new() };
     items.push(item(Octicon::Play, "Actions", None, Section::Actions, actions));
+    if head.as_ref().is_none_or(|h| h.has_projects_enabled) {
+        let projects = Route::Projects { repo: repo.into(), closed: false, words: String::new() };
+        items.push(item(Octicon::Table, "Projects", None, Section::Projects, projects));
+    }
     items
 }
 
@@ -83,9 +87,6 @@ fn elsewhere(account: u64, repo: &str, cx: &App) -> AnyElement {
     let mut links = vec![];
     if has(|h| h.has_discussions_enabled) {
         links.push((Octicon::CommentDiscussion, "Discussions", "discussions"));
-    }
-    if has(|h| h.has_projects_enabled) {
-        links.push((Octicon::Table, "Projects", "projects"));
     }
     if has(|h| h.has_wiki_enabled) {
         links.push((Octicon::Book, "Wiki", "wiki"));
@@ -125,6 +126,7 @@ fn profile_items(account: u64, login: &str, at: ProfileTab, cx: &App) -> Vec<Ite
     let mut items = vec![
         item(Octicon::Book, "Overview", None, ProfileTab::Overview),
         item(Octicon::Repo, "Repositories", repos, ProfileTab::Repositories),
+        item(Octicon::Table, "Projects", None, ProfileTab::Projects),
     ];
     if profile.is_some_and(|p| p.is_org()) {
         let people = profile.map(|p| p.members_with_role.total_count);

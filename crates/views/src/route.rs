@@ -90,6 +90,17 @@ pub enum Route {
         attempt: Option<u64>,
         job: Option<u64>,
     },
+    Projects {
+        repo: String,
+        closed: bool,
+        words: String,
+    },
+    Project {
+        owner: String,
+        org: bool,
+        number: u64,
+        view: Option<u64>,
+    },
     Clones,
     Local {
         path: PathBuf,
@@ -102,6 +113,7 @@ pub enum ProfileTab {
     #[default]
     Overview,
     Repositories,
+    Projects,
     Stars,
     Followers,
     Following,
@@ -115,6 +127,7 @@ impl ProfileTab {
         match self {
             Self::Overview => "",
             Self::Repositories => "repositories",
+            Self::Projects => "projects",
             Self::Stars => "stars",
             Self::Followers => "followers",
             Self::Following => "following",
@@ -123,7 +136,7 @@ impl ProfileTab {
     }
 
     fn from_name(name: &str) -> Self {
-        let all = [Self::Repositories, Self::Stars, Self::Followers, Self::Following, Self::People];
+        let all = [Self::Repositories, Self::Projects, Self::Stars, Self::Followers, Self::Following, Self::People];
         all.into_iter().find(|t| t.name() == name).unwrap_or_default()
     }
 }
@@ -168,6 +181,7 @@ pub enum Section {
     Issues,
     Pulls,
     Actions,
+    Projects,
 }
 
 /// First path segments reserved by github.com (not repository owners).
@@ -375,6 +389,23 @@ impl Route {
             Self::Run { repo, id, job: Some(job), .. } => format!("{at}/{repo}/actions/runs/{id}/job/{job}"),
             Self::Run { repo, id, attempt: Some(n), .. } => format!("{at}/{repo}/actions/runs/{id}/attempts/{n}"),
             Self::Run { repo, id, .. } => format!("{at}/{repo}/actions/runs/{id}"),
+            Self::Projects { repo, closed, words } => {
+                let words = words.trim();
+                if !closed && words.is_empty() {
+                    format!("{at}/{repo}/projects")
+                } else {
+                    let state = if *closed { "is:closed" } else { "is:open" };
+                    let q = if words.is_empty() { state.to_string() } else { format!("{state} {words}") };
+                    format!("{at}/{repo}/projects?query={}", encode(&q))
+                }
+            }
+            Self::Project { owner, org, number, view } => {
+                let kind = if *org { "orgs" } else { "users" };
+                match view {
+                    Some(v) => format!("{at}/{kind}/{owner}/projects/{number}/views/{v}"),
+                    None => format!("{at}/{kind}/{owner}/projects/{number}"),
+                }
+            }
             Self::Clones | Self::Local { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
@@ -388,6 +419,7 @@ impl Route {
             Self::Pulls(query) => (single_repo(query)?, Section::Pulls),
             Self::Issues(query) => (single_repo(query)?, Section::Issues),
             Self::Actions { repo, .. } | Self::Run { repo, .. } => (repo.clone(), Section::Actions),
+            Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Repo(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
                 (repo.clone(), Section::Code)
             }
@@ -425,6 +457,10 @@ impl Route {
             (Self::Pull { repo, number, .. }, Self::Pull { repo: other, number: n, .. }) => {
                 (repo, number) == (other, n)
             }
+            (
+                Self::Project { owner, org, number, .. },
+                Self::Project { owner: other_owner, org: other_org, number: other_number, .. },
+            ) => (owner, org, number) == (other_owner, other_org, other_number),
             _ => self == other,
         }
     }
@@ -451,8 +487,15 @@ impl Route {
             [] | ["dashboard"] => Some(Self::Home),
             ["notifications"] => Some(Self::Inbox),
             ["orgs", login] => Some(Self::profile(login)),
-            ["orgs", login, tab @ ("repositories" | "people")] => {
+            ["orgs", login, tab @ ("repositories" | "people" | "projects")] => {
                 Some(Self::Profile { login: login.into(), tab: ProfileTab::from_name(tab) })
+            }
+            [kind @ ("orgs" | "users"), owner, "projects", number, ref rest @ ..] => {
+                let view = match rest {
+                    ["views", v, ..] => v.parse().ok(),
+                    _ => None,
+                };
+                Some(Self::Project { owner: (*owner).into(), org: kind == "orgs", number: number.parse().ok()?, view })
             }
             ["pulls"] => Some(Self::Pulls(q.unwrap_or(MY_PULLS.into()))),
             ["issues"] => Some(Self::Issues(q.unwrap_or(MY_ISSUES.into()))),
@@ -507,6 +550,21 @@ impl Route {
                 workflow: String::new(),
                 query: param("query").unwrap_or_default(),
             }),
+            [owner, repo, "projects"] => {
+                let raw = param("query").unwrap_or_default();
+                let closed = terms::state(&raw) == Some("closed");
+                let words = terms::replace(
+                    &raw,
+                    |t| {
+                        matches!(
+                            t.to_ascii_lowercase().as_str(),
+                            "is:open" | "is:closed" | "state:open" | "state:closed"
+                        )
+                    },
+                    &[],
+                );
+                Some(Self::Projects { repo: format!("{owner}/{repo}"), closed, words })
+            }
             [owner, repo, "actions", "workflows", file] => Some(Self::Actions {
                 repo: format!("{owner}/{repo}"),
                 workflow: decode_name(file),
@@ -555,6 +613,8 @@ impl Route {
             Self::Compare { .. } => Octicon::GitCompare,
             Self::CodeSearch { .. } => Octicon::Search,
             Self::Actions { .. } | Self::Run { .. } => Octicon::Play,
+            Self::Projects { .. } => Octicon::Table,
+            Self::Project { .. } => Octicon::Project,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings => Octicon::Gear,
@@ -611,6 +671,8 @@ impl Route {
             }
             Self::Actions { repo, .. } => format!("Actions · {}", short_repo(repo)),
             Self::Run { repo, id, .. } => format!("Run {id} · {}", short_repo(repo)),
+            Self::Projects { repo, .. } => format!("Projects · {}", short_repo(repo)),
+            Self::Project { owner, number, .. } => format!("{owner}/#{number}"),
             Self::Clones => "Local repositories".into(),
             Self::Local { path } => path
                 .file_name()
@@ -632,6 +694,7 @@ mod tests {
             Route::Home,
             Route::profile("mona-dev"),
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Repositories },
+            Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Projects },
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Followers },
             Route::Profile { login: "acme".into(), tab: ProfileTab::People },
             Route::Inbox,
@@ -671,6 +734,14 @@ mod tests {
             Route::Run { repo: repo(), id: 7, attempt: None, job: Some(9) },
             Route::CodeSearch { repo: None, query: "fn main".into() },
             Route::CodeSearch { repo: Some(repo()), query: "Vec<u8>".into() },
+            Route::Projects { repo: repo(), closed: false, words: String::new() },
+            Route::Projects { repo: repo(), closed: true, words: String::new() },
+            Route::Projects { repo: repo(), closed: true, words: "launch plan".into() },
+            Route::Projects { repo: repo(), closed: false, words: "roadmap".into() },
+            Route::Project { owner: "acme".into(), org: true, number: 1, view: None },
+            Route::Project { owner: "acme".into(), org: true, number: 1, view: Some(3) },
+            Route::Project { owner: "mona-dev".into(), org: false, number: 2, view: None },
+            Route::Project { owner: "mona-dev".into(), org: false, number: 2, view: Some(5) },
         ] {
             assert_eq!(Route::from_url(&route.url()), Some(route));
         }
@@ -683,6 +754,11 @@ mod tests {
         assert_eq!(at(Route::Issue { repo: rocket(), number: 3 }), Some((rocket(), Section::Issues)));
         assert_eq!(at(Route::Pulls("repo:acme/rocket is:open".into())), Some((rocket(), Section::Pulls)));
         assert_eq!(at(Route::Tags(rocket())), Some((rocket(), Section::Code)));
+        assert_eq!(
+            at(Route::Projects { repo: rocket(), closed: false, words: String::new() }),
+            Some((rocket(), Section::Projects))
+        );
+        assert_eq!(at(Route::Project { owner: "acme".into(), org: true, number: 1, view: None }), None);
         assert_eq!(at(Route::Issues(MY_ISSUES.into())), None);
         assert_eq!(at(Route::Issues("repo:a/b repo:c/d".into())), None);
         assert_eq!(at(Route::profile("acme")), None);
@@ -749,6 +825,22 @@ mod tests {
         assert_eq!(Route::from_url("https://github.com/"), Some(Route::Home));
         let stars = Route::Profile { login: "ada".into(), tab: ProfileTab::Stars };
         assert_eq!(Route::from_url("https://github.com/ada?tab=stars&q=x"), Some(stars));
+        assert_eq!(
+            Route::from_url("https://github.com/orgs/acme/projects"),
+            Some(Route::Profile { login: "acme".into(), tab: ProfileTab::Projects })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/orgs/acme/projects/1/views/2?filterQuery=status%3ADone"),
+            Some(Route::Project { owner: "acme".into(), org: true, number: 1, view: Some(2) })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/users/mona/projects/4/settings"),
+            Some(Route::Project { owner: "mona".into(), org: false, number: 4, view: None })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/o/r/projects?query=is%3Aclosed+launch"),
+            Some(Route::Projects { repo: "o/r".into(), closed: true, words: "launch".into() })
+        );
         for url in [
             "https://example.com/o/r/pull/5",
             "https://github.com.evil.io/o/r/pull/5",
@@ -792,6 +884,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<Route>(saved).unwrap(), Route::pull("o/r", 5));
         let files = Route::Pull { repo: "o/r".into(), number: 5, tab: PullTab::Files };
         assert!(files.same_page(&Route::pull("o/r", 5)) && !files.same_page(&Route::pull("o/r", 6)));
+        let p1 = Route::Project { owner: "acme".into(), org: true, number: 1, view: Some(1) };
+        let p2 = Route::Project { owner: "acme".into(), org: true, number: 1, view: Some(2) };
+        let p3 = Route::Project { owner: "acme".into(), org: true, number: 2, view: Some(1) };
+        assert!(p1.same_page(&p2) && !p1.same_page(&p3));
     }
 
     #[test]

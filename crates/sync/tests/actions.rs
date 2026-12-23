@@ -272,3 +272,52 @@ fn watching_and_ignoring_a_repository() {
     assert_eq!(sent.iter().map(|r| &*r.method).collect::<Vec<_>>(), ["PUT", "PUT", "DELETE"]);
     assert!(sent[0].body.contains("\"subscribed\":true") && sent[1].body.contains("\"ignored\":true"));
 }
+
+fn profile_doc(following: bool, followers: Option<u64>) -> serde_json::Value {
+    let mut owner = json!({ "__typename": if followers.is_some() { "User" } else { "Organization" }, "login": "ada", "viewerIsFollowing": following });
+    if let Some(n) = followers {
+        owner["followers"] = json!({ "totalCount": n });
+    }
+    json!({ "data": { "repositoryOwner": owner } })
+}
+
+#[test]
+fn following_shows_at_once_and_reverts_when_refused() {
+    let world = World::new();
+    world.github.on_graphql("Profile", profile_doc(false, Some(10)));
+    world.load(profile::profile("ada"));
+    world.github.fail_next("PUT", "/user/following/ada", 403, &[], json!({ "message": "Missing scope" }));
+    world.engine.act(1, Action::Follow { login: "ada".into(), on: true }).unwrap();
+    let read = || {
+        let doc = world.store.page_as::<serde_json::Value>(1, &profile::profile("ada").key()).unwrap().unwrap();
+        let owner = &doc["repositoryOwner"];
+        (owner["viewerIsFollowing"].as_bool().unwrap(), owner["followers"]["totalCount"].as_u64().unwrap())
+    };
+    assert_eq!(read(), (true, 11));
+    until("follow to revert", || read() == (false, 10));
+    assert_eq!(world.count("PUT", "/user/following/ada"), 1);
+}
+
+#[test]
+fn following_and_unfollowing_people_and_orgs() {
+    let world = World::new();
+    world.github.on_graphql("Profile", profile_doc(true, Some(10)));
+    world.load(profile::profile("ada"));
+    world.github.on_write("PUT", "/user/following/ada", 204, json!({}));
+    world.github.fail_next("DELETE", "/user/following/ada", 404, &[], json!({}));
+    world.engine.act(1, Action::Follow { login: "ada".into(), on: true }).unwrap();
+    let doc = world.store.page_as::<serde_json::Value>(1, &profile::profile("ada").key()).unwrap().unwrap();
+    assert_eq!(doc["repositoryOwner"]["followers"]["totalCount"].as_u64(), Some(10), "already following");
+    world.engine.act(1, Action::Follow { login: "ada".into(), on: false }).unwrap();
+    until("both sent", || world.store.outbox(Some(1)).unwrap().is_empty());
+    assert_eq!(world.count("DELETE", "/user/following/ada"), 1);
+
+    // Organizations have no followers object.
+    world.github.on_graphql("Profile", profile_doc(false, None));
+    world.load(profile::profile("acme"));
+    world.github.on_write("PUT", "/user/following/acme", 204, json!({}));
+    world.engine.act(1, Action::Follow { login: "acme".into(), on: true }).unwrap();
+    let doc = world.store.page_as::<serde_json::Value>(1, &profile::profile("acme").key()).unwrap().unwrap();
+    assert_eq!(doc["repositoryOwner"]["viewerIsFollowing"].as_bool(), Some(true));
+    until("org follow sent", || world.store.outbox(Some(1)).unwrap().is_empty());
+}

@@ -38,6 +38,7 @@ pub struct DemoState {
     pub(crate) starred: HashSet<String>,
     /// How the user watches repositories, in GraphQL's words.
     pub(crate) watching: HashMap<String, String>,
+    pub(crate) following: HashSet<String>,
 }
 
 /// REST's and GraphQL's name for each reaction.

@@ -71,6 +71,10 @@ pub enum Action {
         repo: String,
         watching: Watching,
     },
+    Follow {
+        login: String,
+        on: bool,
+    },
     CreateIssue {
         repo: String,
         title: String,
@@ -752,6 +756,16 @@ impl Action {
                     doc["repository"]["viewerSubscription"] = json!(watching.name());
                 }
             }),
+            Self::Follow { login, on } => pages.patch(&profile::profile(login), |doc| {
+                let owner = &mut doc["repositoryOwner"];
+                if owner.is_object() && owner["viewerIsFollowing"].as_bool() != Some(*on) {
+                    owner["viewerIsFollowing"] = json!(on);
+                    if owner["followers"].is_object() {
+                        let count = owner["followers"]["totalCount"].as_u64().unwrap_or(0);
+                        owner["followers"]["totalCount"] = json!(if *on { count + 1 } else { count.saturating_sub(1) });
+                    }
+                }
+            }),
             Self::MarkRead { .. }
             | Self::MarkDone { .. }
             | Self::Unsubscribe { .. }
@@ -770,6 +784,7 @@ impl Action {
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
+            | Self::Follow { .. }
             | Self::CreateIssue { .. }
             | Self::CreatePull { .. } => Ok(()),
         }
@@ -803,6 +818,10 @@ impl Action {
                     Watching::Ignored => client.write(Method::PUT, &path, Some(&json!({ "ignored": true }))),
                 }
                 .map(|_| None)
+            }
+            Self::Follow { login, on } => {
+                let method = if *on { Method::PUT } else { Method::DELETE };
+                client.write(method, &format!("/user/following/{login}"), None).map(|_| None)
             }
             Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind } => {
                 let mut payload = json!({ "title": title, "body": body });
@@ -850,6 +869,7 @@ impl Action {
             Self::Edit { repo, number, edit } => edit.touches(repo, *number),
             Self::Run { repo, change } => change.touches(repo),
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
+            Self::Follow { login, .. } => vec![profile::profile(login)],
             _ => vec![],
         }
     }
@@ -889,6 +909,7 @@ impl Action {
                 | Self::Unsubscribe { .. }
                 | Self::Star { starred: false, .. }
                 | Self::Watch { watching: Watching::Unsubscribed, .. }
+                | Self::Follow { on: false, .. }
                 | Self::Run { change: RunChange::DeleteArtifact { .. }, .. }
                 | Self::Edit {
                     edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
@@ -1070,7 +1091,11 @@ impl Inner {
                     // The page already shows it as done.
                     if matches!(
                         action,
-                        Action::Run { .. } | Action::Star { .. } | Action::Watch { .. } | Action::Project { .. }
+                        Action::Run { .. }
+                            | Action::Star { .. }
+                            | Action::Watch { .. }
+                            | Action::Follow { .. }
+                            | Action::Project { .. }
                     ) {
                         for want in action.touches_in(account, &self.store) {
                             self.refetch(&client, account, want, None);

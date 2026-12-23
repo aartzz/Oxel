@@ -9,7 +9,7 @@ use github::profile::{Contributions, ContributionsAnswer, InRepo, NewRepo, Perso
 use gpui_kit::{prelude::*, *};
 use render::html::Block;
 use store::Change;
-use sync::{Priority, Want, code, profile as wants};
+use sync::{Action, Priority, Want, code, profile as wants};
 use ui::{
     ActiveLook, Button, InputEvent, InputState, Octicon, Scrollbar, TextBetween, Tooltip, color, keep_selection,
     octicon, time,
@@ -21,6 +21,7 @@ use crate::{
     code::{format_count, state_box},
     content::{Draw, Fold, OnFold, text_between},
     hub, picture,
+    project::ProjectList,
     route::ProfileTab,
     sign_in::SignInAgain,
 };
@@ -89,6 +90,7 @@ pub struct ProfilePage {
     language: Option<String>,
     rows: Vec<Row>,
     list: ListState,
+    projects: Option<Entity<ProjectList>>,
     focus: FocusHandle,
 }
 
@@ -108,6 +110,8 @@ impl ProfilePage {
             _ => {}
         })
         .detach();
+        let projects = (tab == ProfileTab::Projects)
+            .then(|| cx.new(|cx| ProjectList::new_owner(account, login.clone(), false, window, cx)));
         let mut this = Self {
             account,
             login,
@@ -129,6 +133,7 @@ impl ProfilePage {
             language: None,
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
+            projects,
             focus: cx.focus_handle(),
         };
         this.ask(FRESH, cx);
@@ -150,7 +155,7 @@ impl ProfilePage {
             ProfileTab::Following => wants::List::Following,
             ProfileTab::People => wants::List::Members,
             ProfileTab::Overview if self.is_org() => wants::List::Repositories,
-            ProfileTab::Overview => return None,
+            ProfileTab::Overview | ProfileTab::Projects => return None,
         })
     }
 
@@ -200,6 +205,10 @@ impl ProfilePage {
         let was_org = self.profile.as_ref().map(Profile::is_org);
         let saved = hub.read(cx).saved::<ProfileAnswer>(account, &wants::profile(&login));
         self.profile = saved.and_then(|answer| answer.repository_owner.clone());
+        if let Some(projects) = &self.projects {
+            let is_org = self.is_org();
+            projects.update(cx, |list, _| list.set_is_org(is_org));
+        }
         if was_org != Some(true) && self.is_org() {
             self.ask(FRESH, cx);
         }
@@ -337,6 +346,23 @@ impl ProfilePage {
         out
     }
 
+    fn follow_button(&self, profile: &Profile, full_width: bool, cx: &App) -> Button {
+        let can_follow = hub(cx).read(cx).engine.has_scope(self.account, "user:follow") == Some(true);
+        let button = Button::new("follow").when(full_width, |b| b.w_full());
+        if can_follow {
+            let following = profile.viewer_is_following;
+            let (account, login) = (self.account, self.login.clone());
+            button.label(if following { "Unfollow" } else { "Follow" }).on_click(move |_, _, cx| {
+                let _ = hub(cx).read(cx).engine.act(account, Action::Follow { login: login.clone(), on: !following });
+            })
+        } else {
+            button
+                .label("Follow")
+                .tooltip("Sign in again to give Oxel permission to follow")
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain), cx))
+        }
+    }
+
     /// The column on the left of a person's profile.
     fn side(&self, profile: &Profile, cx: &App) -> AnyElement {
         let p = cx.palette();
@@ -375,11 +401,7 @@ impl ProfilePage {
             let edit = Button::new("edit-profile").w_full().label("Edit profile").icon(Octicon::LinkExternal);
             edit.on_click(|_, _, cx| cx.open_url("https://github.com/settings/profile"))
         } else {
-            let label = if profile.viewer_is_following { "Following" } else { "Follow on github.com" };
-            let url = Route::profile(&self.login).url();
-            let icon = if profile.viewer_is_following { Octicon::Check } else { Octicon::LinkExternal };
-            let follow = Button::new("follow").w_full().label(label).icon(icon);
-            follow.on_click(move |_, _, cx| cx.open_url(&url))
+            self.follow_button(profile, true, cx)
         };
         let orgs: Vec<_> = profile
             .organizations
@@ -489,7 +511,9 @@ impl ProfilePage {
                             )
                             .when(profile.is_verified, |d| {
                                 d.child(tag("Verified", p.fg_success, p.border_success_muted))
-                            }),
+                            })
+                            .child(div().flex_1())
+                            .child(self.follow_button(profile, false, cx)),
                     )
                     .children(
                         profile
@@ -898,7 +922,10 @@ impl ProfilePage {
 }
 
 impl Focusable for ProfilePage {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if let Some(projects) = &self.projects {
+            return projects.focus_handle(cx);
+        }
         self.focus.clone()
     }
 }
@@ -968,22 +995,26 @@ impl Render for ProfilePage {
             })
         });
         let rows = keep_selection(format!("profile {}", self.login), between, rows);
-        let main = vstack(0.)
-            .w(px(width))
-            .flex_none()
-            .h_full()
-            .min_h_0()
-            .when(self.tab != ProfileTab::Overview, |d| d.child(self.list_bar(cx)))
-            .child(match self.empty_list(cx) {
-                Some(empty) => empty,
-                None => div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .when(self.tab == ProfileTab::Overview && !org, |d| d.pt(px(24.)))
-                    .child(rows)
-                    .into_any_element(),
-            });
+        let main = if let Some(projects) = &self.projects {
+            vstack(0.).w(px(width)).flex_none().h_full().min_h_0().pt(px(24.)).child(projects.clone())
+        } else {
+            vstack(0.)
+                .w(px(width))
+                .flex_none()
+                .h_full()
+                .min_h_0()
+                .when(self.tab != ProfileTab::Overview, |d| d.child(self.list_bar(cx)))
+                .child(match self.empty_list(cx) {
+                    Some(empty) => empty,
+                    None => div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .when(self.tab == ProfileTab::Overview && !org, |d| d.pt(px(24.)))
+                        .child(rows)
+                        .into_any_element(),
+                })
+        };
         page.flex()
             .flex_col()
             .items_center()

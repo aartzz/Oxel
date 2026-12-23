@@ -130,6 +130,24 @@ impl Workspace {
                 .child(crumb("repo", name, Route::Repo(repo), true, cx))
                 .into_any_element();
         }
+        if let Route::Project { owner, number, .. } = &tab.place.route {
+            let owner = owner.clone();
+            let title = tab.page.as_ref().map_or_else(|| format!("#{number}").into(), |page| page.heading(cx));
+            let slash = || div().flex_none().text_color(color(p.fg_muted)).child("/");
+            return row
+                .child(crumb("owner", owner.clone(), Route::profile(owner.clone()), false, cx))
+                .child(slash())
+                .child(crumb(
+                    "projects",
+                    "Projects".into(),
+                    Route::Profile { login: owner, tab: ProfileTab::Projects },
+                    false,
+                    cx,
+                ))
+                .child(slash())
+                .child(div().min_w_0().px(px(6.)).truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+                .into_any_element();
+        }
         let text = match (&tab.place.route, &tab.page) {
             (Route::Profile { login, .. }, _) => login.clone().into(),
             (_, Some(page)) => page.heading(cx),

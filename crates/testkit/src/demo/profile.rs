@@ -165,6 +165,7 @@ fn org(st: &DemoState, login: &str) -> Option<Value> {
         "email": format!("hello@{login}.example"),
         "createdAt": ago(2900 * DAY),
         "isVerified": login == "acme",
+        "viewerIsFollowing": st.following.contains(&login.to_ascii_lowercase()),
         "repositories": {"totalCount": repos.len()},
         "membersWithRole": {"totalCount": people.len(), "nodes": people},
         "itemShowcase": {"hasPinnedItems": login == "acme", "items": {"nodes": repos}},
@@ -176,6 +177,7 @@ fn user(st: &DemoState, login: &str, me: &Value) -> Option<Value> {
     let mut out = person(login);
     let mut pinned = cards(st, |n| n == "acme/rocket");
     pinned.extend(own_repos(login).into_iter().filter(|r| r["isPrivate"] == false).take(3));
+    let following = st.following.contains(&login.to_ascii_lowercase());
     let more = json!({
         "__typename": "User",
         "pronouns": if login == "ada" { json!("she/her") } else { Value::Null },
@@ -184,11 +186,11 @@ fn user(st: &DemoState, login: &str, me: &Value) -> Option<Value> {
         "createdAt": ago(1900 * DAY),
         "isViewer": me["login"] == login,
         "isFollowingViewer": login == "ada",
-        "viewerIsFollowing": false,
+        "viewerIsFollowing": following,
         "status": if login == "linus-k" { Value::Null } else {
             json!({"emojiHTML": "<div><g-emoji>🚀</g-emoji></div>", "message": "Preparing the next launch", "indicatesLimitedAvailability": login == "ada"})
         },
-        "followers": {"totalCount": 1284},
+        "followers": {"totalCount": 1284 + u64::from(following)},
         "following": {"totalCount": 4},
         "starredRepositories": {"totalCount": st.starred.len()},
         "repositories": {"totalCount": own_repos(login).len()},
@@ -282,6 +284,15 @@ pub fn handle_rest(st: &mut DemoState, method: &str, segs: &[&str], body: &str) 
             } else {
                 st.starred.remove(&repo)
             };
+            Some((204, json!({})))
+        }
+        ("PUT" | "DELETE", ["user", "following", login]) => {
+            let key = login.to_ascii_lowercase();
+            if method == "PUT" {
+                st.following.insert(key);
+            } else {
+                st.following.remove(&key);
+            }
             Some((204, json!({})))
         }
         ("PUT" | "DELETE", ["repos", owner, name, "subscription"]) => {
