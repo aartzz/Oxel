@@ -133,7 +133,13 @@ mod tests {
     fn only_github_is_asked_for_images() {
         assert!(is_github("https://avatars.githubusercontent.com/u/1?v=4"));
         assert!(is_github("https://github.com/user-attachments/assets/1"));
-        for bad in ["https://evilgithub.com/x", "http://github.com/x", "https://github.com.evil.io/x", "file:///etc/passwd", ""] {
+        for bad in [
+            "https://evilgithub.com/x",
+            "http://github.com/x",
+            "https://github.com.evil.io/x",
+            "file:///etc/passwd",
+            "",
+        ] {
             assert!(!is_github(bad), "{bad}");
         }
     }

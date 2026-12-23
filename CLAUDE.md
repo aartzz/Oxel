@@ -54,6 +54,15 @@ Zed's GPL crates may be reused with credit.
 
 ## Working here
 
+- `tools/run.sh` builds, signs and runs the app. Always sign: an unsigned build makes
+  macOS ask for Keychain access. `OXEL_READ_ONLY=1` blocks every change to GitHub.
+- `OXEL_HOME=dir` gives a test its own cache. `OXEL_GITHUB=http://127.0.0.1:PORT` with
+  `OXEL_FAKE_TOKENS=id:token` points it at `testkit`'s fake GitHub.
+- `tools/shot.sh` drives the app from a script and takes screenshots.
+  `tools/measure.py` measures launch, memory and idle CPU.
+- Only `ui` uses gpui-kit's components. Other crates may use its GPUI part, because
+  the derive macros need it.
+
 - Login is tested through `spikes/login_check.py CLIENT_ID [ORG]`. It needs the user to
   approve a code on GitHub.
 - Run benchmarks alone, with nothing else busy, and only if the build succeeded.

@@ -54,7 +54,9 @@ impl Inner {
             let next = self.wait(Some(pause), |state| {
                 let stop = state.stop;
                 match state.accounts.get_mut(&account) {
-                    Some(live) if !live.stop && !stop && live.epoch == epoch => std::mem::take(&mut live.poll_now).then_some(Next::Poll),
+                    Some(live) if !live.stop && !stop && live.epoch == epoch => {
+                        std::mem::take(&mut live.poll_now).then_some(Next::Poll)
+                    }
                     _ => Some(Next::Stop),
                 }
             });
@@ -91,8 +93,7 @@ impl Inner {
                 Fetched::New(page) => {
                     let threads: Vec<Notification> = page.parse()?;
                     let oldest = threads.last().map(|t| t.updated_at.clone()).unwrap_or_default();
-                    let part =
-                        InboxPage { threads: &threads, after: after.as_deref(), is_last: page.next.is_none() };
+                    let part = InboxPage { threads: &threads, after: after.as_deref(), is_last: page.next.is_none() };
                     self.store
                         .save_inbox_page(account, &part)
                         .and_then(|()| self.reapply_waiting(account))

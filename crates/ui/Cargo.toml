@@ -9,6 +9,9 @@ publish.workspace = true
 [dependencies]
 gpui-kit.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 # Lets a script or a test click through the app and take screenshots.
 driver = ["gpui-kit/driver", "gpui-kit/driver-in-release"]

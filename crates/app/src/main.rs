@@ -1,0 +1,126 @@
+//! Oxel: GitHub as a native Mac app.
+
+mod workspace;
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use github::{
+    auth::Tokens,
+    vault::{MemoryVault, SystemVault, Vault},
+};
+use gpui_kit::*;
+use settings::{Density, Mode, Settings, SettingsFile};
+use store::Store;
+use sync::{Config, Engine};
+use ui::Look;
+use views::Hub;
+
+fn default_home() -> PathBuf {
+    let user = std::env::home_dir().unwrap_or_default();
+    if cfg!(target_os = "macos") {
+        user.join("Library/Application Support/Oxel")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map_or(user.join(".local/share"), PathBuf::from).join("oxel")
+    }
+}
+
+fn settings_path() -> PathBuf {
+    match std::env::var_os("OXEL_HOME") {
+        Some(home) => PathBuf::from(home).join("settings.toml"),
+        None => std::env::home_dir().unwrap_or_default().join(".config/oxel/settings.toml"),
+    }
+}
+
+pub fn look(settings: &Settings) -> Look {
+    let default = Look::default();
+    Look {
+        light: settings.theme.light.clone().into(),
+        dark: settings.theme.dark.clone().into(),
+        force_dark: match settings.theme.mode {
+            Mode::System => None,
+            Mode::Light => Some(false),
+            Mode::Dark => Some(true),
+        },
+        ui_font: settings.font.ui.clone().map_or(default.ui_font, Into::into),
+        code_font: settings.font.code.clone().map_or(default.code_font, Into::into),
+        text_size: px(settings.font.size),
+        code_size: px(settings.font.code_size),
+        compact: settings.density == Density::Compact,
+    }
+}
+
+/// Milliseconds since macOS started this process.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc points to another crate for two small calls.
+pub fn since_launch() -> f64 {
+    // SAFETY: both calls fill in a plain struct of the size they are given.
+    unsafe {
+        let mut info: libc::rusage_info_v4 = std::mem::zeroed();
+        let mut base: libc::mach_timebase_info = std::mem::zeroed();
+        if libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut info).cast()) != 0
+            || libc::mach_timebase_info(&raw mut base) != 0
+        {
+            return 0.;
+        }
+        let ticks = libc::mach_absolute_time().saturating_sub(info.ri_proc_start_abstime);
+        ticks as f64 * f64::from(base.numer) / f64::from(base.denom) / 1e6
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn since_launch() -> f64 {
+    0.
+}
+
+/// `OXEL_GITHUB` points the app at a fake GitHub on this machine, with the tokens
+/// `id:token` in `OXEL_FAKE_TOKENS`. The real sign-ins are never touched then.
+fn fake_github() -> Option<(String, Arc<dyn Vault>)> {
+    let url = std::env::var("OXEL_GITHUB").ok().filter(|url| url.starts_with("http://127.0.0.1:"))?;
+    let vault = MemoryVault::default();
+    for pair in std::env::var("OXEL_FAKE_TOKENS").unwrap_or_default().split(',') {
+        if let Some((id, token)) = pair.split_once(':')
+            && let Ok(id) = id.parse()
+        {
+            let tokens = Tokens { access: token.into(), refresh: None, expires_at: None, scopes: String::new() };
+            let _ = vault.save(id, &tokens);
+        }
+    }
+    Some((url, Arc::new(vault)))
+}
+
+fn main() {
+    // `OXEL_HOME` moves the cache, for tests.
+    let home = std::env::var_os("OXEL_HOME").map_or_else(default_home, PathBuf::from);
+    let store = match Store::open(&home.join("oxel.db")) {
+        Ok(store) => Arc::new(store),
+        Err(e) => {
+            eprintln!("Oxel can't open its cache in {}: {e}", home.display());
+            std::process::exit(1);
+        }
+    };
+    let mut config = Config::new(home);
+    config.locks = default_home().join("locks");
+    let vault = match fake_github() {
+        Some((url, vault)) => {
+            config.locks = config.home.join("locks");
+            (config.web, config.api) = (url.clone(), url);
+            config.poll_every = Duration::from_secs(1);
+            vault
+        }
+        None => Arc::new(SystemVault) as Arc<dyn Vault>,
+    };
+    config.read_only = std::env::var_os("OXEL_READ_ONLY").is_some();
+    let settings = SettingsFile::open(settings_path());
+
+    gpui_kit::application().with_assets(ui::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        let (current, _) = settings.current();
+        ui::theme::apply(look(&current), cx.window_appearance(), cx);
+        views::bind_keys(cx);
+        workspace::bind_keys(cx);
+        let engine = Arc::new(Engine::start(store.clone(), vault, config));
+        Hub::install(store, engine, current, cx);
+        workspace::open(settings, cx);
+        cx.activate(true);
+    });
+}

@@ -1,0 +1,875 @@
+//! The inbox, laid out like github.com/notifications.
+
+use std::{collections::HashSet, rc::Rc};
+
+use gpui_kit::{prelude::*, *};
+use settings::GroupBy;
+use store::{Change, ItemState, Thread};
+use sync::{Action, Health};
+use ui::{
+    ActiveLook, Button, Input, InputEvent, InputState, Octicon, Palette, Scrollbar, Sizable, Tooltip, color, octicon,
+    time,
+};
+
+use crate::{Page, Route, avatar, hub};
+
+gpui_kit::actions!(
+    inbox,
+    [Next, Previous, OpenThread, Done, MarkRead, Save, Unsubscribe, Check, CheckAll, Search, Refresh]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    let list = Some("InboxList");
+    cx.bind_keys([
+        KeyBinding::new("j", Next, list),
+        KeyBinding::new("down", Next, list),
+        KeyBinding::new("k", Previous, list),
+        KeyBinding::new("up", Previous, list),
+        KeyBinding::new("enter", OpenThread, list),
+        KeyBinding::new("o", OpenThread, list),
+        KeyBinding::new("e", Done, list),
+        KeyBinding::new("shift-i", MarkRead, list),
+        KeyBinding::new("s", Save, list),
+        KeyBinding::new("shift-m", Unsubscribe, list),
+        KeyBinding::new("x", Check, list),
+        KeyBinding::new("cmd-a", CheckAll, list),
+        KeyBinding::new("/", Search, list),
+        KeyBinding::new("cmd-f", Search, Some("Inbox")),
+        KeyBinding::new("cmd-r", Refresh, Some("Inbox")),
+    ]);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    Unread,
+    Saved,
+    Assigned,
+    Participating,
+    Mentioned,
+    TeamMentioned,
+    ReviewRequested,
+}
+
+impl Filter {
+    const MAIN: [Self; 3] = [Self::All, Self::Unread, Self::Saved];
+    const REASONS: [Self; 5] =
+        [Self::Assigned, Self::Participating, Self::Mentioned, Self::TeamMentioned, Self::ReviewRequested];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Inbox",
+            Self::Unread => "Unread",
+            Self::Saved => "Saved",
+            Self::Assigned => "Assigned",
+            Self::Participating => "Participating",
+            Self::Mentioned => "Mentioned",
+            Self::TeamMentioned => "Team mentioned",
+            Self::ReviewRequested => "Review requested",
+        }
+    }
+
+    fn icon(self) -> Octicon {
+        match self {
+            Self::All => Octicon::Inbox,
+            Self::Unread => Octicon::DotFill,
+            Self::Saved => Octicon::Bookmark,
+            Self::Assigned => Octicon::Person,
+            Self::Participating => Octicon::Comment,
+            Self::Mentioned => Octicon::Mention,
+            Self::TeamMentioned => Octicon::People,
+            Self::ReviewRequested => Octicon::Eye,
+        }
+    }
+
+    fn keeps(self, t: &Thread) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unread => t.unread,
+            Self::Saved => t.saved,
+            Self::Assigned => t.reason == "assign",
+            Self::Participating => !matches!(&*t.reason, "subscribed" | "ci_activity"),
+            Self::Mentioned => t.reason == "mention",
+            Self::TeamMentioned => t.reason == "team_mention",
+            Self::ReviewRequested => t.reason == "review_requested",
+        }
+    }
+}
+
+/// GitHub's own words for why a thread is in the inbox.
+fn reason(reason: &str) -> &str {
+    match reason {
+        "assign" => "assigned",
+        "ci_activity" => "ci activity",
+        "review_requested" => "review requested",
+        "team_mention" => "team mentioned",
+        "state_change" => "state change",
+        "security_alert" => "security alert",
+        "approval_requested" => "approval requested",
+        "member_feature_requested" => "feature requested",
+        other => other,
+    }
+}
+
+/// The icon and color github.com shows for a thread.
+fn icon(t: &Thread, p: &Palette) -> (Octicon, u32) {
+    match (&*t.kind, t.state) {
+        ("PullRequest", ItemState::Merged) => (Octicon::GitMerge, p.fg_done),
+        ("PullRequest", ItemState::Closed) => (Octicon::GitPullRequestClosed, p.fg_closed),
+        ("PullRequest", ItemState::Draft) => (Octicon::GitPullRequestDraft, p.fg_muted),
+        ("PullRequest", ItemState::Open) => (Octicon::GitPullRequest, p.fg_open),
+        ("PullRequest", _) => (Octicon::GitPullRequest, p.fg_muted),
+        ("Issue", ItemState::Closed) => (Octicon::IssueClosed, p.fg_done),
+        ("Issue", ItemState::NotPlanned) => (Octicon::Skip, p.fg_muted),
+        ("Issue", ItemState::Open) => (Octicon::IssueOpened, p.fg_open),
+        ("Issue", _) => (Octicon::IssueOpened, p.fg_muted),
+        // GitHub only says how a run ended in the title.
+        ("CheckSuite", _) if t.title.contains("failed") => (Octicon::X, p.fg_danger),
+        ("CheckSuite", _) if t.title.contains("succeeded") => (Octicon::Check, p.fg_success),
+        ("CheckSuite", _) if t.title.contains("cancelled") => (Octicon::Stop, p.fg_muted),
+        ("CheckSuite", _) => (Octicon::Play, p.fg_muted),
+        ("Release", _) => (Octicon::Tag, p.fg_muted),
+        ("Discussion", _) => (Octicon::CommentDiscussion, p.fg_muted),
+        ("Commit", _) => (Octicon::GitCommit, p.fg_muted),
+        ("RepositoryInvitation", _) => (Octicon::Mail, p.fg_muted),
+        (kind, _) if kind.contains("Vulnerability") || kind.contains("Dependabot") => (Octicon::Alert, p.fg_attention),
+        _ => (Octicon::Bell, p.fg_muted),
+    }
+}
+
+/// Where a thread leads: a page in Oxel, or an address for the browser.
+fn target(t: &Thread) -> Result<Route, String> {
+    let repo = t.repo.clone();
+    match (&*t.kind, t.number) {
+        ("PullRequest", Some(number)) => Ok(Route::Pull { repo, number }),
+        ("Issue", Some(number)) => Ok(Route::Issue { repo, number }),
+        ("CheckSuite", _) => Err(format!("https://github.com/{repo}/actions")),
+        ("Release", _) => Err(format!("https://github.com/{repo}/releases")),
+        ("Discussion", _) => Err(format!("https://github.com/{repo}/discussions")),
+        ("RepositoryInvitation", _) => Err(format!("https://github.com/{repo}/invitations")),
+        (kind, _) if kind.contains("Vulnerability") || kind.contains("Dependabot") => {
+            Err(format!("https://github.com/{repo}/security/dependabot"))
+        }
+        _ => Err(format!("https://github.com/{repo}")),
+    }
+}
+
+type Id = (u64, String);
+
+enum Row {
+    Heading(SharedString),
+    /// Index into `threads`.
+    Thread(usize),
+}
+
+pub struct InboxView {
+    threads: Vec<Thread>,
+    rows: Rc<Vec<Row>>,
+    /// Repositories with their thread counts, most threads first.
+    repos: Vec<(String, usize)>,
+    counts: [usize; 8],
+    filter: Filter,
+    repo: Option<String>,
+    search: Entity<InputState>,
+    selected: Option<Id>,
+    checked: HashSet<Id>,
+    list: ListState,
+    focus: FocusHandle,
+}
+
+impl InboxView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter notifications"));
+        cx.subscribe_in(&search, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => this.arrange(cx),
+            InputEvent::PressEnter { .. } => this.focus.clone().focus(window, cx),
+            _ => {}
+        })
+        .detach();
+        let hub = hub(cx).clone();
+        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
+            Change::Inbox(_) | Change::Items(_) | Change::Accounts => this.reload(cx),
+            Change::Image(_) | Change::Status(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        let mut this = Self {
+            threads: vec![],
+            rows: Rc::default(),
+            repos: vec![],
+            counts: [0; 8],
+            filter: Filter::All,
+            repo: None,
+            search,
+            selected: None,
+            checked: HashSet::new(),
+            list: ListState::new(0, ListAlignment::Top, px(400.)),
+            focus: cx.focus_handle(),
+        };
+        this.reload(cx);
+        this
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let hub = hub(cx).read(cx);
+        self.threads = hub.store.inbox(hub.scope).unwrap_or_default();
+        let now = store::now();
+        self.threads.retain(|t| t.snoozed_until.is_none_or(|until| until <= now));
+        self.arrange(cx);
+    }
+
+    /// Works out the rows from the threads, the filters and the grouping.
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        let words: Vec<String> =
+            self.search.read(cx).value().to_lowercase().split_whitespace().map(str::to_string).collect();
+        let found = |t: &Thread| {
+            let text = format!("{} #{} {} {}", t.repo, t.number.unwrap_or_default(), t.title, t.author).to_lowercase();
+            words.iter().all(|w| text.contains(w))
+        };
+        let all = Filter::MAIN.into_iter().chain(Filter::REASONS);
+        self.counts = [0; 8];
+        for (slot, filter) in all.enumerate() {
+            self.counts[slot] = self.threads.iter().filter(|t| filter.keeps(t)).count();
+        }
+        let mut repos: Vec<(String, usize)> = vec![];
+        for t in self.threads.iter().filter(|t| self.filter.keeps(t)) {
+            match repos.iter_mut().find(|(r, _)| *r == t.repo) {
+                Some((_, n)) => *n += 1,
+                None => repos.push((t.repo.clone(), 1)),
+            }
+        }
+        repos.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        self.repos = repos;
+
+        let mut shown: Vec<usize> = (0..self.threads.len())
+            .filter(|&i| {
+                let t = &self.threads[i];
+                self.filter.keeps(t) && self.repo.as_ref().is_none_or(|r| *r == t.repo) && found(t)
+            })
+            .collect();
+        let group = hub(cx).read(cx).settings.inbox.group_by;
+        let (now, offset) = (time::now(), time::local_offset());
+        let heading = |t: &Thread| -> SharedString {
+            match group {
+                GroupBy::Date => time::day_group(&t.updated_at, now, offset).into(),
+                GroupBy::Repository => t.repo.clone().into(),
+                GroupBy::None => SharedString::default(),
+            }
+        };
+        if group == GroupBy::Repository {
+            let place = |repo: &str| self.threads.iter().position(|t| t.repo == repo);
+            shown.sort_by_key(|&i| (place(&self.threads[i].repo), i));
+        }
+        let mut rows = Vec::with_capacity(shown.len() + 8);
+        let mut last = SharedString::default();
+        for i in shown {
+            let name = heading(&self.threads[i]);
+            if name != last {
+                rows.push(Row::Heading(name.clone()));
+                last = name;
+            }
+            rows.push(Row::Thread(i));
+        }
+        let at = self.list.logical_scroll_top();
+        self.list.reset(rows.len());
+        self.list.scroll_to(at);
+        self.rows = Rc::new(rows);
+        let threads = &self.threads;
+        self.checked.retain(|id| threads.iter().any(|t| t.account == id.0 && t.id == id.1));
+        cx.notify();
+    }
+
+    fn shown(&self) -> impl Iterator<Item = (usize, &Thread)> {
+        self.rows.iter().enumerate().filter_map(|(row, r)| match r {
+            Row::Thread(i) => Some((row, &self.threads[*i])),
+            Row::Heading(_) => None,
+        })
+    }
+
+    fn selected_position(&self) -> Option<usize> {
+        let id = self.selected.as_ref()?;
+        self.shown().position(|(_, t)| t.account == id.0 && t.id == id.1)
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let shown: Vec<(usize, Id)> = self.shown().map(|(row, t)| (row, (t.account, t.id.clone()))).collect();
+        if shown.is_empty() {
+            return;
+        }
+        let next = match self.selected_position() {
+            Some(i) => i.saturating_add_signed(by).min(shown.len() - 1),
+            None => 0,
+        };
+        let (row, id) = shown[next].clone();
+        self.selected = Some(id);
+        // Keep the heading above the first thread in view.
+        self.list.scroll_to_reveal_item(if next == 0 { 0 } else { row });
+        cx.notify();
+    }
+
+    fn set_filter(&mut self, filter: Filter, repo: Option<String>, cx: &mut Context<Self>) {
+        self.filter = filter;
+        self.repo = repo;
+        self.selected = None;
+        self.checked.clear();
+        self.list.scroll_to(ListOffset::default());
+        self.arrange(cx);
+    }
+
+    /// The checked threads, or the selected one when none are.
+    fn targets(&self) -> Vec<Thread> {
+        let is = |t: &Thread, id: &Id| t.account == id.0 && t.id == id.1;
+        let shown = self.shown().map(|(_, t)| t);
+        if self.checked.is_empty() {
+            shown.filter(|t| self.selected.as_ref().is_some_and(|id| is(t, id))).cloned().collect()
+        } else {
+            shown.filter(|t| self.checked.iter().any(|id| is(t, id))).cloned().collect()
+        }
+    }
+
+    fn act(&mut self, threads: &[Thread], action: impl Fn(&Thread) -> Option<Action>, cx: &mut Context<Self>) {
+        let engine = hub(cx).read(cx).engine.clone();
+        for t in threads {
+            if let Some(action) = action(t) {
+                let _ = engine.act(t.account, action);
+            }
+        }
+        self.checked.clear();
+    }
+
+    fn mark_done(&mut self, threads: &[Thread], cx: &mut Context<Self>) {
+        // Land on the next thread, so `e` can be pressed again.
+        if let Some(at) = self.selected_position() {
+            let rest: Vec<Id> = self
+                .shown()
+                .skip(at)
+                .map(|(_, t)| (t.account, t.id.clone()))
+                .filter(|id| !threads.iter().any(|t| t.account == id.0 && t.id == id.1))
+                .take(1)
+                .collect();
+            self.selected = rest.into_iter().next();
+        }
+        self.act(threads, |t| Some(Action::MarkDone { thread: t.id.clone() }), cx);
+    }
+
+    fn mark_read(&mut self, threads: &[Thread], cx: &mut Context<Self>) {
+        self.act(threads, |t| t.unread.then(|| Action::MarkRead { thread: t.id.clone() }), cx);
+    }
+
+    fn save(&mut self, threads: &[Thread], cx: &mut Context<Self>) {
+        let store = hub(cx).read(cx).store.clone();
+        for t in threads {
+            let _ = store.set_saved(t.account, &t.id, !t.saved);
+        }
+    }
+
+    fn open(&mut self, t: &Thread, background: bool, cx: &mut Context<Self>) {
+        self.selected = Some((t.account, t.id.clone()));
+        match target(t) {
+            Ok(route) => hub(cx).clone().update(cx, |hub, cx| hub.open(t.account, route, background, cx)),
+            Err(url) => cx.open_url(&url),
+        }
+        if hub(cx).read(cx).settings.inbox.mark_read_on_open {
+            self.mark_read(std::slice::from_ref(t), cx);
+        }
+        cx.notify();
+    }
+
+    // Drawing
+
+    fn nav_item(
+        &self,
+        id: impl Into<ElementId>,
+        icon: Option<Octicon>,
+        label: SharedString,
+        count: usize,
+        active: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let p = cx.palette();
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_selected(active)
+            .relative()
+            .h(px(32.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .when(active, |d| {
+                d.bg(color(p.control_transparent_bg_selected)).font_weight(FontWeight::SEMIBOLD).child(
+                    div()
+                        .absolute()
+                        .left(px(-8.))
+                        .top(px(4.))
+                        .w(px(4.))
+                        .h(px(24.))
+                        .rounded(px(6.))
+                        .bg(color(p.border_accent_emphasis)),
+                )
+            })
+            .children(icon.map(|i| octicon(i, if active { p.fg_default } else { p.fg_muted })))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .when(count > 0, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(color(p.fg_muted))
+                        .child(count.to_string()),
+                )
+            })
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let heading = |text: &'static str| {
+            div()
+                .px(px(8.))
+                .pt(px(16.))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(p.fg_muted))
+                .child(text)
+        };
+        let item = |slot: usize, filter: Filter, cx: &mut Context<Self>| {
+            let active = self.filter == filter && self.repo.is_none();
+            self.nav_item(("filter", slot), Some(filter.icon()), filter.label().into(), self.counts[slot], active, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, None, cx)))
+        };
+        let main: Vec<_> = Filter::MAIN.into_iter().enumerate().map(|(i, f)| item(i, f, cx)).collect();
+        let reasons: Vec<_> = Filter::REASONS.into_iter().enumerate().map(|(i, f)| item(i + 3, f, cx)).collect();
+        let repos: Vec<_> = self
+            .repos
+            .iter()
+            .enumerate()
+            .map(|(i, (repo, n))| {
+                let active = self.repo.as_ref() == Some(repo);
+                let pick = (!active).then(|| repo.clone());
+                self.nav_item(("repo", i), None, repo.clone().into(), *n, active, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(this.filter, pick.clone(), cx)))
+            })
+            .collect();
+        div()
+            .id("inbox-filters")
+            .w(px(256.))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .p(px(16.))
+            .border_r_1()
+            .border_color(color(p.border_default))
+            .children(main)
+            .child(heading("Filters"))
+            .children(reasons)
+            .when(!repos.is_empty(), |d| d.child(heading("Repositories")))
+            .children(repos)
+    }
+
+    fn checkbox(&self, id: impl Into<ElementId>, on: bool, label: &'static str, cx: &App) -> Stateful<Div> {
+        let p = cx.palette();
+        div()
+            .id(id)
+            .role(Role::CheckBox)
+            .aria_label(label)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .size(px(14.))
+            .flex_none()
+            .rounded(px(3.))
+            .border_1()
+            .cursor_pointer()
+            .map(|d| match on {
+                true => d
+                    .bg(color(p.bg_accent_emphasis))
+                    .border_color(color(p.border_accent_emphasis))
+                    .child(octicon(Octicon::Check, p.fg_on_emphasis).size(px(12.))),
+                false => d.bg(color(p.control_bg_rest)).border_color(color(p.border_emphasis)),
+            })
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let total = self.shown().count();
+        let picked = self.targets();
+        let all = total > 0 && self.checked.len() == total;
+        let bar = div()
+            .h(px(48.))
+            .flex_none()
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .bg(color(p.bg_muted))
+            .border_b_1()
+            .border_color(color(p.border_default))
+            .child(
+                self.checkbox("check-all", all, "Select all", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.check_all(cx))),
+            );
+        if self.checked.is_empty() {
+            let label = if self.repo.is_some() || self.filter != Filter::All || total != self.threads.len() {
+                format!("{total} of {} notifications", self.threads.len())
+            } else {
+                format!("{total} notifications")
+            };
+            return bar.child(div().text_color(color(p.fg_muted)).child(label));
+        }
+        let read = picked.clone();
+        let save = picked.clone();
+        bar.child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} selected", picked.len())))
+            .child(
+                Button::new("done-all")
+                    .small()
+                    .label("Done")
+                    .icon(Octicon::Check)
+                    .on_click(cx.listener(move |this, _, _, cx| this.mark_done(&picked, cx))),
+            )
+            .child(
+                Button::new("read-all")
+                    .small()
+                    .label("Mark as read")
+                    .icon(Octicon::Read)
+                    .on_click(cx.listener(move |this, _, _, cx| this.mark_read(&read, cx))),
+            )
+            .child(
+                Button::new("save-all")
+                    .small()
+                    .label("Save")
+                    .icon(Octicon::Bookmark)
+                    .on_click(cx.listener(move |this, _, _, cx| this.save(&save, cx))),
+            )
+    }
+
+    fn check_all(&mut self, cx: &mut Context<Self>) {
+        let all: HashSet<Id> = self.shown().map(|(_, t)| (t.account, t.id.clone())).collect();
+        self.checked = if self.checked.len() == all.len() { HashSet::new() } else { all };
+        cx.notify();
+    }
+
+    fn toggle_check(&mut self, id: Id, cx: &mut Context<Self>) {
+        if !self.checked.remove(&id) {
+            self.checked.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn thread_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let t = &self.threads[index];
+        let id: Id = (t.account, t.id.clone());
+        let selected = self.selected.as_ref() == Some(&id);
+        let checked = self.checked.contains(&id);
+        let (glyph, tint) = icon(t, p);
+        let group = SharedString::from(format!("thread-{}-{}", t.account, t.id));
+        let compact = cx.look().compact;
+        let several = hub(cx).read(cx).accounts.len() > 1 && hub(cx).read(cx).scope.is_none();
+        let owner = hub(cx).read(cx).account(t.account).map(|a| a.login.clone()).filter(|_| several);
+        let place = match t.number {
+            Some(n) => format!("{} #{n}", t.repo),
+            None => t.repo.clone(),
+        };
+        let weight = if t.unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+        let place = div().text_size(px(12.)).line_height(px(18.)).text_color(color(p.fg_muted)).truncate().child(place);
+        let title = div().truncate().font_weight(weight).child(t.title.clone());
+        let said = format!(
+            "{}{}, {}, {}, {}",
+            if t.unread { "Unread: " } else { "" },
+            t.title,
+            t.repo,
+            reason(&t.reason),
+            time::ago(&t.updated_at, time::now())
+        );
+        let button = |name: &'static str, icon: Octicon, tip: &'static str| {
+            div()
+                .id(name)
+                .role(Role::Button)
+                .aria_label(tip)
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(p.control_transparent_bg_active)))
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .child(octicon(icon, p.fg_muted))
+        };
+        let view = cx.weak_entity();
+        let on = |act: fn(&mut Self, &[Thread], &mut Context<Self>)| {
+            let (t, view) = (t.clone(), view.clone());
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                let _ = view.update(cx, |this, cx| act(this, std::slice::from_ref(&t), cx));
+            }
+        };
+        let actions = div()
+            .absolute()
+            .right(px(12.))
+            .top_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .when(selected, |d| d.visible())
+            .child(button("done", Octicon::Check, "Done").on_click(on(Self::mark_done)))
+            .child(
+                button(
+                    "save",
+                    if t.saved { Octicon::BookmarkFill } else { Octicon::Bookmark },
+                    if t.saved { "Unsave" } else { "Save" },
+                )
+                .on_click(on(Self::save)),
+            )
+            .when(t.unread, |d| d.child(button("read", Octicon::Read, "Mark as read").on_click(on(Self::mark_read))))
+            .child(button("unsubscribe", Octicon::BellSlash, "Unsubscribe").on_click(on(Self::unsubscribe)));
+        let meta = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(16.))
+            .text_size(px(12.))
+            .text_color(color(p.fg_muted))
+            .group_hover(group.clone(), |s| s.invisible())
+            .when(selected, |d| d.invisible())
+            .when(t.saved, |d| d.child(octicon(Octicon::BookmarkFill, p.fg_accent)))
+            .children(owner.map(|o| div().child(o)))
+            .child(avatar(t.account, &t.avatar_url, 20., cx))
+            .child(div().w(px(110.)).truncate().child(reason(&t.reason).to_string()))
+            .child(div().w(px(90.)).truncate().text_right().child(time::ago(&t.updated_at, time::now())));
+        let (open, check) = (t.clone(), id.clone());
+        div()
+            .id(group.clone())
+            .group(group)
+            .role(Role::ListItem)
+            .aria_label(said)
+            .aria_selected(selected)
+            .relative()
+            .w_full()
+            .h(px(if compact { 36. } else { 57. }))
+            .pl(px(16.))
+            .pr(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .border_b_1()
+            .border_color(color(p.border_muted))
+            .bg(color(if t.unread { p.bg_default } else { p.bg_muted }))
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .when(checked, |d| d.bg(color(p.bg_accent_muted)))
+            .when(selected, |d| {
+                d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(color(p.border_accent_emphasis)))
+            })
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                this.focus.clone().focus(window, cx);
+                this.open(&open, e.modifiers().platform, cx);
+            }))
+            .child(self.checkbox("check", checked, "Select", cx).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_check(check.clone(), cx);
+            })))
+            .child(div().size(px(8.)).flex_none().rounded_full().when(t.unread, |d| d.bg(color(p.bg_accent_emphasis))))
+            .child(octicon(glyph, tint))
+            .child(if compact {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(place.flex_none().max_w(px(240.)))
+                    .child(title)
+            } else {
+                div().flex_1().min_w_0().flex().flex_col().child(place).child(title)
+            })
+            .child(meta)
+            .child(actions)
+            .into_any_element()
+    }
+
+    fn unsubscribe(&mut self, threads: &[Thread], cx: &mut Context<Self>) {
+        self.act(threads, |t| Some(Action::Unsubscribe { thread: t.id.clone() }), cx);
+        self.mark_done(threads, cx);
+    }
+
+    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        match self.rows.get(index) {
+            Some(Row::Thread(i)) => self.thread_row(*i, cx),
+            Some(Row::Heading(name)) => div()
+                .w_full()
+                .px(px(16.))
+                .pt(px(if index == 0 { 12. } else { 24. }))
+                .pb(px(8.))
+                .border_b_1()
+                .border_color(color(p.border_default))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name.clone())
+                .into_any_element(),
+            None => Empty.into_any_element(),
+        }
+    }
+
+    fn empty(&self, cx: &App) -> impl IntoElement {
+        let p = cx.palette();
+        let hub = hub(cx).read(cx);
+        let status = hub.main_account().map(|a| hub.engine.status(a.id)).unwrap_or_default();
+        let (title, detail) = if !self.threads.is_empty() {
+            ("No matches", "No notification fits these filters.")
+        } else if status.synced_at.is_some() {
+            ("All caught up!", "New notifications will show up here.")
+        } else if status.health == Health::Offline {
+            ("You're offline", "Your inbox will load once you're back online.")
+        } else {
+            ("Loading your inbox", "This only takes a moment the first time.")
+        };
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .child(div().text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_color(color(p.fg_muted)).child(detail))
+    }
+}
+
+impl Focusable for InboxView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for InboxView {
+    fn title(&self, _: &App) -> SharedString {
+        match self.threads.iter().filter(|t| t.unread).count() {
+            0 => "Inbox".into(),
+            n => format!("Inbox ({n})").into(),
+        }
+    }
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        (Octicon::Inbox, cx.palette().fg_muted)
+    }
+}
+
+impl Render for InboxView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let view = cx.entity();
+        let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
+        let by_date = hub(cx).read(cx).settings.inbox.group_by == GroupBy::Date;
+        div()
+            .size_full()
+            .flex()
+            .key_context("Inbox")
+            .on_action(cx.listener(|this, _: &Search, window, cx| {
+                this.search.read(cx).focus_handle(cx).focus(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &Refresh, _, cx| {
+                let hub = hub(cx).read(cx);
+                hub.accounts.iter().for_each(|a| hub.engine.refresh(a.id));
+            }))
+            .child(self.sidebar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_none()
+                            .p(px(16.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div().flex_1().child(
+                                    Input::new(&self.search)
+                                        .prefix(octicon(Octicon::Search, p.fg_muted))
+                                        .aria_label("Filter notifications")
+                                        .cleanable(true),
+                                ),
+                            )
+                            .child(
+                                Button::new("group")
+                                    .label(if by_date { "Group by: Date" } else { "Group by: Repository" })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        hub(cx).clone().update(cx, |hub, _| {
+                                            hub.settings.inbox.group_by =
+                                                if by_date { GroupBy::Repository } else { GroupBy::Date };
+                                        });
+                                        this.arrange(cx);
+                                    })),
+                            ),
+                    )
+                    .child(self.toolbar(cx))
+                    .child(
+                        div()
+                            .id("inbox-list")
+                            .role(Role::List)
+                            .aria_label("Notifications")
+                            .key_context("InboxList")
+                            .track_focus(&self.focus)
+                            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+                            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+                            .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
+                                let id = this.selected.clone();
+                                let found = this
+                                    .threads
+                                    .iter()
+                                    .find(|t| id.as_ref().is_some_and(|id| t.account == id.0 && t.id == id.1))
+                                    .cloned();
+                                if let Some(t) = found {
+                                    this.open(&t, false, cx);
+                                }
+                            }))
+                            .on_action(cx.listener(|this, _: &Done, _, cx| {
+                                let threads = this.targets();
+                                this.mark_done(&threads, cx);
+                            }))
+                            .on_action(cx.listener(|this, _: &MarkRead, _, cx| {
+                                let threads = this.targets();
+                                this.mark_read(&threads, cx);
+                            }))
+                            .on_action(cx.listener(|this, _: &Save, _, cx| {
+                                let threads = this.targets();
+                                this.save(&threads, cx);
+                            }))
+                            .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
+                                let threads = this.targets();
+                                this.unsubscribe(&threads, cx);
+                            }))
+                            .on_action(cx.listener(|this, _: &Check, _, cx| {
+                                if let Some(id) = this.selected.clone() {
+                                    this.toggle_check(id, cx);
+                                }
+                            }))
+                            .on_action(cx.listener(|this, _: &CheckAll, _, cx| this.check_all(cx)))
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .map(|d| {
+                                if self.rows.is_empty() {
+                                    d.child(self.empty(cx))
+                                } else {
+                                    d.child(rows).child(Scrollbar::vertical(&self.list))
+                                }
+                            }),
+                    ),
+            )
+    }
+}

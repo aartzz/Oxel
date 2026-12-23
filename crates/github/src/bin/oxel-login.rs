@@ -22,7 +22,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         let tokens = SystemVault.load(id.parse()?)?.ok_or("no saved sign-in for that id")?;
         let left = tokens.expires_at.map(|t| t.saturating_sub(now()) / 60);
-        println!("Keychain read works from a rebuilt program. Minutes left: {left:?}, can renew: {}", tokens.refresh.is_some());
+        println!(
+            "Keychain read works from a rebuilt program. Minutes left: {left:?}, can renew: {}",
+            tokens.refresh.is_some()
+        );
         return Ok(());
     }
 
@@ -45,6 +48,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         .body_mut()
         .read_json()?;
     SystemVault.save(user.id, &tokens)?;
-    println!("SAVED {} (id {}), scopes: {}, can renew: {}", user.login, user.id, tokens.scopes, tokens.refresh.is_some());
+    println!(
+        "SAVED {} (id {}), scopes: {}, can renew: {}",
+        user.login,
+        user.id,
+        tokens.scopes,
+        tokens.refresh.is_some()
+    );
     Ok(())
 }

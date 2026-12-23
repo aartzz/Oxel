@@ -162,11 +162,22 @@ impl Client {
         *self.budgets.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn once(&self, method: &Method, path: &str, accept: &str, etag: Option<&str>, body: Option<&str>, token: &str) -> Result<Reply, ApiError> {
+    fn once(
+        &self,
+        method: &Method,
+        path: &str,
+        accept: &str,
+        etag: Option<&str>,
+        body: Option<&str>,
+        token: &str,
+    ) -> Result<Reply, ApiError> {
         let url = if path.starts_with("http") { path.to_string() } else { format!("{}{path}", self.base) };
         // Never send the token anywhere but GitHub, whatever a response links to.
         if !url.strip_prefix(&*self.base).is_some_and(|rest| rest.starts_with(['/', '?'])) {
-            return Err(ApiError::Status { status: 0, message: "refused to send credentials to another server".into() });
+            return Err(ApiError::Status {
+                status: 0,
+                message: "refused to send credentials to another server".into(),
+            });
         }
         let mut request = Request::builder()
             .method(method)
@@ -193,7 +204,14 @@ impl Client {
     }
 
     /// Sends a request, renewing the token once if GitHub says it's no longer good.
-    fn send(&self, method: Method, path: &str, accept: &str, etag: Option<&str>, body: Option<&str>) -> Result<Reply, ApiError> {
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        accept: &str,
+        etag: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<Reply, ApiError> {
         let token = self.session.token()?;
         let mut reply = self.once(&method, path, accept, etag, body, &token)?;
         if reply.status == 401 {
@@ -301,12 +319,16 @@ fn classify(reply: &Reply) -> ApiError {
             Some(message)
         })
         .unwrap_or_else(|| "no explanation".into());
-    let limited = header("x-ratelimit-remaining") == Some("0") || header("retry-after").is_some() || message.contains("rate limit");
+    let limited = header("x-ratelimit-remaining") == Some("0")
+        || header("retry-after").is_some()
+        || message.contains("rate limit");
     match reply.status {
         401 => ApiError::SignedOut,
         403 | 429 if limited => {
             let wait = header("retry-after").and_then(|v| v.parse::<u64>().ok()).map(|s| now() + s);
-            let reset = header("x-ratelimit-reset").and_then(|v| v.parse().ok()).filter(|_| header("x-ratelimit-remaining") == Some("0"));
+            let reset = header("x-ratelimit-reset")
+                .and_then(|v| v.parse().ok())
+                .filter(|_| header("x-ratelimit-remaining") == Some("0"));
             ApiError::RateLimited { until: wait.or(reset).unwrap_or(now() + 60) }
         }
         403 if header("x-github-sso").is_some() || message.contains("SAML") => {

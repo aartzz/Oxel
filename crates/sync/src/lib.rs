@@ -29,8 +29,11 @@ pub use action::Action;
 pub use pages::{PageState, Priority, Want};
 
 pub struct Config {
-    /// Holds the lock files that keep two copies of the app from renewing the same token.
+    /// Where images go.
     pub home: PathBuf,
+    /// Lock files that keep two copies of the app from renewing the same token. The same
+    /// folder for every copy that uses the same Keychain.
+    pub locks: PathBuf,
     pub web: String,
     pub api: String,
     /// Never change anything on GitHub.
@@ -42,6 +45,7 @@ pub struct Config {
 impl Config {
     pub fn new(home: PathBuf) -> Self {
         Self {
+            locks: home.join("locks"),
             home,
             web: "https://github.com".into(),
             api: github::http::API.into(),
@@ -243,7 +247,7 @@ impl Inner {
 
     fn connect(&self, account: u64) -> u64 {
         let auth = AuthClient::new(&self.config.web);
-        let session = Session::new(account, auth, self.vault.clone(), self.config.home.join("locks"));
+        let session = Session::new(account, auth, self.vault.clone(), self.config.locks.clone());
         let client = Client::with_base(Arc::new(session), &self.config.api).read_only(self.config.read_only);
         let mut state = self.state();
         state.epochs += 1;

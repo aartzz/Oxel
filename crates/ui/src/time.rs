@@ -54,10 +54,26 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The heading a row belongs under when a list is grouped by date.
-pub fn day_group(text: &str, now: i64) -> &'static str {
+/// Seconds to add to UTC here, now.
+#[cfg(unix)]
+pub fn local_offset() -> i64 {
+    // SAFETY: localtime_r only writes to the struct it is given.
+    unsafe {
+        let mut parts: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&(now() as libc::time_t), &raw mut parts);
+        parts.tm_gmtoff as i64
+    }
+}
+
+#[cfg(not(unix))]
+pub fn local_offset() -> i64 {
+    0
+}
+
+/// The heading a row belongs under when a list is grouped by date. `offset` is the time zone.
+pub fn day_group(text: &str, now: i64, offset: i64) -> &'static str {
     let Some(then) = parse(text) else { return "Older" };
-    match now.div_euclid(86_400) - then.div_euclid(86_400) {
+    match (now + offset).div_euclid(86_400) - (then + offset).div_euclid(86_400) {
         ..=0 => "Today",
         1 => "Yesterday",
         2..=6 => "This week",
@@ -98,6 +114,7 @@ mod tests {
         ] {
             assert_eq!(ago(when, now), says);
         }
-        assert_eq!(day_group("2026-12-22T23:59:00Z", now), "Yesterday");
+        assert_eq!(day_group("2026-12-22T23:59:00Z", now, 0), "Yesterday");
+        assert_eq!(day_group("2026-12-22T23:59:00Z", now, 7200), "Today", "past midnight two hours east");
     }
 }

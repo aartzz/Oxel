@@ -822,12 +822,8 @@ impl Octicon {
 /// The SVG for an asset path, or None if it isn't an octicon.
 pub fn svg(path: &str) -> Option<&'static [u8]> {
     match path {
-        "octicons/accessibility.svg" => {
-            Some(include_bytes!("../assets/octicons/accessibility.svg"))
-        }
-        "octicons/accessibility-inset.svg" => {
-            Some(include_bytes!("../assets/octicons/accessibility-inset.svg"))
-        }
+        "octicons/accessibility.svg" => Some(include_bytes!("../assets/octicons/accessibility.svg")),
+        "octicons/accessibility-inset.svg" => Some(include_bytes!("../assets/octicons/accessibility-inset.svg")),
         "octicons/agent.svg" => Some(include_bytes!("../assets/octicons/agent.svg")),
         "octicons/ai-model.svg" => Some(include_bytes!("../assets/octicons/ai-model.svg")),
         "octicons/alert.svg" => Some(include_bytes!("../assets/octicons/alert.svg")),
@@ -836,22 +832,14 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/archive.svg" => Some(include_bytes!("../assets/octicons/archive.svg")),
         "octicons/arrow-both.svg" => Some(include_bytes!("../assets/octicons/arrow-both.svg")),
         "octicons/arrow-down.svg" => Some(include_bytes!("../assets/octicons/arrow-down.svg")),
-        "octicons/arrow-down-left.svg" => {
-            Some(include_bytes!("../assets/octicons/arrow-down-left.svg"))
-        }
-        "octicons/arrow-down-right.svg" => {
-            Some(include_bytes!("../assets/octicons/arrow-down-right.svg"))
-        }
+        "octicons/arrow-down-left.svg" => Some(include_bytes!("../assets/octicons/arrow-down-left.svg")),
+        "octicons/arrow-down-right.svg" => Some(include_bytes!("../assets/octicons/arrow-down-right.svg")),
         "octicons/arrow-left.svg" => Some(include_bytes!("../assets/octicons/arrow-left.svg")),
         "octicons/arrow-right.svg" => Some(include_bytes!("../assets/octicons/arrow-right.svg")),
         "octicons/arrow-switch.svg" => Some(include_bytes!("../assets/octicons/arrow-switch.svg")),
         "octicons/arrow-up.svg" => Some(include_bytes!("../assets/octicons/arrow-up.svg")),
-        "octicons/arrow-up-left.svg" => {
-            Some(include_bytes!("../assets/octicons/arrow-up-left.svg"))
-        }
-        "octicons/arrow-up-right.svg" => {
-            Some(include_bytes!("../assets/octicons/arrow-up-right.svg"))
-        }
+        "octicons/arrow-up-left.svg" => Some(include_bytes!("../assets/octicons/arrow-up-left.svg")),
+        "octicons/arrow-up-right.svg" => Some(include_bytes!("../assets/octicons/arrow-up-right.svg")),
         "octicons/beaker.svg" => Some(include_bytes!("../assets/octicons/beaker.svg")),
         "octicons/bell.svg" => Some(include_bytes!("../assets/octicons/bell.svg")),
         "octicons/bell-fill.svg" => Some(include_bytes!("../assets/octicons/bell-fill.svg")),
@@ -861,18 +849,10 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/book.svg" => Some(include_bytes!("../assets/octicons/book.svg")),
         "octicons/book-locked.svg" => Some(include_bytes!("../assets/octicons/book-locked.svg")),
         "octicons/bookmark.svg" => Some(include_bytes!("../assets/octicons/bookmark.svg")),
-        "octicons/bookmark-fill.svg" => {
-            Some(include_bytes!("../assets/octicons/bookmark-fill.svg"))
-        }
-        "octicons/bookmark-filled.svg" => {
-            Some(include_bytes!("../assets/octicons/bookmark-filled.svg"))
-        }
-        "octicons/bookmark-slash.svg" => {
-            Some(include_bytes!("../assets/octicons/bookmark-slash.svg"))
-        }
-        "octicons/bookmark-slash-fill.svg" => {
-            Some(include_bytes!("../assets/octicons/bookmark-slash-fill.svg"))
-        }
+        "octicons/bookmark-fill.svg" => Some(include_bytes!("../assets/octicons/bookmark-fill.svg")),
+        "octicons/bookmark-filled.svg" => Some(include_bytes!("../assets/octicons/bookmark-filled.svg")),
+        "octicons/bookmark-slash.svg" => Some(include_bytes!("../assets/octicons/bookmark-slash.svg")),
+        "octicons/bookmark-slash-fill.svg" => Some(include_bytes!("../assets/octicons/bookmark-slash-fill.svg")),
         "octicons/boolean-off.svg" => Some(include_bytes!("../assets/octicons/boolean-off.svg")),
         "octicons/boolean-on.svg" => Some(include_bytes!("../assets/octicons/boolean-on.svg")),
         "octicons/briefcase.svg" => Some(include_bytes!("../assets/octicons/briefcase.svg")),
@@ -884,108 +864,68 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/chat.svg" => Some(include_bytes!("../assets/octicons/chat.svg")),
         "octicons/chat-add.svg" => Some(include_bytes!("../assets/octicons/chat-add.svg")),
         "octicons/chat-locked.svg" => Some(include_bytes!("../assets/octicons/chat-locked.svg")),
-        "octicons/chat-question.svg" => {
-            Some(include_bytes!("../assets/octicons/chat-question.svg"))
-        }
+        "octicons/chat-question.svg" => Some(include_bytes!("../assets/octicons/chat-question.svg")),
         "octicons/check.svg" => Some(include_bytes!("../assets/octicons/check.svg")),
         "octicons/check-agent.svg" => Some(include_bytes!("../assets/octicons/check-agent.svg")),
         "octicons/check-circle.svg" => Some(include_bytes!("../assets/octicons/check-circle.svg")),
-        "octicons/check-circle-fill.svg" => {
-            Some(include_bytes!("../assets/octicons/check-circle-fill.svg"))
-        }
+        "octicons/check-circle-fill.svg" => Some(include_bytes!("../assets/octicons/check-circle-fill.svg")),
         "octicons/checkbox.svg" => Some(include_bytes!("../assets/octicons/checkbox.svg")),
-        "octicons/checkbox-fill.svg" => {
-            Some(include_bytes!("../assets/octicons/checkbox-fill.svg"))
-        }
+        "octicons/checkbox-fill.svg" => Some(include_bytes!("../assets/octicons/checkbox-fill.svg")),
         "octicons/checklist.svg" => Some(include_bytes!("../assets/octicons/checklist.svg")),
         "octicons/chevron-down.svg" => Some(include_bytes!("../assets/octicons/chevron-down.svg")),
         "octicons/chevron-left.svg" => Some(include_bytes!("../assets/octicons/chevron-left.svg")),
-        "octicons/chevron-right.svg" => {
-            Some(include_bytes!("../assets/octicons/chevron-right.svg"))
-        }
+        "octicons/chevron-right.svg" => Some(include_bytes!("../assets/octicons/chevron-right.svg")),
         "octicons/chevron-up.svg" => Some(include_bytes!("../assets/octicons/chevron-up.svg")),
         "octicons/circle.svg" => Some(include_bytes!("../assets/octicons/circle.svg")),
         "octicons/circle-slash.svg" => Some(include_bytes!("../assets/octicons/circle-slash.svg")),
         "octicons/clock.svg" => Some(include_bytes!("../assets/octicons/clock.svg")),
         "octicons/clock-fill.svg" => Some(include_bytes!("../assets/octicons/clock-fill.svg")),
         "octicons/cloud.svg" => Some(include_bytes!("../assets/octicons/cloud.svg")),
-        "octicons/cloud-offline.svg" => {
-            Some(include_bytes!("../assets/octicons/cloud-offline.svg"))
-        }
+        "octicons/cloud-offline.svg" => Some(include_bytes!("../assets/octicons/cloud-offline.svg")),
         "octicons/code.svg" => Some(include_bytes!("../assets/octicons/code.svg")),
         "octicons/code-badge.svg" => Some(include_bytes!("../assets/octicons/code-badge.svg")),
-        "octicons/code-of-conduct.svg" => {
-            Some(include_bytes!("../assets/octicons/code-of-conduct.svg"))
-        }
+        "octicons/code-of-conduct.svg" => Some(include_bytes!("../assets/octicons/code-of-conduct.svg")),
         "octicons/code-review.svg" => Some(include_bytes!("../assets/octicons/code-review.svg")),
         "octicons/code-square.svg" => Some(include_bytes!("../assets/octicons/code-square.svg")),
         "octicons/codescan.svg" => Some(include_bytes!("../assets/octicons/codescan.svg")),
-        "octicons/codescan-checkmark.svg" => {
-            Some(include_bytes!("../assets/octicons/codescan-checkmark.svg"))
-        }
+        "octicons/codescan-checkmark.svg" => Some(include_bytes!("../assets/octicons/codescan-checkmark.svg")),
         "octicons/codespaces.svg" => Some(include_bytes!("../assets/octicons/codespaces.svg")),
         "octicons/columns.svg" => Some(include_bytes!("../assets/octicons/columns.svg")),
-        "octicons/command-palette.svg" => {
-            Some(include_bytes!("../assets/octicons/command-palette.svg"))
-        }
+        "octicons/command-palette.svg" => Some(include_bytes!("../assets/octicons/command-palette.svg")),
         "octicons/comment.svg" => Some(include_bytes!("../assets/octicons/comment.svg")),
         "octicons/comment-ai.svg" => Some(include_bytes!("../assets/octicons/comment-ai.svg")),
-        "octicons/comment-discussion.svg" => {
-            Some(include_bytes!("../assets/octicons/comment-discussion.svg"))
-        }
+        "octicons/comment-discussion.svg" => Some(include_bytes!("../assets/octicons/comment-discussion.svg")),
         "octicons/comment-fill.svg" => Some(include_bytes!("../assets/octicons/comment-fill.svg")),
-        "octicons/comment-locked.svg" => {
-            Some(include_bytes!("../assets/octicons/comment-locked.svg"))
-        }
+        "octicons/comment-locked.svg" => Some(include_bytes!("../assets/octicons/comment-locked.svg")),
         "octicons/compose.svg" => Some(include_bytes!("../assets/octicons/compose.svg")),
         "octicons/container.svg" => Some(include_bytes!("../assets/octicons/container.svg")),
         "octicons/copy.svg" => Some(include_bytes!("../assets/octicons/copy.svg")),
         "octicons/cpu.svg" => Some(include_bytes!("../assets/octicons/cpu.svg")),
         "octicons/credit-card.svg" => Some(include_bytes!("../assets/octicons/credit-card.svg")),
-        "octicons/cross-reference.svg" => {
-            Some(include_bytes!("../assets/octicons/cross-reference.svg"))
-        }
+        "octicons/cross-reference.svg" => Some(include_bytes!("../assets/octicons/cross-reference.svg")),
         "octicons/crosshairs.svg" => Some(include_bytes!("../assets/octicons/crosshairs.svg")),
         "octicons/cursor.svg" => Some(include_bytes!("../assets/octicons/cursor.svg")),
         "octicons/dash.svg" => Some(include_bytes!("../assets/octicons/dash.svg")),
         "octicons/dashboard.svg" => Some(include_bytes!("../assets/octicons/dashboard.svg")),
         "octicons/database.svg" => Some(include_bytes!("../assets/octicons/database.svg")),
         "octicons/dependabot.svg" => Some(include_bytes!("../assets/octicons/dependabot.svg")),
-        "octicons/desktop-download.svg" => {
-            Some(include_bytes!("../assets/octicons/desktop-download.svg"))
-        }
-        "octicons/device-camera.svg" => {
-            Some(include_bytes!("../assets/octicons/device-camera.svg"))
-        }
-        "octicons/device-camera-video.svg" => {
-            Some(include_bytes!("../assets/octicons/device-camera-video.svg"))
-        }
-        "octicons/device-desktop.svg" => {
-            Some(include_bytes!("../assets/octicons/device-desktop.svg"))
-        }
-        "octicons/device-mobile.svg" => {
-            Some(include_bytes!("../assets/octicons/device-mobile.svg"))
-        }
+        "octicons/desktop-download.svg" => Some(include_bytes!("../assets/octicons/desktop-download.svg")),
+        "octicons/device-camera.svg" => Some(include_bytes!("../assets/octicons/device-camera.svg")),
+        "octicons/device-camera-video.svg" => Some(include_bytes!("../assets/octicons/device-camera-video.svg")),
+        "octicons/device-desktop.svg" => Some(include_bytes!("../assets/octicons/device-desktop.svg")),
+        "octicons/device-mobile.svg" => Some(include_bytes!("../assets/octicons/device-mobile.svg")),
         "octicons/devices.svg" => Some(include_bytes!("../assets/octicons/devices.svg")),
         "octicons/diamond.svg" => Some(include_bytes!("../assets/octicons/diamond.svg")),
         "octicons/dice.svg" => Some(include_bytes!("../assets/octicons/dice.svg")),
         "octicons/diff.svg" => Some(include_bytes!("../assets/octicons/diff.svg")),
         "octicons/diff-added.svg" => Some(include_bytes!("../assets/octicons/diff-added.svg")),
         "octicons/diff-ignored.svg" => Some(include_bytes!("../assets/octicons/diff-ignored.svg")),
-        "octicons/diff-modified.svg" => {
-            Some(include_bytes!("../assets/octicons/diff-modified.svg"))
-        }
+        "octicons/diff-modified.svg" => Some(include_bytes!("../assets/octicons/diff-modified.svg")),
         "octicons/diff-removed.svg" => Some(include_bytes!("../assets/octicons/diff-removed.svg")),
         "octicons/diff-renamed.svg" => Some(include_bytes!("../assets/octicons/diff-renamed.svg")),
-        "octicons/discussion-closed.svg" => {
-            Some(include_bytes!("../assets/octicons/discussion-closed.svg"))
-        }
-        "octicons/discussion-duplicate.svg" => Some(include_bytes!(
-            "../assets/octicons/discussion-duplicate.svg"
-        )),
-        "octicons/discussion-outdated.svg" => {
-            Some(include_bytes!("../assets/octicons/discussion-outdated.svg"))
-        }
+        "octicons/discussion-closed.svg" => Some(include_bytes!("../assets/octicons/discussion-closed.svg")),
+        "octicons/discussion-duplicate.svg" => Some(include_bytes!("../assets/octicons/discussion-duplicate.svg")),
+        "octicons/discussion-outdated.svg" => Some(include_bytes!("../assets/octicons/discussion-outdated.svg")),
         "octicons/dot.svg" => Some(include_bytes!("../assets/octicons/dot.svg")),
         "octicons/dot-fill.svg" => Some(include_bytes!("../assets/octicons/dot-fill.svg")),
         "octicons/download.svg" => Some(include_bytes!("../assets/octicons/download.svg")),
@@ -994,36 +934,24 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/exclamation.svg" => Some(include_bytes!("../assets/octicons/exclamation.svg")),
         "octicons/eye.svg" => Some(include_bytes!("../assets/octicons/eye.svg")),
         "octicons/eye-closed.svg" => Some(include_bytes!("../assets/octicons/eye-closed.svg")),
-        "octicons/feed-discussion.svg" => {
-            Some(include_bytes!("../assets/octicons/feed-discussion.svg"))
-        }
+        "octicons/feed-discussion.svg" => Some(include_bytes!("../assets/octicons/feed-discussion.svg")),
         "octicons/feed-forked.svg" => Some(include_bytes!("../assets/octicons/feed-forked.svg")),
         "octicons/feed-heart.svg" => Some(include_bytes!("../assets/octicons/feed-heart.svg")),
-        "octicons/feed-issue-closed.svg" => {
-            Some(include_bytes!("../assets/octicons/feed-issue-closed.svg"))
-        }
-        "octicons/feed-issue-draft.svg" => {
-            Some(include_bytes!("../assets/octicons/feed-issue-draft.svg"))
-        }
-        "octicons/feed-issue-open.svg" => {
-            Some(include_bytes!("../assets/octicons/feed-issue-open.svg"))
-        }
-        "octicons/feed-issue-reopen.svg" => {
-            Some(include_bytes!("../assets/octicons/feed-issue-reopen.svg"))
-        }
+        "octicons/feed-issue-closed.svg" => Some(include_bytes!("../assets/octicons/feed-issue-closed.svg")),
+        "octicons/feed-issue-draft.svg" => Some(include_bytes!("../assets/octicons/feed-issue-draft.svg")),
+        "octicons/feed-issue-open.svg" => Some(include_bytes!("../assets/octicons/feed-issue-open.svg")),
+        "octicons/feed-issue-reopen.svg" => Some(include_bytes!("../assets/octicons/feed-issue-reopen.svg")),
         "octicons/feed-merged.svg" => Some(include_bytes!("../assets/octicons/feed-merged.svg")),
         "octicons/feed-person.svg" => Some(include_bytes!("../assets/octicons/feed-person.svg")),
         "octicons/feed-plus.svg" => Some(include_bytes!("../assets/octicons/feed-plus.svg")),
         "octicons/feed-public.svg" => Some(include_bytes!("../assets/octicons/feed-public.svg")),
-        "octicons/feed-pull-request-closed.svg" => Some(include_bytes!(
-            "../assets/octicons/feed-pull-request-closed.svg"
-        )),
-        "octicons/feed-pull-request-draft.svg" => Some(include_bytes!(
-            "../assets/octicons/feed-pull-request-draft.svg"
-        )),
-        "octicons/feed-pull-request-open.svg" => Some(include_bytes!(
-            "../assets/octicons/feed-pull-request-open.svg"
-        )),
+        "octicons/feed-pull-request-closed.svg" => {
+            Some(include_bytes!("../assets/octicons/feed-pull-request-closed.svg"))
+        }
+        "octicons/feed-pull-request-draft.svg" => {
+            Some(include_bytes!("../assets/octicons/feed-pull-request-draft.svg"))
+        }
+        "octicons/feed-pull-request-open.svg" => Some(include_bytes!("../assets/octicons/feed-pull-request-open.svg")),
         "octicons/feed-repo.svg" => Some(include_bytes!("../assets/octicons/feed-repo.svg")),
         "octicons/feed-rocket.svg" => Some(include_bytes!("../assets/octicons/feed-rocket.svg")),
         "octicons/feed-star.svg" => Some(include_bytes!("../assets/octicons/feed-star.svg")),
@@ -1036,32 +964,20 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/file-check.svg" => Some(include_bytes!("../assets/octicons/file-check.svg")),
         "octicons/file-code.svg" => Some(include_bytes!("../assets/octicons/file-code.svg")),
         "octicons/file-diff.svg" => Some(include_bytes!("../assets/octicons/file-diff.svg")),
-        "octicons/file-directory.svg" => {
-            Some(include_bytes!("../assets/octicons/file-directory.svg"))
+        "octicons/file-directory.svg" => Some(include_bytes!("../assets/octicons/file-directory.svg")),
+        "octicons/file-directory-fill.svg" => Some(include_bytes!("../assets/octicons/file-directory-fill.svg")),
+        "octicons/file-directory-open-fill.svg" => {
+            Some(include_bytes!("../assets/octicons/file-directory-open-fill.svg"))
         }
-        "octicons/file-directory-fill.svg" => {
-            Some(include_bytes!("../assets/octicons/file-directory-fill.svg"))
-        }
-        "octicons/file-directory-open-fill.svg" => Some(include_bytes!(
-            "../assets/octicons/file-directory-open-fill.svg"
-        )),
-        "octicons/file-directory-symlink.svg" => Some(include_bytes!(
-            "../assets/octicons/file-directory-symlink.svg"
-        )),
+        "octicons/file-directory-symlink.svg" => Some(include_bytes!("../assets/octicons/file-directory-symlink.svg")),
         "octicons/file-media.svg" => Some(include_bytes!("../assets/octicons/file-media.svg")),
         "octicons/file-moved.svg" => Some(include_bytes!("../assets/octicons/file-moved.svg")),
         "octicons/file-removed.svg" => Some(include_bytes!("../assets/octicons/file-removed.svg")),
-        "octicons/file-submodule.svg" => {
-            Some(include_bytes!("../assets/octicons/file-submodule.svg"))
-        }
-        "octicons/file-symlink-file.svg" => {
-            Some(include_bytes!("../assets/octicons/file-symlink-file.svg"))
-        }
+        "octicons/file-submodule.svg" => Some(include_bytes!("../assets/octicons/file-submodule.svg")),
+        "octicons/file-symlink-file.svg" => Some(include_bytes!("../assets/octicons/file-symlink-file.svg")),
         "octicons/file-zip.svg" => Some(include_bytes!("../assets/octicons/file-zip.svg")),
         "octicons/filter.svg" => Some(include_bytes!("../assets/octicons/filter.svg")),
-        "octicons/filter-remove.svg" => {
-            Some(include_bytes!("../assets/octicons/filter-remove.svg"))
-        }
+        "octicons/filter-remove.svg" => Some(include_bytes!("../assets/octicons/filter-remove.svg")),
         "octicons/fiscal-host.svg" => Some(include_bytes!("../assets/octicons/fiscal-host.svg")),
         "octicons/flag.svg" => Some(include_bytes!("../assets/octicons/flag.svg")),
         "octicons/flame.svg" => Some(include_bytes!("../assets/octicons/flame.svg")),
@@ -1073,58 +989,34 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/gear.svg" => Some(include_bytes!("../assets/octicons/gear.svg")),
         "octicons/gift.svg" => Some(include_bytes!("../assets/octicons/gift.svg")),
         "octicons/git-branch.svg" => Some(include_bytes!("../assets/octicons/git-branch.svg")),
-        "octicons/git-branch-check.svg" => {
-            Some(include_bytes!("../assets/octicons/git-branch-check.svg"))
-        }
-        "octicons/git-closed-agent.svg" => {
-            Some(include_bytes!("../assets/octicons/git-closed-agent.svg"))
-        }
+        "octicons/git-branch-check.svg" => Some(include_bytes!("../assets/octicons/git-branch-check.svg")),
+        "octicons/git-closed-agent.svg" => Some(include_bytes!("../assets/octicons/git-closed-agent.svg")),
         "octicons/git-commit.svg" => Some(include_bytes!("../assets/octicons/git-commit.svg")),
         "octicons/git-compare.svg" => Some(include_bytes!("../assets/octicons/git-compare.svg")),
-        "octicons/git-draft-agent.svg" => {
-            Some(include_bytes!("../assets/octicons/git-draft-agent.svg"))
-        }
+        "octicons/git-draft-agent.svg" => Some(include_bytes!("../assets/octicons/git-draft-agent.svg")),
         "octicons/git-merge.svg" => Some(include_bytes!("../assets/octicons/git-merge.svg")),
-        "octicons/git-merge-agent.svg" => {
-            Some(include_bytes!("../assets/octicons/git-merge-agent.svg"))
+        "octicons/git-merge-agent.svg" => Some(include_bytes!("../assets/octicons/git-merge-agent.svg")),
+        "octicons/git-merge-queue.svg" => Some(include_bytes!("../assets/octicons/git-merge-queue.svg")),
+        "octicons/git-pull-request.svg" => Some(include_bytes!("../assets/octicons/git-pull-request.svg")),
+        "octicons/git-pull-request-agent.svg" => Some(include_bytes!("../assets/octicons/git-pull-request-agent.svg")),
+        "octicons/git-pull-request-closed.svg" => {
+            Some(include_bytes!("../assets/octicons/git-pull-request-closed.svg"))
         }
-        "octicons/git-merge-queue.svg" => {
-            Some(include_bytes!("../assets/octicons/git-merge-queue.svg"))
+        "octicons/git-pull-request-draft.svg" => Some(include_bytes!("../assets/octicons/git-pull-request-draft.svg")),
+        "octicons/git-pull-request-locked.svg" => {
+            Some(include_bytes!("../assets/octicons/git-pull-request-locked.svg"))
         }
-        "octicons/git-pull-request.svg" => {
-            Some(include_bytes!("../assets/octicons/git-pull-request.svg"))
+        "octicons/git-pull-request-unlisted.svg" => {
+            Some(include_bytes!("../assets/octicons/git-pull-request-unlisted.svg"))
         }
-        "octicons/git-pull-request-agent.svg" => Some(include_bytes!(
-            "../assets/octicons/git-pull-request-agent.svg"
-        )),
-        "octicons/git-pull-request-closed.svg" => Some(include_bytes!(
-            "../assets/octicons/git-pull-request-closed.svg"
-        )),
-        "octicons/git-pull-request-draft.svg" => Some(include_bytes!(
-            "../assets/octicons/git-pull-request-draft.svg"
-        )),
-        "octicons/git-pull-request-locked.svg" => Some(include_bytes!(
-            "../assets/octicons/git-pull-request-locked.svg"
-        )),
-        "octicons/git-pull-request-unlisted.svg" => Some(include_bytes!(
-            "../assets/octicons/git-pull-request-unlisted.svg"
-        )),
-        "octicons/git-que-merge-agent.svg" => {
-            Some(include_bytes!("../assets/octicons/git-que-merge-agent.svg"))
-        }
+        "octicons/git-que-merge-agent.svg" => Some(include_bytes!("../assets/octicons/git-que-merge-agent.svg")),
         "octicons/globe.svg" => Some(include_bytes!("../assets/octicons/globe.svg")),
         "octicons/goal.svg" => Some(include_bytes!("../assets/octicons/goal.svg")),
         "octicons/grabber.svg" => Some(include_bytes!("../assets/octicons/grabber.svg")),
         "octicons/graph.svg" => Some(include_bytes!("../assets/octicons/graph.svg")),
-        "octicons/graph-bar-horizontal.svg" => Some(include_bytes!(
-            "../assets/octicons/graph-bar-horizontal.svg"
-        )),
-        "octicons/graph-bar-vertical.svg" => {
-            Some(include_bytes!("../assets/octicons/graph-bar-vertical.svg"))
-        }
-        "octicons/graph-stacked-area.svg" => {
-            Some(include_bytes!("../assets/octicons/graph-stacked-area.svg"))
-        }
+        "octicons/graph-bar-horizontal.svg" => Some(include_bytes!("../assets/octicons/graph-bar-horizontal.svg")),
+        "octicons/graph-bar-vertical.svg" => Some(include_bytes!("../assets/octicons/graph-bar-vertical.svg")),
+        "octicons/graph-stacked-area.svg" => Some(include_bytes!("../assets/octicons/graph-stacked-area.svg")),
         "octicons/hash.svg" => Some(include_bytes!("../assets/octicons/hash.svg")),
         "octicons/heading.svg" => Some(include_bytes!("../assets/octicons/heading.svg")),
         "octicons/heart.svg" => Some(include_bytes!("../assets/octicons/heart.svg")),
@@ -1132,9 +1024,7 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/history.svg" => Some(include_bytes!("../assets/octicons/history.svg")),
         "octicons/home.svg" => Some(include_bytes!("../assets/octicons/home.svg")),
         "octicons/home-fill.svg" => Some(include_bytes!("../assets/octicons/home-fill.svg")),
-        "octicons/horizontal-rule.svg" => {
-            Some(include_bytes!("../assets/octicons/horizontal-rule.svg"))
-        }
+        "octicons/horizontal-rule.svg" => Some(include_bytes!("../assets/octicons/horizontal-rule.svg")),
         "octicons/hourglass.svg" => Some(include_bytes!("../assets/octicons/hourglass.svg")),
         "octicons/hubot.svg" => Some(include_bytes!("../assets/octicons/hubot.svg")),
         "octicons/id-badge.svg" => Some(include_bytes!("../assets/octicons/id-badge.svg")),
@@ -1147,39 +1037,25 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/issue-draft.svg" => Some(include_bytes!("../assets/octicons/issue-draft.svg")),
         "octicons/issue-locked.svg" => Some(include_bytes!("../assets/octicons/issue-locked.svg")),
         "octicons/issue-opened.svg" => Some(include_bytes!("../assets/octicons/issue-opened.svg")),
-        "octicons/issue-relates-to.svg" => {
-            Some(include_bytes!("../assets/octicons/issue-relates-to.svg"))
-        }
-        "octicons/issue-reopened.svg" => {
-            Some(include_bytes!("../assets/octicons/issue-reopened.svg"))
-        }
-        "octicons/issue-tracked-by.svg" => {
-            Some(include_bytes!("../assets/octicons/issue-tracked-by.svg"))
-        }
+        "octicons/issue-relates-to.svg" => Some(include_bytes!("../assets/octicons/issue-relates-to.svg")),
+        "octicons/issue-reopened.svg" => Some(include_bytes!("../assets/octicons/issue-reopened.svg")),
+        "octicons/issue-tracked-by.svg" => Some(include_bytes!("../assets/octicons/issue-tracked-by.svg")),
         "octicons/issue-tracks.svg" => Some(include_bytes!("../assets/octicons/issue-tracks.svg")),
         "octicons/italic.svg" => Some(include_bytes!("../assets/octicons/italic.svg")),
         "octicons/iterations.svg" => Some(include_bytes!("../assets/octicons/iterations.svg")),
-        "octicons/kebab-horizontal.svg" => {
-            Some(include_bytes!("../assets/octicons/kebab-horizontal.svg"))
-        }
+        "octicons/kebab-horizontal.svg" => Some(include_bytes!("../assets/octicons/kebab-horizontal.svg")),
         "octicons/key.svg" => Some(include_bytes!("../assets/octicons/key.svg")),
         "octicons/key-asterisk.svg" => Some(include_bytes!("../assets/octicons/key-asterisk.svg")),
         "octicons/law.svg" => Some(include_bytes!("../assets/octicons/law.svg")),
         "octicons/library.svg" => Some(include_bytes!("../assets/octicons/library.svg")),
         "octicons/light-bulb.svg" => Some(include_bytes!("../assets/octicons/light-bulb.svg")),
         "octicons/link.svg" => Some(include_bytes!("../assets/octicons/link.svg")),
-        "octicons/link-external.svg" => {
-            Some(include_bytes!("../assets/octicons/link-external.svg"))
-        }
+        "octicons/link-external.svg" => Some(include_bytes!("../assets/octicons/link-external.svg")),
         "octicons/list-ordered.svg" => Some(include_bytes!("../assets/octicons/list-ordered.svg")),
-        "octicons/list-unordered.svg" => {
-            Some(include_bytes!("../assets/octicons/list-unordered.svg"))
-        }
+        "octicons/list-unordered.svg" => Some(include_bytes!("../assets/octicons/list-unordered.svg")),
         "octicons/location.svg" => Some(include_bytes!("../assets/octicons/location.svg")),
         "octicons/lock.svg" => Some(include_bytes!("../assets/octicons/lock.svg")),
-        "octicons/lockup-github.svg" => {
-            Some(include_bytes!("../assets/octicons/lockup-github.svg"))
-        }
+        "octicons/lockup-github.svg" => Some(include_bytes!("../assets/octicons/lockup-github.svg")),
         "octicons/log.svg" => Some(include_bytes!("../assets/octicons/log.svg")),
         "octicons/loop.svg" => Some(include_bytes!("../assets/octicons/loop.svg")),
         "octicons/mail.svg" => Some(include_bytes!("../assets/octicons/mail.svg")),
@@ -1194,13 +1070,9 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/mirror.svg" => Some(include_bytes!("../assets/octicons/mirror.svg")),
         "octicons/moon.svg" => Some(include_bytes!("../assets/octicons/moon.svg")),
         "octicons/mortar-board.svg" => Some(include_bytes!("../assets/octicons/mortar-board.svg")),
-        "octicons/move-to-bottom.svg" => {
-            Some(include_bytes!("../assets/octicons/move-to-bottom.svg"))
-        }
+        "octicons/move-to-bottom.svg" => Some(include_bytes!("../assets/octicons/move-to-bottom.svg")),
         "octicons/move-to-end.svg" => Some(include_bytes!("../assets/octicons/move-to-end.svg")),
-        "octicons/move-to-start.svg" => {
-            Some(include_bytes!("../assets/octicons/move-to-start.svg"))
-        }
+        "octicons/move-to-start.svg" => Some(include_bytes!("../assets/octicons/move-to-start.svg")),
         "octicons/move-to-top.svg" => Some(include_bytes!("../assets/octicons/move-to-top.svg")),
         "octicons/multi-select.svg" => Some(include_bytes!("../assets/octicons/multi-select.svg")),
         "octicons/mute.svg" => Some(include_bytes!("../assets/octicons/mute.svg")),
@@ -1211,16 +1083,10 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/number.svg" => Some(include_bytes!("../assets/octicons/number.svg")),
         "octicons/organization.svg" => Some(include_bytes!("../assets/octicons/organization.svg")),
         "octicons/package.svg" => Some(include_bytes!("../assets/octicons/package.svg")),
-        "octicons/package-dependencies.svg" => Some(include_bytes!(
-            "../assets/octicons/package-dependencies.svg"
-        )),
-        "octicons/package-dependents.svg" => {
-            Some(include_bytes!("../assets/octicons/package-dependents.svg"))
-        }
+        "octicons/package-dependencies.svg" => Some(include_bytes!("../assets/octicons/package-dependencies.svg")),
+        "octicons/package-dependents.svg" => Some(include_bytes!("../assets/octicons/package-dependents.svg")),
         "octicons/paintbrush.svg" => Some(include_bytes!("../assets/octicons/paintbrush.svg")),
-        "octicons/paper-airplane.svg" => {
-            Some(include_bytes!("../assets/octicons/paper-airplane.svg"))
-        }
+        "octicons/paper-airplane.svg" => Some(include_bytes!("../assets/octicons/paper-airplane.svg")),
         "octicons/paperclip.svg" => Some(include_bytes!("../assets/octicons/paperclip.svg")),
         "octicons/passkey-fill.svg" => Some(include_bytes!("../assets/octicons/passkey-fill.svg")),
         "octicons/paste.svg" => Some(include_bytes!("../assets/octicons/paste.svg")),
@@ -1230,9 +1096,7 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/people.svg" => Some(include_bytes!("../assets/octicons/people.svg")),
         "octicons/person.svg" => Some(include_bytes!("../assets/octicons/person.svg")),
         "octicons/person-add.svg" => Some(include_bytes!("../assets/octicons/person-add.svg")),
-        "octicons/person-cursor.svg" => {
-            Some(include_bytes!("../assets/octicons/person-cursor.svg"))
-        }
+        "octicons/person-cursor.svg" => Some(include_bytes!("../assets/octicons/person-cursor.svg")),
         "octicons/person-fill.svg" => Some(include_bytes!("../assets/octicons/person-fill.svg")),
         "octicons/pin.svg" => Some(include_bytes!("../assets/octicons/pin.svg")),
         "octicons/pin-fill.svg" => Some(include_bytes!("../assets/octicons/pin-fill.svg")),
@@ -1243,29 +1107,17 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/plus.svg" => Some(include_bytes!("../assets/octicons/plus.svg")),
         "octicons/plus-circle.svg" => Some(include_bytes!("../assets/octicons/plus-circle.svg")),
         "octicons/project.svg" => Some(include_bytes!("../assets/octicons/project.svg")),
-        "octicons/project-check.svg" => {
-            Some(include_bytes!("../assets/octicons/project-check.svg"))
-        }
-        "octicons/project-roadmap.svg" => {
-            Some(include_bytes!("../assets/octicons/project-roadmap.svg"))
-        }
-        "octicons/project-symlink.svg" => {
-            Some(include_bytes!("../assets/octicons/project-symlink.svg"))
-        }
-        "octicons/project-template.svg" => {
-            Some(include_bytes!("../assets/octicons/project-template.svg"))
-        }
+        "octicons/project-check.svg" => Some(include_bytes!("../assets/octicons/project-check.svg")),
+        "octicons/project-roadmap.svg" => Some(include_bytes!("../assets/octicons/project-roadmap.svg")),
+        "octicons/project-symlink.svg" => Some(include_bytes!("../assets/octicons/project-symlink.svg")),
+        "octicons/project-template.svg" => Some(include_bytes!("../assets/octicons/project-template.svg")),
         "octicons/pulse.svg" => Some(include_bytes!("../assets/octicons/pulse.svg")),
         "octicons/question.svg" => Some(include_bytes!("../assets/octicons/question.svg")),
-        "octicons/question-bubble.svg" => {
-            Some(include_bytes!("../assets/octicons/question-bubble.svg"))
-        }
+        "octicons/question-bubble.svg" => Some(include_bytes!("../assets/octicons/question-bubble.svg")),
         "octicons/quote.svg" => Some(include_bytes!("../assets/octicons/quote.svg")),
         "octicons/read.svg" => Some(include_bytes!("../assets/octicons/read.svg")),
         "octicons/redo.svg" => Some(include_bytes!("../assets/octicons/redo.svg")),
-        "octicons/rel-file-path.svg" => {
-            Some(include_bytes!("../assets/octicons/rel-file-path.svg"))
-        }
+        "octicons/rel-file-path.svg" => Some(include_bytes!("../assets/octicons/rel-file-path.svg")),
         "octicons/release.svg" => Some(include_bytes!("../assets/octicons/release.svg")),
         "octicons/reply.svg" => Some(include_bytes!("../assets/octicons/reply.svg")),
         "octicons/repo.svg" => Some(include_bytes!("../assets/octicons/repo.svg")),
@@ -1273,15 +1125,11 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/repo-delete.svg" => Some(include_bytes!("../assets/octicons/repo-delete.svg")),
         "octicons/repo-deleted.svg" => Some(include_bytes!("../assets/octicons/repo-deleted.svg")),
         "octicons/repo-forked.svg" => Some(include_bytes!("../assets/octicons/repo-forked.svg")),
-        "octicons/repo-forked-locked.svg" => {
-            Some(include_bytes!("../assets/octicons/repo-forked-locked.svg"))
-        }
+        "octicons/repo-forked-locked.svg" => Some(include_bytes!("../assets/octicons/repo-forked-locked.svg")),
         "octicons/repo-locked.svg" => Some(include_bytes!("../assets/octicons/repo-locked.svg")),
         "octicons/repo-pull.svg" => Some(include_bytes!("../assets/octicons/repo-pull.svg")),
         "octicons/repo-push.svg" => Some(include_bytes!("../assets/octicons/repo-push.svg")),
-        "octicons/repo-template.svg" => {
-            Some(include_bytes!("../assets/octicons/repo-template.svg"))
-        }
+        "octicons/repo-template.svg" => Some(include_bytes!("../assets/octicons/repo-template.svg")),
         "octicons/report.svg" => Some(include_bytes!("../assets/octicons/report.svg")),
         "octicons/rocket.svg" => Some(include_bytes!("../assets/octicons/rocket.svg")),
         "octicons/rows.svg" => Some(include_bytes!("../assets/octicons/rows.svg")),
@@ -1289,68 +1137,42 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/ruby.svg" => Some(include_bytes!("../assets/octicons/ruby.svg")),
         "octicons/sandbox.svg" => Some(include_bytes!("../assets/octicons/sandbox.svg")),
         "octicons/screen-full.svg" => Some(include_bytes!("../assets/octicons/screen-full.svg")),
-        "octicons/screen-normal.svg" => {
-            Some(include_bytes!("../assets/octicons/screen-normal.svg"))
-        }
+        "octicons/screen-normal.svg" => Some(include_bytes!("../assets/octicons/screen-normal.svg")),
         "octicons/search.svg" => Some(include_bytes!("../assets/octicons/search.svg")),
         "octicons/server.svg" => Some(include_bytes!("../assets/octicons/server.svg")),
         "octicons/share.svg" => Some(include_bytes!("../assets/octicons/share.svg")),
-        "octicons/share-android.svg" => {
-            Some(include_bytes!("../assets/octicons/share-android.svg"))
-        }
+        "octicons/share-android.svg" => Some(include_bytes!("../assets/octicons/share-android.svg")),
         "octicons/shield.svg" => Some(include_bytes!("../assets/octicons/shield.svg")),
         "octicons/shield-check.svg" => Some(include_bytes!("../assets/octicons/shield-check.svg")),
         "octicons/shield-lock.svg" => Some(include_bytes!("../assets/octicons/shield-lock.svg")),
         "octicons/shield-slash.svg" => Some(include_bytes!("../assets/octicons/shield-slash.svg")),
         "octicons/shield-x.svg" => Some(include_bytes!("../assets/octicons/shield-x.svg")),
-        "octicons/sidebar-collapse.svg" => {
-            Some(include_bytes!("../assets/octicons/sidebar-collapse.svg"))
-        }
-        "octicons/sidebar-expand.svg" => {
-            Some(include_bytes!("../assets/octicons/sidebar-expand.svg"))
-        }
+        "octicons/sidebar-collapse.svg" => Some(include_bytes!("../assets/octicons/sidebar-collapse.svg")),
+        "octicons/sidebar-expand.svg" => Some(include_bytes!("../assets/octicons/sidebar-expand.svg")),
         "octicons/sign-in.svg" => Some(include_bytes!("../assets/octicons/sign-in.svg")),
         "octicons/sign-out.svg" => Some(include_bytes!("../assets/octicons/sign-out.svg")),
-        "octicons/single-select.svg" => {
-            Some(include_bytes!("../assets/octicons/single-select.svg"))
-        }
+        "octicons/single-select.svg" => Some(include_bytes!("../assets/octicons/single-select.svg")),
         "octicons/skip.svg" => Some(include_bytes!("../assets/octicons/skip.svg")),
         "octicons/skip-fill.svg" => Some(include_bytes!("../assets/octicons/skip-fill.svg")),
         "octicons/sliders.svg" => Some(include_bytes!("../assets/octicons/sliders.svg")),
         "octicons/smiley.svg" => Some(include_bytes!("../assets/octicons/smiley.svg")),
         "octicons/smiley-frown.svg" => Some(include_bytes!("../assets/octicons/smiley-frown.svg")),
-        "octicons/smiley-frustrated.svg" => {
-            Some(include_bytes!("../assets/octicons/smiley-frustrated.svg"))
-        }
+        "octicons/smiley-frustrated.svg" => Some(include_bytes!("../assets/octicons/smiley-frustrated.svg")),
         "octicons/smiley-grin.svg" => Some(include_bytes!("../assets/octicons/smiley-grin.svg")),
-        "octicons/smiley-neutral.svg" => {
-            Some(include_bytes!("../assets/octicons/smiley-neutral.svg"))
-        }
+        "octicons/smiley-neutral.svg" => Some(include_bytes!("../assets/octicons/smiley-neutral.svg")),
         "octicons/sort-asc.svg" => Some(include_bytes!("../assets/octicons/sort-asc.svg")),
         "octicons/sort-desc.svg" => Some(include_bytes!("../assets/octicons/sort-desc.svg")),
         "octicons/space.svg" => Some(include_bytes!("../assets/octicons/space.svg")),
-        "octicons/spacing-large.svg" => {
-            Some(include_bytes!("../assets/octicons/spacing-large.svg"))
-        }
-        "octicons/spacing-medium.svg" => {
-            Some(include_bytes!("../assets/octicons/spacing-medium.svg"))
-        }
-        "octicons/spacing-small.svg" => {
-            Some(include_bytes!("../assets/octicons/spacing-small.svg"))
-        }
+        "octicons/spacing-large.svg" => Some(include_bytes!("../assets/octicons/spacing-large.svg")),
+        "octicons/spacing-medium.svg" => Some(include_bytes!("../assets/octicons/spacing-medium.svg")),
+        "octicons/spacing-small.svg" => Some(include_bytes!("../assets/octicons/spacing-small.svg")),
         "octicons/sparkle.svg" => Some(include_bytes!("../assets/octicons/sparkle.svg")),
         "octicons/sparkle-fill.svg" => Some(include_bytes!("../assets/octicons/sparkle-fill.svg")),
-        "octicons/sparkles-fill.svg" => {
-            Some(include_bytes!("../assets/octicons/sparkles-fill.svg"))
-        }
+        "octicons/sparkles-fill.svg" => Some(include_bytes!("../assets/octicons/sparkles-fill.svg")),
         "octicons/split-view.svg" => Some(include_bytes!("../assets/octicons/split-view.svg")),
-        "octicons/sponsor-tiers.svg" => {
-            Some(include_bytes!("../assets/octicons/sponsor-tiers.svg"))
-        }
+        "octicons/sponsor-tiers.svg" => Some(include_bytes!("../assets/octicons/sponsor-tiers.svg")),
         "octicons/square.svg" => Some(include_bytes!("../assets/octicons/square.svg")),
-        "octicons/square-circle.svg" => {
-            Some(include_bytes!("../assets/octicons/square-circle.svg"))
-        }
+        "octicons/square-circle.svg" => Some(include_bytes!("../assets/octicons/square-circle.svg")),
         "octicons/square-fill.svg" => Some(include_bytes!("../assets/octicons/square-fill.svg")),
         "octicons/squirrel.svg" => Some(include_bytes!("../assets/octicons/squirrel.svg")),
         "octicons/stack.svg" => Some(include_bytes!("../assets/octicons/stack.svg")),
@@ -1362,9 +1184,7 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/star-fill.svg" => Some(include_bytes!("../assets/octicons/star-fill.svg")),
         "octicons/stop.svg" => Some(include_bytes!("../assets/octicons/stop.svg")),
         "octicons/stopwatch.svg" => Some(include_bytes!("../assets/octicons/stopwatch.svg")),
-        "octicons/strikethrough.svg" => {
-            Some(include_bytes!("../assets/octicons/strikethrough.svg"))
-        }
+        "octicons/strikethrough.svg" => Some(include_bytes!("../assets/octicons/strikethrough.svg")),
         "octicons/sun.svg" => Some(include_bytes!("../assets/octicons/sun.svg")),
         "octicons/sync.svg" => Some(include_bytes!("../assets/octicons/sync.svg")),
         "octicons/tab.svg" => Some(include_bytes!("../assets/octicons/tab.svg")),
@@ -1373,40 +1193,26 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/tag.svg" => Some(include_bytes!("../assets/octicons/tag.svg")),
         "octicons/tasklist.svg" => Some(include_bytes!("../assets/octicons/tasklist.svg")),
         "octicons/telescope.svg" => Some(include_bytes!("../assets/octicons/telescope.svg")),
-        "octicons/telescope-fill.svg" => {
-            Some(include_bytes!("../assets/octicons/telescope-fill.svg"))
-        }
+        "octicons/telescope-fill.svg" => Some(include_bytes!("../assets/octicons/telescope-fill.svg")),
         "octicons/terminal.svg" => Some(include_bytes!("../assets/octicons/terminal.svg")),
-        "octicons/terminal-locked.svg" => {
-            Some(include_bytes!("../assets/octicons/terminal-locked.svg"))
-        }
+        "octicons/terminal-locked.svg" => Some(include_bytes!("../assets/octicons/terminal-locked.svg")),
         "octicons/three-bars.svg" => Some(include_bytes!("../assets/octicons/three-bars.svg")),
         "octicons/thumbsdown.svg" => Some(include_bytes!("../assets/octicons/thumbsdown.svg")),
         "octicons/thumbsup.svg" => Some(include_bytes!("../assets/octicons/thumbsup.svg")),
         "octicons/tools.svg" => Some(include_bytes!("../assets/octicons/tools.svg")),
-        "octicons/tracked-by-closed-completed.svg" => Some(include_bytes!(
-            "../assets/octicons/tracked-by-closed-completed.svg"
-        )),
-        "octicons/tracked-by-closed-not-planned.svg" => Some(include_bytes!(
-            "../assets/octicons/tracked-by-closed-not-planned.svg"
-        )),
+        "octicons/tracked-by-closed-completed.svg" => {
+            Some(include_bytes!("../assets/octicons/tracked-by-closed-completed.svg"))
+        }
+        "octicons/tracked-by-closed-not-planned.svg" => {
+            Some(include_bytes!("../assets/octicons/tracked-by-closed-not-planned.svg"))
+        }
         "octicons/trash.svg" => Some(include_bytes!("../assets/octicons/trash.svg")),
         "octicons/triangle.svg" => Some(include_bytes!("../assets/octicons/triangle.svg")),
-        "octicons/triangle-circle.svg" => {
-            Some(include_bytes!("../assets/octicons/triangle-circle.svg"))
-        }
-        "octicons/triangle-down.svg" => {
-            Some(include_bytes!("../assets/octicons/triangle-down.svg"))
-        }
-        "octicons/triangle-fill.svg" => {
-            Some(include_bytes!("../assets/octicons/triangle-fill.svg"))
-        }
-        "octicons/triangle-left.svg" => {
-            Some(include_bytes!("../assets/octicons/triangle-left.svg"))
-        }
-        "octicons/triangle-right.svg" => {
-            Some(include_bytes!("../assets/octicons/triangle-right.svg"))
-        }
+        "octicons/triangle-circle.svg" => Some(include_bytes!("../assets/octicons/triangle-circle.svg")),
+        "octicons/triangle-down.svg" => Some(include_bytes!("../assets/octicons/triangle-down.svg")),
+        "octicons/triangle-fill.svg" => Some(include_bytes!("../assets/octicons/triangle-fill.svg")),
+        "octicons/triangle-left.svg" => Some(include_bytes!("../assets/octicons/triangle-left.svg")),
+        "octicons/triangle-right.svg" => Some(include_bytes!("../assets/octicons/triangle-right.svg")),
         "octicons/triangle-up.svg" => Some(include_bytes!("../assets/octicons/triangle-up.svg")),
         "octicons/trophy.svg" => Some(include_bytes!("../assets/octicons/trophy.svg")),
         "octicons/typography.svg" => Some(include_bytes!("../assets/octicons/typography.svg")),
@@ -1431,9 +1237,7 @@ pub fn svg(path: &str) -> Option<&'static [u8]> {
         "octicons/wrap.svg" => Some(include_bytes!("../assets/octicons/wrap.svg")),
         "octicons/x.svg" => Some(include_bytes!("../assets/octicons/x.svg")),
         "octicons/x-circle.svg" => Some(include_bytes!("../assets/octicons/x-circle.svg")),
-        "octicons/x-circle-fill.svg" => {
-            Some(include_bytes!("../assets/octicons/x-circle-fill.svg"))
-        }
+        "octicons/x-circle-fill.svg" => Some(include_bytes!("../assets/octicons/x-circle-fill.svg")),
         "octicons/zap.svg" => Some(include_bytes!("../assets/octicons/zap.svg")),
         "octicons/zoom-in.svg" => Some(include_bytes!("../assets/octicons/zoom-in.svg")),
         "octicons/zoom-out.svg" => Some(include_bytes!("../assets/octicons/zoom-out.svg")),

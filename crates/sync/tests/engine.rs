@@ -208,7 +208,8 @@ fn read_only_mode_never_writes() {
     until("the inbox", || store.inbox(None).unwrap().len() == 1);
     engine.act(1, Action::MarkDone { thread: "1".into() }).unwrap();
     until("the refusal", || store.outbox(None).unwrap().first().is_some_and(|e| e.state == OutboxState::Failed));
-    let writes = world.github.requests().iter().any(|r| !matches!((&*r.method, &*r.path), ("GET", _) | (_, "/graphql")));
+    let writes =
+        world.github.requests().iter().any(|r| !matches!((&*r.method, &*r.path), ("GET", _) | (_, "/graphql")));
     assert!(!writes);
 }
 

@@ -567,12 +567,7 @@ impl TimelineEvent {
             .as_deref()
             .filter(|s| !s.is_empty())
             .or_else(|| self.submitted_at.as_deref().filter(|s| !s.is_empty()))
-            .or_else(|| {
-                self.committer
-                    .as_ref()
-                    .map(|c| c.date.as_str())
-                    .filter(|s| !s.is_empty())
-            })
+            .or_else(|| self.committer.as_ref().map(|c| c.date.as_str()).filter(|s| !s.is_empty()))
             .unwrap_or("")
     }
 }
@@ -653,11 +648,7 @@ impl CommitItem {
     pub fn description(&self) -> Option<&str> {
         let (_, rest) = self.commit.message.split_once('\n')?;
         let trimmed = rest.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        }
+        if trimmed.is_empty() { None } else { Some(trimmed) }
     }
 }
 
@@ -909,10 +900,7 @@ mod tests {
         assert_eq!(ev.event, "committed");
         assert_eq!(ev.id, None);
         assert_eq!(ev.actor, None);
-        assert_eq!(
-            ev.sha.as_deref(),
-            Some("7638417db6d59f3c431d3e1f261cc637155684cd")
-        );
+        assert_eq!(ev.sha.as_deref(), Some("7638417db6d59f3c431d3e1f261cc637155684cd"));
         assert_eq!(ev.author.as_ref().unwrap().name, "Alice Dev");
         assert_eq!(ev.when(), "2026-02-10T09:05:00Z");
     }
@@ -1025,10 +1013,7 @@ mod tests {
         assert_eq!(pr.head.name, "feat/keys");
         assert_eq!(pr.head.repo, None);
         assert_eq!(pr.base.name, "main");
-        assert_eq!(
-            pr.base.repo.as_ref().unwrap().allow_squash_merge,
-            Some(true)
-        );
+        assert_eq!(pr.base.repo.as_ref().unwrap().allow_squash_merge, Some(true));
         assert_eq!(pr.requested_teams[0].slug, "core");
     }
 

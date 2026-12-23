@@ -1,0 +1,18 @@
+[package]
+name = "views"
+description = "One module per GitHub page. Draws from the store, never from the network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+github = { path = "../github" }
+gpui-kit.workspace = true
+render = { path = "../render" }
+serde.workspace = true
+serde_json.workspace = true
+settings = { path = "../settings" }
+store = { path = "../store" }
+sync = { path = "../sync" }
+ui = { path = "../ui" }

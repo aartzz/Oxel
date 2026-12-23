@@ -28,8 +28,12 @@ impl RecentImages {
         if total <= self.limit {
             return;
         }
-        let mut old: Vec<_> =
-            self.items.iter().filter(|(_, (_, used))| used.elapsed() > IN_USE).map(|(k, (_, used))| (*used, *k)).collect();
+        let mut old: Vec<_> = self
+            .items
+            .iter()
+            .filter(|(_, (_, used))| used.elapsed() > IN_USE)
+            .map(|(k, (_, used))| (*used, *k))
+            .collect();
         old.sort_unstable();
         for (_, key) in old {
             if total <= self.limit {

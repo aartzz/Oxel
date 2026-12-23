@@ -85,10 +85,9 @@ mod system {
                 .limit(Limit::All)
                 .search();
             match found {
-                Ok(items) => Ok(items
-                    .iter()
-                    .filter_map(|item| item.simplify_dict()?.get("acct")?.parse().ok())
-                    .collect()),
+                Ok(items) => {
+                    Ok(items.iter().filter_map(|item| item.simplify_dict()?.get("acct")?.parse().ok()).collect())
+                }
                 Err(e) if e.code() == NOT_FOUND => Ok(vec![]),
                 Err(e) => Err(VaultError::Keychain(e.to_string())),
             }

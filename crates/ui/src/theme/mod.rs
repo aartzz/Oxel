@@ -74,7 +74,11 @@ pub fn apply(look: Look, appearance: WindowAppearance, cx: &mut App) {
     let system_dark = matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark);
     let dark = look.force_dark.unwrap_or(system_dark);
     let id = if dark { &look.dark } else { &look.light };
-    let p = palette(id).unwrap_or(if dark { PALETTES.iter().find(|p| p.dark).unwrap_or(&PALETTES[0]) } else { &PALETTES[0] });
+    let p = palette(id).unwrap_or(if dark {
+        PALETTES.iter().find(|p| p.dark).unwrap_or(&PALETTES[0])
+    } else {
+        &PALETTES[0]
+    });
     let fonts = look.clone();
     cx.set_global(Current { look, palette: p });
 

@@ -174,14 +174,7 @@ impl Store {
         self.page(account, key)?.map(|p| Ok(serde_json::from_str(&p.body)?)).transpose()
     }
 
-    pub fn save_page(
-        &self,
-        account: u64,
-        key: &str,
-        body: &str,
-        etag: Option<&str>,
-        next: Option<&str>,
-    ) -> Result<()> {
+    pub fn save_page(&self, account: u64, key: &str, body: &str, etag: Option<&str>, next: Option<&str>) -> Result<()> {
         let changed = {
             let conn = self.writer();
             let old: Option<String> = conn

@@ -1,0 +1,513 @@
+//! The window: tabs in the title bar, a header like github.com's, and the open page.
+
+use std::{rc::Rc, time::Duration};
+
+use gpui_kit::{component::TitleBar, prelude::*, *};
+use serde::{Deserialize, Serialize};
+use settings::SettingsFile;
+use store::Change;
+use sync::Health;
+use ui::{ActiveLook, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, RecentImages, Tooltip, color, octicon};
+use views::{AnyPage, InboxView, Open, Page, Place, Route, SignInView, SignedIn, avatar, hub};
+
+gpui_kit::actions!(
+    oxel,
+    [Quit, Hide, HideOthers, Minimize, CloseTab, NextTab, PreviousTab, GoToInbox, ReopenTab, CopyLink, OpenInBrowser]
+);
+
+/// Decoded pictures kept in memory.
+const IMAGE_LIMIT: usize = 48 << 20;
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new("cmd-shift-t", ReopenTab, None),
+        KeyBinding::new("cmd-shift-i", GoToInbox, None),
+        KeyBinding::new("cmd-shift-c", CopyLink, None),
+        KeyBinding::new("cmd-shift-o", OpenInBrowser, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+}
+
+struct Tab {
+    place: Place,
+    /// Built when the tab is first shown, so restoring many tabs costs nothing.
+    page: Option<Rc<dyn AnyPage>>,
+    _observe: Option<Subscription>,
+}
+
+/// What comes back after a restart.
+#[derive(Serialize, Deserialize, Default)]
+struct Saved {
+    places: Vec<Place>,
+    active: usize,
+}
+
+pub struct Workspace {
+    /// The first one is always the inbox.
+    tabs: Vec<Tab>,
+    active: usize,
+    closed: Vec<Place>,
+    images: Entity<RecentImages>,
+    /// Shown instead of the page while signing in.
+    sign_in: Option<Entity<SignInView>>,
+    /// The user asked for another account, as opposed to having none.
+    adding: bool,
+    settings: SettingsFile,
+    measured: bool,
+}
+
+pub fn open(settings: SettingsFile, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1240.), px(860.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(760.), px(480.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Oxel".into()),
+            traffic_light_position: Some(point(px(12.), px(13.))),
+            ..TitleBar::title_bar_options()
+        }),
+        ..TitleBar::window_options()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(settings, window, cx)))
+        .detach_and_log_err(cx);
+}
+
+impl Workspace {
+    fn new(settings: SettingsFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        ui::theme::follow_system(window);
+        let hub = hub(cx).clone();
+        let store = hub.read(cx).store.clone();
+        let saved: Saved = store.setting("tabs").ok().flatten().unwrap_or_default();
+        let inbox = Place { account: 0, route: Route::Inbox };
+        let places = std::iter::once(inbox).chain(saved.places.into_iter().filter(|p| p.route != Route::Inbox));
+        let tabs: Vec<_> = places.map(|place| Tab { place, page: None, _observe: None }).collect();
+        let active = saved.active.min(tabs.len() - 1);
+
+        cx.subscribe_in(&hub, window, |this, _, open: &Open, window, cx| {
+            this.open(open.place.clone(), open.background, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
+            Change::Accounts => this.accounts_changed(window, cx),
+            Change::Status(_) | Change::Image(_) | Change::Inbox(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        let changes = settings.changes();
+        cx.spawn_in(window, async move |this, cx| {
+            while changes.recv().await.is_ok() {
+                if this.update_in(cx, |this, window, cx| this.settings_changed(window, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        // "3 minutes ago" has to keep moving.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                if this.update(cx, |_, cx| cx.refresh_windows()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+
+        let images = cx.new(|_| RecentImages::new(IMAGE_LIMIT));
+        let mut this =
+            Self { tabs, active, closed: vec![], images, sign_in: None, adding: false, settings, measured: false };
+        this.accounts_changed(window, cx);
+        this.show(active, window, cx);
+        this
+    }
+
+    fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (settings, _) = self.settings.current();
+        ui::theme::apply(crate::look(&settings), window.appearance(), cx);
+        hub(cx).clone().update(cx, |hub, cx| {
+            hub.settings = settings;
+            cx.emit(Change::Accounts);
+        });
+    }
+
+    fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let accounts = hub(cx).read(cx).accounts.clone();
+        match (&self.sign_in, accounts.is_empty()) {
+            (None, true) => self.start_sign_in(window, cx),
+            // Not asked for: it was only there because no account was.
+            (Some(_), false) if !self.adding => {
+                self.sign_in = None;
+                self.show(self.active, window, cx);
+            }
+            _ => {}
+        }
+        let mut i = 0;
+        while i < self.tabs.len() {
+            let account = self.tabs[i].place.account;
+            if i > 0 && !accounts.iter().any(|a| a.id == account) {
+                self.close(i, window, cx);
+            } else {
+                i += 1;
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(SignInView::new);
+        cx.subscribe_in(&view, window, |this, _, _: &SignedIn, window, cx| {
+            this.sign_in = None;
+            this.show(0, window, cx);
+        })
+        .detach();
+        self.sign_in = Some(view);
+        self.adding = !hub(cx).read(cx).accounts.is_empty();
+        cx.notify();
+    }
+
+    // Tabs
+
+    fn build(place: &Place, window: &mut Window, cx: &mut Context<Self>) -> (Rc<dyn AnyPage>, Subscription) {
+        fn wrap<V: Page>(page: Entity<V>, cx: &mut Context<Workspace>) -> (Rc<dyn AnyPage>, Subscription) {
+            let observe = cx.observe(&page, |_, _, cx| cx.notify());
+            (Rc::new(page), observe)
+        }
+        match &place.route {
+            // Pages that don't exist yet open in the browser, see `open`.
+            _ => wrap(cx.new(|cx| InboxView::new(window, cx)), cx),
+        }
+    }
+
+    fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = index.min(self.tabs.len() - 1);
+        let tab = &mut self.tabs[self.active];
+        if tab.page.is_none() {
+            let (page, observe) = Self::build(&tab.place, window, cx);
+            (tab.page, tab._observe) = (Some(page), Some(observe));
+        }
+        if let Some(page) = &tab.page {
+            page.focus(window, cx);
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    fn open(&mut self, place: Place, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(place.route, Route::Inbox) {
+            cx.open_url(&place.route.url());
+            return;
+        }
+        let existing = self.tabs.iter().position(|t| t.place == place);
+        let index = existing.unwrap_or_else(|| {
+            // Next to where it came from, like a browser.
+            let at = if background { self.tabs.len() } else { self.active + 1 };
+            self.tabs.insert(at, Tab { place, page: None, _observe: None });
+            at
+        });
+        if background {
+            self.save(cx);
+            cx.notify();
+        } else {
+            self.show(index, window, cx);
+        }
+    }
+
+    fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // The inbox stays.
+        if index == 0 || index >= self.tabs.len() {
+            return;
+        }
+        self.closed.push(self.tabs.remove(index).place);
+        if self.active >= index {
+            self.show(self.active - 1, window, cx);
+        } else {
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
+    fn cycle(&mut self, by: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.show((self.active + by) % self.tabs.len(), window, cx);
+    }
+
+    fn save(&self, cx: &App) {
+        let places = self.tabs.iter().skip(1).map(|t| t.place.clone()).collect();
+        let _ = hub(cx).read(cx).store.set_setting("tabs", &Saved { places, active: self.active });
+    }
+
+    // Drawing
+
+    fn tab(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let tab = &self.tabs[index];
+        let active = index == self.active;
+        let title = tab.page.as_ref().map_or_else(|| tab.place.route.title().into(), |page| page.title(cx));
+        let (icon, tint) = tab.page.as_ref().map_or((tab.place.route.icon(), p.fg_muted), |page| page.icon(cx));
+        let group = SharedString::from(format!("tab-{index}"));
+        let tip = title.clone();
+        div()
+            .id(("tab", index))
+            .group(group.clone())
+            .role(Role::Tab)
+            .aria_label(title.clone())
+            .aria_selected(active)
+            .h_full()
+            .max_w(px(220.))
+            .min_w(px(if index == 0 { 0. } else { 72. }))
+            .flex_shrink(1.)
+            .pl(px(12.))
+            .pr(px(if index == 0 { 12. } else { 6. }))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(13.))
+            .border_l_1()
+            .border_r_1()
+            .border_color(transparent_black())
+            .text_color(color(if active { p.fg_default } else { p.fg_muted }))
+            .map(|d| match active {
+                true => d.bg(color(p.bg_default)).border_color(color(p.border_default)),
+                false => d.hover(|s| s.bg(color(p.control_transparent_bg_hover))),
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.show(index, window, cx);
+                }),
+            )
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(index, window, cx)))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(octicon(icon, tint))
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .when(index > 0, |d| {
+                d.child(
+                    div()
+                        .id("close")
+                        .role(Role::Button)
+                        .aria_label("Close tab")
+                        .size(px(20.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .when(!active, |d| d.invisible().group_hover(group, |s| s.visible()))
+                        .hover(|s| s.bg(color(p.control_transparent_bg_active)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| this.close(index, window, cx)))
+                        .child(octicon(Octicon::X, p.fg_muted).size(px(12.))),
+                )
+            })
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let tabs: Vec<_> = if self.sign_in.is_some() {
+            vec![]
+        } else {
+            (0..self.tabs.len()).map(|i| self.tab(i, cx).into_any_element()).collect()
+        };
+        TitleBar::new().h(px(40.)).bg(color(p.bg_inset)).border_color(color(p.border_default)).child(
+            div().id("tabs").role(Role::TabList).h_full().flex_1().min_w_0().flex().items_center().children(tabs),
+        )
+    }
+
+    /// One line about the connection, only when there is something to say.
+    fn trouble(&self, cx: &App) -> Option<(Octicon, u32, String)> {
+        let p = cx.palette();
+        let hub = hub(cx).read(cx);
+        hub.accounts.iter().find_map(|a| {
+            let status = hub.engine.status(a.id);
+            let text = match status.health {
+                Health::Starting | Health::Fine => return None,
+                Health::Offline => {
+                    return Some((Octicon::CloudOffline, p.fg_muted, "Offline. Showing what's saved".into()));
+                }
+                Health::RateLimited { until } => {
+                    let minutes = until.saturating_sub(store::now()).div_ceil(60);
+                    format!("GitHub's hourly limit is used up. Back in {minutes} min")
+                }
+                Health::SignedOut => format!("{} is signed out. Sign in again from the account menu", a.login),
+                Health::Trouble(why) => format!("Couldn't sync: {why}"),
+            };
+            Some((Octicon::Alert, p.fg_attention, text))
+        })
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let hub_ref = hub(cx).read(cx);
+        let scope = hub_ref.scope;
+        let accounts = hub_ref.accounts.clone();
+        let main = hub_ref.main_account().cloned();
+        let title = self.tabs[self.active].page.as_ref().map(|page| page.title(cx)).unwrap_or_default();
+        let title = if self.active == 0 { "Notifications".into() } else { title };
+        let view = cx.entity();
+        let picture = match &main {
+            Some(a) => avatar(a.id, &a.avatar_url, 28., cx),
+            None => div().size(px(28.)).into_any_element(),
+        };
+        let name = main.as_ref().map(|a| a.login.clone()).unwrap_or_default();
+        div()
+            .h(px(56.))
+            .flex_none()
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .bg(color(p.bg_default))
+            .border_b_1()
+            .border_color(color(p.border_default))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+            .children(self.trouble(cx).map(|(icon, tint, text)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_muted))
+                    .child(octicon(icon, tint))
+                    .child(text)
+            }))
+            .child(
+                ui::Button::new("account")
+                    .accessibility_label(format!("Account: {name}"))
+                    .ghost()
+                    .size(px(32.))
+                    .p_0()
+                    .rounded(px(999.))
+                    .child(picture)
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu.min_w(px(240.));
+                        if accounts.len() > 1 {
+                            menu = menu.item(
+                                PopupMenuItem::new("All accounts")
+                                    .checked(scope.is_none())
+                                    .on_click(|_, _, cx| set_scope(None, cx)),
+                            );
+                        }
+                        for a in &accounts {
+                            let id = a.id;
+                            menu = menu.item(
+                                PopupMenuItem::new(a.login.clone())
+                                    .checked(scope == Some(id) || accounts.len() == 1)
+                                    .on_click(move |_, _, cx| set_scope(Some(id), cx)),
+                            );
+                        }
+                        let add = view.clone();
+                        menu =
+                            menu.separator().item(PopupMenuItem::new("Add account…").icon(Octicon::Plus).on_click(
+                                move |_, window, cx| add.update(cx, |this, cx| this.start_sign_in(window, cx)),
+                            ));
+                        for a in &accounts {
+                            let (id, login) = (a.id, a.login.clone());
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("Sign out of {login}…"))
+                                    .icon(Octicon::SignOut)
+                                    .on_click(move |_, window, cx| confirm_sign_out(id, &login, window, cx)),
+                            );
+                        }
+                        menu
+                    }),
+            )
+    }
+}
+
+fn set_scope(scope: Option<u64>, cx: &mut App) {
+    hub(cx).clone().update(cx, |hub, cx| {
+        hub.scope = scope;
+        cx.emit(Change::Accounts);
+    });
+}
+
+fn confirm_sign_out(account: u64, login: &str, window: &mut Window, cx: &mut App) {
+    use ui::WindowExt;
+    let title = format!("Sign out of {login}?");
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(title.clone())
+            .description("This deletes everything Oxel saved for this account on this Mac. Nothing changes on GitHub.")
+            .show_cancel(true)
+            .ok_text("Sign out")
+            .on_ok(move |_, _, cx| {
+                hub(cx).read(cx).engine.clone().sign_out(account);
+                true
+            })
+    });
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !std::mem::replace(&mut self.measured, true) && std::env::var_os("OXEL_TIMING").is_some() {
+            let threads = hub(cx).read(cx).store.inbox(None).map_or(0, |t| t.len());
+            window.on_next_frame(move |_, _| {
+                println!("first frame after {:.0} ms with {threads} threads", crate::since_launch());
+            });
+        }
+        let p = cx.palette();
+        let look = cx.look().clone();
+        let content = match &self.sign_in {
+            Some(view) => div()
+                .relative()
+                .size_full()
+                .child(view.clone())
+                .when(!hub(cx).read(cx).accounts.is_empty(), |d| {
+                    d.child(div().absolute().top(px(16.)).right(px(16.)).child(
+                        ui::Button::new("cancel").label("Cancel").on_click(cx.listener(|this, _, window, cx| {
+                            this.sign_in = None;
+                            this.show(this.active, window, cx);
+                        })),
+                    ))
+                })
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.header(cx))
+                .child(div().flex_1().min_h_0().children(self.tabs[self.active].page.as_ref().map(|page| page.view())))
+                .into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .key_context("Oxel")
+            .bg(color(p.bg_default))
+            .text_color(color(p.fg_default))
+            .font_family(look.ui_font)
+            .text_size(look.text_size)
+            .line_height(relative(1.5))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(this.tabs.len() - 1, window, cx)))
+            .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.show(0, window, cx)))
+            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| {
+                if let Some(place) = this.closed.pop() {
+                    this.open(place, false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
+                let url = this.tabs[this.active].place.route.url();
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+            }))
+            .on_action(cx.listener(|this, _: &OpenInBrowser, _, cx| {
+                cx.open_url(&this.tabs[this.active].place.route.url());
+            }))
+            .child(self.title_bar(cx))
+            .child(image_cache(self.images.clone()).flex_1().min_h_0().w_full().child(content))
+    }
+}

@@ -118,9 +118,9 @@ impl AuthClient {
         )?;
         match reply.error.as_deref() {
             Some("authorization_pending") => Ok(Poll::Wait(interval)),
-            Some("slow_down") => Ok(Poll::Wait(
-                reply.interval.map_or(interval + Duration::from_secs(5), Duration::from_secs),
-            )),
+            Some("slow_down") => {
+                Ok(Poll::Wait(reply.interval.map_or(interval + Duration::from_secs(5), Duration::from_secs)))
+            }
             Some("expired_token") => Err(AuthError::Expired),
             Some("access_denied") => Err(AuthError::Declined),
             _ => reply.into_tokens().map(Poll::Done),
@@ -145,11 +145,7 @@ impl AuthClient {
     pub fn renew(&self, refresh: &str) -> Result<Tokens, AuthError> {
         let reply: TokenReply = self.post(
             "/login/oauth/access_token",
-            &[
-                ("client_id", CLIENT_ID),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh),
-            ],
+            &[("client_id", CLIENT_ID), ("grant_type", "refresh_token"), ("refresh_token", refresh)],
         )?;
         reply.into_tokens()
     }

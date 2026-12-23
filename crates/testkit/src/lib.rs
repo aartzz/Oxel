@@ -50,8 +50,7 @@ impl State {
     fn issue_pair(&mut self, uid: u64) -> Value {
         let (access, refresh) = (self.mint("fake-access"), self.mint("fake-refresh"));
         self.access_tokens.insert(access.clone(), uid);
-        self.refresh_tokens
-            .insert(refresh.clone(), (uid, access.clone()));
+        self.refresh_tokens.insert(refresh.clone(), (uid, access.clone()));
         json!({
             "access_token": access, "refresh_token": refresh,
             "expires_in": 28800, "refresh_token_expires_in": 15897600,
@@ -77,23 +76,12 @@ impl FakeGitHub {
         let front = TcpListener::bind("127.0.0.1:0").expect("bind frontend");
         let front_addr = front.local_addr().expect("frontend addr");
         let url = format!("http://127.0.0.1:{}", front_addr.port());
-        let st = State {
-            base_url: url.clone(),
-            rate_remaining: 5000,
-            ..State::default()
-        };
+        let st = State { base_url: url.clone(), rate_remaining: 5000, ..State::default() };
         let state = Arc::new(Mutex::new(st));
-        let (offline, shutdown) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        );
+        let (offline, shutdown) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let mut threads: Vec<_> = (0..WORKERS)
             .map(|_| {
-                let (srv, st, sd) = (
-                    Arc::clone(&server),
-                    Arc::clone(&state),
-                    Arc::clone(&shutdown),
-                );
+                let (srv, st, sd) = (Arc::clone(&server), Arc::clone(&state), Arc::clone(&shutdown));
                 thread::spawn(move || {
                     while !sd.load(Ordering::SeqCst) {
                         match srv.recv() {
@@ -106,15 +94,7 @@ impl FakeGitHub {
             .collect();
         let (off, sd) = (Arc::clone(&offline), Arc::clone(&shutdown));
         threads.push(thread::spawn(move || proxy_loop(front, backend, off, sd)));
-        Self {
-            server,
-            state,
-            offline,
-            shutdown,
-            front_addr,
-            threads,
-            url,
-        }
+        Self { server, state, offline, shutdown, front_addr, threads, url }
     }
 
     pub fn url(&self) -> String {
@@ -131,40 +111,19 @@ impl FakeGitHub {
         self.set_with_headers(path, body, &[]);
     }
     pub fn set_with_headers(&self, path: &str, body: Value, headers: &[(&str, &str)]) {
-        let (mut st, pat, hdrs) = (
-            self.state.lock().unwrap(),
-            parse_pat(path),
-            to_hdrs(headers),
-        );
+        let (mut st, pat, hdrs) = (self.state.lock().unwrap(), parse_pat(path), to_hdrs(headers));
         if let Some(r) = st.gets.iter_mut().find(|r| r.0 == pat) {
             (r.1, r.2) = (body, hdrs);
         } else {
             st.gets.push((pat, body, hdrs));
         }
     }
-    pub fn fail_next(
-        &self,
-        method: &str,
-        path: &str,
-        status: u16,
-        headers: &[(&str, &str)],
-        body: Value,
-    ) {
-        let entry = (
-            method.to_ascii_uppercase(),
-            parse_pat(path),
-            status,
-            to_hdrs(headers),
-            body,
-        );
+    pub fn fail_next(&self, method: &str, path: &str, status: u16, headers: &[(&str, &str)], body: Value) {
+        let entry = (method.to_ascii_uppercase(), parse_pat(path), status, to_hdrs(headers), body);
         self.state.lock().unwrap().fails.push(entry);
     }
     pub fn on_write(&self, method: &str, path: &str, status: u16, body: Value) {
-        let (mut st, m, pat) = (
-            self.state.lock().unwrap(),
-            method.to_ascii_uppercase(),
-            parse_pat(path),
-        );
+        let (mut st, m, pat) = (self.state.lock().unwrap(), method.to_ascii_uppercase(), parse_pat(path));
         if let Some(r) = st.writes.iter_mut().find(|r| r.0 == m && r.1 == pat) {
             (r.2, r.3) = (status, body);
         } else {
@@ -186,11 +145,7 @@ impl FakeGitHub {
         self.state.lock().unwrap().approval = Some((pending_polls, user_id));
     }
     pub fn expire(&self, access_token: &str) {
-        self.state
-            .lock()
-            .unwrap()
-            .access_tokens
-            .remove(access_token);
+        self.state.lock().unwrap().access_tokens.remove(access_token);
     }
     pub fn requests(&self) -> Vec<Recorded> {
         self.state.lock().unwrap().recorded.clone()
@@ -250,42 +205,21 @@ fn handle_request(mut req: Request, state: &Mutex<State>) {
         let (status, mut hdrs, resp_body) = if !read_ok {
             reply(400, json!({"message": "Bad Request"}))
         } else {
-            route(
-                &mut st,
-                &method,
-                &path,
-                inm.as_deref(),
-                auth.as_deref(),
-                &body,
-            )
+            route(&mut st, &method, &path, inm.as_deref(), auth.as_deref(), &body)
         };
         if !path.starts_with("/login/") {
             if status != 304 {
                 st.rate_remaining = st.rate_remaining.saturating_sub(1);
             }
-            let reset = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                + 3600;
+            let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() + 3600;
             hdrs.extend([
                 ("X-RateLimit-Limit".into(), "5000".into()),
-                (
-                    "X-RateLimit-Remaining".into(),
-                    st.rate_remaining.to_string(),
-                ),
+                ("X-RateLimit-Remaining".into(), st.rate_remaining.to_string()),
                 ("X-RateLimit-Reset".into(), reset.to_string()),
                 ("X-RateLimit-Resource".into(), "core".into()),
             ]);
         }
-        st.recorded.push(Recorded {
-            method,
-            path,
-            if_none_match: inm,
-            authorization: auth,
-            body,
-            status,
-        });
+        st.recorded.push(Recorded { method, path, if_none_match: inm, authorization: auth, body, status });
         (status, hdrs, resp_body)
     };
 
@@ -300,32 +234,16 @@ fn handle_request(mut req: Request, state: &Mutex<State>) {
     let _ = req.respond(resp);
 }
 
-fn route(
-    st: &mut State,
-    method: &str,
-    path: &str,
-    inm: Option<&str>,
-    auth: Option<&str>,
-    body: &str,
-) -> Reply {
-    let (base, query) = path
-        .split_once('?')
-        .map_or((path, Vec::new()), |(b, q)| (b, parse_query(q)));
-    if let Some(i) = st
-        .fails
-        .iter()
-        .position(|f| f.0 == method && pat_matches(&f.1, base, &query))
-    {
+fn route(st: &mut State, method: &str, path: &str, inm: Option<&str>, auth: Option<&str>, body: &str) -> Reply {
+    let (base, query) = path.split_once('?').map_or((path, Vec::new()), |(b, q)| (b, parse_query(q)));
+    if let Some(i) = st.fails.iter().position(|f| f.0 == method && pat_matches(&f.1, base, &query)) {
         let (_, _, status, hdrs, val) = st.fails.remove(i);
         return (status, hdrs, val.to_string());
     }
     if base.starts_with("/login/") {
         return handle_login(st, method, base, body);
     }
-    let Some(uid) = auth
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .and_then(|t| st.access_tokens.get(t).copied())
-    else {
+    let Some(uid) = auth.and_then(|v| v.strip_prefix("Bearer ")).and_then(|t| st.access_tokens.get(t).copied()) else {
         return reply(401, json!({"message": "Bad credentials"}));
     };
     if method == "GET" {
@@ -339,7 +257,10 @@ fn route(
         } else if base == "/user" {
             let login = st.users.get(&uid).cloned().unwrap_or_default();
             let avatar = format!("{}/avatars/{uid}", st.base_url);
-            (json!({"id": uid, "login": login, "name": login, "avatar_url": avatar, "type": "User"}).to_string(), Vec::new())
+            (
+                json!({"id": uid, "login": login, "name": login, "avatar_url": avatar, "type": "User"}).to_string(),
+                Vec::new(),
+            )
         } else {
             return reply(404, json!({"message": "Not Found"}));
         };
@@ -366,11 +287,7 @@ fn route(
         .writes
         .iter()
         .find(|r| r.0 == method && r.1.0 == base && r.1.1.as_deref() == Some(&query))
-        .or_else(|| {
-            st.writes
-                .iter()
-                .find(|r| r.0 == method && r.1.0 == base && r.1.1.is_none())
-        });
+        .or_else(|| st.writes.iter().find(|r| r.0 == method && r.1.0 == base && r.1.1.is_none()));
     match hit {
         Some((_, _, status, val)) => reply(*status, val.clone()),
         None => reply(404, json!({"message": "Not Found"})),
@@ -394,22 +311,14 @@ fn handle_login(st: &mut State, method: &str, base: &str, body: &str) -> Reply {
             )
         }
         "/login/oauth/access_token" => match form.get("grant_type").map(String::as_str) {
-            Some("urn:ietf:params:oauth:grant-type:device_code")
-                if form.contains_key("device_code") =>
-            {
+            Some("urn:ietf:params:oauth:grant-type:device_code") if form.contains_key("device_code") => {
                 match st.approval {
                     Some((0, uid)) => reply(200, st.issue_pair(uid)),
                     Some((rem, uid)) => {
                         st.approval = Some((rem - 1, uid));
-                        reply(
-                            200,
-                            json!({"error": "authorization_pending", "interval": 0}),
-                        )
+                        reply(200, json!({"error": "authorization_pending", "interval": 0}))
                     }
-                    None => reply(
-                        200,
-                        json!({"error": "authorization_pending", "interval": 0}),
-                    ),
+                    None => reply(200, json!({"error": "authorization_pending", "interval": 0})),
                 }
             }
             Some("refresh_token") => match form.get("refresh_token") {
@@ -446,15 +355,10 @@ fn add_hdr<R: io::Read>(resp: &mut Response<R>, k: &str, v: &str) {
     }
 }
 fn find_header(req: &Request, name: &str) -> Option<String> {
-    req.headers()
-        .iter()
-        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
-        .map(|h| h.value.as_str().into())
+    req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().into())
 }
 fn parse_pat(raw: &str) -> Pattern {
-    raw.split_once('?').map_or((raw.into(), None), |(b, q)| {
-        (b.into(), Some(parse_query(q)))
-    })
+    raw.split_once('?').map_or((raw.into(), None), |(b, q)| (b.into(), Some(parse_query(q))))
 }
 fn pat_matches(pat: &Pattern, base: &str, query: &[(String, String)]) -> bool {
     pat.0 == base && pat.1.as_deref().is_none_or(|q| q == query)
@@ -463,10 +367,7 @@ fn parse_query(q: &str) -> Query {
     let mut pairs: Query = q
         .split('&')
         .filter(|p| !p.is_empty())
-        .map(|p| {
-            p.split_once('=')
-                .map_or((p.into(), String::new()), |(k, v)| (k.into(), v.into()))
-        })
+        .map(|p| p.split_once('=').map_or((p.into(), String::new()), |(k, v)| (k.into(), v.into())))
         .collect();
     pairs.sort();
     pairs
@@ -504,9 +405,7 @@ fn pct_decode(s: &str) -> Result<String, ()> {
     String::from_utf8(out).map_err(|_| ())
 }
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-    })
+    bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
 }
 
 #[cfg(test)]
@@ -515,11 +414,7 @@ mod tests {
     type Resp = ureq::http::Response<ureq::Body>;
 
     fn agent() -> ureq::Agent {
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .proxy(None)
-            .build()
-            .into()
+        ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into()
     }
     fn get(a: &ureq::Agent, url: &str, tok: Option<&str>, inm: Option<&str>) -> Resp {
         let mut r = a.get(url);
@@ -548,13 +443,7 @@ mod tests {
         let url = format!("{}/repos/a/b", gh.url());
         let mut r1 = get(&a, &url, Some(&tok), None);
         assert_eq!(r1.status(), 200);
-        let etag = r1
-            .headers()
-            .get("ETag")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
+        let etag = r1.headers().get("ETag").unwrap().to_str().unwrap().to_string();
         assert!(etag.starts_with('"') && etag.ends_with('"'));
         assert_eq!(r1.headers().get("X-RateLimit-Limit").unwrap(), "5000");
         assert_eq!(r1.headers().get("X-RateLimit-Remaining").unwrap(), "4999");
@@ -590,42 +479,21 @@ mod tests {
         gh.add_user(9, "bob");
         gh.approve_sign_in_after(2, 9);
         let tok_url = format!("{}/login/oauth/access_token", gh.url());
-        let dc = form(
-            &a,
-            &format!("{}/login/device/code", gh.url()),
-            &[("client_id", "cid")],
-        );
+        let dc = form(&a, &format!("{}/login/device/code", gh.url()), &[("client_id", "cid")]);
         assert_eq!(dc["user_code"], "ABCD-1234");
         let code = dc["device_code"].as_str().unwrap();
-        let poll = [
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ("device_code", code),
-        ];
+        let poll = [("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("device_code", code)];
         assert_eq!(form(&a, &tok_url, &poll)["error"], "authorization_pending");
         assert_eq!(form(&a, &tok_url, &poll)["error"], "authorization_pending");
         let t1 = form(&a, &tok_url, &poll);
-        let (a1, r1) = (
-            t1["access_token"].as_str().unwrap(),
-            t1["refresh_token"].as_str().unwrap(),
-        );
+        let (a1, r1) = (t1["access_token"].as_str().unwrap(), t1["refresh_token"].as_str().unwrap());
 
-        let t2 = form(
-            &a,
-            &tok_url,
-            &[("grant_type", "refresh_token"), ("refresh_token", r1)],
-        );
+        let t2 = form(&a, &tok_url, &[("grant_type", "refresh_token"), ("refresh_token", r1)]);
         let a2 = t2["access_token"].as_str().unwrap();
         assert_ne!(a1, a2);
+        assert_eq!(get(&a, &format!("{}/user", gh.url()), Some(a1), None).status(), 401);
         assert_eq!(
-            get(&a, &format!("{}/user", gh.url()), Some(a1), None).status(),
-            401
-        );
-        assert_eq!(
-            form(
-                &a,
-                &tok_url,
-                &[("grant_type", "refresh_token"), ("refresh_token", r1)]
-            )["error"],
+            form(&a, &tok_url, &[("grant_type", "refresh_token"), ("refresh_token", r1)])["error"],
             "bad_refresh_token"
         );
         let mut me = get(&a, &format!("{}/user", gh.url()), Some(a2), None);
@@ -638,13 +506,7 @@ mod tests {
         let tok = gh.add_user(3, "carol");
         gh.set("/items?a=1&b=2", json!({"ok": true}));
         gh.set("/any", json!({"wild": true}));
-        gh.fail_next(
-            "GET",
-            "/items?b=2&a=1",
-            503,
-            &[("Retry-After", "5")],
-            json!({"message": "down"}),
-        );
+        gh.fail_next("GET", "/items?b=2&a=1", 503, &[("Retry-After", "5")], json!({"message": "down"}));
         gh.on_write("POST", "/repos/a/b/issues", 201, json!({"number": 1}));
         gh.on_graphql("viewer", json!({"data": {"viewer": {"login": "carol"}}}));
 
@@ -652,40 +514,16 @@ mod tests {
         assert_eq!(r1.status(), 503);
         assert_eq!(r1.headers().get("Retry-After").unwrap(), "5");
         assert_eq!(
-            json_of(&mut get(
-                &a,
-                &format!("{}/items?b=2&a=1", gh.url()),
-                Some(&tok),
-                None
-            )),
+            json_of(&mut get(&a, &format!("{}/items?b=2&a=1", gh.url()), Some(&tok), None)),
             json!({"ok": true})
         );
-        assert_eq!(
-            json_of(&mut get(
-                &a,
-                &format!("{}/any?x=9", gh.url()),
-                Some(&tok),
-                None
-            )),
-            json!({"wild": true})
-        );
+        assert_eq!(json_of(&mut get(&a, &format!("{}/any?x=9", gh.url()), Some(&tok), None)), json!({"wild": true}));
 
         let auth = format!("Bearer {tok}");
-        let mut w = a
-            .post(format!("{}/repos/a/b/issues", gh.url()))
-            .header("Authorization", &auth)
-            .send("{}")
-            .unwrap();
+        let mut w = a.post(format!("{}/repos/a/b/issues", gh.url())).header("Authorization", &auth).send("{}").unwrap();
         assert_eq!(w.status(), 201);
         assert_eq!(json_of(&mut w)["number"], 1);
-        assert_eq!(
-            a.delete(format!("{}/nope", gh.url()))
-                .header("Authorization", &auth)
-                .call()
-                .unwrap()
-                .status(),
-            404
-        );
+        assert_eq!(a.delete(format!("{}/nope", gh.url())).header("Authorization", &auth).call().unwrap().status(), 404);
         let mut g = a
             .post(format!("{}/graphql", gh.url()))
             .header("Authorization", &auth)
@@ -693,26 +531,14 @@ mod tests {
             .unwrap();
         assert_eq!(json_of(&mut g)["data"]["viewer"]["login"], "carol");
         assert_eq!(
-            a.post(format!("{}/graphql", gh.url()))
-                .header("Authorization", &auth)
-                .send("bad")
-                .unwrap()
-                .status(),
+            a.post(format!("{}/graphql", gh.url())).header("Authorization", &auth).send("bad").unwrap().status(),
             400
         );
 
         gh.set_offline(true);
-        assert!(
-            a.get(format!("{}/any", gh.url()))
-                .header("Authorization", &auth)
-                .call()
-                .is_err()
-        );
+        assert!(a.get(format!("{}/any", gh.url())).header("Authorization", &auth).call().is_err());
         gh.set_offline(false);
-        assert_eq!(
-            get(&a, &format!("{}/any", gh.url()), Some(&tok), None).status(),
-            200
-        );
+        assert_eq!(get(&a, &format!("{}/any", gh.url()), Some(&tok), None).status(), 200);
         assert!(!gh.requests().is_empty());
         gh.clear_requests();
         assert!(gh.requests().is_empty());

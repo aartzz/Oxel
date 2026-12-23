@@ -87,7 +87,8 @@ impl Engine {
         let state = self.inner.state();
         let id = (account, key.to_string());
         PageState {
-            loading: state.busy.contains(&id) || state.wants.iter().any(|j| j.account == account && j.want.key() == key),
+            loading: state.busy.contains(&id)
+                || state.wants.iter().any(|j| j.account == account && j.want.key() == key),
             error: state.page_errors.get(&id).cloned(),
         }
     }
@@ -137,7 +138,9 @@ impl Inner {
         let key = job.want.key();
         match &job.want {
             Want::Rest(_) if job.priority == Priority::Background && !budgets.rest.allows_background() => Ok(()),
-            Want::Graph { .. } if job.priority == Priority::Background && !budgets.graphql.allows_background() => Ok(()),
+            Want::Graph { .. } if job.priority == Priority::Background && !budgets.graphql.allows_background() => {
+                Ok(())
+            }
             Want::Graph { query, variables, .. } => {
                 let data: serde_json::Value = client.graphql(query, serde_json::from_str(variables)?)?;
                 self.store.save_page(job.account, &key, &data.to_string(), None, None).map_err(local)
