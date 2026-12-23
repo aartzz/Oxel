@@ -36,6 +36,10 @@ The program is 108 MB. About half of that is the grammars that color code.
 2. Discussions, wiki, gists. Gists need the `gist` scope.
 3. Stage 5, the long tail. Profiles and stars from its list are already there.
 
+**Customization** (below) has no place in this order yet. Ask the user. Suggestion: before
+projects. It's smaller, needs no new sign-in, and new pages then use the accent color from
+the start.
+
 **Ask the user first:** adding `project` and `gist` together means one new sign-in for all of
 Stage 4 instead of two. `user:follow`, for the Follow button, could join them.
 
@@ -57,6 +61,72 @@ Checked against GitHub's GraphQL schema on 23 December 2026:
 
 Discussions are in GraphQL too, with changes. Gists are REST only. A wiki has no API: clone
 `REPO.wiki.git` and draw it.
+
+### Customization
+
+The user asked for this on 23 December 2026. None of it is built.
+
+**1. An accent color.** It replaces GitHub's green on buttons and on marks that only
+decorate. Green stays where it means something.
+
+- Takes the accent: primary buttons (`button_primary_*`), the contribution graph (`levels` in
+  `crates/views/src/profile/calendar.rs`, fixed greens today) and the bars in the
+  contribution activity (`profile.rs`).
+- Stays green: open pull requests and issues, passed checks, approvals, "ready to merge",
+  added lines, staged files. These are `fg_open`, `bg_open_*`, `fg_success`,
+  `bg_success_*` and the diff colors.
+- To settle by looking at it: the progress bar of sub-issues, and whether GitHub's blue
+  (links, unread dots, selection, focus ring) follows the accent too. The user only named
+  the green.
+- The default stays GitHub's green. Offer a row of colors and one of the user's own.
+- Text on the accent needs a contrast of 4.5:1 in every theme, so work out black or white
+  from the color. Hover and pressed shades and the graph's five steps come from it too.
+- `cx.palette()` gives a `&'static Palette` today. With an accent it's no longer one of the
+  fixed ones, so `Current` in `crates/ui/src/theme/mod.rs` has to own a changed copy.
+
+**2. Themes picked from a dropdown, with a preview.** One dropdown for light and one for
+dark, instead of today's cards with three dots (`theme_picker` in
+`crates/views/src/settings_page.rs`). The preview shows a small piece of Oxel in that theme:
+tabs and header, a list row with an open and a merged pull request, a primary button in the
+accent, a few lines of a diff. It follows the entry under the pointer or the arrow keys,
+before anything is chosen. It has to draw from a given `&Palette`, not from `cx.palette()`.
+
+**3. More themes.** Named by the user: Catppuccin, Darcula, Nord "etc". Suggested besides
+those: Dracula, Gruvbox, Solarized, Tokyo Night, Rosé Pine, One Dark.
+
+- Today there are GitHub's 14, in `crates/ui/src/theme/palettes.rs`. That file is generated
+  by `tools/primer/generate.py`, so the new ones go in a file of their own.
+- A `Palette` has over 100 colors and these themes define about 20. Write one function that
+  derives the rest, and check the contrast of text in a test.
+- Code colors come from the same palette (`prettylights_*`). The colors of Actions logs are
+  fixed in `crates/views/src/actions/log_view.rs` and should follow the theme too.
+- Check each theme's license and credit it, as `tools/primer/LICENSE` does.
+
+**4. Choosing the first tab,** the one that doesn't close. It's always the inbox today.
+Offer inbox, home, pull requests, issues, the user's profile, or a repository.
+
+- The rule sits in `crates/app/src/workspace.rs` (`places`, `open`, `close`, `save`,
+  `GoToInbox`) and in `workspace/tabs.rs` (`pinned`, moving tabs).
+- If the first tab is something else, the inbox opens in a tab of its own that closes like
+  any other. Alerts (`alerts.rs`) and the header's inbox button have to find it there.
+
+**5. Choosing what a new tab shows.** It's always the home page today (`new_tab` in
+`workspace/tabs.rs`). Offer the same places as for the first tab.
+
+**6. Other small conveniences.** The user left these open ("other qol customizations").
+Ideas to show them, not decisions:
+
+- Fonts for the interface and for code, and keyboard shortcuts, on the settings page. Both
+  only work through the settings file today.
+- Whether tabs come back after a restart
+- Unified or split diffs as the default, tab width, wrapping long lines
+- The merge method that's selected first
+- Dates as "3 days ago" or in full
+- What the pull request and issue lists show first
+- The order of the repository's tabs, and hiding the ones never used
+
+New settings go in `crates/settings/src/lib.rs`. A missing or wrong value falls back to
+today's behavior, and the settings file's comments explain each one.
 
 ### How a page gets added
 

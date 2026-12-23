@@ -168,7 +168,12 @@ CI runs these as benchmarks and fails on a regression.
 - Signing out deletes that account's cache.
 
 **Customization**
-- All of GitHub's themes, including dimmed, high contrast and colorblind.
+- All of GitHub's themes, including dimmed, high contrast and colorblind. Also well-known
+  ones such as Catppuccin, Darcula and Nord. Light and dark are each picked from a dropdown
+  that previews the theme.
+- An accent color in place of GitHub's green on buttons, the contribution graph and similar
+  marks. Green stays where it has a meaning, such as an open pull request.
+- The first tab, which doesn't close, and what a new tab shows are up to the user.
 - Custom theme files, density, fonts, sidebar order and every shortcut, in one
   settings file that reloads live and can sync through your dotfiles.
 
@@ -238,6 +243,8 @@ from your editor.
 - Actions: runs, jobs, logs, re-run, cancel, manual triggers, deployment approvals (done)
 - Projects: table, board and roadmap views
 - Discussions, wiki, gists
+- Customization: accent color, more themes with a preview, the first tab, the new tab, small
+  conveniences. Asked for on 23 December 2026, details in [NEXT.md](NEXT.md)
 
 ### Stage 5: the long tail
 

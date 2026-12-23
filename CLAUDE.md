@@ -25,7 +25,9 @@ full-time with Claude.
 ## Decided by the user, don't reopen
 
 - Pure GPUI. No Tauri, no webview, no plugin system.
-- The look follows GitHub closely. No GitHub logo or Octocat as branding.
+- The look follows GitHub closely by default. No GitHub logo or Octocat as branding. The
+  user also wants an accent color, other themes and a choice of first tab: see
+  "Customization" in `NEXT.md`.
 - Full git client is in scope. macOS first.
 - Several github.com accounts from the start. Enterprise Server later.
 - Extras: command palette and keys, smart inbox rules, offline cache. Not named
