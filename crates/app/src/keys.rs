@@ -45,6 +45,9 @@ pub fn apply(settings: &Settings, cx: &mut App) -> Vec<String> {
         KeyBinding::new("cmd-k", TogglePalette, None),
         KeyBinding::new("cmd-shift-p", TogglePalette, None),
     ]);
+    // As in every browser: the ninth is the last one, however many there are.
+    let numbers = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
+    cx.bind_keys(numbers.into_iter().zip(1..).map(|(keys, n)| KeyBinding::new(keys, ShowTab(n), None)));
     views::bind_keys(cx);
     crate::workspace::bind_keys(cx);
     for (keys, action) in &settings.keys {

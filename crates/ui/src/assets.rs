@@ -31,7 +31,7 @@ impl AssetSource for Assets {
 }
 
 /// The drawing for a name such as `dark-32`. GPUI makes a picture as large as the drawing says it
-/// is, and this one is 1172 units wide: 60 MB for a mark in the corner.
+/// is, and this one is 1172 units wide: 54 MB for a mark in the corner.
 fn sized_emblem(name: &str) -> Option<String> {
     let (theme, size) = name.split_once('-')?;
     let size: u32 = size.parse().ok()?;

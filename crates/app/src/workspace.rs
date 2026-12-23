@@ -52,6 +52,11 @@ gpui_kit::actions!(
     ]
 );
 
+/// Shows the tab a number key stands for.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = oxel, no_json)]
+pub struct ShowTab(pub usize);
+
 /// Decoded pictures kept in memory.
 const IMAGE_LIMIT: usize = 48 << 20;
 
@@ -657,6 +662,11 @@ fn has_own_tab(route: &Route) -> bool {
     matches!(route, Route::Inbox | Route::Settings | Route::Clones | Route::Local { .. })
 }
 
+/// Which tab a number key stands for. The inbox is the first.
+fn numbered(key: usize, tabs: usize) -> Option<usize> {
+    if key == 9 { tabs.checked_sub(1) } else { (1..=tabs).contains(&key).then(|| key - 1) }
+}
+
 /// A click stays in the tab, unless one of the two pages has a tab of its own. An empty tab
 /// becomes whatever is opened from it.
 fn how_to_get(how: How, from: &Route, to: &Route) -> How {
@@ -733,6 +743,11 @@ impl Render for Workspace {
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|this, tab: &ShowTab, window, cx| {
+                if let Some(index) = numbered(tab.0, this.tabs.len()) {
+                    this.show(index, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(this.tabs.len() - 1, window, cx)))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.step(false, window, cx)))
@@ -788,6 +803,12 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn number_keys_show_tabs_and_nine_the_last() {
+        assert_eq!((numbered(1, 3), numbered(3, 3), numbered(4, 3)), (Some(0), Some(2), None));
+        assert_eq!((numbered(9, 3), numbered(9, 12), numbered(8, 12)), (Some(2), Some(11), Some(7)));
+    }
 
     #[test]
     fn a_click_stays_in_the_tab_like_in_a_browser() {
