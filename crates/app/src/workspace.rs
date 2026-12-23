@@ -18,11 +18,12 @@ use store::Change;
 use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, AgentsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage,
-    CommitsPage, ComparePage, DeletePage, EditPage, ForksPage, HomePage, How, ImportPage, InboxView, LocalPage,
-    NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage, ProjectList, ProjectPage, PublishPage,
-    ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain,
-    SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub, page_nav,
+    ActionsPage, AgentsPage, AnyPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, ClonesPage, CodePage,
+    CodeSearchPage, CommitPage, CommitsPage, ComparePage, DeletePage, EditPage, ForksPage, HomePage, How, ImportPage,
+    InboxView, LocalPage, NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage,
+    ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView,
+    SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub,
+    page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -591,6 +592,13 @@ impl Workspace {
             Route::Agents { repo } => wrap(cx.new(|cx| AgentsPage::new(place.account, repo.clone(), window, cx)), cx),
             Route::AgentTask { repo, id } => {
                 wrap(cx.new(|cx| TaskPage::new(place.account, repo.clone(), id.clone(), window, cx)), cx)
+            }
+            Route::Automations(repo) => wrap(cx.new(|cx| AutomationsPage::new(place.account, repo.clone(), cx)), cx),
+            Route::NewAutomation(repo) => {
+                wrap(cx.new(|cx| NewAutomationPage::new(place.account, repo.clone(), window, cx)), cx)
+            }
+            Route::Automation { repo, id } => {
+                wrap(cx.new(|cx| AutomationPage::new(place.account, repo.clone(), id.clone(), window, cx)), cx)
             }
             Route::NewRepo { template } => {
                 wrap(cx.new(|cx| NewRepoPage::new(place.account, template.clone(), window, cx)), cx)

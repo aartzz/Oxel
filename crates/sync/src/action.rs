@@ -822,6 +822,7 @@ impl Action {
         match self {
             Self::Edit { repo, number, edit } => edit.apply(pages, repo, *number),
             Self::Run { repo, change } => change.apply(pages, repo),
+            Self::Agent { repo, change: AgentChange::Automation(change) } => change.apply(pages, repo),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
@@ -896,6 +897,7 @@ impl Action {
             }
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
+            Self::Agent { repo, change: AgentChange::Automation(change) } => change.send(repo, client).map(|()| None),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
@@ -991,6 +993,7 @@ impl Action {
         match self {
             Self::Edit { repo, number, edit } => edit.touches(repo, *number),
             Self::Run { repo, change } => change.touches(repo),
+            Self::Agent { repo, change: AgentChange::Automation(change) } => change.touches(repo),
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
@@ -1012,6 +1015,7 @@ impl Action {
     /// Whether this hands something to Copilot.
     fn is_for_copilot(&self) -> bool {
         match self {
+            Self::Agent { change: AgentChange::Automation(_), .. } => false,
             Self::Agent { .. } | Self::Edit { edit: Edit::AskCopilot { .. }, .. } => true,
             Self::Edit { edit: Edit::Assignees { add, .. }, .. } => add.iter().any(|login| agents::is_copilot(login)),
             _ => false,
@@ -1046,6 +1050,9 @@ impl Action {
         if let Self::Project { change, .. } = self {
             return change.repeatable();
         }
+        if let Self::Agent { change: AgentChange::Automation(change), .. } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1067,6 +1074,9 @@ impl Action {
     /// "Not found" means there is nothing left to do.
     fn fine_if_gone(&self) -> bool {
         if let Self::Project { change, .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Agent { change: AgentChange::Automation(change), .. } = self {
             return change.fine_if_gone();
         }
         matches!(
