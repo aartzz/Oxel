@@ -17,6 +17,10 @@ full-time with Claude.
 - **Stages 1 to 3 are built, and Actions from Stage 4.** `NEXT.md` says what is left and
   what was never tried. App code is in `crates/`.
 - The repository is private: `froziiik/Oxel` on GitHub. Pushing there is allowed.
+- **Never credit Claude in commits or pull requests.** No `Co-Authored-By`, no other line.
+  The user has complained about it.
+- Work so far happened in the worktree `.claude/worktrees/actions`, on the branch `actions`.
+  `main` has all of it. The other branches are finished and can be ignored.
 
 ## Decided by the user, don't reopen
 
@@ -57,16 +61,21 @@ Zed's GPL crates may be reused with credit.
 
 ## This machine
 
-- M2 Pro, 16 GB RAM, 120 Hz display. Disk space is tight, about 14 GB free.
+- M2 Pro, 16 GB RAM, 120 Hz display. Disk space is tight, about 13 GB free.
+  Each worktree builds into its own `target`, and the one in `actions` has reached 20 GB. A
+  second full build may not fit, so ask the user before clearing one.
 - The Metal toolchain is not installed, so `gpui_platform` needs `runtime_shaders`.
 - Chromium is installed, Chrome is not. Use a temporary profile for comparisons.
 
 ## Working here
 
-- `tools/run.sh` builds, signs and runs the app. Always sign: an unsigned build makes
+- `tools/run.sh` builds, signs and runs the app. The user starts it with `--release`, often
+  while a session works. Don't stop or rebuild that copy. Always sign: an unsigned build makes
   macOS ask for Keychain access. `OXEL_READ_ONLY=1` blocks every change to GitHub.
 - `OXEL_HOME=dir` gives a test its own cache. `OXEL_GITHUB=http://127.0.0.1:PORT` with
-  `OXEL_FAKE_TOKENS=id:token` points it at `testkit`'s fake GitHub.
+  `OXEL_FAKE_TOKENS=id:token` points it at `testkit`'s fake GitHub. `cargo run -p testkit
+  --bin demo -- PORT` starts one with demo content, for the token `demo-1` of account 1.
+  `OXEL_FAKE_SCOPES` says what that sign-in allows.
 - `tools/shot.sh` drives the app from a script and takes screenshots.
   `tools/measure.py` measures launch, memory and idle CPU, with `--demo` also ten tabs.
 - Only `ui` uses gpui-kit's components. Other crates may use its GPUI part, because

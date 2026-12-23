@@ -192,7 +192,7 @@ Throwaway code that answers four questions:
 **Done when:** all four have measured answers. If 1 or 2 fails, we revisit GPUI
 before any real code exists.
 
-### Stage 1: foundation
+### Stage 1: foundation (built)
 
 Login with several accounts, store, sync, rate budget, themes, tabs, command
 palette, settings file, signed builds, automatic updates, CI on all three systems.
@@ -203,7 +203,7 @@ organization that blocks Oxel, for both reading and commenting.
 
 **Done when:** your real inbox loads instantly, works offline and survives a restart.
 
-### Stage 2: daily loop, first public alpha
+### Stage 2: daily loop, first public alpha (built)
 
 - Inbox with rules, Mac alerts, global hotkey
 - PR lists with GitHub's search syntax and saved filters
@@ -215,14 +215,14 @@ organization that blocks Oxel, for both reading and commenting.
 
 After this, two tracks run in parallel. They share only the `git` and `ui` crates.
 
-### Stage 3A: code browsing
+### Stage 3A: code browsing (built)
 
 Repo home, file tree, code view, blame, history, branches, compare, commits,
 releases, tags, local and API code search.
 
 **Done when:** you can explore an unfamiliar repo without the browser.
 
-### Stage 3B: git client
+### Stage 3B: git client (built)
 
 1. Find clones, check out a PR in one key, open a file at its line in your editor,
    worktrees
@@ -235,7 +235,7 @@ from your editor.
 
 ### Stage 4: Actions and planning
 
-- Actions: runs, jobs, logs, re-run, cancel, manual triggers, deployment approvals
+- Actions: runs, jobs, logs, re-run, cancel, manual triggers, deployment approvals (done)
 - Projects: table, board and roadmap views
 - Discussions, wiki, gists
 
