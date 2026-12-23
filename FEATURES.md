@@ -10,6 +10,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Pull requests** | Lists with GitHub's search and filter menus, creating, conversation, commits, checks, changed files side by side or unified, viewed marks, comments on lines, suggestions, reviews, reviewers, drafts, changing the base, updating the branch |
 | **Merging** | Merge, squash, rebase, auto-merge, merge queue, deleting and restoring the branch |
 | **Issues** | Lists, creating from templates, comments, pictures and videos pasted or dropped into them, reactions, labels, assignees, milestones, types, sub-issues, closing with a reason, locking, pinning |
+| **In comments and READMEs** | Task lists to tick and reorder (in comments), math, the usual Mermaid diagrams, maps, 3D models, videos, color dots, pictures opened large |
 | **Projects** | Lists, table, board and roadmap views, editing fields, dragging cards, adding items, drafts, archiving items |
 | **Actions** | Runs, jobs, logs, also step by step while a job runs, starting a workflow by hand, re-running, cancelling, approving deployments, switching workflows on or off, deleting artifacts |
 | **Repositories** | Creating, from a template too, forking, syncing a fork, importing, publishing a local folder |
@@ -34,7 +35,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 
 | Area | What's coming |
 |---|---|
-| **Writing** | Preview, saved replies, slash commands, Mermaid diagrams, math, videos, clickable task lists |
+| **Writing** | Preview, saved replies, slash commands, more kinds of Mermaid diagrams, links to footnotes |
 | **Pull requests** | Stacks, a review shared with github.com, code owners, hiding whitespace, image and rich diffs, very large pull requests, live updates |
 | **Issues** | Blocked by and blocking, duplicates, linked branches, issue fields, transferring, deleting, changing many at once, pages for labels and milestones |
 | **Comments** | Hiding, pinning, edit history, blocking people |

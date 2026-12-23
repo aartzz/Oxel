@@ -19,6 +19,8 @@ use crate::{
 
 /// The longest one drawing may take.
 const LIMIT: Duration = Duration::from_secs(1);
+/// The longest that the beginning of a video may take to load.
+const LOADING: Duration = Duration::from_secs(20);
 /// A deep formula needs more stack than a thread has by itself.
 const STACK: usize = 32 << 20;
 /// Pixels per point, for Retina displays.
@@ -42,6 +44,19 @@ pub enum Sketch {
     Mermaid {
         source: String,
         dark: bool,
+    },
+    Map {
+        source: String,
+        colors: render::map::Colors,
+    },
+    /// A 3D model in the text format of STL.
+    Model {
+        source: String,
+        color: u32,
+    },
+    /// The first picture of a video.
+    Video {
+        url: String,
     },
 }
 
@@ -88,7 +103,20 @@ impl Engine {
         if let Some(known) = state.known.get(&key) {
             return known.clone();
         }
+        if let Sketch::Video { url } = sketch
+            && !self.inner.may_load(url)
+        {
+            let failed = Drawing::Failed("it isn't on GitHub".into());
+            state.known.insert(key, failed.clone());
+            return failed;
+        }
         state.known.insert(key, Drawing::Working);
+        if matches!(sketch, Sketch::Video { .. }) {
+            // Loading takes long, and the drawings below shouldn't wait for it.
+            let (inner, sketch) = (self.inner.clone(), sketch.clone());
+            thread::spawn(move || inner.draw_one(key, sketch, LOADING));
+            return Drawing::Working;
+        }
         state.queue.push_back((key, sketch.clone()));
         if !std::mem::replace(&mut state.working, true) {
             drop(state);
@@ -117,24 +145,23 @@ impl Inner {
                 next.filter(|_| state.working)
             };
             let Some((key, sketch)) = next else { return };
-            let drawing = match draw_in_time(sketch, LIMIT) {
-                Ok(done) => {
-                    let file = self.drawing_dir().join(format!("{key:016x}.png"));
-                    match save(&file, &done.png) {
-                        Ok(()) => Drawing::Ready {
-                            file: file.into(),
-                            width: done.width,
-                            height: done.height,
-                            below: done.below,
-                        },
-                        Err(e) => Drawing::Failed(format!("the picture could not be saved: {e}")),
-                    }
-                }
-                Err(why) => Drawing::Failed(why),
-            };
-            self.drawings.state().known.insert(key, drawing);
-            self.store.announce(Change::Image(format!("drawing:{key:016x}")));
+            self.draw_one(key, sketch, LIMIT);
         }
+    }
+
+    fn draw_one(&self, key: u64, sketch: Sketch, limit: Duration) {
+        let file = self.drawing_dir().join(format!("{key:016x}.png"));
+        let drawing = match draw_in_time(sketch, limit) {
+            Ok(done) => match save(&file, &done.png) {
+                Ok(()) => {
+                    Drawing::Ready { file: file.into(), width: done.width, height: done.height, below: done.below }
+                }
+                Err(e) => Drawing::Failed(format!("the picture could not be saved: {e}")),
+            },
+            Err(why) => Drawing::Failed(why),
+        };
+        self.drawings.state().known.insert(key, drawing);
+        self.store.announce(Change::Image(format!("drawing:{key:016x}")));
     }
 }
 
@@ -164,6 +191,18 @@ fn draw(sketch: &Sketch, limit: Duration) -> Result<Done, String> {
         Sketch::Math { tex, display, size, color } => {
             let formula = render::math::draw(tex, *display, *size as f32 / 10., *color)?;
             pixels(&formula.svg, formula.below)
+        }
+        Sketch::Map { source, colors } => pixels(&render::map::draw(source, *colors)?, 0.),
+        Sketch::Model { source, color } => {
+            let model = render::stl::draw(source, *color)?;
+            let size = resvg::tiny_skia::IntSize::from_wh(model.width, model.height).ok_or("it is empty")?;
+            let picture = resvg::tiny_skia::Pixmap::from_vec(model.pixels, size).ok_or("it is empty")?;
+            let png = picture.encode_png().map_err(|e| e.to_string())?;
+            Ok(Done { png, width: size.width() as f32 / SCALE, height: size.height() as f32 / SCALE, below: 0. })
+        }
+        Sketch::Video { url } => {
+            let (png, width, height) = crate::video::first_frame(url)?;
+            Ok(Done { png, width: width / SCALE, height: height / SCALE, below: 0. })
         }
         Sketch::Mermaid { source, dark } => pixels(&render::mermaid::draw(source, *dark, limit)?, 0.),
     }

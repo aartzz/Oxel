@@ -23,6 +23,7 @@ pub mod projects;
 pub mod repos;
 pub mod suggest;
 pub mod tasks;
+mod video;
 pub mod wants;
 
 use std::{
@@ -47,7 +48,7 @@ use store::{Change, Store};
 pub use action::{Action, Created, Edit, LineComment, Remark, Suggestion, Verdict, Watching};
 pub use drawings::{Drawing, Sketch};
 pub use gh::GhInfo;
-pub use images::Picture;
+pub use images::{Picture, image_bytes, image_name, image_size};
 pub use pages::{PageState, Priority, Want};
 
 pub struct Config {

@@ -137,6 +137,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     let mut state = data::build_state();
     repos::add_repos(&mut state);
     files::add_files(&mut state.code.files);
+    rich::attach_media(gh, &mut state);
     state.agents.copilot = copilot;
     let state = Arc::new(Mutex::new(state));
     gh.on_any(move |rec| handle_request(&state, rec));

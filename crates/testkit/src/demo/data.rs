@@ -141,6 +141,7 @@ pub fn build_state() -> DemoState {
     issues.insert(("acme/website".into(), 3), issue_website_3());
 
     issues.insert(("acme/website".into(), 9), super::rich::launch_plan(&mona(), &sam()));
+    issues.insert(("acme/website".into(), 10), super::rich::landing_site(&mona()));
 
     super::walled::add(&mut repos, &mut issues);
 
@@ -156,6 +157,8 @@ pub fn build_state() -> DemoState {
         ("moonbase/api".into(), 110),
         ("moonbase/cli".into(), 63),
     ]);
+    let mut next_number = next_number;
+    next_number.insert("acme/website".into(), 11);
 
     let labels = demo_labels(&repos);
     let milestones = demo_milestones(&repos);

@@ -213,6 +213,20 @@ impl<'a> Draw<'a> {
                     ..Default::default()
                 },
             ));
+            // A code span that is a color shows it. As a letter, the dot wraps with the text.
+            let range = match render::swatch::color(part).filter(|_| style.code && !mono) {
+                Some(rgb) => {
+                    text.push(' ');
+                    let dot = text.len();
+                    text.push('●');
+                    marks.push((
+                        dot..text.len(),
+                        HighlightStyle { color: Some(color(rgb << 8 | 0xff)), ..Default::default() },
+                    ));
+                    range.start..text.len()
+                }
+                None => range,
+            };
             if (style.code || style.kbd) && !mono {
                 fonts.push((range.clone(), mono_font.clone()));
                 code.push(range.clone());
@@ -241,7 +255,12 @@ impl<'a> Draw<'a> {
     fn image(&mut self, image: &Image, cx: &App) -> AnyElement {
         let p = cx.palette();
         let (id, account) = (self.id(), self.account);
-        let picture = match hub(cx).read(cx).engine.image(account, &image.src) {
+        let dark = p.dark;
+        if image.only.is_some_and(|only| only != dark) {
+            return div().into_any_element();
+        }
+        let address = image.address(dark).to_string();
+        let picture = match hub(cx).read(cx).engine.image(account, &address) {
             Some(Picture { file, size }) => img(file)
                 .max_w_full()
                 .when_some(image.width.or(size.map(|s| s.0).filter(|_| image.height.is_none())), |d, w| d.w(px(w)))
@@ -261,15 +280,18 @@ impl<'a> Draw<'a> {
                     .into_any_element()
             }
         };
-        // A picture without a link opens itself, full size.
-        let link = image.link.clone().unwrap_or_else(|| image.src.clone());
+        // A picture that leads nowhere but to itself opens large.
+        let link = image.link.clone().filter(|link| !is_picture_link(link, &image.src));
         div()
             .id(("image", id))
             .role(Role::Link)
             .aria_label(if image.alt.is_empty() { "Image".into() } else { image.alt.clone() })
             .max_w_full()
             .cursor_pointer()
-            .on_click(move |e, _, cx| open_link(account, &link, e.modifiers().platform, cx))
+            .on_click(move |e, window, cx| match &link {
+                Some(link) => open_link(account, link, e.modifiers().platform, cx),
+                None => embed::open_large(embed::Shown::Image { account, url: address.clone() }, window, cx),
+            })
             .child(picture)
             .into_any_element()
     }
@@ -303,6 +325,9 @@ impl<'a> Draw<'a> {
             _ if self.read.is_some() => None,
             "math" => Some(embed::formula(source, true, size, p.fg_default, cx)),
             "mermaid" => Some(embed::diagram(source, cx)),
+            "geojson" | "topojson" => Some(embed::map(source, cx)),
+            "stl" => Some(embed::model(source, cx)),
+            "video" => Some(embed::still(source, cx)),
             _ => None,
         };
         let why = match drawing {
@@ -319,24 +344,50 @@ impl<'a> Draw<'a> {
                     .child(img(file).flex_none().mx_auto().w(px(width)).h(px(height)))
                     .into_any_element();
             }
+            // Its address says enough to open it elsewhere.
+            Some(Drawing::Failed(_)) if kind == "video" => {
+                let style = Style { link: Some(source.to_string()), ..Style::default() };
+                let link = Span { text: format!("Video: {source}"), style };
+                return div().w_full().child(self.text(&[&link], false, cx)).into_any_element();
+            }
             Some(Drawing::Ready { file, width, height, .. }) => {
                 // Shrinks to the room there is, and keeps its shape.
                 let shown = if self.width > 0. { width.min(self.width) } else { width };
+                let picture = img(file).flex_none().w(px(shown)).h(px(height * shown / width));
+                let frame = div().id(("drawing", id)).w_full().flex().justify_center();
                 let source = source.to_string();
-                return div()
-                    .id(("diagram", id))
-                    .role(Role::Button)
-                    .aria_label("Diagram. Opens large")
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| embed::open_large(source.clone(), window, cx))
-                    .child(img(file).flex_none().w(px(shown)).h(px(height * shown / width)))
-                    .into_any_element();
+                let opens = |frame: Stateful<Div>, label: &'static str| {
+                    frame.role(Role::Button).aria_label(label).cursor_pointer()
+                };
+                return match kind {
+                    "stl" => frame.role(Role::Image).aria_label("3D model").child(picture),
+                    "video" => opens(frame, "Play video")
+                        .on_click(move |_, window, cx| embed::open_video(source.clone(), (width, height), window, cx))
+                        .child(
+                            div()
+                                .relative()
+                                .rounded(px(6.))
+                                .overflow_hidden()
+                                .child(picture)
+                                .child(embed::play_button()),
+                        ),
+                    "mermaid" => opens(frame, "Diagram. Opens large")
+                        .on_click(move |_, window, cx| {
+                            embed::open_large(embed::Shown::Diagram(source.clone()), window, cx);
+                        })
+                        .child(picture),
+                    _ => opens(frame, "Map. Opens large")
+                        .on_click(move |_, window, cx| {
+                            embed::open_large(embed::Shown::Map(source.clone()), window, cx);
+                        })
+                        .child(div().rounded(px(6.)).overflow_hidden().child(picture)),
+                }
+                .into_any_element();
             }
             Some(Drawing::Failed(why)) if kind == "math" => format!("Oxel can't draw this formula: {why}"),
-            Some(Drawing::Failed(why)) => format!("Oxel can't draw this diagram: {why}"),
+            Some(Drawing::Failed(why)) if kind == "stl" => format!("Oxel can't draw this model: {why}"),
+            Some(Drawing::Failed(why)) if kind == "mermaid" => format!("Oxel can't draw this diagram: {why}"),
+            Some(Drawing::Failed(why)) => format!("Oxel can't draw this map: {why}"),
             None => format!("{kind}, shown as source"),
         };
         div()
@@ -752,6 +803,14 @@ impl<'a> Draw<'a> {
             Block::Rule => div().w_full().h(px(3.)).my(px(8.)).bg(color(p.border_default)).into_any_element(),
         }
     }
+}
+
+/// GitHub links every picture to its own file.
+fn is_picture_link(link: &str, src: &str) -> bool {
+    let bare = |url: &str| url.split(['?', '#']).next().unwrap_or_default().to_string();
+    let name = |url: &str| bare(url).rsplit('/').next().unwrap_or_default().to_string();
+    let hosts = ["https://github.com/user-attachments/", "https://camo.githubusercontent.com/"];
+    bare(link) == bare(src) || hosts.iter().any(|host| link.starts_with(host)) && src.contains(&name(link))
 }
 
 fn is_math(part: &Inline) -> bool {

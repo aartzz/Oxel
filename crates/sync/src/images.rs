@@ -148,6 +148,32 @@ fn draw(svg: &[u8]) -> Option<Vec<u8>> {
     pixels.encode_png().ok()
 }
 
+/// The kind of a picture, as the end of a file name, and what is in the file.
+pub fn image_bytes(file: &Path) -> Option<(&'static str, Vec<u8>)> {
+    let bytes = std::fs::read(file).ok()?;
+    let kind = match bytes.first()? {
+        0x89 => "png",
+        0xff => "jpg",
+        b'G' => "gif",
+        _ => "webp",
+    };
+    Some((kind, bytes))
+}
+
+/// The width and height of a picture in pixels, from the beginning of its file.
+pub fn image_size(file: &Path) -> Option<(f32, f32)> {
+    imagesize::size(file).ok().map(|size| (size.width as f32, size.height as f32))
+}
+
+/// A name for saving a picture: the one in its address, with the end that fits to it.
+pub fn image_name(url: &str, file: &Path) -> String {
+    let kind = image_bytes(file).map_or("png", |(kind, _)| kind);
+    let last = url.split(['?', '#']).next().and_then(|path| path.rsplit('/').next()).unwrap_or_default();
+    let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
+    let stem: String = stem.chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).take(80).collect();
+    format!("{}.{kind}", if stem.trim_matches('.').is_empty() { "image" } else { &stem })
+}
+
 /// Pictures GPUI can decode cheaply.
 fn is_picture(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x89PNG")
@@ -166,7 +192,7 @@ fn name(url: &str) -> String {
 
 impl Inner {
     /// On a fake GitHub its own pictures count, too.
-    fn may_load(&self, url: &str) -> bool {
+    pub(crate) fn may_load(&self, url: &str) -> bool {
         is_github(url) || (self.is_fake() && url.starts_with(&format!("{}/", self.config.api.trim_end_matches('/'))))
     }
 

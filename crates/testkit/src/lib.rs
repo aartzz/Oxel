@@ -46,6 +46,8 @@ struct State {
     on_any: Option<AnyHook>,
     /// Pictures and videos that came through `gh`, with their names.
     assets: Vec<(String, Vec<u8>)>,
+    /// Files that were there from the start. Uploads are counted without them.
+    fixtures: Vec<(String, Vec<u8>)>,
     recorded: Vec<Recorded>,
 }
 
@@ -160,6 +162,12 @@ impl FakeGitHub {
     pub fn assets(&self) -> Vec<(String, Vec<u8>)> {
         self.state.lock().unwrap().assets.clone()
     }
+    /// Adds a file that was there before anything is uploaded, and returns the address it is served at.
+    pub fn add_asset(&self, name: &str, bytes: Vec<u8>) -> String {
+        let mut st = self.state.lock().unwrap();
+        st.fixtures.push((name.into(), bytes));
+        format!("{}/user-attachments/assets/demo-{}/{name}", st.base_url, st.fixtures.len())
+    }
     pub fn clear_requests(&self) {
         self.state.lock().unwrap().recorded.clear();
     }
@@ -235,9 +243,16 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
 fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let request = read_request(&stream);
-    if let Some(bytes) = request.as_ref().and_then(|r| asset(r, state)) {
-        let head = format!("HTTP/1.1 200 \r\nConnection: close\r\nContent-Length: {}\r\n\r\n", bytes.len());
-        let _ = stream.write_all(&[head.as_bytes(), &bytes].concat());
+    if let Some((status, headers, bytes)) = request.as_ref().and_then(|r| asset(r, state)) {
+        let mut head = format!("HTTP/1.1 {status} \r\nConnection: close\r\nContent-Length: {}\r\n", bytes.len());
+        for (name, value) in headers {
+            head += &format!("{name}: {value}\r\n");
+        }
+        head += "\r\n";
+        let _ = stream.write_all(head.as_bytes());
+        if request.as_ref().is_some_and(|r| r.method != "HEAD") {
+            let _ = stream.write_all(&bytes);
+        }
         return;
     }
     let (status, headers, body) = match request {
@@ -255,15 +270,53 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
 }
 
 /// `fake_gh.sh` puts a file here and gets its address. Anyone can load it from there.
-fn asset(request: &Request, state: &Mutex<State>) -> Option<Vec<u8>> {
+fn asset(request: &Request, state: &Mutex<State>) -> Option<(u16, Headers, Vec<u8>)> {
     const AT: &str = "/user-attachments/assets/";
     let mut st = state.lock().unwrap();
     if let Some(name) = request.path.strip_prefix("/upload?name=").filter(|_| request.method == "POST") {
         st.assets.push((name.into(), request.body.clone()));
-        return Some(format!("{}{AT}{}/{name}", st.base_url, st.assets.len()).into_bytes());
+        return Some((200, Vec::new(), format!("{}{AT}{}/{name}", st.base_url, st.assets.len()).into_bytes()));
     }
     let (number, _) = request.path.strip_prefix(AT)?.split_once('/')?;
-    st.assets.get(number.parse::<usize>().ok()?.checked_sub(1)?).map(|(_, bytes)| bytes.clone())
+    let (files, number) = number.strip_prefix("demo-").map_or((&st.assets, number), |n| (&st.fixtures, n));
+    let (name, bytes) = files.get(number.parse::<usize>().ok()?.checked_sub(1)?)?;
+    let mut headers = vec![("Accept-Ranges".into(), "bytes".into())];
+    if name.ends_with(".mp4") {
+        headers.push(("Content-Type".into(), "video/mp4".into()));
+    } else if name.ends_with(".png") {
+        headers.push(("Content-Type".into(), "image/png".into()));
+    }
+    if let Some(range) = request.headers.get("range") {
+        let total = bytes.len();
+        return match parse_range(range, total) {
+            Some((start, end)) => {
+                headers.push(("Content-Range".into(), format!("bytes {start}-{end}/{total}")));
+                Some((206, headers, bytes[start..=end].to_vec()))
+            }
+            None => {
+                headers.push(("Content-Range".into(), format!("bytes */{total}")));
+                Some((416, headers, Vec::new()))
+            }
+        };
+    }
+    Some((200, headers, bytes.clone()))
+}
+
+fn parse_range(header: &str, total: usize) -> Option<(usize, usize)> {
+    if total == 0 {
+        return None;
+    }
+    let (a, b) = header.trim().strip_prefix("bytes=")?.split_once('-')?;
+    if a.is_empty() {
+        let n: usize = b.parse().ok()?;
+        (n > 0).then(|| (total.saturating_sub(n), total - 1))
+    } else if b.is_empty() {
+        let start: usize = a.parse().ok()?;
+        (start < total).then_some((start, total - 1))
+    } else {
+        let (start, end): (usize, usize) = (a.parse().ok()?, b.parse().ok()?);
+        (start < total && start <= end).then(|| (start, end.min(total - 1)))
+    }
 }
 
 fn answer(request: Request, state: &Mutex<State>) -> Reply {
@@ -640,5 +693,37 @@ mod tests {
         assert!(!gh.requests().is_empty());
         gh.clear_requests();
         assert!(gh.requests().is_empty());
+    }
+
+    #[test]
+    fn asset_content_type_and_ranges() {
+        let (gh, a) = (FakeGitHub::start(), agent());
+        let url = gh.add_asset("clip.mp4", b"0123456789".to_vec());
+
+        let mut full = a.get(&url).call().unwrap();
+        assert_eq!(full.status(), 200);
+        assert_eq!(full.headers().get("Content-Type").unwrap(), "video/mp4");
+        assert_eq!(full.headers().get("Accept-Ranges").unwrap(), "bytes");
+        assert_eq!(full.body_mut().read_to_vec().unwrap(), b"0123456789");
+
+        let mut part = a.get(&url).header("Range", "bytes=2-5").call().unwrap();
+        assert_eq!(part.status(), 206);
+        assert_eq!(part.headers().get("Content-Type").unwrap(), "video/mp4");
+        assert_eq!(part.headers().get("Content-Range").unwrap(), "bytes 2-5/10");
+        assert_eq!(part.body_mut().read_to_vec().unwrap(), b"2345");
+
+        let mut open = a.get(&url).header("Range", "bytes=7-").call().unwrap();
+        assert_eq!(open.status(), 206);
+        assert_eq!(open.headers().get("Content-Range").unwrap(), "bytes 7-9/10");
+        assert_eq!(open.body_mut().read_to_vec().unwrap(), b"789");
+
+        let mut tail = a.get(&url).header("Range", "bytes=-3").call().unwrap();
+        assert_eq!(tail.status(), 206);
+        assert_eq!(tail.headers().get("Content-Range").unwrap(), "bytes 7-9/10");
+        assert_eq!(tail.body_mut().read_to_vec().unwrap(), b"789");
+
+        let oob = a.get(&url).header("Range", "bytes=10-12").call().unwrap();
+        assert_eq!(oob.status(), 416);
+        assert_eq!(oob.headers().get("Content-Range").unwrap(), "bytes */10");
     }
 }

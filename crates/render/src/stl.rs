@@ -72,13 +72,7 @@ fn parse(source: &str) -> Result<Vec<Tri>, String> {
     if !verts.len().is_multiple_of(3) {
         return Err("it has an incomplete facet".into());
     }
-    let mut tris = Vec::with_capacity(verts.len() / 3);
-    for chunk in verts.chunks_exact(3) {
-        if let [a, b, c] = *chunk {
-            tris.push([a, b, c]);
-        }
-    }
-    Ok(tris)
+    Ok(verts.as_chunks::<3>().0.to_vec())
 }
 
 fn next_number<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<f64, String> {
