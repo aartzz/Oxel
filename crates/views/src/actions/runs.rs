@@ -27,7 +27,7 @@ use ui::{
 use super::{Find, Leave, Next, OpenRun, Previous, Refresh, filter, later, look, refusals, refused, seconds};
 use crate::{
     Page, Route,
-    bits::{heading, hstack, row_height, strong, tag, vstack},
+    bits::{EMPTY_LIST, heading, hstack, list_box, row_height, side_column, strong, tag, vstack},
     code::{short_sha, state_box},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
@@ -46,6 +46,9 @@ const STATES: [(&str, &str); 8] = [
     ("action_required", "Needs approval"),
     ("timed_out", "Timed out"),
 ];
+
+const HEAD_HEIGHT: f32 = 49.;
+const PAGER_HEIGHT: f32 = 60.;
 
 enum Value {
     Text(Entity<InputState>),
@@ -576,11 +579,10 @@ impl ActionsPage {
         let count = if self.total == 1 { "1 workflow run".into() } else { format!("{} workflow runs", self.total) };
         hstack(4.)
             .flex_none()
-            .h(px(49.))
-            .pl(px(24.))
-            .pr(px(16.))
+            .h(px(HEAD_HEIGHT))
+            .pl(px(16.))
+            .pr(px(8.))
             .bg(color(p.bg_muted))
-            .border_t_1()
             .border_b_1()
             .border_color(color(p.border_default))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(count))
@@ -645,9 +647,6 @@ impl ActionsPage {
         let started_by_hand = self.by_hand && !off && writable;
         vstack(16.)
             .flex_none()
-            .px(px(24.))
-            .pt(px(16.))
-            .pb(px(8.))
             .child(
                 hstack(10.).child(heading(title)).children(file).child(div().flex_1()).child(search).children(switch),
             )
@@ -823,9 +822,10 @@ impl ActionsPage {
             .aria_selected(selected)
             .w_full()
             .h(row_height(64., 46., cx))
-            .px(px(24.))
-            .border_b_1()
-            .border_color(color(p.border_muted))
+            .px(px(16.))
+            .when(index + 1 < self.shown.len() || self.has_pager(), |d| {
+                d.border_b_1().border_color(color(p.border_muted))
+            })
             .cursor_pointer()
             .when(selected, |d| d.bg(color(p.control_transparent_bg_selected)))
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
@@ -877,7 +877,8 @@ impl ActionsPage {
         let last = self.total.div_ceil(RUNS_PER_PAGE as u64).max(1);
         let muted = color(cx.palette().fg_muted);
         hstack(8.)
-            .py(px(16.))
+            .w_full()
+            .h(px(PAGER_HEIGHT))
             .justify_center()
             .child(
                 Button::new("runs-newer")
@@ -948,8 +949,15 @@ impl Render for ActionsPage {
                 list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, now, cx))).size_full();
             div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
         };
+        let height = if self.shown.is_empty() {
+            EMPTY_LIST
+        } else {
+            let rows = f32::from(row_height(64., 46., cx)) * self.shown.len() as f32;
+            rows + if self.has_pager() { PAGER_HEIGHT } else { 0. }
+        };
         let overlay = |top: f32, view: AnyElement, order| {
-            deferred(div().absolute().top(px(top)).right(px(24.)).child(view)).with_priority(order)
+            let place = side_column(window).flex().justify_end().child(view);
+            deferred(div().absolute().top(px(top)).left_0().right_0().child(place)).with_priority(order)
         };
         let form = self.form.as_ref().map(|form| overlay(104., self.form(form, cx).into_any_element(), 1));
         let picker = self.picker.as_ref().map(|(_, picker)| overlay(140., picker.clone().into_any_element(), 2));
@@ -982,14 +990,21 @@ impl Render for ActionsPage {
             }))
             .child(
                 div().flex().flex_1().min_h_0().child(self.sidebar(window, cx)).child(
-                    vstack(0.)
+                    div()
                         .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .child(self.head(cx))
-                        .child(self.filters(cx))
-                        .child(body)
+                        .child(
+                            side_column(window)
+                                .h_full()
+                                .py(px(16.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(16.))
+                                .child(self.head(cx))
+                                .child(list_box(HEAD_HEIGHT + height, p).child(self.filters(cx)).child(body)),
+                        )
                         .children(form)
                         .children(picker),
                 ),

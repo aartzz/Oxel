@@ -13,7 +13,7 @@ use ui::{
 
 use crate::{
     Page, Route, SettingsChanged, avatar,
-    bits::icon_button,
+    bits::{EMPTY_LIST, icon_button, list_box},
     hub,
     query::Query,
     rules::{self, Effect},
@@ -222,6 +222,17 @@ impl Entry {
 
 /// The actions offered for a rule made from a search.
 const ACTIONS: [Then; 5] = [Then::Archive, Then::Highlight, Then::Alert, Then::Mute, Then::Snooze { hours: 24 }];
+
+const TOOLBAR_HEIGHT: f32 = 48.;
+
+fn row_height(compact: bool) -> f32 {
+    if compact { 36. } else { 57. }
+}
+
+/// The first heading is right below the toolbar, so it needs less room above it.
+fn heading_height(first: bool) -> f32 {
+    if first { 42. } else { 54. }
+}
 
 enum Row {
     Heading(SharedString),
@@ -522,7 +533,7 @@ impl InboxView {
             .child(octicon(Octicon::Clock, p.fg_muted))
             .child(text)
             .child(undo.on_click(cx.listener(|this, _, _, cx| this.undo_snooze(cx))));
-        Some(div().absolute().bottom(px(20.)).w_full().flex().justify_center().child(note))
+        Some(div().absolute().bottom(px(32.)).left_0().right_0().flex().justify_center().child(note))
     }
 
     /// The times a thread can be put off until.
@@ -758,7 +769,7 @@ impl InboxView {
         let picked = self.targets();
         let all = total > 0 && self.checked.len() == total;
         let bar = div()
-            .h(px(48.))
+            .h(px(TOOLBAR_HEIGHT))
             .flex_none()
             .px(px(16.))
             .flex()
@@ -826,7 +837,7 @@ impl InboxView {
         cx.notify();
     }
 
-    fn thread_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn thread_row(&self, index: usize, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let Entry { thread: t, effect, snoozed } = &self.entries[index];
         let unread = self.entries[index].unread();
@@ -941,14 +952,13 @@ impl InboxView {
             .aria_selected(selected)
             .relative()
             .w_full()
-            .h(px(if compact { 36. } else { 57. }))
+            .h(px(row_height(compact)))
             .pl(px(16.))
             .pr(px(16.))
             .flex()
             .items_center()
             .gap(px(12.))
-            .border_b_1()
-            .border_color(color(p.border_muted))
+            .when(!last, |d| d.border_b_1().border_color(color(p.border_muted)))
             .bg(color(if unread { p.bg_default } else { p.bg_muted }))
             .when(effect.highlighted, |d| {
                 let bar = div().absolute().left_0().top_0().bottom_0().w(px(4.));
@@ -1000,12 +1010,14 @@ impl InboxView {
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         match self.rows.get(index) {
-            Some(Row::Thread(i)) => self.thread_row(*i, cx),
+            Some(Row::Thread(i)) => self.thread_row(*i, index + 1 == self.rows.len(), cx),
             Some(Row::Heading(name)) => div()
                 .w_full()
+                .h(px(heading_height(index == 0)))
                 .px(px(16.))
-                .pt(px(if index == 0 { 12. } else { 24. }))
                 .pb(px(8.))
+                .flex()
+                .items_end()
                 .border_b_1()
                 .border_color(color(p.border_default))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -1013,6 +1025,16 @@ impl InboxView {
                 .into_any_element(),
             None => Empty.into_any_element(),
         }
+    }
+
+    /// How tall the toolbar and everything below it is.
+    fn height(&self, cx: &App) -> f32 {
+        let thread = row_height(cx.look().compact);
+        let rows = self.rows.iter().enumerate().map(|(index, row)| match row {
+            Row::Thread(_) => thread,
+            Row::Heading(_) => heading_height(index == 0),
+        });
+        TOOLBAR_HEIGHT + if self.rows.is_empty() { EMPTY_LIST } else { rows.sum() }
     }
 
     fn empty(&self, cx: &App) -> impl IntoElement {
@@ -1081,15 +1103,17 @@ impl Render for InboxView {
             .child(self.sidebar(cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .p(px(16.))
                     .flex()
                     .flex_col()
+                    .gap(px(16.))
                     .child(
                         div()
                             .flex_none()
-                            .p(px(16.))
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -1111,70 +1135,71 @@ impl Render for InboxView {
                                     }),
                             ),
                     )
-                    .child(self.toolbar(cx))
                     .child(
-                        div()
-                            .id("inbox-list")
-                            .role(Role::List)
-                            .aria_label("Notifications")
-                            .key_context("InboxList")
-                            .track_focus(&self.focus)
-                            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
-                            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-                            .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
-                                let id = this.selected.clone();
-                                let found = this
-                                    .entries
-                                    .iter()
-                                    .map(|e| &e.thread)
-                                    .find(|t| id.as_ref().is_some_and(|id| t.account == id.0 && t.id == id.1))
-                                    .cloned();
-                                if let Some(t) = found {
-                                    this.open(&t, false, cx);
-                                }
-                            }))
-                            .on_action(cx.listener(|this, _: &Done, _, cx| {
-                                let threads = this.targets();
-                                this.mark_done(&threads, cx);
-                            }))
-                            .on_action(cx.listener(|this, _: &MarkRead, _, cx| {
-                                let threads = this.targets();
-                                this.mark_read(&threads, cx);
-                            }))
-                            .on_action(cx.listener(|this, _: &Save, _, cx| {
-                                let threads = this.targets();
-                                this.save(&threads, cx);
-                            }))
-                            .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
-                                let threads = this.targets();
-                                this.unsubscribe(&threads, cx);
-                            }))
-                            .on_action(cx.listener(|this, _: &Snooze, _, cx| {
-                                let threads = this.targets();
-                                let at = time::next_morning(time::now(), time::local_offset(), false);
-                                this.snooze(&threads, Some(at), cx);
-                            }))
-                            .on_action(cx.listener(|this, _: &UndoSnooze, _, cx| this.undo_snooze(cx)))
-                            .on_action(cx.listener(|this, _: &Check, _, cx| {
-                                if let Some(id) = this.selected.clone() {
-                                    this.toggle_check(id, cx);
-                                }
-                            }))
-                            .on_action(cx.listener(|this, _: &CheckAll, _, cx| this.check_all(cx)))
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .map(|d| {
-                                if self.rows.is_empty() {
-                                    d.child(self.empty(cx))
-                                } else {
-                                    d.child(rows).child(Scrollbar::vertical(&self.list))
-                                }
-                            })
-                            .children(self.snoozed_note(cx)),
-                    ),
+                        list_box(self.height(cx), p).child(self.toolbar(cx)).child(
+                            div()
+                                .id("inbox-list")
+                                .role(Role::List)
+                                .aria_label("Notifications")
+                                .key_context("InboxList")
+                                .track_focus(&self.focus)
+                                .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+                                .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+                                .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
+                                    let id = this.selected.clone();
+                                    let found = this
+                                        .entries
+                                        .iter()
+                                        .map(|e| &e.thread)
+                                        .find(|t| id.as_ref().is_some_and(|id| t.account == id.0 && t.id == id.1))
+                                        .cloned();
+                                    if let Some(t) = found {
+                                        this.open(&t, false, cx);
+                                    }
+                                }))
+                                .on_action(cx.listener(|this, _: &Done, _, cx| {
+                                    let threads = this.targets();
+                                    this.mark_done(&threads, cx);
+                                }))
+                                .on_action(cx.listener(|this, _: &MarkRead, _, cx| {
+                                    let threads = this.targets();
+                                    this.mark_read(&threads, cx);
+                                }))
+                                .on_action(cx.listener(|this, _: &Save, _, cx| {
+                                    let threads = this.targets();
+                                    this.save(&threads, cx);
+                                }))
+                                .on_action(cx.listener(|this, _: &Unsubscribe, _, cx| {
+                                    let threads = this.targets();
+                                    this.unsubscribe(&threads, cx);
+                                }))
+                                .on_action(cx.listener(|this, _: &Snooze, _, cx| {
+                                    let threads = this.targets();
+                                    let at = time::next_morning(time::now(), time::local_offset(), false);
+                                    this.snooze(&threads, Some(at), cx);
+                                }))
+                                .on_action(cx.listener(|this, _: &UndoSnooze, _, cx| this.undo_snooze(cx)))
+                                .on_action(cx.listener(|this, _: &Check, _, cx| {
+                                    if let Some(id) = this.selected.clone() {
+                                        this.toggle_check(id, cx);
+                                    }
+                                }))
+                                .on_action(cx.listener(|this, _: &CheckAll, _, cx| this.check_all(cx)))
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .map(|d| {
+                                    if self.rows.is_empty() {
+                                        d.child(self.empty(cx))
+                                    } else {
+                                        d.child(rows).child(Scrollbar::vertical(&self.list))
+                                    }
+                                }),
+                        ),
+                    )
+                    .children(self.snoozed_note(cx)),
             )
     }
 }

@@ -11,7 +11,7 @@ use ui::{
 
 use crate::{
     CloneInfo, ClonesChanged, Page, Route, SettingsChanged,
-    bits::{counter, heading, hstack, row_height, strong, tag, vstack},
+    bits::{EMPTY_LIST, counter, heading, hstack, list_box, page_column, row_height, strong, tag, vstack},
     hub,
     local::util::{describe_git_error, display_path, expand_tilde, scan_roots},
 };
@@ -260,9 +260,8 @@ impl ClonesPage {
             .aria_label(format!("Open local repository {}", info.name))
             .w_full()
             .h(row_height(ROW_HEIGHT, 48., cx))
-            .px(px(24.))
-            .border_b_1()
-            .border_color(color(p.border_muted))
+            .px(px(16.))
+            .when(ix + 1 < self.filtered.len(), |d| d.border_b_1().border_color(color(p.border_muted)))
             .cursor_pointer()
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .on_click(move |e, _, cx| {
@@ -371,7 +370,7 @@ impl Page for ClonesPage {
 }
 
 impl Render for ClonesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let scanning = hub(cx).read(cx).clones_scanning;
         let count = self.filtered.len();
@@ -379,10 +378,12 @@ impl Render for ClonesPage {
         let error_bar = self.error.as_ref().map(|err| {
             let show = err.show_details;
             vstack(6.)
-                .px(px(24.))
+                .flex_none()
+                .px(px(16.))
                 .py(px(10.))
+                .rounded(px(6.))
                 .bg(color(p.bg_danger_muted))
-                .border_b_1()
+                .border_1()
                 .border_color(color(p.border_danger_muted))
                 .child(
                     hstack(8.)
@@ -433,10 +434,11 @@ impl Render for ClonesPage {
                 None => format!("{}…", pr.phase),
             });
             vstack(10.)
-                .px(px(24.))
-                .py(px(14.))
+                .flex_none()
+                .p(px(16.))
+                .rounded(px(6.))
                 .bg(color(p.bg_muted))
-                .border_b_1()
+                .border_1()
                 .border_color(color(p.border_default))
                 .child(
                     hstack(8.)
@@ -518,17 +520,18 @@ impl Render for ClonesPage {
                 .into_any_element()
         };
 
-        vstack(0.)
+        let rows = f32::from(row_height(ROW_HEIGHT, 48., cx)) * count as f32;
+        page_column(window)
             .id("clones-page")
             .track_focus(&self.focus)
-            .size_full()
+            .h_full()
+            .py(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
             .child(
                 hstack(10.)
-                    .px(px(24.))
-                    .py(px(12.))
-                    .border_b_1()
-                    .border_color(color(p.border_default))
-                    .bg(color(p.bg_default))
+                    .flex_none()
                     .child(heading("Local repositories"))
                     .child(counter(count, p))
                     .child(div().flex_1().max_w(px(320.)).child(Input::new(&self.filter)))
@@ -559,6 +562,6 @@ impl Render for ClonesPage {
             )
             .children(error_bar)
             .children(clone_panel)
-            .child(body)
+            .child(list_box(if count == 0 { EMPTY_LIST } else { rows }, p).child(body))
     }
 }

@@ -47,6 +47,28 @@ pub fn page_room(window: &Window) -> f32 {
     f32::from(window.viewport_size().width - gutter(window) * 2.).min(PAGE)
 }
 
+/// The column for what is beside a sidebar. It has less room at its sides than a page alone.
+pub fn side_column(window: &Window) -> Div {
+    let side = px(if window.viewport_size().width >= px(1012.) { 24. } else { 16. });
+    div().w_full().max_w(px(PAGE) + px(64.)).mx_auto().px(side)
+}
+
+/// The box around a list that scrolls inside it. It ends where its content does, which is
+/// `height` tall, or where its parent ends.
+pub fn list_box(height: f32, p: &Palette) -> Div {
+    vstack(0.)
+        .flex_1()
+        .min_h_0()
+        .max_h(px(height + 2.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(color(p.border_default))
+        .overflow_hidden()
+}
+
+/// How tall the inside of such a box is when there is only a message in it.
+pub const EMPTY_LIST: f32 = 240.;
+
 /// The name of a page, or of a large part of one.
 pub fn heading(text: impl Into<SharedString>) -> Div {
     strong(text).text_size(px(20.)).line_height(px(32.))

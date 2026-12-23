@@ -39,6 +39,8 @@ File names refer to `spikes/src/`.
 ## Lists
 
 - Rows need `w_full()`. Focusing a field in a row that isn't drawn does nothing.
+- A row must not ask its own `ListState` anything, such as `item_count()`: the list is borrowed
+  while it draws its rows, and the app crashes.
 - Sideways scrolling: `with_width_from_item(...)` and
   `with_horizontal_sizing_behavior(Unconstrained)` on a `uniform_list`.
 - A hidden tab isn't drawn, so timers started from `render` stop.
@@ -104,6 +106,10 @@ File names refer to `spikes/src/`.
 - Pages use the pieces in `views::bits`: `page_column` or `page_row` (1216 wide at most, in
   the middle), `gutter` (32, 24 or 16 by window width), `heading` (20/32) and `subheading`
   (16/24). A `list` puts its rows at the left, so its rows need `page_row`.
+- **No list touches the window's edge.** A long list scrolls inside `list_box`, a box that ends
+  where its rows do. It needs their height, so rows and headings have fixed ones, and the last
+  row has no border. Beside a sidebar the box goes in `side_column` (24 at the sides, 16 in
+  small windows). The inbox has 16 everywhere, as on github.com.
 - Text is 14, small text 12, and nothing is smaller. READMEs, release notes and Markdown
   files are 16: `Draw::document()`.
 - A row's bottom border doubles the box's own border on the last row. Put the rows in a
@@ -119,6 +125,8 @@ Measured on github.com at 1240 points wide:
 | File rows | 41 |
 | Pull request title | 32/40 (Oxel uses 24/32) |
 | Pull request sidebar | 320 wide |
+| Workflow runs, room beside the box | 24, below about 1000 points 16 |
+| Workflow runs, widest column | 1280 with that room, in the middle |
 
 ## Checking the interface
 
