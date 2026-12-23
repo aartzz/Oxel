@@ -9,7 +9,6 @@ publish.workspace = true
 [dependencies]
 base64 = "0.22"
 serde_json.workspace = true
-tiny_http = "0.12"
 
 [dev-dependencies]
 ureq = "3"

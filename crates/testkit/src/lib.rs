@@ -4,15 +4,13 @@ pub mod demo;
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io;
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tiny_http::{Header, Request, Response, Server};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const WORKERS: usize = 4;
 type Headers = Vec<(String, String)>;
 type Query = Vec<(String, String)>;
 type Pattern = (String, Option<Query>);
@@ -67,12 +65,11 @@ impl State {
 }
 
 pub struct FakeGitHub {
-    server: Arc<Server>,
     state: Arc<Mutex<State>>,
     offline: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
-    front_addr: SocketAddr,
-    threads: Vec<JoinHandle<()>>,
+    address: SocketAddr,
+    accepting: Option<JoinHandle<()>>,
     url: String,
 }
 
@@ -82,30 +79,15 @@ impl FakeGitHub {
     }
 
     pub fn start_on(port: u16) -> Self {
-        let server = Arc::new(Server::http("127.0.0.1:0").expect("bind backend"));
-        let backend = server.server_addr().to_ip().expect("backend tcp addr");
-        let front = TcpListener::bind(("127.0.0.1", port)).expect("bind frontend");
-        let front_addr = front.local_addr().expect("frontend addr");
-        let url = format!("http://127.0.0.1:{}", front_addr.port());
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("a free port");
+        let address = listener.local_addr().expect("its address");
+        let url = format!("http://127.0.0.1:{}", address.port());
         let st = State { base_url: url.clone(), rate_remaining: 5000, ..State::default() };
         let state = Arc::new(Mutex::new(st));
         let (offline, shutdown) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let mut threads: Vec<_> = (0..WORKERS)
-            .map(|_| {
-                let (srv, st, sd) = (Arc::clone(&server), Arc::clone(&state), Arc::clone(&shutdown));
-                thread::spawn(move || {
-                    while !sd.load(Ordering::SeqCst) {
-                        match srv.recv() {
-                            Ok(req) => handle_request(req, &st),
-                            Err(_) => break,
-                        }
-                    }
-                })
-            })
-            .collect();
-        let (off, sd) = (Arc::clone(&offline), Arc::clone(&shutdown));
-        threads.push(thread::spawn(move || proxy_loop(front, backend, off, sd)));
-        Self { server, state, offline, shutdown, front_addr, threads, url }
+        let (st, off, sd) = (Arc::clone(&state), Arc::clone(&offline), Arc::clone(&shutdown));
+        let accepting = Some(thread::spawn(move || accept(listener, st, off, sd)));
+        Self { state, offline, shutdown, address, accepting, url }
     }
 
     pub fn url(&self) -> String {
@@ -180,101 +162,121 @@ impl FakeGitHub {
 impl Drop for FakeGitHub {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.front_addr);
-        for _ in 0..WORKERS {
-            self.server.unblock();
-        }
-        for h in self.threads.drain(..) {
-            let _ = h.join();
+        // Wakes the thread that waits for the next connection.
+        let _ = TcpStream::connect(self.address);
+        if let Some(thread) = self.accepting.take() {
+            let _ = thread.join();
         }
     }
 }
 
-fn proxy_loop(front: TcpListener, backend: SocketAddr, off: Arc<AtomicBool>, sd: Arc<AtomicBool>) {
-    for stream in front.incoming().flatten() {
-        if sd.load(Ordering::SeqCst) {
+/// Every connection gets a thread and carries one request. A pool or a connection that stays
+/// open could keep a request waiting, and tests start many at once.
+fn accept(listener: TcpListener, state: Arc<Mutex<State>>, offline: Arc<AtomicBool>, shutdown: Arc<AtomicBool>) {
+    for stream in listener.incoming().flatten() {
+        if shutdown.load(Ordering::SeqCst) {
             break;
         }
-        if off.load(Ordering::SeqCst) {
-            continue;
-        }
-        if let Ok(back) = TcpStream::connect(backend)
-            && let (Ok(mut ci), Ok(mut bo)) = (stream.try_clone(), back.try_clone())
-        {
-            thread::spawn(move || {
-                let _ = io::copy(&mut ci, &mut bo);
-                let _ = bo.shutdown(Shutdown::Write);
-            });
-            thread::spawn(move || {
-                let (mut bi, mut co) = (back, stream);
-                let _ = io::copy(&mut bi, &mut co);
-                let _ = co.shutdown(Shutdown::Write);
-            });
+        if !offline.load(Ordering::SeqCst) {
+            let state = Arc::clone(&state);
+            thread::spawn(move || serve(stream, &state));
         }
     }
 }
 
-fn handle_request(mut req: Request, state: &Mutex<State>) {
-    let method = req.method().as_str().to_ascii_uppercase();
-    let path = req.url().to_string();
-    let inm = find_header(&req, "if-none-match");
-    let auth = find_header(&req, "authorization");
-    let accept = find_header(&req, "accept");
-    let mut body = String::new();
-    let read_ok = req.as_reader().read_to_string(&mut body).is_ok();
+struct Request {
+    method: String,
+    path: String,
+    /// Names in lower case.
+    headers: HashMap<String, String>,
+    body: String,
+}
 
-    let (status, headers, resp_body) = if !read_ok {
-        let mut st = state.lock().unwrap();
-        let (status, hdrs, resp_body) = reply(400, json!({"message": "Bad Request"}));
-        finalize(&mut st, method, path, inm, auth, accept, body, status, hdrs, resp_body)
-    } else {
-        let hook = {
-            let st = state.lock().unwrap();
-            let (base, query) = path.split_once('?').map_or((path.as_str(), Vec::new()), |(b, q)| (b, parse_query(q)));
-            let has_fail = st.fails.iter().any(|f| f.0 == method && pat_matches(&f.1, base, &query));
-            let authed = auth
-                .as_deref()
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .is_some_and(|t| st.access_tokens.contains_key(t));
-            if !has_fail && !base.starts_with("/login/") && authed { st.on_any.clone() } else { None }
-        };
-        let hook_reply = hook.and_then(|h| {
-            let rec = Recorded {
-                method: method.clone(),
-                path: path.clone(),
-                if_none_match: inm.clone(),
-                authorization: auth.clone(),
-                accept: accept.clone(),
-                body: body.clone(),
-                status: 0,
-            };
-            h(&rec)
-        });
-        let is_file = path.ends_with("/logs") || path.ends_with("/zip");
-        let raw_accept =
-            is_file || accept.as_deref().is_some_and(|a| a.contains(".html+json") || a.contains(".raw+json"));
-        let mut st = state.lock().unwrap();
-        let (status, hdrs, resp_body) = match hook_reply {
-            Some((200, Value::String(raw))) if method == "GET" && raw_accept => {
-                etag_reply(raw, Vec::new(), inm.as_deref())
+/// `None` for anything but a complete request.
+fn read_request(stream: &TcpStream) -> Option<Request> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut words = line.split_whitespace();
+    let (method, path) = (words.next()?.to_ascii_uppercase(), words.next()?.to_string());
+    let mut headers = HashMap::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line).ok().filter(|n| *n > 0)?;
+        let Some((name, value)) = line.trim_end().split_once(':') else { break };
+        headers.insert(name.to_ascii_lowercase(), value.trim().to_string());
+    }
+    let mut body = vec![];
+    if headers.contains_key("transfer-encoding") {
+        // Pieces, each after its length in hexadecimal. An empty one is the last.
+        loop {
+            line.clear();
+            reader.read_line(&mut line).ok()?;
+            let length = u64::from_str_radix(line.trim_end(), 16).ok()?;
+            reader.by_ref().take(length).read_to_end(&mut body).ok()?;
+            reader.read_line(&mut line).ok()?;
+            if length == 0 {
+                break;
             }
-            Some((200, val)) if method == "GET" => etag_reply(val.to_string(), Vec::new(), inm.as_deref()),
-            Some((204, _)) => (204, Vec::new(), String::new()),
-            Some((status, val)) => reply(status, val),
-            None => route(&mut st, &method, &path, inm.as_deref(), auth.as_deref(), &body),
-        };
-        finalize(&mut st, method, path, inm, auth, accept, body, status, hdrs, resp_body)
-    };
+        }
+    } else if let Some(length) = headers.get("content-length") {
+        body = vec![0; length.parse().ok()?];
+        reader.read_exact(&mut body).ok()?;
+    }
+    Some(Request { method, path, headers, body: String::from_utf8(body).ok()? })
+}
 
-    let mut resp = Response::from_string(resp_body).with_status_code(status);
-    add_hdr(&mut resp, "Connection", "close");
+fn serve(mut stream: TcpStream, state: &Mutex<State>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let (status, headers, body) = match read_request(&stream) {
+        Some(request) => answer(request, state),
+        None => reply(400, json!({"message": "Bad Request"})),
+    };
+    let mut head = format!("HTTP/1.1 {status} \r\nConnection: close\r\n");
     if status != 304 && status != 204 {
-        add_hdr(&mut resp, "Content-Type", "application/json");
+        head += &format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len());
     }
-    for (k, v) in headers {
-        add_hdr(&mut resp, &k, &v);
+    for (name, value) in headers {
+        head += &format!("{name}: {value}\r\n");
     }
-    let _ = req.respond(resp);
+    let _ = stream.write_all(format!("{head}\r\n{body}").as_bytes());
+}
+
+fn answer(request: Request, state: &Mutex<State>) -> Reply {
+    let Request { method, path, headers, body } = request;
+    let header = |name: &str| headers.get(name).cloned();
+    let (inm, auth, accept) = (header("if-none-match"), header("authorization"), header("accept"));
+    let hook = {
+        let st = state.lock().unwrap();
+        let (base, query) = path.split_once('?').map_or((path.as_str(), Vec::new()), |(b, q)| (b, parse_query(q)));
+        let has_fail = st.fails.iter().any(|f| f.0 == method && pat_matches(&f.1, base, &query));
+        let authed =
+            auth.as_deref().and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|t| st.access_tokens.contains_key(t));
+        if !has_fail && !base.starts_with("/login/") && authed { st.on_any.clone() } else { None }
+    };
+    let hook_reply = hook.and_then(|h| {
+        let rec = Recorded {
+            method: method.clone(),
+            path: path.clone(),
+            if_none_match: inm.clone(),
+            authorization: auth.clone(),
+            accept: accept.clone(),
+            body: body.clone(),
+            status: 0,
+        };
+        h(&rec)
+    });
+    let is_file = path.ends_with("/logs") || path.ends_with("/zip");
+    let raw_accept = is_file || accept.as_deref().is_some_and(|a| a.contains(".html+json") || a.contains(".raw+json"));
+    let mut st = state.lock().unwrap();
+    let (status, hdrs, resp_body) = match hook_reply {
+        Some((200, Value::String(raw))) if method == "GET" && raw_accept => etag_reply(raw, Vec::new(), inm.as_deref()),
+        Some((200, val)) if method == "GET" => etag_reply(val.to_string(), Vec::new(), inm.as_deref()),
+        Some((204, _)) => (204, Vec::new(), String::new()),
+        Some((status, val)) => reply(status, val),
+        None => route(&mut st, &method, &path, inm.as_deref(), auth.as_deref(), &body),
+    };
+    finalize(&mut st, method, path, inm, auth, accept, body, status, hdrs, resp_body)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -425,14 +427,6 @@ fn reply(status: u16, body: Value) -> Reply {
 }
 fn to_hdrs(h: &[(&str, &str)]) -> Headers {
     h.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
-}
-fn add_hdr<R: io::Read>(resp: &mut Response<R>, k: &str, v: &str) {
-    if let Ok(h) = Header::from_bytes(k.as_bytes(), v.as_bytes()) {
-        resp.add_header(h);
-    }
-}
-fn find_header(req: &Request, name: &str) -> Option<String> {
-    req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().into())
 }
 fn parse_pat(raw: &str) -> Pattern {
     raw.split_once('?').map_or((raw.into(), None), |(b, q)| (b.into(), Some(parse_query(q))))
