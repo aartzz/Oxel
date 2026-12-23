@@ -355,7 +355,7 @@ impl SpacePage {
                     .show_cancel(true)
                     .ok_text("Open on GitHub")
                     .on_ok(move |_, _, cx| {
-                        cx.open_url(&url);
+                        crate::leave(&url, crate::Gap::Access, cx);
                         true
                     })
             });

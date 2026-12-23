@@ -529,7 +529,8 @@ impl GistPage {
                         });
                     }))
                     .item(
-                        menu_item("Open in browser", Octicon::LinkExternal).on_click(move |_, _, cx| cx.open_url(&web)),
+                        menu_item("Open in browser", Octicon::LinkExternal)
+                            .on_click(move |_, _, cx| crate::leave(&web, crate::Gap::SamePage, cx)),
                     );
                 if !mine {
                     return menu;
@@ -704,7 +705,11 @@ impl GistPage {
             }))
             .when(raw.starts_with("https://"), |d| {
                 d.child(
-                    Button::new(("raw", f)).small().ghost().label("Raw").on_click(move |_, _, cx| cx.open_url(&raw)),
+                    Button::new(("raw", f))
+                        .small()
+                        .ghost()
+                        .label("Raw")
+                        .on_click(move |_, _, cx| crate::leave(&raw, crate::Gap::Download, cx)),
                 )
             })
     }
@@ -737,15 +742,17 @@ impl GistPage {
             () => ("Nothing in here.", ""),
         };
         let raw = file.raw_url.clone();
-        hstack(12.)
-            .px(px(16.))
-            .pt(px(12.))
-            .pb(px(4.))
-            .text_color(color(p.fg_muted))
-            .child(words)
-            .when(!button.is_empty() && raw.starts_with("https://"), |d| {
-                d.child(Button::new(("raw-all", f)).small().label(button).on_click(move |_, _, cx| cx.open_url(&raw)))
-            })
+        hstack(12.).px(px(16.)).pt(px(12.)).pb(px(4.)).text_color(color(p.fg_muted)).child(words).when(
+            !button.is_empty() && raw.starts_with("https://"),
+            |d| {
+                d.child(
+                    Button::new(("raw-all", f))
+                        .small()
+                        .label(button)
+                        .on_click(move |_, _, cx| crate::leave(&raw, crate::Gap::FileType, cx)),
+                )
+            },
+        )
     }
 
     fn comment_card(&self, c: usize, order: u64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
