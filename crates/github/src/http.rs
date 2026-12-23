@@ -172,6 +172,10 @@ impl Client {
         self
     }
 
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     fn check_writable(&self) -> Result<(), ApiError> {
         if self.read_only { Err(ApiError::ReadOnly) } else { Ok(()) }
     }

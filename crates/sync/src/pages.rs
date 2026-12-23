@@ -199,12 +199,20 @@ impl Inner {
                     let key = if n == 1 { key.clone() } else { format!("{key}#{n}") };
                     let saved = self.store.page(job.account, &key).map_err(local)?;
                     let etag = saved.as_ref().and_then(|p| p.etag.as_deref());
-                    let next = match client.fetch(&path, FULL, etag)? {
-                        Fetched::Unchanged { .. } => {
+                    let next = match client.fetch(&path, FULL, etag) {
+                        Err(ApiError::NotFound) if n == 1 => {
+                            if let Some(empty) = empty_on_404(&path) {
+                                self.store.save_page(job.account, &key, empty, None, None).map_err(local)?;
+                                return Ok(());
+                            }
+                            return Err(ApiError::NotFound);
+                        }
+                        Err(e) => return Err(e),
+                        Ok(Fetched::Unchanged { .. }) => {
                             self.store.touch_page(job.account, &key).map_err(local)?;
                             saved.and_then(|p| p.next)
                         }
-                        Fetched::New(page) => {
+                        Ok(Fetched::New(page)) => {
                             let (etag, next) = (page.etag.as_deref(), page.next.as_deref());
                             self.store.save_page(job.account, &key, &page.body, etag, next).map_err(local)?;
                             page.next
@@ -218,5 +226,17 @@ impl Inner {
                 Ok(())
             }
         }
+    }
+}
+
+/// Endpoints where 404 means "none configured" rather than an error.
+fn empty_on_404(path: &str) -> Option<&'static str> {
+    let base = path.split('?').next().unwrap_or(path);
+    if base.starts_with("/orgs/") && base.ends_with("/issue-types") {
+        Some("[]")
+    } else if base.contains("/issues/") && base.ends_with("/parent") {
+        Some("null")
+    } else {
+        None
     }
 }

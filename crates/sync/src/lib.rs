@@ -5,6 +5,7 @@
 
 mod action;
 pub mod code;
+pub mod editing;
 mod images;
 mod inbox;
 mod pages;
@@ -27,7 +28,7 @@ use github::{
 };
 use store::{Change, Store};
 
-pub use action::{Action, Edit, LineComment, Remark, Verdict};
+pub use action::{Action, Created, Edit, LineComment, Remark, Verdict};
 pub use images::Picture;
 pub use pages::{PageState, Priority, Want};
 

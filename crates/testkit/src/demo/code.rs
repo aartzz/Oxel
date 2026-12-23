@@ -1,14 +1,14 @@
 //! Invented code-browsing demo data and endpoints for `acme/rocket`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
 use super::data::{days_ago, hours_ago, mins_ago, user};
 
 pub struct DemoBranch {
-    pub name: &'static str,
-    pub sha: &'static str,
+    pub name: String,
+    pub sha: String,
     pub ahead: u64,
     pub behind: u64,
     pub protected: bool,
@@ -19,9 +19,31 @@ pub struct DemoCode {
     pub files: BTreeMap<String, String>,
     pub commits: Vec<Value>,
     pub commit_details: BTreeMap<String, Value>,
-    pub branches: Vec<DemoBranch>,
+    pub branches: HashMap<String, Vec<DemoBranch>>,
     pub tags: Vec<(&'static str, &'static str)>,
     pub releases: Vec<Value>,
+}
+
+impl DemoCode {
+    pub fn branch(&self, repo: &str, name: &str) -> Option<&DemoBranch> {
+        self.branches.get(repo)?.iter().find(|b| b.name == name)
+    }
+
+    pub fn delete_branch(&mut self, repo: &str, name: &str) -> bool {
+        let Some(list) = self.branches.get_mut(repo) else { return false };
+        let before = list.len();
+        list.retain(|b| b.name != name);
+        list.len() < before
+    }
+
+    pub fn restore_branch(&mut self, repo: &str, name: String, sha: String) {
+        let list = self.branches.entry(repo.into()).or_default();
+        if let Some(existing) = list.iter_mut().find(|b| b.name == name) {
+            existing.sha = sha;
+        } else {
+            list.push(DemoBranch { name, sha, ahead: 0, behind: 0, protected: false, pr: None });
+        }
+    }
 }
 
 const SHA_HEAD: &str = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
@@ -292,15 +314,114 @@ pub fn build_code() -> DemoCode {
         }),
     ];
 
+    let branches = HashMap::from([
+        (
+            "acme/rocket".into(),
+            vec![
+                DemoBranch {
+                    name: "main".into(),
+                    sha: SHA_HEAD.into(),
+                    ahead: 0,
+                    behind: 0,
+                    protected: true,
+                    pr: None,
+                },
+                DemoBranch {
+                    name: "feat/gimbal-v2".into(),
+                    sha: SHA_FEAT.into(),
+                    ahead: 3,
+                    behind: 1,
+                    protected: false,
+                    pr: Some(42),
+                },
+                DemoBranch {
+                    name: "feat/telemetry-stream".into(),
+                    sha: SHA_HEAD.into(),
+                    ahead: 2,
+                    behind: 0,
+                    protected: false,
+                    pr: Some(42),
+                },
+                DemoBranch {
+                    name: "legacy/mk3-adapter".into(),
+                    sha: SHA_STALE.into(),
+                    ahead: 1,
+                    behind: 14,
+                    protected: false,
+                    pr: None,
+                },
+            ],
+        ),
+        (
+            "acme/website".into(),
+            vec![
+                DemoBranch {
+                    name: "main".into(),
+                    sha: SHA_PREV.into(),
+                    ahead: 0,
+                    behind: 0,
+                    protected: true,
+                    pr: None,
+                },
+                DemoBranch {
+                    name: "feat/pricing-refresh".into(),
+                    sha: SHA_FEAT.into(),
+                    ahead: 1,
+                    behind: 0,
+                    protected: false,
+                    pr: Some(7),
+                },
+            ],
+        ),
+        (
+            "moonbase/api".into(),
+            vec![
+                DemoBranch {
+                    name: "main".into(),
+                    sha: SHA_HEAD.into(),
+                    ahead: 0,
+                    behind: 0,
+                    protected: true,
+                    pr: None,
+                },
+                DemoBranch {
+                    name: "fix/rate-limit-header".into(),
+                    sha: SHA_PREV.into(),
+                    ahead: 2,
+                    behind: 0,
+                    protected: false,
+                    pr: None,
+                },
+            ],
+        ),
+        (
+            "moonbase/cli".into(),
+            vec![
+                DemoBranch {
+                    name: "main".into(),
+                    sha: SHA_HEAD.into(),
+                    ahead: 0,
+                    behind: 0,
+                    protected: true,
+                    pr: None,
+                },
+                DemoBranch {
+                    name: "feat/json-status".into(),
+                    sha: SHA_PREV.into(),
+                    ahead: 1,
+                    behind: 0,
+                    protected: false,
+                    pr: None,
+                },
+            ],
+        ),
+    ]);
+
     DemoCode {
         files,
         commits: vec![c1, c2, c3],
         commit_details,
-        branches: vec![
-            DemoBranch { name: "main", sha: SHA_HEAD, ahead: 0, behind: 0, protected: true, pr: None },
-            DemoBranch { name: "feat/gimbal-v2", sha: SHA_FEAT, ahead: 3, behind: 1, protected: false, pr: Some(42) },
-            DemoBranch { name: "legacy/mk3-adapter", sha: SHA_STALE, ahead: 1, behind: 14, protected: false, pr: None },
-        ],
+        branches,
         tags: vec![("v1.5.0-rc.1", SHA_HEAD), ("v1.4.0", SHA_PREV), ("v1.3.0", SHA_OLD)],
         releases,
     }
@@ -450,13 +571,21 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                 .cloned()?;
             Some((200, found))
         }
-        ["repos", "acme", "rocket", "branches"] => {
+        ["repos", owner, name, "branches"] => {
+            let repo = format!("{owner}/{name}");
             let list: Vec<Value> = code
                 .branches
+                .get(&repo)?
                 .iter()
                 .map(|b| json!({"name": b.name, "protected": b.protected, "commit": {"sha": b.sha}}))
                 .collect();
             Some((200, Value::Array(list)))
+        }
+        ["repos", owner, name, "git", "ref", "heads", rest @ ..] => {
+            let repo = format!("{owner}/{name}");
+            let branch = rest.join("/");
+            let b = code.branch(&repo, &branch)?;
+            Some((200, json!({"ref": format!("refs/heads/{branch}"), "object": {"sha": b.sha}})))
         }
         ["repos", "acme", "rocket", "tags"] => {
             let list: Vec<Value> = code
@@ -474,7 +603,11 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
             Some((200, Value::Array(list)))
         }
         ["repos", "acme", "rocket", "releases"] => Some((200, Value::Array(code.releases.clone()))),
-        ["repos", "acme", "rocket", "compare", ..] => {
+        ["repos", owner, name, "compare", ..] => {
+            let repo = format!("{owner}/{name}");
+            if !code.branches.contains_key(&repo) {
+                return None;
+            }
             let files = code.commit_details.get(SHA_HEAD).map(|c| c["files"].clone()).unwrap_or_else(|| json!([]));
             Some((
                 200,
@@ -525,8 +658,14 @@ pub fn handle_graphql(code: &DemoCode, query: &str, vars: &Value) -> Option<(u16
         return Some((200, json!({"data": {"repository": {"object": Value::Object(obj)}}})));
     }
     if query.contains("RepoBranches") {
+        let owner = vars["owner"].as_str().unwrap_or("acme");
+        let name = vars["name"].as_str().unwrap_or("rocket");
+        let repo = format!("{owner}/{name}");
         let nodes: Vec<Value> = code
             .branches
+            .get(&repo)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
             .iter()
             .map(|b| {
                 let date = if b.name == "legacy/mk3-adapter" { days_ago(140) } else { hours_ago(2) };

@@ -261,6 +261,8 @@ pub struct Issue {
     pub draft: bool,
     #[serde(deserialize_with = "null_default")]
     pub locked: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub pinned: bool,
     pub pull_request: Option<PullRequestLink>,
     #[serde(deserialize_with = "null_default")]
     pub repository_url: String,
