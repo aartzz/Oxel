@@ -35,6 +35,10 @@ pub const TEMPLATE: &str = "\
 # failed_checks = true
 # [updates]
 # check = true
+# [git]
+# folders = []
+# editor = \"\"
+# pull = \"merge\" # \"merge\", \"rebase\" or \"ff\"
 # [keys]
 # \"cmd-k\" = \"oxel::TogglePalette\" # \"\" removes a default shortcut
 # [filters] # your own filters in the inbox
@@ -94,14 +98,16 @@ cfg_enum! {
     Mode { System, Light, Dark }
     Density { Comfortable, Compact }
     GroupBy { Date, Repository, None }
+    PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
-    #[derive(Default)] Settings { theme: Theme, font: Font, density: Density, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
+    #[derive(Default)] Settings { theme: Theme, font: Font, density: Density, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
+    #[derive(Eq)] Git { folders: Vec<String>, editor: String, pull: PullMode }
     #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String>, label: Vec<String>, checks: Vec<String> }
 }
 defaults!(
@@ -110,6 +116,7 @@ defaults!(
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
     Updates => Self { check: true },
+    Git => Self { folders: vec![], editor: String::new(), pull: PullMode::Merge },
     When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![], label: vec![], checks: vec![] },
 );
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +205,8 @@ impl Settings {
         const DENS: &[(&str, Density)] = &[("comfortable", Density::Comfortable), ("compact", Density::Compact)];
         const GRPS: &[(&str, GroupBy)] =
             &[("date", GroupBy::Date), ("repository", GroupBy::Repository), ("none", GroupBy::None)];
+        const PULLS: &[(&str, PullMode)] =
+            &[("merge", PullMode::Merge), ("rebase", PullMode::Rebase), ("ff", PullMode::Ff)];
         let doc = match ImDocument::parse(text) {
             Ok(d) => d,
             Err(e) => {
@@ -231,6 +240,10 @@ impl Settings {
                     "failed_checks" => c.bool(&mut s.alerts.failed_checks, "alerts.failed_checks", v, sp)),
                 "updates" => walk!(c, "updates", item, sp, |c, k, v, sp|
                     "check" => c.bool(&mut s.updates.check, "updates.check", v, sp)),
+                "git" => walk!(c, "git", item, sp, |c, k, v, sp|
+                    "folders" => c.list(&mut s.git.folders, "git.folders", v, sp),
+                    "editor" => c.set(&mut s.git.editor, v, sp, v.as_str().map(Into::into), "git.editor must be a string."),
+                    "pull" => c.en(&mut s.git.pull, "git.pull", v, sp, "\"merge\", \"rebase\" or \"ff\"", PULLS)),
                 "keys" => c.texts("keys", item, sp, &mut s.keys),
                 "filters" => c.texts("filters", item, sp, &mut s.filters),
                 "searches" => c.texts("searches", item, sp, &mut s.searches),

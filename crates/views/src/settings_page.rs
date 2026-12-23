@@ -3,10 +3,13 @@
 use std::path::PathBuf;
 
 use gpui_kit::{prelude::*, *};
-use settings::{Density, GroupBy, Mode};
-use ui::{ActiveLook, Button, Disableable, Octicon, Sizable, Switch, color, octicon, theme::PALETTES};
+use settings::{Density, GroupBy, Mode, PullMode};
+use ui::{
+    ActiveLook, Button, Disableable, Input, InputEvent, InputState, Octicon, Sizable, Switch, color, octicon,
+    theme::PALETTES,
+};
 
-use crate::{Page, SettingsChanged, bits::icon_button, hub, rules};
+use crate::{Page, SettingsChanged, bits::icon_button, hub, local::util::EDITOR_PRESETS, rules};
 
 const MODES: &[(&str, &str, Mode)] =
     &[("System", "system", Mode::System), ("Light", "light", Mode::Light), ("Dark", "dark", Mode::Dark)];
@@ -17,15 +20,73 @@ const GROUPS: &[(&str, &str, GroupBy)] = &[
     ("Repository", "repository", GroupBy::Repository),
     ("None", "none", GroupBy::None),
 ];
+const PULLS: &[(&str, &str, PullMode)] = &[
+    ("Merge", "merge", PullMode::Merge),
+    ("Rebase", "rebase", PullMode::Rebase),
+    ("Fast-forward", "ff", PullMode::Ff),
+];
 
 pub struct SettingsPage {
+    editor_input: Entity<InputState>,
     focus: FocusHandle,
 }
 
 impl SettingsPage {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&hub(cx).clone(), |_, _, _: &SettingsChanged, cx| cx.notify()).detach();
-        Self { focus: cx.focus_handle() }
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let initial_editor = hub(cx).read(cx).settings.git.editor.clone();
+        let editor_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Default app (or e.g. zed {file}:{line})")
+                .default_value(initial_editor)
+        });
+        cx.subscribe_in(&editor_input, window, |this, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                let val = input.read(cx).value().trim().to_string();
+                let current = hub(cx).read(cx).settings.git.editor.clone();
+                if val != current {
+                    set(&["git", "editor"], val, cx);
+                }
+                let _ = this;
+            }
+        })
+        .detach();
+        cx.subscribe_in(&hub(cx).clone(), window, |this, _, _: &SettingsChanged, window, cx| {
+            let editor = hub(cx).read(cx).settings.git.editor.clone();
+            if this.editor_input.read(cx).value().as_ref() != editor.as_str() {
+                this.editor_input.update(cx, |input, cx| input.set_value(editor, window, cx));
+            }
+            cx.notify();
+        })
+        .detach();
+        Self { editor_input, focus: cx.focus_handle() }
+    }
+
+    fn add_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Choose folder with git clones".into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let _ = cx.update(|cx| {
+                let mut folders = hub(cx).read(cx).settings.git.folders.clone();
+                let mut changed = false;
+                for path in paths {
+                    let s = path.display().to_string();
+                    if !folders.contains(&s) {
+                        folders.push(s);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let val = settings::Value::from_iter(folders.iter().map(String::as_str));
+                    set(&["git", "folders"], val, cx);
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -336,6 +397,8 @@ impl Render for SettingsPage {
             false,
         ));
 
+        let git_section = self.git_section(&s.git, cx);
+
         div().id("settings-page").track_focus(&self.focus).size_full().overflow_y_scroll().child(
             vstack(28.)
                 .w_full()
@@ -348,8 +411,104 @@ impl Render for SettingsPage {
                 .child(inbox)
                 .child(rules_section(cx))
                 .child(alerts)
+                .child(git_section)
                 .child(updates)
                 .child(settings_file_section(path, cx)),
         )
+    }
+}
+
+impl SettingsPage {
+    fn git_section(&self, git: &settings::Git, cx: &mut Context<Self>) -> Div {
+        let p = cx.palette();
+        let folders = git.folders.clone();
+        let folder_rows = folders.iter().enumerate().map(|(i, folder)| {
+            let folders_after = folders.clone();
+            hstack(8.)
+                .py(px(6.))
+                .border_b_1()
+                .border_color(color(p.border_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(cx.look().code_font.clone())
+                        .text_size(px(12.))
+                        .child(folder.clone()),
+                )
+                .child(icon_button(("remove-git-folder", i), Octicon::Trash, "Remove folder", p).on_click(
+                    move |_, _, cx| {
+                        let mut next = folders_after.clone();
+                        if i < next.len() {
+                            next.remove(i);
+                            let val = settings::Value::from_iter(next.iter().map(String::as_str));
+                            set(&["git", "folders"], val, cx);
+                        }
+                    },
+                ))
+        });
+
+        let presets = EDITOR_PRESETS.iter().enumerate().map(|(i, &(name, cmd))| {
+            let active = git.editor.trim() == cmd;
+            div()
+                .id(("editor-preset", i))
+                .role(Role::Button)
+                .aria_label(name)
+                .aria_selected(active)
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(if active { p.border_accent_emphasis } else { p.border_default }))
+                .bg(color(if active { p.bg_accent_muted } else { p.bg_default }))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                .on_click(move |_, _, cx| set(&["git", "editor"], cmd, cx))
+                .child(name)
+        });
+
+        let folders_block = vstack(8.)
+            .child(
+                hstack(12.)
+                    .justify_between()
+                    .child(
+                        label(
+                            "Clone folders",
+                            "Folders scanned for local repositories. Leave empty to check common code folders.",
+                            false,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(
+                        Button::new("add-git-folder")
+                            .small()
+                            .icon(Octicon::Plus)
+                            .label("Add folder…")
+                            .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
+                    ),
+            )
+            .when(!git.folders.is_empty(), |d| d.child(vstack(0.).children(folder_rows)));
+
+        let editor_block = vstack(8.)
+            .child(label(
+                "Editor",
+                "Command used to open files ({file} and {line} are replaced). Leave empty for the default app.",
+                false,
+                cx,
+            ))
+            .child(div().flex().flex_wrap().gap(px(6.)).children(presets))
+            .child(Input::new(&self.editor_input));
+
+        section("Git", cx).child(folders_block).child(editor_block).child(row(
+            "Pull strategy",
+            "How Pull updates your current branch.",
+            false,
+            segmented(&["git", "pull"], git.pull, PULLS, cx),
+            cx,
+        ))
     }
 }

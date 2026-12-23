@@ -1,5 +1,7 @@
 //! Places in the app, and the github.com addresses they stand for.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use sync::wants::encode;
 use ui::Octicon;
@@ -54,6 +56,10 @@ pub enum Route {
     CodeSearch {
         repo: Option<String>,
         query: String,
+    },
+    Clones,
+    Local {
+        path: PathBuf,
     },
     Settings,
 }
@@ -164,6 +170,7 @@ impl Route {
             }
             Self::CodeSearch { repo: None, query } => format!("{at}/search?type=code&q={}", encode(query)),
             Self::CodeSearch { repo: Some(repo), query } => format!("{at}/{repo}/search?type=code&q={}", encode(query)),
+            Self::Clones | Self::Local { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
     }
@@ -266,6 +273,8 @@ impl Route {
             Self::Tags(_) | Self::Releases(_) => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
             Self::CodeSearch { .. } => Octicon::Search,
+            Self::Clones => Octicon::DeviceDesktop,
+            Self::Local { .. } => Octicon::Repo,
             Self::Settings => Octicon::Gear,
         }
     }
@@ -312,6 +321,12 @@ impl Route {
                     format!("Search: {query}")
                 }
             }
+            Self::Clones => "Local repositories".into(),
+            Self::Local { path } => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| path.display().to_string()),
         }
     }
 }

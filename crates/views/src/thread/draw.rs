@@ -11,8 +11,8 @@ use ui::{
 };
 
 use super::{
-    At, Entry, NextTab, PickAssignees, PickLabels, PickMilestone, PickReviewers, PreviousTab, Refresh, Row, Send,
-    SubIssueMode, Tab, Target, ThreadPage,
+    At, CheckoutPull, Entry, NextTab, PickAssignees, PickLabels, PickMilestone, PickReviewers, PreviousTab, Refresh,
+    Row, Send, SubIssueMode, Tab, Target, ThreadPage,
     model::{Note, Outcome, Piece, Post, REACTIONS, Tone, short},
     side::{PickerKind, SIDEBAR},
 };
@@ -1087,8 +1087,43 @@ impl ThreadPage {
                     .min_h(px(28.))
                     .text_color(color(p.fg_muted))
                     .children(pill)
-                    .child(meta.min_w_0().overflow_hidden()),
+                    .child(meta.flex_1().min_w_0().overflow_hidden())
+                    .when(is_pull, |d| {
+                        d.child(
+                            Button::new("pr-checkout")
+                                .small()
+                                .icon(Octicon::GitBranch)
+                                .label("Check out")
+                                .tooltip("Check out pull request locally (⇧O)")
+                                .loading(self.checking_out)
+                                .disabled(self.checking_out)
+                                .on_click(cx.listener(|this, _, window, cx| this.checkout_pull(window, cx))),
+                        )
+                    }),
             )
+            .children(self.checkout_error.as_ref().map(|err| {
+                hstack(8.)
+                    .mt(px(6.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .bg(color(p.bg_danger_muted))
+                    .border_1()
+                    .border_color(color(p.border_danger_muted))
+                    .child(octicon(Octicon::Alert, p.fg_danger))
+                    .child(div().flex_1().text_size(px(12.)).text_color(color(p.fg_danger)).child(err.clone()))
+                    .child(
+                        Button::new("pr-checkout-err-close")
+                            .xsmall()
+                            .ghost()
+                            .icon(Octicon::X)
+                            .accessibility_label("Dismiss error")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.checkout_error = None;
+                                cx.notify();
+                            })),
+                    )
+            }))
             .when(is_pull, |d| d.child(self.tabs(cx)))
     }
 
@@ -1234,6 +1269,7 @@ impl Render for ThreadPage {
             .on_action(
                 cx.listener(|this, _: &PickReviewers, window, cx| this.open_picker(PickerKind::Reviewers, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &CheckoutPull, window, cx| this.checkout_pull(window, cx)))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
             .child(self.header(cx))
             .children(refused)

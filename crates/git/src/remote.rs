@@ -94,6 +94,13 @@ impl Repo {
         Ok(())
     }
 
+    pub fn pull_ff_only(&self, progress: &mut dyn FnMut(Progress)) -> Result<()> {
+        let before = self.current_branch_oid();
+        self.git_write_progress(["pull", "--progress", "--ff-only"], progress)?;
+        self.record_branch_move("pull", before);
+        Ok(())
+    }
+
     /// Pushes a branch. Force pushes always use `--force-with-lease=<ref>:<expected>`.
     pub fn push(&self, opts: &PushOptions, progress: &mut dyn FnMut(Progress)) -> Result<()> {
         validate_name(&opts.remote, "remote")?;

@@ -142,6 +142,15 @@ impl Repo {
         Ok(())
     }
 
+    /// Local branch names whose tip is already reachable from HEAD.
+    pub fn merged_branches(&self) -> Result<std::collections::HashSet<String>> {
+        if !self.has_head_commit() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let out = self.git_read(["branch", "--merged", "HEAD", "--format=%(refname:short)"])?;
+        Ok(out.stdout_string().lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
+    }
+
     pub fn set_upstream(&self, branch: &str, upstream: Option<&str>) -> Result<()> {
         validate_name(branch, "branch name")?;
         match upstream {

@@ -11,9 +11,9 @@ use ui::{
     color, octicon,
 };
 use views::{
-    AnyPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, InboxView,
-    NewIssuePage, NewPullPage, Open, Page, Place, ReleasesPage, Route, SearchView, SettingsChanged, SettingsPage,
-    SignInView, SignedIn, TagsPage, ThreadPage, avatar, hub,
+    AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
+    InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ReleasesPage, Route, SearchView,
+    SettingsChanged, SettingsPage, SignInView, SignedIn, TagsPage, ThreadPage, avatar, hub,
 };
 
 use crate::palette::{Palette, PaletteEvent};
@@ -148,8 +148,18 @@ impl Workspace {
         let saved: Saved = store.setting("tabs").ok().flatten().unwrap_or_default();
         let inbox = Place { account: 0, route: Route::Inbox };
         let places = std::iter::once(inbox).chain(saved.places.into_iter().filter(|p| p.route != Route::Inbox));
-        let tabs: Vec<_> = places.map(Tab::new).collect();
-        let active = saved.active.min(tabs.len() - 1);
+        let mut tabs: Vec<_> = places.map(Tab::new).collect();
+        let mut active = saved.active.min(tabs.len() - 1);
+        let forced_local = std::env::var_os("OXEL_LOCAL").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+        if let Some(path) = forced_local.clone() {
+            let place = Place { account: 0, route: Route::Local { path } };
+            if let Some(ix) = tabs.iter().position(|t| t.place == place) {
+                active = ix;
+            } else {
+                tabs.push(Tab::new(place));
+                active = tabs.len() - 1;
+            }
+        }
 
         cx.subscribe_in(&hub, window, |this, _, open: &Open, window, cx| {
             if open.replace {
@@ -202,7 +212,9 @@ impl Workspace {
         let images = cx.new(|_| RecentImages::new(IMAGE_LIMIT));
         let mut this =
             Self { tabs, active, closed: vec![], images, sign_in: None, adding: false, palette: None, measured: false };
-        this.accounts_changed(window, cx);
+        if forced_local.is_none() {
+            this.accounts_changed(window, cx);
+        }
         this.show(active, window, cx);
         this
     }
@@ -231,7 +243,7 @@ impl Workspace {
     /// Opens a page as the current account.
     fn go(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         let account = match route {
-            Route::Inbox | Route::Settings => 0,
+            Route::Inbox | Route::Settings | Route::Clones | Route::Local { .. } => 0,
             _ => hub(cx).read(cx).main_account().map_or(0, |a| a.id),
         };
         self.open(Place { account, route }, false, window, cx);
@@ -280,7 +292,7 @@ impl Workspace {
             (Rc::new(page), observe)
         }
         match &place.route {
-            Route::Settings => wrap(cx.new(SettingsPage::new), cx),
+            Route::Settings => wrap(cx.new(|cx| SettingsPage::new(window, cx)), cx),
             Route::Pull { repo, number } => {
                 wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, true, window, cx)), cx)
             }
@@ -322,6 +334,8 @@ impl Workspace {
             Route::CodeSearch { repo, query } => {
                 wrap(cx.new(|cx| CodeSearchPage::new(place.account, repo.clone(), query.clone(), window, cx)), cx)
             }
+            Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
+            Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),
             Route::Inbox => wrap(cx.new(|cx| InboxView::new(window, cx)), cx),
         }
     }
@@ -646,6 +660,7 @@ impl Workspace {
                     .child(div().flex_1().child("Search or jump to"))
                     .child(div().text_size(px(12.)).child("⌘K")),
             )
+            .child(self.header_link("clones", "Local repositories", Route::Clones, cx))
             .child(self.header_link("pulls", "My pull requests", Route::Pulls(views::MY_PULLS.into()), cx))
             .child(self.header_link("issues", "Issues assigned to me", Route::Issues(views::MY_ISSUES.into()), cx))
             .child(
@@ -690,6 +705,15 @@ impl Workspace {
                     }),
             )
     }
+}
+
+fn route_url(route: &Route, cx: &App) -> String {
+    if let Route::Local { path } = route
+        && let Some(repo) = hub(cx).read(cx).clone_at(path).and_then(|c| c.github.as_deref())
+    {
+        return format!("https://github.com/{repo}");
+    }
+    route.url()
 }
 
 fn set_scope(scope: Option<u64>, cx: &mut App) {
@@ -773,11 +797,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AddAccount, window, cx| this.start_sign_in(window, cx)))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
-                let url = this.tabs[this.active].place.route.url();
+                let url = route_url(&this.tabs[this.active].place.route, cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
             }))
             .on_action(cx.listener(|this, _: &OpenInBrowser, _, cx| {
-                cx.open_url(&this.tabs[this.active].place.route.url());
+                cx.open_url(&route_url(&this.tabs[this.active].place.route, cx));
             }))
             .child(self.title_bar(cx))
             .child(image_cache(self.images.clone()).flex_1().min_h_0().w_full().child(content))

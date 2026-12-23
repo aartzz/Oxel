@@ -1,0 +1,632 @@
+//! History tab: commit graph drawn with canvas paths, branch/tag pills, filter, paging, commit menu, and diff viewer.
+
+use std::ops::Range;
+
+use git::{Commit, FileChange, GraphRow, Kind, LogOptions, ResetMode};
+use github::models::PullFile;
+use gpui_kit::{prelude::*, *};
+use ui::{
+    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, Octicon,
+    PopupMenuItem, Scrollbar, Sizable, Spinner, WindowExt, color,
+};
+
+use super::{BusyOp, LocalPage, util::ago_unix};
+use crate::{
+    bits::{hstack, strong, tag, vstack},
+    patch::PatchList,
+};
+
+const PAGE_SIZE: usize = 100;
+const ROW_HEIGHT: f32 = 34.;
+const LANE_W: f32 = 14.;
+const GRAPH_PAD: f32 = 10.;
+
+pub(crate) struct HistoryState {
+    pub commits: Vec<Commit>,
+    pub graph: Vec<GraphRow>,
+    pub selected: Option<usize>,
+    pub filter: Entity<InputState>,
+    pub scroll: UniformListScrollHandle,
+    pub loading: bool,
+    pub has_more: bool,
+    pub loaded_once: bool,
+    pub detail_oid: Option<String>,
+    pub detail_loading: bool,
+    pub patch_list: Entity<PatchList>,
+    pub new_branch_at: Option<(String, Entity<InputState>)>,
+    seq: u64,
+    detail_seq: u64,
+}
+
+impl HistoryState {
+    pub fn new(window: &mut Window, cx: &mut Context<LocalPage>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commits by message, author, or SHA…"));
+        cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.reload_history(cx);
+            }
+        })
+        .detach();
+        let patch_list = cx.new(|_| PatchList::new(None));
+        Self {
+            commits: vec![],
+            graph: vec![],
+            selected: None,
+            filter,
+            scroll: UniformListScrollHandle::new(),
+            loading: false,
+            has_more: false,
+            loaded_once: false,
+            detail_oid: None,
+            detail_loading: false,
+            patch_list,
+            new_branch_at: None,
+            seq: 0,
+            detail_seq: 0,
+        }
+    }
+}
+
+fn lane_color(idx: usize, p: &ui::Palette) -> u32 {
+    const COLORS: [fn(&ui::Palette) -> u32; 6] =
+        [|p| p.fg_accent, |p| p.fg_success, |p| p.fg_done, |p| p.fg_attention, |p| p.fg_sponsors, |p| p.fg_severe];
+    COLORS[idx % COLORS.len()](p)
+}
+
+fn to_pull_files(changes: Vec<(FileChange, String)>) -> Vec<PullFile> {
+    changes
+        .into_iter()
+        .map(|(fc, patch)| {
+            let mut additions = 0u64;
+            let mut deletions = 0u64;
+            for line in patch.lines() {
+                if line.starts_with('+') && !line.starts_with("+++") {
+                    additions += 1;
+                } else if line.starts_with('-') && !line.starts_with("---") {
+                    deletions += 1;
+                }
+            }
+            let status = match fc.kind {
+                Kind::Added | Kind::Untracked => "added",
+                Kind::Deleted => "removed",
+                Kind::Renamed => "renamed",
+                _ => "modified",
+            }
+            .to_string();
+            PullFile {
+                sha: String::new(),
+                filename: fc.path,
+                previous_filename: fc.old_path,
+                status,
+                additions,
+                deletions,
+                changes: additions + deletions,
+                patch: Some(patch),
+                blob_url: String::new(),
+            }
+        })
+        .collect()
+}
+
+fn graph_canvas(row: GraphRow, max_lanes: usize, p: &ui::Palette) -> AnyElement {
+    let width = (max_lanes.max(1) as f32 * LANE_W + GRAPH_PAD * 2.).clamp(28., 160.);
+    let p = *p;
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let x_of = |lane: usize| bounds.origin.x + px(GRAPH_PAD + lane as f32 * LANE_W + LANE_W * 0.5);
+            let top = bounds.origin.y;
+            let mid = bounds.origin.y + bounds.size.height * 0.5;
+            let bot = bounds.origin.y + bounds.size.height;
+
+            for line in &row.lanes {
+                let c = color(lane_color(line.color, &p));
+                let x1 = x_of(line.from);
+                let x2 = x_of(line.to);
+                let mut builder = PathBuilder::stroke(px(2.));
+                if line.from == line.to {
+                    builder.move_to(point(x1, top));
+                    builder.line_to(point(x2, bot));
+                } else if line.to == row.lane {
+                    // Converging into this commit from above.
+                    builder.move_to(point(x1, top));
+                    builder.curve_to(point(x2, mid), point(x1, mid));
+                } else {
+                    // Branching from this commit downward.
+                    builder.move_to(point(x1, mid));
+                    builder.curve_to(point(x2, bot), point(x2, mid));
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, c);
+                }
+            }
+
+            let dot_color = row
+                .lanes
+                .iter()
+                .find(|l| l.from == row.lane || l.to == row.lane)
+                .map_or(p.fg_accent, |l| lane_color(l.color, &p));
+            let center = point(x_of(row.lane), mid);
+            let dot = Bounds::centered_at(center, size(px(8.), px(8.)));
+            window.paint_quad(fill(dot, color(dot_color)).corner_radii(Corners::all(px(4.))));
+        },
+    )
+    .w(px(width))
+    .h(px(ROW_HEIGHT))
+    .flex_none()
+    .into_any_element()
+}
+
+impl LocalPage {
+    pub(crate) fn reload_history(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else { return };
+        self.history.seq += 1;
+        let seq = self.history.seq;
+        self.history.loading = true;
+        self.history.loaded_once = true;
+        let q = self.history.filter.read(cx).value().trim().to_string();
+        let search = (!q.is_empty()).then_some(q);
+
+        let work = cx.background_spawn(async move {
+            let opts = LogOptions { from: vec![], all: true, path: None, skip: 0, limit: PAGE_SIZE, search };
+            let commits = repo.log(&opts)?;
+            let graph = git::graph(&commits);
+            Ok::<_, git::GitError>((commits, graph))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.history.seq != seq {
+                    return;
+                }
+                this.history.loading = false;
+                match res {
+                    Ok((commits, graph)) => {
+                        this.history.has_more = commits.len() >= PAGE_SIZE;
+                        this.history.commits = commits;
+                        this.history.graph = graph;
+                        if this.history.selected.is_none_or(|i| i >= this.history.commits.len()) {
+                            this.history.selected = (!this.history.commits.is_empty()).then_some(0);
+                        }
+                        if let Some(ix) = this.history.selected {
+                            this.load_commit_detail(ix, cx);
+                        }
+                    }
+                    Err(err) => this.set_git_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_more_history(&mut self, cx: &mut Context<Self>) {
+        if self.history.loading || !self.history.has_more {
+            return;
+        }
+        let Some(repo) = self.repo.clone() else { return };
+        let seq = self.history.seq;
+        let skip = self.history.commits.len();
+        self.history.loading = true;
+        let q = self.history.filter.read(cx).value().trim().to_string();
+        let search = (!q.is_empty()).then_some(q);
+
+        let work = cx.background_spawn(async move {
+            let opts = LogOptions { from: vec![], all: true, path: None, skip, limit: PAGE_SIZE, search };
+            repo.log(&opts)
+        });
+        cx.spawn(async move |this, cx| {
+            let res = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.history.seq != seq {
+                    return;
+                }
+                this.history.loading = false;
+                if let Ok(more) = res {
+                    this.history.has_more = more.len() >= PAGE_SIZE;
+                    this.history.commits.extend(more);
+                    this.history.graph = git::graph(&this.history.commits);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn step_history(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.history.commits.is_empty() {
+            return;
+        }
+        let next = match self.history.selected {
+            Some(i) => i.saturating_add_signed(by).min(self.history.commits.len() - 1),
+            None => 0,
+        };
+        self.history.selected = Some(next);
+        self.history.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+        self.load_commit_detail(next, cx);
+        cx.notify();
+    }
+
+    fn load_commit_detail(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(commit) = self.history.commits.get(ix) else { return };
+        let oid = commit.oid.clone();
+        if self.history.detail_oid.as_deref() == Some(oid.as_str()) {
+            return;
+        }
+        let Some(repo) = self.repo.clone() else { return };
+        self.history.detail_oid = Some(oid.clone());
+        self.history.detail_loading = true;
+        self.history.detail_seq += 1;
+        let seq = self.history.detail_seq;
+
+        let work = cx.background_spawn(async move {
+            let changes = repo.diff_commit(&oid)?;
+            Ok::<_, git::GitError>(to_pull_files(changes))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.history.detail_seq != seq {
+                    return;
+                }
+                this.history.detail_loading = false;
+                match res {
+                    Ok(files) => {
+                        this.history.patch_list.update(cx, |list, cx| list.set_files(files, cx));
+                    }
+                    Err(err) => this.set_git_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_new_branch_at(&mut self, oid: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("New branch name…"));
+        input.update(cx, |i, cx| i.focus(window, cx));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_new_branch_at(window, cx);
+            }
+        })
+        .detach();
+        self.history.new_branch_at = Some((oid, input));
+        cx.notify();
+    }
+
+    fn submit_new_branch_at(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((oid, input)) = self.history.new_branch_at.take() else { return };
+        let name = input.read(cx).value().trim().to_string();
+        self.focus.clone().focus(window, cx);
+        if name.is_empty() {
+            cx.notify();
+            return;
+        }
+        self.run_mutation(BusyOp::Branch, false, move |repo| repo.create_branch(&name, Some(&oid), true), cx);
+    }
+
+    fn confirm_hard_reset(&mut self, oid: String, subject: String, window: &mut Window, cx: &mut Context<Self>) {
+        let short = oid[..oid.len().min(7)].to_string();
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            let oid = oid.clone();
+            dialog
+                .title(format!("Hard reset to {short}?"))
+                .description(format!(
+                    "The current branch will move to {short} ({subject}), and all staged and unstaged changes in your \
+                     working tree will be discarded. Oxel saves a working-tree snapshot before resetting so it can be \
+                     recovered."
+                ))
+                .show_cancel(true)
+                .ok_text("Hard reset")
+                .on_ok(move |_, _, cx| {
+                    let oid = oid.clone();
+                    let _ = view.update(cx, |this, cx| {
+                        this.run_mutation(BusyOp::History, true, move |repo| repo.reset(&oid, ResetMode::Hard), cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn commit_menu(&self, id: (&'static str, usize), commit: &Commit, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        let oid = commit.oid.clone();
+        let subject = commit.subject.clone();
+        let busy = self.busy.is_some();
+
+        Button::new(id)
+            .xsmall()
+            .ghost()
+            .icon(Octicon::KebabHorizontal)
+            .accessibility_label("Commit actions")
+            .disabled(busy)
+            .dropdown_menu(move |menu, _, _| {
+                let oid_copy = oid.clone();
+                let oid_br = oid.clone();
+                let oid_co = oid.clone();
+                let oid_cp = oid.clone();
+                let oid_rv = oid.clone();
+                let oid_rs = oid.clone();
+                let oid_rm = oid.clone();
+                let oid_rh = oid.clone();
+                let oid_rb = oid.clone();
+                let subj_rh = subject.clone();
+                let v_br = view.clone();
+                let v_co = view.clone();
+                let v_cp = view.clone();
+                let v_rv = view.clone();
+                let v_rs = view.clone();
+                let v_rm = view.clone();
+                let v_rh = view.clone();
+                let v_rb = view.clone();
+
+                menu.item(PopupMenuItem::new("Copy SHA").icon(Octicon::Copy).on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(oid_copy.clone()));
+                }))
+                .item(PopupMenuItem::new("New branch here…").icon(Octicon::GitBranch).on_click(move |_, window, cx| {
+                    let _ = v_br.update(cx, |this, cx| this.start_new_branch_at(oid_br.clone(), window, cx));
+                }))
+                .item(PopupMenuItem::new("Check out commit").icon(Octicon::GitCommit).on_click(move |_, _, cx| {
+                    let oid = oid_co.clone();
+                    let _ = v_co.update(cx, |this, cx| {
+                        this.run_mutation(BusyOp::History, false, move |repo| repo.switch_detached(&oid), cx);
+                    });
+                }))
+                .separator()
+                .item(PopupMenuItem::new("Cherry-pick").icon(Octicon::GitPullRequest).on_click(move |_, _, cx| {
+                    let oid = oid_cp.clone();
+                    let _ = v_cp.update(cx, |this, cx| {
+                        this.run_mutation(BusyOp::History, true, move |repo| repo.cherry_pick(&[oid.as_str()]), cx);
+                    });
+                }))
+                .item(PopupMenuItem::new("Revert").icon(Octicon::History).on_click(move |_, _, cx| {
+                    let oid = oid_rv.clone();
+                    let _ = v_rv.update(cx, |this, cx| {
+                        this.run_mutation(BusyOp::History, true, move |repo| repo.revert(&oid), cx);
+                    });
+                }))
+                .separator()
+                .item(PopupMenuItem::new("Reset branch here (soft)").on_click(move |_, _, cx| {
+                    let oid = oid_rs.clone();
+                    let _ = v_rs.update(cx, |this, cx| {
+                        this.run_mutation(BusyOp::History, true, move |repo| repo.reset(&oid, ResetMode::Soft), cx);
+                    });
+                }))
+                .item(PopupMenuItem::new("Reset branch here (mixed)").on_click(move |_, _, cx| {
+                    let oid = oid_rm.clone();
+                    let _ = v_rm.update(cx, |this, cx| {
+                        this.run_mutation(BusyOp::History, true, move |repo| repo.reset(&oid, ResetMode::Mixed), cx);
+                    });
+                }))
+                .item(PopupMenuItem::new("Reset branch here (hard)…").on_click(move |_, window, cx| {
+                    let _ = v_rh.update(cx, |this, cx| {
+                        this.confirm_hard_reset(oid_rh.clone(), subj_rh.clone(), window, cx);
+                    });
+                }))
+                .separator()
+                .item(PopupMenuItem::new("Rebase from here…").icon(Octicon::GitCompare).on_click(
+                    move |_, window, cx| {
+                        let _ = v_rb.update(cx, |this, cx| this.open_interactive_rebase(oid_rb.clone(), window, cx));
+                    },
+                ))
+            })
+    }
+
+    pub(crate) fn render_history(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(rebase_el) = self.render_rebase_editor(cx) {
+            return rebase_el;
+        }
+        if !self.history.loaded_once && self.repo.is_some() {
+            self.reload_history(cx);
+        }
+
+        let p = cx.palette();
+        let count = self.history.commits.len();
+        let max_lanes = self
+            .history
+            .graph
+            .iter()
+            .map(|r| r.lanes.iter().map(|l| l.from.max(l.to)).max().unwrap_or(0).max(r.lane) + 1)
+            .max()
+            .unwrap_or(1);
+
+        let new_branch_bar = self.history.new_branch_at.as_ref().map(|(oid, input)| {
+            let short = &oid[..oid.len().min(7)];
+            hstack(8.)
+                .px(px(12.))
+                .py(px(8.))
+                .bg(color(p.bg_muted))
+                .border_b_1()
+                .border_color(color(p.border_default))
+                .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format!("New branch at {short}:")))
+                .child(div().w(px(220.)).child(Input::new(input)))
+                .child(
+                    Button::new("hist-nb-create")
+                        .small()
+                        .primary()
+                        .label("Create")
+                        .on_click(cx.listener(|this, _, window, cx| this.submit_new_branch_at(window, cx))),
+                )
+                .child(Button::new("hist-nb-cancel").small().label("Cancel").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.history.new_branch_at = None;
+                        this.focus.clone().focus(window, cx);
+                        cx.notify();
+                    },
+                )))
+        });
+
+        let list_body: AnyElement = if count == 0 {
+            vstack(8.)
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .when(self.history.loading, |d| d.child(Spinner::new()))
+                .child(div().text_color(color(p.fg_muted)).child(if self.history.loading {
+                    "Loading commits…"
+                } else {
+                    "No commits found."
+                }))
+                .into_any_element()
+        } else {
+            let rows = uniform_list(
+                "history-commits-list",
+                count,
+                cx.processor(move |this, range: Range<usize>, _, cx| {
+                    if range.end + 15 >= this.history.commits.len() && this.history.has_more && !this.history.loading {
+                        this.load_more_history(cx);
+                    }
+                    let p = cx.palette();
+                    range
+                        .map(|i| {
+                            let Some(c) = this.history.commits.get(i) else {
+                                return Empty.into_any_element();
+                            };
+                            let grow =
+                                this.history.graph.get(i).cloned().unwrap_or(GraphRow { lane: 0, lanes: vec![] });
+                            let active = this.history.selected == Some(i);
+                            let short = &c.oid[..c.oid.len().min(7)];
+                            let when = ago_unix(c.time);
+                            let pills = c.refs.iter().take(4).map(|r| {
+                                let (fg, bd) = if r == "HEAD" {
+                                    (p.fg_accent, p.border_accent_emphasis)
+                                } else if this.tags.iter().any(|t| t.name == *r) {
+                                    (p.fg_attention, p.border_attention_muted)
+                                } else {
+                                    (p.fg_success, p.border_success_muted)
+                                };
+                                tag(r.clone(), fg, bd)
+                            });
+
+                            hstack(6.)
+                                .id(("hist-row", i))
+                                .role(Role::ListItem)
+                                .aria_label(format!("{short} {}", c.subject))
+                                .aria_selected(active)
+                                .w_full()
+                                .h(px(ROW_HEIGHT))
+                                .pr(px(10.))
+                                .border_b_1()
+                                .border_color(color(p.border_muted))
+                                .cursor_pointer()
+                                .when(active, |d| d.bg(color(p.control_transparent_bg_selected)))
+                                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.history.selected = Some(i);
+                                    this.load_commit_detail(i, cx);
+                                    cx.notify();
+                                }))
+                                .child(graph_canvas(grow, max_lanes, p))
+                                .children(pills)
+                                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(c.subject.clone()))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(12.))
+                                        .text_color(color(p.fg_muted))
+                                        .child(c.author.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(62.))
+                                        .flex_none()
+                                        .font_family(cx.look().code_font.clone())
+                                        .text_size(px(11.))
+                                        .text_color(color(p.fg_muted))
+                                        .child(short.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(86.))
+                                        .flex_none()
+                                        .text_right()
+                                        .text_size(px(11.))
+                                        .text_color(color(p.fg_muted))
+                                        .child(when),
+                                )
+                                .child(this.commit_menu(("hist-menu", i), c, cx))
+                                .into_any_element()
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.history.scroll)
+            .size_full();
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(rows)
+                .child(Scrollbar::vertical(&self.history.scroll))
+                .into_any_element()
+        };
+
+        let top_pane = vstack(0.)
+            .flex_1()
+            .min_h_0()
+            .border_b_1()
+            .border_color(color(p.border_default))
+            .child(
+                hstack(8.)
+                    .px(px(12.))
+                    .py(px(8.))
+                    .bg(color(p.bg_default))
+                    .border_b_1()
+                    .border_color(color(p.border_muted))
+                    .child(div().flex_1().max_w(px(360.)).child(Input::new(&self.history.filter)))
+                    .when(self.history.loading, |d| d.child(Spinner::new())),
+            )
+            .children(new_branch_bar)
+            .child(list_body);
+
+        let detail_pane: AnyElement = match self.history.selected.and_then(|i| self.history.commits.get(i)) {
+            None => div().into_any_element(),
+            Some(c) => {
+                let short = &c.oid[..c.oid.len().min(7)];
+                let body_text = c.body.trim().to_string();
+                let header = vstack(4.)
+                    .px(px(16.))
+                    .py(px(10.))
+                    .bg(color(p.bg_muted))
+                    .border_b_1()
+                    .border_color(color(p.border_default))
+                    .child(
+                        hstack(8.)
+                            .child(div().flex_1().min_w_0().truncate().child(strong(c.subject.clone())))
+                            .child(
+                                div()
+                                    .font_family(cx.look().code_font.clone())
+                                    .text_size(px(12.))
+                                    .text_color(color(p.fg_muted))
+                                    .child(short.to_string()),
+                            )
+                            .child(self.commit_menu(("hist-detail-menu", 0), c, cx)),
+                    )
+                    .child(
+                        hstack(8.)
+                            .text_size(px(12.))
+                            .text_color(color(p.fg_muted))
+                            .child(format!("{} <{}>", c.author, c.email))
+                            .child("·")
+                            .child(ago_unix(c.time)),
+                    )
+                    .when(!body_text.is_empty(), |d| {
+                        d.child(div().pt(px(4.)).text_size(px(12.)).text_color(color(p.fg_default)).child(body_text))
+                    });
+
+                let diff_area: AnyElement = if self.history.detail_loading {
+                    vstack(8.).flex_1().items_center().justify_center().child(Spinner::new()).into_any_element()
+                } else {
+                    div().flex_1().min_h_0().child(self.history.patch_list.clone()).into_any_element()
+                };
+
+                vstack(0.).flex_1().min_h_0().child(header).child(diff_area).into_any_element()
+            }
+        };
+
+        vstack(0.).size_full().child(top_pane).child(detail_pane).into_any_element()
+    }
+}

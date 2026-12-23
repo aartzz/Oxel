@@ -55,4 +55,12 @@ impl Repo {
         self.git_write(["stash", "drop", &selector])?;
         Ok(())
     }
+
+    /// Unified diff of a stash entry (including untracked files when present).
+    pub fn stash_diff(&self, index: usize) -> Result<String> {
+        let selector = format!("stash@{{{index}}}");
+        let out =
+            self.git_read(["stash", "show", "-p", "--include-untracked", "--no-ext-diff", "--no-color", &selector])?;
+        Ok(out.stdout_string())
+    }
 }

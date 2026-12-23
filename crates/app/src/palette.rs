@@ -48,6 +48,7 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
             Pick::Go(Route::Pulls("is:open review-requested:@me".into())),
         ),
         ("Issues assigned to me", Octicon::IssueOpened, Pick::Go(Route::Issues(views::MY_ISSUES.into()))),
+        ("Local repositories", Octicon::DeviceDesktop, Pick::Go(Route::Clones)),
         ("Settings", Octicon::Gear, Pick::Go(Route::Settings)),
         ("Copy link to this page", Octicon::Link, Pick::Run(Box::new(CopyLink))),
         ("Open this page in the browser", Octicon::LinkExternal, Pick::Run(Box::new(OpenInBrowser))),
@@ -178,6 +179,19 @@ impl Palette {
                 (row(Octicon::Repo, p.fg_muted, r.into(), "Repository".into()), Pick::Go(route))
             })
             .collect();
+        let clones: Vec<_> = hub
+            .clones
+            .iter()
+            .filter(|c| fits(&c.name) || c.github.as_deref().is_some_and(fits))
+            .take(if words.is_empty() { 4 } else { 10 })
+            .map(|c| {
+                let detail = c.branch.clone().unwrap_or_else(|| c.path.display().to_string());
+                (
+                    row(Octicon::Repo, p.fg_muted, c.name.clone().into(), detail.into()),
+                    Pick::Go(Route::Local { path: c.path.clone() }),
+                )
+            })
+            .collect();
         let acts: Vec<_> = actions()
             .into_iter()
             .filter(|(name, ..)| fits(name))
@@ -190,6 +204,7 @@ impl Palette {
         let items = (if words.is_empty() { "Recent" } else { "Pull requests and issues" }.into(), items);
         let acts = ("Actions".into(), acts);
         groups.extend(if named { [acts, items] } else { [items, acts] });
+        groups.push(("Local repositories".into(), clones));
         groups.push(("Repositories".into(), repos));
         groups.retain(|(_, rows): &(SharedString, Vec<_>)| !rows.is_empty());
         self.groups = groups;

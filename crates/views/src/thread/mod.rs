@@ -18,12 +18,13 @@ use github::models::{Issue, User};
 use gpui_kit::{prelude::*, *};
 use store::{Change, ItemState, OutboxEntry};
 use sync::{Action, Created, Edit, Priority, Remark, Want, editing, wants};
-use ui::{ActiveLook, InputEvent, InputState, Octicon, TextareaState};
+use ui::{ActiveLook, InputEvent, InputState, Octicon, TextareaState, WindowExt};
 
 use crate::{
-    Page, Route, SettingsChanged,
+    ClonesChanged, Page, Route, SettingsChanged,
     editor::{EditorEvent, MarkdownEditor},
     hub,
+    local::util::describe_git_error,
 };
 use files::{Files, Lines};
 use model::{Entry, Model, Post, Subject};
@@ -44,7 +45,8 @@ gpui_kit::actions!(
         PickLabels,
         PickAssignees,
         PickMilestone,
-        PickReviewers
+        PickReviewers,
+        CheckoutPull
     ]
 );
 
@@ -63,6 +65,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("a", PickAssignees, reading),
         KeyBinding::new("m", PickMilestone, reading),
         KeyBinding::new("q", PickReviewers, reading),
+        KeyBinding::new("shift-o", CheckoutPull, reading),
         KeyBinding::new("cmd-enter", Send, page),
         KeyBinding::new("escape", Leave, Some("Thread > Input")),
     ]);
@@ -163,6 +166,8 @@ pub struct ThreadPage {
     creating_sub_issue: Option<u64>,
     sub_issue_error: Option<String>,
     files: Option<Files>,
+    checking_out: bool,
+    checkout_error: Option<String>,
     focus: FocusHandle,
     /// When this was last on screen.
     seen: Instant,
@@ -208,6 +213,7 @@ impl ThreadPage {
             cx.notify();
         })
         .detach();
+        cx.subscribe(&hub, |_, _, _: &ClonesChanged, cx| cx.notify()).detach();
         let draft: String = hub.read(cx).store.setting(&draft_key(&subject)).ok().flatten().unwrap_or_default();
         let composer = cx
             .new(|cx| MarkdownEditor::new(account, subject.repo.clone(), "Add a comment", draft, (4, 16), window, cx));
@@ -256,6 +262,8 @@ impl ThreadPage {
             creating_sub_issue: None,
             sub_issue_error: None,
             files: None,
+            checking_out: false,
+            checkout_error: None,
             focus: cx.focus_handle(),
             seen: Instant::now(),
             reload: None,
@@ -691,6 +699,137 @@ impl ThreadPage {
     fn can_change(&self, cx: &App) -> bool {
         let mine = self.model.author().is_some_and(|a| a.id == self.subject.account);
         mine || self.can_write() || hub(cx).read(cx).account(self.subject.account).is_none()
+    }
+
+    pub(super) fn checkout_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.subject.is_pull || self.checking_out {
+            return;
+        }
+        let repo_slug = self.subject.repo.clone();
+        let number = self.subject.number;
+        let clone = hub(cx).read(cx).clone_of(&repo_slug).cloned();
+
+        let Some(clone) = clone else {
+            let repo_for_clone = repo_slug.clone();
+            window.open_alert_dialog(cx, move |dialog, _, _| {
+                let repo_for_clone = repo_for_clone.clone();
+                dialog
+                    .title(format!("Clone {repo_for_clone}?"))
+                    .description("No local clone of this repository was found. Open the clone form to clone it now?")
+                    .show_cancel(true)
+                    .ok_text("Clone…")
+                    .on_ok(move |_, _, cx| {
+                        let url = format!("https://github.com/{repo_for_clone}.git");
+                        hub(cx).clone().update(cx, |h, cx| {
+                            h.clone_prefill = Some(url);
+                            h.open(0, Route::Clones, false, cx);
+                        });
+                        true
+                    })
+            });
+            return;
+        };
+
+        self.checking_out = true;
+        self.checkout_error = None;
+        cx.notify();
+
+        let clone_path = clone.path.clone();
+        let clone_name = clone.name.clone();
+        let slug_bg = repo_slug.clone();
+        let check = cx.background_spawn(async move {
+            let repo = git::Repo::open(&clone_path)?;
+            let status = repo.status()?;
+            let remotes = repo.remotes().unwrap_or_default();
+            let remote = remotes
+                .iter()
+                .find(|r| r.github.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(&slug_bg)))
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| "origin".into());
+            Ok::<_, git::GitError>((!status.files.is_empty(), remote))
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = check.await;
+            let _ = this.update_in(cx, |this, window, cx| match res {
+                Ok((dirty, remote)) => {
+                    if dirty {
+                        this.checking_out = false;
+                        cx.notify();
+                        let view = cx.weak_entity();
+                        let path_for_ok = clone.path.clone();
+                        window.open_alert_dialog(cx, move |dialog, _, _| {
+                            let view = view.clone();
+                            let path_for_ok = path_for_ok.clone();
+                            let remote = remote.clone();
+                            dialog
+                                .title(format!("Uncommitted changes in {clone_name}"))
+                                .description(format!(
+                                    "Stash your uncommitted changes before checking out PR #{number}?"
+                                ))
+                                .show_cancel(true)
+                                .ok_text("Stash & check out")
+                                .on_ok(move |_, _, cx| {
+                                    let path = path_for_ok.clone();
+                                    let remote = remote.clone();
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.run_checkout_pull(path, remote, number, true, cx);
+                                    });
+                                    true
+                                })
+                        });
+                    } else {
+                        this.run_checkout_pull(clone.path, remote, number, false, cx);
+                    }
+                }
+                Err(err) => {
+                    this.checking_out = false;
+                    this.checkout_error = Some(describe_git_error(&err).0);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn run_checkout_pull(
+        &mut self,
+        path: std::path::PathBuf,
+        remote: String,
+        number: u64,
+        stash_first: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.checking_out = true;
+        self.checkout_error = None;
+        cx.notify();
+        let open_path = path.clone();
+        let work = cx.background_spawn(async move {
+            let repo = git::Repo::open(&path)?;
+            if stash_first {
+                repo.stash(Some(&format!("Before checkout PR #{number}")), true)?;
+            }
+            repo.checkout_pull(&remote, number)?;
+            Ok::<_, git::GitError>(())
+        });
+        cx.spawn(async move |this, cx| {
+            let res = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking_out = false;
+                match res {
+                    Ok(()) => {
+                        hub(cx).clone().update(cx, |h, cx| {
+                            h.open(0, Route::Local { path: open_path }, false, cx);
+                        });
+                    }
+                    Err(err) => {
+                        this.checkout_error = Some(describe_git_error(&err).0);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 

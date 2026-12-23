@@ -7,6 +7,7 @@ mod create;
 mod editor;
 mod hub;
 mod inbox;
+mod local;
 mod page;
 mod patch;
 mod picker;
@@ -22,8 +23,9 @@ pub use code::{
     BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, ReleasesPage, TagsPage,
 };
 pub use create::{NewIssuePage, NewPullPage};
-pub use hub::{Hub, Open, SettingsChanged, avatar, hub, open_link};
+pub use hub::{CloneInfo, ClonesChanged, Hub, Open, SettingsChanged, avatar, hub, open_link};
 pub use inbox::InboxView;
+pub use local::{ClonesPage, LocalPage};
 pub use page::{AnyPage, Page};
 pub use route::{MY_ISSUES, MY_PULLS, Place, Route};
 pub use search::SearchView;
@@ -39,5 +41,6 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     code::bind_keys(cx);
     editor::bind_keys(cx);
     create::bind_keys(cx);
+    local::bind_keys(cx);
     picker::bind_keys(cx);
 }

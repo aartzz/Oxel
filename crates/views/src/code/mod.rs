@@ -193,6 +193,8 @@ pub fn repo_header(account: u64, repo: &str, info: Option<&Repository>, active: 
     let repo_click = repo_str.clone();
     let repo_new_issue = repo_str.clone();
     let repo_new_pr = repo_str.clone();
+    let repo_clone = repo_str.clone();
+    let local_clone = hub(cx).read(cx).clone_of(repo).map(|c| c.path.clone());
     let archived = info.is_some_and(|r| r.archived);
     let issues_count = info.map(|r| r.open_issues_count);
 
@@ -236,6 +238,27 @@ pub fn repo_header(account: u64, repo: &str, info: Option<&Repository>, active: 
                     tag(v, tint, border)
                 }))
                 .child(div().flex_1())
+                .child(match local_clone {
+                    Some(path) => Button::new("repo-open-clone")
+                        .small()
+                        .icon(Octicon::DeviceDesktop)
+                        .label("Open clone")
+                        .on_click(move |e, _, cx| {
+                            let path = path.clone();
+                            hub(cx)
+                                .clone()
+                                .update(cx, |h, cx| h.open(0, Route::Local { path }, e.modifiers().platform, cx));
+                        }),
+                    None => Button::new("repo-clone").small().icon(Octicon::RepoClone).label("Clone…").on_click(
+                        move |_, _, cx| {
+                            let url = format!("https://github.com/{repo_clone}.git");
+                            hub(cx).clone().update(cx, |h, cx| {
+                                h.clone_prefill = Some(url);
+                                h.open(0, Route::Clones, false, cx);
+                            });
+                        },
+                    ),
+                })
                 .when_some(info, |d, r| {
                     d.child(stat(Octicon::Eye, "Watch", r.subscribers_count))
                         .child(stat(Octicon::RepoForked, "Fork", r.forks_count))

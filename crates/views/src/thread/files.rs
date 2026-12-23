@@ -20,6 +20,7 @@ use super::{At, Row, Subject, Target, ThreadPage, Writing, model::LineThread};
 use crate::{
     bits::{counter, diff_colors, hstack, icon_button, line_counts, shown_text, tag, vstack},
     hub,
+    local::util::open_in_editor,
 };
 
 /// Files highlighted at the same time.
@@ -708,6 +709,17 @@ impl ThreadPage {
             _ => info.filename.clone(),
         };
         let copy = info.filename.clone();
+        let clone_open = hub(cx).read(cx).clone_of(&self.subject.repo).map(|c| {
+            let full = c.path.join(&info.filename);
+            let first_line = state.files[f]
+                .diff
+                .rows
+                .iter()
+                .find(|r| matches!(r.kind, RowKind::Added | RowKind::Removed))
+                .and_then(|r| r.new.or(r.old))
+                .map(|n| n as usize);
+            (full, first_line)
+        });
         let mark = div()
             .size(px(13.))
             .rounded(px(3.))
@@ -740,6 +752,12 @@ impl ThreadPage {
                 icon_button("copy", Octicon::Copy, "Copy path", p)
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
             )
+            .children(clone_open.map(|(full, line)| {
+                icon_button("open-in-editor", Octicon::Code, "Open in editor", p).on_click(move |_, _, cx| {
+                    let editor = hub(cx).read(cx).settings.git.editor.clone();
+                    let _ = open_in_editor(&editor, &full, line);
+                })
+            }))
             .children(status.map(|s| tag(s, p.fg_muted, p.border_default)))
             .child(div().flex_1())
             .child(line_counts(info.additions, info.deletions, p))
