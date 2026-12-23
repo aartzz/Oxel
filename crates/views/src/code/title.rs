@@ -1,5 +1,7 @@
 //! What is at the top of a repository's main page: its name, and Watch, Fork and Star.
 
+use std::rc::Rc;
+
 use gpui_kit::{prelude::*, *};
 use sync::{Action, Watching};
 use ui::{
@@ -21,7 +23,7 @@ fn act(account: u64, action: Action, cx: &App) {
 
 /// The green button of github.com: everything about getting the code onto this Mac.
 /// On a template it's the plain one: starting from the template comes first there.
-pub fn code_button(repo: &str, primary: bool, cx: &App) -> impl IntoElement + use<> {
+pub fn code_button(repo: &str, primary: bool, zip: Rc<dyn Fn(&mut App)>, cx: &App) -> impl IntoElement + use<> {
     let clone = hub(cx).read(cx).clone_of(repo).map(|c| c.path.clone());
     let repo = repo.to_string();
     Button::new("get-code")
@@ -60,6 +62,10 @@ pub fn code_button(repo: &str, primary: bool, cx: &App) -> impl IntoElement + us
                 .item(copy("Copy HTTPS address", https))
                 .item(copy("Copy SSH address", format!("git@github.com:{repo}.git")))
                 .separator()
+                .item(menu_item("Download ZIP", Octicon::FileZip).on_click({
+                    let zip = zip.clone();
+                    move |_, _, cx| zip(cx)
+                }))
                 .item(
                     menu_item("Open on github.com", Octicon::LinkExternal).on_click(move |_, _, cx| cx.open_url(&web)),
                 )

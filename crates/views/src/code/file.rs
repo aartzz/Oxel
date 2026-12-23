@@ -17,7 +17,11 @@ use ui::{
     Scrollbar, Small, TextBetween, Tooltip, color, keep_selection, menu_item, octicon,
 };
 
-use super::{FindInFile, Leave, format_bytes, max_age_for, state_box};
+use super::{
+    FindInFile, Leave, format_bytes, max_age_for,
+    save::{self, Save},
+    state_box,
+};
 use crate::{
     Route,
     bits::{folder_tint, gutter, hstack, icon_button, row_height, vstack},
@@ -165,6 +169,8 @@ pub struct FileView {
     find_input: Entity<InputState>,
     find_matches: Vec<usize>,
     find_current: usize,
+    /// A download of this file.
+    save: Option<Save>,
     /// Toggleable left file tree.
     show_tree: bool,
     tree_data: Option<Arc<GitTree>>,
@@ -234,6 +240,7 @@ impl FileView {
             find_input,
             find_matches: vec![],
             find_current: 0,
+            save: None,
             show_tree: false,
             tree_data,
             expanded_dirs,
@@ -272,6 +279,7 @@ impl FileView {
             self.too_large = false;
             self.binary = false;
             self.selection = None;
+            self.save = None;
             self.find_matches.clear();
             self.find_current = 0;
             self.keys.clear();
@@ -473,15 +481,26 @@ impl FileView {
     }
 
     fn copy_selected_lines(&self, cx: &mut App) {
-        let Some((start, end)) = self.selection else { return };
-        let Some(raw) = &self.raw else { return };
-        let text: String = raw
-            .lines()
-            .skip(start.saturating_sub(1))
-            .take(end.saturating_sub(start) + 1)
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if let Some(text) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// The id of the file's content, once the tree is there.
+    fn blob_sha(&self) -> Option<String> {
+        let entry = self.tree_data.as_ref()?.tree.iter().find(|e| e.path == self.path)?;
+        Some(entry.sha.clone()).filter(|sha| !sha.is_empty())
+    }
+
+    fn rev_or_head(&self) -> String {
+        if self.rev.is_empty() { "HEAD".into() } else { self.rev.clone() }
+    }
+
+    fn download(&mut self, cx: &mut Context<Self>) {
+        let Some(sha) = self.blob_sha() else { return };
+        let name = self.path.rsplit('/').next().unwrap_or(&self.path).to_string();
+        let what = Saved::Blob { repo: self.repo.clone(), sha };
+        save::save(self.account, what, &name, |this, save| this.save = save, self, cx);
     }
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -502,6 +521,8 @@ impl FileView {
         let blame_route = Route::Blame { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() };
         let history_route = Route::Commits { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() };
         let web_url = self.permalink();
+        let raw_url = Route::Code { repo: self.repo.clone(), rev: self.rev_or_head(), path: self.path.clone() };
+        let raw_url = raw_url.url().replacen("/tree/", "/raw/", 1);
         // Nothing changes at a commit or in an archive.
         let archived = hub(cx).read(cx).repo_head(account, &self.repo).is_some_and(|head| head.is_archived);
         let can_change = !archived && !wants::is_full_sha(&self.rev);
@@ -592,6 +613,19 @@ impl FileView {
                         }),
                 )
             })
+            .child(
+                Button::new("open-raw")
+                    .small()
+                    .ghost()
+                    .label("Raw")
+                    .tooltip("Open the raw file in the browser")
+                    .on_click(move |_, _, cx| cx.open_url(&raw_url)),
+            )
+            .children(self.blob_sha().map(|_| {
+                icon_button("download-file", Octicon::Download, "Download this file", p)
+                    .tooltip(|w, cx| Tooltip::new("Download this file").build(w, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.download(cx)))
+            }))
             .child(
                 Button::new("copy-file-path")
                     .small()
@@ -1023,6 +1057,7 @@ impl Render for FileView {
             }))
             .child(self.toolbar(window, cx))
             .when(self.find_open, |d| d.child(self.find_bar(cx)))
+            .children(self.save.as_ref().map(|save| save.bar(|this: &mut Self, save| this.save = save, cx)))
             .child(
                 div()
                     .flex_1()

@@ -20,6 +20,7 @@ mod patch;
 pub mod profile;
 pub mod projects;
 pub mod repos;
+pub mod saving;
 pub mod suggest;
 pub mod wants;
 

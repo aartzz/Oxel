@@ -9,6 +9,7 @@ mod compare;
 mod file;
 mod fork_bar;
 mod refs;
+mod save;
 mod title;
 
 use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
@@ -23,7 +24,7 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use render::html::Block;
 use store::Change;
-use sync::{Action, Health, PageState, Priority, Want, code as wants, profile};
+use sync::{Action, Health, PageState, Priority, Want, code as wants, profile, saving::Saved};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Scrollbar, Spinner,
     TextBetween, color, keep_selection, menu_item, octicon, time,
@@ -393,6 +394,8 @@ pub struct CodePage {
     /// True once we know `path` points to a file (not a folder).
     is_file: bool,
     file_view: Option<Entity<FileView>>,
+    /// A download of the whole repository.
+    zip: Option<save::Save>,
     /// Branch names with slashes: attempted once when GitHub answers 404.
     branch_repair_tried: bool,
     rows: Vec<BrowseRow>,
@@ -488,6 +491,7 @@ impl CodePage {
             tags: vec![],
             is_file: false,
             file_view: None,
+            zip: None,
             branch_repair_tried: false,
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -899,6 +903,13 @@ impl CodePage {
     }
 
     /// The branch for a page that changes files. An empty one is the default branch there too.
+    fn download_zip(&mut self, cx: &mut Context<Self>) {
+        let rev = self.effective_rev();
+        let what = Saved::Zip { repo: self.repo.clone(), rev: self.rev.clone() };
+        let name = format!("{}-{rev}.zip", self.repo.rsplit('/').next().unwrap_or(&self.repo));
+        save::save(self.account, what, &name, |this, zip| this.zip = zip, self, cx);
+    }
+
     fn upload_route(&self) -> Route {
         Route::UploadFiles { repo: self.repo.clone(), rev: self.rev.clone(), folder: self.path.clone() }
     }
@@ -1096,10 +1107,18 @@ impl CodePage {
             .children(add.map(|add| div().flex_none().child(add)))
             .child(more)
             .when(parts.is_empty(), |d| {
+                let view = cx.weak_entity();
+                let zip: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                    let _ = view.update(cx, |this, cx| this.download_zip(cx));
+                });
                 let head = hub(cx).read(cx).repo_head(account, &self.repo);
                 let template = head.is_some_and(|h| h.is_template);
-                d.when(template, |d| d.child(title::use_template(account, &self.repo)))
-                    .child(title::code_button(&self.repo, !template, cx))
+                d.when(template, |d| d.child(title::use_template(account, &self.repo))).child(title::code_button(
+                    &self.repo,
+                    !template,
+                    zip.clone(),
+                    cx,
+                ))
             })
     }
 
@@ -1704,6 +1723,7 @@ impl Render for CodePage {
                 }
                 cx.notify();
             }))
+            .children(self.zip.as_ref().map(|zip| zip.bar(|this: &mut Self, zip| this.zip = zip, cx)))
             .child(body)
             .when(self.finder_open, |d| {
                 d.child(
