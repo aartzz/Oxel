@@ -1,13 +1,29 @@
 name: CI
 
+# Minutes are short, and one on a Mac counts for several. So nothing runs on an ordinary push.
+# - A version tag (v1.2.3): everything.
+# - A pull request that is ready for review: Linux only.
+# - By hand, before something big goes to main: the jobs that are ticked.
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
-  schedule:
-    # Windows only: slow, and minutes cost double there.
-    - cron: "0 5 * * 1"
+    inputs:
+      mac:
+        description: Mac (tests, speed, DMG)
+        type: boolean
+        default: true
+      linux:
+        description: Linux (format, clippy, tests)
+        type: boolean
+        default: false
+      windows:
+        description: Windows (build only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,7 +39,7 @@ env:
 
 jobs:
   check:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || inputs.linux || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -63,7 +79,7 @@ jobs:
         run: cargo test --workspace
 
   mac:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || inputs.mac
     runs-on: macos-latest
     timeout-minutes: 45
     defaults:
@@ -97,7 +113,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || inputs.windows
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
