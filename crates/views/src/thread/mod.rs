@@ -173,7 +173,9 @@ pub struct ThreadPage {
     /// Chosen in the menu next to the merge button.
     merge_method: Option<String>,
     picker: Option<ActivePicker>,
-    subscribed_override: Option<bool>,
+    /// What was last chosen for an issue, and its place in the outbox. GitHub's answer about an
+    /// issue doesn't say whether the user is subscribed.
+    subscribed: Option<(i64, bool)>,
     sub_issue_mode: Option<SubIssueMode>,
     /// Existing issue `(repo, number)` waiting to be fetched so we can send `Edit::AddSubIssue { id }`.
     pending_sub_issue: Option<(String, u64)>,
@@ -277,7 +279,7 @@ impl ThreadPage {
             merge_form: None,
             merge_method: None,
             picker: None,
-            subscribed_override: None,
+            subscribed: None,
             sub_issue_mode: None,
             pending_sub_issue: None,
             creating_sub_issue: None,
@@ -739,6 +741,8 @@ impl ThreadPage {
     }
 
     fn discard(&mut self, entry: &OutboxEntry, cx: &mut Context<Self>) {
+        // Once the entry is gone, nothing says anymore that it was refused.
+        self.subscribed = self.subscribed.map(|(id, on)| (id, on != (id == entry.id)));
         let _ = hub(cx).read(cx).engine.discard(entry);
     }
 

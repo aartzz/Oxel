@@ -8,12 +8,12 @@ use github::{
     models::{Label, Milestone, Team, User},
 };
 use gpui_kit::{prelude::*, *};
-use sync::{Edit, editing};
+use sync::{Action, Edit, editing};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Tooltip, color, octicon, time,
 };
 
-use super::ThreadPage;
+use super::{Subject, ThreadPage};
 use crate::{
     avatar,
     bits::{code_title, hstack, icon_button, label_chip, page_column, person, strong, tag, vstack},
@@ -679,8 +679,11 @@ impl ThreadPage {
             .label(if subscribed { "Unsubscribe" } else { "Subscribe" })
             .on_click(cx.listener(move |this, _, _, cx| {
                 let next = !subscribed;
-                this.subscribed_override = Some(next);
-                this.act(Edit::Subscribe { subscribed: next }, cx);
+                let Subject { account, repo, number, .. } = this.subject.clone();
+                let action = Action::edit(repo, number, Edit::Subscribe { subscribed: next });
+                if let Ok(id) = hub(cx).read(cx).engine.create(account, action) {
+                    this.subscribed = Some((id as i64, next));
+                }
                 cx.notify();
             }));
         let notif_hint =
@@ -827,14 +830,11 @@ impl ThreadPage {
     }
 
     fn subscribed_state(&self) -> bool {
-        if let Some(over) = self.subscribed_override {
-            return over;
+        if let Some(pull) = &self.model.extra.pull_request {
+            return pull.viewer_subscription.as_deref() == Some("SUBSCRIBED");
         }
-        self.model
-            .extra
-            .pull_request
-            .as_ref()
-            .and_then(|pr| pr.viewer_subscription.as_deref())
-            .is_some_and(|s| s == "SUBSCRIBED")
+        // A refused choice leaves things as they were.
+        let refused = |id| self.model.refused.iter().any(|entry| entry.id == id);
+        self.subscribed.is_some_and(|(id, on)| on != refused(id))
     }
 }

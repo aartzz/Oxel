@@ -1043,9 +1043,9 @@ impl Inner {
                 e => {
                     let _ = action.undo(account, &self.store);
                     let _ = self.store.fail(account, id, &e.to_string());
-                    // The page already shows it as done.
-                    if matches!(action, Action::Run { .. } | Action::Star { .. } | Action::Watch { .. }) {
-                        for want in action.touches() {
+                    // The pages already show it as done.
+                    for want in action.touches() {
+                        if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
                             self.refetch(&client, account, want, None);
                         }
                     }

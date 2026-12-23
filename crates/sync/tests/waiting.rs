@@ -1,4 +1,4 @@
-//! Pages that arrive while changes to them still wait to be sent.
+//! What pages show of changes that still wait to be sent, or that GitHub refused.
 
 use std::{
     sync::{
@@ -16,7 +16,7 @@ use github::{
 };
 use serde_json::{Value, json};
 use store::{OutboxState, Store};
-use sync::{Action, Config, Edit, Engine, Priority, Want, profile, wants};
+use sync::{Action, Config, Edit, Engine, Priority, Want, editing, profile, wants};
 use testkit::FakeGitHub;
 
 const ISSUE: &str = "/repos/o/r/issues/7";
@@ -178,6 +178,80 @@ fn answers_from_graphql_keep_changes_too() {
         let head = &page["repository"];
         assert_eq!((&head["viewerHasStarred"], &head["stargazerCount"]), (&json!(true), &json!(11)));
     }
+}
+
+/// Every change that is written into saved pages. Nothing else asks for them here.
+#[test]
+fn a_refused_change_goes_from_every_page_at_once() {
+    let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let edits = [
+        Edit::Labels { names: names(&["docs"]) },
+        Edit::Assignees { add: names(&["ben"]), remove: vec![] },
+        Edit::Milestone { number: Some(3) },
+        Edit::Type { name: Some("Bug".into()) },
+        Edit::Lock { locked: true, reason: None },
+        Edit::Pin { pinned: true },
+        Edit::Subscribe { subscribed: false },
+        Edit::Reviewers {
+            add_users: names(&["ben"]),
+            add_teams: names(&["core"]),
+            remove_users: vec![],
+            remove_teams: vec![],
+        },
+        Edit::ChangeBase { branch: "release".into() },
+        Edit::UpdateBranch { expected_head: "aaa".into() },
+        Edit::AddSubIssue { id: 900 },
+        Edit::RestoreBranch { name: "gone".into(), sha: "bbb".into() },
+    ];
+    let try_one = |edit: &Edit| {
+        let world = World::signed_in();
+        let pull = json!({
+            "id": 700, "node_id": "PR_7", "number": 7, "title": "Same", "state": "open", "labels": [],
+            "assignees": [], "requested_reviewers": [], "requested_teams": [], "milestone": null, "locked": false,
+            "head": { "ref": "feat/x", "sha": "aaa" }, "base": { "ref": "main", "sha": "000" }
+        });
+        let extra = json!({ "repository": { "pullRequest": {
+            "id": "PR_7", "mergeStateStatus": "BEHIND", "viewerSubscription": "SUBSCRIBED"
+        } } });
+        world.github.on_graphql("PullExtra", json!({ "data": extra }));
+        let pages = [
+            (wants::issue("o/r", 7), issue("Same", &[], false, 0)),
+            (wants::pull("o/r", 7), pull),
+            (wants::pull_extra("o/r", 7), extra),
+            (editing::sub_issues("o/r", 7), json!([])),
+            (editing::branches("o/r"), json!([{ "name": "main", "commit": { "sha": "000" }, "protected": true }])),
+        ];
+        for (want, body) in &pages {
+            if let Want::Rest(path) = want {
+                world.github.set(path, body.clone());
+            }
+            world.fetch(want.clone());
+        }
+        let as_github_says = || {
+            let saved = |want: &Want| world.store.page_as::<Value>(1, &want.key()).unwrap().unwrap();
+            pages.iter().all(|(want, body)| saved(want) == *body)
+        };
+        assert!(as_github_says());
+        // The fake GitHub knows none of these addresses, and answers "not found".
+        world.act(edit.clone());
+        assert!(!as_github_says(), "shows at once: {edit:?}");
+        until("the refusal", || world.store.outbox(None).unwrap()[0].state == OutboxState::Failed);
+        until(&format!("the pages to forget {edit:?}"), as_github_says);
+    };
+    thread::scope(|threads| edits.iter().for_each(|edit| drop(threads.spawn(|| try_one(edit)))));
+}
+
+#[test]
+fn a_refused_change_leaves_the_waiting_ones() {
+    let world = World::signed_in();
+    world.github.set(ISSUE, issue("Same", &["bug"], false, 0));
+    world.fetch(wants::issue("o/r", 7));
+    world.github.on_write("PUT", LABELS, 422, json!({ "message": "no" }));
+    world.github.on_write("PUT", LOCK, 503, json!({}));
+    world.act(Edit::Labels { names: vec!["docs".into()] });
+    world.lock(true);
+    until("the old label", || world.issue().labels[0].name == "bug");
+    assert!(world.issue().locked, "this one may still get through");
 }
 
 /// An answer must not land between showing a change and writing down that it waits.

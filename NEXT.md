@@ -157,9 +157,8 @@ Actions is the best example to copy. Each step names its file for it.
 
 ## Known gaps
 
-- A change to an issue or pull request that GitHub refuses, such as a lock, stays on the page
-  until the page is fetched again, up to a minute later. The error shows at once. `send_one` in
-  `crates/sync/src/action.rs` fetches again only for stars, watching and Actions.
+- An issue's page says "You're not receiving notifications" until the user subscribes there, even
+  if they are subscribed. Only the query for pull requests asks for `viewerSubscription`.
 
 ## Never tried
 
