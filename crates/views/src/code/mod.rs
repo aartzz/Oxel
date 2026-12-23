@@ -6,6 +6,7 @@ mod code_search;
 mod commit;
 mod commits;
 mod compare;
+mod documents;
 mod file;
 mod fork_bar;
 mod line_tools;
@@ -351,6 +352,9 @@ enum BrowseRow {
     Rest,
 }
 
+/// Folders with more entries than this many batches show the rest without their last commits.
+const MOST_BATCHES: usize = 10;
+
 /// The user's forks rarely change, and making one asks again.
 const MY_FORKS_FRESH: u64 = 10 * 60;
 /// Where the column on the right starts: below the name, level with the branch.
@@ -381,6 +385,9 @@ pub struct CodePage {
     /// Commits up to `rev`. Only known at the top of the repository.
     commit_count: Option<u64>,
     readme_blocks: Vec<Block>,
+    /// README, license and the like of this folder, and which one shows.
+    documents: Vec<documents::Document>,
+    document: usize,
     folds: HashSet<Fold>,
     languages: Languages,
     latest_release: Option<Release>,
@@ -482,6 +489,8 @@ impl CodePage {
             latest_commit: None,
             commit_count: None,
             readme_blocks: vec![],
+            documents: vec![],
+            document: 0,
             folds: HashSet::new(),
             languages: Languages::new(),
             latest_release: None,
@@ -629,6 +638,7 @@ impl CodePage {
         self.path = path.trim_matches('/').to_string();
         self.lines = None;
         self.is_file = false;
+        self.document = 0;
         self.entries.clear();
         self.entry_commits.clear();
         self.latest_commit = None;
@@ -736,15 +746,20 @@ impl CodePage {
             self.latest_commit = list.into_iter().next();
         }
 
-        // Last commit per folder entry (GraphQL batch up to 60 entries).
+        // Last commit per folder entry, a batch of them at a time.
         if !self.is_file && !self.entries.is_empty() {
             let paths: Vec<String> = self.entries.iter().map(|e| e.path.clone()).collect();
-            let fc_want = wants::folder_commits(&self.repo, &rev, &paths);
-            let fc_key = fc_want.key();
-            if let Ok(Some(val)) = store.page_as::<serde_json::Value>(self.account, &fc_key) {
-                self.entry_commits = parse_folder_commits(&val, self.entries.len());
-            } else if !self.keys.contains(&fc_key) {
-                self.want(fc_want, max_age_for(&rev), cx);
+            self.entry_commits = vec![None; paths.len()];
+            for (n, batch) in paths.chunks(wants::MAX_FOLDER_COMMITS).take(MOST_BATCHES).enumerate() {
+                let want = wants::folder_commits(&self.repo, &rev, batch);
+                let key = want.key();
+                if let Ok(Some(val)) = store.page_as::<serde_json::Value>(self.account, &key) {
+                    let from = n * wants::MAX_FOLDER_COMMITS;
+                    let found = parse_folder_commits(&val, batch.len());
+                    self.entry_commits.splice(from..from + batch.len(), found);
+                } else if !self.keys.contains(&key) {
+                    self.want(want, max_age_for(&rev), cx);
+                }
             }
         }
 
@@ -754,10 +769,6 @@ impl CodePage {
             if let Ok(Some(answer)) = store.page_as::<serde_json::Value>(self.account, &count_key) {
                 self.commit_count = parse_commit_count(&answer);
             }
-            let readme_key = wants::readme(&self.repo, &rev).key();
-            if let Ok(Some(saved)) = store.page(self.account, &readme_key) {
-                self.readme_blocks = render::html::parse(&saved.body);
-            }
             let lang_key = wants::languages(&self.repo).key();
             if let Ok(Some(langs)) = store.page_as::<Languages>(self.account, &lang_key) {
                 self.languages = langs;
@@ -766,8 +777,11 @@ impl CodePage {
             if let Ok(Some(rels)) = store.list::<Release>(self.account, &rel_key) {
                 self.latest_release = rels.into_iter().find(|r| !r.draft);
             }
-        } else {
+        }
+        if self.is_file {
             self.readme_blocks.clear();
+        } else {
+            self.reload_documents(&rev, cx);
         }
 
         // Ensure FileView exists when viewing a file.
@@ -831,7 +845,7 @@ impl CodePage {
         if self.entries.is_empty() {
             rows.push(BrowseRow::State);
         }
-        if !self.readme_blocks.is_empty() {
+        if !self.readme_blocks.is_empty() || self.document > 0 {
             rows.push(BrowseRow::ReadmeHead);
             rows.extend((0..self.readme_blocks.len()).map(BrowseRow::ReadmeBlock));
         }
@@ -1459,21 +1473,7 @@ impl CodePage {
                     )
                     .into_any_element()
             }
-            BrowseRow::ReadmeHead => {
-                // A tab, as on github.com, where the license and others are next to it.
-                let line = div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).rounded_full();
-                let tab = hstack(8.).relative().h_full().px(px(8.)).child(octicon(Octicon::Book, p.fg_muted));
-                hstack(0.)
-                    .w_full()
-                    .h(px(48.))
-                    .px(px(8.))
-                    .mt(px(16.))
-                    .border_1()
-                    .border_color(color(p.border_default))
-                    .rounded_t(px(6.))
-                    .child(tab.child(strong("README")).child(line.bg(color(p.underline_nav_border_active))))
-                    .into_any_element()
-            }
+            BrowseRow::ReadmeHead => self.document_tabs(cx),
             BrowseRow::ReadmeBlock(b) => {
                 let Some(block) = self.readme_blocks.get(b) else { return div().into_any_element() };
                 let last = b + 1 == self.readme_blocks.len();
