@@ -709,7 +709,7 @@ impl ProjectPage {
     }
 
     /// Notes where a dragged card is, and scrolls for as long as it's held at an edge.
-    fn drag_moved(&mut self, item: String, x: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn drag_moved(&mut self, item: String, x: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         self.drag_board = Some((x, bounds));
         if self.dragging_item.as_deref() == Some(item.as_str()) {
             return;
@@ -760,6 +760,7 @@ impl ProjectPage {
         self.dragging_item = None;
         self.drag_board = None;
         self.drag_list = None;
+        self.row_target = None;
     }
 
     fn auto_scroll_board_x(&self, x: Pixels, bounds: Bounds<Pixels>) -> bool {

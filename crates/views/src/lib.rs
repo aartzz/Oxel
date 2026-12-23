@@ -52,7 +52,7 @@ pub use local::{ClonesPage, LocalPage};
 pub use nav::page_nav;
 pub use page::{AnyPage, Page};
 pub use profile::ProfilePage;
-pub use project::{ProjectList, ProjectPage};
+pub use project::{ProjectFieldsPage, ProjectList, ProjectPage};
 pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};

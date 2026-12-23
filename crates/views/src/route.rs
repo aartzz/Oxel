@@ -145,6 +145,12 @@ pub enum Route {
         number: u64,
         view: Option<u64>,
     },
+    /// Where a project's fields are added and changed.
+    ProjectFields {
+        owner: String,
+        org: bool,
+        number: u64,
+    },
     /// Tasks of Copilot's agent, the user's or those in a repository.
     Agents {
         repo: Option<String>,
@@ -519,6 +525,10 @@ impl Route {
                     None => format!("{at}/{kind}/{owner}/projects/{number}"),
                 }
             }
+            Self::ProjectFields { owner, org, number } => {
+                let kind = if *org { "orgs" } else { "users" };
+                format!("{at}/{kind}/{owner}/projects/{number}/settings/fields")
+            }
             Self::Agents { repo: None } => format!("{at}/copilot/agents"),
             Self::Agents { repo: Some(repo) } => format!("{at}/{repo}/agents"),
             Self::AgentTask { repo, id } if repo.is_empty() => format!("{at}/copilot/tasks/{id}"),
@@ -667,6 +677,9 @@ impl Route {
             ["orgs", login] => Some(Self::profile(login)),
             ["orgs", login, tab @ ("repositories" | "people" | "projects")] => {
                 Some(Self::Profile { login: login.into(), tab: ProfileTab::from_name(tab) })
+            }
+            [kind @ ("orgs" | "users"), owner, "projects", number, "settings", "fields", ..] => {
+                Some(Self::ProjectFields { owner: owner.into(), org: kind == "orgs", number: number.parse().ok()? })
             }
             [kind @ ("orgs" | "users"), owner, "projects", number, ref rest @ ..] => {
                 let view = match rest {
@@ -840,7 +853,7 @@ impl Route {
             Self::CodeSearch { .. } => Octicon::Search,
             Self::Actions { .. } | Self::Run { .. } => Octicon::Play,
             Self::Projects { .. } => Octicon::Table,
-            Self::Project { .. } => Octicon::Project,
+            Self::Project { .. } | Self::ProjectFields { .. } => Octicon::Project,
             Self::Agents { .. } | Self::AgentTask { .. } => Octicon::Agent,
             Self::Automations(_) | Self::NewAutomation(_) | Self::Automation { .. } => Octicon::Zap,
             Self::Spaces | Self::NewSpace | Self::Space { .. } => Octicon::Stack,
@@ -920,6 +933,7 @@ impl Route {
             Self::Run { repo, id, .. } => format!("Run {id} · {}", short_repo(repo)),
             Self::Projects { repo, .. } => format!("Projects · {}", short_repo(repo)),
             Self::Project { owner, number, .. } => format!("{owner}/#{number}"),
+            Self::ProjectFields { owner, number, .. } => format!("Fields · {owner}/#{number}"),
             Self::Agents { repo: None } => "Agents".into(),
             Self::Agents { repo: Some(repo) } => format!("Agents · {}", short_repo(repo)),
             Self::AgentTask { repo, .. } if repo.is_empty() => "Task".into(),
@@ -1016,6 +1030,8 @@ mod tests {
             Route::Projects { repo: repo(), closed: false, words: "roadmap".into() },
             Route::Project { owner: "acme".into(), org: true, number: 1, view: None },
             Route::Project { owner: "acme".into(), org: true, number: 1, view: Some(3) },
+            Route::ProjectFields { owner: "acme".into(), org: true, number: 1 },
+            Route::ProjectFields { owner: "mona-dev".into(), org: false, number: 2 },
             Route::Project { owner: "mona-dev".into(), org: false, number: 2, view: None },
             Route::Project { owner: "mona-dev".into(), org: false, number: 2, view: Some(5) },
             Route::Agents { repo: None },

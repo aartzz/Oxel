@@ -13,6 +13,10 @@ use store::{KeyedPage, Store};
 
 use crate::{Want, action::resolve_node_id, patch::Pages, wants};
 
+mod setup;
+
+pub use setup::{FieldChange, PENDING, Values, ViewChange};
+
 const ITEMS: &str = include_str!("projects.graphql");
 
 const CARD_FIELDS: &str = "\
@@ -181,20 +185,35 @@ pub enum ProjectChange {
     Archive { item: String },
     Delete { item: String },
     Close { closed: bool },
+    View(ViewChange),
+    Field(FieldChange),
 }
 
 impl ProjectChange {
     pub(crate) fn repeatable(&self) -> bool {
+        match self {
+            Self::View(change) => return change.repeatable(),
+            Self::Field(change) => return change.repeatable(),
+            _ => {}
+        }
         !matches!(self, Self::AddDraft { .. } | Self::Add { .. } | Self::Convert { .. })
     }
 
     pub(crate) fn fine_if_gone(&self) -> bool {
-        matches!(self, Self::Delete { .. } | Self::Archive { .. })
+        matches!(
+            self,
+            Self::Delete { .. }
+                | Self::Archive { .. }
+                | Self::View(ViewChange::Delete { .. })
+                | Self::Field(FieldChange::Delete { .. })
+        )
     }
 
     pub(crate) fn apply(&self, pages: &mut Pages, owner: &str, number: u64) -> store::Result<()> {
         let prefix = items_prefix(owner, number);
         match self {
+            Self::View(change) => change.apply(pages, owner, number),
+            Self::Field(change) => change.apply(pages, owner, number),
             Self::Set { item, field, value } => {
                 let meta = saved_project(pages.account, pages.store, owner, number);
                 let fv = field_value_json(meta.as_ref(), field, value);
@@ -294,6 +313,8 @@ impl ProjectChange {
             client.graphql::<Value>(&query, json!({ "input": variables })).map(drop)
         };
         match self {
+            Self::View(change) => change.send(project_id, client),
+            Self::Field(change) => change.send(project_id, client),
             Self::Set { item, field, value } => send_set(client, project_id, item, field, value),
             Self::Clear { item, field } => graph(
                 "clearProjectV2ItemFieldValue",
@@ -366,8 +387,12 @@ impl ProjectChange {
     /// of the two most recently fetched item filters.
     pub(crate) fn touches_in(&self, account: u64, store: &Store, owner: &str, number: u64) -> Vec<Want> {
         let mut out = Vec::new();
-        if matches!(self, Self::Close { .. }) {
+        if matches!(self, Self::Close { .. } | Self::View(_) | Self::Field(_)) {
             out.push(project(owner, number));
+        }
+        // Which items there are and what they say stays the same.
+        if matches!(self, Self::View(_)) || matches!(self, Self::Field(change) if !change.changes_items()) {
+            return out;
         }
         if let Self::EditDraft { draft: draft_id, .. } = self {
             out.push(draft(draft_id));
