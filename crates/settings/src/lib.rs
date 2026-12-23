@@ -19,8 +19,12 @@ pub const TEMPLATE: &str = "\
 # global_shortcut = \"\" # shows Oxel from any app, for example \"ctrl-alt-g\"
 # [theme]
 # mode = \"system\" # \"system\", \"light\" or \"dark\"
-# light = \"light\"
-# dark = \"dark\"
+# light = \"light\" # or \"catppuccin-latte\", \"gruvbox-light\" and more, see the settings page
+# dark = \"dark\" # or \"dark-dimmed\", \"catppuccin-mocha\", \"darcula\", \"nord\" and more
+# accent = \"default\" # the theme's own, or \"blue\", \"purple\", \"pink\", \"red\", \"orange\", \"yellow\", \"teal\", \"gray\" or a color such as \"#8957e5\"
+# [tabs]
+# first = \"inbox\" # the tab that doesn't close: \"inbox\", \"home\", \"pull_requests\", \"issues\", \"profile\" or a repository such as \"rust-lang/rust\"
+# new = \"home\" # what a new tab shows, one of the same
 # [font]
 # ui = \"SF Pro\"
 # code = \"SF Mono\"
@@ -102,8 +106,9 @@ cfg_enum! {
     PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
-    #[derive(Default)] Settings { theme: Theme, font: Font, density: Density, global_shortcut: String, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
-    #[derive(Eq)] Theme { mode: Mode, light: String, dark: String }
+    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
+    #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String }
+    #[derive(Eq)] Tabs { first: Start, new: Start }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
@@ -112,7 +117,8 @@ cfg_struct! {
     #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String>, label: Vec<String>, checks: Vec<String> }
 }
 defaults!(
-    Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into() },
+    Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into(), accent: "default".into() },
+    Tabs => Self { first: Start::Inbox, new: Start::Home },
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0 },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
@@ -120,6 +126,46 @@ defaults!(
     Git => Self { folders: vec![], editor: String::new(), pull: PullMode::Merge },
     When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![], label: vec![], checks: vec![] },
 );
+/// What a tab shows from the start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    Inbox,
+    Home,
+    PullRequests,
+    Issues,
+    /// The user's own.
+    Profile,
+    /// `owner/name`
+    Repository(String),
+}
+impl Start {
+    /// The ones that are the same for everybody.
+    pub const PLACES: [Self; 5] = [Self::Inbox, Self::Home, Self::PullRequests, Self::Issues, Self::Profile];
+
+    /// As the settings file has it.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::Home => "home",
+            Self::PullRequests => "pull_requests",
+            Self::Issues => "issues",
+            Self::Profile => "profile",
+            Self::Repository(name) => name,
+        }
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        let place = text.replace('-', "_").to_lowercase();
+        if let Some(place) = Self::PLACES.into_iter().find(|p| p.id() == place) {
+            return Some(place);
+        }
+        let named = |part: &str, more: &str| {
+            !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+        };
+        let (owner, name) = text.split_once('/')?;
+        (named(owner, "-_") && named(name, "-_.")).then(|| Self::Repository(text.into()))
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     #[serde(default)]
@@ -224,7 +270,11 @@ impl Settings {
                 "theme" => walk!(c, "theme", item, sp, |c, k, v, sp|
                     "mode" => c.en(&mut s.theme.mode, "theme.mode", v, sp, "\"system\", \"light\" or \"dark\"", MODES),
                     "light" => c.set(&mut s.theme.light, v, sp, v.as_str().map(Into::into), "theme.light must be a string."),
-                    "dark" => c.set(&mut s.theme.dark, v, sp, v.as_str().map(Into::into), "theme.dark must be a string.")),
+                    "dark" => c.set(&mut s.theme.dark, v, sp, v.as_str().map(Into::into), "theme.dark must be a string."),
+                    "accent" => c.set(&mut s.theme.accent, v, sp, v.as_str().map(Into::into), "theme.accent must be a string.")),
+                "tabs" => walk!(c, "tabs", item, sp, |c, k, v, sp|
+                    "first" => c.start(&mut s.tabs.first, "tabs.first", v, sp),
+                    "new" => c.start(&mut s.tabs.new, "tabs.new", v, sp)),
                 "font" => walk!(c, "font", item, sp, |c, k, v, sp|
                     "ui" => c.set(&mut s.font.ui, v, sp, v.as_str().map(|x| Some(x.into())), "font.ui must be a string."),
                     "code" => c.set(&mut s.font.code, v, sp, v.as_str().map(|x| Some(x.into())), "font.code must be a string."),
@@ -306,6 +356,10 @@ impl Ctx<'_> {
         };
         let m = ch.iter().find(|(n, _)| *n == v.replace('-', "_")).map(|x| x.1.clone());
         self.set(d, i, sp, m, &format!("{p} is \"{v}\". Use {help}."));
+    }
+    fn start(&mut self, d: &mut Start, p: &str, i: &Item, sp: Span) {
+        const HELP: &str = "\"inbox\", \"home\", \"pull_requests\", \"issues\", \"profile\" or a repository such as \"rust-lang/rust\"";
+        self.set(d, i, sp, i.as_str().and_then(Start::parse), &format!("{p} must be {HELP}."));
     }
     fn list(&mut self, d: &mut Vec<String>, p: &str, i: &Item, sp: Span) {
         if let Some(s) = i.as_str() {

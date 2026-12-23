@@ -1,4 +1,4 @@
-//! The green squares: one for every day of a year, darker where more happened.
+//! The green squares: one for every day of a year, stronger where more happened.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -25,13 +25,15 @@ pub struct CalendarView {
     over: Option<(usize, usize)>,
 }
 
-/// Five colors, from nothing to a lot, as on github.com.
+/// Five colors, from nothing to a lot. Green as on github.com, or in the user's accent.
 fn levels(p: &Palette) -> [u32; 5] {
-    if p.dark {
-        [0x151b_23ff, 0x033a_16ff, 0x196c_2eff, 0x2ea0_43ff, 0x56d3_64ff]
-    } else {
-        [0xeff2_f5ff, 0xacee_bbff, 0x4ac2_6bff, 0x2da4_4eff, 0x1163_29ff]
-    }
+    [
+        p.contribution_default_bg_0,
+        p.contribution_default_bg_1,
+        p.contribution_default_bg_2,
+        p.contribution_default_bg_3,
+        p.contribution_default_bg_4,
+    ]
 }
 
 /// `12,345`

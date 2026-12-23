@@ -81,7 +81,7 @@ pub fn subheading(text: impl Into<SharedString>) -> Div {
 
 /// Folders are blue in the light looks only, as on github.com.
 pub fn folder_tint(p: &Palette) -> u32 {
-    if p.dark { p.fg_muted } else { 0x54_ae_ff_ff }
+    if p.dark { p.fg_muted } else { p.border_accent_muted | 0xff }
 }
 
 pub fn strong(text: impl Into<SharedString>) -> Div {

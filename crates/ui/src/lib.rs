@@ -10,7 +10,7 @@ mod rich_text;
 pub mod theme;
 pub mod time;
 
-pub use assets::{Assets, badge, emblem, menu_item, octicon};
+pub use assets::{Assets, badge, emblem, emblem_on, menu_item, octicon};
 pub use button::{Button, Small};
 pub use gpui_kit::{
     base::TestSupportExt,
@@ -32,4 +32,4 @@ pub use icons::Octicon;
 pub use images::RecentImages;
 pub use keep_selection::{TextBetween, keep_selection};
 pub use rich_text::{OnLink, RichText};
-pub use theme::{ActiveLook, Look, Palette, color};
+pub use theme::{Accent, ActiveLook, Look, Palette, color};

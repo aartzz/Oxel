@@ -1,5 +1,6 @@
 //! The window: tabs in the title bar, a header like github.com's, and the open page.
 
+mod first;
 mod header;
 mod menu;
 mod tabs;
@@ -65,11 +66,8 @@ pub fn handle_actions(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     // The menus still work with the window closed. With a window, these never get here.
-    fn reopen<A: Action>(_: &A, cx: &mut App) {
-        come_back(cx, |_, _| {});
-    }
-    cx.on_action(reopen::<GoToInbox>);
     // Straight to the workspace: an action the window doesn't handle would come back here.
+    cx.on_action(|_: &GoToInbox, cx| in_workspace(cx, |this, window, cx| this.go(Route::Inbox, false, window, cx)));
     cx.on_action(|_: &OpenSettings, cx| {
         in_workspace(cx, |this, window, cx| this.go(Route::Settings, false, window, cx))
     });
@@ -137,13 +135,6 @@ impl Tab {
         Self { id, place, page: None, _observe: None, back: vec![], forward: vec![] }
     }
 
-    fn build(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
-        if self.page.is_none() {
-            let (page, observe) = Workspace::build(&self.place, window, cx);
-            (self.page, self._observe) = (Some(page), Some(observe));
-        }
-    }
-
     fn visit(&mut self, place: Place, page: Option<(Rc<dyn AnyPage>, Option<Subscription>)>) -> Visit {
         let observe = self._observe.take();
         let left = self.page.take().map(|page| (page, observe));
@@ -190,8 +181,12 @@ fn readable<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Place>, D::
 }
 
 pub struct Workspace {
-    /// The first one is always the inbox.
+    /// The first one is what the user chose for it, and doesn't close.
     tabs: Vec<Tab>,
+    /// Where the first tab starts.
+    first: Place,
+    /// There is only one, and it counts what's unread also without a tab.
+    inbox: Option<Entity<InboxView>>,
     active: usize,
     closed: Vec<Place>,
     images: Entity<RecentImages>,
@@ -244,10 +239,9 @@ impl Workspace {
         let store = hub.read(cx).store.clone();
         crate::frame::remember(store.clone(), window, cx);
         let saved: Saved = store.setting("tabs").ok().flatten().unwrap_or_default();
-        let inbox = Place { account: 0, route: Route::Inbox };
-        let places = std::iter::once(inbox).chain(saved.places.into_iter().filter(|p| p.route != Route::Inbox));
-        let mut tabs: Vec<_> = places.map(Tab::new).collect();
-        let mut active = saved.active.min(tabs.len() - 1);
+        let first = first::start(&hub.read(cx).settings.tabs.first, cx);
+        let (places, mut active) = first::restored(first.clone(), saved);
+        let mut tabs: Vec<_> = places.into_iter().map(Tab::new).collect();
         let forced_local = std::env::var_os("OXEL_LOCAL").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         if let Some(path) = forced_local.clone() {
             let place = Place { account: 0, route: Route::Local { path } };
@@ -271,9 +265,10 @@ impl Workspace {
             _ => {}
         })
         .detach();
-        cx.subscribe_in(&hub, window, |_, hub, _: &SettingsChanged, window, cx| {
+        cx.subscribe_in(&hub, window, |this, hub, _: &SettingsChanged, window, cx| {
             let settings = hub.read(cx).settings.clone();
             ui::theme::apply(crate::look(&settings), window.appearance(), cx);
+            this.follow_first(true, window, cx);
             cx.notify();
         })
         .detach();
@@ -291,6 +286,8 @@ impl Workspace {
         let images = cx.new(|_| RecentImages::new(IMAGE_LIMIT));
         let mut this = Self {
             tabs,
+            first,
+            inbox: None,
             active,
             closed: vec![],
             images,
@@ -306,11 +303,12 @@ impl Workspace {
             this.accounts_changed(window, cx);
         }
         this.show(active, window, cx);
-        // The inbox tab counts what's unread, also before it's opened. After the first frame.
+        // The inbox counts what's unread, also before it's opened. After the first frame.
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(300)).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.tabs[0].build(window, cx);
+                this.the_inbox(window, cx);
+                this.build_tab(0, window, cx);
                 cx.notify();
             });
         })
@@ -358,7 +356,7 @@ impl Workspace {
         if let Some(account) = hub_ref.main_account() {
             hub_ref.engine.want(account.id, sync::profile::my_repos(), sync::Priority::Now, 60);
         }
-        let unread = self.tabs[0].page.as_ref().map_or(0, |page| page.count(cx));
+        let unread = self.unread(cx);
         let menu = cx.new(|cx| SideMenu::new(unread, cx));
         cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
             this.menu = None;
@@ -402,6 +400,7 @@ impl Workspace {
             }
             _ => {}
         }
+        self.follow_first(false, window, cx);
         // Home is about whoever is chosen in the account menu.
         if let Some(main) = hub(cx).read(cx).main_account().map(|a| a.id) {
             for tab in self.tabs.iter_mut().filter(|t| t.place.route == Route::Home && t.place.account != main) {
@@ -410,7 +409,7 @@ impl Workspace {
             }
         }
         if self.sign_in.is_none() {
-            self.tabs[self.active].build(window, cx);
+            self.build_tab(self.active, window, cx);
         }
         let mut i = 0;
         while i < self.tabs.len() {
@@ -440,10 +439,11 @@ impl Workspace {
             }
             // The first thing to see is what github.com shows first too.
             let home = this.tabs.iter().position(|t| t.place.route == Route::Home);
-            match home {
-                Some(home) => this.show(home, window, cx),
-                None => this.new_tab(window, cx),
-            }
+            let home = home.unwrap_or_else(|| {
+                this.insert(this.tabs.len(), Place { account, route: Route::Home });
+                this.tabs.len() - 1
+            });
+            this.show(home, window, cx);
         })
         .detach();
         self.sign_in = Some(view);
@@ -453,7 +453,32 @@ impl Workspace {
 
     // Tabs
 
-    fn build(place: &Place, window: &mut Window, cx: &mut Context<Self>) -> (Rc<dyn AnyPage>, Subscription) {
+    fn the_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InboxView> {
+        let new = || {
+            let inbox = cx.new(|cx| InboxView::new(window, cx));
+            // Its number is in the header, whatever tab is open.
+            cx.observe(&inbox, |_, _, cx| cx.notify()).detach();
+            inbox
+        };
+        self.inbox.get_or_insert_with(new).clone()
+    }
+
+    /// How much is new in the inbox.
+    fn unread(&self, cx: &App) -> usize {
+        self.inbox.as_ref().map_or(0, |inbox| inbox.count(cx))
+    }
+
+    /// Makes the page of a tab, if it has none yet.
+    fn build_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs[index].page.is_none() {
+            let place = self.tabs[index].place.clone();
+            let (page, observe) = self.build(&place, window, cx);
+            let tab = &mut self.tabs[index];
+            (tab.page, tab._observe) = (Some(page), Some(observe));
+        }
+    }
+
+    fn build(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) -> (Rc<dyn AnyPage>, Subscription) {
         fn wrap<V: Page>(page: Entity<V>, cx: &mut Context<Workspace>) -> (Rc<dyn AnyPage>, Subscription) {
             let observe = cx.observe(&page, |this, _, cx| this.follow(cx));
             (Rc::new(page), observe)
@@ -526,7 +551,7 @@ impl Workspace {
             }
             Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
             Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),
-            Route::Inbox => wrap(cx.new(|cx| InboxView::new(window, cx)), cx),
+            Route::Inbox => wrap(self.the_inbox(window, cx), cx),
         }
     }
 
@@ -581,9 +606,8 @@ impl Workspace {
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index.min(self.tabs.len() - 1);
-        let tab = &mut self.tabs[self.active];
-        tab.build(window, cx);
-        if let Some(page) = &tab.page {
+        self.build_tab(self.active, window, cx);
+        if let Some(page) = &self.tabs[self.active].page {
             page.focus(window, cx);
         }
         self.strip.scroll_to_item(self.active);
@@ -598,14 +622,22 @@ impl Workspace {
     }
 
     /// Goes somewhere the way a browser does: in this tab, with a way back.
-    fn open(&mut self, place: Place, how: How, window: &mut Window, cx: &mut Context<Self>) {
-        // The first tab is the inbox, always.
+    fn open(&mut self, mut place: Place, how: How, window: &mut Window, cx: &mut Context<Self>) {
         if place.route == Route::Inbox {
+            place = first::inbox();
+            if let Some(index) = self.tabs.iter().position(|t| t.place.route == Route::Inbox) {
+                self.show(index, window, cx);
+                return;
+            }
+        }
+        // Home as the first tab is where "Home" leads.
+        if place.route == Route::Home && how == How::Here && self.tabs[0].place == place {
             self.show(0, window, cx);
             return;
         }
+        let pinned = (self.active == 0).then_some(&self.first.route);
         let here = &mut self.tabs[self.active];
-        match how_to_get(how, &here.place.route, &place.route) {
+        match how_to_get(how, pinned, &here.place.route, &place.route) {
             How::Here => {
                 if here.place != place {
                     here.go(place);
@@ -641,7 +673,7 @@ impl Workspace {
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // The inbox stays, but closing the last tab closes the window, as everywhere on a Mac.
+        // The first tab stays, but closing the last one closes the window, as everywhere on a Mac.
         if index == 0 && self.tabs.len() == 1 {
             window.remove_window();
         }
@@ -654,6 +686,17 @@ impl Workspace {
         } else {
             self.save(cx);
             cx.notify();
+        }
+    }
+
+    fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.closed.pop() {
+            Some(place) if place.route == Route::Inbox => self.open(place, How::Tab, window, cx),
+            Some(place) => {
+                self.insert(self.active + 1, place);
+                self.show(self.active + 1, window, cx);
+            }
+            None => {}
         }
     }
 
@@ -672,18 +715,19 @@ fn has_own_tab(route: &Route) -> bool {
     matches!(route, Route::Inbox | Route::Settings | Route::Clones | Route::Local { .. })
 }
 
-/// Which tab a number key stands for. The inbox is the first.
+/// Which tab a number key stands for.
 fn numbered(key: usize, tabs: usize) -> Option<usize> {
     if key == 9 { tabs.checked_sub(1) } else { (1..=tabs).contains(&key).then(|| key - 1) }
 }
 
 /// A click stays in the tab, unless one of the two pages has a tab of its own. An empty tab
-/// becomes whatever is opened from it.
-fn how_to_get(how: How, from: &Route, to: &Route) -> How {
-    let apart = has_own_tab(from) || (has_own_tab(to) && *from != Route::Home);
+/// becomes whatever is opened from it. `pinned` is where the first tab starts, if that's the one.
+fn how_to_get(how: How, pinned: Option<&Route>, from: &Route, to: &Route) -> How {
+    let keeps = has_own_tab(from) || pinned.is_some_and(|first| !first::stays(first, to));
+    let apart = has_own_tab(to) && *from != Route::Home;
     match how {
-        How::Here if apart => How::Tab,
-        How::Replace if has_own_tab(from) => How::Tab,
+        How::Here if keeps || apart => How::Tab,
+        How::Replace if keeps => How::Tab,
         how => how,
     }
 }
@@ -765,13 +809,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleMenu, window, cx| this.toggle_menu(window, cx)))
             .on_action(cx.listener(|this, _: &GoHome, window, cx| this.go(Route::Home, false, window, cx)))
-            .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.show(0, window, cx)))
-            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| {
-                if let Some(place) = this.closed.pop() {
-                    this.insert(this.active + 1, place);
-                    this.show(this.active + 1, window, cx);
-                }
-            }))
+            .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.go(Route::Inbox, false, window, cx)))
+            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, false, window, cx)))
             .on_action(cx.listener(|this, _: &AddAccount, window, cx| this.start_sign_in(window, cx)))
             .on_action(cx.listener(|this, _: &SignInAgain, window, cx| this.start_sign_in(window, cx)))
@@ -825,12 +864,24 @@ mod tests {
     fn a_click_stays_in_the_tab_like_in_a_browser() {
         let repo = Route::Repo("acme/rocket".into());
         let pull = Route::Pull { repo: "acme/rocket".into(), number: 1 };
-        assert_eq!(how_to_get(How::Here, &repo, &pull), How::Here);
-        assert_eq!(how_to_get(How::Background, &repo, &pull), How::Background);
+        assert_eq!(how_to_get(How::Here, None, &repo, &pull), How::Here);
+        assert_eq!(how_to_get(How::Background, None, &repo, &pull), How::Background);
         // The inbox stays open behind what is opened from it.
-        assert_eq!(how_to_get(How::Here, &Route::Inbox, &pull), How::Tab);
-        assert_eq!(how_to_get(How::Here, &pull, &Route::Settings), How::Tab);
-        assert_eq!(how_to_get(How::Here, &Route::Home, &Route::Settings), How::Here);
+        assert_eq!(how_to_get(How::Here, None, &Route::Inbox, &pull), How::Tab);
+        assert_eq!(how_to_get(How::Here, None, &pull, &Route::Settings), How::Tab);
+        assert_eq!(how_to_get(How::Here, None, &Route::Home, &Route::Settings), How::Here);
+    }
+
+    #[test]
+    fn the_first_tab_keeps_its_page() {
+        let (rocket, moon) = (Route::Repo("acme/rocket".into()), Route::Repo("acme/moon".into()));
+        let pull = Route::Pull { repo: "acme/rocket".into(), number: 1 };
+        assert_eq!(how_to_get(How::Here, Some(&Route::Home), &Route::Home, &rocket), How::Tab);
+        assert_eq!(how_to_get(How::Here, Some(&Route::Home), &Route::Home, &Route::Settings), How::Tab);
+        assert_eq!(how_to_get(How::Here, Some(&rocket), &rocket, &pull), How::Here);
+        assert_eq!(how_to_get(How::Replace, Some(&rocket), &pull, &rocket), How::Replace);
+        assert_eq!(how_to_get(How::Here, Some(&rocket), &pull, &moon), How::Tab);
+        assert_eq!(how_to_get(How::Background, Some(&rocket), &rocket, &moon), How::Background);
     }
 
     #[test]

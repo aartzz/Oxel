@@ -1,6 +1,11 @@
-//! GitHub's themes, applied to our own drawing and to gpui-kit's components.
+//! The themes, applied to our own drawing and to gpui-kit's components.
 
+mod accent;
+mod mix;
 mod palettes;
+mod schemes;
+
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use gpui_kit::{
     App, Global, Hsla, Pixels, SharedString, Window, WindowAppearance,
@@ -8,10 +13,46 @@ use gpui_kit::{
     px, rgba,
 };
 
-pub use palettes::{PALETTES, Palette};
+pub use accent::Accent;
+pub use mix::readable;
+pub use palettes::Palette;
+
+use palettes::PALETTES as GITHUB;
+
+/// Every theme there is: GitHub's own first, then the others.
+pub fn palettes() -> &'static [Palette] {
+    static ALL: LazyLock<Vec<Palette>> =
+        LazyLock::new(|| GITHUB.iter().copied().chain(schemes::SCHEMES.iter().map(schemes::palette)).collect());
+    &ALL
+}
 
 pub fn palette(id: &str) -> Option<&'static Palette> {
-    PALETTES.iter().find(|p| p.id == id)
+    palettes().iter().find(|p| p.id == id)
+}
+
+/// Whether a theme is one of GitHub's.
+pub fn is_github(id: &str) -> bool {
+    GITHUB.iter().any(|p| p.id == id)
+}
+
+/// The theme for a setting. GitHub's default if there is none of that name.
+pub fn choose(id: &str, dark: bool) -> &'static Palette {
+    let default = || GITHUB.iter().find(|p| p.dark == dark).unwrap_or(&GITHUB[0]);
+    palette(id).unwrap_or_else(default)
+}
+
+/// A theme with an accent, for as long as the program runs. Pages hold on to a palette while
+/// they change other things, so it can't belong to something that goes away. There are only as
+/// many as the user tries out, 600 bytes each.
+fn kept(p: Palette) -> &'static Palette {
+    static KEPT: Mutex<Vec<&'static Palette>> = Mutex::new(vec![]);
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = palette(p.id).into_iter().chain(kept.iter().copied()).find(|known| **known == p) {
+        return known;
+    }
+    let new: &'static Palette = Box::leak(Box::new(p));
+    kept.push(new);
+    new
 }
 
 /// 0xRRGGBBAA, as in [`Palette`].
@@ -24,6 +65,8 @@ pub fn color(hex: u32) -> Hsla {
 pub struct Look {
     pub light: SharedString,
     pub dark: SharedString,
+    /// In place of GitHub's green, where the green says nothing.
+    pub accent: Accent,
     /// `None` follows the system.
     pub force_dark: Option<bool>,
     pub ui_font: SharedString,
@@ -38,6 +81,7 @@ impl Default for Look {
         Self {
             light: "light".into(),
             dark: "dark".into(),
+            accent: Accent::Theme,
             force_dark: None,
             ui_font: ".SystemUIFont".into(),
             code_font: if cfg!(target_os = "macos") { "Menlo".into() } else { SharedString::default() },
@@ -62,7 +106,7 @@ pub trait ActiveLook {
 
 impl ActiveLook for App {
     fn palette(&self) -> &'static Palette {
-        self.try_global::<Current>().map_or(&PALETTES[0], |c| c.palette)
+        self.try_global::<Current>().map_or(&GITHUB[0], |c| c.palette)
     }
     fn look(&self) -> &Look {
         &self.global::<Current>().look
@@ -74,11 +118,7 @@ pub fn apply(look: Look, appearance: WindowAppearance, cx: &mut App) {
     let system_dark = matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark);
     let dark = look.force_dark.unwrap_or(system_dark);
     let id = if dark { &look.dark } else { &look.light };
-    let p = palette(id).unwrap_or(if dark {
-        PALETTES.iter().find(|p| p.dark).unwrap_or(&PALETTES[0])
-    } else {
-        &PALETTES[0]
-    });
+    let p = kept(look.accent.applied(choose(id, dark)));
     let fonts = look.clone();
     cx.set_global(Current { look, palette: p });
 
@@ -176,4 +216,59 @@ pub fn follow_system(window: &mut Window) {
             apply(look, window.appearance(), cx);
         })
         .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::{
+        mix::{READABLE, contrast, over},
+        *,
+    };
+
+    #[test]
+    fn every_theme_has_its_own_name() {
+        let mut ids: Vec<_> = palettes().iter().map(|p| p.id).collect();
+        let mut names: Vec<_> = palettes().iter().map(|p| p.name).collect();
+        for all in [&mut ids, &mut names] {
+            all.sort_unstable();
+            let before = all.len();
+            all.dedup();
+            assert_eq!(all.len(), before);
+        }
+    }
+
+    #[test]
+    fn an_unknown_theme_is_githubs_default() {
+        assert_eq!((choose("", false).id, choose("darkest", true).id), ("light", "dark"));
+        assert_eq!((choose("nord", true).id, choose("one-light", false).id), ("nord", "one-light"));
+        assert!(is_github("dark-dimmed") && !is_github("nord"));
+    }
+
+    #[test]
+    fn a_theme_with_an_accent_is_kept_once() {
+        let nord = palette("nord").unwrap();
+        assert!(std::ptr::eq(kept(*nord), nord));
+        let (one, two) = (kept(Accent::Pink.applied(nord)), kept(Accent::Pink.applied(nord)));
+        assert!(std::ptr::eq(one, two) && !std::ptr::eq(one, nord));
+    }
+
+    /// GitHub's colors are GitHub's business, but nothing may be lost on the way here. Its dimmed
+    /// theme has links and states a little below what WCAG asks, and quiet words at 4.498 on menus.
+    #[test]
+    fn githubs_text_can_be_read() {
+        for p in GITHUB {
+            let on = |text: u32, below: u32| contrast(text, over(below, p.bg_default));
+            for below in [p.bg_default, p.bg_inset, p.bg_muted, p.overlay_bg] {
+                assert!(on(p.fg_default, below) >= READABLE && on(p.fg_muted, below) >= 4.49, "{}", p.id);
+            }
+            for below in [p.bg_default, p.bg_inset, p.bg_muted] {
+                for mark in [p.fg_link, p.fg_success, p.fg_danger, p.fg_done, p.fg_attention] {
+                    assert!(on(mark, below) >= 3.7, "{}: {mark:08x} on {below:08x}", p.id);
+                }
+            }
+            assert!(contrast(p.button_primary_fg_rest, p.button_primary_bg_rest) >= READABLE, "{}", p.id);
+        }
+    }
 }

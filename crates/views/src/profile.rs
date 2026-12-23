@@ -718,7 +718,7 @@ impl ProfilePage {
                         .when(bar, |d| {
                             let share = (n as f32 / most as f32).max(0.03);
                             let bar = div().h(px(8.)).rounded(px(2.)).w(px(160. * share));
-                            d.child(div().flex_none().w(px(160.)).child(bar.bg(color(p.bg_success_emphasis))))
+                            d.child(div().flex_none().w(px(160.)).child(bar.bg(color(p.button_primary_bg_rest))))
                         })
                         .into_any_element()
                 };

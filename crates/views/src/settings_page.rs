@@ -1,12 +1,13 @@
 //! Settings, written to the settings file.
 
+mod choices;
+mod themes;
+
 use std::path::PathBuf;
 
 use gpui_kit::{prelude::*, *};
 use settings::{Density, GroupBy, Mode, PullMode};
-use ui::{
-    ActiveLook, Button, Disableable, Input, InputEvent, InputState, Octicon, Switch, color, octicon, theme::PALETTES,
-};
+use ui::{ActiveLook, Button, Disableable, Input, InputEvent, InputState, Octicon, Switch, color, octicon};
 
 use crate::{
     Page, Route, SettingsChanged,
@@ -16,6 +17,9 @@ use crate::{
     rules,
     updates::{HOME, VERSION},
 };
+use choices::Choice;
+
+pub use themes::bind_keys;
 
 const MODES: &[(&str, &str, Mode)] =
     &[("System", "system", Mode::System), ("Light", "light", Mode::Light), ("Dark", "dark", Mode::Dark)];
@@ -34,6 +38,12 @@ const PULLS: &[(&str, &str, PullMode)] = &[
 
 pub struct SettingsPage {
     editor_input: Entity<InputState>,
+    accent_input: Entity<InputState>,
+    /// What was typed there last is not a color.
+    accent_wrong: bool,
+    /// The menu that is open, and whether it was when the mouse went down on its button.
+    open: Option<(Choice, AnyView)>,
+    was_open: bool,
     /// While the user presses the keys for the shortcut that shows Oxel.
     recording: Option<Subscription>,
     focus: FocusHandle,
@@ -63,10 +73,20 @@ impl SettingsPage {
             if this.editor_input.read(cx).value().as_ref() != editor.as_str() {
                 this.editor_input.update(cx, |input, cx| input.set_value(editor, window, cx));
             }
+            this.refresh_accent(window, cx);
             cx.notify();
         })
         .detach();
-        Self { editor_input, recording: None, focus: cx.focus_handle() }
+        choices::ask_repos(cx);
+        Self {
+            editor_input,
+            accent_input: choices::accent_input(window, cx),
+            accent_wrong: false,
+            open: None,
+            was_open: false,
+            recording: None,
+            focus: cx.focus_handle(),
+        }
     }
 
     fn record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,41 +265,6 @@ fn segmented<T: Copy + PartialEq + 'static>(
     ))
 }
 
-fn theme_picker(
-    title: &'static str,
-    desc: &'static str,
-    key: &'static [&'static str],
-    dark: bool,
-    chosen: &str,
-    cx: &App,
-) -> Div {
-    let accent = cx.palette().border_accent_emphasis;
-    let cards = PALETTES.iter().filter(|pal| pal.dark == dark).enumerate().map(|(i, pal)| {
-        let selected = pal.id == chosen;
-        let dots = [pal.fg_open, pal.fg_done, pal.fg_closed].map(|c| div().size(px(8.)).rounded_full().bg(color(c)));
-        let name =
-            div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(color(pal.fg_default)).child(pal.name);
-        vstack(8.)
-            .id((title, i))
-            .role(Role::Button)
-            .aria_label(pal.name)
-            .aria_selected(selected)
-            .w(px(150.))
-            .rounded(px(6.))
-            .bg(color(pal.bg_default))
-            .cursor_pointer()
-            // Compensate 1px padding so the 2px accent border does not shift the card size.
-            .map(|d| match selected {
-                true => d.p(px(9.)).border_2().border_color(color(accent)),
-                false => d.p(px(10.)).border_1().border_color(color(pal.border_default)),
-            })
-            .on_click(move |_, _, cx| set(key, pal.id, cx))
-            .child(name)
-            .child(hstack(6.).children(dots))
-    });
-    vstack(10.).child(label(title, desc, false, cx)).child(div().flex().flex_wrap().gap(px(8.)).children(cards))
-}
-
 fn stepper(name: &'static str, key: &'static [&'static str], value: f32, min: i32, max: i32) -> Div {
     let n = value.round() as i32;
     let btn = |idx: usize, icon: Octicon, tip: String, disabled: bool, next: i32| {
@@ -372,6 +357,9 @@ impl Render for SettingsPage {
         let (s, problems, path) =
             (h.settings.clone(), h.settings_problems.clone(), h.settings_file.path().to_path_buf());
         let off = !s.alerts.enabled;
+        let themes = [self.theme_row(false, &s.theme.light, cx), self.theme_row(true, &s.theme.dark, cx)];
+        let accent = self.accent_row(&s.theme.accent, cx);
+        let tabs = [self.tab_row(Choice::FirstTab, &s.tabs.first, cx), self.tab_row(Choice::NewTab, &s.tabs.new, cx)];
         let item = |t, d, c: Div| row(t, d, false, c, cx);
         let tog = |t, d, k, on, dis| toggle_row(t, d, k, on, dis, cx);
 
@@ -381,8 +369,8 @@ impl Render for SettingsPage {
                 "Match macOS or pick light or dark.",
                 segmented(&["theme", "mode"], s.theme.mode, MODES, cx),
             ))
-            .child(theme_picker("Light theme", "Used in light mode.", &["theme", "light"], false, &s.theme.light, cx))
-            .child(theme_picker("Dark theme", "Used in dark mode.", &["theme", "dark"], true, &s.theme.dark, cx))
+            .children(themes)
+            .child(accent)
             .child(item(
                 "Density",
                 "Adjust spacing in lists and toolbars.",
@@ -477,6 +465,7 @@ impl Render for SettingsPage {
                 .p(px(24.))
                 .when(!problems.is_empty(), |d| d.child(problems_box(&problems, cx)))
                 .child(appearance)
+                .child(section("Tabs", cx).children(tabs))
                 .child(text)
                 .child(inbox)
                 .child(rules_section(cx))

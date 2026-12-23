@@ -48,20 +48,28 @@ pub struct LogView {
 }
 
 fn ink(ink: Ink, p: &Palette) -> u32 {
-    // github.com's terminal colors, for dark and light.
-    const DARK: [u32; 16] = [
-        0x484f58, 0xff7b72, 0x3fb950, 0xd29922, 0x58a6ff, 0xbc8cff, 0x39c5cf, 0xb1bac4, 0x6e7681, 0xffa198, 0x56d364,
-        0xe3b341, 0x79c0ff, 0xd2a8ff, 0x56d4dd, 0xffffff,
+    let named = [
+        p.ansi_black,
+        p.ansi_red,
+        p.ansi_green,
+        p.ansi_yellow,
+        p.ansi_blue,
+        p.ansi_magenta,
+        p.ansi_cyan,
+        p.ansi_white,
+        p.ansi_black_bright,
+        p.ansi_red_bright,
+        p.ansi_green_bright,
+        p.ansi_yellow_bright,
+        p.ansi_blue_bright,
+        p.ansi_magenta_bright,
+        p.ansi_cyan_bright,
+        p.ansi_white_bright,
     ];
-    const LIGHT: [u32; 16] = [
-        0x24292f, 0xcf222e, 0x116329, 0x4d2d00, 0x0969da, 0x8250df, 0x1b7c83, 0x6e7781, 0x57606a, 0xa40e26, 0x1a7f37,
-        0x633c01, 0x218bff, 0xa475f9, 0x3192aa, 0x8c959f,
-    ];
-    let rgb = match ink {
-        Ink::Named(n) => (if p.dark { DARK } else { LIGHT })[usize::from(n) % 16],
-        Ink::Rgb(rgb) => rgb,
-    };
-    rgb << 8 | 0xff
+    match ink {
+        Ink::Named(n) => named[usize::from(n) % 16],
+        Ink::Rgb(rgb) => rgb << 8 | 0xff,
+    }
 }
 
 /// A line as it is drawn, with the colors its program asked for.

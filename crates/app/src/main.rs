@@ -17,7 +17,7 @@ use gpui_kit::*;
 use settings::{Density, Mode, Settings, SettingsFile};
 use store::Store;
 use sync::{Config, Engine};
-use ui::Look;
+use ui::{Accent, Look};
 use views::{Hub, SettingsChanged, hub};
 
 fn default_home() -> PathBuf {
@@ -41,6 +41,7 @@ pub fn look(settings: &Settings) -> Look {
     Look {
         light: settings.theme.light.clone().into(),
         dark: settings.theme.dark.clone().into(),
+        accent: Accent::parse(&settings.theme.accent).unwrap_or_default(),
         force_dark: match settings.theme.mode {
             Mode::System => None,
             Mode::Light => Some(false),
@@ -77,10 +78,22 @@ pub fn since_launch() -> f64 {
     0.
 }
 
+/// Names in the settings that stand for nothing. The look falls back to GitHub's then.
+fn unknown_looks(theme: &settings::Theme) -> Vec<String> {
+    let known = |id: &str| ui::theme::palette(id).is_some();
+    let themes = [&theme.light, &theme.dark].into_iter().filter(|id| !known(id));
+    let themes = themes.map(|id| format!("There is no theme called \"{id}\"."));
+    let accent = Accent::parse(&theme.accent).is_none();
+    let accent =
+        accent.then(|| format!("\"{}\" is not a color. Use a name such as \"blue\", or \"#8957e5\".", theme.accent));
+    themes.chain(accent).collect()
+}
+
 /// Binds the shortcuts from the settings, and collects what didn't work.
 fn follow_settings(hub: &Entity<Hub>, cx: &mut App) {
     let settings = hub.read(cx).settings.clone();
-    let mut problems = keys::apply(&settings, cx);
+    let mut problems = unknown_looks(&settings.theme);
+    problems.extend(keys::apply(&settings, cx));
     problems.extend(summon::apply(&settings.global_shortcut, cx));
     hub.update(cx, |hub, _| hub.settings_problems.extend(problems));
 }
@@ -158,4 +171,22 @@ fn main() {
         });
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn a_wrong_look_is_githubs_and_says_so() {
+        let (mut settings, _) = Settings::parse("[theme]\nlight = \"lihgt\"\ndark = \"nord\"\naccent = \"mauve\"");
+        assert_eq!(unknown_looks(&settings.theme).len(), 2);
+        assert_eq!(look(&settings).accent, Accent::Theme);
+        assert_eq!(ui::theme::choose(&settings.theme.light, false).id, "light");
+        settings.theme = settings::Theme::default();
+        assert!(unknown_looks(&settings.theme).is_empty());
+        assert_eq!(look(&settings), Look::default());
+    }
 }

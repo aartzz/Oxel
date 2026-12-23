@@ -47,8 +47,13 @@ fn sized_emblem(name: &str) -> Option<String> {
 
 /// Oxel's own mark, without the background it has in the Dock.
 pub fn emblem(size: f32, cx: &App) -> Img {
+    emblem_on(cx.palette().dark, size)
+}
+
+/// The mark on a dark or a light page, which need not be the one in use.
+pub fn emblem_on(dark: bool, size: f32) -> Img {
     // The branch is white in the dark, which would vanish on a light page.
-    let theme = if cx.palette().dark { "dark" } else { "light" };
+    let theme = if dark { "dark" } else { "light" };
     img(SharedString::from(format!("emblem/{theme}-{}", size.round()))).size(px(size)).flex_none()
 }
 

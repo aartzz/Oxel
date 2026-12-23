@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use gpui_kit::{component::TitleBar, prelude::*, *};
 use ui::{ActiveLook, ContextMenuExt, Octicon, Tooltip, color, menu_item, octicon};
-use views::{Route, avatar, hub, picture};
+use views::{Place, Route, avatar, hub, picture};
 
-use super::{NewTab, ReopenTab, Workspace, route_url};
+use super::{NewTab, ReopenTab, Workspace, first, route_url};
 
 pub const HEIGHT: f32 = 44.;
 const PILL: f32 = 30.;
@@ -73,10 +73,20 @@ impl Workspace {
         };
         let page = tab.page.as_ref();
         let title = page.map_or_else(|| tab.place.route.title().into(), |page| page.title(cx));
-        let (icon, tint) = page.map_or((tab.place.route.icon(), p.fg_muted), |page| page.icon(cx));
+        // The first tab is known by its icon alone, so that stays wherever it goes.
+        let (icon, tint) = match page {
+            Some(page) if !pinned => page.icon(cx),
+            _ => (if pinned { &self.first.route } else { &tab.place.route }.icon(), p.fg_muted),
+        };
         let count = page.map_or(0, |page| page.count(cx));
         // A repository or person is found faster by its picture.
-        let face = page.and_then(|page| page.picture(cx)).filter(|(_, url, _)| !url.is_empty());
+        let face = match &self.first {
+            Place { account, route: Route::Repo(repo) } if pinned => {
+                hub(cx).read(cx).repo_head(*account, repo).map(|head| (*account, head.owner.avatar_url, true))
+            }
+            _ => page.and_then(|page| page.picture(cx)),
+        };
+        let face = face.filter(|(_, url, _)| !url.is_empty());
         let face = face.map(|(account, url, square)| match square {
             true => picture(account, &url, 16., 4., cx),
             false => avatar(account, &url, 16., cx),
@@ -105,6 +115,8 @@ impl Workspace {
             .child(octicon(Octicon::X, p.fg_muted).size(px(12.)));
         let url = route_url(&tab.place.route, cx);
         let (many, last) = (self.tabs.len() > 2, index + 1 == self.tabs.len());
+        // There is only one inbox.
+        let twice = tab.place.route != Route::Inbox;
         let view = cx.weak_entity();
         let pill = div()
             .id(("tab", id as usize))
@@ -167,7 +179,7 @@ impl Workspace {
                 let (link, page) = (url.clone(), url.clone());
                 let mut menu = menu
                     .item(entry("New tab", Octicon::Plus, |this, _, window, cx| this.new_tab(window, cx)))
-                    .when(!pinned, |menu| menu.item(entry("Duplicate tab", Octicon::Copy, Self::duplicate)))
+                    .when(twice, |menu| menu.item(entry("Duplicate tab", Octicon::Copy, Self::duplicate)))
                     .separator()
                     .item(menu_item("Copy link", Octicon::Link).on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
@@ -292,7 +304,7 @@ impl Workspace {
 
     fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         let open = self.tabs[self.active].id;
-        // The inbox keeps its place.
+        // The first one keeps its place.
         let tab = self.tabs.remove(from);
         self.tabs.insert(to.max(1), tab);
         self.active = self.index_of(open).unwrap_or(0);
@@ -301,9 +313,14 @@ impl Workspace {
     }
 
     pub(super) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let account = hub(cx).read(cx).main_account().map_or(0, |a| a.id);
-        self.insert(self.tabs.len(), views::Place { account, route: Route::Home });
-        self.show(self.tabs.len() - 1, window, cx);
+        let place = first::start(&hub(cx).read(cx).settings.tabs.new, cx);
+        let inbox = place.route == Route::Inbox;
+        let there = self.tabs.iter().position(|t| inbox && t.place.route == Route::Inbox);
+        let index = there.unwrap_or_else(|| {
+            self.insert(self.tabs.len(), place);
+            self.tabs.len() - 1
+        });
+        self.show(index, window, cx);
     }
 }
 

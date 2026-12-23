@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use settings::{Density, GroupBy, Mode, Rule, Settings, SettingsError, SettingsFile, Subject, TEMPLATE, Then, When};
+use settings::{
+    Density, GroupBy, Mode, Rule, Settings, SettingsError, SettingsFile, Start, Subject, TEMPLATE, Then, When,
+};
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -45,6 +47,8 @@ fn defaults_and_missing_file_not_created() {
     assert_eq!(s.theme.mode, Mode::System);
     assert_eq!(s.theme.light, "light");
     assert_eq!(s.theme.dark, "dark");
+    assert_eq!(s.theme.accent, "default");
+    assert_eq!((s.tabs.first, s.tabs.new), (Start::Inbox, Start::Home));
     assert_eq!(s.font.ui, None);
     assert_eq!(s.font.code, None);
     assert_eq!(s.font.size, 14.0);
@@ -99,6 +103,22 @@ fn template_uncommented_is_valid() {
     assert_eq!(s.keys.get("cmd-k").map(String::as_str), Some("oxel::TogglePalette"));
     assert_eq!(s.rules.len(), 1);
     assert_eq!(s.rules[0].then, Then::Mute);
+}
+
+#[test]
+fn tabs_start_with_a_place_or_a_repository() {
+    let (s, probs) = Settings::parse("[tabs]\nfirst = \"rust-lang/rust.vim\"\nnew = \"pull-requests\"");
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(s.tabs.first, Start::Repository("rust-lang/rust.vim".into()));
+    assert_eq!(s.tabs.new, Start::PullRequests);
+    for place in Start::PLACES {
+        assert_eq!(Start::parse(place.id()), Some(place));
+    }
+    for wrong in ["\"\"", "\"rust\"", "\"a/b/c\"", "\"/b\"", "\"a/\"", "\"a b/c\"", "7"] {
+        let (s, probs) = Settings::parse(&format!("[tabs]\nfirst = {wrong}\nnew = {wrong}"));
+        assert_eq!((s.tabs.first, s.tabs.new), (Start::Inbox, Start::Home), "{wrong}");
+        assert_eq!(probs.len(), 2, "{wrong}");
+    }
 }
 
 #[test]
@@ -213,7 +233,7 @@ fn unknown_key_warnings() {
 mystery = 1
 [theme]
 mode = \"dark\"
-accent = \"blue\"
+glow = \"blue\"
 [inbox]
 extra = true
 ";
@@ -223,7 +243,7 @@ extra = true
     assert_eq!(probs[0].line, 1);
     assert!(probs[0].message.contains("mystery"));
     assert_eq!(probs[1].line, 4);
-    assert!(probs[1].message.contains("theme.accent"));
+    assert!(probs[1].message.contains("theme.glow"));
     assert_eq!(probs[2].line, 6);
     assert!(probs[2].message.contains("inbox.extra"));
 }
