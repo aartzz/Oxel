@@ -2339,6 +2339,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "ureq",
 ]
@@ -8056,6 +8057,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "sha2",
  "store",
  "tempfile",
  "testkit",
@@ -8194,6 +8196,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
+ "sha2",
  "similar",
  "ureq",
 ]

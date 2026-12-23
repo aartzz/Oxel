@@ -27,6 +27,7 @@ use crate::{
     patch::Pages,
     profile,
     projects::ProjectChange,
+    releases::ReleaseChange,
     repos,
     repos::{NewFork, NewRepo},
     wants,
@@ -121,6 +122,10 @@ pub enum Action {
         repo: String,
         upstream: String,
         branch: String,
+    },
+    Release {
+        repo: String,
+        change: ReleaseChange,
     },
 }
 
@@ -851,6 +856,7 @@ impl Action {
             Self::CreateRepo(new) => new.apply(pages),
             Self::Fork(new) => new.apply(pages),
             Self::SyncFork { repo, upstream, branch } => repos::show_synced(pages, repo, upstream, branch),
+            Self::Release { repo, change } => change.apply(pages, repo),
             Self::MarkRead { .. }
             | Self::MarkDone { .. }
             | Self::Unsubscribe { .. }
@@ -877,7 +883,8 @@ impl Action {
             | Self::Commit(_)
             | Self::CreateRepo(_)
             | Self::Fork(_)
-            | Self::SyncFork { .. } => Ok(()),
+            | Self::SyncFork { .. }
+            | Self::Release { .. } => Ok(()),
         }
     }
 
@@ -920,6 +927,7 @@ impl Action {
             Self::CreateRepo(new) => new.send(client),
             Self::Fork(new) => new.send(client),
             Self::SyncFork { repo, branch, .. } => repos::sync_fork(client, repo, branch).map(|()| None),
+            Self::Release { repo, change } => change.send(repo, client),
             Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind } => {
                 let mut payload = json!({ "title": title, "body": body });
                 if !labels.is_empty() {
@@ -998,6 +1006,7 @@ impl Action {
             Self::CreateRepo(_) => vec![profile::my_repos()],
             Self::Fork(new) => vec![profile::my_repos(), repos::my_forks(), profile::repo_head(&new.from)],
             Self::SyncFork { repo, upstream, branch } => repos::touched_by_sync(repo, upstream, branch),
+            Self::Release { repo, change } => change.touches(repo),
             _ => vec![],
         }
     }
@@ -1046,6 +1055,9 @@ impl Action {
         if let Self::Project { change, .. } = self {
             return change.repeatable();
         }
+        if let Self::Release { change, .. } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1067,6 +1079,9 @@ impl Action {
     /// "Not found" means there is nothing left to do.
     fn fine_if_gone(&self) -> bool {
         if let Self::Project { change, .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Release { change, .. } = self {
             return change.fine_if_gone();
         }
         matches!(
@@ -1129,7 +1144,7 @@ impl Engine {
 }
 
 impl Inner {
-    fn queue(&self, account: u64, action: &Action) -> store::Result<u64> {
+    pub(crate) fn queue(&self, account: u64, action: &Action) -> store::Result<u64> {
         let id = {
             let _still = self.hold_pages();
             action.apply(account, &self.store)?;
@@ -1271,6 +1286,7 @@ impl Inner {
                                 Some(&json!({ "reviewers": reviewers })),
                             );
                         }
+                        self.send_files_of(account, &action, &created);
                         let _ = self.store.set_setting(&format!("created:{id}"), &created);
                         let _ = self.store.unqueue(account, id);
                         return PAUSE;
@@ -1308,6 +1324,7 @@ impl Inner {
                     let _ = self.queue(account, &Action::edit(&created.repo, created.number, edit));
                 }
             }
+            self.send_files_of(account, action, &created);
             let _ = self.store.set_setting(&format!("created:{id}"), &created);
         }
         // Fetch the new state before forgetting the change, or it would flicker.
@@ -1390,6 +1407,7 @@ impl Inner {
             Action::Commit(commit) => commit.recover(client, since),
             Action::CreateRepo(new) => new.recover(client, since),
             Action::Fork(new) => new.recover(client, since),
+            Action::Release { repo, change } => change.recover(repo, client, since),
             _ => None,
         }
     }
