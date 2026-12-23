@@ -57,6 +57,20 @@ pub enum Route {
         repo: Option<String>,
         query: String,
     },
+    /// Workflow runs. `workflow` is a file name such as `ci.yml`, or empty for all of them.
+    Actions {
+        repo: String,
+        workflow: String,
+        /// GitHub's filter text, such as `branch:main is:failure`.
+        query: String,
+    },
+    Run {
+        repo: String,
+        id: u64,
+        /// An earlier attempt. `None` is the last one.
+        attempt: Option<u64>,
+        job: Option<u64>,
+    },
     Clones,
     Local {
         path: PathBuf,
@@ -170,6 +184,20 @@ impl Route {
             }
             Self::CodeSearch { repo: None, query } => format!("{at}/search?type=code&q={}", encode(query)),
             Self::CodeSearch { repo: Some(repo), query } => format!("{at}/{repo}/search?type=code&q={}", encode(query)),
+            Self::Actions { repo, workflow, query } => {
+                let mut url = format!("{at}/{repo}/actions");
+                if !workflow.is_empty() {
+                    url.push_str(&format!("/workflows/{}", encode(workflow)));
+                }
+                if !query.is_empty() {
+                    url.push_str(&format!("?query={}", encode(query)));
+                }
+                url
+            }
+            // The address of a job doesn't name the attempt it belongs to.
+            Self::Run { repo, id, job: Some(job), .. } => format!("{at}/{repo}/actions/runs/{id}/job/{job}"),
+            Self::Run { repo, id, attempt: Some(n), .. } => format!("{at}/{repo}/actions/runs/{id}/attempts/{n}"),
+            Self::Run { repo, id, .. } => format!("{at}/{repo}/actions/runs/{id}"),
             Self::Clones | Self::Local { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
@@ -183,6 +211,8 @@ impl Route {
             | Self::Blame { repo, .. }
             | Self::Commits { repo, .. }
             | Self::Commit { repo, .. }
+            | Self::Actions { repo, .. }
+            | Self::Run { repo, .. }
             | Self::Compare { repo, .. } => Some(repo),
             Self::CodeSearch { repo, .. } => repo.as_deref(),
             _ => None,
@@ -241,6 +271,24 @@ impl Route {
                 path: rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/"),
             }),
             [owner, repo, "commit", sha] => Some(Self::Commit { repo: format!("{owner}/{repo}"), sha: (*sha).into() }),
+            [owner, repo, "actions"] => Some(Self::Actions {
+                repo: format!("{owner}/{repo}"),
+                workflow: String::new(),
+                query: param("query").unwrap_or_default(),
+            }),
+            [owner, repo, "actions", "workflows", file] => Some(Self::Actions {
+                repo: format!("{owner}/{repo}"),
+                workflow: decode(file),
+                query: param("query").unwrap_or_default(),
+            }),
+            [owner, repo, "actions", "runs", id, ref rest @ ..] => {
+                let (attempt, job) = match rest {
+                    ["job", job, ..] => (None, Some(job.parse().ok()?)),
+                    ["attempts", n, ..] => (Some(n.parse().ok()?), None),
+                    _ => (None, None),
+                };
+                Some(Self::Run { repo: format!("{owner}/{repo}"), id: id.parse().ok()?, attempt, job })
+            }
             [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
             [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
             [owner, repo, "releases", ..] => Some(Self::Releases(format!("{owner}/{repo}"))),
@@ -273,6 +321,7 @@ impl Route {
             Self::Tags(_) | Self::Releases(_) => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
             Self::CodeSearch { .. } => Octicon::Search,
+            Self::Actions { .. } | Self::Run { .. } => Octicon::Play,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings => Octicon::Gear,
@@ -321,6 +370,8 @@ impl Route {
                     format!("Search: {query}")
                 }
             }
+            Self::Actions { repo, .. } => format!("Actions · {}", short_repo(repo)),
+            Self::Run { repo, id, .. } => format!("Run {id} · {}", short_repo(repo)),
             Self::Clones => "Local repositories".into(),
             Self::Local { path } => path
                 .file_name()
@@ -359,6 +410,11 @@ mod tests {
             Route::Tags(repo()),
             Route::Releases(repo()),
             Route::Compare { repo: repo(), range: "main...feat/x".into() },
+            Route::Actions { repo: repo(), workflow: String::new(), query: String::new() },
+            Route::Actions { repo: repo(), workflow: "ci.yml".into(), query: "branch:feat/x is:failure".into() },
+            Route::Run { repo: repo(), id: 7, attempt: None, job: None },
+            Route::Run { repo: repo(), id: 7, attempt: Some(2), job: None },
+            Route::Run { repo: repo(), id: 7, attempt: None, job: Some(9) },
             Route::CodeSearch { repo: None, query: "fn main".into() },
             Route::CodeSearch { repo: Some(repo()), query: "Vec<u8>".into() },
         ] {
@@ -384,6 +440,10 @@ mod tests {
         assert_eq!(
             Route::from_url("https://github.com/o/r/tree/feat/bar/src/a.rs"),
             Some(Route::Code { repo: "o/r".into(), rev: "feat".into(), path: "bar/src/a.rs".into() })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/o/r/actions/runs/7/job/9?pr=5#step:4:12"),
+            Some(Route::Run { repo: "o/r".into(), id: 7, attempt: None, job: Some(9) })
         );
         assert_eq!(Route::from_url("https://github.com/o/r"), Some(Route::Repo("o/r".into())));
         for url in [

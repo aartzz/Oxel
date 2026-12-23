@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{OutboxEntry, OutboxState, Store};
 
-use crate::{Engine, Inner, Want, editing, wants};
+use crate::{Engine, Inner, Want, actions::RunChange, editing, wants};
 
 /// GitHub asks for at least a second between changes.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -45,6 +45,11 @@ pub enum Action {
         repo: String,
         number: u64,
         edit: Edit,
+    },
+    /// Something in GitHub Actions.
+    Run {
+        repo: String,
+        change: RunChange,
     },
     CreateIssue {
         repo: String,
@@ -590,6 +595,7 @@ impl Action {
             Self::MarkRead { thread } => store.set_unread(account, thread, false),
             Self::MarkDone { thread } => store.set_archived(account, thread, true),
             Self::Edit { repo, number, edit } => edit.apply(account, store, repo, *number),
+            Self::Run { repo, change } => change.apply(account, store, repo),
             Self::Unsubscribe { .. } | Self::CreateIssue { .. } | Self::CreatePull { .. } => Ok(()),
         }
     }
@@ -598,7 +604,11 @@ impl Action {
         match self {
             Self::MarkRead { thread } => store.set_unread(account, thread, true),
             Self::MarkDone { thread } => store.set_archived(account, thread, false),
-            Self::Unsubscribe { .. } | Self::Edit { .. } | Self::CreateIssue { .. } | Self::CreatePull { .. } => Ok(()),
+            Self::Unsubscribe { .. }
+            | Self::Edit { .. }
+            | Self::Run { .. }
+            | Self::CreateIssue { .. }
+            | Self::CreatePull { .. } => Ok(()),
         }
     }
 
@@ -616,6 +626,7 @@ impl Action {
                 thread(Method::PUT, id, "/subscription", Some(&json!({ "ignored": true })))
             }
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
+            Self::Run { repo, change } => change.send(repo, client).map(|()| None),
             Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind } => {
                 let mut payload = json!({ "title": title, "body": body });
                 if !labels.is_empty() {
@@ -658,6 +669,9 @@ impl Action {
 
     /// Sending it twice does the same as sending it once.
     fn repeatable(&self) -> bool {
+        if let Self::Run { change, .. } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit { edit: Edit::Comment { .. } | Edit::Reply { .. } | Edit::Review { .. }, .. }
@@ -673,6 +687,7 @@ impl Action {
             Self::MarkRead { .. }
                 | Self::MarkDone { .. }
                 | Self::Unsubscribe { .. }
+                | Self::Run { change: RunChange::DeleteArtifact { .. }, .. }
                 | Self::Edit {
                     edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
                     ..
@@ -808,6 +823,12 @@ impl Inner {
                 e => {
                     let _ = action.undo(account, &self.store);
                     let _ = self.store.fail(account, id, &e.to_string());
+                    // The page already shows it as done.
+                    if let Action::Run { repo, change } = &action {
+                        for want in change.touches(repo) {
+                            self.refetch(&client, account, want);
+                        }
+                    }
                     if matches!(e, ApiError::ReadOnly) { Duration::ZERO } else { PAUSE }
                 }
             },
@@ -816,11 +837,14 @@ impl Inner {
                     let _ = self.store.set_setting(&format!("created:{id}"), &created);
                 }
                 // Fetch the new state before forgetting the change, or it would flicker.
-                if let Action::Edit { repo, number, edit } = &action {
-                    for want in edit.touches(repo, *number) {
-                        if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
-                            self.refetch(&client, account, want);
-                        }
+                let touched = match &action {
+                    Action::Edit { repo, number, edit } => edit.touches(repo, *number),
+                    Action::Run { repo, change } => change.touches(repo),
+                    _ => vec![],
+                };
+                for want in touched {
+                    if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
+                        self.refetch(&client, account, want);
                     }
                 }
                 let _ = self.store.unqueue(account, id);
@@ -877,7 +901,7 @@ impl Inner {
     }
 }
 
-fn patch_page(account: u64, store: &Store, want: &Want, edit: impl FnOnce(&mut Value)) -> store::Result<()> {
+pub(crate) fn patch_page(account: u64, store: &Store, want: &Want, edit: impl FnOnce(&mut Value)) -> store::Result<()> {
     let key = want.key();
     let Some(saved) = store.page(account, &key)? else { return Ok(()) };
     let Ok(mut doc) = serde_json::from_str::<Value>(&saved.body) else { return Ok(()) };

@@ -772,7 +772,7 @@ impl FileView {
                             p.bg_default
                         };
                         let text = SharedString::from(this.lines[idx].clone());
-                        let mut marks: Vec<(Range<usize>, HighlightStyle)> = this
+                        let marks: Vec<(Range<usize>, HighlightStyle)> = this
                             .colors
                             .as_ref()
                             .and_then(|c| c.get(idx))
@@ -780,6 +780,7 @@ impl FileView {
                             .flatten()
                             .map(|(r, c)| (r.clone(), HighlightStyle { color: Some(*c), ..Default::default() }))
                             .collect();
+                        let mut hits: Vec<(Range<usize>, HighlightStyle)> = vec![];
                         if !needle.is_empty() {
                             let lower = this.lines[idx].to_lowercase();
                             let mut pos = 0;
@@ -787,7 +788,7 @@ impl FileView {
                                 let start = pos + found;
                                 let end = (start + needle.len()).min(this.lines[idx].len());
                                 if this.lines[idx].is_char_boundary(start) && this.lines[idx].is_char_boundary(end) {
-                                    marks.push((
+                                    hits.push((
                                         start..end,
                                         HighlightStyle {
                                             background_color: Some(color(p.bg_attention_emphasis)),
@@ -801,7 +802,7 @@ impl FileView {
                         let rich = RichText {
                             id: ("file-line", idx as u64).into(),
                             order: idx as u64,
-                            styled: StyledText::new(text.clone()).with_highlights(marks),
+                            styled: StyledText::new(text.clone()).with_highlights(combine_highlights(marks, hits)),
                             text,
                             code: vec![],
                             links: [].into(),

@@ -1,3 +1,4 @@
+mod actions;
 mod code;
 mod data;
 
@@ -26,6 +27,7 @@ pub struct DemoState {
     pub(crate) templates: HashMap<String, Value>,
     pub(crate) sub_issues: HashMap<(String, u64), Vec<u64>>,
     pub(crate) code: code::DemoCode,
+    pub(crate) actions: actions::DemoActions,
 }
 
 pub(crate) struct IssueData {
@@ -105,6 +107,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
     let (base, query) = rec.path.split_once('?').unwrap_or((&rec.path, ""));
     let segs: Vec<&str> = base.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
 
+    if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
+        return Some(answer);
+    }
     match (rec.method.as_str(), segs.as_slice()) {
         ("GET", ["user"]) => Some((200, user)),
         ("GET", ["notifications"]) => {

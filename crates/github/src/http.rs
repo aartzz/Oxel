@@ -1,12 +1,16 @@
 //! One HTTP client for the REST and GraphQL APIs: conditional requests, rate limits, clear errors.
 
 use std::{
+    io::Read,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use serde::de::DeserializeOwned;
-use ureq::http::{HeaderMap, Method, Request};
+use ureq::{
+    config::RedirectAuthHeaders,
+    http::{HeaderMap, Method, Request, Response},
+};
 
 use crate::{auth::now, session::Session};
 
@@ -39,6 +43,8 @@ pub enum ApiError {
     NotFound,
     #[error("GitHub answered {status}: {message}")]
     Status { status: u16, message: String },
+    #[error("could not write the file: {0}")]
+    Disk(#[source] std::io::Error),
     #[error("GitHub sent something unexpected: {0}")]
     Decode(#[from] serde_json::Error),
     #[error(transparent)]
@@ -134,6 +140,9 @@ pub struct Client {
     read_only: bool,
 }
 
+/// How long a log or a download may take.
+const LONG: Duration = Duration::from_secs(15 * 60);
+
 struct Reply {
     status: u16,
     headers: HeaderMap,
@@ -150,6 +159,9 @@ impl Client {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(30)))
+            // Renamed repositories redirect inside the API and need the token again. Logs and
+            // downloads redirect to storage elsewhere, which must never see it.
+            .redirect_auth_headers(RedirectAuthHeaders::SameHost)
             .user_agent("Oxel")
             .build()
             .into();
@@ -193,6 +205,22 @@ impl Client {
         body: Option<&str>,
         token: &str,
     ) -> Result<Reply, ApiError> {
+        let mut reply = self.open(method, path, accept, etag, body, token, None)?;
+        let body = reply.body_mut().with_config().limit(64 << 20).read_to_string().map_err(offline)?;
+        Ok(Reply { status: reply.status().as_u16(), headers: reply.headers().clone(), body })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        &self,
+        method: &Method,
+        path: &str,
+        accept: &str,
+        etag: Option<&str>,
+        body: Option<&str>,
+        token: &str,
+        patience: Option<Duration>,
+    ) -> Result<Response<ureq::Body>, ApiError> {
         let url = if path.starts_with("http") { path.to_string() } else { format!("{}{path}", self.base) };
         // Never send the token anywhere but GitHub, whatever a response links to.
         if !url.strip_prefix(&*self.base).is_some_and(|rest| rest.starts_with(['/', '?'])) {
@@ -210,19 +238,84 @@ impl Client {
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
-        let offline = |e: ureq::Error| ApiError::Offline(Box::new(e));
-        let mut reply = match body {
+        let reply = match body {
             Some(body) => {
                 let request = request.header("Content-Type", "application/json").body(body.to_string());
                 self.agent.run(request.map_err(|e| offline(e.into()))?)
             }
-            None => self.agent.run(request.body(()).map_err(|e| offline(e.into()))?),
+            None => {
+                let request = request.body(()).map_err(|e| offline(e.into()))?;
+                match patience {
+                    Some(time) => {
+                        self.agent.run(self.agent.configure_request(request).timeout_global(Some(time)).build())
+                    }
+                    None => self.agent.run(request),
+                }
+            }
         }
         .map_err(offline)?;
-        let body = reply.body_mut().with_config().limit(64 << 20).read_to_string().map_err(offline)?;
-        let reply = Reply { status: reply.status().as_u16(), headers: reply.headers().clone(), body };
-        self.note_budget(&reply.headers);
+        self.note_budget(reply.headers());
         Ok(reply)
+    }
+
+    /// Reads a long answer piece by piece. Meant for files, which GitHub keeps on other servers.
+    fn stream(&self, path: &str, mut each: impl FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError> {
+        let mut token = self.session.token()?;
+        let mut reply = self.open(&Method::GET, path, JSON, None, None, &token, Some(LONG))?;
+        if reply.status() == 401 {
+            token = self.session.renew_if_still(&token)?;
+            reply = self.open(&Method::GET, path, JSON, None, None, &token, Some(LONG))?;
+        }
+        let status = reply.status().as_u16();
+        if !(200..300).contains(&status) {
+            let body = reply.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default();
+            return Err(classify(&Reply { status, headers: reply.headers().clone(), body }));
+        }
+        let mut body = reply.into_body().into_with_config().limit(u64::MAX).reader();
+        let mut piece = vec![0; 64 << 10];
+        loop {
+            match body.read(&mut piece).map_err(|e| offline(e.into()))? {
+                0 => return Ok(()),
+                n => each(&piece[..n]).map_err(ApiError::Disk)?,
+            }
+        }
+    }
+
+    /// Text such as a log. Of a very long one only the last `keep` bytes, from the start of a
+    /// line; the second value tells whether something is missing.
+    pub fn tail(&self, path: &str, keep: usize) -> Result<(String, bool), ApiError> {
+        let (mut text, mut cut) = (Vec::new(), false);
+        self.stream(path, |piece| {
+            text.extend_from_slice(piece);
+            if text.len() > keep * 2 {
+                text.drain(..text.len() - keep);
+                cut = true;
+            }
+            Ok(())
+        })?;
+        if text.len() > keep {
+            text.drain(..text.len() - keep);
+            cut = true;
+        }
+        if cut && let Some(end) = text.iter().position(|b| *b == b'\n') {
+            text.drain(..=end);
+        }
+        Ok((String::from_utf8_lossy(&text).into_owned(), cut))
+    }
+
+    /// Saves a file. A download that breaks off leaves nothing behind.
+    pub fn download(&self, path: &str, to: &std::path::Path) -> Result<(), ApiError> {
+        let mut part = to.as_os_str().to_owned();
+        part.push(".part");
+        let part = std::path::PathBuf::from(part);
+        let mut file = std::fs::File::create(&part).map_err(ApiError::Disk)?;
+        let result = self
+            .stream(path, |piece| std::io::Write::write_all(&mut file, piece))
+            .and_then(|()| std::fs::rename(&part, to).map_err(ApiError::Disk));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        result
     }
 
     /// Sends a request, renewing the token once if GitHub says it's no longer good.
@@ -324,6 +417,10 @@ impl Client {
             error => Ok((answer["data"].take(), error)),
         }
     }
+}
+
+fn offline(e: ureq::Error) -> ApiError {
+    ApiError::Offline(Box::new(e))
 }
 
 fn classify(reply: &Reply) -> ApiError {

@@ -169,7 +169,7 @@ fn target(t: &Thread) -> Result<Route, String> {
     match (&*t.kind, t.number) {
         ("PullRequest", Some(number)) => Ok(Route::Pull { repo, number }),
         ("Issue", Some(number)) => Ok(Route::Issue { repo, number }),
-        ("CheckSuite", _) => Err(format!("https://github.com/{repo}/actions")),
+        ("CheckSuite", _) => Ok(Route::Actions { repo, workflow: String::new(), query: runs_like(&t.title) }),
         ("Release", _) => Ok(Route::Releases(repo)),
         ("Discussion", _) => Err(format!("https://github.com/{repo}/discussions")),
         ("RepositoryInvitation", _) => Err(format!("https://github.com/{repo}/invitations")),
@@ -178,6 +178,16 @@ fn target(t: &Thread) -> Result<Route, String> {
         }
         _ => Err(format!("https://github.com/{repo}")),
     }
+}
+
+/// The filter that finds a run by what its notification says, which is all GitHub tells:
+/// "CI workflow run failed for main branch".
+fn runs_like(title: &str) -> String {
+    let branch = title.rsplit_once(" for ").and_then(|(_, rest)| rest.strip_suffix(" branch"));
+    let end = [("failed", "failure"), ("succeeded", "success"), ("cancelled", "cancelled")];
+    let end = end.iter().find(|(word, _)| title.contains(&format!(" workflow run {word}")));
+    let parts = [branch.map(|b| format!("branch:{b}")), end.map(|(_, is)| format!("is:{is}"))];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
 type Id = (u64, String);
@@ -466,7 +476,7 @@ impl InboxView {
             let rule = Rule { name: String::new(), enabled: true, when: when.clone(), then: Then::Mute };
             self.entries.iter().filter(|e| rules::matches(&rule, &e.thread)).count()
         });
-        let button = Button::new("keep-search").label("Save").icon(Octicon::TriangleDown);
+        let button = Button::new("keep-search").label("Save").dropdown_caret(true);
         Some(button.dropdown_menu(move |mut menu, _, _| {
             let (name, query) = (text.clone(), text.clone());
             menu = menu.item(PopupMenuItem::new("Save as a filter").disabled(saved).on_click(move |_, _, cx| {
@@ -1082,5 +1092,21 @@ impl Render for InboxView {
                             }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    #[test]
+    fn notifications_about_runs_lead_to_the_run() {
+        for (title, query) in [
+            ("CI workflow run failed for main branch", "branch:main is:failure"),
+            ("Build for iOS workflow run cancelled for fix/it branch", "branch:fix/it is:cancelled"),
+            ("Something GitHub says later", ""),
+        ] {
+            assert_eq!(super::runs_like(title), query);
+        }
     }
 }

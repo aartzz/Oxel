@@ -128,6 +128,7 @@ pub fn language_color(lang: &str) -> u32 {
 pub enum RepoTab {
     Code,
     Commits,
+    Actions,
     Branches,
     Tags,
     Releases,
@@ -291,6 +292,14 @@ pub fn repo_header(account: u64, repo: &str, info: Option<&Repository>, active: 
                     None,
                     false,
                     Route::Pulls(format!("repo:{repo_str} is:open")),
+                ))
+                .child(tab_btn(
+                    "tab-actions",
+                    Octicon::Play,
+                    "Actions",
+                    None,
+                    active == RepoTab::Actions,
+                    Route::Actions { repo: repo_str.clone(), workflow: String::new(), query: String::new() },
                 ))
                 .child(tab_btn(
                     "tab-commits",

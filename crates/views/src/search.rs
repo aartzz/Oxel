@@ -525,7 +525,7 @@ impl SearchView {
         let view = cx.weak_entity();
         let sort_menu = Button::new("sort-menu")
             .label(format!("Sort: {sort_label}"))
-            .icon(Octicon::TriangleDown)
+            .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 for option in SORTS {
                     let view = view.clone();

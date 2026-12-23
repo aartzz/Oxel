@@ -21,6 +21,8 @@ pub enum Want {
     One(String),
     /// A single REST GET with a specific Accept header and optional byte cap.
     Accept { path: String, accept: String, max_bytes: Option<usize> },
+    /// Text such as a log. Of a very long one only the last `keep` bytes.
+    Tail { path: String, keep: usize },
     /// A GraphQL query under a name, with variables as JSON text.
     Graph { name: String, query: String, variables: String },
 }
@@ -34,6 +36,7 @@ impl Want {
         match self {
             Self::Rest(path) | Self::One(path) => path.clone(),
             Self::Accept { path, accept, .. } => format!("{accept}:{path}"),
+            Self::Tail { path, .. } => format!("text:{path}"),
             Self::Graph { name, variables, .. } => format!("graphql:{name}:{variables}"),
         }
     }
@@ -162,7 +165,7 @@ impl Inner {
         let budgets = client.budgets();
         let key = job.want.key();
         match &job.want {
-            Want::Rest(_) | Want::One(_) | Want::Accept { .. }
+            Want::Rest(_) | Want::One(_) | Want::Accept { .. } | Want::Tail { .. }
                 if job.priority == Priority::Background && !budgets.rest.allows_background() =>
             {
                 Ok(())
@@ -173,6 +176,14 @@ impl Inner {
             Want::Graph { query, variables, .. } => {
                 let data: serde_json::Value = client.graphql(query, serde_json::from_str(variables)?)?;
                 self.store.save_page(job.account, &key, &data.to_string(), None, None).map_err(local)
+            }
+            Want::Tail { path, keep } => {
+                let (mut text, cut) = client.tail(path, *keep)?;
+                if cut {
+                    let note = format!("##[warning]This log is very long. Here are its last {} MB.\n", keep >> 20);
+                    text.insert_str(0, &note);
+                }
+                self.store.save_page(job.account, &key, &text, None, None).map_err(local)
             }
             Want::Accept { path, accept, max_bytes } => {
                 let saved = self.store.page(job.account, &key).map_err(local)?;

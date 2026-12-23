@@ -11,9 +11,9 @@ use ui::{
     color, octicon,
 };
 use views::{
-    AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
-    InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ReleasesPage, Route, SearchView,
-    SettingsChanged, SettingsPage, SignInView, SignedIn, TagsPage, ThreadPage, avatar, hub,
+    ActionsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage,
+    ComparePage, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ReleasesPage, Route, RunPage,
+    SearchView, SettingsChanged, SettingsPage, SignInView, SignedIn, TagsPage, ThreadPage, avatar, hub,
 };
 
 use crate::palette::{Palette, PaletteEvent};
@@ -333,6 +333,13 @@ impl Workspace {
             }
             Route::CodeSearch { repo, query } => {
                 wrap(cx.new(|cx| CodeSearchPage::new(place.account, repo.clone(), query.clone(), window, cx)), cx)
+            }
+            Route::Actions { repo, workflow, query } => {
+                let (repo, workflow, query) = (repo.clone(), workflow.clone(), query.clone());
+                wrap(cx.new(|cx| ActionsPage::new(place.account, repo, workflow, query, window, cx)), cx)
+            }
+            Route::Run { repo, id, attempt, job } => {
+                wrap(cx.new(|cx| RunPage::new(place.account, repo.clone(), *id, *attempt, *job, window, cx)), cx)
             }
             Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
             Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),

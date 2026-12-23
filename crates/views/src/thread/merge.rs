@@ -269,10 +269,8 @@ impl ThreadPage {
             .label(label)
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.open_merge_form(window, cx)));
-        let pick = Button::new("merge-method")
-            .icon(Octicon::TriangleDown)
-            .tooltip("Choose how to merge")
-            .dropdown_menu(move |mut menu, _, _| {
+        let pick = Button::new("merge-method").dropdown_caret(true).tooltip("Choose how to merge").dropdown_menu(
+            move |mut menu, _, _| {
                 for &method in &methods {
                     let view = view.clone();
                     let item = PopupMenuItem::new(method_name(method)).checked(method == chosen);
@@ -284,7 +282,8 @@ impl ThreadPage {
                     }));
                 }
                 menu
-            });
+            },
+        );
         let pull = extra.id.clone();
         let auto = match &extra.auto_merge_request {
             Some(_) if extra.viewer_can_disable_auto_merge => {

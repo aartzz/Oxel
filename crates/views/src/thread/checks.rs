@@ -20,16 +20,10 @@ pub(super) fn outcome_icon(outcome: Outcome, p: &Palette) -> (Octicon, u32) {
     }
 }
 
-/// How long it took, such as "3 min 5 s".
 fn took(check: &Check) -> Option<String> {
     let from = time::parse(check.started_at.as_deref()?)?;
     let to = check.completed_at.as_deref().and_then(time::parse).unwrap_or_else(time::now);
-    let seconds = (to - from).max(0);
-    Some(match seconds {
-        0..60 => format!("{seconds} s"),
-        60..3600 => format!("{} min {} s", seconds / 60, seconds % 60),
-        _ => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
-    })
+    Some(time::took(to - from))
 }
 
 /// Such as "1 failing, 3 successful".

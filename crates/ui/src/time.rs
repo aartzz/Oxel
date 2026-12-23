@@ -59,6 +59,16 @@ pub fn ago_unix(then: i64, now: i64) -> String {
     }
 }
 
+/// "2m 5s", as GitHub writes how long something took.
+pub fn took(seconds: i64) -> String {
+    match seconds.max(0) {
+        s @ 0..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m {}s", s / 60, s % 60),
+        s @ 3600..86_400 => format!("{}h {}m {}s", s / 3600, s % 3600 / 60, s % 60),
+        s => format!("{}d {}h {}m", s / 86_400, s % 86_400 / 3600, s % 3600 / 60),
+    }
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }

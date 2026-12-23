@@ -1,0 +1,195 @@
+//! Tests for GitHub Actions: logs from other servers, downloads, and starting things once.
+
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::Arc,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use github::{
+    actions::{WorkflowRun, Workflows},
+    auth::{Tokens, now},
+    models::User,
+    vault::{MemoryVault, Vault},
+};
+use serde_json::json;
+use store::{OutboxState, Store};
+use sync::{
+    Action, Config, Engine, Priority, Want,
+    actions::{self, RunChange},
+};
+use testkit::FakeGitHub;
+
+struct World {
+    github: FakeGitHub,
+    store: Arc<Store>,
+    engine: Engine,
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let github = FakeGitHub::start();
+        let vault = Arc::new(MemoryVault::default());
+        let access = github.add_user(1, "ana");
+        let tokens = Tokens { access, refresh: None, expires_at: Some(now() + 9999), scopes: String::new() };
+        vault.save(1, &tokens).unwrap();
+        github.set("/notifications", json!([]));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("oxel.db")).unwrap());
+        store.save_account(&User { id: 1, login: "ana".into(), ..Default::default() }).unwrap();
+        let mut config = Config::new(dir.path().into());
+        config.web = github.url();
+        config.api = github.url();
+        let engine = Engine::start(store.clone(), vault, config);
+        Self { github, store, engine, dir }
+    }
+
+    fn text(&self, want: &Want) -> String {
+        until("the text", || self.store.page(1, &want.key()).unwrap().is_some());
+        self.store.page(1, &want.key()).unwrap().unwrap().body
+    }
+
+    fn load(&self, want: Want) {
+        let key = want.key();
+        self.engine.want(1, want, Priority::Now, 0);
+        until("a page", || self.store.page(1, &key).unwrap().is_some());
+    }
+
+    fn count(&self, method: &str, path: &str) -> usize {
+        self.github.requests().iter().filter(|r| r.method == method && r.path == path).count()
+    }
+
+    fn act(&self, change: RunChange) {
+        self.engine.act(1, Action::Run { repo: "o/r".into(), change }).unwrap();
+    }
+
+    fn run_status(&self) -> String {
+        self.store.page_as::<WorkflowRun>(1, &actions::run("o/r", 7, None).key()).unwrap().unwrap().status
+    }
+}
+
+#[track_caller]
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(8), "waited too long for: {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The kind of server GitHub keeps files on. Answers once, and returns what it was sent.
+fn storage(body: Vec<u8>) -> (String, JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://localhost:{}/blob", listener.local_addr().unwrap().port());
+    let served = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (mut seen, mut piece) = (Vec::new(), [0; 1024]);
+        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut piece).unwrap();
+            seen.extend_from_slice(&piece[..n]);
+        }
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        stream.write_all(head.as_bytes()).unwrap();
+        let _ = stream.write_all(&body);
+        String::from_utf8_lossy(&seen).to_lowercase()
+    });
+    (url, served)
+}
+
+#[test]
+fn logs_come_from_elsewhere_without_the_token() {
+    let world = World::new();
+    let (url, served) = storage(b"one\ntwo \xff\n".to_vec());
+    world.github.fail_next("GET", "/repos/o/r/actions/jobs/5/logs", 302, &[("Location", &url)], json!({}));
+    let want = actions::log("o/r", 5);
+    world.engine.want(1, want.clone(), Priority::Now, 0);
+    assert_eq!(world.text(&want), "one\ntwo \u{fffd}\n");
+    let request = served.join().unwrap();
+    assert!(request.starts_with("get /blob") && !request.contains("authorization") && !request.contains("fake-access"));
+}
+
+#[test]
+fn a_very_long_log_keeps_its_end() {
+    let world = World::new();
+    let lines: String = (0..50_000).map(|n| format!("line {n}\n")).collect();
+    let (url, served) = storage(lines.into_bytes());
+    world.github.fail_next("GET", "/long", 302, &[("Location", &url)], json!({}));
+    let want = Want::Tail { path: "/long".into(), keep: 1000 };
+    world.engine.want(1, want.clone(), Priority::Now, 0);
+    let text = world.text(&want);
+    served.join().unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert!(lines[0].starts_with("##[warning]"));
+    assert!(lines[1].starts_with("line ") && text.len() < 1200);
+    assert_eq!(*lines.last().unwrap(), "line 49999");
+}
+
+#[test]
+fn an_artifact_is_saved_whole_or_not_at_all() {
+    let world = World::new();
+    let to = world.dir.path().join("app.zip");
+    let (url, served) = storage(vec![7; 300_000]);
+    world.github.fail_next("GET", "/repos/o/r/actions/artifacts/9/zip", 302, &[("Location", &url)], json!({}));
+    let saved = world.engine.download_artifact(1, "o/r", 9, to.clone()).recv_blocking().unwrap();
+    assert_eq!(saved, Ok(to.clone()));
+    assert_eq!(std::fs::read(&to).unwrap(), vec![7; 300_000]);
+    assert!(!served.join().unwrap().contains("authorization"));
+
+    let gone = world.dir.path().join("gone.zip");
+    assert!(world.engine.download_artifact(1, "o/r", 10, gone.clone()).recv_blocking().unwrap().is_err());
+    assert!(!gone.exists() && !world.dir.path().join("gone.zip.part").exists());
+}
+
+#[test]
+fn a_rerun_shows_at_once_and_is_sent_once() {
+    let world = World::new();
+    let path = "/repos/o/r/actions/runs/7";
+    world.github.set(path, json!({ "id": 7, "status": "completed", "conclusion": "failure" }));
+    world.load(actions::run("o/r", 7, None));
+    // The server broke while answering: nobody knows whether the run started.
+    world.github.fail_next("POST", &format!("{path}/rerun-failed-jobs"), 502, &[], json!({}));
+    world.act(RunChange::Rerun { run: 7, failed_only: true, debug: false });
+    assert_eq!(world.run_status(), "queued");
+    until("the change to be given up", || {
+        world.store.outbox(Some(1)).unwrap().iter().any(|e| e.state == OutboxState::Failed)
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(world.count("POST", &format!("{path}/rerun-failed-jobs")), 1);
+}
+
+#[test]
+fn a_refused_rerun_shows_the_old_state_again() {
+    let world = World::new();
+    let path = "/repos/o/r/actions/runs/7";
+    world.github.set(path, json!({ "id": 7, "status": "completed", "conclusion": "failure" }));
+    world.load(actions::run("o/r", 7, None));
+    world.github.fail_next("POST", &format!("{path}/rerun"), 403, &[], json!({ "message": "This run is too old" }));
+    world.act(RunChange::Rerun { run: 7, failed_only: false, debug: true });
+    until("the old state", || world.run_status() == "completed");
+    let failed = &world.store.outbox(Some(1)).unwrap()[0];
+    assert!(failed.error.as_deref().is_some_and(|e| e.contains("too old")));
+    let sent = world.github.requests().into_iter().find(|r| r.method == "POST").unwrap();
+    assert!(sent.body.contains("\"enable_debug_logging\":true"));
+}
+
+#[test]
+fn starting_and_switching_off_a_workflow() {
+    let world = World::new();
+    let list = json!({ "workflows": [{ "id": 1, "path": ".github/workflows/ci.yml", "state": "active" }] });
+    world.github.set("/repos/o/r/actions/workflows?per_page=100", list);
+    world.load(actions::workflows("o/r"));
+    world.github.on_write("POST", "/repos/o/r/actions/workflows/ci.yml/dispatches", 204, json!({}));
+    world.github.on_write("PUT", "/repos/o/r/actions/workflows/ci.yml/disable", 204, json!({}));
+    let inputs = [("level".to_string(), "high".to_string())].into();
+    world.act(RunChange::Start { workflow: "ci.yml".into(), branch: "main".into(), inputs });
+    world.act(RunChange::Enable { workflow: "ci.yml".into(), on: false });
+    let saved: Workflows = world.store.page_as(1, &actions::workflows("o/r").key()).unwrap().unwrap();
+    assert!(saved.workflows[0].is_disabled());
+    until("both to be sent", || world.store.outbox(Some(1)).unwrap().is_empty());
+    let start = world.github.requests().into_iter().find(|r| r.path.ends_with("/dispatches")).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&start.body).unwrap();
+    assert_eq!(body, json!({ "ref": "main", "inputs": { "level": "high" } }));
+}

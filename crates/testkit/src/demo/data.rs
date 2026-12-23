@@ -174,6 +174,7 @@ pub fn build_state() -> DemoState {
         templates,
         sub_issues,
         code: super::code::build_code(),
+        actions: super::actions::build_actions(),
     }
 }
 
@@ -589,25 +590,25 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
             {
                 "id": 5001, "name": "cargo test (macos)", "status": "completed", "conclusion": "success",
                 "started_at": mins_ago(25), "completed_at": mins_ago(21),
-                "html_url": "https://github.com/acme/rocket/runs/5001", "details_url": null,
+                "html_url": "https://github.com/acme/rocket/actions/runs/9001/job/5001", "details_url": null,
                 "app": app_ci, "output": {"title": "All 118 tests passed", "summary": "0 failed"},
             },
             {
                 "id": 5002, "name": "cargo clippy", "status": "completed", "conclusion": "success",
                 "started_at": mins_ago(25), "completed_at": mins_ago(23),
-                "html_url": "https://github.com/acme/rocket/runs/5002", "details_url": null,
+                "html_url": "https://github.com/acme/rocket/actions/runs/9001/job/5002", "details_url": null,
                 "app": app_ci, "output": {"title": "No warnings", "summary": ""},
             },
             {
                 "id": 5003, "name": "integration / thruster-sim", "status": "completed", "conclusion": "failure",
                 "started_at": mins_ago(24), "completed_at": mins_ago(19),
-                "html_url": "https://github.com/acme/rocket/runs/5003", "details_url": null,
+                "html_url": "https://github.com/acme/rocket/actions/runs/9001/job/5003", "details_url": null,
                 "app": app_ci, "output": {"title": "2 assertions failed in burn_loop_backoff", "summary": "Expected <= 0.02"},
             },
             {
                 "id": 5004, "name": "build / release-universal", "status": "in_progress", "conclusion": null,
                 "started_at": mins_ago(4), "completed_at": null,
-                "html_url": "https://github.com/acme/rocket/runs/5004", "details_url": null,
+                "html_url": "https://github.com/acme/rocket/actions/runs/9001/job/5004", "details_url": null,
                 "app": app_ci, "output": {"title": null, "summary": null},
             },
             {
@@ -1164,7 +1165,7 @@ fn notifications_user_1(repos: &HashMap<String, Value>) -> (Vec<Value>, HashMap<
             "acme/rocket",
             "CheckSuite",
             None,
-            "CI workflow run failed for main",
+            "CI workflow run failed for main branch",
             "ci_activity",
             true,
             4 * 3600,

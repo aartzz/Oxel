@@ -1,0 +1,1006 @@
+//! The Actions tab of a repository: its workflows, their runs, and a form to start one.
+
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
+
+use github::{
+    actions::{
+        Environments, Input as Asked, InputKind, Workflow, WorkflowRun, WorkflowRuns, Workflows, dispatch_inputs,
+    },
+    editing::Branch,
+    models::Repository,
+};
+use gpui_kit::{prelude::*, *};
+use store::{Change, OutboxEntry};
+use sync::{
+    Action, Priority, Want,
+    actions::{self as wants, RUNS_PER_PAGE, RunChange},
+    code, editing,
+};
+use ui::{
+    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, Octicon,
+    PopupMenuItem, Scrollbar, Sizable, Spinner, Switch, color, octicon, time,
+};
+
+use super::{Find, Leave, Next, OpenRun, Previous, Refresh, filter, later, look, refusals, refused, seconds};
+use crate::{
+    Page, Route,
+    bits::{hstack, strong, tag, vstack},
+    code::{RepoTab, repo_header, short_sha, state_box},
+    hub,
+    picker::{Picker, PickerEvent, PickerItem, PickerVisual},
+};
+
+const EVENTS: [&str; 7] =
+    ["push", "pull_request", "schedule", "workflow_dispatch", "release", "workflow_run", "merge_group"];
+
+const STATES: [(&str, &str); 8] = [
+    ("success", "Success"),
+    ("failure", "Failure"),
+    ("cancelled", "Cancelled"),
+    ("in_progress", "In progress"),
+    ("queued", "Queued"),
+    ("waiting", "Waiting"),
+    ("action_required", "Needs approval"),
+    ("timed_out", "Timed out"),
+];
+
+enum Value {
+    Text(Entity<InputState>),
+    Switch(bool),
+    Choice(String),
+}
+
+struct Field {
+    asked: Asked,
+    value: Value,
+}
+
+/// The "Run workflow" form.
+struct Form {
+    branch: String,
+    /// `None` while the workflow file is on its way.
+    fields: Option<Result<Vec<Field>, String>>,
+    missing: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Picking {
+    Filter,
+    Form,
+}
+
+pub struct ActionsPage {
+    account: u64,
+    repo: String,
+    workflow: String,
+    query: String,
+    page: u64,
+    keys: HashSet<String>,
+    repo_info: Option<Repository>,
+    workflows: Vec<Workflow>,
+    runs: Vec<WorkflowRun>,
+    total: u64,
+    /// The runs that are listed: without those the typed words rule out.
+    shown: Vec<usize>,
+    selected: Option<u64>,
+    list: ListState,
+    input: Entity<InputState>,
+    /// Whether the open workflow can be started by hand.
+    by_hand: bool,
+    form: Option<Form>,
+    picker: Option<(Picking, Entity<Picker>)>,
+    refused: Vec<(OutboxEntry, RunChange)>,
+    tick: Option<Task<()>>,
+    asked: Instant,
+    /// A run was just started, so look often until it shows up.
+    eager_until: Option<Instant>,
+    focus: FocusHandle,
+}
+
+/// Why a run started, in GitHub's words.
+pub(super) fn cause(run: &WorkflowRun) -> String {
+    let who = run.actor.as_ref().map(|a| a.login.as_str()).unwrap_or("someone");
+    match run.event.as_str() {
+        "push" => format!("Commit {} pushed by {who}", short_sha(&run.head_sha)),
+        "pull_request" | "pull_request_target" => match run.pull_requests.first() {
+            Some(pull) => format!("Pull request #{} by {who}", pull.number),
+            None => format!("Pull request by {who}"),
+        },
+        "schedule" => "Scheduled".into(),
+        "workflow_dispatch" => format!("Manually run by {who}"),
+        other => {
+            let event = other.replace('_', " ");
+            let first = event.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            format!("{first}{} by {who}", event.get(1..).unwrap_or_default())
+        }
+    }
+}
+
+impl ActionsPage {
+    pub fn new(
+        account: u64,
+        repo: String,
+        workflow: String,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hub = hub(cx).clone();
+        cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
+            Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
+                this.reload(cx);
+                this.fill_form(window, cx);
+            }
+            Change::Outbox(account) if *account == this.account => this.reload(cx),
+            _ => {}
+        })
+        .detach();
+        let typed = query.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter workflow runs").default_value(typed));
+        cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let query = input.read(cx).value().trim().to_string();
+                this.go(this.workflow.clone(), query, window, cx);
+                this.focus.clone().focus(window, cx);
+            }
+        })
+        .detach();
+        let mut this = Self {
+            account,
+            repo,
+            workflow,
+            query,
+            page: 1,
+            keys: HashSet::new(),
+            repo_info: None,
+            workflows: vec![],
+            runs: vec![],
+            total: 0,
+            shown: vec![],
+            selected: None,
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            input,
+            by_hand: false,
+            form: None,
+            picker: None,
+            refused: vec![],
+            tick: None,
+            asked: Instant::now(),
+            eager_until: None,
+            focus: cx.focus_handle(),
+        };
+        this.reload(cx);
+        this.ask(15, cx);
+        this
+    }
+
+    fn want(&mut self, want: Want, max_age: u64, cx: &App) {
+        self.keys.insert(want.key());
+        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+    }
+
+    fn runs_want(&self, cx: &App) -> (Want, String) {
+        let me = hub(cx).read(cx).account(self.account).map(|a| a.login.clone()).unwrap_or_default();
+        let (filter, words) = filter::parse(&self.query, &self.workflow, &me);
+        (wants::runs(&self.repo, &filter, self.page), words)
+    }
+
+    /// The workflow file of the open workflow, as it is on a branch.
+    fn file_want(&self, branch: &str) -> Option<Want> {
+        let path = &self.current()?.path;
+        path.starts_with(".github/").then(|| code::blob_raw(&self.repo, branch, path))
+    }
+
+    fn ask(&mut self, max_age: u64, cx: &App) {
+        self.asked = Instant::now();
+        self.want(code::repository(&self.repo), 60, cx);
+        self.want(wants::workflows(&self.repo), max_age.max(60), cx);
+        let runs = self.runs_want(cx).0;
+        self.want(runs, max_age, cx);
+        if let Some(file) = self.file_want("") {
+            self.want(file, 300, cx);
+        }
+    }
+
+    fn current(&self) -> Option<&Workflow> {
+        self.workflows.iter().find(|w| w.file() == self.workflow)
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let store = hub(cx).read(cx).store.clone();
+        self.repo_info = store.page_as(self.account, &code::repository(&self.repo).key()).ok().flatten();
+        let saved = store.page_as::<Workflows>(self.account, &wants::workflows(&self.repo).key());
+        let had = self.current().is_some();
+        self.workflows = saved.ok().flatten().unwrap_or_default().workflows;
+        self.workflows.retain(|w| w.state != "deleted");
+        if !had && let Some(file) = self.file_want("") {
+            self.want(file, 300, cx);
+        }
+        self.by_hand = self
+            .file_want("")
+            .and_then(|want| store.page(self.account, &want.key()).ok().flatten())
+            .and_then(|page| serde_saphyr::from_str(&page.body).ok())
+            .is_some_and(|file| dispatch_inputs(&file).is_some());
+
+        let (want, words) = self.runs_want(cx);
+        let answer = store.page_as::<WorkflowRuns>(self.account, &want.key()).ok().flatten().unwrap_or_default();
+        if self.eager_until.is_some() && answer.workflow_runs.first().map(|r| r.id) > self.runs.first().map(|r| r.id) {
+            self.eager_until = None;
+        }
+        (self.runs, self.total) = (answer.workflow_runs, answer.total_count);
+        let words = words.to_lowercase();
+        let has = |run: &WorkflowRun| {
+            words
+                .split_whitespace()
+                .all(|w| run.display_title.to_lowercase().contains(w) || run.name.to_lowercase().contains(w))
+        };
+        self.shown = (0..self.runs.len()).filter(|&i| has(&self.runs[i])).collect();
+        // Rows are all the same height, so the place in the list can stay.
+        let rows = self.shown.len() + usize::from(self.has_pager());
+        if self.list.item_count() != rows {
+            self.list.splice(0..self.list.item_count(), rows);
+        }
+        let changes_workflows = |c: &RunChange| matches!(c, RunChange::Start { .. } | RunChange::Enable { .. });
+        self.refused = refused(&store, self.account, &self.repo, changes_workflows);
+        cx.notify();
+    }
+
+    fn has_pager(&self) -> bool {
+        self.page > 1 || self.total > RUNS_PER_PAGE as u64
+    }
+
+    fn go(&mut self, workflow: String, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.set_value(query.clone(), window, cx));
+        if self.workflow == workflow && self.query == query {
+            return;
+        }
+        (self.workflow, self.query, self.page) = (workflow, query, 1);
+        (self.form, self.selected, self.eager_until) = (None, None, None);
+        self.reload(cx);
+        self.list.scroll_to(ListOffset::default());
+        self.ask(15, cx);
+    }
+
+    fn set_filter(&mut self, name: &str, value: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(self.workflow.clone(), filter::with(&self.query, name, value), window, cx);
+    }
+
+    fn set_page(&mut self, page: u64, cx: &mut Context<Self>) {
+        self.page = page.max(1);
+        self.selected = None;
+        self.reload(cx);
+        self.list.scroll_to(ListOffset::default());
+        self.ask(15, cx);
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(last) = self.shown.len().checked_sub(1) else { return };
+        let now = self.selected.and_then(|id| self.shown.iter().position(|&i| self.runs[i].id == id));
+        let next = now.map_or(0, |i| i.saturating_add_signed(by).min(last));
+        self.selected = Some(self.runs[self.shown[next]].id);
+        self.list.scroll_to_reveal_item(next);
+        cx.notify();
+    }
+
+    fn open(&self, id: u64, background: bool, cx: &mut App) {
+        let route = Route::Run { repo: self.repo.clone(), id, attempt: None, job: None };
+        let account = self.account;
+        hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
+    }
+
+    fn can_write(&self) -> bool {
+        self.repo_info.as_ref().is_some_and(|r| r.permissions.push && !r.archived)
+    }
+
+    /// Looks again now and then while the page is on screen, often if something is going on.
+    fn keep_fresh(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.tick.is_some() {
+            return;
+        }
+        let eager = self.eager_until.is_some_and(|t| Instant::now() < t);
+        let busy = self.runs.iter().any(|r| !r.is_done());
+        let wait = match (window.is_window_active(), eager, busy) {
+            (_, true, _) => 3,
+            (true, _, true) => 10,
+            (_, _, true) => 30,
+            _ => 60,
+        };
+        self.tick = Some(later(Duration::from_secs(wait), cx, |this, cx| {
+            this.tick = None;
+            this.ask(2, cx);
+            cx.notify();
+        }));
+    }
+
+    // Starting a workflow
+
+    fn toggle_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.take().is_none() {
+            let branch = self.repo_info.as_ref().map(|r| r.default_branch.clone()).unwrap_or_default();
+            self.form = Some(Form { branch, fields: None, missing: None });
+            self.ask_file(cx);
+            self.want(wants::environments(&self.repo), 300, cx);
+            self.fill_form(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn ask_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(want) = self.form.as_ref().and_then(|f| self.file_want(&f.branch)) {
+            self.want(want, 60, cx);
+        }
+    }
+
+    /// Makes the form's fields from the workflow file. What was typed already stays.
+    fn fill_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(branch) = self.form.as_ref().map(|f| f.branch.clone()) else { return };
+        let Some(want) = self.file_want(&branch) else { return };
+        let (store, engine) = {
+            let hub = hub(cx).read(cx);
+            (hub.store.clone(), hub.engine.clone())
+        };
+        let environments = store.page_as::<Environments>(self.account, &wants::environments(&self.repo).key());
+        let environments: Vec<String> =
+            environments.ok().flatten().unwrap_or_default().environments.into_iter().map(|e| e.name).collect();
+        let asked = match store.page(self.account, &want.key()).ok().flatten() {
+            Some(page) => match serde_saphyr::from_str::<serde_json::Value>(&page.body) {
+                Ok(file) => dispatch_inputs(&file)
+                    .ok_or_else(|| format!("On {branch}, this workflow can't be started by hand.")),
+                Err(_) => Err("Oxel can't read this workflow file.".into()),
+            },
+            None => match engine.page_state(self.account, &want.key()).error {
+                Some(_) => Err(format!("This workflow doesn't exist on {branch}.")),
+                None => return,
+            },
+        };
+        let Some(form) = &mut self.form else { return };
+        let old = match form.fields.take() {
+            Some(Ok(fields)) => fields,
+            _ => vec![],
+        };
+        let mut old: Vec<Option<Field>> = old.into_iter().map(Some).collect();
+        form.fields = Some(asked.map(|asked| {
+            let field = |mut asked: Asked| {
+                if asked.kind == InputKind::Environment && !environments.is_empty() {
+                    asked.kind = InputKind::Choice(environments.clone());
+                    if asked.default.is_empty() {
+                        asked.default = environments[0].clone();
+                    }
+                }
+                if let Some(same) = old.iter_mut().find(|f| f.as_ref().is_some_and(|f| f.asked == asked)) {
+                    return same.take().expect("just found");
+                }
+                let value = match &asked.kind {
+                    InputKind::Switch => Value::Switch(asked.default == "true"),
+                    InputKind::Choice(_) => Value::Choice(asked.default.clone()),
+                    InputKind::Text | InputKind::Number | InputKind::Environment => {
+                        let text = asked.default.clone();
+                        Value::Text(cx.new(|cx| InputState::new(window, cx).default_value(text)))
+                    }
+                };
+                Field { asked, value }
+            };
+            asked.into_iter().map(field).collect()
+        }));
+        cx.notify();
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else { return };
+        let Some(Ok(fields)) = &form.fields else { return };
+        let mut inputs = std::collections::BTreeMap::new();
+        form.missing = None;
+        for field in fields {
+            let value = match &field.value {
+                Value::Text(input) => input.read(cx).value().trim().to_string(),
+                Value::Switch(on) => on.to_string(),
+                Value::Choice(choice) => choice.clone(),
+            };
+            let name = &field.asked.name;
+            if value.is_empty() {
+                if field.asked.required {
+                    form.missing = Some(format!("{name} is required."));
+                    cx.notify();
+                    return;
+                }
+                continue;
+            }
+            if field.asked.kind == InputKind::Number && value.parse::<f64>().is_err() {
+                form.missing = Some(format!("{name} has to be a number."));
+                cx.notify();
+                return;
+            }
+            inputs.insert(name.clone(), value);
+        }
+        let change = RunChange::Start { workflow: self.workflow.clone(), branch: form.branch.clone(), inputs };
+        self.form = None;
+        self.eager_until = Some(Instant::now() + Duration::from_secs(45));
+        self.tick = None;
+        self.change(change, cx);
+    }
+
+    fn change(&mut self, change: RunChange, cx: &mut Context<Self>) {
+        let _ = hub(cx).read(cx).engine.act(self.account, Action::Run { repo: self.repo.clone(), change });
+        self.reload(cx);
+    }
+
+    fn pick_branch(&mut self, picking: Picking, window: &mut Window, cx: &mut Context<Self>) {
+        let want = editing::branches(&self.repo);
+        let key = want.key();
+        self.want(want, 300, cx);
+        let hub = hub(cx).clone();
+        let account = self.account;
+        let items = move |cx: &App| {
+            let saved = hub.read(cx).store.list::<Branch>(account, &key).ok().flatten();
+            let item = |b: Branch| PickerItem {
+                id: b.name.clone(),
+                title: b.name,
+                detail: None,
+                visual: PickerVisual::Icon(Octicon::GitBranch),
+            };
+            saved.map(|list| list.into_iter().map(item).collect::<Vec<_>>())
+        };
+        let now = match picking {
+            Picking::Filter => filter::value(&self.query, "branch"),
+            Picking::Form => self.form.as_ref().map(|f| f.branch.clone()),
+        };
+        let loaded = items(cx);
+        let loading = loaded.is_none();
+        let picker = cx.new(|cx| {
+            let chosen = now.into_iter().collect();
+            Picker::new("Branch", "Find a branch", false, loaded.unwrap_or_default(), chosen, window, cx)
+                .with_loading(loading)
+        });
+        cx.subscribe(&crate::hub(cx).clone(), {
+            let picker = picker.downgrade();
+            move |_, _, change: &Change, cx| {
+                if matches!(change, Change::Page(..))
+                    && let (Some(picker), Some(list)) = (picker.upgrade(), items(cx))
+                {
+                    picker.update(cx, |picker, cx| picker.set_items(list, false, cx));
+                }
+            }
+        })
+        .detach();
+        cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| {
+            this.picker = None;
+            this.focus.clone().focus(window, cx);
+            if let PickerEvent::Close(chosen) = event {
+                match (picking, chosen.first()) {
+                    (Picking::Filter, branch) => this.set_filter("branch", branch.map(String::as_str), window, cx),
+                    (Picking::Form, Some(branch)) => {
+                        if let Some(form) = this.form.as_mut().filter(|f| f.branch != *branch) {
+                            form.branch = branch.clone();
+                            form.fields = None;
+                            this.ask_file(cx);
+                            this.fill_form(window, cx);
+                        }
+                    }
+                    (Picking::Form, None) => {}
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.picker = Some((picking, picker));
+        cx.notify();
+    }
+
+    // Drawing
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let entry = |id: ElementId, file: String, name: String, disabled: bool, cx: &mut Context<Self>| {
+            let active = self.workflow == file;
+            hstack(6.)
+                .id(id)
+                .role(Role::Link)
+                .aria_label(name.clone())
+                .aria_selected(active)
+                .h(px(32.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .when(active, |d| d.bg(color(p.control_transparent_bg_selected)).font_weight(FontWeight::SEMIBOLD))
+                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let query = this.query.clone();
+                    this.go(file.clone(), query, window, cx);
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .when(disabled, |d| d.child(tag("Off", p.fg_muted, p.border_default)))
+        };
+        let all = entry("all-workflows".into(), String::new(), "All workflows".into(), false, cx);
+        let each: Vec<_> = self
+            .workflows
+            .iter()
+            .enumerate()
+            .map(|(i, w)| entry(("workflow", i).into(), w.file().into(), w.name.clone(), w.is_disabled(), cx))
+            .collect();
+        div()
+            .id("workflows")
+            .flex_none()
+            .w(px(230.))
+            .h_full()
+            .overflow_y_scroll()
+            .p(px(12.))
+            .border_r_1()
+            .border_color(color(p.border_default))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(div().px(px(10.)).pb(px(6.)).font_weight(FontWeight::SEMIBOLD).child("Actions"))
+            .child(all)
+            .children(each)
+    }
+
+    fn filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let menu = |id: &'static str, label: &str, name: &'static str, options: Vec<(String, String)>| {
+            let current = filter::value(&self.query, name);
+            let shown = current.as_ref().and_then(|v| options.iter().find(|(id, _)| id == v)).map(|(_, l)| l.clone());
+            let view = cx.weak_entity();
+            Button::new(id)
+                .small()
+                .ghost()
+                .label(match shown.or(current.clone()) {
+                    Some(value) => format!("{label}: {value}"),
+                    None => label.to_string(),
+                })
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    let pick = |value: Option<String>| {
+                        let view = view.clone();
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = view.update(cx, |this, cx| this.set_filter(name, value.as_deref(), window, cx));
+                        }
+                    };
+                    menu = menu.item(PopupMenuItem::new("Any").checked(current.is_none()).on_click(pick(None)));
+                    for (id, label) in &options {
+                        let on = current.as_ref() == Some(id);
+                        menu =
+                            menu.item(PopupMenuItem::new(label.clone()).checked(on).on_click(pick(Some(id.clone()))));
+                    }
+                    menu
+                })
+        };
+        let mut people: Vec<String> =
+            self.runs.iter().filter_map(|r| r.actor.as_ref()).map(|a| a.login.clone()).collect();
+        people.sort();
+        people.dedup();
+        let same = |list: Vec<String>| list.into_iter().map(|v| (v.clone(), v)).collect::<Vec<_>>();
+        let states = STATES.iter().map(|(id, label)| ((*id).to_string(), (*label).to_string())).collect();
+        let branch = filter::value(&self.query, "branch");
+        let count = if self.total == 1 { "1 workflow run".into() } else { format!("{} workflow runs", self.total) };
+        hstack(4.)
+            .flex_none()
+            .h(px(44.))
+            .px(px(16.))
+            .bg(color(p.bg_muted))
+            .border_t_1()
+            .border_b_1()
+            .border_color(color(p.border_default))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(count))
+            .child(div().flex_1())
+            .child(menu("filter-event", "Event", "event", same(EVENTS.map(String::from).to_vec())))
+            .child(menu("filter-status", "Status", "is", states))
+            .child(
+                Button::new("filter-branch")
+                    .small()
+                    .ghost()
+                    .label(branch.map_or("Branch".into(), |b| format!("Branch: {b}")))
+                    .dropdown_caret(true)
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_branch(Picking::Filter, window, cx))),
+            )
+            .child(menu("filter-actor", "Actor", "actor", same(people)))
+    }
+
+    fn head(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let current = self.current().cloned();
+        let writable = self.can_write();
+        let title = current.as_ref().map_or("All workflows".to_string(), |w| w.name.clone());
+        let file = current.as_ref().map(|w| {
+            let route = Route::Code { repo: self.repo.clone(), rev: String::new(), path: w.path.clone() };
+            let account = self.account;
+            div()
+                .id("workflow-file")
+                .role(Role::Link)
+                .aria_label("Open the workflow file")
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(color(p.fg_link))
+                .hover(|s| s.underline())
+                .on_click(move |e, _, cx| {
+                    let route = route.clone();
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                })
+                .child(w.file().to_string())
+        });
+        let switch = current.as_ref().filter(|_| writable).map(|w| {
+            let (view, on, file) = (cx.weak_entity(), !w.is_disabled(), w.file().to_string());
+            Button::new("workflow-more")
+                .small()
+                .ghost()
+                .icon(Octicon::KebabHorizontal)
+                .accessibility_label("Workflow actions")
+                .dropdown_menu(move |menu, _, _| {
+                    let (view, workflow) = (view.clone(), file.clone());
+                    let label = if on { "Disable workflow" } else { "Enable workflow" };
+                    menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        let change = RunChange::Enable { workflow: workflow.clone(), on: !on };
+                        let _ = view.update(cx, |this, cx| this.change(change, cx));
+                    }))
+                })
+        });
+        let off = current.as_ref().is_some_and(Workflow::is_disabled);
+        let search = div().w(px(300.)).flex_shrink(1.).min_w(px(140.)).child(
+            Input::new(&self.input)
+                .small()
+                .prefix(octicon(Octicon::Search, p.fg_muted))
+                .aria_label("Filter workflow runs")
+                .cleanable(true),
+        );
+        let started_by_hand = self.by_hand && !off && writable;
+        vstack(10.)
+            .flex_none()
+            .px(px(16.))
+            .py(px(12.))
+            .child(
+                hstack(10.)
+                    .child(div().flex_none().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .children(file)
+                    .child(div().flex_1())
+                    .child(search)
+                    .children(switch),
+            )
+            .children(refusals(&self.refused, cx))
+            .when(off, |d| {
+                d.child(
+                    hstack(10.)
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(color(p.border_attention_muted))
+                        .bg(color(p.bg_attention_muted))
+                        .child(octicon(Octicon::Alert, p.fg_attention))
+                        .child(div().flex_1().child("This workflow is switched off, so nothing starts it."))
+                        .when(writable, |d| {
+                            d.child(Button::new("enable").small().label("Enable workflow").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.change(RunChange::Enable { workflow: this.workflow.clone(), on: true }, cx);
+                                },
+                            )))
+                        }),
+                )
+            })
+            .when(started_by_hand, |d| {
+                d.child(
+                    hstack(10.)
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(color(p.border_default))
+                        .bg(color(p.bg_muted))
+                        .child(div().flex_1().child("This workflow can be started by hand."))
+                        .when(self.eager_until.is_some_and(|t| Instant::now() < t), |d| {
+                            d.child(Spinner::new().small())
+                                .child(div().text_color(color(p.fg_muted)).child("Waiting for the run to appear…"))
+                        })
+                        .child(
+                            Button::new("run-workflow")
+                                .small()
+                                .label("Run workflow")
+                                .dropdown_caret(true)
+                                .on_click(cx.listener(|this, _, window, cx| this.toggle_form(window, cx))),
+                        ),
+                )
+            })
+    }
+
+    fn form(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let field = |(i, field): (usize, &Field)| {
+            let asked = &field.asked;
+            let label = if asked.description.is_empty() { &asked.name } else { &asked.description };
+            let label = hstack(4.)
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(div().min_w_0().child(label.clone()))
+                .when(asked.required, |d| d.child(div().text_color(color(p.fg_danger)).child("*")));
+            match &field.value {
+                Value::Switch(on) => hstack(8.)
+                    .child(Switch::new(("input", i)).checked(*on).on_click(cx.listener(
+                        move |this, on: &bool, _, cx| {
+                            this.set_field(i, Value::Switch(*on), cx);
+                        },
+                    )))
+                    .child(label)
+                    .into_any_element(),
+                Value::Text(input) => vstack(4.)
+                    .child(label)
+                    .child(Input::new(input).small().aria_label(asked.name.clone()))
+                    .into_any_element(),
+                Value::Choice(current) => {
+                    let options = if let InputKind::Choice(all) = &asked.kind { all.clone() } else { vec![] };
+                    let (view, chosen) = (cx.weak_entity(), current.clone());
+                    let menu =
+                        Button::new(("input", i)).small().label(current.clone()).dropdown_caret(true).dropdown_menu(
+                            move |mut menu, _, _| {
+                                for option in &options {
+                                    let (view, pick) = (view.clone(), option.clone());
+                                    let item = PopupMenuItem::new(option.clone()).checked(*option == chosen);
+                                    menu = menu.item(item.on_click(move |_, _, cx| {
+                                        let value = Value::Choice(pick.clone());
+                                        let _ = view.update(cx, |this, cx| this.set_field(i, value, cx));
+                                    }));
+                                }
+                                menu
+                            },
+                        );
+                    vstack(4.).child(label).child(hstack(0.).child(menu)).into_any_element()
+                }
+            }
+        };
+        let ready = matches!(form.fields, Some(Ok(_)));
+        let body = match &form.fields {
+            None => hstack(8.).child(Spinner::new().small()).child("Reading the workflow…").into_any_element(),
+            Some(Err(why)) => div().text_color(color(p.fg_danger)).child(why.clone()).into_any_element(),
+            Some(Ok(fields)) => vstack(12.).children(fields.iter().enumerate().map(field)).into_any_element(),
+        };
+        vstack(12.)
+            .id("run-form")
+            .occlude()
+            .w(px(320.))
+            .max_h(px(520.))
+            .overflow_y_scroll()
+            .p(px(16.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .bg(color(p.overlay_bg))
+            .shadow_lg()
+            .child(
+                vstack(4.)
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Use workflow from"))
+                    .child(
+                        hstack(0.).child(
+                            Button::new("form-branch")
+                                .small()
+                                .icon(Octicon::GitBranch)
+                                .label(format!("Branch: {}", form.branch))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.pick_branch(Picking::Form, window, cx)),
+                                ),
+                        ),
+                    ),
+            )
+            .child(body)
+            .children(form.missing.as_ref().map(|why| div().text_color(color(p.fg_danger)).child(why.clone())))
+            .child(
+                hstack(8.)
+                    .child(
+                        Button::new("form-start")
+                            .small()
+                            .primary()
+                            .label("Run workflow")
+                            .disabled(!ready)
+                            .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                    )
+                    .child(Button::new("form-cancel").small().label("Cancel").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.form = None;
+                            cx.notify();
+                        },
+                    ))),
+            )
+    }
+
+    fn set_field(&mut self, index: usize, value: Value, cx: &mut Context<Self>) {
+        if let Some(Form { fields: Some(Ok(fields)), .. }) = &mut self.form
+            && let Some(field) = fields.get_mut(index)
+        {
+            field.value = value;
+            cx.notify();
+        }
+    }
+
+    fn row(&self, index: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let Some(run) = self.shown.get(index).and_then(|&i| self.runs.get(i)) else {
+            return self.pager(cx).into_any_element();
+        };
+        let (icon, tint, state) = look(&run.status, run.conclusion.as_deref(), p);
+        let (id, selected) = (run.id, self.selected == Some(run.id));
+        let started = run.run_started_at.as_deref().unwrap_or(&run.created_at);
+        let took = seconds(Some(started), Some(&run.updated_at), run.is_done());
+        let fact = |icon: Octicon, text: String| {
+            hstack(4.).child(octicon(icon, p.fg_muted).size(px(12.))).child(div().truncate().child(text))
+        };
+        hstack(12.)
+            .id(("run", id))
+            .role(Role::Link)
+            .aria_label(format!("{state}: {}", run.display_title))
+            .aria_selected(selected)
+            .w_full()
+            .h(px(62.))
+            .px(px(16.))
+            .border_b_1()
+            .border_color(color(p.border_muted))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(color(p.control_transparent_bg_selected)))
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                this.selected = Some(id);
+                this.open(id, e.modifiers().platform, cx);
+            }))
+            .child(octicon(icon, tint))
+            .child(
+                vstack(2.)
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(run.display_title.clone()))
+                    .child(
+                        hstack(4.)
+                            .text_size(px(12.))
+                            .text_color(color(p.fg_muted))
+                            .child(strong(format!("{} #{}:", run.name, run.run_number)))
+                            .child(div().min_w_0().truncate().child(cause(run))),
+                    ),
+            )
+            .children(run.head_branch.clone().map(|branch| {
+                div()
+                    .flex_none()
+                    .max_w(px(180.))
+                    .truncate()
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .bg(color(p.bg_accent_muted))
+                    .font_family(cx.look().code_font.clone())
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_link))
+                    .child(branch)
+            }))
+            .child(
+                vstack(2.)
+                    .flex_none()
+                    .w(px(120.))
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_muted))
+                    .child(fact(Octicon::Calendar, time::ago(started, now)))
+                    .child(fact(Octicon::Stopwatch, took.map_or(state.into(), time::took))),
+            )
+            .into_any_element()
+    }
+
+    fn pager(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let last = self.total.div_ceil(RUNS_PER_PAGE as u64).max(1);
+        let muted = color(cx.palette().fg_muted);
+        hstack(8.)
+            .py(px(16.))
+            .justify_center()
+            .child(
+                Button::new("runs-newer")
+                    .small()
+                    .label("Previous")
+                    .disabled(self.page <= 1)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_page(this.page - 1, cx))),
+            )
+            .child(div().text_size(px(12.)).text_color(muted).child(format!("Page {} of {last}", self.page)))
+            .child(
+                Button::new("runs-older")
+                    .small()
+                    .label("Next")
+                    .disabled(self.page >= last)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_page(this.page + 1, cx))),
+            )
+    }
+}
+
+impl Focusable for ActionsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for ActionsPage {
+    fn title(&self, _: &App) -> SharedString {
+        let short = self.repo.split('/').next_back().unwrap_or(&self.repo);
+        match self.current() {
+            Some(workflow) => format!("{} · {short}", workflow.name).into(),
+            None => format!("Actions · {short}").into(),
+        }
+    }
+
+    fn heading(&self, _: &App) -> SharedString {
+        format!("{} · Actions", self.repo.replace('/', " / ")).into()
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        (Octicon::Play, cx.palette().fg_muted)
+    }
+
+    fn route(&self) -> Option<Route> {
+        let (repo, workflow) = (self.repo.clone(), self.workflow.clone());
+        Some(Route::Actions { repo, workflow, query: self.query.clone() })
+    }
+}
+
+impl Render for ActionsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_fresh(window, cx);
+        let p = cx.palette();
+        let body: AnyElement = if self.shown.is_empty() {
+            let key = self.runs_want(cx).0.key();
+            let state = hub(cx).read(cx).engine.page_state(self.account, &key);
+            let view = cx.weak_entity();
+            let empty = if self.query.is_empty() { "No workflow runs yet." } else { "No workflow runs match." };
+            let retry = std::rc::Rc::new(move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.ask(0, cx);
+                    cx.notify();
+                });
+            });
+            state_box(self.account, &state, empty, retry, cx)
+        } else {
+            let (now, view) = (time::now(), cx.entity());
+            let rows =
+                list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, now, cx))).size_full();
+            div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
+        };
+        let overlay = |top: f32, view: AnyElement, order| {
+            deferred(div().absolute().top(px(top)).right(px(16.)).child(view)).with_priority(order)
+        };
+        let form = self.form.as_ref().map(|form| overlay(104., self.form(form, cx).into_any_element(), 1));
+        let picker = self.picker.as_ref().map(|(_, picker)| overlay(140., picker.clone().into_any_element(), 2));
+        div()
+            .id("actions-page")
+            .key_context("Actions")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(p.bg_default))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &OpenRun, _, cx| {
+                if let Some(id) = this.selected {
+                    this.open(id, false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| {
+                this.input.read(cx).focus_handle(cx).focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.ask(0, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Leave, window, cx| {
+                this.form = None;
+                this.focus.clone().focus(window, cx);
+                cx.notify();
+            }))
+            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Actions, cx))
+            .child(
+                div().flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
+                    vstack(0.)
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.head(cx))
+                        .child(self.filters(cx))
+                        .child(body)
+                        .children(form)
+                        .children(picker),
+                ),
+            )
+    }
+}

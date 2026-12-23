@@ -9216,6 +9216,7 @@ dependencies = [
  "gpui-kit",
  "render",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "settings",
  "store",

@@ -1510,7 +1510,7 @@ impl Render for NewPullPage {
             (false, false) => "Create pull request",
         };
         let mode_menu = Button::new("pr-draft-menu")
-            .icon(Octicon::TriangleDown)
+            .dropdown_caret(true)
             .tooltip("Choose pull request type")
             .dropdown_menu(move |menu, _, _| {
                 let v1 = view.clone();

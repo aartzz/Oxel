@@ -248,7 +248,9 @@ fn handle_request(mut req: Request, state: &Mutex<State>) {
             };
             h(&rec)
         });
-        let raw_accept = accept.as_deref().is_some_and(|a| a.contains(".html+json") || a.contains(".raw+json"));
+        let is_file = path.ends_with("/logs") || path.ends_with("/zip");
+        let raw_accept =
+            is_file || accept.as_deref().is_some_and(|a| a.contains(".html+json") || a.contains(".raw+json"));
         let mut st = state.lock().unwrap();
         let (status, hdrs, resp_body) = match hook_reply {
             Some((200, Value::String(raw))) if method == "GET" && raw_accept => {
