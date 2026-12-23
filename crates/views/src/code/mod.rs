@@ -8,6 +8,7 @@ mod commits;
 mod compare;
 mod file;
 mod fork_bar;
+mod kinds;
 mod refs;
 mod title;
 
