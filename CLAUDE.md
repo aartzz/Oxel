@@ -14,8 +14,8 @@ full-time with Claude.
 ## Where things stand (23 December 2026)
 
 - Stage 0 is done. Verdict: keep GPUI.
-- **Stages 1 to 3 are built, and Actions from Stage 4.** `NEXT.md` says what is left and
-  what was never tried. App code is in `crates/`.
+- **Stages 1 to 3 are built, and Actions and customization from Stage 4.** `NEXT.md` says what
+  is left and what was never tried. App code is in `crates/`.
 - The repository is private: `froziiik/Oxel` on GitHub. Pushing there is allowed.
 - **Never credit Claude in commits or pull requests.** No `Co-Authored-By`, no other line.
   The user has complained about it.
@@ -26,8 +26,8 @@ full-time with Claude.
 
 - Pure GPUI. No Tauri, no webview, no plugin system.
 - The look follows GitHub closely by default. No GitHub logo or Octocat as branding. The
-  user also wants an accent color, other themes and a choice of first tab: see
-  "Customization" in `NEXT.md`.
+  accent color, the theme and the first tab are the user's choice, so take colors from
+  `cx.palette()` and never assume that the first tab is the inbox.
 - Full git client is in scope. macOS first.
 - Several github.com accounts from the start. Enterprise Server later.
 - Extras: command palette and keys, smart inbox rules, offline cache. Not named

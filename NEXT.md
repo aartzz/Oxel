@@ -1,4 +1,4 @@
-# Next: customization, then pull requests, then projects
+# Next: pull requests, then projects
 
 **Built so far** (23 December 2026):
 
@@ -9,13 +9,16 @@
 - **Stage 3A:** files, blame, history, branches, tags, releases, compare, code search.
 - **Stage 3B:** clones, staging by line, commits, stashes, branches, rebase, conflicts,
   checking out a pull request.
-- **Stage 4:** Actions only.
+- **Stage 4:** Actions and customization, see the last point here.
 - **Finding the way as on github.com:** one header with menu, search, create and account
   buttons, the repository's own tabs below it, a home page, profiles with the contribution
   graph, stars and watching. Tabs sit in the title bar, on the same surface as the header.
 - **github.com's sizes on every page:** the user found the proportions wrong, most of all on
   the repository page. The measures and shared pieces are in `docs/gpui-notes.md`, under
   "Sizes and spacing". New pages have to use them.
+- **Customization:** an accent color in place of GitHub's green, 20 themes besides GitHub's 14,
+  each picked from a dropdown with a preview, and a choice of the first tab and of what a new
+  tab shows. Tried on the demo GitHub, not yet with several accounts.
 
 The demo column is from after the new header and tabs, the inbox column from before.
 Measured on the M2 Pro with a release build and `tools/measure.py`:
@@ -32,10 +35,9 @@ The program is 108 MB. About half of that is the grammars that color code.
 
 ## Next, in this order
 
-1. Customization: accent color, themes, first tab, new tab. The user chose to have it first.
-   Details below.
-2. A repository's pull requests as on github.com. The user finds them inaccurate. Details
+1. A repository's pull requests as on github.com. The user finds them inaccurate. Details
    below.
+2. The rest of customization, once the user has answered the questions below.
 3. Projects: table, board, roadmap. Needs the `project` scope, so a new sign-in.
 4. Discussions, wiki, gists. Gists need the `gist` scope.
 5. Stage 5, the long tail. Profiles and stars from its list are already there.
@@ -44,71 +46,36 @@ The program is 108 MB. About half of that is the grammars that color code.
 new sign-in for all of Stage 4 instead of two. `user:follow`, for the Follow button, could
 join them.
 
-### Customization
+### Customization: what is left
 
-The user asked for this on 23 December 2026. None of it is built.
+**Two questions for the user,** asked on 23 December 2026 and not answered yet:
 
-**1. An accent color.** It replaces GitHub's green on buttons and on marks that only
-decorate. Green stays where it means something.
+- Does GitHub's blue (links, unread dots, selection, focus ring) follow the accent too? Only
+  the green does now, because only the green was named.
+- Which of these small conveniences do they want? They are ideas, not decisions:
+  - Fonts for the interface and for code, and keyboard shortcuts, on the settings page. Both
+    only work through the settings file today.
+  - Whether tabs come back after a restart
+  - Unified or split diffs as the default, tab width, wrapping long lines
+  - The merge method that's selected first
+  - Dates as "3 days ago" or in full
+  - What the pull request and issue lists show first
+  - The order of the repository's tabs, and hiding the ones never used
 
-- Takes the accent: primary buttons (`button_primary_*`), the contribution graph (`levels` in
-  `crates/views/src/profile/calendar.rs`, fixed greens today) and the bars in the
-  contribution activity (`profile.rs`).
-- Stays green: open pull requests and issues, passed checks, approvals, "ready to merge",
-  added lines, staged files. These are `fg_open`, `bg_open_*`, `fg_success`,
-  `bg_success_*` and the diff colors.
-- To settle by looking at it: the progress bar of sub-issues, and whether GitHub's blue
-  (links, unread dots, selection, focus ring) follows the accent too. The user only named
-  the green.
-- The default stays GitHub's green. Offer a row of colors and one of the user's own.
-- Text on the accent needs a contrast of 4.5:1 in every theme, so work out black or white
-  from the color. Hover and pressed shades and the graph's five steps come from it too.
-- `cx.palette()` gives a `&'static Palette` today. With an accent it's no longer one of the
-  fixed ones, so `Current` in `crates/ui/src/theme/mod.rs` has to own a changed copy.
+**How it works now,** for whoever changes it:
 
-**2. Themes picked from a dropdown, with a preview.** One dropdown for light and one for
-dark, instead of today's cards with three dots (`theme_picker` in
-`crates/views/src/settings_page.rs`). The preview shows a small piece of Oxel in that theme:
-tabs and header, a list row with an open and a merged pull request, a primary button in the
-accent, a few lines of a diff. It follows the entry under the pointer or the arrow keys,
-before anything is chosen. It has to draw from a given `&Palette`, not from `cx.palette()`.
-
-**3. More themes.** Named by the user: Catppuccin, Darcula, Nord "etc". Suggested besides
-those: Dracula, Gruvbox, Solarized, Tokyo Night, Rosé Pine, One Dark.
-
-- Today there are GitHub's 14, in `crates/ui/src/theme/palettes.rs`. That file is generated
-  by `tools/primer/generate.py`, so the new ones go in a file of their own.
-- A `Palette` has over 100 colors and these themes define about 20. Write one function that
-  derives the rest, and check the contrast of text in a test.
-- Code colors come from the same palette (`prettylights_*`). The colors of Actions logs are
-  fixed in `crates/views/src/actions/log_view.rs` and should follow the theme too.
-- Check each theme's license and credit it, as `tools/primer/LICENSE` does.
-
-**4. Choosing the first tab,** the one that doesn't close. It's always the inbox today.
-Offer inbox, home, pull requests, issues, the user's profile, or a repository.
-
-- The rule sits in `crates/app/src/workspace.rs` (`places`, `open`, `close`, `save`,
-  `GoToInbox`) and in `workspace/tabs.rs` (`pinned`, moving tabs).
-- If the first tab is something else, the inbox opens in a tab of its own that closes like
-  any other. Alerts (`alerts.rs`) and the header's inbox button have to find it there.
-
-**5. Choosing what a new tab shows.** It's always the home page today (`new_tab` in
-`workspace/tabs.rs`). Offer the same places as for the first tab.
-
-**6. Other small conveniences.** The user left these open ("other qol customizations").
-Ideas to show them, not decisions:
-
-- Fonts for the interface and for code, and keyboard shortcuts, on the settings page. Both
-  only work through the settings file today.
-- Whether tabs come back after a restart
-- Unified or split diffs as the default, tab width, wrapping long lines
-- The merge method that's selected first
-- Dates as "3 days ago" or in full
-- What the pull request and issue lists show first
-- The order of the repository's tabs, and hiding the ones never used
-
-New settings go in `crates/settings/src/lib.rs`. A missing or wrong value falls back to
-today's behavior, and the settings file's comments explain each one.
+- **Accent** (`crates/ui/src/theme/accent.rs`): takes over `button_primary_*` and
+  `contribution_default_bg_*`. Use those two for anything that should follow it, and
+  `fg_open`, `fg_success` and the like for a green that says something. The progress bar of
+  sub-issues stayed green.
+- **Themes** (`schemes.rs` there): one more needs its twenty or so colors in `SCHEMES` and a
+  line in `tools/themes/CREDITS.md`. `palette` works out the rest, and the tests fail if text
+  can't be read.
+- **First tab** (`crates/app/src/workspace/first.rs`): it stays within its own repository,
+  profile or list and opens a tab for everything else, like a pinned tab in a browser. There
+  is one inbox at most, in the first tab or in one that closes.
+- New settings go in `crates/settings/src/lib.rs`. A missing or wrong value falls back to the
+  default, and the settings page says so.
 
 ### A repository's pull requests as on github.com
 
