@@ -2,6 +2,9 @@
 
 pub mod diff;
 pub mod html;
+pub mod map;
 pub mod math;
 pub mod mermaid;
+pub mod stl;
+pub mod swatch;
 pub mod tasks;

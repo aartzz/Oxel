@@ -541,7 +541,7 @@ impl Loader<'_> {
             }
             Edit::Tick(tick) => {
                 for post in posts(model).filter(|p| p.on == Some(tick.on)) {
-                    tasks::toggle_drawn(Arc::make_mut(&mut post.blocks), tick.index);
+                    tasks::toggle_drawn(Arc::make_mut(&mut post.blocks).as_mut_slice(), tick.index);
                     post.source.clone_from(&tick.after);
                 }
             }

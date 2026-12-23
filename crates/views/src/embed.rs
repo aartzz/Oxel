@@ -2,9 +2,12 @@
 
 use gpui_kit::{prelude::*, *};
 use sync::{Drawing, Sketch};
-use ui::{ActiveLook, Button, WindowExt, color, hstack, vstack};
+use ui::{ActiveLook, Button, WindowExt, color};
 
-use crate::hub;
+use crate::{
+    bits::{hstack, vstack},
+    hub,
+};
 
 /// GitHub's formulas are a little larger than the text around them, because their letters are small.
 const MATH_SIZE: f32 = 1.21;
@@ -30,6 +33,7 @@ pub fn between_words(drawing: &Drawing, tex: &str, text_size: f32) -> Option<Any
     let half = up.max(down);
     Some(
         div()
+            .id(SharedString::from(tex.to_string()))
             .flex_none()
             .max_w_full()
             .pt(px(half - up))

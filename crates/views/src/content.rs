@@ -359,13 +359,15 @@ impl<'a> Draw<'a> {
                         _ => justify(div().w_full().flex()).child(text).into_any_element(),
                     };
                 }
+                // Formulas have the same spaces around them as words. Pictures get their own.
+                let pictures = line.iter().any(|i| matches!(i, Inline::Image(_)));
                 let mut parts = vec![];
                 for part in line {
                     match part {
                         Inline::Image(image) => parts.push(self.image(image, cx)),
                         Inline::Text(span) if span.style.math => parts.push(self.math(span, cx)),
                         Inline::Text(span) => {
-                            for word in span.text.split_inclusive(' ').filter(|w| !w.trim().is_empty()) {
+                            for word in span.text.split_inclusive(' ').filter(|w| !pictures || !w.trim().is_empty()) {
                                 let word = Span { text: word.into(), style: span.style.clone() };
                                 parts.push(self.text(&[&word], false, cx).into_any_element());
                             }
@@ -373,7 +375,10 @@ impl<'a> Draw<'a> {
                         Inline::Break => {}
                     }
                 }
-                justify(div().w_full().flex().flex_wrap().items_center().gap(px(4.))).children(parts).into_any_element()
+                justify(div().w_full().flex().flex_wrap().items_center().gap_y(px(4.)))
+                    .when(pictures, |d| d.gap_x(px(4.)))
+                    .children(parts)
+                    .into_any_element()
             })
             .collect();
         div().flex().flex_col().w_full().min_w_0().children(lines).into_any_element()

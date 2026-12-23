@@ -211,6 +211,23 @@ mod tests {
         }
     }
 
+    /// Without this, formulas would dance above and below the words around them.
+    #[test]
+    fn letters_stand_on_the_line() {
+        for tex in ["x", "t = \\frac{m_0 - m_1}{\\dot m}", "\\hspace{0pt}x_{\\frac{a}{b}}"] {
+            let sketch = Sketch::Math { tex: tex.into(), display: false, size: 170, color: 0 };
+            let done = draw_in_time(sketch, Duration::from_secs(20)).unwrap();
+            let picture = resvg::tiny_skia::Pixmap::decode_png(&done.png).unwrap();
+            // The first letter's lowest pixel.
+            let filled = |x: u32, y: u32| picture.pixel(x, y).is_some_and(|p| p.alpha() > 100);
+            let empty = |x: &u32| (0..picture.height()).all(|y| !filled(*x, y));
+            let columns: Vec<u32> = (0..picture.width()).skip_while(empty).take_while(|x| !empty(x)).collect();
+            let lowest = (0..picture.height()).rev().find(|y| columns.iter().any(|x| filled(*x, *y))).unwrap();
+            let line = done.height - done.below;
+            assert!((lowest as f32 / 2. - line).abs() < 1.5, "{tex}: {} against {line} of {}", lowest / 2, done.height);
+        }
+    }
+
     #[test]
     fn what_fails_says_why_and_harms_nothing() {
         let deep = "\\frac{".repeat(9000);

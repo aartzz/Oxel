@@ -80,6 +80,8 @@ pub enum Block {
 pub struct ListItem {
     /// Checkbox state for task list items (`Some(true)` if checked, `Some(false)` if unchecked).
     pub task: Option<bool>,
+    /// The name of this place, for links inside the page.
+    pub anchor: Option<String>,
     pub blocks: Vec<Block>,
 }
 
@@ -117,6 +119,20 @@ pub struct Image {
     pub link: Option<String>,
     /// Explicit image alignment (`align=left` / `align=right` / `align=center`).
     pub align: Option<Align>,
+    /// The address for the dark theme, if it has its own.
+    pub dark: Option<String>,
+    /// The address for the light theme, if it has its own.
+    pub light: Option<String>,
+    /// Shows only in the dark theme (`true`) or only in the light one.
+    pub only: Option<bool>,
+}
+
+impl Image {
+    /// Pick the address for the active theme, or fall back to `src`.
+    pub fn address(&self, dark: bool) -> &str {
+        let themed = if dark { self.dark.as_deref() } else { self.light.as_deref() };
+        themed.unwrap_or(&self.src)
+    }
 }
 
 /// Inline text formatting, link target, mention flag, and syntax highlight class.
@@ -132,6 +148,8 @@ pub struct Style {
     pub sub: bool,
     pub underline: bool,
     pub link: Option<String>,
+    /// The name of this place, for links inside the page.
+    pub anchor: Option<String>,
     /// True for `a.user-mention` and `a.team-mention`.
     pub mention: bool,
     /// TeX, with GitHub's signs around it.
@@ -168,6 +186,39 @@ pub fn parse(html: &str) -> Vec<Block> {
     blocks(&dom.document, &Ctx::default(), 0, &mut out);
     drop_dom_iteratively(dom.document);
     out
+}
+
+/// Index of the top-level block that contains `anchor`, at any depth.
+pub fn place_of(blocks: &[Block], anchor: &str) -> Option<usize> {
+    blocks.iter().position(|b| block_has_anchor(b, anchor))
+}
+
+fn inlines_have_anchor(inlines: &[Inline], anchor: &str) -> bool {
+    inlines.iter().any(|item| matches!(item, Inline::Text(span) if span.style.anchor.as_deref() == Some(anchor)))
+}
+
+fn block_has_anchor(block: &Block, anchor: &str) -> bool {
+    match block {
+        Block::Para { text, .. } => inlines_have_anchor(text, anchor),
+        Block::Heading { text, anchor: h_anchor, .. } => {
+            h_anchor.as_deref() == Some(anchor) || inlines_have_anchor(text, anchor)
+        }
+        Block::Code { text, .. } => text.iter().any(|s| s.style.anchor.as_deref() == Some(anchor)),
+        Block::Suggestion { removed, added } => {
+            removed.iter().chain(added).flatten().any(|s| s.style.anchor.as_deref() == Some(anchor))
+        }
+        Block::List { items, .. } => items.iter().any(|item| {
+            item.anchor.as_deref() == Some(anchor) || item.blocks.iter().any(|b| block_has_anchor(b, anchor))
+        }),
+        Block::Quote(blocks) | Block::Alert { blocks, .. } => blocks.iter().any(|b| block_has_anchor(b, anchor)),
+        Block::Table { rows } => {
+            rows.iter().flatten().any(|cell| cell.blocks.iter().any(|b| block_has_anchor(b, anchor)))
+        }
+        Block::Details { summary, blocks, .. } => {
+            inlines_have_anchor(summary, anchor) || blocks.iter().any(|b| block_has_anchor(b, anchor))
+        }
+        Block::Embed { .. } | Block::Rule => false,
+    }
 }
 
 /// Detach all DOM children iteratively so dropping deeply nested trees cannot overflow the stack.
@@ -374,6 +425,13 @@ fn highlight_lang_from_classes(classes: &str) -> Option<String> {
 
 fn strip_user_content_prefix(id: &str) -> String {
     id.strip_prefix("user-content-").unwrap_or(id).to_string()
+}
+
+fn normalize_link(href: String) -> String {
+    match href.strip_prefix('#') {
+        Some(frag) => format!("#{}", strip_user_content_prefix(frag)),
+        None => href,
+    }
 }
 
 fn anchor_from_element(node: &Handle) -> Option<String> {
@@ -665,7 +723,12 @@ fn visit_node(node: &Handle, ctx: &Ctx, depth: usize, para: &mut Vec<Inline>, ou
                 emit_video_para(Some(url.clone()), &inner, out);
                 return;
             }
-            inner.style.link = href;
+            inner.style.link = href.map(normalize_link);
+            if attr(node, "data-footnote-ref").is_some()
+                && let Some(id) = attr(node, "id").filter(|s| !s.is_empty())
+            {
+                inner.style.anchor = Some(strip_user_content_prefix(&id));
+            }
             if has_class(&classes, "user-mention") || has_class(&classes, "team-mention") {
                 inner.style.mention = true;
             }
@@ -692,7 +755,11 @@ fn visit_node(node: &Handle, ctx: &Ctx, depth: usize, para: &mut Vec<Inline>, ou
         }
         "picture" | "themed-picture" => {
             if let Some(img) = find_tag(node, "img") {
-                para.push(Inline::Image(build_image(&img, ctx)));
+                let mut image = build_image(&img, ctx);
+                let (dark, light) = picture_sources(node);
+                image.dark = dark;
+                image.light = light;
+                para.push(Inline::Image(image));
             }
         }
         "video" => {
@@ -836,9 +903,10 @@ fn visit_block(node: &Handle, tag: &str, classes: &str, ctx: &Ctx, depth: usize,
             for child in node.children.borrow().iter() {
                 if tag_name(child).as_deref() == Some("li") {
                     let task = task_checkbox_state(child);
+                    let anchor = attr(child, "id").filter(|s| !s.is_empty()).map(|id| strip_user_content_prefix(&id));
                     let mut item_blocks = Vec::new();
                     blocks(child, ctx, depth + 1, &mut item_blocks);
-                    items.push(ListItem { task, blocks: item_blocks });
+                    items.push(ListItem { task, anchor, blocks: item_blocks });
                 }
             }
             let start = if tag == "ol" {
@@ -883,6 +951,56 @@ fn visit_block(node: &Handle, tag: &str, classes: &str, ctx: &Ctx, depth: usize,
     }
 }
 
+fn media_scheme(media: &str) -> Option<bool> {
+    let lower = media.to_ascii_lowercase();
+    let rest = lower.split_once("prefers-color-scheme")?.1.trim_start();
+    let val = rest.strip_prefix(':')?.trim_start();
+    if val.starts_with("dark") {
+        Some(true)
+    } else if val.starts_with("light") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn first_srcset_url(srcset: &str) -> Option<String> {
+    srcset.split(',').find_map(|part| part.split_whitespace().next().filter(|s| !s.is_empty())).map(str::to_string)
+}
+
+fn picture_sources(root: &Handle) -> (Option<String>, Option<String>) {
+    let (mut dark, mut light) = (None, None);
+    let mut stack = vec![root.clone()];
+    while let Some(node) = stack.pop() {
+        if tag_name(&node).as_deref() == Some("source")
+            && let Some(media) = attr(&node, "media")
+            && let Some(is_dark) = media_scheme(&media)
+            && let Some(url) = attr(&node, "srcset").and_then(|s| first_srcset_url(&s))
+        {
+            if is_dark && dark.is_none() {
+                dark = Some(url);
+            } else if !is_dark && light.is_none() {
+                light = Some(url);
+            }
+        }
+        let children = node.children.borrow();
+        for child in children.iter().rev() {
+            stack.push(child.clone());
+        }
+    }
+    (dark, light)
+}
+
+fn theme_only(url: &str) -> Option<bool> {
+    if url.ends_with("#gh-dark-mode-only") {
+        Some(true)
+    } else if url.ends_with("#gh-light-mode-only") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn build_image(node: &Handle, ctx: &Ctx) -> Image {
     let parse_dim = |name: &str| attr(node, name).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
     let src = attr(node, "src").unwrap_or_default();
@@ -894,7 +1012,20 @@ fn build_image(node: &Handle, ctx: &Ctx) -> Image {
         (None, _) => None,
     };
     let align = attr(node, "align").and_then(|v| parse_align(&v));
-    Image { src, alt, width: parse_dim("width"), height: parse_dim("height"), link, align }
+    let only = theme_only(&src)
+        .or_else(|| ctx.style.link.as_deref().and_then(theme_only))
+        .or_else(|| link.as_deref().and_then(theme_only));
+    Image {
+        src,
+        alt,
+        width: parse_dim("width"),
+        height: parse_dim("height"),
+        link,
+        align,
+        dark: None,
+        light: None,
+        only,
+    }
 }
 
 fn video_url(node: &Handle) -> Option<String> {
@@ -911,23 +1042,15 @@ fn video_url(node: &Handle) -> Option<String> {
     None
 }
 
-fn video_label(url: Option<&str>) -> String {
-    if let Some(u) = url {
-        let path = u.split(['?', '#']).next().unwrap_or("");
-        if let Some(seg) = path.rsplit('/').next()
-            && !seg.is_empty()
-            && seg.contains('.')
-        {
-            return seg.to_string();
-        }
-    }
-    "Video".to_string()
-}
-
 fn emit_video_para(url: Option<String>, ctx: &Ctx, out: &mut Vec<Block>) {
-    let label = video_label(url.as_deref());
-    let style = Style { link: url, ..Style::default() };
-    out.push(Block::Para { text: vec![Inline::Text(Span { text: label, style })], align: ctx.align });
+    if let Some(source) = url {
+        out.push(Block::Embed { kind: "video".into(), source });
+    } else {
+        out.push(Block::Para {
+            text: vec![Inline::Text(Span { text: "Video".into(), style: Style::default() })],
+            align: ctx.align,
+        });
+    }
 }
 
 fn code_child_lang(pre: &Handle) -> Option<String> {
@@ -1128,12 +1251,14 @@ mod tests {
                 items: vec![
                     ListItem {
                         task: Some(true),
+                        anchor: None,
                         blocks: vec![
                             Block::Para { text: vec![plain_span("Done item")], align: Align::Left },
                             Block::List {
                                 start: Some(3),
                                 items: vec![ListItem {
                                     task: Some(false),
+                                    anchor: None,
                                     blocks: vec![Block::Para {
                                         text: vec![plain_span("Open subitem")],
                                         align: Align::Left,
@@ -1144,6 +1269,7 @@ mod tests {
                     },
                     ListItem {
                         task: None,
+                        anchor: None,
                         blocks: vec![Block::Para { text: vec![plain_span("Plain item")], align: Align::Left }],
                     },
                 ],
@@ -1362,6 +1488,7 @@ mod tests {
                     height: Some(60.0),
                     link: Some("https://example.com/pic.png".into()),
                     align: Some(Align::Right),
+                    ..Image::default()
                 })],
                 align: Align::Left,
             }]
@@ -1375,7 +1502,12 @@ mod tests {
         assert_eq!(
             blocks,
             vec![Block::Para {
-                text: vec![Inline::Image(Image { src: "light.png".into(), alt: "Diagram".into(), ..Image::default() })],
+                text: vec![Inline::Image(Image {
+                    src: "light.png".into(),
+                    alt: "Diagram".into(),
+                    dark: Some("dark.png".into()),
+                    ..Image::default()
+                })],
                 align: Align::Left,
             }]
         );
@@ -1400,6 +1532,7 @@ mod tests {
                     start: Some(1),
                     items: vec![ListItem {
                         task: None,
+                        anchor: Some("fn-1".into()),
                         blocks: vec![Block::Para {
                             text: vec![Inline::Text(Span {
                                 text: "First note.".into(),
@@ -1431,7 +1564,10 @@ mod tests {
                 Block::Para {
                     text: vec![
                         plain_span("Inline "),
-                        Inline::Text(Span { text: "$y^2$".into(), style: Style { code: true, ..Style::default() } }),
+                        Inline::Text(Span {
+                            text: "$y^2$".into(),
+                            style: Style { code: true, math: true, ..Style::default() },
+                        }),
                         plain_span(" math"),
                     ],
                     align: Align::Left,
@@ -1466,33 +1602,107 @@ mod tests {
         let html = r#"
             <a href="https://github.com/user-attachments/assets/demo.mp4"><video src="https://example.com/raw"></video></a>
             <video src="https://github.com/user-attachments/assets/7f3b8c9d-1234"></video>
+            <video></video>
         "#;
         let blocks = parse(html);
         assert_eq!(
             blocks,
             vec![
-                Block::Para {
-                    text: vec![Inline::Text(Span {
-                        text: "demo.mp4".into(),
-                        style: Style {
-                            link: Some("https://github.com/user-attachments/assets/demo.mp4".into()),
-                            ..Style::default()
-                        },
-                    })],
-                    align: Align::Left,
+                Block::Embed {
+                    kind: "video".into(),
+                    source: "https://github.com/user-attachments/assets/demo.mp4".into(),
                 },
-                Block::Para {
-                    text: vec![Inline::Text(Span {
-                        text: "Video".into(),
-                        style: Style {
-                            link: Some("https://github.com/user-attachments/assets/7f3b8c9d-1234".into()),
-                            ..Style::default()
-                        },
-                    })],
-                    align: Align::Left,
+                Block::Embed {
+                    kind: "video".into(),
+                    source: "https://github.com/user-attachments/assets/7f3b8c9d-1234".into(),
                 },
+                Block::Para { text: vec![plain_span("Video")], align: Align::Left },
             ]
         );
+    }
+
+    #[test]
+    fn footnote_refs_anchors_and_place_of() {
+        let html = r##"
+            <div class="markdown-heading">
+                <h2>Intro</h2>
+                <a id="user-content-intro" class="anchor" href="#intro"></a>
+            </div>
+            <p>Claim<sup><a href="#user-content-fn-1-abc" id="user-content-fnref-1-abc" data-footnote-ref aria-describedby="footnote-label">1</a></sup></p>
+            <blockquote><p>Nested<sup><a href="#user-content-fn-2-abc" id="user-content-fnref-2-abc" data-footnote-ref>2</a></sup></p></blockquote>
+            <div class="markdown-alert markdown-alert-note"><p>Alert<sup><a href="#user-content-fn-1-abc" id="user-content-fnref-3" data-footnote-ref>3</a></sup></p></div>
+            <details><summary>Sum</summary><p>Det<sup><a href="#user-content-fn-1-abc" id="user-content-fnref-4" data-footnote-ref>4</a></sup></p></details>
+            <table><tbody><tr><td>Cell<sup><a href="#user-content-fn-1-abc" id="user-content-fnref-5" data-footnote-ref>5</a></sup></td></tr></tbody></table>
+            <section data-footnotes class="footnotes">
+                <h2 id="footnote-label" class="sr-only">Footnotes</h2>
+                <ol>
+                    <li id="user-content-fn-1-abc"><p>Text <a href="#user-content-fnref-1-abc" data-footnote-backref class="data-footnote-backref"><g-emoji>↩</g-emoji></a></p></li>
+                    <li id="user-content-fn-2-abc"><p>Second</p></li>
+                </ol>
+            </section>
+        "##;
+        let blocks = parse(html);
+        assert_eq!(place_of(&blocks, "intro"), Some(0));
+        assert_eq!(place_of(&blocks, "fnref-1-abc"), Some(1));
+        assert_eq!(place_of(&blocks, "fnref-2-abc"), Some(2));
+        assert_eq!(place_of(&blocks, "fnref-3"), Some(3));
+        assert_eq!(place_of(&blocks, "fnref-4"), Some(4));
+        assert_eq!(place_of(&blocks, "fnref-5"), Some(5));
+        assert_eq!(place_of(&blocks, "fn-1-abc"), Some(7));
+        assert_eq!(place_of(&blocks, "fn-2-abc"), Some(7));
+        assert_eq!(place_of(&blocks, "missing"), None);
+
+        let Block::Para { text, .. } = &blocks[1] else { panic!() };
+        assert_eq!(
+            text[1],
+            Inline::Text(Span {
+                text: "1".into(),
+                style: Style {
+                    sup: true,
+                    link: Some("#fn-1-abc".into()),
+                    anchor: Some("fnref-1-abc".into()),
+                    ..Style::default()
+                },
+            })
+        );
+        let Block::List { items, .. } = &blocks[7] else { panic!() };
+        let Block::Para { text: note, .. } = &items[0].blocks[0] else { panic!() };
+        assert_eq!(
+            note[1],
+            Inline::Text(Span {
+                text: "↩".into(),
+                style: Style { small: true, link: Some("#fnref-1-abc".into()), ..Style::default() },
+            })
+        );
+    }
+
+    #[test]
+    fn themed_pictures_and_theme_only_fragments() {
+        let html = r#"
+            <p><themed-picture><picture>
+                <source media="(prefers-color-scheme: dark)" srcset="dark1.png 1x, dark2.png 2x">
+                <source media="(prefers-color-scheme: light)" srcset="light1.png 1x, light2.png 2x">
+                <img src="fallback.png" alt="Logo">
+            </picture></themed-picture></p>
+            <p><img src="a.png#gh-dark-mode-only"><a href="b.png#gh-light-mode-only"><img src="b.png"></a></p>
+        "#;
+        let blocks = parse(html);
+        let Block::Para { text: first, .. } = &blocks[0] else { panic!() };
+        let Inline::Image(pic) = &first[0] else { panic!() };
+        assert_eq!(pic.dark.as_deref(), Some("dark1.png"));
+        assert_eq!(pic.light.as_deref(), Some("light1.png"));
+        assert_eq!(pic.address(true), "dark1.png");
+        assert_eq!(pic.address(false), "light1.png");
+
+        let fallback = Image { src: "fallback.png".into(), ..Image::default() };
+        assert_eq!(fallback.address(true), "fallback.png");
+        assert_eq!(fallback.address(false), "fallback.png");
+
+        let Block::Para { text: second, .. } = &blocks[1] else { panic!() };
+        let Inline::Image(dark_only) = &second[0] else { panic!() };
+        let Inline::Image(light_only) = &second[1] else { panic!() };
+        assert_eq!(dark_only.only, Some(true));
+        assert_eq!(light_only.only, Some(false));
     }
 
     #[test]

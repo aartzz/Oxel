@@ -96,12 +96,13 @@ fn boxes_are_ticked_one_after_the_other() {
 fn an_edit_by_someone_else_stays() {
     let world = World::new();
     let before = world.text();
-    world.github.set(ISSUE, json!({ "number": 9, "body": format!("{before}\nMore") }));
+    world.act(Edit::ChangeComment { on: Remark::Description, body: format!("{before}\nMore") });
+    world.settle();
     world.act(tick(Remark::Description, 0, &before).0);
     world.settle();
     let entry = world.store.outbox(None).unwrap().remove(0);
     assert!(entry.error.unwrap().contains("somebody changed this text"));
-    assert_eq!(world.sent(), 0);
+    assert_eq!(world.sent(), 1, "only the edit itself");
 }
 
 #[test]

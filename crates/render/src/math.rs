@@ -56,6 +56,9 @@ pub fn draw(tex: &str, display: bool, size: f32, rgb: u32) -> Result<Formula, St
         font_dir: String::new(),
     };
     let svg = render_to_svg_with_color_syntax(&list, &options, SvgColorSyntax::Rgb);
+    // ratex gives the size in `pt`, which are a third larger than the points on a screen.
+    let (head, body) = svg.split_once('>').ok_or("it has no picture")?;
+    let svg = format!("{}>{body}", head.replace("pt\"", "\""));
     Ok(Formula { svg, below: (list.depth * f64::from(size) + PADDING) as f32 })
 }
 
@@ -88,6 +91,7 @@ mod tests {
         assert!(formula.svg.starts_with("<svg") && formula.svg.contains("<path"));
         assert!(!formula.svg.contains("<text"), "a font would have to be there");
         assert!(formula.svg.contains("rgb(240,246,252)"), "{}", &formula.svg[..400]);
+        assert!(!formula.svg.contains("pt\""), "{}", &formula.svg[..400]);
         assert!(formula.below > 5.);
         let flat = draw("x", false, 17., 0).unwrap();
         assert!(flat.below < 3.);
