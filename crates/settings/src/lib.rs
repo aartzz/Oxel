@@ -1,4 +1,6 @@
 //! The settings file: read, checked, watched and edited.
+
+pub use toml_edit::Value;
 mod file;
 
 use std::collections::BTreeMap;
@@ -34,7 +36,7 @@ pub const TEMPLATE: &str = "\
 # [updates]
 # check = true
 # [keys]
-# \"cmd-k\" = \"palette::Toggle\" # \"\" removes a default shortcut
+# \"cmd-k\" = \"oxel::TogglePalette\" # \"\" removes a default shortcut
 # [[rules]]
 # name = \"Mute bot PRs\"
 # enabled = true

@@ -4,36 +4,39 @@ use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{component::TitleBar, prelude::*, *};
 use serde::{Deserialize, Serialize};
-use settings::SettingsFile;
 use store::Change;
 use sync::Health;
 use ui::{ActiveLook, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, RecentImages, Tooltip, color, octicon};
-use views::{AnyPage, InboxView, Open, Page, Place, Route, SignInView, SignedIn, avatar, hub};
+use views::{
+    AnyPage, InboxView, Open, Page, Place, Route, SettingsChanged, SettingsPage, SignInView, SignedIn, avatar, hub,
+};
+
+use crate::palette::{Palette, PaletteEvent};
 
 gpui_kit::actions!(
     oxel,
-    [Quit, Hide, HideOthers, Minimize, CloseTab, NextTab, PreviousTab, GoToInbox, ReopenTab, CopyLink, OpenInBrowser]
+    [
+        Quit,
+        Hide,
+        HideOthers,
+        Minimize,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        GoToInbox,
+        ReopenTab,
+        CopyLink,
+        OpenInBrowser,
+        OpenSettings,
+        TogglePalette,
+        AddAccount
+    ]
 );
 
 /// Decoded pictures kept in memory.
 const IMAGE_LIMIT: usize = 48 << 20;
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("cmd-shift-]", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new("cmd-shift-[", PreviousTab, None),
-        KeyBinding::new("cmd-shift-t", ReopenTab, None),
-        KeyBinding::new("cmd-shift-i", GoToInbox, None),
-        KeyBinding::new("cmd-shift-c", CopyLink, None),
-        KeyBinding::new("cmd-shift-o", OpenInBrowser, None),
-    ]);
+pub fn handle_actions(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -63,11 +66,11 @@ pub struct Workspace {
     sign_in: Option<Entity<SignInView>>,
     /// The user asked for another account, as opposed to having none.
     adding: bool,
-    settings: SettingsFile,
+    palette: Option<Entity<Palette>>,
     measured: bool,
 }
 
-pub fn open(settings: SettingsFile, cx: &mut App) {
+pub fn open(cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1240.), px(860.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -79,12 +82,11 @@ pub fn open(settings: SettingsFile, cx: &mut App) {
         }),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(settings, window, cx)))
-        .detach_and_log_err(cx);
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(window, cx))).detach_and_log_err(cx);
 }
 
 impl Workspace {
-    fn new(settings: SettingsFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         ui::theme::follow_system(window);
         let hub = hub(cx).clone();
         let store = hub.read(cx).store.clone();
@@ -104,10 +106,24 @@ impl Workspace {
             _ => {}
         })
         .detach();
-        let changes = settings.changes();
+        cx.subscribe_in(&hub, window, |_, hub, _: &SettingsChanged, window, cx| {
+            let settings = hub.read(cx).settings.clone();
+            ui::theme::apply(crate::look(&settings), window.appearance(), cx);
+            let problems = crate::keys::apply(&settings, cx);
+            hub.update(cx, |hub, _| hub.settings_problems.extend(problems));
+            cx.notify();
+        })
+        .detach();
+        let changes = hub.read(cx).settings_file.changes();
         cx.spawn_in(window, async move |this, cx| {
             while changes.recv().await.is_ok() {
-                if this.update_in(cx, |this, window, cx| this.settings_changed(window, cx)).is_err() {
+                let alive = this.update(cx, |_, cx| {
+                    views::hub(cx).clone().update(cx, |hub, cx| {
+                        hub.reload_settings();
+                        cx.emit(SettingsChanged);
+                    });
+                });
+                if alive.is_err() {
                     return;
                 }
             }
@@ -126,19 +142,40 @@ impl Workspace {
 
         let images = cx.new(|_| RecentImages::new(IMAGE_LIMIT));
         let mut this =
-            Self { tabs, active, closed: vec![], images, sign_in: None, adding: false, settings, measured: false };
+            Self { tabs, active, closed: vec![], images, sign_in: None, adding: false, palette: None, measured: false };
         this.accounts_changed(window, cx);
         this.show(active, window, cx);
         this
     }
 
-    fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (settings, _) = self.settings.current();
-        ui::theme::apply(crate::look(&settings), window.appearance(), cx);
-        hub(cx).clone().update(cx, |hub, cx| {
-            hub.settings = settings;
-            cx.emit(Change::Accounts);
-        });
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            self.show(self.active, window, cx);
+            return;
+        }
+        let palette = cx.new(|cx| Palette::new(window, cx));
+        cx.subscribe_in(&palette, window, |this, _, event: &PaletteEvent, window, cx| {
+            this.palette = None;
+            this.show(this.active, window, cx);
+            match event {
+                PaletteEvent::Close => {}
+                PaletteEvent::Go(route) => this.go(route.clone(), window, cx),
+                PaletteEvent::Run(action) => window.dispatch_action(action.boxed_clone(), cx),
+            }
+        })
+        .detach();
+        palette.update(cx, |palette, cx| palette.focus(window, cx));
+        self.palette = Some(palette);
+        cx.notify();
+    }
+
+    /// Opens a page as the current account.
+    fn go(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        let account = match route {
+            Route::Inbox | Route::Settings => 0,
+            _ => hub(cx).read(cx).main_account().map_or(0, |a| a.id),
+        };
+        self.open(Place { account, route }, false, window, cx);
     }
 
     fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -155,7 +192,7 @@ impl Workspace {
         let mut i = 0;
         while i < self.tabs.len() {
             let account = self.tabs[i].place.account;
-            if i > 0 && !accounts.iter().any(|a| a.id == account) {
+            if i > 0 && account != 0 && !accounts.iter().any(|a| a.id == account) {
                 self.close(i, window, cx);
             } else {
                 i += 1;
@@ -184,6 +221,7 @@ impl Workspace {
             (Rc::new(page), observe)
         }
         match &place.route {
+            Route::Settings => wrap(cx.new(SettingsPage::new), cx),
             // Pages that don't exist yet open in the browser, see `open`.
             _ => wrap(cx.new(|cx| InboxView::new(window, cx)), cx),
         }
@@ -204,7 +242,7 @@ impl Workspace {
     }
 
     fn open(&mut self, place: Place, background: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(place.route, Route::Inbox) {
+        if !matches!(place.route, Route::Inbox | Route::Settings) {
             cx.open_url(&place.route.url());
             return;
         }
@@ -346,6 +384,33 @@ impl Workspace {
         })
     }
 
+    fn header_link(
+        &self,
+        id: &'static str,
+        tip: &'static str,
+        route: Route,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = cx.palette();
+        let icon = route.icon();
+        div()
+            .id(id)
+            .role(Role::Link)
+            .aria_label(tip)
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .cursor_pointer()
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.go(route.clone(), window, cx)))
+            .child(octicon(icon, p.fg_muted))
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let hub_ref = hub(cx).read(cx);
@@ -381,6 +446,31 @@ impl Workspace {
                     .child(octicon(icon, tint))
                     .child(text)
             }))
+            .child(
+                div()
+                    .id("search")
+                    .role(Role::Button)
+                    .aria_label("Search or jump to")
+                    .w(px(260.))
+                    .h(px(32.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(color(p.border_default))
+                    .text_size(px(13.))
+                    .text_color(color(p.fg_muted))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(color(p.border_emphasis)))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)))
+                    .child(octicon(Octicon::Search, p.fg_muted))
+                    .child(div().flex_1().child("Search or jump to"))
+                    .child(div().text_size(px(12.)).child("⌘K")),
+            )
+            .child(self.header_link("pulls", "My pull requests", Route::Pulls(views::MY_PULLS.into()), cx))
+            .child(self.header_link("issues", "Issues assigned to me", Route::Issues(views::MY_ISSUES.into()), cx))
             .child(
                 ui::Button::new("account")
                     .accessibility_label(format!("Account: {name}"))
@@ -500,6 +590,9 @@ impl Render for Workspace {
                     this.open(place, false, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, window, cx)))
+            .on_action(cx.listener(|this, _: &AddAccount, window, cx| this.start_sign_in(window, cx)))
+            .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
                 let url = this.tabs[this.active].place.route.url();
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
@@ -509,5 +602,17 @@ impl Render for Workspace {
             }))
             .child(self.title_bar(cx))
             .child(image_cache(self.images.clone()).flex_1().min_h_0().w_full().child(content))
+            .children(self.palette.clone().map(|palette| {
+                deferred(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(color(p.overlay_backdrop_bg))
+                        .flex()
+                        .justify_center()
+                        .child(div().mt(px(96.)).child(palette)),
+                )
+                .with_priority(1)
+            }))
     }
 }

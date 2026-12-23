@@ -1,5 +1,7 @@
 //! Oxel: GitHub as a native Mac app.
 
+mod keys;
+mod palette;
 mod workspace;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -116,11 +118,12 @@ fn main() {
         gpui_kit::init(cx);
         let (current, _) = settings.current();
         ui::theme::apply(look(&current), cx.window_appearance(), cx);
-        views::bind_keys(cx);
-        workspace::bind_keys(cx);
+        let problems = keys::apply(&current, cx);
+        workspace::handle_actions(cx);
         let engine = Arc::new(Engine::start(store.clone(), vault, config));
-        Hub::install(store, engine, current, cx);
-        workspace::open(settings, cx);
+        Hub::install(store, engine, settings, cx).update(cx, |hub, _| hub.settings_problems.extend(problems));
+        keys::set_menus(cx);
+        workspace::open(cx);
         cx.activate(true);
     });
 }

@@ -17,6 +17,7 @@ pub enum Route {
         repo: String,
         number: u64,
     },
+    Settings,
 }
 
 /// A page as seen by one account.
@@ -69,6 +70,7 @@ impl Route {
             Self::Issues(q) => format!("{at}/issues?q={}", encode(q)),
             Self::Pull { repo, number } => format!("{at}/{repo}/pull/{number}"),
             Self::Issue { repo, number } => format!("{at}/{repo}/issues/{number}"),
+            Self::Settings => format!("{at}/settings"),
         }
     }
 
@@ -102,6 +104,7 @@ impl Route {
             Self::Inbox => Octicon::Inbox,
             Self::Pulls(_) | Self::Pull { .. } => Octicon::GitPullRequest,
             Self::Issues(_) | Self::Issue { .. } => Octicon::IssueOpened,
+            Self::Settings => Octicon::Gear,
         }
     }
 
@@ -111,6 +114,7 @@ impl Route {
             Self::Inbox => "Inbox".into(),
             Self::Pulls(_) => "Pull requests".into(),
             Self::Issues(_) => "Issues".into(),
+            Self::Settings => "Settings".into(),
             Self::Pull { repo, number } | Self::Issue { repo, number } => {
                 format!("{} #{number}", repo.split('/').next_back().unwrap_or(repo))
             }

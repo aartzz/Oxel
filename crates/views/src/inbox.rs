@@ -11,7 +11,7 @@ use ui::{
     time,
 };
 
-use crate::{Page, Route, avatar, hub};
+use crate::{Page, Route, SettingsChanged, avatar, hub};
 
 gpui_kit::actions!(
     inbox,
@@ -193,6 +193,7 @@ impl InboxView {
             _ => {}
         })
         .detach();
+        cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| this.arrange(cx)).detach();
         let mut this = Self {
             threads: vec![],
             rows: Rc::default(),
@@ -805,13 +806,10 @@ impl Render for InboxView {
                             .child(
                                 Button::new("group")
                                     .label(if by_date { "Group by: Date" } else { "Group by: Repository" })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        hub(cx).clone().update(cx, |hub, _| {
-                                            hub.settings.inbox.group_by =
-                                                if by_date { GroupBy::Repository } else { GroupBy::Date };
-                                        });
-                                        this.arrange(cx);
-                                    })),
+                                    .on_click(move |_, _, cx| {
+                                        let next = if by_date { "repository" } else { "date" };
+                                        hub(cx).clone().update(cx, |hub, cx| hub.set(&["inbox", "group_by"], next, cx));
+                                    }),
                             ),
                     )
                     .child(self.toolbar(cx))

@@ -18,6 +18,7 @@ pub use gpui_kit::{
         notification::Notification,
         scroll::Scrollbar,
         spinner::Spinner,
+        switch::Switch,
         tooltip::Tooltip,
     },
 };

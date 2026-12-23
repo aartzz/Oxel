@@ -4,12 +4,14 @@ mod hub;
 mod inbox;
 mod page;
 mod route;
+mod settings_page;
 mod sign_in;
 
-pub use hub::{Hub, Open, avatar, hub};
+pub use hub::{Hub, Open, SettingsChanged, avatar, hub};
 pub use inbox::InboxView;
 pub use page::{AnyPage, Page};
-pub use route::{Place, Route};
+pub use route::{MY_ISSUES, MY_PULLS, Place, Route};
+pub use settings_page::SettingsPage;
 pub use sign_in::{SignInView, SignedIn};
 
 /// The keyboard shortcuts every page brings along.

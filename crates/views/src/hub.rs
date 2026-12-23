@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{prelude::*, *};
-use settings::Settings;
+use settings::{Settings, SettingsFile};
 use store::{Account, Change, Store};
 use sync::Engine;
 use ui::{ActiveLook, color};
@@ -14,6 +14,9 @@ pub struct Hub {
     pub store: Arc<Store>,
     pub engine: Arc<Engine>,
     pub settings: Settings,
+    /// What is wrong with the settings file, in words for the user.
+    pub settings_problems: Vec<String>,
+    pub settings_file: SettingsFile,
     /// Signed-in accounts, in the user's order.
     pub accounts: Vec<Account>,
     /// The account whose inbox shows. `None` shows all of them.
@@ -28,6 +31,10 @@ pub struct Open {
     pub background: bool,
 }
 
+/// The settings file changed, here or in an editor.
+pub struct SettingsChanged;
+
+impl EventEmitter<SettingsChanged> for Hub {}
 impl EventEmitter<Change> for Hub {}
 impl EventEmitter<Open> for Hub {}
 
@@ -39,10 +46,22 @@ pub fn hub(cx: &App) -> &Entity<Hub> {
 }
 
 impl Hub {
-    pub fn install(store: Arc<Store>, engine: Arc<Engine>, settings: Settings, cx: &mut App) -> Entity<Self> {
+    pub fn install(store: Arc<Store>, engine: Arc<Engine>, settings_file: SettingsFile, cx: &mut App) -> Entity<Self> {
         let accounts = store.accounts().unwrap_or_default();
         let changes = store.changes();
-        let hub = cx.new(|_| Self { store, engine, settings, accounts, scope: None });
+        let hub = cx.new(|_| {
+            let mut hub = Self {
+                store,
+                engine,
+                settings: Settings::default(),
+                settings_problems: vec![],
+                settings_file,
+                accounts,
+                scope: None,
+            };
+            hub.reload_settings();
+            hub
+        });
         cx.set_global(Shared(hub.clone()));
         cx.spawn({
             let hub = hub.downgrade();
@@ -72,6 +91,23 @@ impl Hub {
         })
         .detach();
         hub
+    }
+
+    pub fn reload_settings(&mut self) {
+        let (settings, problems) = self.settings_file.current();
+        self.settings = settings;
+        self.settings_problems = problems.iter().map(|p| format!("Line {}: {}", p.line, p.message)).collect();
+    }
+
+    /// Changes one value in the settings file. Everything follows from the file, so an edit
+    /// made here and one made in an editor work the same.
+    pub fn set(&mut self, key: &[&str], value: impl Into<settings::Value>, cx: &mut Context<Self>) {
+        match self.settings_file.edit(key, value) {
+            Ok(()) => self.reload_settings(),
+            Err(e) => self.settings_problems = vec![e.to_string()],
+        }
+        cx.emit(SettingsChanged);
+        cx.notify();
     }
 
     fn reload_accounts(&mut self) {

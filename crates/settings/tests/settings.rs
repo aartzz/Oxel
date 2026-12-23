@@ -96,7 +96,7 @@ fn template_uncommented_is_valid() {
     assert!(s.inbox.mark_read_on_open);
     assert!(s.alerts.enabled);
     assert!(s.updates.check);
-    assert_eq!(s.keys.get("cmd-k").map(String::as_str), Some("palette::Toggle"));
+    assert_eq!(s.keys.get("cmd-k").map(String::as_str), Some("oxel::TogglePalette"));
     assert_eq!(s.rules.len(), 1);
     assert_eq!(s.rules[0].then, Then::Mute);
 }
