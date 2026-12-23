@@ -2,9 +2,11 @@ mod actions;
 mod agents;
 mod code;
 mod data;
+mod files;
 mod lists;
 mod profile;
 mod projects;
+mod repos;
 mod walled;
 
 pub use data::now_iso;
@@ -38,6 +40,8 @@ pub struct DemoState {
     pub(crate) actions: actions::DemoActions,
     pub(crate) projects: projects::DemoProjects,
     pub(crate) agents: agents::DemoAgents,
+    pub(crate) new_repos: repos::DemoRepos,
+    pub(crate) files: files::DemoFiles,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
     pub(crate) starred: HashSet<String>,
@@ -130,6 +134,8 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     gh.add_user_with_token(1, "mona-dev", "fake-gh-mona-dev");
     gh.add_user_with_token(2, "sam-work", "fake-gh-sam-work");
     let mut state = data::build_state();
+    repos::add_repos(&mut state);
+    files::add_files(&mut state.code.files);
     state.agents.copilot = copilot;
     let state = Arc::new(Mutex::new(state));
     gh.on_any(move |rec| handle_request(&state, rec));
@@ -161,6 +167,13 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         return Some(answer);
     }
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
+        return Some(answer);
+    }
+    let request = (rec.method.as_str(), segs.as_slice(), query, rec.body.as_str());
+    if let Some(answer) = files::handle(&mut st, request, rec.accept.as_deref(), &user) {
+        return Some(answer);
+    }
+    if let Some(answer) = repos::handle(&mut st, rec.method.as_str(), &segs, &rec.body) {
         return Some(answer);
     }
     if let Some(answer) = profile::handle_rest(&mut st, rec.method.as_str(), &segs, &rec.body) {
@@ -196,6 +209,7 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("GET", ["search", "issues"]) => Some((200, handle_search(&st, query))),
         ("POST", ["graphql"]) => projects::handle_graphql(&mut st, &rec.body, &user)
             .or_else(|| profile::handle_graphql(&st, &rec.body, &user))
+            .or_else(|| files::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| handle_graphql(&mut st, &rec.body)),
         ("GET", ["orgs", org, "issue-types"]) => st.issue_types.get(*org).cloned().map(|v| (200, Value::Array(v))),
         ("GET", ["repos", owner, name]) => {
@@ -367,6 +381,11 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("PUT", ["repos", "acme", "rocket", "contents", rest @ ..]) => {
             let path = rest.iter().map(|s| pct_decode_lossy(s)).collect::<Vec<_>>().join("/");
             put_file(&mut st, &path, &user, &rec.body)
+        }
+        ("GET", ["repos", owner, name, ..]) if repos::code_of(&st, &format!("{owner}/{name}")).is_some() => {
+            let mut segs = segs.clone();
+            (segs[1], segs[2]) = ("acme", "rocket");
+            code::handle_rest(&st.code, &segs, query, rec.accept.as_deref())
         }
         ("GET", _) => code::handle_rest(&st.code, &segs, query, rec.accept.as_deref()),
         _ => None,
@@ -1148,6 +1167,7 @@ fn create_pull(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Opti
         queued: false,
         auto_merge: None,
     };
+    let files = files::between(st, repo, &base, &head);
     st.issues.insert(
         (repo.into(), number),
         IssueData {
@@ -1155,7 +1175,7 @@ fn create_pull(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Opti
             pr: Some(pr.clone()),
             timeline: vec![],
             review_comments: vec![],
-            files: vec![],
+            files,
             commits: vec![],
             check_runs: json!({"total_count": 0, "check_runs": []}),
             status: json!({"state": "success", "total_count": 0, "statuses": []}),

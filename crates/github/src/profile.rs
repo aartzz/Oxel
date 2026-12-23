@@ -317,6 +317,47 @@ pub struct RepoHeadAnswer {
     pub repository: Option<RepoHead>,
 }
 
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct BranchName {
+    pub name: String,
+}
+
+/// The answer to `MyForks`.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct MyForks {
+    pub viewer: ForkOwner,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ForkOwner {
+    pub repositories: ForkList,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ForkList {
+    pub nodes: Vec<Fork>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Fork {
+    pub name_with_owner: String,
+    /// GitHub leaves it out if the user can't see it any more.
+    pub parent: Option<RepoName>,
+}
+
+impl MyForks {
+    /// The user's fork of this repository.
+    pub fn of(&self, repo: &str) -> Option<&str> {
+        let from = |f: &&Fork| f.parent.as_ref().is_some_and(|p| p.name_with_owner.eq_ignore_ascii_case(repo));
+        self.viewer.repositories.nodes.iter().find(from).map(|f| &*f.name_with_owner)
+    }
+}
+
 /// The numbers and buttons around a repository's name.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -326,6 +367,11 @@ pub struct RepoHead {
     pub is_archived: bool,
     pub is_fork: bool,
     pub parent: Option<RepoName>,
+    pub is_template: bool,
+    /// Nobody has pushed a commit yet.
+    pub is_empty: bool,
+    #[serde(rename = "defaultBranchRef")]
+    pub default_branch: Option<BranchName>,
     pub viewer_has_starred: bool,
     /// `SUBSCRIBED`, `UNSUBSCRIBED` or `IGNORED`.
     pub viewer_subscription: Option<String>,

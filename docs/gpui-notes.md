@@ -53,6 +53,8 @@ repository. Their ideas live on in `crates/ui` and `crates/render`.
 - A hidden tab isn't drawn, so timers started from `render` stop.
 - Nor can a row change the list, with `splice` or `remeasure`. Loading the next page from a row
   has to wait with `cx.defer`.
+- `scroll_to_reveal_item` guesses the height of rows that were never drawn, and stops too early after many
+  were added. `LogView::settle` scrolls over a few frames, by `bounds_for_item`.
 - What depends on where rows ended up can be drawn in the same frame: a `canvas` after the list
   sees `bounds_for_item` and `max_offset_for_scrollbar`. `RepoList::frame` draws its box so.
 

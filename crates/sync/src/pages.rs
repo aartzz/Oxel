@@ -1,6 +1,9 @@
 //! Fetching the API answers that views ask for.
 
-use std::sync::Arc;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
 
 use github::{
     ApiError, Client, Fetched,
@@ -28,6 +31,8 @@ pub enum Want {
     Tail { path: String, keep: usize },
     /// A GraphQL query under a name, with variables as JSON text.
     Graph { name: String, query: String, variables: String },
+    /// Text that nobody saved yet, as GitHub would show it in a file of `repo`.
+    Markdown { repo: String, text: String },
 }
 
 impl Want {
@@ -41,6 +46,11 @@ impl Want {
             Self::Accept { path, accept, .. } => format!("{accept}:{path}"),
             Self::Tail { path, .. } => format!("text:{path}"),
             Self::Graph { name, variables, .. } => format!("graphql:{name}:{variables}"),
+            Self::Markdown { repo, text } => {
+                let mut hash = DefaultHasher::new();
+                text.hash(&mut hash);
+                format!("markdown:{repo}:{:x}", hash.finish())
+            }
         }
     }
 }
@@ -185,7 +195,7 @@ impl Inner {
         let budgets = client.budgets();
         let key = job.want.key();
         match &job.want {
-            Want::Rest(_) | Want::One(_) | Want::Accept { .. } | Want::Tail { .. }
+            Want::Rest(_) | Want::One(_) | Want::Accept { .. } | Want::Tail { .. } | Want::Markdown { .. }
                 if job.priority == Priority::Background && !budgets.rest.allows_background() =>
             {
                 Ok(())
@@ -196,6 +206,10 @@ impl Inner {
             Want::Graph { query, variables, .. } => {
                 let data: serde_json::Value = client.graphql(query, serde_json::from_str(variables)?)?;
                 self.save_answer(job.account, &key, &data.to_string(), (None, None), job.sent).map_err(local)
+            }
+            Want::Markdown { repo, text } => {
+                let html = client.markdown(text, repo)?;
+                self.store.save_page(job.account, &key, &html, None, None).map_err(local)
             }
             Want::Tail { path, keep } => {
                 let (mut text, cut) = client.tail(path, *keep)?;

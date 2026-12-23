@@ -30,6 +30,7 @@ use crate::{
 };
 
 pub use clones::ClonesPage;
+pub(crate) use clones::repo_name_from_url;
 
 gpui_kit::actions!(
     local,
@@ -643,6 +644,9 @@ impl LocalPage {
         let github = self.github_repo();
         let editor_path = self.path.clone();
         let finder_path = self.path.clone();
+        let to_publish = self.path.clone();
+        // Known once the folder was read.
+        let nowhere = self.status.is_some() && self.remotes.is_empty();
 
         let push_label = if !has_upstream {
             "Publish".to_string()
@@ -704,33 +708,48 @@ impl LocalPage {
                 hstack(4.).text_size(px(12.)).text_color(color(p.fg_muted)).child(Spinner::new()).child(text)
             }))
             .child(div().flex_1())
-            .child(
-                Button::new("local-fetch")
-                    .small()
-                    .icon(Octicon::Sync)
-                    .label("Fetch")
-                    .loading(self.busy == Some(BusyOp::Fetch))
-                    .disabled(any_busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.do_fetch(cx))),
-            )
-            .child(
-                Button::new("local-pull")
-                    .small()
-                    .icon(Octicon::ArrowDown)
-                    .label(pull_label)
-                    .loading(self.busy == Some(BusyOp::Pull))
-                    .disabled(any_busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.do_pull(cx))),
-            )
-            .child(
-                Button::new("local-push")
-                    .small()
-                    .icon(Octicon::ArrowUp)
-                    .label(push_label)
-                    .loading(self.busy == Some(BusyOp::Push))
-                    .disabled(any_busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.do_push(false, cx))),
-            )
+            .when(nowhere, |d| {
+                d.child(
+                    Button::new("local-publish").small().primary().icon(Octicon::RepoPush).label("Publish…").on_click(
+                        move |_, _, cx| {
+                            let route = Route::Publish { path: to_publish.clone(), repo: None };
+                            hub(cx).clone().update(cx, |hub, cx| {
+                                let account = hub.main_account().map_or(0, |a| a.id);
+                                hub.open(account, route, false, cx);
+                            });
+                        },
+                    ),
+                )
+            })
+            .when(!nowhere, |d| {
+                d.child(
+                    Button::new("local-fetch")
+                        .small()
+                        .icon(Octicon::Sync)
+                        .label("Fetch")
+                        .loading(self.busy == Some(BusyOp::Fetch))
+                        .disabled(any_busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.do_fetch(cx))),
+                )
+                .child(
+                    Button::new("local-pull")
+                        .small()
+                        .icon(Octicon::ArrowDown)
+                        .label(pull_label)
+                        .loading(self.busy == Some(BusyOp::Pull))
+                        .disabled(any_busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.do_pull(cx))),
+                )
+                .child(
+                    Button::new("local-push")
+                        .small()
+                        .icon(Octicon::ArrowUp)
+                        .label(push_label)
+                        .loading(self.busy == Some(BusyOp::Push))
+                        .disabled(any_busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.do_push(false, cx))),
+                )
+            })
             .children(github.map(|repo| {
                 Button::new("local-open-github")
                     .small()

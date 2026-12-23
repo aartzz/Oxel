@@ -36,6 +36,19 @@ pub enum Route {
         repo: String,
         range: String,
     },
+    /// The form for a new repository, maybe from a template such as `acme/starter`.
+    NewRepo {
+        template: Option<String>,
+    },
+    /// The form that copies a repository from another server.
+    Import,
+    /// Puts a folder of this Mac on GitHub: into `repo`, or into a new repository.
+    Publish {
+        path: PathBuf,
+        repo: Option<String>,
+    },
+    /// Who forked a repository.
+    Forks(String),
     Repo(String),
     /// A folder or file at a ref (`rev == ""` means the default branch).
     Code {
@@ -44,6 +57,28 @@ pub enum Route {
         path: String,
     },
     Blame {
+        repo: String,
+        rev: String,
+        path: String,
+    },
+    /// The pages that change files with a commit. `rev` is a branch, or empty for the default one.
+    EditFile {
+        repo: String,
+        rev: String,
+        path: String,
+    },
+    NewFile {
+        repo: String,
+        rev: String,
+        folder: String,
+    },
+    UploadFiles {
+        repo: String,
+        rev: String,
+        folder: String,
+    },
+    /// A file, or a folder with everything in it.
+    DeleteFile {
         repo: String,
         rev: String,
         path: String,
@@ -358,6 +393,13 @@ impl Route {
                     format!("{at}/{repo}/compare/{}?expand=1", encode_path(range))
                 }
             }
+            Self::NewRepo { template: None } => format!("{at}/new"),
+            Self::NewRepo { template: Some(template) } => {
+                let (owner, name) = template.split_once('/').unwrap_or_default();
+                format!("{at}/new?template_name={}&template_owner={}", encode(name), encode(owner))
+            }
+            Self::Import => format!("{at}/new/import"),
+            Self::Forks(repo) => format!("{at}/{repo}/forks"),
             Self::Repo(repo) => format!("{at}/{repo}"),
             Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
                 (true, true) => format!("{at}/{repo}"),
@@ -368,6 +410,10 @@ impl Route {
                 format!("{at}/{repo}/blob/{}#L{from}{end}", rev_and_path(rev, path))
             }
             Self::Blame { repo, rev, path } => format!("{at}/{repo}/blame/{}", rev_and_path(rev, path)),
+            Self::EditFile { repo, rev, path } => format!("{at}/{repo}/edit/{}", rev_and_path(rev, path)),
+            Self::NewFile { repo, rev, folder } => format!("{at}/{repo}/new/{}", rev_and_path(rev, folder)),
+            Self::UploadFiles { repo, rev, folder } => format!("{at}/{repo}/upload/{}", rev_and_path(rev, folder)),
+            Self::DeleteFile { repo, rev, path } => format!("{at}/{repo}/delete/{}", rev_and_path(rev, path)),
             Self::Commits { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
                 (true, true) => format!("{at}/{repo}/commits"),
                 (_, _) => format!("{at}/{repo}/commits/{}", rev_and_path(rev, path)),
@@ -420,7 +466,7 @@ impl Route {
             Self::Agents { repo: Some(repo) } => format!("{at}/{repo}/agents"),
             Self::AgentTask { repo, id } if repo.is_empty() => format!("{at}/copilot/tasks/{id}"),
             Self::AgentTask { repo, id } => format!("{at}/{repo}/copilot/tasks/{id}"),
-            Self::Clones | Self::Local { .. } => at.into(),
+            Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
     }
@@ -436,12 +482,16 @@ impl Route {
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
-            Self::Repo(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
+            Self::Repo(repo) | Self::Forks(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
                 (repo.clone(), Section::Code)
             }
             Self::Code { repo, .. }
             | Self::Lines { repo, .. }
             | Self::Blame { repo, .. }
+            | Self::EditFile { repo, .. }
+            | Self::NewFile { repo, .. }
+            | Self::UploadFiles { repo, .. }
+            | Self::DeleteFile { repo, .. }
             | Self::Commits { repo, .. }
             | Self::Commit { repo, .. }
             | Self::Compare { repo, .. } => (repo.clone(), Section::Code),
@@ -520,6 +570,11 @@ impl Route {
             }
             ["copilot", "agents"] => Some(Self::Agents { repo: None }),
             ["copilot", "tasks", id] => Some(Self::AgentTask { repo: String::new(), id: decode_name(id) }),
+            ["new"] => {
+                let template = param("template_owner").zip(param("template_name"));
+                Some(Self::NewRepo { template: template.map(|(owner, name)| format!("{owner}/{name}")) })
+            }
+            ["new", "import"] => Some(Self::Import),
             [owner, ..] if is_reserved_owner(owner) => None,
             // Apps have a page of another kind.
             [login] if !login.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') => {
@@ -555,6 +610,17 @@ impl Route {
             }
             [owner, repo, "blame", rev, ref rest @ ..] if !rest.is_empty() => {
                 Some(Self::Blame { repo: format!("{owner}/{repo}"), rev: decode_name(rev), path: decode_path(rest) })
+            }
+            [owner, repo, kind @ ("edit" | "new" | "upload" | "delete"), rev, ref rest @ ..] => {
+                let (repo, rev, path) = (format!("{owner}/{repo}"), decode_name(rev), decode_path(rest));
+                match kind {
+                    "new" => Some(Self::NewFile { repo, rev, folder: path }),
+                    "upload" => Some(Self::UploadFiles { repo, rev, folder: path }),
+                    // The repository itself is neither edited nor deleted here.
+                    _ if path.is_empty() => None,
+                    "edit" => Some(Self::EditFile { repo, rev, path }),
+                    _ => Some(Self::DeleteFile { repo, rev, path }),
+                }
             }
             [owner, repo, "commits"] => {
                 Some(Self::Commits { repo: format!("{owner}/{repo}"), rev: String::new(), path: String::new() })
@@ -600,6 +666,10 @@ impl Route {
             [owner, repo, "copilot", "tasks", id] => {
                 Some(Self::AgentTask { repo: format!("{owner}/{repo}"), id: decode_name(id) })
             }
+            [owner, repo, "generate"] => Some(Self::NewRepo { template: Some(format!("{owner}/{repo}")) }),
+            [owner, repo, "forks"] | [owner, repo, "network", "members"] => {
+                Some(Self::Forks(format!("{owner}/{repo}")))
+            }
             [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
             [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
             [owner, repo, "releases", ..] => Some(Self::Releases(format!("{owner}/{repo}"))),
@@ -626,9 +696,14 @@ impl Route {
             Self::Inbox => Octicon::Inbox,
             Self::Pulls(_) | Self::Pull { .. } | Self::NewPull { .. } => Octicon::GitPullRequest,
             Self::Issues(_) | Self::Issue { .. } | Self::NewIssue(_) => Octicon::IssueOpened,
-            Self::Repo(_) => Octicon::Repo,
+            Self::Repo(_) | Self::NewRepo { .. } | Self::Import | Self::Publish { .. } => Octicon::Repo,
+            Self::Forks(_) => Octicon::RepoForked,
             Self::Code { .. } | Self::Lines { .. } => Octicon::Code,
             Self::Blame { .. } => Octicon::FileCode,
+            Self::EditFile { .. } => Octicon::Pencil,
+            Self::NewFile { .. } => Octicon::FileAdded,
+            Self::UploadFiles { .. } => Octicon::Upload,
+            Self::DeleteFile { .. } => Octicon::Trash,
             Self::Commits { .. } | Self::Commit { .. } => Octicon::GitCommit,
             Self::Branches(_) => Octicon::GitBranch,
             Self::Tags(_) | Self::Releases(_) => Octicon::Tag,
@@ -665,6 +740,12 @@ impl Route {
             }
             Self::NewIssue(repo) => format!("New issue · {}", short_repo(repo)),
             Self::NewPull { repo, .. } => format!("New pull request · {}", short_repo(repo)),
+            Self::NewRepo { .. } => "New repository".into(),
+            Self::Import => "Import a repository".into(),
+            Self::Publish { path, .. } => {
+                format!("Publish {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
+            }
+            Self::Forks(repo) => format!("Forks · {}", short_repo(repo)),
             Self::Repo(repo) => repo.clone(),
             Self::Code { repo, path, .. } | Self::Lines { repo, path, .. } => {
                 if path.is_empty() {
@@ -675,6 +756,14 @@ impl Route {
             }
             Self::Blame { repo, path, .. } => {
                 format!("Blame {} · {}", path.rsplit('/').next().unwrap_or(path), short_repo(repo))
+            }
+            Self::EditFile { repo, path, .. } => {
+                format!("Edit {} · {}", path.rsplit('/').next().unwrap_or(path), short_repo(repo))
+            }
+            Self::NewFile { repo, .. } => format!("New file · {}", short_repo(repo)),
+            Self::UploadFiles { repo, .. } => format!("Upload · {}", short_repo(repo)),
+            Self::DeleteFile { repo, path, .. } => {
+                format!("Delete {} · {}", path.rsplit('/').next().unwrap_or(path), short_repo(repo))
             }
             Self::Commits { repo, .. } => format!("Commits · {}", short_repo(repo)),
             Self::Commit { repo, sha } => {
@@ -725,6 +814,10 @@ mod tests {
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Followers },
             Route::Profile { login: "acme".into(), tab: ProfileTab::People },
             Route::Inbox,
+            Route::NewRepo { template: None },
+            Route::NewRepo { template: Some("acme/starter.kit".into()) },
+            Route::Import,
+            Route::Forks(repo()),
             Route::Pulls("is:open label:\"good first\" ä".into()),
             Route::Issues("a+b 100%".into()),
             Route::pull(repo(), 5),
@@ -746,6 +839,11 @@ mod tests {
             Route::Lines { repo: repo(), rev: "main".into(), path: "src/a b.rs".into(), from: 3, to: 3 },
             Route::Lines { repo: repo(), rev: "main".into(), path: "src/lib.rs".into(), from: 3, to: 9 },
             Route::Blame { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
+            Route::EditFile { repo: repo(), rev: "main".into(), path: "src/a b.rs".into() },
+            Route::NewFile { repo: repo(), rev: "main".into(), folder: String::new() },
+            Route::NewFile { repo: repo(), rev: "main".into(), folder: "src/bin".into() },
+            Route::UploadFiles { repo: repo(), rev: "main".into(), folder: "docs".into() },
+            Route::DeleteFile { repo: repo(), rev: "main".into(), path: "docs/old.md".into() },
             Route::Commits { repo: repo(), rev: String::new(), path: String::new() },
             Route::Commits { repo: repo(), rev: "main".into(), path: String::new() },
             Route::Commits { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
@@ -892,7 +990,6 @@ mod tests {
             "https://github.com/collections/made-in-india",
             "https://github.com/trending/rust",
             "https://github.com/stars/mona",
-            "https://github.com/new/import",
             "https://github.com/organizations/new",
             "https://github.com/users/mona",
             "https://github.com/codespaces/new",

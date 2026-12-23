@@ -151,6 +151,8 @@ fn request_changes(args: &[&str], stdin: Option<&[u8]>) -> bool {
         None if !body => false,
         // Every query is a POST too.
         None | Some("POST") if path.trim_start_matches('/') == "graphql" => !stdin.is_some_and(only_asks),
+        // Shows Markdown as GitHub would, and saves nothing.
+        None | Some("POST") if path.trim_start_matches('/') == "markdown" => false,
         _ => true,
     }
 }
@@ -218,5 +220,6 @@ mod tests {
         assert!(changes(&graph, Some(&ask("query A { x } mutation B { x }"))));
         assert!(changes(&graph, Some(b"not json")));
         assert!(changes(&["api", "-X", "POST", "--input", "-", "/repos/o/r/issues"], Some(&ask("query { x }"))));
+        assert!(!changes(&["api", "-X", "POST", "--input", "-", "/markdown"], Some(b"{}")));
     }
 }

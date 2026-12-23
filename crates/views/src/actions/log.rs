@@ -28,7 +28,7 @@ pub struct Line {
     pub group: Option<u32>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Log {
     raw: String,
     pub lines: Vec<Line>,
@@ -149,6 +149,35 @@ impl Log {
             ranges[finder.now].end = lines.len();
         }
         Self { raw, lines, steps: ranges }
+    }
+
+    /// This log with one more step, put at `at` among the steps. While a job runs its log
+    /// comes in pieces. Lines after the new ones get other numbers: `steps` says where they are.
+    pub fn with_step(&self, at: usize, text: &str) -> Self {
+        let mut piece = Self::parse(text.to_string(), &[]);
+        let mut raw = String::with_capacity(self.raw.len() + piece.raw.len() + 1);
+        raw.push_str(&self.raw);
+        if !raw.is_empty() && !raw.ends_with('\n') {
+            raw.push('\n');
+        }
+        let offset = raw.len() as u32;
+        raw.push_str(&piece.raw);
+
+        let first = self.steps.get(at).map_or(self.lines.len(), |r| r.start);
+        let count = piece.lines.len();
+        for line in &mut piece.lines {
+            line.text = line.text.start + offset..line.text.end + offset;
+            line.group = line.group.map(|g| g + first as u32);
+        }
+        let mut lines = self.lines.clone();
+        for line in &mut lines[first..] {
+            line.group = line.group.map(|g| g + count as u32);
+        }
+        lines.splice(first..first, piece.lines);
+        let mut steps = self.steps.clone();
+        steps[at..].iter_mut().for_each(|r| *r = r.start + count..r.end + count);
+        steps.insert(at, first..first + count);
+        Self { raw, lines, steps }
     }
 
     /// A line as it was printed, colors included.
@@ -401,6 +430,30 @@ not stamped
         let raw = "2026-12-23T03:11:01Z a\n2026-12-23T03:11:05Z b\n2026-12-23T03:11:09Z c\n";
         let log = Log::parse(raw.into(), &steps);
         assert_eq!((texts(&log, 0), texts(&log, 1)), (vec!["a"], vec!["b", "c"]));
+    }
+
+    #[test]
+    fn a_log_in_pieces() {
+        let piece = |n: u32| {
+            format!(
+                "\u{feff}2026-12-23T03:11:0{n}.1Z ##[group]Run {n}\n2026-12-23T03:11:0{n}.2Z inside {n}\n\
+                 2026-12-23T03:11:0{n}.3Z ##[endgroup]\n2026-12-23T03:11:0{n}.4Z after {n}"
+            )
+        };
+        // The third step first, then the ones around it.
+        let log = Log::default().with_step(0, &piece(3)).with_step(1, &piece(5)).with_step(0, &piece(1));
+        assert_eq!(log.steps, [0..3, 3..6, 6..9]);
+        for (step, n) in [1, 3, 5].into_iter().enumerate() {
+            assert_eq!(texts(&log, step), [format!("Run {n}"), format!("inside {n}"), format!("after {n}")]);
+            let first = log.steps[step].start;
+            assert_eq!(log.lines[first + 1].group, Some(first as u32));
+            assert_eq!((log.lines[first].group, log.lines[first + 2].group), (None, None));
+            assert_eq!(log.clock(first).unwrap(), format!("03:11:0{n}"));
+        }
+        assert_eq!(log.find("inside"), [1, 4, 7]);
+        // A step that printed nothing.
+        let log = log.with_step(1, "");
+        assert_eq!((log.steps.len(), log.steps[1].len(), texts(&log, 2)[0]), (4, 0, "Run 3"));
     }
 
     #[test]

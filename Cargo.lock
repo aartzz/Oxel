@@ -8194,6 +8194,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
+ "similar",
  "ureq",
 ]
 
@@ -8980,6 +8981,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "libc",
+ "serde_json",
 ]
 
 [[package]]
@@ -9234,6 +9236,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "settings",
+ "similar",
  "store",
  "sync",
  "tempfile",

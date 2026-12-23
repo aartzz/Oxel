@@ -8,7 +8,9 @@ pub mod actions;
 pub mod agents;
 pub mod attachments;
 pub mod code;
+pub mod commit;
 pub mod editing;
+pub mod files;
 mod gh;
 mod images;
 mod inbox;
@@ -17,6 +19,7 @@ mod pages;
 mod patch;
 pub mod profile;
 pub mod projects;
+pub mod repos;
 pub mod suggest;
 pub mod wants;
 

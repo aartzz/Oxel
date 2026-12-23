@@ -16,6 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde-saphyr = "1.3"
 settings = { path = "../settings" }
+similar = "2.7"
 store = { path = "../store" }
 sync = { path = "../sync" }
 ui = { path = "../ui" }

@@ -5,7 +5,7 @@ mod mix;
 mod palettes;
 mod schemes;
 
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use gpui_kit::{
     App, Global, Hsla, Pixels, SharedString, Window, WindowAppearance,
@@ -18,6 +18,8 @@ pub use mix::readable;
 pub use palettes::Palette;
 
 use palettes::PALETTES as GITHUB;
+
+use crate::highlight::editor_theme;
 
 /// Every theme there is: GitHub's own first, then the others.
 pub fn palettes() -> &'static [Palette] {
@@ -144,6 +146,7 @@ pub fn apply(look: Look, appearance: WindowAppearance, cx: &mut App) {
         t.radius = px(6.);
         t.radius_lg = px(12.);
         t.shadow = false;
+        t.highlight_theme = Arc::new(editor_theme(p));
         let c = &mut t.colors;
         c.background = color(p.bg_default);
         c.foreground = color(p.fg_default);

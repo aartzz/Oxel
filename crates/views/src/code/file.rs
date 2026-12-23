@@ -10,20 +10,20 @@ use std::{
 
 use github::code::{ContentEntry, GitTree};
 use gpui_kit::{prelude::*, *};
-use render::html::Block;
 use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Palette, RichText, Scrollbar, Small,
-    TextBetween, Tooltip, color, keep_selection, octicon,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, RichText,
+    Scrollbar, Small, TextBetween, Tooltip, color, keep_selection, menu_item, octicon,
 };
 
 use super::{FindInFile, Leave, format_bytes, max_age_for, state_box};
 use crate::{
     Route,
     bits::{folder_tint, gutter, hstack, icon_button, row_height, vstack},
-    content::{Draw, Fold, OnFold, text_between},
+    document::Document,
     hub,
+    local::util::open_in_editor,
 };
 
 const MAX_LINE: usize = 2_000;
@@ -152,10 +152,8 @@ pub struct FileView {
     theme: &'static str,
     highlighting: bool,
     meta: Option<ContentEntry>,
-    /// Rendered HTML blocks for Markdown preview.
-    preview_blocks: Vec<Block>,
-    preview_list: ListState,
-    folds: HashSet<Fold>,
+    /// Markdown as GitHub draws it.
+    preview: Entity<Document>,
     preview_mode: bool,
     too_large: bool,
     binary: bool,
@@ -226,9 +224,7 @@ impl FileView {
             theme: "",
             highlighting: false,
             meta: None,
-            preview_blocks: vec![],
-            preview_list: ListState::new(0, ListAlignment::Top, px(600.)),
-            folds: HashSet::new(),
+            preview: cx.new(|_| Document::new(account)),
             preview_mode,
             too_large: false,
             binary: false,
@@ -271,8 +267,7 @@ impl FileView {
             self.colors = None;
             self.highlighting = false;
             self.meta = None;
-            self.preview_blocks.clear();
-            self.preview_list.reset(0);
+            self.preview = cx.new(|_| Document::new(self.account));
             self.preview_mode = is_markdown(&self.path);
             self.too_large = false;
             self.binary = false;
@@ -390,9 +385,7 @@ impl FileView {
         if is_markdown(&self.path) {
             let html_key = wants::blob_html(&self.repo, &self.rev, &self.path).key();
             if let Ok(Some(saved)) = store.page(self.account, &html_key) {
-                let blocks = render::html::parse(&saved.body);
-                self.preview_list.reset(blocks.len());
-                self.preview_blocks = blocks;
+                self.preview.update(cx, |preview, cx| preview.set_html(&saved.body, cx));
             }
         }
         cx.notify();
@@ -496,9 +489,10 @@ impl FileView {
         let md = is_markdown(&self.path);
         let line_count = self.lines.len();
         let bytes = self.raw.as_ref().map(|r| r.len() as u64).or_else(|| self.meta.as_ref().map(|m| m.size));
+        let lines = if line_count == 1 { "line" } else { "lines" };
         let info = match (line_count > 0 && !self.binary && !is_image(&self.path), bytes) {
-            (true, Some(b)) => format!("{line_count} lines · {}", format_bytes(b)),
-            (true, None) => format!("{line_count} lines"),
+            (true, Some(b)) => format!("{line_count} {lines} · {}", format_bytes(b)),
+            (true, None) => format!("{line_count} {lines}"),
             (false, Some(b)) => format_bytes(b),
             (false, None) => String::new(),
         };
@@ -508,6 +502,13 @@ impl FileView {
         let blame_route = Route::Blame { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() };
         let history_route = Route::Commits { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() };
         let web_url = self.permalink();
+        // Nothing changes at a commit or in an archive.
+        let archived = hub(cx).read(cx).repo_head(account, &self.repo).is_some_and(|head| head.is_archived);
+        let can_change = !archived && !wants::is_full_sha(&self.rev);
+        let (repo, rev, path) = (self.repo.clone(), self.rev.clone(), self.path.clone());
+        let edit_route = Route::EditFile { repo: repo.clone(), rev: rev.clone(), path: path.clone() };
+        let delete_route = Route::DeleteFile { repo, rev, path };
+        let clone = hub(cx).read(cx).clone_of(&self.repo).map(|c| c.path.join(&self.path)).filter(|f| f.exists());
 
         hstack(8.)
             .flex_none()
@@ -608,6 +609,31 @@ impl FileView {
                     hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
                 },
             ))
+            .children(can_change.then(|| {
+                let to = move |route: Route| {
+                    move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let (route, background) = (route.clone(), e.modifiers().platform);
+                        hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
+                    }
+                };
+                let edit = icon_button("edit-file", Octicon::Pencil, "Edit this file", p)
+                    .tooltip(|w, cx| Tooltip::new("Edit this file").build(w, cx))
+                    .on_click(to(edit_route.clone()));
+                let more = Button::new("change-file").small().ghost().dropdown_caret(true);
+                let more =
+                    more.accessibility_label("More ways to change this file").dropdown_menu(move |menu, _, _| {
+                        let clone = clone.clone().map(|file| {
+                            menu_item("Open in editor", Octicon::Code).on_click(move |_, _, cx| {
+                                let editor = hub(cx).read(cx).settings.git.editor.clone();
+                                let _ = open_in_editor(&editor, &file, None);
+                            })
+                        });
+                        let edit = menu_item("Edit here", Octicon::Pencil).on_click(to(edit_route.clone()));
+                        let delete = menu_item("Delete file", Octicon::Trash).on_click(to(delete_route.clone()));
+                        clone.into_iter().fold(menu, |menu, clone| menu.item(clone)).item(edit).item(delete)
+                    });
+                hstack(0.).child(edit).child(more)
+            }))
             .child(
                 icon_button("open-web", Octicon::LinkExternal, "Open in browser", p)
                     .tooltip(|w, cx| Tooltip::new("Open in browser").build(w, cx))
@@ -867,54 +893,6 @@ impl FileView {
             .into_any_element()
     }
 
-    fn markdown_preview(&self, cx: &mut Context<Self>) -> AnyElement {
-        let view = cx.entity();
-        let rows = list(self.preview_list.clone(), move |i, window, cx| {
-            view.update(cx, |this, cx| {
-                let Some(block) = this.preview_blocks.get(i) else { return div().into_any_element() };
-                let weak = cx.weak_entity();
-                let on_fold: OnFold = Rc::new(move |fold, _, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        if !this.folds.remove(&fold) {
-                            this.folds.insert(fold);
-                        }
-                        this.preview_list.remeasure();
-                        cx.notify();
-                    });
-                });
-                let width = (f32::from(window.viewport_size().width) - 80.).clamp(320., 948.);
-                let mut draw = Draw::new(this.account, 1, &this.folds, on_fold, width).document().at(i, i as u64);
-                let column = div().w_full().max_w(px(1012.)).mx_auto().px(px(32.)).flex().flex_col();
-                let block = draw.block(block, Some(window), cx);
-                div()
-                    .id(("md-block", i))
-                    .w_full()
-                    .pt(px(if i == 0 { 24. } else { 0. }))
-                    .pb(px(16.))
-                    .child(column.child(block))
-                    .into_any_element()
-            })
-        })
-        .size_full();
-        let view = cx.entity();
-        let between: TextBetween = Rc::new(move |from, to, cx| {
-            let this = view.read(cx);
-            text_between(from, to, cx, |i| {
-                let draw = Draw::new(this.account, 1, &this.folds, Rc::new(|_, _, _| {}), 0.).document();
-                Some((draw.at(i as usize, i), this.preview_blocks.get(i as usize)?))
-            })
-        });
-        let rows = keep_selection(format!("preview {}", self.path), between, rows);
-
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(rows)
-            .child(Scrollbar::vertical(&self.preview_list))
-            .into_any_element()
-    }
-
     fn main_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let web_url = self.permalink();
@@ -972,8 +950,8 @@ impl FileView {
                 })
                 .into_any_element();
         }
-        if self.preview_mode && !self.preview_blocks.is_empty() {
-            return self.markdown_preview(cx);
+        if self.preview_mode && !self.preview.read(cx).is_empty() {
+            return div().flex_1().min_h_0().child(self.preview.clone()).into_any_element();
         }
         if self.raw.is_some() {
             return self.code_body(cx);

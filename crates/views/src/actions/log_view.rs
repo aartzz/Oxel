@@ -1,12 +1,18 @@
-//! The log of one job: its steps, folded output, search, and terminal colors.
+//! The log of one job: its steps, folded output, search, and terminal colors. While the job
+//! runs, the log is put together from the steps that are done.
 
-use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
 
-use github::actions::Job;
+use github::actions::{Job, Step};
 use gpui_kit::{prelude::*, *};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenuItem,
-    RichText, Scrollbar, Small, Spinner, TextBetween, color, keep_selection, octicon, time,
+    RichText, Scrollbar, Small, Spinner, Switch, TextBetween, color, keep_selection, octicon, time,
 };
 
 use super::{
@@ -14,12 +20,17 @@ use super::{
     look, seconds,
 };
 use crate::{
+    Route,
     bits::{hstack, icon_button},
     open_link,
 };
 
 /// Longer lines are cut when drawn. Copying takes all of them.
 const MAX_LINE: usize = 5_000;
+/// Steps that open by themselves when several finish between two looks at the job. Each one is a request.
+const OPEN_AT_ONCE: usize = 3;
+/// Frames it may take to get to the end. Rows only have a height once they were drawn.
+const SETTLE: u8 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -27,12 +38,52 @@ enum Row {
     Line(usize, usize),
     /// The step printed nothing.
     Empty(usize),
+    /// Why there is no output below a step.
+    Note(usize, Missing),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    /// The step isn't done.
+    Running,
+    Loading,
+    Failed,
+}
+
+/// What the log view lacks of the job it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Need {
+    Nothing,
+    /// The job is done, so there is one log for all of it.
+    Whole,
+    /// The job runs. These are the numbers of steps that are done and worth asking for.
+    Steps(Vec<u64>),
+}
+
+pub enum LogEvent {
+    /// Another step was opened, or there is time for the next piece.
+    Needs,
+    /// The user wants a step's output after GitHub didn't have it.
+    TryAgain(u64),
 }
 
 pub struct LogView {
     account: u64,
+    repo: String,
     job: Job,
     log: Option<Arc<Log>>,
+    /// The numbers of the steps in `log`, in its order.
+    parts: Vec<u64>,
+    /// `log` is the job's whole log, not put together from steps.
+    whole: bool,
+    /// Steps whose output didn't come, and why.
+    failed: HashMap<u64, String>,
+    /// Opens steps as they finish and stays at the end.
+    follow: bool,
+    /// Frames left for scrolling to the end. See `settle`.
+    settling: u8,
+    /// Goes up when lines get other numbers. What was selected is forgotten then.
+    version: usize,
     reading: Option<Task<()>>,
     /// Numbers of the unfolded steps.
     open: HashSet<u64>,
@@ -92,19 +143,47 @@ fn shown(log: &Log, line: usize) -> (String, Vec<(Range<usize>, Paint)>) {
     (text, painted)
 }
 
+/// Done, and with something to read.
+fn has_output(step: &Step) -> bool {
+    step.status == "completed" && step.conclusion.as_deref() != Some("skipped")
+}
+
+/// The numbers of the steps that ended between two looks at a job.
+fn finished_since(before: &[Step], now: &[Step]) -> Vec<u64> {
+    let was = |n: u64| before.iter().any(|s| s.number == n && s.status == "completed");
+    now.iter().filter(|s| has_output(s) && !was(s.number)).map(|s| s.number).collect()
+}
+
+/// Where a line of `old` is in `new`, if it is still there. Both name their steps.
+fn moved(old: (&Log, &[u64]), new: (&Log, &[u64]), line: usize) -> Option<usize> {
+    let part = old.0.steps.iter().position(|r| r.contains(&line))?;
+    let at = new.1.iter().position(|n| *n == old.1[part])?;
+    let to = new.0.steps[at].start + line - old.0.steps[part].start;
+    (new.0.steps[at].contains(&to) && new.0.text(to) == old.0.text(line)).then_some(to)
+}
+
+impl EventEmitter<LogEvent> for LogView {}
+
 impl LogView {
-    pub fn new(account: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(account: u64, repo: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search log"));
         cx.subscribe_in(&find, window, |this, _, event: &InputEvent, _, cx| match event {
-            InputEvent::Change => this.search(cx),
+            InputEvent::Change => this.search(true, cx),
             InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, cx),
             _ => {}
         })
         .detach();
         Self {
             account,
+            repo,
             job: Job::default(),
             log: None,
+            parts: vec![],
+            whole: false,
+            failed: HashMap::new(),
+            follow: false,
+            settling: 0,
+            version: 0,
             reading: None,
             open: HashSet::new(),
             groups: HashSet::new(),
@@ -118,48 +197,215 @@ impl LogView {
         }
     }
 
-    /// Shows a job. `text` is its log, once there is one.
-    pub fn show(&mut self, job: &Job, text: impl FnOnce() -> Option<String>, cx: &mut Context<Self>) {
+    /// Shows a job as it is now, and says what is missing to show more of it.
+    pub fn show(&mut self, job: &Job, cx: &mut Context<Self>) -> Need {
         if self.job.id != job.id {
             (self.log, self.reading, self.finding) = (None, None, None);
+            self.parts.clear();
+            self.failed.clear();
             self.open.clear();
             self.groups.clear();
             self.found.clear();
             self.rows.clear();
             self.list.reset(0);
+            self.whole = false;
+            self.follow = !job.is_done();
+            if self.follow {
+                self.open.extend(job.steps.iter().rfind(|s| has_output(s)).map(|s| s.number));
+            }
+        } else if self.follow {
+            let ended = finished_since(&self.job.steps, &job.steps);
+            self.open.extend(ended.iter().rev().take(OPEN_AT_ONCE));
         }
         if self.job != *job {
             self.job = job.clone();
             self.arrange(cx);
+            self.keep_up();
         }
-        if self.log.is_none()
-            && self.reading.is_none()
-            && let Some(text) = text()
-        {
-            let steps = job.steps.clone();
-            let work = cx.background_spawn(async move { Log::parse(text, &steps) });
-            self.reading = Some(cx.spawn(async move |this, cx| {
-                let log = Arc::new(work.await);
-                let _ = this.update(cx, |this, cx| {
-                    this.reading = None;
-                    this.log = Some(log);
-                    // What went wrong is what people come for.
-                    let failed = this.job.steps.iter().position(|s| s.conclusion.as_deref() == Some("failure"));
-                    let error = failed.and_then(|step| {
-                        this.open.insert(this.job.steps[step].number);
-                        let log = this.log.as_ref()?;
-                        log.steps[step].clone().find(|i| log.lines[*i].kind == Kind::Error)
-                    });
-                    this.arrange(cx);
-                    if let Some(line) = error {
-                        this.go_to(line, 12, cx);
-                    }
-                    if !this.find.read(cx).value().is_empty() {
-                        this.search(cx);
-                    }
-                });
-            }));
+        if self.reading.is_some() || self.whole {
+            return Need::Nothing;
         }
+        if self.job.is_done() {
+            return Need::Whole;
+        }
+        let steps = self.lacking();
+        if steps.is_empty() { Need::Nothing } else { Need::Steps(steps) }
+    }
+
+    /// Steps to ask for: the last one that finished, and those that are open. Never all of
+    /// them, because each answer counts against GitHub's hourly limit.
+    fn lacking(&self) -> Vec<u64> {
+        let last = self.job.steps.iter().rposition(has_output);
+        let steps = self.job.steps.iter().enumerate();
+        steps
+            .filter(|(i, s)| has_output(s) && (Some(*i) == last || self.open.contains(&s.number)))
+            .map(|(_, s)| s.number)
+            .filter(|n| !self.parts.contains(n))
+            .collect()
+    }
+
+    /// Takes in what the job printed.
+    pub fn read_whole(&mut self, text: String, cx: &mut Context<Self>) {
+        let steps = self.job.steps.clone();
+        let parts: Vec<u64> = steps.iter().map(|s| s.number).collect();
+        let work = cx.background_spawn(async move { Log::parse(text, &steps) });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let log = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading = None;
+                // Someone who is reading a step stays there. The others want to see what went wrong.
+                let followed = this.follow;
+                let reading = this.log.is_some() && !followed;
+                this.whole = true;
+                this.stop_following();
+                this.failed.clear();
+                this.replace(log, parts, cx);
+                if !reading && !this.go_to_failure(cx) && followed {
+                    this.settling = SETTLE;
+                }
+                this.search(false, cx);
+            });
+        }));
+    }
+
+    /// Takes in what single steps printed.
+    pub fn read_steps(&mut self, pieces: Vec<(u64, String)>, cx: &mut Context<Self>) {
+        let (mut parts, old) = (self.parts.clone(), self.log.clone().unwrap_or_default());
+        let new: Vec<u64> = pieces.iter().map(|(n, _)| *n).collect();
+        let work = cx.background_spawn(async move {
+            let mut log = Arc::unwrap_or_clone(old);
+            for (number, text) in pieces {
+                let at = parts.partition_point(|n| *n < number);
+                parts.insert(at, number);
+                log = log.with_step(at, &text);
+            }
+            (log, parts)
+        });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let (log, parts) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading = None;
+                this.failed.retain(|n, _| !new.contains(n));
+
+                this.replace(log, parts, cx);
+                this.keep_up();
+                this.search(false, cx);
+                cx.emit(LogEvent::Needs);
+            });
+        }));
+    }
+
+    /// Says that a step's output didn't come. `None` while there's still hope.
+    pub fn set_failed(&mut self, step: u64, why: Option<String>, cx: &mut Context<Self>) {
+        if self.failed.get(&step) != why.as_ref() {
+            match why {
+                Some(why) => self.failed.insert(step, why),
+                None => self.failed.remove(&step),
+            };
+            self.arrange(cx);
+        }
+    }
+
+    /// Shows another log of the same job. What is open stays open, and what is in sight stays there.
+    fn replace(&mut self, log: Log, parts: Vec<u64>, cx: &mut Context<Self>) {
+        let top = self.list.logical_scroll_top();
+        let first = self.rows.get(top.item_ix).copied();
+        let mut same = true;
+        let mut kept = None;
+        if let Some(old) = &self.log {
+            let place = |line: usize| moved((old, &self.parts), (&log, &parts), line);
+            self.groups = self.groups.iter().filter_map(|g| place(*g)).collect();
+            // Lines before the end keep their numbers, unless something came in between.
+            same = old.lines.is_empty() || place(old.lines.len() - 1) == Some(old.lines.len() - 1);
+            kept = match first {
+                Some(Row::Line(step, line)) => place(line).map(|line| Row::Line(step, line)),
+                row => row,
+            };
+        }
+        self.version += usize::from(!same);
+        (self.log, self.parts) = (Some(Arc::new(log)), parts);
+        self.arrange(cx);
+        if let Some(row) = kept.and_then(|row| self.rows.iter().position(|r| *r == row)) {
+            self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: top.offset_in_item });
+        }
+    }
+
+    /// What went wrong is what people come for.
+    fn go_to_failure(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(step) = self.job.steps.iter().find(|s| s.conclusion.as_deref() == Some("failure")) else {
+            return false;
+        };
+        self.open.insert(step.number);
+        let lines = self.lines_of(step.number).unwrap_or_default();
+        let error = self.log.as_ref().and_then(|log| lines.into_iter().find(|i| log.lines[*i].kind == Kind::Error));
+        self.arrange(cx);
+        if let Some(line) = error {
+            self.go_to(line, 12, cx);
+        }
+        true
+    }
+
+    /// While following, brings the end into sight.
+    fn keep_up(&mut self) {
+        self.settling = if self.follow { SETTLE } else { 0 };
+    }
+
+    /// The last row of the step that runs, or of the last one that is done.
+    fn end_row(&self) -> Option<usize> {
+        let steps = &self.job.steps;
+        let now = steps.iter().rposition(|s| s.status == "in_progress").or(steps.iter().rposition(has_output))?;
+        self.rows.iter().rposition(|row| match row {
+            Row::Step(s) | Row::Line(s, _) | Row::Empty(s) | Row::Note(s, _) => *s == now,
+        })
+    }
+
+    /// Scrolls to the end, and asks for another frame until it's there. `scroll_to_reveal_item`
+    /// guesses the height of new rows and stops too early.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settling == 0 {
+            return;
+        }
+        let first = self.settling == SETTLE;
+        self.settling -= 1;
+        let (Some(row), view) = (self.end_row(), self.list.viewport_bounds()) else { return };
+        match self.list.bounds_for_item(row) {
+            Some(at) if at.bottom() > view.bottom() => self.list.scroll_by(at.bottom() - view.bottom() + px(8.)),
+            // The first look is at the frame before the rows changed.
+            Some(_) if !first => self.settling = 0,
+            Some(_) => {}
+            None => {
+                let top = self.list.logical_scroll_top().item_ix;
+                let above = row.saturating_sub((view.size.height / px(20.)) as usize);
+                let item_ix = if row < top { above } else { above.max(top) };
+                self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+            }
+        }
+        if self.settling > 0 {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+    }
+
+    fn stop_following(&mut self) {
+        (self.follow, self.settling) = (false, 0);
+    }
+
+    fn set_follow(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.stop_following();
+        if on {
+            self.follow = true;
+            let last = self.job.steps.iter().rfind(|s| has_output(s)).map(|s| s.number);
+            self.open.extend(last);
+            self.arrange(cx);
+            self.keep_up();
+            cx.emit(LogEvent::Needs);
+        }
+        cx.notify();
+    }
+
+    /// The lines of a step, once they are here.
+    fn lines_of(&self, number: u64) -> Option<Range<usize>> {
+        let at = self.parts.iter().position(|n| *n == number)?;
+        self.log.as_ref()?.steps.get(at).cloned()
     }
 
     pub fn focus_find(&self, window: &mut Window, cx: &mut App) {
@@ -170,8 +416,18 @@ impl LogView {
         let mut rows = Vec::new();
         for (s, step) in self.job.steps.iter().enumerate() {
             rows.push(Row::Step(s));
-            let Some(log) = self.log.as_ref().filter(|_| self.open.contains(&step.number)) else { continue };
-            let lines = log.steps.get(s).cloned().unwrap_or_default();
+            if step.status == "in_progress" && !self.job.is_done() {
+                rows.push(Row::Note(s, Missing::Running));
+                continue;
+            }
+            if !self.open.contains(&step.number) || !self.can_open(step) {
+                continue;
+            }
+            let (Some(log), Some(lines)) = (&self.log, self.lines_of(step.number)) else {
+                let failed = self.failed.contains_key(&step.number);
+                rows.push(Row::Note(s, if failed { Missing::Failed } else { Missing::Loading }));
+                continue;
+            };
             if lines.is_empty() {
                 rows.push(Row::Empty(s));
             }
@@ -186,11 +442,19 @@ impl LogView {
         cx.notify();
     }
 
+    /// Whether there is output below a step, or can be.
+    fn can_open(&self, step: &Step) -> bool {
+        has_output(step) && (self.parts.contains(&step.number) || !self.job.is_done())
+    }
+
     fn toggle_step(&mut self, number: u64, cx: &mut Context<Self>) {
         if !self.open.remove(&number) {
             self.open.insert(number);
+            // They want to read this one, not what comes next.
+            self.stop_following();
         }
         self.arrange(cx);
+        cx.emit(LogEvent::Needs);
     }
 
     fn toggle_group(&mut self, head: usize, cx: &mut Context<Self>) {
@@ -203,13 +467,16 @@ impl LogView {
     fn unfold_all(&mut self, on: bool, cx: &mut Context<Self>) {
         self.open.clear();
         self.groups.clear();
-        if on {
+        if on && self.whole {
             self.open.extend(self.job.steps.iter().map(|s| s.number));
+        } else if on {
+            self.open.extend(&self.parts);
         }
         self.arrange(cx);
     }
 
-    fn search(&mut self, cx: &mut Context<Self>) {
+    /// Looks for the search text again. `go` also shows the first match.
+    fn search(&mut self, go: bool, cx: &mut Context<Self>) {
         let needle = self.find.read(cx).value().to_string();
         let Some(log) = self.log.clone().filter(|_| !needle.is_empty()) else {
             (self.found, self.finding) = (vec![], None);
@@ -220,8 +487,14 @@ impl LogView {
         self.finding = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
-                (this.found, this.current, this.finding) = (found, 0, None);
-                this.go_to_found(cx);
+                (this.found, this.finding) = (found, None);
+                if go {
+                    this.current = 0;
+                    this.go_to_found(cx);
+                } else {
+                    this.current = this.current.min(this.found.len().saturating_sub(1));
+                    cx.notify();
+                }
             });
         }));
     }
@@ -236,6 +509,7 @@ impl LogView {
 
     fn go_to_found(&mut self, cx: &mut Context<Self>) {
         if let Some(&line) = self.found.get(self.current) {
+            self.stop_following();
             self.go_to(line, 4, cx);
         }
         cx.notify();
@@ -244,13 +518,13 @@ impl LogView {
     /// Unfolds what hides a line and scrolls there. `above` lines before it stay in sight.
     fn go_to(&mut self, line: usize, above: usize, cx: &mut Context<Self>) {
         let Some(log) = &self.log else { return };
-        let Some(step) = log.steps.iter().position(|r| r.contains(&line)) else { return };
+        let Some(part) = log.steps.iter().position(|r| r.contains(&line)) else { return };
         if let Some(group) = log.lines[line].group {
             self.groups.insert(group as usize);
         }
-        if let Some(step) = self.job.steps.get(step) {
-            self.open.insert(step.number);
-        }
+        let Some(number) = self.parts.get(part).copied() else { return };
+        let Some(step) = self.job.steps.iter().position(|s| s.number == number) else { return };
+        self.open.insert(number);
         self.arrange(cx);
         if let Some(row) = self.rows.iter().position(|r| *r == Row::Line(step, line)) {
             self.list.scroll_to(ListOffset { item_ix: row.saturating_sub(above), offset_in_item: px(0.) });
@@ -262,7 +536,7 @@ impl LogView {
         let step = &self.job.steps[index];
         let (icon, tint, state) = look(&step.status, step.conclusion.as_deref(), p);
         let open = self.open.contains(&step.number);
-        let has_log = self.log.is_some() && step.conclusion.as_deref() != Some("skipped");
+        let has_log = self.can_open(step);
         let number = step.number;
         let took = seconds(step.started_at.as_deref(), step.completed_at.as_deref(), step.status == "completed");
         hstack(8.)
@@ -370,7 +644,8 @@ impl LogView {
         let ground = if current { Some(p.bg_accent_muted) } else { ground };
         let is_group = info.kind == Kind::Group;
         let open = self.groups.contains(&line);
-        let number = line - log.steps[step].start + 1;
+        let start = self.job.steps.get(step).and_then(|s| self.lines_of(s.number)).map_or(0, |r| r.start);
+        let number = line.saturating_sub(start) + 1;
         let row = div()
             .id(("log-line", line))
             .w_full()
@@ -418,6 +693,36 @@ impl LogView {
             .into_any_element()
     }
 
+    /// Github.com shows what a step prints line by line. Its API waits until the step is done.
+    fn web_address(&self) -> String {
+        let (repo, id) = (self.repo.clone(), self.job.run_id);
+        let page = Route::Run { repo, id, attempt: None, job: Some(self.job.id) }.url();
+        match self.job.steps.iter().rfind(|s| s.status == "in_progress") {
+            Some(step) => format!("{page}#step:{}:1", step.number),
+            None => page,
+        }
+    }
+
+    fn note_row(&self, step: usize, why: Missing, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let number = self.job.steps.get(step).map_or(0, |s| s.number);
+        let row = hstack(8.).pl(px(62.)).pr(px(16.)).py(px(6.)).text_size(px(12.)).text_color(color(p.fg_muted));
+        match why {
+            Missing::Running => row.child("GitHub shows the output when this step is done."),
+            Missing::Loading => row.child(Spinner::new().small()).child("Getting the output…"),
+            Missing::Failed => {
+                let why = self.failed.get(&number).cloned().unwrap_or_default();
+                row.child(div().min_w_0().child(why)).child(
+                    Button::new(("log-again", number))
+                        .xsmall()
+                        .label("Try again")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(LogEvent::TryAgain(number)))),
+                )
+            }
+        }
+        .into_any_element()
+    }
+
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.rows.get(index) {
             Some(Row::Step(step)) if *step < self.job.steps.len() => self.step_row(*step, cx),
@@ -429,6 +734,7 @@ impl LogView {
                 .text_color(color(cx.palette().fg_muted))
                 .child("This step printed nothing.")
                 .into_any_element(),
+            Some(Row::Note(step, why)) => self.note_row(*step, *why, cx),
             _ => div().into_any_element(),
         }
     }
@@ -443,7 +749,10 @@ impl LogView {
         } else {
             format!("{} of {}", self.current + 1, self.found.len())
         };
-        let (view, times) = (cx.weak_entity(), self.times);
+        let count = if self.whole { count } else { format!("{count} in the steps loaded so far") };
+        let running = self.job.id > 0 && !self.job.is_done();
+        let web = running.then(|| self.web_address());
+        let (view, times, whole) = (cx.weak_entity(), self.times, self.whole);
         let more = Button::new("log-more")
             .small()
             .ghost()
@@ -468,11 +777,15 @@ impl LogView {
                 .item(item("Unfold all steps", |this, cx| this.unfold_all(true, cx)))
                 .item(item("Fold all steps", |this, cx| this.unfold_all(false, cx)))
                 .separator()
-                .item(item("Copy the whole log", |this, cx| {
+                .item(item(if whole { "Copy the whole log" } else { "Copy what's loaded so far" }, |this, cx| {
                     if let Some(log) = &this.log {
                         cx.write_to_clipboard(ClipboardItem::new_string(log.copy(0..log.lines.len())));
                     }
                 }))
+                .when_some(web.clone(), |menu, web| {
+                    let open = PopupMenuItem::new("Open on github.com").on_click(move |_, _, cx| cx.open_url(&web));
+                    menu.separator().item(open)
+                })
             });
         hstack(6.)
             .flex_none()
@@ -502,12 +815,26 @@ impl LogView {
             })
             .child(div().flex_1())
             .when(self.reading.is_some(), |d| d.child(Spinner::new().small()))
+            .when(running, |d| {
+                d.child(
+                    Switch::new("log-follow")
+                        .small()
+                        .label("Follow")
+                        .checked(self.follow)
+                        .tooltip("Opens each step when it finishes")
+                        .on_click(cx.listener(|this, on: &bool, _, cx| this.set_follow(*on, cx))),
+                )
+            })
             .child(more)
     }
 }
 
 impl Render for LogView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.list.is_scrollbar_dragging() {
+            self.stop_following();
+        }
+        self.settle(window, cx);
         let view = cx.entity();
         let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
         let view = cx.entity();
@@ -520,15 +847,55 @@ impl Render for LogView {
             };
             this.rows.iter().filter_map(line).collect()
         });
-        let rows = keep_selection(format!("log {}", self.job.id), between, rows);
-        div()
-            .id("log")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(self.toolbar(cx))
-            .child(div().relative().flex_1().min_h_0().pt(px(6.)).child(rows).child(Scrollbar::vertical(&self.list)))
+        let rows = keep_selection(format!("log {} {}", self.job.id, self.version), between, rows);
+        div().id("log").flex_1().min_h_0().w_full().flex().flex_col().child(self.toolbar(cx)).child(
+            div()
+                .id("log-rows")
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .pt(px(6.))
+                // As in a terminal, looking back stops following.
+                .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
+                    if this.follow && e.delta.pixel_delta(window.line_height()).y > px(0.) {
+                        this.stop_following();
+                        cx.notify();
+                    }
+                }))
+                .child(rows)
+                .child(Scrollbar::vertical(&self.list)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    fn step(number: u64, status: &str, conclusion: Option<&str>) -> Step {
+        Step { number, status: status.into(), conclusion: conclusion.map(Into::into), ..Default::default() }
+    }
+
+    #[test]
+    fn steps_that_ended_meanwhile() {
+        let done = |n| step(n, "completed", Some("success"));
+        let before = [done(1), step(2, "in_progress", None), step(5, "pending", None)];
+        // Numbers have gaps, and skipped steps have nothing to show.
+        let now = [done(1), done(2), step(5, "completed", Some("skipped")), step(7, "completed", Some("failure"))];
+        assert_eq!(finished_since(&before, &now), [2, 7]);
+        assert!(finished_since(&now, &now).is_empty());
+    }
+
+    #[test]
+    fn lines_are_found_again_in_a_longer_log() {
+        let old = Log::default().with_step(0, "a\nb\n").with_step(1, "c\nd\n");
+        let new = old.with_step(1, "x\ny\nz\n");
+        let (from, to) = ((&old, &[1, 4][..]), (&new, &[1, 2, 4][..]));
+        assert_eq!((0..4).map(|i| moved(from, to, i)).collect::<Vec<_>>(), [Some(0), Some(1), Some(5), Some(6)]);
+        // The whole log may cut the steps differently. A line that isn't the same isn't found.
+        let other = Log::default().with_step(0, "a\nq\n");
+        assert_eq!((moved(from, (&other, &[1]), 1), moved(from, (&other, &[1]), 2)), (None, None));
     }
 }

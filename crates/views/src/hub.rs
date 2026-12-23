@@ -55,6 +55,10 @@ pub struct Hub {
     pub clones_scanning: bool,
     /// Optional repository URL to pre-fill when opening the Clones page clone form.
     pub clone_prefill: Option<String>,
+    /// Files that were dropped on a repository, for the upload page that opens for them.
+    pub dropped: Vec<PathBuf>,
+    /// Room for work in progress, such as a repository on its way from one server to another.
+    pub scratch: PathBuf,
     /// Waits a moment before fetching what the user points at.
     preload: Option<Task<()>>,
     scan_clones: Option<Task<()>>,
@@ -118,6 +122,9 @@ impl Hub {
                 clones: vec![],
                 clones_scanning: false,
                 clone_prefill: None,
+                // A script can't drop files on a window.
+                dropped: std::env::var_os("OXEL_DROP").map_or(vec![], |all| std::env::split_paths(&all).collect()),
+                scratch: std::env::temp_dir().join("oxel-scratch"),
                 preload: None,
                 scan_clones: None,
                 parsed: RefCell::default(),

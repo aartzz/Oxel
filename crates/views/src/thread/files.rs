@@ -18,6 +18,7 @@ use ui::{
 
 use super::{At, NEW_SIDE, Row, Subject, Target, ThreadPage, Writing, model::LineThread};
 use crate::{
+    Route,
     bits::{counter, diff_colors, gutter, hstack, icon_button, line_counts, row_height, shown_text, tag, vstack},
     content::PART,
     hub,
@@ -732,6 +733,14 @@ impl ThreadPage {
                 .map(|n| n as usize);
             (full, first_line)
         });
+        // The branch the changes are on, which can be in a fork.
+        let edit =
+            self.model.pull.as_ref().filter(|pull| pull.is_open() && info.status != "removed").and_then(|pull| {
+                let repo = pull.head.repo.as_ref()?.full_name.clone();
+                let (rev, path) = (pull.head.name.clone(), info.filename.clone());
+                (!repo.is_empty() && !rev.is_empty()).then_some(Route::EditFile { repo, rev, path })
+            });
+        let account = self.subject.account;
         let mark = div()
             .size(px(13.))
             .rounded(px(3.))
@@ -768,6 +777,13 @@ impl ThreadPage {
                 icon_button("open-in-editor", Octicon::Code, "Open in editor", p).on_click(move |_, _, cx| {
                     let editor = hub(cx).read(cx).settings.git.editor.clone();
                     let _ = open_in_editor(&editor, &full, line);
+                })
+            }))
+            .children(edit.map(|route| {
+                let name = "Edit this file on the branch of this pull request";
+                icon_button("edit-file", Octicon::Pencil, name, p).on_click(move |e, _, cx| {
+                    let (route, background) = (route.clone(), e.modifiers().platform);
+                    hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                 })
             }))
             .children(status.map(|s| tag(s, p.fg_muted, p.border_default)))

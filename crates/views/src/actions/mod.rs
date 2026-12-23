@@ -5,6 +5,7 @@ mod log;
 mod log_view;
 mod run;
 mod runs;
+mod tries;
 
 use std::time::Duration;
 

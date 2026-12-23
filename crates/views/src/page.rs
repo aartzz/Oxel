@@ -1,9 +1,14 @@
 //! What a page in a tab has to offer.
 
+use std::rc::Rc;
+
 use gpui_kit::*;
 use ui::Octicon;
 
 use crate::Route;
+
+/// Closes a tab, whatever is in it.
+pub type CloseTab = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub trait Page: Render + Focusable {
     fn title(&self, cx: &App) -> SharedString;
@@ -21,6 +26,14 @@ pub trait Page: Render + Focusable {
     /// How much is new here. Only the inbox counts something.
     fn count(&self, _: &App) -> usize {
         0
+    }
+    /// Asks before the tab closes, if something would be lost. Returns whether it asks: then `close`
+    /// closes the tab later, or never.
+    fn ask_before_closing(&self, _: &mut Window, _: &mut Context<Self>, _close: CloseTab) -> bool
+    where
+        Self: Sized,
+    {
+        false
     }
     /// Where the page went since it was opened, if it moves in place.
     fn route(&self) -> Option<Route> {
@@ -46,6 +59,7 @@ pub trait AnyPage {
     fn route(&self, cx: &App) -> Option<Route>;
     fn go(&self, route: &Route, window: &mut Window, cx: &mut App) -> bool;
     fn focus(&self, window: &mut Window, cx: &mut App);
+    fn ask_before_closing(&self, window: &mut Window, cx: &mut App, close: CloseTab) -> bool;
 }
 
 impl<V: Page> AnyPage for Entity<V> {
@@ -75,5 +89,8 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle(cx).focus(window, cx);
+    }
+    fn ask_before_closing(&self, window: &mut Window, cx: &mut App, close: CloseTab) -> bool {
+        self.update(cx, |page, cx| page.ask_before_closing(window, cx, close))
     }
 }

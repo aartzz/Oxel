@@ -6,7 +6,7 @@ use sync::Health;
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Tooltip, WindowExt, color, emblem, menu_item, octicon,
 };
-use views::{How, ProfileTab, Route, avatar, hub};
+use views::{How, ProfileTab, Route, avatar, hub, repos::setup::choose_folder};
 
 use super::{AddAccount, NewTab, OpenSettings, ToggleMenu, Workspace};
 use crate::palette::CreateKind;
@@ -186,9 +186,16 @@ impl Workspace {
                     .item(make("New issue", Octicon::IssueOpened, CreateKind::Issue))
                     .item(make("New pull request", Octicon::GitPullRequest, CreateKind::Pull))
                     .separator()
+                    .item(menu_item("New repository", Octicon::Repo).on_click(move |_, _, cx| {
+                        open(How::Here, place.account, Route::NewRepo { template: None }, cx);
+                    }))
                     .item(
-                        menu_item("New repository on github.com", Octicon::Repo)
-                            .on_click(|_, _, cx| cx.open_url("https://github.com/new")),
+                        menu_item("Import a repository", Octicon::RepoPush)
+                            .on_click(move |_, _, cx| open(How::Here, place.account, Route::Import, cx)),
+                    )
+                    .item(
+                        menu_item("Publish a folder…", Octicon::FileDirectory)
+                            .on_click(move |_, _, cx| choose_folder(place.account, None, cx)),
                     )
                     .item(
                         menu_item("Clone a repository…", Octicon::RepoClone)

@@ -7,10 +7,11 @@ mod commit;
 mod commits;
 mod compare;
 mod file;
+mod fork_bar;
 mod refs;
 mod title;
 
-use std::{collections::HashSet, rc::Rc, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
 use github::{
     code::{
@@ -22,7 +23,7 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use render::html::Block;
 use store::Change;
-use sync::{Health, PageState, Priority, Want, code as wants};
+use sync::{Action, Health, PageState, Priority, Want, code as wants, profile};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Scrollbar, Spinner,
     TextBetween, color, keep_selection, menu_item, octicon, time,
@@ -35,6 +36,7 @@ use crate::{
     },
     content::{Draw, Fold, OnFold, text_between},
     hub, refused,
+    repos::{Making, setup},
 };
 
 pub use blame::BlamePage;
@@ -43,11 +45,16 @@ pub use commit::CommitPage;
 pub use commits::CommitsPage;
 pub use compare::ComparePage;
 pub use refs::{BranchesPage, ReleasesPage, TagsPage};
-use title::{page_heading, releases_or_tags, repo_title};
+pub use title::page_heading;
+use title::{releases_or_tags, repo_title};
 
 use file::FileView;
+pub use file::is_markdown;
 
-gpui_kit::actions!(code, [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, FindInFile, Leave, Refresh]);
+gpui_kit::actions!(
+    code,
+    [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, EditThis, FindInFile, Leave, Refresh]
+);
 
 pub fn bind_keys(cx: &mut App) {
     let nav = Some("Code && !Input");
@@ -61,6 +68,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("t", GoToFile, nav),
         KeyBinding::new("y", CopyPermalink, nav),
         KeyBinding::new("b", OpenBlame, nav),
+        KeyBinding::new("e", EditThis, nav),
         KeyBinding::new("cmd-f", FindInFile, page),
         KeyBinding::new("cmd-r", Refresh, page),
         KeyBinding::new("escape", Leave, Some("Code > Input")),
@@ -319,8 +327,14 @@ fn entries_from_contents(contents: &[ContentEntry]) -> Vec<FolderRow> {
 enum BrowseRow {
     /// The repository's name, across the page.
     Title,
+    /// GitHub is still filling the repository.
+    Making,
+    /// Nobody pushed anything yet.
+    Setup,
     /// The branch, and ways to a file.
     Controls,
+    /// How far a fork is from where it came from.
+    Fork,
     /// Why there are no files to show.
     State,
     LatestCommit,
@@ -332,6 +346,8 @@ enum BrowseRow {
     Rest,
 }
 
+/// The user's forks rarely change, and making one asks again.
+const MY_FORKS_FRESH: u64 = 10 * 60;
 /// Where the column on the right starts: below the name, level with the branch.
 const ABOUT_TOP: f32 = title::HEIGHT + 24.;
 /// Room below the last thing on the page.
@@ -363,6 +379,15 @@ pub struct CodePage {
     folds: HashSet<Fold>,
     languages: Languages,
     latest_release: Option<Release>,
+    /// GitHub still fills this repository, which was just made.
+    making: Option<Making>,
+    look_again: Option<Task<()>>,
+    /// Nothing was ever pushed here.
+    empty: bool,
+    /// Where this is a fork of, and how far this branch is from there.
+    upstream: Option<String>,
+    apart: Option<fork_bar::Apart>,
+    syncing: bool,
     branches: Vec<BranchSummary>,
     tags: Vec<TagItem>,
     /// True once we know `path` points to a file (not a folder).
@@ -430,6 +455,7 @@ impl CodePage {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
                 this.reload(window, cx);
             }
+            Change::Outbox(acc) if *acc == this.account && this.apart.is_some() => this.follow_sync(cx),
             Change::Image(_) => cx.notify(),
             _ => {}
         })
@@ -452,6 +478,12 @@ impl CodePage {
             folds: HashSet::new(),
             languages: Languages::new(),
             latest_release: None,
+            making: None,
+            look_again: None,
+            empty: false,
+            upstream: None,
+            apart: None,
+            syncing: false,
             branches: vec![],
             tags: vec![],
             is_file: false,
@@ -471,9 +503,84 @@ impl CodePage {
             finder_selected: 0,
             focus: cx.focus_handle(),
         };
+        this.keys.insert(profile::repo_head(&this.repo).key());
+        if this.path.is_empty() {
+            this.want(sync::repos::my_forks(), MY_FORKS_FRESH, cx);
+        }
         this.reload(window, cx);
         this.ask(max_age_for(&this.effective_rev()), cx);
+        if this.empty {
+            this.look_whether_filled(cx);
+        }
         this
+    }
+
+    fn look_whether_filled(&mut self, cx: &App) {
+        self.want(wants::repository(&self.repo), 0, cx);
+        self.want(profile::repo_head(&self.repo), 0, cx);
+    }
+
+    /// Whether there is something in the repository, and whether GitHub is done with it.
+    fn check_filled(&mut self, cx: &mut Context<Self>) {
+        let head = hub(cx).read(cx).repo_head(self.account, &self.repo);
+        let was_waiting = self.empty || self.making.is_some();
+        let filled = head.as_ref().is_some_and(|h| !h.is_empty) && self.repo_info.is_some();
+        self.empty = head.as_ref().is_some_and(|h| h.is_empty);
+        self.making = Making::of(self.account, &self.repo, cx);
+        // A template can be empty itself. Then there is nothing more to wait for.
+        if self.making.as_ref().is_some_and(|m| filled || m.is_late() && head.is_some()) {
+            Making::is_done(self.account, &self.repo, cx);
+            self.making = None;
+        }
+        if was_waiting && self.making.is_none() && filled {
+            self.ask(0, cx);
+        }
+        if self.making.is_some() && self.look_again.is_none() {
+            self.look_again = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(3)).await;
+                    let waits = this.update(cx, |this, cx| {
+                        cx.notify();
+                        let waits = this.making.as_ref().is_some_and(|m| !m.is_late());
+                        if waits {
+                            this.look_whether_filled(cx);
+                        }
+                        waits
+                    });
+                    if !matches!(waits, Ok(true)) {
+                        return;
+                    }
+                }
+            }));
+        }
+        self.upstream = head.filter(|h| h.is_fork).and_then(|h| h.parent).map(|p| p.name_with_owner);
+    }
+
+    /// How far this branch of a fork is from the same one upstream.
+    fn compare_with_upstream(&mut self, cx: &App) {
+        let rev = self.effective_rev();
+        let upstream = self.upstream.clone().filter(|_| self.path.is_empty() && rev != "HEAD" && !self.empty);
+        self.apart = None;
+        if let Some(upstream) = upstream {
+            let want = fork_bar::want(&self.repo, &upstream, &rev);
+            if !self.keys.contains(&want.key()) {
+                self.want(want.clone(), FRESH, cx);
+            }
+            self.apart = hub(cx).read(cx).saved::<fork_bar::Apart>(self.account, &want).map(|a| *a);
+        }
+    }
+
+    /// Shows the new files once GitHub synced the fork.
+    fn follow_sync(&mut self, cx: &mut Context<Self>) {
+        let waits = hub(cx).read(cx).store.outbox(Some(self.account)).unwrap_or_default().iter().any(|entry| {
+            let action = serde_json::from_str::<Action>(&entry.action);
+            matches!(action, Ok(Action::SyncFork { repo, .. }) if repo == self.repo)
+        });
+        if std::mem::replace(&mut self.syncing, waits) && !waits {
+            self.ask(0, cx);
+        }
+        self.list.remeasure();
+        cx.notify();
     }
 
     fn effective_rev(&self) -> String {
@@ -539,6 +646,8 @@ impl CodePage {
         if self.rev.is_empty() && !new_default.is_empty() && new_default != prev_default {
             self.ask(FRESH, cx);
         }
+        self.check_filled(cx);
+        self.compare_with_upstream(cx);
 
         let rev = self.effective_rev();
 
@@ -691,7 +800,19 @@ impl CodePage {
         if self.path.is_empty() {
             rows.push(BrowseRow::Title);
         }
+        if self.making.is_some() {
+            self.show_rows(vec![BrowseRow::Making]);
+            return;
+        }
+        if self.empty && self.path.is_empty() {
+            rows.push(BrowseRow::Setup);
+            self.show_rows(rows);
+            return;
+        }
         rows.push(BrowseRow::Controls);
+        if self.apart.is_some() {
+            rows.push(BrowseRow::Fork);
+        }
         if self.latest_commit.is_some() {
             rows.push(BrowseRow::LatestCommit);
         }
@@ -707,6 +828,10 @@ impl CodePage {
             rows.extend((0..self.readme_blocks.len()).map(BrowseRow::ReadmeBlock));
         }
         rows.push(BrowseRow::Rest);
+        self.show_rows(rows);
+    }
+
+    fn show_rows(&mut self, rows: Vec<BrowseRow>) {
         if rows == self.rows {
             self.list.remeasure();
             return;
@@ -771,6 +896,48 @@ impl CodePage {
             self.list.scroll_to_reveal_item(row_idx);
         }
         cx.notify();
+    }
+
+    /// The branch for a page that changes files. An empty one is the default branch there too.
+    fn upload_route(&self) -> Route {
+        Route::UploadFiles { repo: self.repo.clone(), rev: self.rev.clone(), folder: self.path.clone() }
+    }
+
+    /// New files, and what else changes a folder.
+    fn add_menu(&self) -> impl IntoElement + use<> {
+        let account = self.account;
+        let (repo, rev, folder) = (self.repo.clone(), self.rev.clone(), self.path.clone());
+        let new = Route::NewFile { repo: repo.clone(), rev: rev.clone(), folder: folder.clone() };
+        let upload = self.upload_route();
+        let delete = (!folder.is_empty()).then_some(Route::DeleteFile { repo, rev, path: folder });
+        let add = Button::new("add-file").icon(Octicon::Plus).dropdown_caret(true).tooltip("Add file");
+        add.accessibility_label("Add file").dropdown_menu(move |menu, _, _| {
+            let to = |route: Route| {
+                move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    let (route, background) = (route.clone(), e.modifiers().platform);
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
+                }
+            };
+            let menu = menu
+                .item(menu_item("Create new file", Octicon::FileAdded).on_click(to(new.clone())))
+                .item(menu_item("Upload files", Octicon::Upload).on_click(to(upload.clone())));
+            match delete.clone() {
+                Some(delete) => {
+                    let item = menu_item("Delete this folder", Octicon::Trash);
+                    menu.separator().item(item.on_click(to(delete)))
+                }
+                None => menu,
+            }
+        })
+    }
+
+    /// Files that were dropped on the list go to the page that uploads them.
+    fn dropped(&mut self, files: &ExternalPaths, cx: &mut Context<Self>) {
+        let (account, route, files) = (self.account, self.upload_route(), files.paths().to_vec());
+        hub(cx).clone().update(cx, |hub, cx| {
+            hub.dropped = files;
+            hub.open(account, route, false, cx);
+        });
     }
 
     fn controls_bar(&self, cx: &mut Context<Self>) -> Div {
@@ -893,6 +1060,10 @@ impl CodePage {
             },
         );
 
+        let archived = hub(cx).read(cx).repo_head(account, &self.repo).is_some_and(|head| head.is_archived);
+        let can_add = !self.is_file && !archived && !wants::is_full_sha(&self.rev);
+        let add = can_add.then(|| self.add_menu());
+
         hstack(8.)
             .w_full()
             .flex_none()
@@ -922,8 +1093,14 @@ impl CodePage {
             .child(hstack(0.).flex_none().children(links))
             .child(crumbs)
             .child(field)
+            .children(add.map(|add| div().flex_none().child(add)))
             .child(more)
-            .when(parts.is_empty(), |d| d.child(title::code_button(&self.repo, cx)))
+            .when(parts.is_empty(), |d| {
+                let head = hub(cx).read(cx).repo_head(account, &self.repo);
+                let template = head.is_some_and(|h| h.is_template);
+                d.when(template, |d| d.child(title::use_template(account, &self.repo)))
+                    .child(title::code_button(&self.repo, !template, cx))
+            })
     }
 
     fn picker_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1170,6 +1347,18 @@ impl CodePage {
                     .children(about.map(|text| div().pt(px(16.)).text_size(px(16.)).line_height(px(24.)).child(text)))
                     .into_any_element()
             }
+            BrowseRow::Making => match &self.making {
+                Some(making) => setup::being_made(making, &self.repo, cx).into_any_element(),
+                None => div().into_any_element(),
+            },
+            BrowseRow::Setup => setup::quick_setup(account, &self.repo, cx).pb(px(REST)).into_any_element(),
+            BrowseRow::Fork => match (&self.upstream, self.apart) {
+                (Some(upstream), Some(apart)) => {
+                    let branch = &self.effective_rev();
+                    fork_bar::ForkBar { account, repo: &self.repo, upstream, branch, apart }.draw(cx).into_any_element()
+                }
+                _ => div().into_any_element(),
+            },
             BrowseRow::Controls => self.controls_bar(cx).into_any_element(),
             BrowseRow::Rest => div().h(self.rest).into_any_element(),
             BrowseRow::State => {
@@ -1304,7 +1493,8 @@ impl CodePage {
 
     /// Whether there is a column on the right.
     fn has_about(&self, window: &Window) -> bool {
-        self.path.is_empty() && window.viewport_size().width >= px(1012.)
+        let files = !self.empty && self.making.is_none();
+        self.path.is_empty() && files && window.viewport_size().width >= px(1012.)
     }
 
     /// How wide the files are.
@@ -1461,6 +1651,17 @@ impl Render for CodePage {
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
             }))
+            .on_action(cx.listener(|this, _: &EditThis, _, cx| {
+                if this.is_file {
+                    let (repo, rev, path) = (this.repo.clone(), this.rev.clone(), this.path.clone());
+                    let (account, route) = (this.account, Route::EditFile { repo, rev, path });
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, false, cx));
+                }
+            }))
+            .when(!self.is_file, |d| {
+                d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(color(p.bg_accent_muted)))
+                    .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.dropped(files, cx)))
+            })
             .on_action(cx.listener(|this, _: &OpenBlame, _, cx| {
                 if this.is_file {
                     let route =

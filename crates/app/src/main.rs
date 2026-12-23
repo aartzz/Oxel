@@ -128,6 +128,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let scratch = views::repos::clean_scratch(&home);
     let mut config = Config::new(home);
     config.locks = default_home().join("locks");
     let vault = match fake_github() {
@@ -154,6 +155,7 @@ fn main() {
         let engine = Arc::new(Engine::start(store.clone(), vault, config));
         let changes = settings.changes();
         let shared = Hub::install(store, engine, settings, cx);
+        shared.update(cx, |hub, _| hub.scratch = scratch);
         follow_settings(&shared, cx);
         cx.subscribe(&shared, |hub, _: &SettingsChanged, cx| follow_settings(&hub, cx)).detach();
         cx.spawn(async move |cx| {

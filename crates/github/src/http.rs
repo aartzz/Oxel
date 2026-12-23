@@ -48,6 +48,9 @@ pub enum ApiError {
     Gh(String),
     #[error("not found, or you have no access")]
     NotFound,
+    /// GitHub works in the background on something this needs, such as a fork.
+    #[error("GitHub isn't done yet: {0}")]
+    NotReady(String),
     #[error("GitHub answered {status}: {message}")]
     Status { status: u16, message: String },
     #[error("could not write the file: {0}")]
@@ -82,7 +85,7 @@ impl ApiError {
     /// Worth trying again later without anything else changing.
     pub fn is_temporary(&self) -> bool {
         match self {
-            Self::Offline(_) | Self::RateLimited { .. } => true,
+            Self::Offline(_) | Self::RateLimited { .. } | Self::NotReady(_) => true,
             Self::Status { status, .. } => *status >= 500,
             Self::Session(e) => e.is_temporary(),
             _ => false,
@@ -454,6 +457,12 @@ impl Client {
         self.check_writable()?;
         let body = body.map(|b| b.to_string());
         Ok(self.send(method, path, FULL, None, body.as_deref())?.body)
+    }
+
+    /// Markdown as GitHub shows it in a file of `repo`. Changes nothing, so it works read-only too.
+    pub fn markdown(&self, text: &str, repo: &str) -> Result<String, ApiError> {
+        let body = serde_json::json!({ "text": text, "mode": "markdown", "context": repo }).to_string();
+        Ok(self.send(Method::POST, "/markdown", HTML, None, Some(&body))?.body)
     }
 
     /// Runs a query. An error in the answer fails the whole call, unless it is about one entry of a list.

@@ -164,6 +164,8 @@ pub fn build_state() -> DemoState {
     let sub_issues = HashMap::from([(("acme/rocket".into(), 38), vec![3900])]);
 
     DemoState {
+        new_repos: super::repos::DemoRepos::default(),
+        files: super::files::DemoFiles::default(),
         next_id: 10_000,
         next_number,
         users,
