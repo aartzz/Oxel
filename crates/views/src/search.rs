@@ -1,0 +1,804 @@
+//! Pull requests and issues found with GitHub's search syntax.
+
+use std::collections::HashSet;
+
+use github::models::{Issue, SearchPage};
+use gpui_kit::{prelude::*, *};
+use store::Change;
+use sync::{Priority, Want, wants};
+use ui::{
+    ActiveLook, Button, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenuItem, Scrollbar,
+    Sizable, Spinner, color, octicon, time,
+};
+
+use crate::{
+    Page, Route, avatar,
+    bits::{hstack, label_chip, vstack},
+    hub,
+};
+
+gpui_kit::actions!(search, [Next, Previous, Open, OpenBackground, FocusSearch, FocusList, Refresh]);
+
+pub fn bind_keys(cx: &mut App) {
+    let nav = Some("Search && !Input");
+    cx.bind_keys([
+        KeyBinding::new("j", Next, nav),
+        KeyBinding::new("down", Next, nav),
+        KeyBinding::new("k", Previous, nav),
+        KeyBinding::new("up", Previous, nav),
+        KeyBinding::new("enter", Open, nav),
+        KeyBinding::new("o", Open, nav),
+        KeyBinding::new("cmd-enter", OpenBackground, nav),
+        KeyBinding::new("/", FocusSearch, nav),
+        KeyBinding::new("cmd-r", Refresh, Some("Search")),
+        KeyBinding::new("escape", FocusList, Some("Search > Input")),
+    ]);
+}
+
+/// Saved answers younger than this are shown without asking again.
+const FRESH: u64 = 30;
+const PER_PAGE: u64 = 50;
+/// GitHub's Search API stops at 1,000 results.
+const MAX_RESULTS: u64 = 1_000;
+const ROW_HEIGHT: f32 = 62.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Preset {
+    label: &'static str,
+    query: &'static str,
+}
+
+const PULL_PRESETS: &[Preset] = &[
+    Preset { label: "Created", query: "is:open author:@me" },
+    Preset { label: "Assigned", query: "is:open assignee:@me" },
+    Preset { label: "Mentioned", query: "is:open mentions:@me" },
+    Preset { label: "Review requests", query: "is:open review-requested:@me" },
+];
+
+const ISSUE_PRESETS: &[Preset] = &[
+    Preset { label: "Created", query: "is:open author:@me" },
+    Preset { label: "Assigned", query: "is:open assignee:@me" },
+    Preset { label: "Mentioned", query: "is:open mentions:@me" },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SortOption {
+    id: &'static str,
+    label: &'static str,
+}
+
+const SORTS: &[SortOption] = &[
+    SortOption { id: "created", label: "Newest" },
+    SortOption { id: "created-asc", label: "Oldest" },
+    SortOption { id: "updated", label: "Recently updated" },
+    SortOption { id: "updated-asc", label: "Least recently updated" },
+    SortOption { id: "comments", label: "Most commented" },
+];
+
+fn presets_for(pulls: bool) -> &'static [Preset] {
+    if pulls { PULL_PRESETS } else { ISSUE_PRESETS }
+}
+
+/// Index of the preset whose query equals `query`, ignoring surrounding whitespace.
+fn matching_preset(query: &str, pulls: bool) -> Option<usize> {
+    let trimmed = query.trim();
+    presets_for(pulls).iter().position(|p| p.query == trimmed)
+}
+
+/// Replaces an existing `is:open`/`is:closed`/`state:open`/`state:closed` token, or appends `is:{state}`.
+fn with_state(query: &str, state: &str) -> String {
+    let replacement = format!("is:{state}");
+    let mut out = Vec::new();
+    let mut replaced = false;
+    for token in query.split_whitespace() {
+        let is_state = token.eq_ignore_ascii_case("is:open")
+            || token.eq_ignore_ascii_case("is:closed")
+            || token.eq_ignore_ascii_case("state:open")
+            || token.eq_ignore_ascii_case("state:closed");
+        if is_state {
+            if !replaced {
+                out.push(replacement.as_str());
+                replaced = true;
+            }
+        } else {
+            out.push(token);
+        }
+    }
+    if !replaced {
+        out.push(replacement.as_str());
+    }
+    out.join(" ")
+}
+
+/// Which state filter (`"open"` or `"closed"`) is active in `query`, if any.
+fn query_state(query: &str) -> Option<&'static str> {
+    for token in query.split_whitespace() {
+        if token.eq_ignore_ascii_case("is:open") || token.eq_ignore_ascii_case("state:open") {
+            return Some("open");
+        }
+        if token.eq_ignore_ascii_case("is:closed") || token.eq_ignore_ascii_case("state:closed") {
+            return Some("closed");
+        }
+    }
+    None
+}
+
+/// Repository `"owner/name"` from a GitHub API `repository_url`.
+fn repo_of(repository_url: &str) -> &str {
+    repository_url.split_once("/repos/").map_or("", |(_, rest)| rest.trim_end_matches('/'))
+}
+
+/// Formats a non-negative integer with thousands separators, e.g. `1234` -> `"1,234"`.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Prepends `is:pr ` or `is:issue ` before sending the query to GitHub.
+fn api_query(query: &str, pulls: bool) -> String {
+    let prefix = if pulls { "is:pr" } else { "is:issue" };
+    let trimmed = query.trim();
+    if trimmed.is_empty() { prefix.into() } else { format!("{prefix} {trimmed}") }
+}
+
+fn item_icon(issue: &Issue, pulls: bool, p: &Palette) -> (Octicon, u32) {
+    if issue.is_pull_request() || pulls {
+        if issue.pull_request.as_ref().and_then(|pr| pr.merged_at.as_deref()).is_some() {
+            (Octicon::GitMerge, p.fg_done)
+        } else if !issue.is_open() {
+            (Octicon::GitPullRequestClosed, p.fg_closed)
+        } else if issue.draft {
+            (Octicon::GitPullRequestDraft, p.fg_muted)
+        } else {
+            (Octicon::GitPullRequest, p.fg_open)
+        }
+    } else if issue.is_open() {
+        (Octicon::IssueOpened, p.fg_open)
+    } else if issue.state_reason.as_deref() == Some("not_planned") {
+        (Octicon::Skip, p.fg_muted)
+    } else {
+        (Octicon::IssueClosed, p.fg_done)
+    }
+}
+
+fn item_subtitle(issue: &Issue, now: i64) -> String {
+    let (verb, when) = if let Some(merged) = issue.pull_request.as_ref().and_then(|pr| pr.merged_at.as_deref()) {
+        ("merged", merged)
+    } else if !issue.is_open() {
+        ("closed", issue.closed_at.as_deref().unwrap_or(&issue.updated_at))
+    } else {
+        ("opened", issue.created_at.as_str())
+    };
+    let ago = time::ago(when, now);
+    let author = issue.user.as_ref().map(|u| u.login.as_str()).filter(|s| !s.is_empty());
+    match (ago.is_empty(), author) {
+        (false, Some(by)) => format!("#{} {verb} {ago} by {by}", issue.number),
+        (false, None) => format!("#{} {verb} {ago}", issue.number),
+        (true, Some(by)) => format!("#{} {verb} by {by}", issue.number),
+        (true, None) => format!("#{} {verb}", issue.number),
+    }
+}
+
+pub struct SearchView {
+    account: u64,
+    query: String,
+    pulls: bool,
+    sort: &'static str,
+    input: Entity<InputState>,
+    items: Vec<Issue>,
+    total_count: Option<u64>,
+    /// Number of pages (1..=pages) currently requested for this query and sort.
+    pages: u64,
+    /// Number of consecutive pages actually loaded from the store.
+    loaded_pages: u64,
+    /// True once a loaded page returned fewer than `PER_PAGE` items.
+    exhausted: bool,
+    /// Keys of the pages currently requested, for filtering `Change::Page`.
+    keys: Vec<String>,
+    selected: Option<usize>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+}
+
+impl SearchView {
+    pub fn new(account: u64, query: String, pulls: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let placeholder = if pulls { "Search pull requests" } else { "Search issues" };
+        let initial = query.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(initial));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let next = this.input.read(cx).value().trim().to_string();
+                this.run_query(next, false, window, cx);
+                this.focus.clone().focus(window, cx);
+            }
+        })
+        .detach();
+
+        let hub = hub(cx).clone();
+        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
+            Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
+                this.reload(cx);
+            }
+            Change::Image(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+
+        let mut this = Self {
+            account,
+            query,
+            pulls,
+            sort: SORTS[0].id,
+            input,
+            items: Vec::new(),
+            total_count: None,
+            pages: 1,
+            loaded_pages: 0,
+            exhausted: false,
+            keys: Vec::new(),
+            selected: None,
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+        };
+        this.reset_keys();
+        this.reload(cx);
+        this.ask_page(1, FRESH, cx);
+        this
+    }
+
+    fn want_for(&self, page: u64) -> Want {
+        wants::search(&api_query(&self.query, self.pulls), self.sort, page)
+    }
+
+    fn reset_keys(&mut self) {
+        self.keys = (1..=self.pages).map(|p| self.want_for(p).key()).collect();
+    }
+
+    fn ask_page(&mut self, page: u64, max_age: u64, cx: &App) {
+        let want = self.want_for(page);
+        let key = want.key();
+        if !self.keys.contains(&key) {
+            self.keys.push(key);
+        }
+        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let store = hub(cx).read(cx).store.clone();
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        let mut total_count = None;
+        let mut loaded_pages = 0;
+        let mut exhausted = false;
+        for page in 1..=self.pages {
+            let key = self.want_for(page).key();
+            let saved = store.page_as::<SearchPage<Issue>>(self.account, &key).ok().flatten();
+            let Some(saved) = saved else { break };
+            loaded_pages = page;
+            if total_count.is_none() {
+                total_count = Some(saved.total_count);
+            }
+            if (saved.items.len() as u64) < PER_PAGE {
+                exhausted = true;
+            }
+            for item in saved.items {
+                if seen.insert(item.id) {
+                    items.push(item);
+                }
+            }
+        }
+        self.items = items;
+        self.total_count = total_count;
+        self.loaded_pages = loaded_pages;
+        self.exhausted = exhausted;
+        if let Some(sel) = self.selected
+            && sel >= self.items.len()
+        {
+            self.selected = self.items.len().checked_sub(1);
+        }
+        cx.notify();
+    }
+
+    fn run_query(&mut self, query: String, sync_input: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.query = query;
+        if sync_input {
+            let text = self.query.clone();
+            self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        self.restart(cx);
+    }
+
+    fn set_sort(&mut self, sort: &'static str, cx: &mut Context<Self>) {
+        if self.sort == sort {
+            return;
+        }
+        self.sort = sort;
+        self.restart(cx);
+    }
+
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        self.items.clear();
+        self.total_count = None;
+        self.pages = 1;
+        self.loaded_pages = 0;
+        self.exhausted = false;
+        self.selected = None;
+        self.reset_keys();
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.reload(cx);
+        self.ask_page(1, FRESH, cx);
+    }
+
+    fn has_more(&self) -> bool {
+        if self.exhausted || self.loaded_pages < self.pages {
+            return false;
+        }
+        let Some(total) = self.total_count else { return false };
+        let cap = total.min(MAX_RESULTS);
+        (self.items.len() as u64) < cap && self.pages * PER_PAGE < cap
+    }
+
+    fn maybe_load_more(&mut self, visible_end: usize, cx: &mut Context<Self>) {
+        if !self.has_more() || visible_end + 10 < self.items.len() {
+            return;
+        }
+        let last_key = self.want_for(self.pages).key();
+        let state = hub(cx).read(cx).engine.page_state(self.account, &last_key);
+        if state.loading || state.error.is_some() {
+            return;
+        }
+        let next_page = self.pages + 1;
+        self.pages = next_page;
+        self.ask_page(next_page, FRESH, cx);
+        self.reload(cx);
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.items.is_empty() {
+            return;
+        }
+        let next = match self.selected {
+            Some(i) => i.saturating_add_signed(by).min(self.items.len() - 1),
+            None => 0,
+        };
+        self.selected = Some(next);
+        self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn open_item(&mut self, index: usize, background: bool, cx: &mut Context<Self>) {
+        let Some(issue) = self.items.get(index) else { return };
+        let repo = repo_of(&issue.repository_url).to_string();
+        if repo.is_empty() {
+            return;
+        }
+        let route = if issue.is_pull_request() || self.pulls {
+            Route::Pull { repo, number: issue.number }
+        } else {
+            Route::Issue { repo, number: issue.number }
+        };
+        self.selected = Some(index);
+        let account = self.account;
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+        cx.notify();
+    }
+
+    fn presets_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let active = matching_preset(&self.query, self.pulls);
+        let tabs: Vec<_> = presets_for(self.pulls)
+            .iter()
+            .enumerate()
+            .map(|(i, preset)| {
+                let on = active == Some(i);
+                let query = preset.query.to_string();
+                div()
+                    .id(("preset", i))
+                    .role(Role::Tab)
+                    .aria_label(preset.label)
+                    .aria_selected(on)
+                    .h(px(28.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .map(|d| {
+                        if on {
+                            d.bg(color(p.bg_accent_emphasis))
+                                .border_color(color(p.border_accent_emphasis))
+                                .text_color(color(p.fg_on_emphasis))
+                                .font_weight(FontWeight::SEMIBOLD)
+                        } else {
+                            d.bg(color(p.control_bg_rest))
+                                .border_color(color(p.border_default))
+                                .text_color(color(p.fg_default))
+                                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_query(query.clone(), true, window, cx);
+                    }))
+                    .child(preset.label)
+            })
+            .collect();
+        hstack(6.).flex_none().children(tabs)
+    }
+
+    fn search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let current_sort = self.sort;
+        let sort_label = SORTS.iter().find(|s| s.id == current_sort).map_or("Sort", |s| s.label);
+        let view = cx.weak_entity();
+        let sort_menu = Button::new("sort-menu")
+            .label(format!("Sort: {sort_label}"))
+            .icon(Octicon::TriangleDown)
+            .dropdown_menu(move |mut menu, _, _| {
+                for option in SORTS {
+                    let view = view.clone();
+                    let id = option.id;
+                    let item = PopupMenuItem::new(option.label).checked(id == current_sort);
+                    menu = menu.item(item.on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.set_sort(id, cx));
+                    }));
+                }
+                menu
+            });
+
+        hstack(8.)
+            .flex_none()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.input)
+                        .prefix(octicon(Octicon::Search, p.fg_muted))
+                        .aria_label(if self.pulls { "Search pull requests" } else { "Search issues" })
+                        .cleanable(true),
+                ),
+            )
+            .child(sort_menu)
+    }
+
+    fn box_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let state = query_state(&self.query);
+        let open_active = state == Some("open");
+        let closed_active = state == Some("closed");
+        let open_icon = if self.pulls { Octicon::GitPullRequest } else { Octicon::IssueOpened };
+        let state_btn = |id: &'static str, icon: Octicon, label: &'static str, active: bool, target: &'static str| {
+            hstack(6.)
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_selected(active)
+                .px(px(8.))
+                .h(px(28.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                .when(active, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(color(p.fg_default)))
+                .when(!active, |d| d.text_color(color(p.fg_muted)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let next = with_state(&this.query, target);
+                    this.run_query(next, true, window, cx);
+                }))
+                .child(octicon(icon, if active { p.fg_default } else { p.fg_muted }))
+                .child(label)
+        };
+
+        let total =
+            self.total_count.map(|n| if n == 1 { "1 result".to_string() } else { format!("{} results", grouped(n)) });
+
+        hstack(8.)
+            .flex_none()
+            .h(px(44.))
+            .px(px(12.))
+            .bg(color(p.bg_muted))
+            .border_b_1()
+            .border_color(color(p.border_default))
+            .child(state_btn("state-open", open_icon, "Open", open_active, "open"))
+            .child(state_btn("state-closed", Octicon::Check, "Closed", closed_active, "closed"))
+            .child(div().flex_1())
+            .children(total.map(|text| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(text)))
+    }
+
+    fn row(&self, index: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let Some(issue) = self.items.get(index) else {
+            return Empty.into_any_element();
+        };
+        let p = cx.palette();
+        let selected = self.selected == Some(index);
+        let (glyph, tint) = item_icon(issue, self.pulls, p);
+        let repo = repo_of(&issue.repository_url);
+        let subtitle = item_subtitle(issue, now);
+        let shown_labels: Vec<_> = issue.labels.iter().take(4).map(|l| label_chip(l, p)).collect();
+        let extra_labels = issue.labels.len().saturating_sub(4);
+        let assignees: Vec<_> =
+            issue.assignees.iter().take(3).map(|u| avatar(self.account, &u.avatar_url, 20., cx)).collect();
+        let comments = issue.comments;
+        let aria = if repo.is_empty() {
+            format!("{} {}", issue.title, subtitle)
+        } else {
+            format!("{} {} {}", repo, issue.title, subtitle)
+        };
+
+        div()
+            .id(("search-row", index))
+            .role(Role::ListItem)
+            .aria_label(aria)
+            .aria_selected(selected)
+            .relative()
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .border_b_1()
+            .border_color(color(p.border_muted))
+            .bg(color(if selected { p.control_transparent_bg_selected } else { p.bg_default }))
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .when(selected, |d| {
+                d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(color(p.border_accent_emphasis)))
+            })
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                this.focus.clone().focus(window, cx);
+                this.open_item(index, e.modifiers().platform, cx);
+            }))
+            .child(div().flex_none().child(octicon(glyph, tint)))
+            .child(
+                vstack(4.)
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        hstack(6.)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(!repo.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(220.))
+                                        .truncate()
+                                        .text_color(color(p.fg_muted))
+                                        .child(repo.to_string()),
+                                )
+                            })
+                            .child(
+                                div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(issue.title.clone()),
+                            )
+                            .children(shown_labels)
+                            .when(extra_labels > 0, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(12.))
+                                        .text_color(color(p.fg_muted))
+                                        .child(format!("+{extra_labels}")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(color(p.fg_muted))
+                            .truncate()
+                            .child(subtitle),
+                    ),
+            )
+            .child(
+                hstack(12.)
+                    .flex_none()
+                    .when(comments > 0, |d| {
+                        d.child(
+                            hstack(4.)
+                                .text_size(px(12.))
+                                .text_color(color(p.fg_muted))
+                                .child(octicon(Octicon::Comment, p.fg_muted))
+                                .child(comments.to_string()),
+                        )
+                    })
+                    .when(!assignees.is_empty(), |d| d.child(hstack(4.).children(assignees))),
+            )
+            .into_any_element()
+    }
+
+    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let first_key = self.want_for(1).key();
+        let state = hub(cx).read(cx).engine.page_state(self.account, &first_key);
+
+        if self.items.is_empty() {
+            if let Some(error) = state.error {
+                return div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        vstack(10.)
+                            .items_center()
+                            .child(octicon(Octicon::Alert, p.fg_muted).size(px(24.)))
+                            .child(div().text_color(color(p.fg_muted)).child(error))
+                            .child(Button::new("try-again").small().label("Try again").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.ask_page(1, 0, cx);
+                                    cx.notify();
+                                },
+                            ))),
+                    )
+                    .into_any_element();
+            }
+            if self.total_count.is_none() || state.loading {
+                return div().flex_1().flex().items_center().justify_center().child(Spinner::new()).into_any_element();
+            }
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().text_color(color(p.fg_muted)).child("Nothing matches this search."))
+                .into_any_element();
+        }
+
+        let count = self.items.len();
+        let now = time::now();
+        let rows = uniform_list(
+            "search-results",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                this.maybe_load_more(range.end, cx);
+                range.map(|i| this.row(i, now, cx)).collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+
+        div()
+            .id("search-list")
+            .role(Role::List)
+            .aria_label(if self.pulls { "Pull requests" } else { "Issues" })
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(rows)
+            .child(Scrollbar::vertical(&self.scroll))
+            .into_any_element()
+    }
+}
+
+impl Focusable for SearchView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for SearchView {
+    fn route(&self) -> Option<Route> {
+        let query = self.query.clone();
+        Some(if self.pulls { Route::Pulls(query) } else { Route::Issues(query) })
+    }
+
+    fn title(&self, _: &App) -> SharedString {
+        if self.pulls { "Pull requests".into() } else { "Issues".into() }
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        let icon = if self.pulls { Octicon::GitPullRequest } else { Octicon::IssueOpened };
+        (icon, cx.palette().fg_muted)
+    }
+}
+
+impl Render for SearchView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        div()
+            .id("search")
+            .key_context("Search")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(color(p.bg_default))
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Open, _, cx| {
+                if let Some(i) = this.selected {
+                    this.open_item(i, false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenBackground, _, cx| {
+                if let Some(i) = this.selected {
+                    this.open_item(i, true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.input.read(cx).focus_handle(cx).focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusList, window, cx| {
+                this.focus.clone().focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.ask_page(1, 0, cx);
+                cx.notify();
+            }))
+            .child(self.presets_bar(cx))
+            .child(self.search_bar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(color(p.border_default))
+                    .overflow_hidden()
+                    .child(self.box_header(cx))
+                    .child(self.body(cx)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn swaps_or_adds_state_token() {
+        assert_eq!(with_state("is:open author:@me", "closed"), "is:closed author:@me");
+        assert_eq!(with_state("is:closed author:@me", "open"), "is:open author:@me");
+        assert_eq!(with_state("state:open label:bug", "closed"), "is:closed label:bug");
+        assert_eq!(with_state("state:closed", "open"), "is:open");
+        assert_eq!(with_state("author:@me", "open"), "author:@me is:open");
+        assert_eq!(with_state("", "closed"), "is:closed");
+        assert_eq!(with_state("is:open is:closed foo", "open"), "is:open foo");
+        assert_eq!(query_state("is:open author:@me"), Some("open"));
+        assert_eq!(query_state("state:closed author:@me"), Some("closed"));
+        assert_eq!(query_state("author:@me"), None);
+    }
+
+    #[test]
+    fn extracts_repo_from_url() {
+        assert_eq!(repo_of("https://api.github.com/repos/rust-lang/rust"), "rust-lang/rust");
+        assert_eq!(repo_of("https://api.github.com/repos/acme/oxel/"), "acme/oxel");
+        assert_eq!(repo_of("https://github.com/acme/oxel"), "");
+        assert_eq!(repo_of(""), "");
+    }
+
+    #[test]
+    fn formats_grouped_numbers() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(42), "42");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1_000), "1,000");
+        assert_eq!(grouped(1_234), "1,234");
+        assert_eq!(grouped(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn matches_presets_by_kind() {
+        assert_eq!(matching_preset("is:open author:@me", true), Some(0));
+        assert_eq!(matching_preset("  is:open assignee:@me  ", true), Some(1));
+        assert_eq!(matching_preset("is:open mentions:@me", true), Some(2));
+        assert_eq!(matching_preset("is:open review-requested:@me", true), Some(3));
+        assert_eq!(matching_preset("is:open review-requested:@me", false), None);
+        assert_eq!(matching_preset("is:open author:@me", false), Some(0));
+        assert_eq!(matching_preset("is:closed author:@me", true), None);
+    }
+}

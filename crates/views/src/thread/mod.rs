@@ -19,11 +19,11 @@ use store::{Change, ItemState, OutboxEntry};
 use sync::{Action, Edit, Priority, Remark, Want, wants};
 use ui::{ActiveLook, InputEvent, InputState, Octicon, TextareaState};
 
-use crate::{Page, SettingsChanged, content::Fold, hub};
+use crate::{Page, Route, SettingsChanged, content::Fold, hub};
 use files::{Files, Lines};
 use model::{Entry, Model, Post, Subject};
 
-gpui_kit::actions!(thread, [Refresh, NextTab, PreviousTab, Comment, Send, NextFile, PreviousFile, ToggleViewed]);
+gpui_kit::actions!(thread, [Refresh, NextTab, PreviousTab, Comment, Send, NextFile, PreviousFile, ToggleViewed, Leave]);
 
 pub fn bind_keys(cx: &mut App) {
     let page = Some("Thread");
@@ -37,6 +37,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("k", PreviousFile, reading),
         KeyBinding::new("v", ToggleViewed, reading),
         KeyBinding::new("cmd-enter", Send, page),
+        KeyBinding::new("escape", Leave, Some("Thread > Input")),
     ]);
 }
 
@@ -420,7 +421,7 @@ impl ThreadPage {
 
     fn finish_writing(&mut self, send: bool, window: &mut Window, cx: &mut Context<Self>) {
         if send && matches!(self.writing, Some(Writing { on: Target::Lines(_), .. })) {
-            self.finish_line_comment(false, cx);
+            self.finish_line_comment(false, window, cx);
             return;
         }
         let Some(writing) = self.writing.take() else { return };
@@ -443,6 +444,8 @@ impl ThreadPage {
             self.finish_writing(true, window, cx);
         } else if self.composer.focus_handle(cx).is_focused(window) {
             self.comment(None, window, cx);
+        } else if self.is_reviewing(window, cx) {
+            self.submit_review(window, cx);
         }
     }
 
@@ -500,6 +503,11 @@ impl Focusable for ThreadPage {
 }
 
 impl Page for ThreadPage {
+    fn route(&self) -> Option<Route> {
+        let Subject { repo, number, is_pull, .. } = self.subject.clone();
+        Some(if is_pull { Route::Pull { repo, number } } else { Route::Issue { repo, number } })
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match self.model.title() {
             "" => format!("{} #{}", self.subject.repo, self.subject.number).into(),

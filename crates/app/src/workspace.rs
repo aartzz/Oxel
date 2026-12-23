@@ -8,8 +8,8 @@ use store::Change;
 use sync::Health;
 use ui::{ActiveLook, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, RecentImages, Tooltip, color, octicon};
 use views::{
-    AnyPage, InboxView, Open, Page, Place, Route, SettingsChanged, SettingsPage, SignInView, SignedIn, ThreadPage,
-    avatar, hub,
+    AnyPage, InboxView, Open, Page, Place, Route, SearchView, SettingsChanged, SettingsPage, SignInView, SignedIn,
+    ThreadPage, avatar, hub,
 };
 
 use crate::palette::{Palette, PaletteEvent};
@@ -218,7 +218,7 @@ impl Workspace {
 
     fn build(place: &Place, window: &mut Window, cx: &mut Context<Self>) -> (Rc<dyn AnyPage>, Subscription) {
         fn wrap<V: Page>(page: Entity<V>, cx: &mut Context<Workspace>) -> (Rc<dyn AnyPage>, Subscription) {
-            let observe = cx.observe(&page, |_, _, cx| cx.notify());
+            let observe = cx.observe(&page, |this, _, cx| this.follow(cx));
             (Rc::new(page), observe)
         }
         match &place.route {
@@ -229,9 +229,29 @@ impl Workspace {
             Route::Issue { repo, number } => {
                 wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, false, window, cx)), cx)
             }
-            // Pages that don't exist yet open in the browser, see `open`.
-            _ => wrap(cx.new(|cx| InboxView::new(window, cx)), cx),
+            Route::Pulls(query) => {
+                wrap(cx.new(|cx| SearchView::new(place.account, query.clone(), true, window, cx)), cx)
+            }
+            Route::Issues(query) => {
+                wrap(cx.new(|cx| SearchView::new(place.account, query.clone(), false, window, cx)), cx)
+            }
+            Route::Inbox => wrap(cx.new(|cx| InboxView::new(window, cx)), cx),
         }
+    }
+
+    /// A page can move in place, for example to other search results.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let mut moved = false;
+        for tab in &mut self.tabs {
+            if let Some(route) = tab.page.as_ref().and_then(|p| p.route(cx)).filter(|r| *r != tab.place.route) {
+                tab.place.route = route;
+                moved = true;
+            }
+        }
+        if moved {
+            self.save(cx);
+        }
+        cx.notify();
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -249,10 +269,6 @@ impl Workspace {
     }
 
     fn open(&mut self, place: Place, background: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(place.route, Route::Pulls(_) | Route::Issues(_)) {
-            cx.open_url(&place.route.url());
-            return;
-        }
         let existing = self.tabs.iter().position(|t| t.place == place);
         let index = existing.unwrap_or_else(|| {
             // Next to where it came from, like a browser.

@@ -1121,6 +1121,7 @@ impl Render for ThreadPage {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(false, window, cx)))
             .on_action(cx.listener(|this, _: &super::NextFile, _, cx| this.step_file(true, cx)))
             .on_action(cx.listener(|this, _: &super::PreviousFile, _, cx| this.step_file(false, cx)))
+            .on_action(cx.listener(|this, _: &super::Leave, window, cx| this.focus.clone().focus(window, cx)))
             .on_action(cx.listener(|this, _: &super::ToggleViewed, _, cx| this.view_current(cx)))
             .on_action(cx.listener(|this, _: &super::Comment, window, cx| this.quote("", window, cx)))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))

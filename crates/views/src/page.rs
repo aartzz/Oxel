@@ -3,6 +3,8 @@
 use gpui_kit::*;
 use ui::Octicon;
 
+use crate::Route;
+
 pub trait Page: Render + Focusable {
     fn title(&self, cx: &App) -> SharedString;
     /// The tab's icon and its color.
@@ -10,6 +12,10 @@ pub trait Page: Render + Focusable {
     /// Where this is, in the bar above the page.
     fn heading(&self, cx: &App) -> SharedString {
         self.title(cx)
+    }
+    /// Where the page went since it was opened, if it moves in place.
+    fn route(&self) -> Option<Route> {
+        None
     }
 }
 
@@ -19,6 +25,7 @@ pub trait AnyPage {
     fn title(&self, cx: &App) -> SharedString;
     fn icon(&self, cx: &App) -> (Octicon, u32);
     fn heading(&self, cx: &App) -> SharedString;
+    fn route(&self, cx: &App) -> Option<Route>;
     fn focus(&self, window: &mut Window, cx: &mut App);
 }
 
@@ -34,6 +41,9 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn heading(&self, cx: &App) -> SharedString {
         self.read(cx).heading(cx)
+    }
+    fn route(&self, cx: &App) -> Option<Route> {
+        self.read(cx).route()
     }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle(cx).focus(window, cx);

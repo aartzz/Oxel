@@ -280,6 +280,9 @@ impl ThreadPage {
                     let side = if old_side { line.kind != RowKind::Added } else { line.kind != RowKind::Removed };
                     at.is_some() && number == at && side
                 };
+                if writing.is_some_and(|w| w.file == f && w.from.max(w.to) == row) {
+                    rows.push(FileRow::Write);
+                }
                 for &t in &threads {
                     let thread: &LineThread = &self.model.threads[t];
                     if !thread.outdated && here(thread.old_side, thread.line) {
@@ -290,9 +293,6 @@ impl ThreadPage {
                     if here(state.drafts[d].side == "LEFT", Some(state.drafts[d].line)) {
                         rows.push(FileRow::Draft(d));
                     }
-                }
-                if writing.is_some_and(|w| w.file == f && w.from.max(w.to) == row) {
-                    rows.push(FileRow::Write);
                 }
             };
             if state.split {
@@ -390,6 +390,21 @@ impl ThreadPage {
     fn finish_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(lines) = self.files.as_mut().and_then(|s| s.picking.take()) {
             self.write(Target::Lines(lines), "", window, cx);
+            // A field outside the visible part can't take the focus.
+            self.reveal_field();
+            // Its height is known after the first frame.
+            cx.on_next_frame(window, |this, _, cx| {
+                this.reveal_field();
+                cx.notify();
+            });
+        }
+    }
+
+    fn reveal_field(&self) {
+        if let Some(state) = &self.files
+            && let Some(row) = state.rows.iter().position(|r| *r == FileRow::Write)
+        {
+            state.list.scroll_to_reveal_item(row);
         }
     }
 
@@ -415,11 +430,12 @@ impl ThreadPage {
         })
     }
 
-    pub(super) fn finish_line_comment(&mut self, now: bool, cx: &mut Context<Self>) {
+    pub(super) fn finish_line_comment(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Writing { on: Target::Lines(lines), text }) = &self.writing else { return };
         let body = text.read(cx).value().trim().to_string();
         let Some(comment) = self.line_comment(*lines, body).filter(|c| !c.body.is_empty()) else { return };
         self.writing = None;
+        self.focus.clone().focus(window, cx);
         if now {
             let commit = self.model.sha().to_string();
             let review =
@@ -441,7 +457,9 @@ impl ThreadPage {
 
     fn toggle_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = &mut self.files else { return };
-        if state.review.take().is_none() {
+        if state.review.take().is_some() {
+            self.focus.clone().focus(window, cx);
+        } else {
             let text =
                 cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 12).placeholder("Say something about it"));
             text.update(cx, |text, cx| text.focus(window, cx));
@@ -451,8 +469,24 @@ impl ThreadPage {
         cx.notify();
     }
 
-    fn submit_review(&mut self, cx: &mut Context<Self>) {
+    /// Whether the text field for the whole review has the focus.
+    pub(super) fn is_reviewing(&self, window: &Window, cx: &App) -> bool {
+        let form = self.files.as_ref().and_then(|s| s.review.as_ref());
+        form.is_some_and(|f| f.text.focus_handle(cx).is_focused(window))
+    }
+
+    /// GitHub wants a reason, except for an approval.
+    fn can_submit(&self, form: &ReviewForm, cx: &App) -> bool {
+        let said = !form.text.read(cx).value().trim().is_empty();
+        said || form.verdict == Verdict::Approve || self.files.as_ref().is_some_and(|s| !s.drafts.is_empty())
+    }
+
+    pub(super) fn submit_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.clone().focus(window, cx);
         let commit = self.model.sha().to_string();
+        if !self.files.as_ref().and_then(|s| s.review.as_ref()).is_some_and(|form| self.can_submit(form, cx)) {
+            return;
+        }
         let Some(state) = &mut self.files else { return };
         let Some(form) = state.review.take() else { return };
         let comments = std::mem::take(&mut state.drafts);
@@ -863,14 +897,14 @@ impl ThreadPage {
                 Button::new("comment-now")
                     .label("Comment now")
                     .disabled(empty)
-                    .on_click(cx.listener(|this, _, _, cx| this.finish_line_comment(true, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.finish_line_comment(true, window, cx))),
             )
             .child(
                 Button::new("add-to-review")
                     .primary()
                     .label(if started { "Add to review" } else { "Start a review" })
                     .disabled(empty)
-                    .on_click(cx.listener(|this, _, _, cx| this.finish_line_comment(false, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.finish_line_comment(false, window, cx))),
             );
         let card = vstack(8.)
             .max_w(px(760.))
@@ -888,7 +922,6 @@ impl ThreadPage {
         let p = cx.palette();
         let own = self.model.author().is_some_and(|a| a.id == self.subject.account);
         let drafts = self.files.as_ref().map_or(0, |s| s.drafts.len());
-        let empty = form.text.read(cx).value().trim().is_empty();
         let choice = |verdict: Verdict, name: &'static str, text: &'static str| {
             // GitHub refuses reviews of your own work.
             let off = own && verdict != Verdict::Comment;
@@ -924,9 +957,6 @@ impl ThreadPage {
                         .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(text)),
                 )
         };
-        // GitHub wants a reason, except for an approval.
-        let nothing = empty && drafts == 0 && form.verdict != Verdict::Approve;
-        let no_reason = form.verdict == Verdict::RequestChanges && empty && drafts == 0;
         let title = match drafts {
             0 => "Finish your review".to_string(),
             1 => "Finish your review with 1 comment".into(),
@@ -962,8 +992,8 @@ impl ThreadPage {
                         Button::new("submit-review")
                             .primary()
                             .label("Submit review")
-                            .disabled(nothing || no_reason)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_review(cx))),
+                            .disabled(!self.can_submit(form, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.submit_review(window, cx))),
                     ),
             )
     }
