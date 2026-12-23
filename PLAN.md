@@ -243,6 +243,9 @@ from your editor.
 - Actions: runs, jobs, logs, re-run, cancel, manual triggers, deployment approvals (done)
 - Customization: accent color, more themes with a preview, the first tab, the new tab, small
   conveniences. Asked for on 23 December 2026, details in [NEXT.md](NEXT.md)
+- A repository's pull requests as on github.com: the list with its filter menus, checks and
+  reviews, and the details of a single one. Asked for on 23 December 2026, differences in
+  [NEXT.md](NEXT.md)
 - Projects: table, board and roadmap views
 - Discussions, wiki, gists
 
