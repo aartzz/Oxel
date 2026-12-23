@@ -67,6 +67,15 @@ pub fn expand_tilde(raw: &str, home: Option<&Path>) -> PathBuf {
     PathBuf::from(raw)
 }
 
+/// The text with full commit ids cut to the usual seven characters.
+pub fn short_ids(text: &str) -> String {
+    let short = |word: &str| match word.len() == 40 && word.bytes().all(|b| b.is_ascii_hexdigit()) {
+        true => word[..7].to_string(),
+        false => word.to_string(),
+    };
+    text.split(' ').map(short).collect::<Vec<_>>().join(" ")
+}
+
 /// Splits a command string into argv tokens without invoking a shell.
 /// Supports single quotes, double quotes, and backslash escapes outside single quotes.
 pub fn split_command(input: &str) -> Vec<String> {
@@ -244,6 +253,10 @@ pub fn describe_git_error(err: &GitError) -> (String, Option<String>) {
         GitError::Rejected(detail) => {
             ("Push was rejected because the remote has newer commits.".into(), Some(detail.clone()))
         }
+        GitError::Rewritten(detail) => (
+            "The remote still has the commits you replaced here. Force push to replace them there too.".into(),
+            Some(detail.clone()),
+        ),
         GitError::Auth(detail) => {
             ("Git authentication failed. Check your SSH keys or credentials.".into(), Some(detail.clone()))
         }
@@ -311,5 +324,12 @@ mod tests {
             build_editor_command("code", path, None),
             Some(("code".into(), vec!["/tmp/my repo/src/main.rs".into()]))
         );
+    }
+
+    #[test]
+    fn commit_ids_are_short_in_sentences() {
+        assert_eq!(short_ids(&format!("rebase onto {}", "a6fe8295fc".repeat(4))), "rebase onto a6fe829");
+        assert_eq!(short_ids(&"ø".repeat(20)), "ø".repeat(20));
+        assert_eq!(short_ids("merge feat/ø"), "merge feat/ø");
     }
 }

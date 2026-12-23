@@ -35,6 +35,9 @@ pub enum GitError {
     Conflict(String),
     #[error("push rejected: {0}")]
     Rejected(String),
+    /// The remote still has commits that were rewritten here, by an amend or a rebase.
+    #[error("push rejected, the branch was rewritten: {0}")]
+    Rewritten(String),
     #[error("authentication failed: {0}")]
     Auth(String),
     #[error("git hook failed: {0}")]

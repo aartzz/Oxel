@@ -26,7 +26,7 @@ use crate::{
     bits::{counter, hstack, strong, vstack},
     hub,
     hub::CloneInfo,
-    local::util::{ago_unix, describe_git_error, display_path, open_in_editor, show_in_finder},
+    local::util::{ago_unix, describe_git_error, display_path, open_in_editor, short_ids, show_in_finder},
 };
 
 pub use clones::ClonesPage;
@@ -118,6 +118,8 @@ pub(crate) struct ErrorBar {
     pub details: Option<String>,
     pub show_details: bool,
     pub push_rejected: bool,
+    /// Pushing was refused only because commits were rewritten here.
+    pub rewritten: bool,
 }
 
 #[derive(PartialEq)]
@@ -350,14 +352,16 @@ impl LocalPage {
     }
 
     pub(crate) fn set_git_error(&mut self, err: GitError, cx: &mut Context<Self>) {
-        let push_rejected = matches!(err, GitError::Rejected(_));
+        let rewritten = matches!(err, GitError::Rewritten(_));
+        let push_rejected = rewritten || matches!(err, GitError::Rejected(_));
         let (summary, details) = describe_git_error(&err);
-        self.error = Some(ErrorBar { summary, details, show_details: false, push_rejected });
+        self.error = Some(ErrorBar { summary, details, show_details: false, push_rejected, rewritten });
         cx.notify();
     }
 
     pub(crate) fn set_plain_error(&mut self, summary: String, cx: &mut Context<Self>) {
-        self.error = Some(ErrorBar { summary, details: None, show_details: false, push_rejected: false });
+        self.error =
+            Some(ErrorBar { summary, details: None, show_details: false, push_rejected: false, rewritten: false });
         cx.notify();
     }
 
@@ -982,14 +986,16 @@ impl LocalPage {
                             div().flex_1().text_size(px(13.)).text_color(color(p.fg_danger)).child(err.summary.clone()),
                         )
                         .when(err.push_rejected, |d| {
-                            d.child(
-                                Button::new("err-pull-first")
-                                    .small()
-                                    .primary()
-                                    .label("Pull first")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.do_pull(cx))),
-                            )
+                            d.when(!err.rewritten, |d| {
+                                d.child(
+                                    Button::new("err-pull-first")
+                                        .small()
+                                        .primary()
+                                        .label("Pull first")
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, _, cx| this.do_pull(cx))),
+                                )
+                            })
                             .child(
                                 Button::new("err-force-push")
                                     .small()
@@ -1051,9 +1057,11 @@ impl LocalPage {
                 .border_b_1()
                 .border_color(color(p.border_accent_muted))
                 .child(octicon(Octicon::History, p.fg_accent))
-                .child(
-                    div().flex_1().text_size(px(13.)).child(format!("Completed {} on {}.", entry.what, entry.branch)),
-                )
+                .child(div().flex_1().text_size(px(13.)).child(format!(
+                    "Completed {} on {}.",
+                    short_ids(&entry.what),
+                    entry.branch
+                )))
                 .child(
                     Button::new("local-undo-last")
                         .small()

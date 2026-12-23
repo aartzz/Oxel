@@ -323,7 +323,7 @@ impl LocalPage {
         let p = cx.palette();
         let busy = self.busy.is_some();
         let label = |side: &str, deleted: bool| {
-            if deleted { format!("Delete it, like {side}") } else { format!("Keep {side} version") }
+            if deleted { format!("Delete it, like {side}s") } else { format!("Keep {side} version") }
         };
         let (ours, theirs) = (path.to_owned(), path.to_owned());
         vstack(12.)

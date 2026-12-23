@@ -1,5 +1,5 @@
 use crate::run::validate_name;
-use crate::{Repo, Result};
+use crate::{GitError, Repo, Result};
 use std::ffi::OsString;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,8 +115,24 @@ impl Repo {
         }
         args.push(OsString::from(&opts.remote));
         args.push(OsString::from(&opts.branch));
-        self.git_write_progress(args, progress)?;
-        Ok(())
+        match self.git_write_progress(args, progress) {
+            Ok(_) => Ok(()),
+            Err(GitError::Rejected(why)) if self.rewrote(&opts.remote, &opts.branch, &why) => {
+                Err(GitError::Rewritten(why))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether the remote's branch is one that was here before, so nobody else's work is on it.
+    fn rewrote(&self, remote: &str, branch: &str, why: &str) -> bool {
+        // "fetch first" means the remote has commits that were never seen here.
+        if why.contains("fetch first") || why.contains("stale info") {
+            return false;
+        }
+        let Some(theirs) = self.remote_tracking_oid(remote, branch) else { return false };
+        let reflog = self.git_read(["reflog", "show", "--format=%H", &format!("refs/heads/{branch}")]);
+        reflog.is_ok_and(|log| log.stdout_string().lines().any(|oid| oid == theirs))
     }
 
     /// Switches to a pull request. `head` is its branch when that is in the same repository, so that

@@ -99,7 +99,8 @@ impl Repo {
         let before = self.current_branch_oid();
         match self.operation()? {
             Some(Operation::Merge) => {
-                self.git_write(["commit", "--no-edit"])?;
+                // Without an editor, git would keep its own "# Conflicts" lines.
+                self.git_write(["commit", "--no-edit", "--cleanup=strip"])?;
                 self.record_branch_move("merge", before);
             }
             Some(Operation::Rebase { .. }) => {

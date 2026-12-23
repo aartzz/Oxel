@@ -390,6 +390,8 @@ fn merge_conflict_resolve_continue_and_abort() {
     repo.resolve("shared.txt", b"resolved\n").unwrap();
     repo.continue_operation().unwrap();
     assert_eq!(repo.operation().unwrap(), None);
+    let message = git_cmd(dir.path(), &["log", "-1", "--format=%B"]);
+    assert_eq!(message.trim(), "Merge branch 'side'");
     assert_eq!(fs::read_to_string(dir.path().join("shared.txt")).unwrap(), "resolved\n");
 }
 
@@ -776,4 +778,36 @@ fn history_leaves_out_stashes_and_snapshots() {
     repo.discard(&["a.txt"]).unwrap();
     let all = LogOptions { all: true, limit: 50, ..LogOptions::default() };
     assert_eq!(repo.log(&all).unwrap().len(), 1);
+}
+
+#[test]
+fn a_push_after_rewriting_is_told_apart_from_missing_commits() {
+    let bare = init_bare_remote();
+    let (dir, repo) = init_repo();
+    git_cmd(dir.path(), &["remote", "add", "origin", bare.path().to_str().unwrap()]);
+    let push = |repo: &Repo, force| {
+        let (remote, branch) = ("origin".into(), "main".into());
+        repo.push(&PushOptions { remote, branch, set_upstream: false, force_with_lease: force }, &mut |_| {})
+    };
+    write_file(dir.path(), "a.txt", "one\n");
+    repo.stage_all().unwrap();
+    repo.commit(&commit_opts("one")).unwrap();
+    push(&repo, false).unwrap();
+
+    repo.commit(&CommitOptions { amend: true, ..commit_opts("one, better") }).unwrap();
+    let err = push(&repo, false).unwrap_err();
+    assert!(matches!(err, GitError::Rewritten(_)), "expected Rewritten, got {err:?}");
+    push(&repo, true).unwrap();
+
+    // Someone else pushed in between. Amending here as well doesn't make their commit ours.
+    let elsewhere = TempDir::new().unwrap();
+    let other = Repo::clone(bare.path().to_str().unwrap(), elsewhere.path().join("other"), &mut |_| {}).unwrap();
+    git_cmd(other.path(), &["commit", "--allow-empty", "-m", "theirs"]);
+    git_cmd(other.path(), &["push", "origin", "HEAD:main"]);
+    repo.commit(&CommitOptions { amend: true, ..commit_opts("one, best") }).unwrap();
+    for _ in 0..2 {
+        let err = push(&repo, false).unwrap_err();
+        assert!(matches!(err, GitError::Rejected(_)), "expected Rejected, got {err:?}");
+        repo.fetch("origin", &mut |_| {}).unwrap();
+    }
 }
