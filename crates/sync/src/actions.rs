@@ -65,9 +65,15 @@ pub fn job(repo: &str, id: u64) -> Want {
     Want::One(format!("/repos/{repo}/actions/jobs/{id}"))
 }
 
-/// Exists only once the job is done.
+/// Exists only once the job is done. Until then there is [`step_log`].
 pub fn log(repo: &str, job: u64) -> Want {
     Want::Tail { path: format!("/repos/{repo}/actions/jobs/{job}/logs"), keep: LOG_BYTES }
+}
+
+/// What one step printed. It's there within seconds after the step ends, also while the job goes on.
+/// `step` is the step's number, which isn't its place in the list.
+pub fn step_log(repo: &str, job: u64, step: u64) -> Want {
+    Want::Tail { path: format!("/repos/{repo}/actions/jobs/{job}/steps/{step}/logs"), keep: LOG_BYTES }
 }
 
 /// A job is also a check run, under the same id.

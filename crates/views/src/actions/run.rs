@@ -23,7 +23,12 @@ use ui::{
 };
 
 use super::{
-    Find, Leave, Next, Previous, Refresh, later, log_view::LogView, look, refusals, refused, runs::cause, seconds,
+    Find, Leave, Next, Previous, Refresh, later,
+    log_view::{LogEvent, LogView, Need},
+    look, refusals, refused,
+    runs::cause,
+    seconds,
+    tries::Tries,
 };
 use crate::{
     Page, Route,
@@ -34,6 +39,8 @@ use crate::{
 
 /// Jobs whose remarks are fetched. A run can have hundreds.
 const ASK_ABOUT: usize = 30;
+/// Seconds after a job in which its log may still be on its way.
+const JUST_ENDED: i64 = 120;
 /// Remarks shown on the summary.
 const REMARKS: usize = 100;
 
@@ -66,6 +73,8 @@ pub struct RunPage {
     /// When the user asked to cancel. The run takes a while to stop.
     cancelling: bool,
     log: Entity<LogView>,
+    /// How often each log was asked for, by the key of its [`Want`].
+    tries: HashMap<String, Tries>,
     tick: Option<Task<()>>,
     asked: Instant,
     focus: FocusHandle,
@@ -113,6 +122,14 @@ impl RunPage {
             _ => {}
         })
         .detach();
+        let log = cx.new(|cx| LogView::new(account, repo.clone(), window, cx));
+        cx.subscribe(&log, |this, _, event: &LogEvent, cx| {
+            if let (LogEvent::TryAgain(step), Some(job)) = (event, this.job) {
+                this.tries.remove(&wants::step_log(&this.repo, job, *step).key());
+            }
+            this.feed_log(cx);
+        })
+        .detach();
         let mut this = Self {
             account,
             repo,
@@ -132,7 +149,8 @@ impl RunPage {
             downloads: HashMap::new(),
             refused: vec![],
             cancelling: false,
-            log: cx.new(|cx| LogView::new(account, window, cx)),
+            log,
+            tries: HashMap::new(),
             tick: None,
             asked: Instant::now(),
             focus: cx.focus_handle(),
@@ -170,12 +188,62 @@ impl RunPage {
                 self.want(want, u64::MAX, cx);
             }
         }
-        if let Some(job) = self.open_job().filter(|j| j.is_done()).map(|j| j.id) {
-            let want = wants::log(&self.repo, job);
-            if !self.keys.contains(&want.key()) {
-                self.want(want, u64::MAX, cx);
+    }
+
+    /// Hands the open job's log what is saved, and asks for what isn't: the whole log once the
+    /// job is done, and before that what single steps printed.
+    fn feed_log(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = self.open_job().cloned() else { return };
+        let log = self.log.clone();
+        match log.update(cx, |log, cx| log.show(&job, cx)) {
+            Need::Nothing => {}
+            Need::Whole => {
+                let ended = job.completed_at.as_deref().and_then(time::parse);
+                let fresh = ended.is_some_and(|at| time::now() - at < JUST_ENDED);
+                if let Some(text) = self.text(wants::log(&self.repo, job.id), fresh, cx) {
+                    log.update(cx, |log, cx| log.read_whole(text, cx));
+                }
+            }
+            Need::Steps(steps) => {
+                let mut pieces = vec![];
+                for step in steps {
+                    let want = wants::step_log(&self.repo, job.id, step);
+                    let key = want.key();
+                    if let Some(text) = self.text(want, true, cx) {
+                        pieces.push((step, text));
+                    }
+                    let gone = self.tries.get(&key).is_some_and(Tries::is_over);
+                    let why = gone.then(|| match self.log_error(&key, cx) {
+                        Some(why) if !why.contains("not found") => format!("The output didn't load: {why}."),
+                        _ => "GitHub doesn't have the output of this step yet.".into(),
+                    });
+                    log.update(cx, |log, cx| log.set_failed(step, why, cx));
+                }
+                if !pieces.is_empty() {
+                    log.update(cx, |log, cx| log.read_steps(pieces, cx));
+                }
             }
         }
+    }
+
+    fn log_error(&self, key: &str, cx: &App) -> Option<String> {
+        hub(cx).read(cx).engine.page_state(self.account, key).error
+    }
+
+    /// A log, if it is saved. If not, asks for it, and if there's `hope`, a few times again: GitHub
+    /// may need some seconds after a step or a job has ended.
+    fn text(&mut self, want: Want, hope: bool, cx: &App) -> Option<String> {
+        let key = want.key();
+        if let Some(page) = hub(cx).read(cx).store.page(self.account, &key).ok().flatten() {
+            self.tries.remove(&key);
+            return Some(page.body);
+        }
+        let failed = self.log_error(&key, cx).is_some();
+        if self.tries.entry(key).or_default().ask_now(failed, hope, Instant::now()) {
+            // What a finished step or job said never changes.
+            self.want(want, u64::MAX, cx);
+        }
+        None
     }
 
     fn open_job(&self) -> Option<&Job> {
@@ -223,11 +291,7 @@ impl RunPage {
             "warning" => 1,
             _ => 2,
         });
-        if let Some(job) = self.open_job().cloned() {
-            let key = wants::log(&repo, job.id).key();
-            let text = || store.page(account, &key).ok().flatten().map(|p| p.body);
-            self.log.update(cx, |log, cx| log.show(&job, text, cx));
-        }
+        self.feed_log(cx);
         let run = self.id;
         self.refused = refused(&store, account, &repo, |change| match change {
             RunChange::Rerun { run: id, .. }
@@ -276,16 +340,21 @@ impl RunPage {
         self.run.as_ref().is_some_and(|r| !r.is_done()) || self.jobs.iter().any(|j| !j.is_done())
     }
 
-    /// While the run goes on: moves the clocks every second, and asks every five.
+    /// While the run goes on: moves the clocks every second, and asks every five. Also asks
+    /// again for a log that wasn't there yet.
     fn keep_fresh(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.tick.is_some() || !self.is_live() {
+        let live = self.is_live();
+        if self.tick.is_some() || !(live || self.tries.values().any(Tries::is_waiting)) {
             return;
         }
         let wait = if window.is_window_active() { 1 } else { 15 };
-        self.tick = Some(later(Duration::from_secs(wait), cx, |this, cx| {
+        self.tick = Some(later(Duration::from_secs(wait), cx, move |this, cx| {
             this.tick = None;
-            if this.asked.elapsed() >= Duration::from_secs(5) {
+            if live && this.asked.elapsed() >= Duration::from_secs(5) {
                 this.ask(3, cx);
+            }
+            if this.tries.values().any(Tries::is_waiting) {
+                this.feed_log(cx);
             }
             cx.notify();
         }));
@@ -924,14 +993,11 @@ impl RunPage {
         });
         let key = wants::log(&self.repo, id).key();
         let page = hub(cx).read(cx).engine.page_state(self.account, &key);
-        let note = if !job.is_done() {
-            Some("GitHub hands out the log once the job is done. The steps below update by themselves.".to_string())
-        } else {
-            page.error.map(|why| match why.contains("not found") {
-                true => "This log is gone. GitHub keeps logs for a limited time, usually 90 days.".into(),
-                false => format!("The log didn't load: {why}."),
-            })
-        };
+        let over = job.is_done() && self.tries.get(&key).is_some_and(Tries::is_over);
+        let note = over.then(|| match page.error {
+            Some(why) if !why.contains("not found") => format!("The log didn't load: {why}."),
+            _ => "This log is gone. GitHub keeps logs for a limited time, usually 90 days.".into(),
+        });
         vstack(0.)
             .flex_1()
             .min_w_0()
@@ -963,7 +1029,14 @@ impl RunPage {
                     .text_size(px(12.))
                     .text_color(color(p.fg_muted))
                     .child(octicon(Octicon::Info, p.fg_muted))
-                    .child(note)
+                    .child(div().flex_1().min_w_0().child(note))
+                    .child(Button::new("log-retry").xsmall().label("Try again").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.tries.remove(&key);
+                            this.feed_log(cx);
+                            cx.notify();
+                        },
+                    )))
             }))
             .child(self.log.clone())
             .into_any_element()

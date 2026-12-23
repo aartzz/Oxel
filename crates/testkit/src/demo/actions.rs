@@ -153,9 +153,22 @@ impl Job {
     }
 
     fn log(&self) -> String {
-        let mut out = String::from("\u{feff}");
-        let mut from = self.start;
-        for s in &self.steps {
+        let steps = (1..=self.steps.len()).map(|n| self.step_log(n));
+        std::iter::once("\u{feff}".to_string()).chain(steps).collect()
+    }
+
+    /// What GitHub answers for one step: nothing before it's done, and for a moment after.
+    fn finished_step_log(&self, number: usize) -> Option<String> {
+        let ended = self.start + self.steps.get(..number)?.iter().map(|s| s.seconds).sum::<u64>();
+        let skipped = self.steps.get(number.checked_sub(1)?)?.end == "skipped";
+        (!skipped && self.cancelled.unwrap_or(now()) > ended).then(|| format!("\u{feff}{}", self.step_log(number)))
+    }
+
+    /// `number` counts from 1.
+    fn step_log(&self, number: usize) -> String {
+        let mut out = String::new();
+        let from = self.start + self.steps[..number - 1].iter().map(|s| s.seconds).sum::<u64>();
+        for s in &self.steps[number - 1..number] {
             let mut line = |second: u64, text: &str| {
                 let stamp = at(from + second.min(s.seconds));
                 out.push_str(&format!("{}.1234567Z {text}\n", stamp.trim_end_matches('Z')));
@@ -221,9 +234,20 @@ impl Job {
                 }
                 "Post Run actions/checkout@v5" => line(0, "Post job cleanup."),
                 "Complete job" => line(0, "Cleaning up orphan processes"),
+                name if name.starts_with("Fly") => {
+                    line(0, &format!("##[group]Run ./simulate --leg \"{name}\""));
+                    line(0, "shell: /usr/bin/bash -e {0}");
+                    line(0, "##[endgroup]");
+                    for i in 0..18 {
+                        line(
+                            i * s.seconds / 18,
+                            &format!("\u{1b}[36mt+{i:02}\u{1b}[0m altitude {} m, all valves nominal", i * 120),
+                        );
+                    }
+                    line(s.seconds, &format!("\u{1b}[32m✓\u{1b}[0m {name}"));
+                }
                 _ => {}
             }
-            from += s.seconds;
         }
         out
     }
@@ -267,6 +291,22 @@ pub fn build_actions() -> DemoActions {
         step("Complete job", 0, "success"),
     ];
     demo.add_job(5004, 9001, "build / release-universal", t - 5, slow);
+    // Its steps end every few seconds.
+    demo.add_run(9003, "ci.yml", "Fly the whole route in the simulator", "push", "main", 0, "mona-dev");
+    let mut legs = vec![step("Set up job", 4, "success"), step("Run actions/checkout@v5", 5, "success")];
+    let names = [
+        "Fly to the pad",
+        "Fly past the tower",
+        "Fly through max q",
+        "Fly to stage one",
+        "Fly to orbit",
+        "Fly around once",
+        "Fly back down",
+    ];
+    legs.extend(names.map(|leg| step(leg, 6, "success")));
+    legs.push(step("Upload results", 0, "skipped"));
+    legs.extend([step("Post Run actions/checkout@v5", 4, "success"), step("Complete job", 1, "success")]);
+    demo.add_job(5020, 9003, "simulator / whole route", t, legs);
     demo.add_run(9002, "release.yml", "Release 1.5.0", "workflow_dispatch", "main", 0, "priya-ops");
     demo.add_job(5010, 9002, "build", t - 40 * 60, steps(true));
     demo.pending.insert(
@@ -432,6 +472,10 @@ impl DemoActions {
             ("GET", ["actions", "jobs", job, "logs"]) => {
                 let job = self.jobs.iter().find(|j| Some(j.id) == id(job))?;
                 (job.show()["status"] == "completed").then(|| (200, Value::String(job.log())))
+            }
+            ("GET", ["actions", "jobs", job, "steps", step, "logs"]) => {
+                let job = self.jobs.iter().find(|j| Some(j.id) == id(job))?;
+                Some((200, Value::String(job.finished_step_log(id(step)? as usize)?)))
             }
             ("GET", ["check-runs", job, "annotations"]) => {
                 let job = self.jobs.iter().find(|j| Some(j.id) == id(job))?;

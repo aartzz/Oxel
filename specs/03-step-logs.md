@@ -1,6 +1,6 @@
 # 03 Logs while a job runs
 
-**Status:** not started · **Track:** B · **Size:** half a session · **Needs:** nothing
+**Status:** built 23 December 2026. Tried on the demo and, reading only, on a running job of `NixOS/nixpkgs`. A step opens by itself only if it finishes while Follow is on, at most three between two looks at the job. Opening a step or searching also turns Follow off. Not looked at: "Try again" after three refusals, and the menu while a job runs · **Track:** B · **Size:** half a session · **Needs:** nothing
 
 ## Goal
 

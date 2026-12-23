@@ -67,7 +67,11 @@ Each track writes only under its own name, so that the branches merge without tr
 
 **Track A:** nothing yet.
 
-**Track B:** nothing yet.
+**Track B:**
+
+- [Logs while a job runs](specs/03-step-logs.md): each step's output as soon as the step is done, and a Follow switch. `LogView`
+  puts the pieces together (`Log::with_step`), and the whole log replaces them. `tries.rs` says when to ask again for a log
+  that isn't there yet. The demo's run 9003 has steps that end every few seconds.
 
 ### Customization: what is left
 

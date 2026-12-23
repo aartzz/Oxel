@@ -321,3 +321,24 @@ fn following_and_unfollowing_people_and_orgs() {
     assert_eq!(doc["repositoryOwner"]["viewerIsFollowing"].as_bool(), Some(true));
     until("org follow sent", || world.store.outbox(Some(1)).unwrap().is_empty());
 }
+
+#[test]
+fn a_step_that_just_ended_is_asked_for_again() {
+    let world = World::new();
+    let path = "/repos/o/r/actions/jobs/5/steps/3/logs";
+    let want = actions::step_log("o/r", 5, 3);
+    assert_ne!(want.key(), actions::log("o/r", 5).key());
+    world.github.fail_next("GET", path, 404, &[], json!({ "message": "Not Found" }));
+    world.engine.want(1, want.clone(), Priority::Now, u64::MAX);
+    until("the refusal", || world.engine.page_state(1, &want.key()).error.is_some());
+    assert!(world.store.page(1, &want.key()).unwrap().is_none(), "nothing saved, so it can be asked for again");
+
+    let (url, served) = storage("\u{feff}2026-12-23T03:11:27.1Z done\n".into());
+    world.github.fail_next("GET", path, 302, &[("Location", &url)], json!({}));
+    world.engine.want(1, want.clone(), Priority::Now, u64::MAX);
+    assert!(world.text(&want).ends_with("Z done\n"));
+    served.join().unwrap();
+    assert_eq!(world.engine.page_state(1, &want.key()).error, None);
+    world.engine.want(1, want, Priority::Now, u64::MAX);
+    assert_eq!(world.count("GET", path), 2, "what a finished step printed never changes");
+}

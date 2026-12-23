@@ -220,6 +220,12 @@ impl Small for crate::Input {
     }
 }
 
+impl Small for crate::Switch {
+    fn small(self) -> Self {
+        self.with_size(Size::Small)
+    }
+}
+
 impl Small for crate::Spinner {
     fn small(self) -> Self {
         self.with_size(Size::Small)
