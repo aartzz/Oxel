@@ -8,6 +8,7 @@ mod content;
 mod create;
 mod document;
 mod editor;
+mod embed;
 mod files;
 mod gists;
 mod home;

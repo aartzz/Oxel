@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 base64 = "0.22"
 flate2 = "1.1"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde_json.workspace = true
 sha2 = "0.11"
 similar = "2.7"

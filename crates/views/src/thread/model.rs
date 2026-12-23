@@ -19,6 +19,7 @@ use github::{
 use render::{
     diff::FileDiff,
     html::{Block, Image, Inline, Span, Style, parse},
+    tasks,
 };
 use store::{ItemState, OutboxEntry, OutboxState, Store};
 use sync::{
@@ -104,6 +105,8 @@ pub struct Post {
     pub mine: Vec<&'static str>,
     /// What a suggestion in it would replace.
     pub lines: Option<Lines>,
+    /// Its boxes are the ones in `source`, so a click on one can change it there.
+    pub tickable: bool,
     pub url: String,
     /// The edit that brings it to GitHub, if it isn't there yet.
     pub waiting: Option<OutboxEntry>,
@@ -260,6 +263,7 @@ impl Post {
             node: String::new(),
             mine: vec![],
             lines: None,
+            tickable: false,
             url: String::new(),
             waiting: Some(entry.clone()),
         }
@@ -324,6 +328,7 @@ impl Loader<'_> {
             node: self.model.issue.as_ref().map(|i| i.node_id.clone()).unwrap_or_default(),
             mine: vec![],
             lines: None,
+            tickable: false,
             url,
             waiting: None,
         })
@@ -346,6 +351,7 @@ impl Loader<'_> {
             node: event.node_id.clone().unwrap_or_default(),
             mine: vec![],
             lines: None,
+            tickable: false,
             url: event.html_url.clone().unwrap_or_default(),
             waiting: None,
         }
@@ -374,6 +380,7 @@ impl Loader<'_> {
                 node: c.node_id,
                 mine: vec![],
                 lines,
+                tickable: false,
                 url: c.html_url,
                 waiting: None,
             };
@@ -536,6 +543,16 @@ impl Loader<'_> {
                     post.source.clone_from(&body);
                 }
             }
+            Edit::Tick(tick) => {
+                for post in posts(model).filter(|p| p.on == Some(tick.on)) {
+                    let blocks = Arc::make_mut(&mut post.blocks).as_mut_slice();
+                    match tick.to {
+                        Some(to) => tasks::move_drawn(blocks, tick.index, to),
+                        None => tasks::toggle_drawn(blocks, tick.index),
+                    }
+                    post.source.clone_from(&tick.after);
+                }
+            }
             Edit::DeleteComment { on } => {
                 model.entries.retain(|e| !matches!(e, Entry::Post(p) if p.on == Some(on)));
                 model.threads.iter_mut().for_each(|t| t.posts.retain(|p| p.on != Some(on)));
@@ -622,6 +639,15 @@ impl Model {
             _ => None,
         });
         entries.chain(self.threads.iter().flat_map(|t| &t.posts)).find(|p| p.on == Some(on))
+    }
+}
+
+/// A text whose files are still on their way goes to GitHub in another way, so it has to wait.
+fn find_tickable(model: &mut Model) {
+    for post in posts(model).filter(|p| p.on.is_some() && p.waiting.is_none()) {
+        let drawn = tasks::drawn(&post.blocks);
+        post.tickable =
+            !drawn.is_empty() && attachments(&post.source).is_empty() && drawn == tasks::ticked(&post.source);
     }
 }
 
@@ -854,6 +880,7 @@ impl Model {
                 _ => {}
             }
         }
+        find_tickable(&mut loader.model);
         loader.model
     }
 
@@ -1036,4 +1063,61 @@ fn checks(store: &Store, account: u64, repo: &str, sha: &str) -> Vec<Check> {
     }));
     checks.sort_by(|a, b| (a.outcome, &a.name).cmp(&(b.outcome, &b.name)));
     checks
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use sync::tasks::Tick;
+
+    use super::*;
+
+    fn entry(state: OutboxState) -> OutboxEntry {
+        OutboxEntry { id: 1, account: 1, action: String::new(), state, error: None, created_at: 0 }
+    }
+
+    fn model(html: &str, source: &str) -> Model {
+        let mut post = Post::waiting(&entry(OutboxState::Waiting), source, &User::default());
+        (post.on, post.waiting, post.blocks) = (Some(Remark::Comment(5)), None, Arc::new(parse(html)));
+        Model { entries: vec![Entry::Post(post.into())], ..Default::default() }
+    }
+
+    const HTML: &str = "<ul><li><input type=checkbox class=task-list-item-checkbox> a</li>\
+                        <li><input type=checkbox class=task-list-item-checkbox checked> b</li></ul>";
+    const SOURCE: &str = "- [ ] a\n- [x] b";
+
+    #[test]
+    fn boxes_can_be_clicked_only_where_the_source_has_the_same() {
+        for (source, expected) in [
+            (SOURCE, true),
+            ("- [x] a\n- [x] b", false),
+            ("- [ ] a", false),
+            ("- [ ] a\n- [x] ![cat](oxel://0123456789abcdef/cat.png)", true),
+        ] {
+            let mut model = model(HTML, source);
+            find_tickable(&mut model);
+            let tickable = posts(&mut model).next().unwrap().tickable;
+            assert_eq!(tickable, expected && attachments(source).is_empty(), "{source}");
+        }
+        let mut none = model("<p>Text</p>", "Text");
+        find_tickable(&mut none);
+        assert!(!posts(&mut none).next().unwrap().tickable);
+    }
+
+    #[test]
+    fn a_tick_shows_before_it_is_sent_and_goes_when_refused() {
+        let after = tasks::toggle_task(SOURCE, 0).unwrap();
+        let tick = Tick { on: Remark::Comment(5), index: 0, to: None, before: SOURCE.into(), after };
+        for (state, expected) in [(OutboxState::Waiting, [true, true]), (OutboxState::Failed, [false, true])] {
+            let mut loader = Loader { old: None, model: model(HTML, SOURCE) };
+            loader.waiting(entry(state), Edit::Tick(tick.clone()), &User::default());
+            find_tickable(&mut loader.model);
+            assert_eq!(loader.model.refused.len(), usize::from(state == OutboxState::Failed));
+            let post = posts(&mut loader.model).next().unwrap();
+            assert_eq!(tasks::drawn(&post.blocks), expected);
+            assert_eq!(tasks::ticked(&post.source), expected);
+            assert!(post.tickable);
+        }
+    }
 }

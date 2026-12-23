@@ -108,15 +108,14 @@ fn is_svg(bytes: &[u8]) -> bool {
     head.windows(4).any(|w| w == b"<svg")
 }
 
-/// Turns an SVG into a PNG. GPUI can draw SVG too, but loads every font on the Mac for it.
-pub fn draw(svg: &[u8]) -> Option<Vec<u8>> {
-    use resvg::{tiny_skia, usvg};
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    let fontdb = FONTS.get_or_init(|| {
-        let mut fonts = usvg::fontdb::Database::new();
+/// The few fonts that drawings get.
+pub(crate) fn fonts() -> Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut fonts = resvg::usvg::fontdb::Database::new();
         if cfg!(target_os = "macos") {
             // What badges ask for, and what stands in for the rest.
-            for name in ["Verdana", "Verdana Bold", "Arial", "Arial Bold"] {
+            for name in ["Verdana", "Verdana Bold", "Arial", "Arial Bold", "Arial Italic", "Arial Unicode"] {
                 let _ = fonts.load_font_file(format!("/System/Library/Fonts/Supplemental/{name}.ttf"));
             }
             fonts.set_sans_serif_family("Arial");
@@ -125,8 +124,14 @@ pub fn draw(svg: &[u8]) -> Option<Vec<u8>> {
         }
         fonts.into()
     });
+    fonts.clone()
+}
+
+/// Turns an SVG into a PNG. GPUI can draw SVG too, but loads every font on the Mac for it.
+pub fn draw(svg: &[u8]) -> Option<Vec<u8>> {
+    use resvg::{tiny_skia, usvg};
     let options = usvg::Options {
-        fontdb: fontdb.clone(),
+        fontdb: fonts(),
         font_family: "Arial".into(),
         // A drawing must not pull in files from this computer.
         image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() },
@@ -141,6 +146,32 @@ pub fn draw(svg: &[u8]) -> Option<Vec<u8>> {
     let mut pixels = tiny_skia::Pixmap::new(width as u32, height as u32)?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(SCALE, SCALE), &mut pixels.as_mut());
     pixels.encode_png().ok()
+}
+
+/// The kind of a picture, as the end of a file name, and what is in the file.
+pub fn image_bytes(file: &Path) -> Option<(&'static str, Vec<u8>)> {
+    let bytes = std::fs::read(file).ok()?;
+    let kind = match bytes.first()? {
+        0x89 => "png",
+        0xff => "jpg",
+        b'G' => "gif",
+        _ => "webp",
+    };
+    Some((kind, bytes))
+}
+
+/// The width and height of a picture in pixels, from the beginning of its file.
+pub fn image_size(file: &Path) -> Option<(f32, f32)> {
+    imagesize::size(file).ok().map(|size| (size.width as f32, size.height as f32))
+}
+
+/// A name for saving a picture: the one in its address, with the end that fits to it.
+pub fn image_name(url: &str, file: &Path) -> String {
+    let kind = image_bytes(file).map_or("png", |(kind, _)| kind);
+    let last = url.split(['?', '#']).next().and_then(|path| path.rsplit('/').next()).unwrap_or_default();
+    let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
+    let stem: String = stem.chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).take(80).collect();
+    format!("{}.{kind}", if stem.trim_matches('.').is_empty() { "image" } else { &stem })
 }
 
 /// Pictures GPUI can decode cheaply.
@@ -161,7 +192,7 @@ fn name(url: &str) -> String {
 
 impl Inner {
     /// On a fake GitHub its own pictures count, too.
-    fn may_load(&self, url: &str) -> bool {
+    pub(crate) fn may_load(&self, url: &str) -> bool {
         is_github(url) || (self.is_fake() && url.starts_with(&format!("{}/", self.config.api.trim_end_matches('/'))))
     }
 
@@ -222,7 +253,7 @@ impl Inner {
 }
 
 /// Writes next to the real name first, so a half-written file is never shown.
-fn save(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn save(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }

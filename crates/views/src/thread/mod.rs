@@ -22,7 +22,7 @@ use std::{
 use github::models::{Issue, Reactions, User};
 use gpui_kit::{prelude::*, *};
 use store::{Change, ItemState, OutboxEntry};
-use sync::{Action, Created, Edit, Priority, Remark, Want, agents, editing, wants};
+use sync::{Action, Created, Edit, Priority, Remark, Want, agents, editing, tasks::Tick, wants};
 use ui::{ActiveLook, InputEvent, InputState, Octicon, TextareaState, WindowExt};
 
 use crate::{
@@ -515,6 +515,18 @@ impl ThreadPage {
         let Some(post) = self.model.post(on) else { return };
         let (node, remove) = (post.node.clone(), post.mine.contains(&content));
         self.act(Edit::React { on, content: content.into(), node, remove }, cx);
+    }
+
+    fn tick(&mut self, on: Remark, index: usize, to: Option<usize>, cx: &mut Context<Self>) {
+        let Some(post) = self.model.post(on).filter(|post| post.tickable) else { return };
+        let before = post.source.clone();
+        let after = match to {
+            Some(to) => render::tasks::move_task(&before, index, to),
+            None => render::tasks::toggle_task(&before, index),
+        };
+        if let Some(after) = after {
+            self.act(Edit::Tick(Tick { on, index, to, before, after }), cx);
+        }
     }
 
     fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {

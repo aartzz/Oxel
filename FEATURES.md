@@ -10,6 +10,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Pull requests** | Lists with GitHub's search and filter menus, creating, conversation, commits, checks, changed files side by side or unified, viewed marks, comments on lines, suggestions, reviews, reviewers, drafts, changing the base, updating the branch |
 | **Merging** | Merge, squash, rebase, auto-merge, merge queue, deleting and restoring the branch |
 | **Issues** | Lists, creating from templates, comments, pictures and videos pasted or dropped into them, reactions, labels, assignees, milestones, types, sub-issues, closing with a reason, locking, pinning |
+| **In comments and READMEs** | Task lists to tick and reorder (in comments), math, the usual Mermaid diagrams, maps, 3D models, videos, color dots, pictures opened large |
 | **Projects** | Lists, table, board and roadmap views, creating and changing views and fields, local view settings, editing fields, dragging cards, table rows, columns and roadmap bars, adding items, drafts, archiving items |
 | **Writing** | Preview (GitHub Markdown with local fallback), saved replies, slash commands, continuing lists and quotes, pasting links on words and spreadsheet cells as tables, drafts that survive closing the app |
 | **Gists** | Lists (mine, starred, public), searching loaded gists, viewing with Code, Revisions and Forks tabs, writing, editing, starring, forking, commenting, deleting, cloning, embed code, creating from selected file lines, job logs or the clipboard |
@@ -30,7 +31,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 
 | Area | What's coming |
 |---|---|
-| **Writing** | Mermaid diagrams, math, videos, clickable task lists, drafts page, side-by-side preview, external editor, spelling |
+| **Writing** | More kinds of Mermaid diagrams, links to footnotes, drafts page, side-by-side preview, external editor, spelling |
 | **Pull requests** | Stacks, a review shared with github.com, code owners, hiding whitespace, image and rich diffs, very large pull requests, live updates |
 | **Issues** | Blocked by and blocking, duplicates, linked branches, issue fields, transferring, deleting, changing many at once, pages for labels and milestones |
 | **Comments** | Hiding, pinning, edit history, blocking people |

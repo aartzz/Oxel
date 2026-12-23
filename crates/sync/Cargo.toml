@@ -15,11 +15,23 @@ github = { path = "../github" }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 serde.workspace = true
 serde_json.workspace = true
+render = { path = "../render" }
 sha2 = "0.11"
 store = { path = "../store" }
+imagesize = "0.15.0"
 resvg = { version = "0.49", default-features = false, features = ["memmap-fonts", "raster-images", "system-fonts", "text"] }
 ureq = "3"
 
 [dev-dependencies]
 tempfile = "3"
 testkit = { path = "../testkit" }
+
+# The first picture of a video, which macOS makes.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBitmapImageRep", "NSImageRep", "objc2-core-graphics"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVAsset", "AVAssetImageGenerator", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSString", "NSURL", "NSError"] }

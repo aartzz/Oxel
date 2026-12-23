@@ -10,6 +10,7 @@ mod keep_selection;
 mod rich_text;
 pub mod theme;
 pub mod time;
+pub mod video;
 
 pub use assets::{Assets, badge, emblem, emblem_on, menu_item, octicon};
 pub use button::{Button, Small};

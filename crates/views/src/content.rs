@@ -7,16 +7,43 @@ use render::{
     diff::RowKind,
     html::{AlertKind, Align, Block, Cell, Image, Inline, Span, Style, Syntax},
 };
-use sync::Picture;
+use sync::{Drawing, Picture};
 use ui::{ActiveLook, Octicon, Palette, RichText, color, octicon};
 
-use crate::{bits::diff_colors, hub, open_link};
+use crate::{bits::diff_colors, embed, hub, open_link};
 
 /// A foldable section: the document, its top-level block, and its number inside that block.
 pub type Fold = (u64, usize, u32);
 
 /// Folds or unfolds a section.
 pub type OnFold = Rc<dyn Fn(Fold, &mut Window, &mut App)>;
+
+/// Ticks a box of a task list, counted from the top of the document, or moves its item to the
+/// place of another box.
+pub type OnTick = Rc<dyn Fn(usize, Option<usize>, &mut App)>;
+
+/// An item of a task list on its way to another place in the same list.
+#[derive(Clone)]
+struct DraggedTask {
+    doc: u64,
+    /// The first box in the list, or in what is before it there.
+    list: usize,
+    index: usize,
+}
+
+impl Render for DraggedTask {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let grip = octicon(Octicon::Grabber, p.fg_muted).size(px(16.));
+        div()
+            .p(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .bg(color(p.bg_default))
+            .child(grip)
+    }
+}
 
 /// Draws one top-level block, handing out ids and reading order as it goes.
 ///
@@ -37,6 +64,9 @@ pub struct Draw<'a> {
     /// 1 for comments. READMEs and release notes are larger.
     scale: f32,
     next: u32,
+    /// What a click on a box of a task list does, and how many boxes came before the next one.
+    tick: Option<OnTick>,
+    boxes: usize,
     /// Collects the text with its place in the reading order, when it is wanted for copying.
     read: Option<Vec<(u64, SharedString)>>,
 }
@@ -81,13 +111,56 @@ pub fn text_between<'a>(
 
 impl<'a> Draw<'a> {
     pub fn new(account: u64, doc: u64, folds: &'a HashSet<Fold>, on_fold: OnFold, width: f32) -> Self {
-        Self { account, doc, block: 0, order: 0, folds, on_fold, width, scale: 1., next: 0, read: None }
+        Self {
+            account,
+            doc,
+            block: 0,
+            order: 0,
+            folds,
+            on_fold,
+            width,
+            scale: 1.,
+            next: 0,
+            tick: None,
+            boxes: 0,
+            read: None,
+        }
     }
 
     /// For a document that is a page of its own: 16 px text where comments have 14.
     pub fn document(mut self) -> Self {
         self.scale = 16. / 14.;
         self
+    }
+
+    /// Boxes of task lists can be clicked. `before` is how many there are above this block.
+    pub fn tickable(mut self, before: usize, on_tick: OnTick) -> Self {
+        (self.boxes, self.tick) = (before, Some(on_tick));
+        self
+    }
+
+    fn task_box(&mut self, done: bool, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let index = self.boxes;
+        self.boxes += 1;
+        let square = div()
+            .id(("task", index))
+            .role(Role::CheckBox)
+            .aria_toggled(if done { Toggled::True } else { Toggled::False })
+            .mt(px(4.))
+            .size(px(13.))
+            .rounded(px(3.))
+            .border_1()
+            .border_color(color(if done { p.bg_accent_emphasis } else { p.border_emphasis }))
+            .when(done, |d| {
+                d.bg(color(p.bg_accent_emphasis)).child(octicon(Octicon::Check, p.fg_on_emphasis).size(px(11.)))
+            });
+        let Some(tick) = self.tick.clone() else { return square.into_any_element() };
+        square
+            .cursor_pointer()
+            .when(!done, |d| d.hover(|s| s.border_color(color(p.border_accent_emphasis))))
+            .on_click(move |_, _, cx| tick(index, None, cx))
+            .into_any_element()
     }
 
     /// Moves to a top-level block.
@@ -140,6 +213,20 @@ impl<'a> Draw<'a> {
                     ..Default::default()
                 },
             ));
+            // A code span that is a color shows it. As a letter, the dot wraps with the text.
+            let range = match render::swatch::color(part).filter(|_| style.code && !mono) {
+                Some(rgb) => {
+                    text.push(' ');
+                    let dot = text.len();
+                    text.push('●');
+                    marks.push((
+                        dot..text.len(),
+                        HighlightStyle { color: Some(color(rgb << 8 | 0xff)), ..Default::default() },
+                    ));
+                    range.start..text.len()
+                }
+                None => range,
+            };
             if (style.code || style.kbd) && !mono {
                 fonts.push((range.clone(), mono_font.clone()));
                 code.push(range.clone());
@@ -168,7 +255,12 @@ impl<'a> Draw<'a> {
     fn image(&mut self, image: &Image, cx: &App) -> AnyElement {
         let p = cx.palette();
         let (id, account) = (self.id(), self.account);
-        let picture = match hub(cx).read(cx).engine.image(account, &image.src) {
+        let dark = p.dark;
+        if image.only.is_some_and(|only| only != dark) {
+            return div().into_any_element();
+        }
+        let address = image.address(dark).to_string();
+        let picture = match hub(cx).read(cx).engine.image(account, &address) {
             Some(Picture { file, size }) => img(file)
                 .max_w_full()
                 .when_some(image.width.or(size.map(|s| s.0).filter(|_| image.height.is_none())), |d, w| d.w(px(w)))
@@ -188,16 +280,120 @@ impl<'a> Draw<'a> {
                     .into_any_element()
             }
         };
-        // A picture without a link opens itself, full size.
-        let link = image.link.clone().unwrap_or_else(|| image.src.clone());
+        // A picture that leads nowhere but to itself opens large.
+        let link = image.link.clone().filter(|link| !is_picture_link(link, &image.src));
         div()
             .id(("image", id))
             .role(Role::Link)
             .aria_label(if image.alt.is_empty() { "Image".into() } else { image.alt.clone() })
             .max_w_full()
             .cursor_pointer()
-            .on_click(move |e, _, cx| open_link(account, &link, e.modifiers().platform, cx))
+            .on_click(move |e, window, cx| match &link {
+                Some(link) => open_link(account, link, e.modifiers().platform, cx),
+                None => embed::open_large(embed::Shown::Image { account, url: address.clone() }, window, cx),
+            })
             .child(picture)
+            .into_any_element()
+    }
+
+    /// A formula between words. Until it is drawn, and if it can't be, its source shows.
+    fn math(&mut self, span: &Span, cx: &App) -> AnyElement {
+        // Also takes the id and the place that its text would have.
+        let source = self.text(&[span], false, cx);
+        if self.read.is_some() {
+            return source.into_any_element();
+        }
+        let size = f32::from(cx.look().text_size) * self.scale;
+        let drawing = embed::formula(&span.text, false, size, cx.palette().fg_default, cx);
+        embed::between_words(&drawing, &span.text, size).unwrap_or_else(|| source.into_any_element())
+    }
+
+    /// A formula on its own line, a diagram, or the source of what Oxel doesn't draw.
+    fn embed(
+        &mut self,
+        kind: &str,
+        source: &str,
+        code: impl Fn(Stateful<Div>) -> Stateful<Div>,
+        cx: &App,
+    ) -> AnyElement {
+        let p = cx.palette();
+        let id = self.id();
+        let span = Span { text: source.to_string(), style: Style::default() };
+        let text = self.text(&[&span], true, cx);
+        let size = f32::from(cx.look().text_size) * self.scale;
+        let drawing = match kind {
+            _ if self.read.is_some() => None,
+            "math" => Some(embed::formula(source, true, size, p.fg_default, cx)),
+            "mermaid" => Some(embed::diagram(source, cx)),
+            "geojson" | "topojson" => Some(embed::map(source, cx)),
+            "stl" => Some(embed::model(source, cx)),
+            "video" => Some(embed::still(source, cx)),
+            _ => None,
+        };
+        let why = match drawing {
+            Some(Drawing::Working) => return embed::working(source, cx),
+            Some(Drawing::Ready { file, width, height, .. }) if kind == "math" => {
+                return div()
+                    .id(("math", id))
+                    .role(Role::Image)
+                    .aria_label(source.to_string())
+                    .w_full()
+                    .flex()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .child(img(file).flex_none().mx_auto().w(px(width)).h(px(height)))
+                    .into_any_element();
+            }
+            // Its address says enough to open it elsewhere.
+            Some(Drawing::Failed(_)) if kind == "video" => {
+                let style = Style { link: Some(source.to_string()), ..Style::default() };
+                let link = Span { text: format!("Video: {source}"), style };
+                return div().w_full().child(self.text(&[&link], false, cx)).into_any_element();
+            }
+            Some(Drawing::Ready { file, width, height, .. }) => {
+                // Shrinks to the room there is, and keeps its shape.
+                let shown = if self.width > 0. { width.min(self.width) } else { width };
+                let picture = img(file).flex_none().w(px(shown)).h(px(height * shown / width));
+                let frame = div().id(("drawing", id)).w_full().flex().justify_center();
+                let source = source.to_string();
+                let opens = |frame: Stateful<Div>, label: &'static str| {
+                    frame.role(Role::Button).aria_label(label).cursor_pointer()
+                };
+                return match kind {
+                    "stl" => frame.role(Role::Image).aria_label("3D model").child(picture),
+                    "video" => opens(frame, "Play video")
+                        .on_click(move |_, window, cx| embed::open_video(source.clone(), (width, height), window, cx))
+                        .child(
+                            div()
+                                .relative()
+                                .rounded(px(6.))
+                                .overflow_hidden()
+                                .child(picture)
+                                .child(embed::play_button()),
+                        ),
+                    "mermaid" => opens(frame, "Diagram. Opens large")
+                        .on_click(move |_, window, cx| {
+                            embed::open_large(embed::Shown::Diagram(source.clone()), window, cx);
+                        })
+                        .child(picture),
+                    _ => opens(frame, "Map. Opens large")
+                        .on_click(move |_, window, cx| {
+                            embed::open_large(embed::Shown::Map(source.clone()), window, cx);
+                        })
+                        .child(div().rounded(px(6.)).overflow_hidden().child(picture)),
+                }
+                .into_any_element();
+            }
+            Some(Drawing::Failed(why)) if kind == "math" => format!("Oxel can't draw this formula: {why}"),
+            Some(Drawing::Failed(why)) if kind == "stl" => format!("Oxel can't draw this model: {why}"),
+            Some(Drawing::Failed(why)) if kind == "mermaid" => format!("Oxel can't draw this diagram: {why}"),
+            Some(Drawing::Failed(why)) => format!("Oxel can't draw this map: {why}"),
+            None => format!("{kind}, shown as source"),
+        };
+        div()
+            .w_full()
+            .child(div().mb(px(4.)).text_size(px(12.)).text_color(color(p.fg_muted)).child(why))
+            .child(code(div().id(("code", id))).child(text))
             .into_any_element()
     }
 
@@ -222,7 +418,7 @@ impl<'a> Draw<'a> {
                 if line.is_empty() {
                     return div().h(cx.look().text_size * self.scale * 1.5).into_any_element();
                 }
-                if !line.iter().any(|i| matches!(i, Inline::Image(_))) {
+                if !line.iter().any(|i| matches!(i, Inline::Image(_)) || is_math(i)) {
                     let spans: Vec<_> = line
                         .iter()
                         .filter_map(|i| match i {
@@ -238,12 +434,15 @@ impl<'a> Draw<'a> {
                         _ => justify(div().w_full().flex()).child(text).into_any_element(),
                     };
                 }
+                // Formulas have the same spaces around them as words. Pictures get their own.
+                let pictures = line.iter().any(|i| matches!(i, Inline::Image(_)));
                 let mut parts = vec![];
                 for part in line {
                     match part {
                         Inline::Image(image) => parts.push(self.image(image, cx)),
+                        Inline::Text(span) if span.style.math => parts.push(self.math(span, cx)),
                         Inline::Text(span) => {
-                            for word in span.text.split_inclusive(' ').filter(|w| !w.trim().is_empty()) {
+                            for word in span.text.split_inclusive(' ').filter(|w| !pictures || !w.trim().is_empty()) {
                                 let word = Span { text: word.into(), style: span.style.clone() };
                                 parts.push(self.text(&[&word], false, cx).into_any_element());
                             }
@@ -251,7 +450,10 @@ impl<'a> Draw<'a> {
                         Inline::Break => {}
                     }
                 }
-                justify(div().w_full().flex().flex_wrap().items_center().gap(px(4.))).children(parts).into_any_element()
+                justify(div().w_full().flex().flex_wrap().items_center().gap_y(px(4.)))
+                    .when(pictures, |d| d.gap_x(px(4.)))
+                    .children(parts)
+                    .into_any_element()
             })
             .collect();
         div().flex().flex_col().w_full().min_w_0().children(lines).into_any_element()
@@ -369,34 +571,62 @@ impl<'a> Draw<'a> {
         window: Option<&Window>,
         cx: &App,
     ) -> AnyElement {
-        let p = cx.palette();
+        let list = self.boxes;
         let items: Vec<_> = items
             .iter()
             .enumerate()
             .map(|(i, item)| {
+                let index = self.boxes;
                 let mark = match (item.task, start) {
-                    (Some(done), _) => div()
-                        .mt(px(4.))
-                        .size(px(13.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(color(if done { p.bg_accent_emphasis } else { p.border_emphasis }))
-                        .when(done, |d| {
-                            d.bg(color(p.bg_accent_emphasis))
-                                .child(octicon(Octicon::Check, p.fg_on_emphasis).size(px(11.)))
-                        }),
-                    (None, Some(start)) => div().child(format!("{}.", u64::from(start) + i as u64)),
-                    (None, None) => div().child("•"),
+                    (Some(done), _) => self.task_box(done, cx),
+                    (None, Some(start)) => div().child(format!("{}.", u64::from(start) + i as u64)).into_any_element(),
+                    (None, None) => div().child("•").into_any_element(),
                 };
                 let content = self.blocks(&item.blocks, true, window, cx);
-                div()
+                let row = div()
                     .flex()
                     .w_full()
                     .child(div().w(px(28. * self.scale)).flex_none().pr(px(8.)).flex().justify_end().child(mark))
-                    .child(div().flex_1().min_w_0().children(content))
+                    .child(div().flex_1().min_w_0().children(content));
+                match self.tick.clone().filter(|_| item.task.is_some()) {
+                    Some(tick) => {
+                        self.movable(row, DraggedTask { doc: self.doc, list, index }, tick, cx).into_any_element()
+                    }
+                    None => row.into_any_element(),
+                }
             })
             .collect();
         div().flex().flex_col().gap(px(4.)).w_full().children(items).into_any_element()
+    }
+
+    /// Under the pointer an item shows a grip. It can be dropped on the others in its list.
+    fn movable(&self, row: Div, task: DraggedTask, tick: OnTick, cx: &App) -> Stateful<Div> {
+        let p = cx.palette();
+        let (accent, group) = (color(p.bg_accent_muted), SharedString::from(format!("task-{}", task.index)));
+        let to = task.clone();
+        row.id(("item", task.index))
+            .group(group.clone())
+            .relative()
+            .rounded(px(4.))
+            .can_drop(move |dragged, _, _| {
+                dragged
+                    .downcast_ref::<DraggedTask>()
+                    .is_some_and(|d| (d.doc, d.list) == (to.doc, to.list) && d.index != to.index)
+            })
+            .drag_over::<DraggedTask>(move |style, _, _, _| style.bg(accent))
+            .on_drop(move |dragged: &DraggedTask, _, cx| tick(dragged.index, Some(task.index), cx))
+            .child(
+                div()
+                    .id(("grip", task.index))
+                    .absolute()
+                    .left(px(-8.))
+                    .top(px(3.))
+                    .cursor_grab()
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .child(octicon(Octicon::Grabber, p.fg_muted).size(px(14.)))
+                    .on_drag(task, |d, _, _, cx| cx.new(|_| d.clone())),
+            )
     }
 
     pub fn blocks(&mut self, blocks: &[Block], tight: bool, window: Option<&Window>, cx: &App) -> Vec<AnyElement> {
@@ -564,26 +794,27 @@ impl<'a> Draw<'a> {
                     div().mt(px(8.)).w_full().children(body)
                 });
                 self.next += 1000;
+                if !shown {
+                    self.boxes += render::tasks::drawn(blocks).len();
+                }
                 div().w_full().child(head).children(body).into_any_element()
             }
-            Block::Embed { kind, source } => {
-                let id = self.id();
-                let source = Span { text: source.clone(), style: Style::default() };
-                div()
-                    .w_full()
-                    .child(
-                        div()
-                            .mb(px(4.))
-                            .text_size(px(12.))
-                            .text_color(color(p.fg_muted))
-                            .child(format!("{kind}, shown as source")),
-                    )
-                    .child(code(div().id(("code", id))).child(self.text(&[&source], true, cx)))
-                    .into_any_element()
-            }
+            Block::Embed { kind, source } => self.embed(kind, source, code, cx),
             Block::Rule => div().w_full().h(px(3.)).my(px(8.)).bg(color(p.border_default)).into_any_element(),
         }
     }
+}
+
+/// GitHub links every picture to its own file.
+fn is_picture_link(link: &str, src: &str) -> bool {
+    let bare = |url: &str| url.split(['?', '#']).next().unwrap_or_default().to_string();
+    let name = |url: &str| bare(url).rsplit('/').next().unwrap_or_default().to_string();
+    let hosts = ["https://github.com/user-attachments/", "https://camo.githubusercontent.com/"];
+    bare(link) == bare(src) || hosts.iter().any(|host| link.starts_with(host)) && src.contains(&name(link))
+}
+
+fn is_math(part: &Inline) -> bool {
+    matches!(part, Inline::Text(span) if span.style.math)
 }
 
 #[cfg(test)]
@@ -591,6 +822,33 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[gpui_kit::test]
+    fn boxes_in_a_closed_section_are_counted(cx: &mut TestAppContext) {
+        let task = |text| format!("<ul><li><input type=checkbox class=task-list-item-checkbox> {text}</li></ul>");
+        let html = format!(
+            "<blockquote>{}<details><summary>s</summary>{}</details>{}</blockquote>",
+            task("a"),
+            task("b"),
+            task("c")
+        );
+        let blocks = render::html::parse(&html);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
+            // Closed, and then opened.
+            for open in [false, true] {
+                let mut folds = HashSet::new();
+                if open {
+                    // Whichever number the section has.
+                    folds.extend((0..10).map(|id| (1, 0, id)));
+                }
+                let mut draw = Draw::new(1, 1, &folds, Rc::new(|_, _, _| {}), 0.).tickable(4, Rc::new(|_, _, _| {}));
+                draw.block(&blocks[0], None, cx);
+                assert_eq!(draw.boxes, 7, "open: {open}");
+            }
+        });
+    }
 
     #[gpui_kit::test]
     fn text_between_two_places_comes_in_reading_order(cx: &mut TestAppContext) {

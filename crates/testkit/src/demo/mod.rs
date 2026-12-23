@@ -12,6 +12,7 @@ mod profile;
 mod projects;
 mod releases;
 mod repos;
+mod rich;
 mod samples;
 mod spaces;
 mod starters;
@@ -146,6 +147,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     let mut state = data::build_state();
     repos::add_repos(&mut state);
     files::add_files(&mut state.code.files);
+    rich::attach_media(gh, &mut state);
     state.new_releases.base = gh.url();
     state.agents.copilot = copilot;
     let state = Arc::new(Mutex::new(state));
@@ -377,6 +379,13 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         }
         ("POST", ["repos", owner, name, "issues", num, "comments"]) => {
             post_issue_comment(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &user, &rec.body)
+        }
+        ("GET", ["repos", owner, name, "issues", "comments", cid]) => {
+            rich::issue_comment(&st, &format!("{owner}/{name}"), cid.parse().ok()?)
+        }
+        (method @ ("GET" | "PATCH"), ["repos", owner, name, "pulls", "comments", cid]) => {
+            let body = (method == "PATCH").then_some(rec.body.as_str());
+            rich::review_comment(&mut st, &format!("{owner}/{name}"), cid.parse().ok()?, body)
         }
         ("PATCH", ["repos", owner, name, "issues", "comments", cid]) => {
             patch_issue_comment(&mut st, &format!("{owner}/{name}"), cid.parse().ok()?, &rec.body)
@@ -1513,6 +1522,9 @@ fn var_str(vars: &Value, key: &str) -> Option<String> {
 
 /// Paragraphs and pictures. A picture's address is the only one that gets this far.
 fn to_html(text: &str) -> String {
+    if rich::is_rich(text) {
+        return rich::to_html(text);
+    }
     let mut out = String::new();
     for para in text.replace("\r\n", "\n").split("\n\n").filter(|p| !p.trim().is_empty()) {
         let mut rest = para;

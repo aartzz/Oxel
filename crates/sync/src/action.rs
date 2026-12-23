@@ -32,6 +32,7 @@ use crate::{
     repos,
     repos::{NewFork, NewRepo},
     spaces::{self, SpaceChange},
+    tasks::Tick,
     wants,
 };
 
@@ -170,6 +171,8 @@ pub enum Edit {
         on: Remark,
         body: String,
     },
+    /// Ticks a box of a task list, or takes the tick back.
+    Tick(Tick),
     DeleteComment {
         on: Remark,
     },
@@ -611,6 +614,7 @@ impl Edit {
         match self {
             Self::Comment { body } => rest(Method::POST, &format!("{issue}/comments"), json!({ "body": body })),
             Self::ChangeComment { on, body } => rest(Method::PATCH, &at(on), json!({ "body": body })),
+            Self::Tick(tick) => tick.send(client, &at(&tick.on)),
             Self::DeleteComment { on } => client.write(Method::DELETE, &at(on), None).map(drop),
             Self::Reply { to, body } => {
                 rest(Method::POST, &format!("{pull}/comments/{to}/replies"), json!({ "body": body }))
@@ -785,7 +789,10 @@ impl Edit {
         let lines = wants::review_comments(repo, number);
         match self {
             Self::Comment { .. } => vec![timeline],
-            Self::ChangeComment { on, .. } | Self::DeleteComment { on } | Self::React { on, .. } => match on {
+            Self::ChangeComment { on, .. }
+            | Self::Tick(Tick { on, .. })
+            | Self::DeleteComment { on }
+            | Self::React { on, .. } => match on {
                 Remark::Description => vec![pull, issue],
                 Remark::Comment(_) => vec![timeline],
                 Remark::ReviewComment(_) => vec![lines],
