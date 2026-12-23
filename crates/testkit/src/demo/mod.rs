@@ -1,5 +1,6 @@
 mod actions;
 mod agents;
+mod automations;
 mod code;
 mod data;
 mod files;
