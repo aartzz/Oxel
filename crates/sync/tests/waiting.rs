@@ -181,6 +181,35 @@ fn answers_from_graphql_keep_changes_too() {
     }
 }
 
+/// With many accounts, sending would begin long before the last of them is open.
+#[test]
+fn a_change_from_before_the_start_waits_for_its_account() {
+    let github = FakeGitHub::start();
+    github.set("/notifications", json!([]));
+    github.on_write("PUT", LOCK, 204, json!({}));
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&dir.path().join("oxel.db")).unwrap());
+    for id in 1..=80 {
+        store.save_account(&User { id, login: format!("ana-{id}"), ..Default::default() }).unwrap();
+    }
+    let last = store.accounts().unwrap().last().unwrap().id;
+    let access = github.add_user(last, "ana");
+    let tokens = Tokens { access, refresh: None, expires_at: Some(now() + 9999), scopes: String::new() };
+    let vault = Arc::new(MemoryVault::default());
+    vault.save(last, &tokens).unwrap();
+    let lock = Action::edit("o/r", 7, Edit::Lock { locked: true, reason: None });
+    store.queue(last, &serde_json::to_string(&lock).unwrap()).unwrap();
+
+    let mut config = Config::new(dir.path().into());
+    (config.web, config.api) = (github.url(), github.url());
+    let _engine = Engine::start(store.clone(), vault, config);
+    until("the change to be sent", || {
+        let waiting = store.outbox(Some(last)).unwrap();
+        assert!(waiting.iter().all(|entry| entry.state != OutboxState::Failed), "{:?}", waiting[0].error);
+        waiting.is_empty()
+    });
+}
+
 /// Every change that is written into saved pages. Nothing else asks for them here.
 #[test]
 fn a_refused_change_goes_from_every_page_at_once() {

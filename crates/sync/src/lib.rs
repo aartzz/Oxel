@@ -212,11 +212,12 @@ impl Engine {
         for _ in 0..FETCHERS {
             engine.spawn(|inner| inner.fetch_images());
         }
-        engine.spawn(|inner| inner.send_outbox());
         let known: Vec<u64> = engine.inner.store.accounts().unwrap_or_default().iter().map(|a| a.id).collect();
         for account in &known {
             engine.open_account(*account);
         }
+        // Not before the accounts are open: a change of an account that isn't there counts as refused.
+        engine.spawn(|inner| inner.send_outbox());
         engine.spawn(move |inner| {
             let _ = inner.store.forget_old_pages(KEEP_PAGES);
             inner.sweep_attachments();
