@@ -6,12 +6,15 @@ mod code;
 mod content;
 mod create;
 mod editor;
+mod home;
 mod hub;
 mod inbox;
 mod local;
+mod nav;
 mod page;
 mod patch;
 mod picker;
+mod profile;
 mod query;
 mod refused;
 mod route;
@@ -27,11 +30,14 @@ pub use code::{
     BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, ReleasesPage, TagsPage,
 };
 pub use create::{NewIssuePage, NewPullPage};
-pub use hub::{CloneInfo, ClonesChanged, Hub, Open, SettingsChanged, avatar, hub, open_link};
+pub use home::{HomePage, Search as SearchFromHome};
+pub use hub::{CloneInfo, ClonesChanged, How, Hub, Open, SettingsChanged, avatar, hub, open_link, picture};
 pub use inbox::InboxView;
 pub use local::{ClonesPage, LocalPage};
+pub use nav::page_nav;
 pub use page::{AnyPage, Page};
-pub use route::{MY_ISSUES, MY_PULLS, Place, Route};
+pub use profile::ProfilePage;
+pub use route::{MY_ISSUES, MY_PULLS, Place, ProfileTab, Route, Section};
 pub use search::SearchView;
 pub use settings_page::SettingsPage;
 pub use sign_in::{SignInView, SignedIn};
@@ -48,4 +54,6 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     create::bind_keys(cx);
     local::bind_keys(cx);
     picker::bind_keys(cx);
+    profile::bind_keys(cx);
+    home::bind_keys(cx);
 }

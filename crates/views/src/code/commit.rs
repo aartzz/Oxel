@@ -8,10 +8,10 @@ use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{ActiveLook, Button, Octicon, Sizable, color, time};
 
-use super::{FRESH, Next, Previous, Refresh, RepoTab, max_age_for, repo_header, short_sha, state_box};
+use super::{FRESH, Next, Previous, Refresh, max_age_for, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{hstack, line_counts, strong, tag, vstack},
+    bits::{author, hstack, line_counts, tag, vstack},
     hub,
     patch::PatchList,
 };
@@ -162,7 +162,7 @@ impl CommitPage {
                     .text_size(px(12.))
                     .text_color(color(p.fg_muted))
                     .child(avatar(account, &pic, 20., cx))
-                    .child(strong(who))
+                    .child(author(account, commit.author.as_ref(), &who))
                     .child(format!("committed {when}"))
                     .when(verified, |d| d.child(tag("Verified", p.fg_success, p.border_success_muted)))
                     .child(div().flex_1())
@@ -276,7 +276,6 @@ impl Render for CommitPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Commits, cx))
             .child(body)
     }
 }

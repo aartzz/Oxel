@@ -16,6 +16,7 @@ use crate::{
     bits::{hstack, label_chip, row_height, vstack},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
+    route::single_repo,
 };
 
 gpui_kit::actions!(search, [Next, Previous, Open, OpenBackground, FocusSearch, FocusList, Refresh]);
@@ -140,26 +141,8 @@ fn query_state(query: &str) -> Option<&'static str> {
     None
 }
 
-/// Returns the repository if `query` contains exactly one unique `repo:owner/name` qualifier.
-fn single_repo(query: &str) -> Option<String> {
-    let mut found: Option<String> = None;
-    for token in query.split_whitespace() {
-        let Some(rest) = token.strip_prefix("repo:").or_else(|| token.strip_prefix("REPO:")) else { continue };
-        let trimmed = rest.trim_matches('"');
-        if trimmed.split('/').count() != 2 || trimmed.starts_with('/') || trimmed.ends_with('/') {
-            return None;
-        }
-        match &found {
-            None => found = Some(trimmed.to_string()),
-            Some(prev) if prev.eq_ignore_ascii_case(trimmed) => {}
-            Some(_) => return None,
-        }
-    }
-    found
-}
-
 /// Repository `"owner/name"` from a GitHub API `repository_url`.
-fn repo_of(repository_url: &str) -> &str {
+pub fn repo_of(repository_url: &str) -> &str {
     repository_url.split_once("/repos/").map_or("", |(_, rest)| rest.trim_end_matches('/'))
 }
 
@@ -178,13 +161,13 @@ fn grouped(n: u64) -> String {
 }
 
 /// Prepends `is:pr ` or `is:issue ` before sending the query to GitHub.
-fn api_query(query: &str, pulls: bool) -> String {
+pub fn api_query(query: &str, pulls: bool) -> String {
     let prefix = if pulls { "is:pr" } else { "is:issue" };
     let (text, _) = split_sort(query);
     if text.is_empty() { prefix.into() } else { format!("{prefix} {text}") }
 }
 
-fn item_icon(issue: &Issue, pulls: bool, p: &Palette) -> (Octicon, u32) {
+pub fn item_icon(issue: &Issue, pulls: bool, p: &Palette) -> (Octicon, u32) {
     if issue.is_pull_request() || pulls {
         if issue.pull_request.as_ref().and_then(|pr| pr.merged_at.as_deref()).is_some() {
             (Octicon::GitMerge, p.fg_done)
@@ -664,7 +647,8 @@ impl SearchView {
         let p = cx.palette();
         let selected = self.selected == Some(index);
         let (glyph, tint) = item_icon(issue, self.pulls, p);
-        let repo = repo_of(&issue.repository_url);
+        // Everything is in the same one, which the header names.
+        let repo = if single_repo(&self.query).is_some() { "" } else { repo_of(&issue.repository_url) };
         let subtitle = item_subtitle(issue, now);
         let shown_labels: Vec<_> = issue.labels.iter().take(4).map(|l| label_chip(l, p)).collect();
         let extra_labels = issue.labels.len().saturating_sub(4);
@@ -831,7 +815,7 @@ impl Page for SearchView {
     }
 
     fn title(&self, _: &App) -> SharedString {
-        if self.pulls { "Pull requests".into() } else { "Issues".into() }
+        self.route().map_or_else(SharedString::default, |route| route.title().into())
     }
 
     fn icon(&self, cx: &App) -> (Octicon, u32) {

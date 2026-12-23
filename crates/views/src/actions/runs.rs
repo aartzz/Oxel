@@ -28,7 +28,7 @@ use super::{Find, Leave, Next, OpenRun, Previous, Refresh, filter, later, look, 
 use crate::{
     Page, Route,
     bits::{hstack, row_height, strong, tag, vstack},
-    code::{RepoTab, repo_header, short_sha, state_box},
+    code::{short_sha, state_box},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
 };
@@ -987,7 +987,6 @@ impl Render for ActionsPage {
                 this.focus.clone().focus(window, cx);
                 cx.notify();
             }))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Actions, cx))
             .child(
                 div().flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
                     vstack(0.)

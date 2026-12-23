@@ -1,0 +1,151 @@
+//! The row below the header that says where in a repository or profile the page is, and gets
+//! to the rest of it. The same tabs as on github.com, in the same order.
+
+use github::profile::ProfileAnswer;
+use gpui_kit::{prelude::*, *};
+use sync::profile as wants;
+use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, Sizable, color, octicon};
+
+use crate::{
+    Place, Route,
+    bits::{counter, hstack},
+    hub,
+    route::{ProfileTab, Section},
+};
+
+struct Item {
+    icon: Octicon,
+    label: &'static str,
+    count: Option<u64>,
+    active: bool,
+    route: Route,
+}
+
+impl Item {
+    fn draw(self, account: u64, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let Self { icon, label, count, active, route } = self;
+        // The underline sits on the border of the bar, as wide as what it is under.
+        div()
+            .id(label)
+            .role(Role::Tab)
+            .aria_label(label)
+            .aria_selected(active)
+            .relative()
+            .h_full()
+            .flex()
+            .items_center()
+            .child(
+                hstack(8.)
+                    .h(px(32.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(14.))
+                    .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                    .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(octicon(icon, p.fg_muted))
+                    .child(label)
+                    .children(count.filter(|n| *n > 0).map(|n| counter(crate::code::format_count(n), p))),
+            )
+            .when(active, |d| {
+                let line = div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).rounded_full();
+                d.child(line.bg(color(p.underline_nav_border_active)))
+            })
+            .on_click(move |e, _, cx| {
+                let (route, background) = (route.clone(), e.modifiers().platform);
+                hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+            })
+            .into_any_element()
+    }
+}
+
+fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
+    let head = hub(cx).read(cx).repo_head(account, repo);
+    let count = |n: fn(&github::profile::RepoHead) -> u64| head.as_ref().map(n);
+    let open = format!("repo:{repo} is:open");
+    let item = |icon, label, count, section, route| Item { icon, label, count, active: at == section, route };
+    let mut items = vec![item(Octicon::Code, "Code", None, Section::Code, Route::Repo(repo.into()))];
+    if head.as_ref().is_none_or(|h| h.has_issues_enabled) {
+        let issues = count(|h| h.issues.total_count);
+        items.push(item(Octicon::IssueOpened, "Issues", issues, Section::Issues, Route::Issues(open.clone())));
+    }
+    let pulls = count(|h| h.pull_requests.total_count);
+    items.push(item(Octicon::GitPullRequest, "Pull requests", pulls, Section::Pulls, Route::Pulls(open)));
+    let actions = Route::Actions { repo: repo.into(), workflow: String::new(), query: String::new() };
+    items.push(item(Octicon::Play, "Actions", None, Section::Actions, actions));
+    items
+}
+
+/// The parts of a repository that Oxel has no page for yet.
+fn elsewhere(account: u64, repo: &str, cx: &App) -> AnyElement {
+    let head = hub(cx).read(cx).repo_head(account, repo);
+    let has = |on: fn(&github::profile::RepoHead) -> bool| head.as_ref().is_none_or(on);
+    let mut links = vec![];
+    if has(|h| h.has_discussions_enabled) {
+        links.push((Octicon::CommentDiscussion, "Discussions", "discussions"));
+    }
+    if has(|h| h.has_projects_enabled) {
+        links.push((Octicon::Table, "Projects", "projects"));
+    }
+    if has(|h| h.has_wiki_enabled) {
+        links.push((Octicon::Book, "Wiki", "wiki"));
+    }
+    links.push((Octicon::Shield, "Security", "security"));
+    links.push((Octicon::Graph, "Insights", "pulse"));
+    links.push((Octicon::Gear, "Settings", "settings"));
+    let base = format!("https://github.com/{repo}");
+    Button::new("elsewhere")
+        .ghost()
+        .small()
+        .label("More")
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            menu = menu.label("These open on github.com");
+            for (icon, name, path) in &links {
+                let url = format!("{base}/{path}");
+                menu = menu.item(PopupMenuItem::new(*name).icon(*icon).on_click(move |_, _, cx| cx.open_url(&url)));
+            }
+            menu
+        })
+        .into_any_element()
+}
+
+fn profile_items(account: u64, login: &str, at: ProfileTab, cx: &App) -> Vec<Item> {
+    let saved = hub(cx).read(cx).saved::<ProfileAnswer>(account, &wants::profile(login));
+    let profile = saved.as_ref().and_then(|a| a.repository_owner.as_ref());
+    let item = |icon, label, count, tab| Item {
+        icon,
+        label,
+        count,
+        active: at == tab
+            || (tab == ProfileTab::Overview && matches!(at, ProfileTab::Followers | ProfileTab::Following)),
+        route: Route::Profile { login: login.into(), tab },
+    };
+    let repos = profile.map(|p| p.repositories.total_count);
+    let mut items = vec![
+        item(Octicon::Book, "Overview", None, ProfileTab::Overview),
+        item(Octicon::Repo, "Repositories", repos, ProfileTab::Repositories),
+    ];
+    if profile.is_some_and(|p| p.is_org()) {
+        let people = profile.map(|p| p.members_with_role.total_count);
+        items.push(item(Octicon::Person, "People", people, ProfileTab::People));
+    } else {
+        let stars = profile.map(|p| p.starred_repositories.total_count);
+        items.push(item(Octicon::Star, "Stars", stars, ProfileTab::Stars));
+    }
+    items
+}
+
+/// The tabs for a page in a repository or profile. Other pages have none.
+pub fn page_nav(place: &Place, cx: &App) -> Option<AnyElement> {
+    let (items, more) = match (&place.route, place.route.section()) {
+        (Route::Profile { login, tab }, _) => (profile_items(place.account, login, *tab, cx), None),
+        (_, Some((repo, section))) => {
+            (repo_items(place.account, &repo, section, cx), Some(elsewhere(place.account, &repo, cx)))
+        }
+        _ => return None,
+    };
+    let row = hstack(8.).id("page-nav").role(Role::TabList).h(px(44.)).flex_none().px(px(16.));
+    Some(row.children(items.into_iter().map(|i| i.draw(place.account, cx))).children(more).into_any_element())
+}

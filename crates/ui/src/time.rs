@@ -28,6 +28,51 @@ fn date(unix: i64) -> (i64, usize, i64) {
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+const LONG_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// Year and month, counted from 1.
+pub fn month_of(unix: i64) -> (i32, u32) {
+    let (y, m, _) = date(unix);
+    (y as i32, m as u32)
+}
+
+/// "December 2026"
+pub fn month_name(year: i32, month: u32) -> String {
+    format!("{} {year}", LONG_MONTHS[(month.clamp(1, 12) - 1) as usize])
+}
+
+/// "Dec" for the month in "2026-12-23".
+pub fn short_month(day: &str) -> &'static str {
+    let month = day.get(5..7).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1);
+    MONTHS[month.clamp(1, 12) - 1]
+}
+
+/// "December 23rd" for "2026-12-23".
+pub fn long_day(day: &str) -> String {
+    let number = |r: std::ops::Range<usize>| day.get(r).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
+    let (month, day) = (number(5..7).clamp(1, 12), number(8..10));
+    let ending = match (day % 10, day / 10) {
+        (1, n) if n != 1 => "st",
+        (2, n) if n != 1 => "nd",
+        (3, n) if n != 1 => "rd",
+        _ => "th",
+    };
+    format!("{} {day}{ending}", LONG_MONTHS[month - 1])
+}
+
 fn count(n: i64, unit: &str) -> String {
     if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") }
 }
@@ -151,6 +196,16 @@ mod tests {
             if (1000..=9999).contains(&y) {
                 assert_eq!(parse(&format!("{y}-{m:02}-{d:02}T00:00:00Z")), Some(day * 86_400));
             }
+        }
+    }
+
+    #[test]
+    fn names_days_and_months() {
+        assert_eq!(month_of(parse("2026-12-31T23:59:59Z").unwrap()), (2026, 12));
+        assert_eq!((month_name(2026, 12).as_str(), short_month("2026-02-01")), ("December 2026", "Feb"));
+        for (day, says) in [("01", "1st"), ("02", "2nd"), ("03", "3rd"), ("11", "11th"), ("12", "12th"), ("23", "23rd")]
+        {
+            assert_eq!(long_day(&format!("2026-05-{day}")), format!("May {says}"));
         }
     }
 

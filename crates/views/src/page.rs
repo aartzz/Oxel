@@ -13,6 +13,15 @@ pub trait Page: Render + Focusable {
     fn heading(&self, cx: &App) -> SharedString {
         self.title(cx)
     }
+    /// The account, address and shape of a picture to show instead of the icon. Organizations
+    /// and repositories have square ones.
+    fn picture(&self, _: &App) -> Option<(u64, String, bool)> {
+        None
+    }
+    /// How much is new here. Only the inbox counts something.
+    fn count(&self, _: &App) -> usize {
+        0
+    }
     /// Where the page went since it was opened, if it moves in place.
     fn route(&self) -> Option<Route> {
         None
@@ -25,6 +34,8 @@ pub trait AnyPage {
     fn title(&self, cx: &App) -> SharedString;
     fn icon(&self, cx: &App) -> (Octicon, u32);
     fn heading(&self, cx: &App) -> SharedString;
+    fn picture(&self, cx: &App) -> Option<(u64, String, bool)>;
+    fn count(&self, cx: &App) -> usize;
     fn route(&self, cx: &App) -> Option<Route>;
     fn focus(&self, window: &mut Window, cx: &mut App);
 }
@@ -41,6 +52,12 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn heading(&self, cx: &App) -> SharedString {
         self.read(cx).heading(cx)
+    }
+    fn picture(&self, cx: &App) -> Option<(u64, String, bool)> {
+        self.read(cx).picture(cx)
+    }
+    fn count(&self, cx: &App) -> usize {
+        self.read(cx).count(cx)
     }
     fn route(&self, cx: &App) -> Option<Route> {
         self.read(cx).route()

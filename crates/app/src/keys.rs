@@ -27,6 +27,7 @@ pub fn apply(settings: &Settings, cx: &mut App) -> Vec<String> {
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -37,6 +38,7 @@ pub fn apply(settings: &Settings, cx: &mut App) -> Vec<String> {
         KeyBinding::new("cmd-]", Forward, None),
         KeyBinding::new("cmd-shift-t", ReopenTab, None),
         KeyBinding::new("cmd-shift-i", GoToInbox, None),
+        KeyBinding::new("cmd-shift-h", GoHome, None),
         KeyBinding::new("cmd-shift-c", CopyLink, None),
         KeyBinding::new("cmd-shift-o", OpenInBrowser, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
@@ -44,6 +46,7 @@ pub fn apply(settings: &Settings, cx: &mut App) -> Vec<String> {
         KeyBinding::new("cmd-shift-p", TogglePalette, None),
     ]);
     views::bind_keys(cx);
+    crate::workspace::bind_keys(cx);
     for (keys, action) in &settings.keys {
         let (name, context) = match action.as_str() {
             "" => ("zed::NoAction", None),
@@ -83,6 +86,7 @@ pub fn set_menus(cx: &mut App) {
         menu(
             "File",
             vec![
+                MenuItem::action("New Tab", NewTab),
                 MenuItem::action("Go to Anything…", TogglePalette),
                 MenuItem::action("Reopen Closed Tab", ReopenTab),
                 MenuItem::action("Close Tab", CloseTab),
@@ -114,6 +118,8 @@ pub fn set_menus(cx: &mut App) {
                 MenuItem::separator(),
                 MenuItem::action("Next Tab", NextTab),
                 MenuItem::action("Previous Tab", PreviousTab),
+                MenuItem::separator(),
+                MenuItem::action("Home", GoHome),
                 MenuItem::action("Inbox", GoToInbox),
             ],
         ),

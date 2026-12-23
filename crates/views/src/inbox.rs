@@ -1051,10 +1051,10 @@ impl Page for InboxView {
         "Notifications".into()
     }
     fn title(&self, _: &App) -> SharedString {
-        match self.entries.iter().filter(|e| Filter::Unread.keeps(e)).count() {
-            0 => "Inbox".into(),
-            n => format!("Inbox ({n})").into(),
-        }
+        "Inbox".into()
+    }
+    fn count(&self, _: &App) -> usize {
+        self.entries.iter().filter(|e| Filter::Unread.keeps(e)).count()
     }
     fn icon(&self, cx: &App) -> (Octicon, u32) {
         (Octicon::Inbox, cx.palette().fg_muted)

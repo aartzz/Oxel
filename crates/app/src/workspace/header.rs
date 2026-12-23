@@ -1,0 +1,339 @@
+//! The bar above every page, with everything where github.com has it: menu, mark, where you
+//! are, search, and what's new. Below it, the tabs of a repository or profile.
+
+use gpui_kit::{prelude::*, *};
+use sync::Health;
+use ui::{
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, Sizable, Tooltip, WindowExt, color,
+    emblem, octicon,
+};
+use views::{How, ProfileTab, Route, avatar, hub};
+
+use super::{AddAccount, NewTab, OpenSettings, ToggleMenu, Workspace};
+use crate::palette::CreateKind;
+
+fn open(how: How, account: u64, route: Route, cx: &mut App) {
+    hub(cx).clone().update(cx, |hub, cx| hub.open_as(how, account, route, cx));
+}
+
+fn set_scope(scope: Option<u64>, cx: &mut App) {
+    hub(cx).clone().update(cx, |hub, cx| {
+        hub.scope = scope;
+        cx.emit(store::Change::Accounts);
+    });
+}
+
+fn confirm_sign_out(account: u64, login: &str, window: &mut Window, cx: &mut App) {
+    let title = format!("Sign out of {login}?");
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(title.clone())
+            .description("This deletes everything Oxel saved for this account on this Mac. Nothing changes on GitHub.")
+            .show_cancel(true)
+            .ok_text("Sign out")
+            .on_ok(move |_, _, cx| {
+                hub(cx).read(cx).engine.clone().sign_out(account);
+                true
+            })
+    });
+}
+
+/// An outlined square button, as at the top right of github.com.
+fn square(id: &'static str, icon: Octicon, tip: &'static str, cx: &App) -> Stateful<Div> {
+    let p = cx.palette();
+    div()
+        .id(id)
+        .role(Role::Link)
+        .aria_label(tip)
+        .relative()
+        .size(px(32.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(color(p.border_default))
+        .cursor_pointer()
+        .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+        .child(octicon(icon, p.fg_muted))
+}
+
+impl Workspace {
+    /// One line about the connection, only when there is something to say.
+    fn trouble(&self, cx: &App) -> Option<(Octicon, u32, String)> {
+        let p = cx.palette();
+        let hub = hub(cx).read(cx);
+        hub.accounts.iter().find_map(|a| {
+            let status = hub.engine.status(a.id);
+            let text = match status.health {
+                Health::Starting | Health::Fine => return None,
+                Health::Offline => {
+                    return Some((Octicon::CloudOffline, p.fg_muted, "Offline. Showing what's saved".into()));
+                }
+                Health::RateLimited { until } => {
+                    let minutes = until.saturating_sub(store::now()).div_ceil(60);
+                    format!("GitHub's hourly limit is used up. Back in {minutes} min")
+                }
+                Health::SignedOut => format!("{} is signed out. Sign in again from the account menu", a.login),
+                Health::Trouble(why) => format!("Couldn't sync: {why}"),
+            };
+            Some((Octicon::Alert, p.fg_attention, text))
+        })
+    }
+
+    fn link(
+        &self,
+        id: &'static str,
+        icon: Octicon,
+        tip: &'static str,
+        route: Route,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let button = square(id, icon, tip, cx).tooltip(move |window, cx| Tooltip::new(tip).build(window, cx));
+        button.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            this.go(route.clone(), e.modifiers().platform, window, cx);
+        }))
+    }
+
+    /// `owner / repository`, or the name of the page.
+    fn crumbs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let tab = &self.tabs[self.active];
+        let crumb = |id: &'static str, text: String, route: Route, last: bool, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .role(Role::Link)
+                .aria_label(text.clone())
+                .min_w_0()
+                .px(px(6.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .truncate()
+                .cursor_pointer()
+                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                .when(last, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    let place = views::Place { account: this.tabs[this.active].place.account, route: route.clone() };
+                    let how = if e.modifiers().platform { How::Background } else { How::Here };
+                    this.open(place, how, window, cx);
+                }))
+                .child(text)
+        };
+        let row = div().flex().items_center().min_w_0().text_size(px(14.));
+        if let Some((repo, _)) = tab.place.route.section() {
+            let (owner, name) = repo.split_once('/').unwrap_or(("", &repo));
+            let (owner, name) = (owner.to_string(), name.to_string());
+            return row
+                .child(crumb("owner", owner.clone(), Route::profile(owner), false, cx))
+                .child(div().flex_none().text_color(color(p.fg_muted)).child("/"))
+                .child(crumb("repo", name, Route::Repo(repo), true, cx))
+                .into_any_element();
+        }
+        let text = match (&tab.place.route, &tab.page) {
+            (Route::Profile { login, .. }, _) => login.clone().into(),
+            (_, Some(page)) => page.heading(cx),
+            (route, None) => route.title().into(),
+        };
+        row.child(div().px(px(6.)).truncate().font_weight(FontWeight::SEMIBOLD).child(text)).into_any_element()
+    }
+
+    /// What `+` offers. In a repository, it means that one.
+    fn create_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = cx.palette();
+        let place = self.tabs[self.active].place.clone();
+        let repo = place.route.section().map(|(repo, _)| repo);
+        let view = cx.weak_entity();
+        Button::new("create")
+            .accessibility_label("Create new…")
+            .ghost()
+            .border_1()
+            .border_color(color(p.border_default))
+            .h(px(32.))
+            .px(px(8.))
+            .child(octicon(Octicon::Plus, p.fg_muted))
+            .child(octicon(Octicon::TriangleDown, p.fg_muted).size(px(12.)))
+            .dropdown_menu(move |menu, _, _| {
+                let make = |label: &'static str, icon, kind: CreateKind| {
+                    let (view, repo, account) = (view.clone(), repo.clone(), place.account);
+                    PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+                        let Some(repo) = repo.clone() else {
+                            let _ = view.update(cx, |this, cx| this.choose_repo(kind, window, cx));
+                            return;
+                        };
+                        open(How::Here, account, kind.route(repo), cx);
+                    })
+                };
+                menu.min_w(px(220.))
+                    .item(make("New issue", Octicon::IssueOpened, CreateKind::Issue))
+                    .item(make("New pull request", Octicon::GitPullRequest, CreateKind::Pull))
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("New repository on github.com")
+                            .icon(Octicon::Repo)
+                            .on_click(|_, _, cx| cx.open_url("https://github.com/new")),
+                    )
+                    .item(
+                        PopupMenuItem::new("Clone a repository…")
+                            .icon(Octicon::RepoClone)
+                            .on_click(|_, _, cx| open(How::Tab, 0, Route::Clones, cx)),
+                    )
+                    .separator()
+                    .item(PopupMenuItem::new("New tab").icon(Octicon::Plus).action(Box::new(NewTab)))
+            })
+    }
+
+    fn account_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let hub_ref = hub(cx).read(cx);
+        let (scope, accounts, main) = (hub_ref.scope, hub_ref.accounts.clone(), hub_ref.main_account().cloned());
+        let picture = match &main {
+            Some(a) => avatar(a.id, &a.avatar_url, 32., cx),
+            None => div().size(px(32.)).into_any_element(),
+        };
+        let (account, login) = main.map(|a| (a.id, a.login)).unwrap_or_default();
+        Button::new("account")
+            .accessibility_label(format!("Account: {login}"))
+            .ghost()
+            .size(px(32.))
+            .p_0()
+            .rounded(px(999.))
+            .child(picture)
+            .dropdown_menu(move |menu, _, _| {
+                let to = |label: &'static str, icon, tab| {
+                    let route = Route::Profile { login: login.clone(), tab };
+                    PopupMenuItem::new(label)
+                        .icon(icon)
+                        .on_click(move |_, _, cx| open(How::Here, account, route.clone(), cx))
+                };
+                let mut menu = menu
+                    .min_w(px(260.))
+                    .label(login.clone())
+                    .item(to("Your profile", Octicon::Person, ProfileTab::Overview))
+                    .item(to("Your repositories", Octicon::Repo, ProfileTab::Repositories))
+                    .item(to("Your stars", Octicon::Star, ProfileTab::Stars))
+                    .item(
+                        PopupMenuItem::new("Local repositories")
+                            .icon(Octicon::DeviceDesktop)
+                            .on_click(|_, _, cx| open(How::Tab, 0, Route::Clones, cx)),
+                    )
+                    .separator()
+                    .item(PopupMenuItem::new("Settings").icon(Octicon::Gear).action(Box::new(OpenSettings)))
+                    .separator();
+                if accounts.len() > 1 {
+                    let all = PopupMenuItem::new("All accounts").checked(scope.is_none());
+                    menu = menu.label("Switch account").item(all.on_click(|_, _, cx| set_scope(None, cx)));
+                    for a in &accounts {
+                        let id = a.id;
+                        let item = PopupMenuItem::new(a.login.clone()).checked(scope == Some(id));
+                        menu = menu.item(item.on_click(move |_, _, cx| set_scope(Some(id), cx)));
+                    }
+                }
+                menu =
+                    menu.item(PopupMenuItem::new("Add account…").icon(Octicon::PersonAdd).action(Box::new(AddAccount)));
+                for a in &accounts {
+                    let (id, login) = (a.id, a.login.clone());
+                    let label =
+                        if accounts.len() > 1 { format!("Sign out of {login}…") } else { "Sign out…".into() };
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .icon(Octicon::SignOut)
+                            .on_click(move |_, window, cx| confirm_sign_out(id, &login, window, cx)),
+                    );
+                }
+                menu
+            })
+    }
+
+    pub(super) fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = cx.palette();
+        let wide = window.viewport_size().width > px(960.);
+        let trouble = self.trouble(cx).map(|(icon, tint, text)| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(color(p.fg_muted))
+                .child(octicon(icon, tint))
+                .child(text)
+        });
+        let update = hub(cx).read(cx).update().map(|version| {
+            Button::new("update").small().icon(Octicon::Download).label(format!("Oxel {version} is out")).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.go(Route::Releases(views::updates::HOME.into()), false, window, cx);
+                }),
+            )
+        });
+        let search = div()
+            .id("search")
+            .role(Role::Button)
+            .aria_label("Search or jump to")
+            .w(px(if wide { 280. } else { 160. }))
+            .h(px(32.))
+            .px(px(8.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .text_size(px(13.))
+            .text_color(color(p.fg_muted))
+            .cursor_pointer()
+            .hover(|s| s.border_color(color(p.border_emphasis)))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)))
+            .child(octicon(Octicon::Search, p.fg_muted))
+            .child(div().flex_1().min_w_0().truncate().child(if wide { "Search or jump to…" } else { "Search…" }))
+            .child(div().text_size(px(12.)).child("⌘K"));
+        let unread = self.tabs[0].page.as_ref().map_or(0, |page| page.count(cx));
+        // The blue dot of github.com. It isn't part of the button, or its border would be drawn
+        // over the dot.
+        let dot = div().absolute().top(px(-4.)).right(px(-4.)).size(px(12.)).rounded_full().bg(color(p.bg_inset));
+        let dot = dot.flex().items_center().justify_center();
+        let dot = dot.child(div().size(px(8.)).rounded_full().bg(color(p.bg_accent_emphasis)));
+        let inbox = div().relative().flex_none().child(self.link("inbox", Octicon::Inbox, "Inbox", Route::Inbox, cx));
+        let inbox = inbox.when(unread > 0, |d| d.child(dot));
+        let menu = square("menu", Octicon::ThreeBars, "Open menu", cx)
+            .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(ToggleMenu), cx)));
+        let home = div()
+            .id("home-link")
+            .role(Role::Link)
+            .aria_label("Home")
+            .flex_none()
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.8))
+            .tooltip(|window, cx| Tooltip::new("Home").build(window, cx))
+            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                this.go(Route::Home, e.modifiers().platform, window, cx);
+            }))
+            .child(emblem(32., cx));
+        div()
+            .h(px(48.))
+            .flex_none()
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(menu)
+            .child(home)
+            .child(self.crumbs(cx))
+            .child(div().flex_1())
+            .children(trouble)
+            .children(update)
+            .child(search)
+            .child(div().flex_none().w(px(1.)).h(px(20.)).mx(px(4.)).bg(color(p.border_default)))
+            .child(self.create_menu(cx))
+            .child(self.link("issues", Octicon::IssueOpened, "Your issues", Route::Issues(views::MY_ISSUES.into()), cx))
+            .child(self.link(
+                "pulls",
+                Octicon::GitPullRequest,
+                "Your pull requests",
+                Route::Pulls(views::MY_PULLS.into()),
+                cx,
+            ))
+            .child(inbox)
+            .child(self.account_menu(cx))
+    }
+}

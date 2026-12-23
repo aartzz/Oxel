@@ -7,6 +7,7 @@ mod commits;
 mod compare;
 mod file;
 mod refs;
+mod title;
 
 use std::{collections::HashSet, rc::Rc, sync::Arc};
 
@@ -25,7 +26,7 @@ use ui::{
 
 use crate::{
     Page, Route, avatar,
-    bits::{counter, hstack, strong, tag, vstack},
+    bits::{author, hstack, leads_to, one_line, strong, tag, vstack},
     content::{Draw, Fold, OnFold, text_between},
     hub, refused,
 };
@@ -36,6 +37,7 @@ pub use commit::CommitPage;
 pub use commits::CommitsPage;
 pub use compare::ComparePage;
 pub use refs::{BranchesPage, ReleasesPage, TagsPage};
+use title::{page_heading, releases_or_tags, repo_title};
 
 use file::FileView;
 
@@ -122,250 +124,6 @@ pub fn language_color(lang: &str) -> u32 {
         "Markdown" => 0x083fa1ff,
         _ => 0x8b949eff,
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RepoTab {
-    Code,
-    Commits,
-    Actions,
-    Branches,
-    Tags,
-    Releases,
-}
-
-/// Shared repository header (owner / name, visibility, counts) and navigation tabs.
-pub fn repo_header(account: u64, repo: &str, info: Option<&Repository>, active: RepoTab, cx: &App) -> Div {
-    let p = cx.palette();
-    let (owner, name) = repo.split_once('/').unwrap_or(("", repo));
-    let visibility = info.map(|r| {
-        if r.archived {
-            "Archived"
-        } else if r.private {
-            "Private"
-        } else {
-            "Public"
-        }
-    });
-    let default_branch = info.map(|r| r.default_branch.clone()).unwrap_or_default();
-
-    let stat = |icon: Octicon, label: &'static str, count: u64| {
-        hstack(4.)
-            .px(px(8.))
-            .h(px(26.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(color(p.border_default))
-            .bg(color(p.bg_default))
-            .text_size(px(12.))
-            .child(octicon(icon, p.fg_muted).size(px(13.)))
-            .child(div().text_color(color(p.fg_muted)).child(label))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(format_count(count)))
-    };
-
-    let tab_btn =
-        |id: &'static str, icon: Octicon, label: &'static str, count: Option<u64>, is_active: bool, route: Route| {
-            hstack(6.)
-                .id(id)
-                .role(Role::Tab)
-                .aria_label(label)
-                .aria_selected(is_active)
-                .h(px(38.))
-                .px(px(10.))
-                .cursor_pointer()
-                .border_b_2()
-                .border_color(if is_active { color(p.underline_nav_border_active) } else { transparent_black() })
-                .text_size(px(13.))
-                .when(is_active, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(color(p.fg_default)))
-                .when(!is_active, |d| {
-                    d.text_color(color(p.fg_muted))
-                        .hover(|s| s.text_color(color(p.fg_default)).border_color(color(p.underline_nav_border_hover)))
-                })
-                .on_click(move |e, _, cx| {
-                    let r = route.clone();
-                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                })
-                .child(octicon(icon, if is_active { p.fg_default } else { p.fg_muted }).size(px(14.)))
-                .child(label)
-                .children(count.filter(|&n| n > 0).map(|n| counter(format_count(n), p)))
-        };
-
-    let repo_str = repo.to_string();
-    let repo_click = repo_str.clone();
-    let repo_new_issue = repo_str.clone();
-    let repo_new_pr = repo_str.clone();
-    let repo_clone = repo_str.clone();
-    let local_clone = hub(cx).read(cx).clone_of(repo).map(|c| c.path.clone());
-    let archived = info.is_some_and(|r| r.archived);
-    let issues_count = info.map(|r| r.open_issues_count);
-
-    vstack(0.)
-        .flex_none()
-        .w_full()
-        .bg(color(p.bg_muted))
-        .border_b_1()
-        .border_color(color(p.border_default))
-        .child(
-            hstack(8.)
-                .px(px(20.))
-                .pt(px(12.))
-                .pb(px(6.))
-                .child(octicon(Octicon::Repo, p.fg_muted))
-                .child(
-                    hstack(4.)
-                        .id("repo-title-link")
-                        .role(Role::Link)
-                        .aria_label(format!("Repository {repo}"))
-                        .cursor_pointer()
-                        .text_size(px(16.))
-                        .on_click(move |e, _, cx| {
-                            let r = Route::Repo(repo_click.clone());
-                            hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                        })
-                        .when(!owner.is_empty(), |d| {
-                            d.child(div().text_color(color(p.fg_link)).child(owner.to_string()))
-                                .child(div().text_color(color(p.fg_muted)).child("/"))
-                        })
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(p.fg_link))
-                                .child(name.to_string()),
-                        ),
-                )
-                .children(visibility.map(|v| {
-                    let tint = if v == "Archived" { p.fg_attention } else { p.fg_muted };
-                    let border = if v == "Archived" { p.border_attention_muted } else { p.border_default };
-                    tag(v, tint, border)
-                }))
-                .child(div().flex_1())
-                .child(match local_clone {
-                    Some(path) => Button::new("repo-open-clone")
-                        .small()
-                        .icon(Octicon::DeviceDesktop)
-                        .label("Open clone")
-                        .on_click(move |e, _, cx| {
-                            let path = path.clone();
-                            hub(cx)
-                                .clone()
-                                .update(cx, |h, cx| h.open(0, Route::Local { path }, e.modifiers().platform, cx));
-                        }),
-                    None => Button::new("repo-clone").small().icon(Octicon::RepoClone).label("Clone…").on_click(
-                        move |_, _, cx| {
-                            let url = format!("https://github.com/{repo_clone}.git");
-                            hub(cx).clone().update(cx, |h, cx| {
-                                h.clone_prefill = Some(url);
-                                h.open(0, Route::Clones, false, cx);
-                            });
-                        },
-                    ),
-                })
-                .when_some(info, |d, r| {
-                    d.child(stat(Octicon::Eye, "Watch", r.subscribers_count))
-                        .child(stat(Octicon::RepoForked, "Fork", r.forks_count))
-                        .child(stat(Octicon::Star, "Star", r.stargazers_count))
-                }),
-        )
-        .child(
-            hstack(2.)
-                .px(px(16.))
-                .child(tab_btn(
-                    "tab-code",
-                    Octicon::Code,
-                    "Code",
-                    None,
-                    active == RepoTab::Code,
-                    Route::Repo(repo_str.clone()),
-                ))
-                .child(tab_btn(
-                    "tab-issues",
-                    Octicon::IssueOpened,
-                    "Issues",
-                    issues_count,
-                    false,
-                    Route::Issues(format!("repo:{repo_str} is:open")),
-                ))
-                .child(tab_btn(
-                    "tab-pulls",
-                    Octicon::GitPullRequest,
-                    "Pull requests",
-                    None,
-                    false,
-                    Route::Pulls(format!("repo:{repo_str} is:open")),
-                ))
-                .child(tab_btn(
-                    "tab-actions",
-                    Octicon::Play,
-                    "Actions",
-                    None,
-                    active == RepoTab::Actions,
-                    Route::Actions { repo: repo_str.clone(), workflow: String::new(), query: String::new() },
-                ))
-                .child(tab_btn(
-                    "tab-commits",
-                    Octicon::GitCommit,
-                    "Commits",
-                    None,
-                    active == RepoTab::Commits,
-                    Route::Commits { repo: repo_str.clone(), rev: default_branch, path: String::new() },
-                ))
-                .child(tab_btn(
-                    "tab-branches",
-                    Octicon::GitBranch,
-                    "Branches",
-                    None,
-                    active == RepoTab::Branches,
-                    Route::Branches(repo_str.clone()),
-                ))
-                .child(tab_btn(
-                    "tab-tags",
-                    Octicon::Tag,
-                    "Tags",
-                    None,
-                    active == RepoTab::Tags,
-                    Route::Tags(repo_str.clone()),
-                ))
-                .child(tab_btn(
-                    "tab-releases",
-                    Octicon::Package,
-                    "Releases",
-                    None,
-                    active == RepoTab::Releases,
-                    Route::Releases(repo_str),
-                ))
-                .child(div().flex_1())
-                .when(!archived, |d| {
-                    d.child(
-                        hstack(6.)
-                            .child(
-                                Button::new("repo-new-issue")
-                                    .small()
-                                    .ghost()
-                                    .icon(Octicon::IssueOpened)
-                                    .label("New issue")
-                                    .on_click(move |e, _, cx| {
-                                        let r = Route::NewIssue(repo_new_issue.clone());
-                                        hub(cx)
-                                            .clone()
-                                            .update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                                    }),
-                            )
-                            .child(
-                                Button::new("repo-new-pr")
-                                    .small()
-                                    .ghost()
-                                    .icon(Octicon::GitPullRequest)
-                                    .label("New pull request")
-                                    .on_click(move |e, _, cx| {
-                                        let r = Route::NewPull { repo: repo_new_pr.clone(), range: String::new() };
-                                        hub(cx)
-                                            .clone()
-                                            .update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                                    }),
-                            ),
-                    )
-                }),
-        )
 }
 
 /// Unified loading / offline / error / empty placeholder for all code pages.
@@ -1008,6 +766,32 @@ impl CodePage {
         let search_route = Route::CodeSearch { repo: Some(self.repo.clone()), query: String::new() };
         let compare_route = Route::Compare { repo: self.repo.clone(), range: String::new() };
 
+        // "12 Branches" and "3 Tags", which are pages of their own.
+        let head = hub(cx).read(cx).repo_head(account, &self.repo).filter(|_| parts.is_empty());
+        let links = head.into_iter().flat_map(|head| {
+            let link = |id: &'static str, icon, n: u64, one: &str, many: &str, route: Route| {
+                let text = if n == 1 { format!("1 {one}") } else { format!("{} {many}", format_count(n)) };
+                let link = hstack(6.).id(id).aria_label(text.clone()).flex_none().px(px(6.)).py(px(2.));
+                leads_to(link.rounded(px(6.)).text_size(px(13.)), account, route)
+                    .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                    .child(octicon(icon, p.fg_muted))
+                    .child(text)
+            };
+            let (branches, tags) = (head.branches.total_count, head.tags.total_count);
+            [
+                link(
+                    "branches",
+                    Octicon::GitBranch,
+                    branches,
+                    "Branch",
+                    "Branches",
+                    Route::Branches(self.repo.clone()),
+                ),
+                link("tags", Octicon::Tag, tags, "Tag", "Tags", Route::Tags(self.repo.clone())),
+            ]
+        });
+        let links: Vec<_> = links.collect();
+
         hstack(8.)
             .flex_none()
             .px(px(20.))
@@ -1015,12 +799,27 @@ impl CodePage {
             .border_b_1()
             .border_color(color(p.border_muted))
             .child(
-                Button::new("ref-picker")
-                    .small()
-                    .icon(Octicon::GitBranch)
-                    .label(rev_label)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx))),
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        Button::new("ref-picker")
+                            .small()
+                            .icon(Octicon::GitBranch)
+                            .label(rev_label)
+                            .dropdown_caret(true)
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx))),
+                    )
+                    .when(self.picker_open, |d| {
+                        let below = div().absolute().top(px(32.)).left_0();
+                        let below = below.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.picker_open = false;
+                            cx.notify();
+                        }));
+                        d.child(deferred(below.child(self.picker_popover(cx))).with_priority(1))
+                    }),
             )
+            .children(links)
             .child(crumbs)
             .child(
                 Button::new("go-to-file")
@@ -1230,7 +1029,7 @@ impl CodePage {
                     .child(strong("About"))
                     .child(
                         div().text_size(px(13.)).text_color(color(p.fg_muted)).child(
-                            info.and_then(|r| r.description.clone())
+                            info.and_then(|r| r.description.as_deref().map(one_line))
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or_else(|| "No description provided.".into()),
                         ),
@@ -1377,7 +1176,7 @@ impl CodePage {
                     .rounded_t(px(6.))
                     .text_size(px(13.))
                     .child(avatar(account, &pic, 20., cx))
-                    .child(strong(who))
+                    .child(author(account, c.author.as_ref(), &who))
                     .child(
                         div()
                             .id("latest-commit-msg")
@@ -1572,6 +1371,12 @@ impl Page for CodePage {
         (icon, cx.palette().fg_muted)
     }
 
+    fn picture(&self, cx: &App) -> Option<(u64, String, bool)> {
+        // Only the repository itself. The icon of a file says more than its owner.
+        let head = hub(cx).read(cx).repo_head(self.account, &self.repo).filter(|_| self.path.is_empty())?;
+        Some((self.account, head.owner.avatar_url, true))
+    }
+
     fn route(&self) -> Option<Route> {
         if self.rev.is_empty() && self.path.is_empty() {
             Some(Route::Repo(self.repo.clone()))
@@ -1720,25 +1525,9 @@ impl Render for CodePage {
                 }
                 cx.notify();
             }))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Code, cx))
+            .when(self.path.is_empty(), |d| d.child(repo_title(self.account, &self.repo, cx)))
             .child(self.controls_bar(cx))
             .child(body)
-            .when(self.picker_open, |d| {
-                d.child(
-                    deferred(
-                        div()
-                            .absolute()
-                            .top(px(136.))
-                            .left(px(20.))
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                this.picker_open = false;
-                                cx.notify();
-                            }))
-                            .child(self.picker_popover(cx)),
-                    )
-                    .with_priority(1),
-                )
-            })
             .when(self.finder_open, |d| {
                 d.child(
                     deferred(

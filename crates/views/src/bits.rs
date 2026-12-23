@@ -5,7 +5,7 @@ use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind};
 use ui::{ActiveLook, Octicon, Palette, color, octicon};
 
-use crate::avatar;
+use crate::{Route, avatar, hub};
 
 pub fn hstack(gap: f32) -> Div {
     div().flex().items_center().gap(px(gap))
@@ -17,6 +17,11 @@ pub fn vstack(gap: f32) -> Div {
 
 pub fn strong(text: impl Into<SharedString>) -> Div {
     div().flex_none().font_weight(FontWeight::SEMIBOLD).child(text.into())
+}
+
+/// Without the line breaks and gaps that people leave in descriptions.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The height of a list row, which the density setting can make smaller.
@@ -90,9 +95,58 @@ pub fn label_chip(label: &Label, p: &Palette) -> Div {
         .child(SharedString::from(label.name.clone()))
 }
 
+/// Goes to a page when clicked, or opens it in the background with Cmd.
+pub fn leads_to(el: Stateful<Div>, account: u64, route: Route) -> Stateful<Div> {
+    el.role(Role::Link).cursor_pointer().on_click(move |e, _, cx| {
+        cx.stop_propagation();
+        let (route, background) = (route.clone(), e.modifiers().platform);
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+    })
+}
+
+/// Bots and deleted users have no profile.
+fn has_profile(login: &str) -> bool {
+    !login.is_empty() && !login.ends_with("[bot]") && login != "ghost" && !login.contains(' ')
+}
+
+/// Someone's login, which leads to their profile.
+pub fn login(account: u64, login: &str) -> AnyElement {
+    let name = strong(login.to_string());
+    if !has_profile(login) {
+        return name.into_any_element();
+    }
+    let link = name.id(SharedString::from(format!("who-{login}"))).aria_label(login.to_string());
+    leads_to(link, account, Route::profile(login)).hover(|s| s.underline()).into_any_element()
+}
+
+/// Who wrote a commit: their login if GitHub knows them, else the name in the commit.
+pub fn author(account: u64, user: Option<&User>, name: &str) -> AnyElement {
+    match user.filter(|u| !u.login.is_empty()) {
+        Some(user) => login(account, &user.login),
+        None => strong(name.to_string()).into_any_element(),
+    }
+}
+
+/// Someone's picture, which leads to their profile.
+pub fn face(account: u64, user: &User, size: f32, cx: &App) -> AnyElement {
+    let picture = avatar(account, &user.avatar_url, size, cx);
+    if !has_profile(&user.login) {
+        return picture;
+    }
+    let link = div().id(SharedString::from(format!("face-{}", user.login))).flex_none();
+    leads_to(link.aria_label(user.login.clone()), account, Route::profile(&user.login))
+        .child(picture)
+        .into_any_element()
+}
+
 /// Someone's picture and name.
 pub fn person(account: u64, user: &User, cx: &App) -> Div {
-    hstack(8.).child(avatar(account, &user.avatar_url, 20., cx)).child(strong(user.login.clone()))
+    hstack(8.).child(face(account, user, 20., cx)).child(login(account, &user.login))
+}
+
+/// A colored dot and the name of a programming language.
+pub fn language_dot(name: &str, hex: u32) -> Div {
+    hstack(5.).flex_none().child(div().size(px(12.)).rounded_full().bg(color(hex))).child(name.to_string())
 }
 
 /// Longer lines are cut: one line of 200,000 characters would stall drawing.

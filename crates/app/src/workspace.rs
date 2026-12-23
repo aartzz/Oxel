@@ -1,22 +1,30 @@
 //! The window: tabs in the title bar, a header like github.com's, and the open page.
 
-use std::{rc::Rc, time::Duration};
+mod header;
+mod menu;
+mod tabs;
+
+use std::{
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use gpui_kit::{component::TitleBar, prelude::*, *};
 use serde::{Deserialize, Serialize};
 use store::Change;
-use sync::Health;
-use ui::{
-    ActiveLook, ButtonVariants, Disableable, DropdownMenu, Octicon, PopupMenuItem, RecentImages, Sizable, Tooltip,
-    color, octicon,
-};
+use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage,
-    ComparePage, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ReleasesPage, Route, RunPage,
-    SearchView, SettingsChanged, SettingsPage, SignInView, SignedIn, TagsPage, ThreadPage, avatar, hub,
+    ComparePage, HomePage, How, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ProfilePage,
+    ReleasesPage, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInView, SignedIn,
+    TagsPage, ThreadPage, hub, page_nav,
 };
 
-use crate::palette::{Palette, PaletteEvent};
+use crate::palette::{CreateKind, Palette, PaletteEvent};
+use menu::{MenuEvent, SideMenu};
+
+pub use menu::bind_keys;
 
 gpui_kit::actions!(
     oxel,
@@ -25,6 +33,7 @@ gpui_kit::actions!(
         Hide,
         HideOthers,
         Minimize,
+        NewTab,
         CloseTab,
         CloseWindow,
         NextTab,
@@ -32,6 +41,8 @@ gpui_kit::actions!(
         Back,
         Forward,
         GoToInbox,
+        GoHome,
+        ToggleMenu,
         ReopenTab,
         CopyLink,
         OpenInBrowser,
@@ -54,7 +65,10 @@ pub fn handle_actions(cx: &mut App) {
     }
     cx.on_action(reopen::<GoToInbox>);
     // Straight to the workspace: an action the window doesn't handle would come back here.
-    cx.on_action(|_: &OpenSettings, cx| in_workspace(cx, |this, window, cx| this.go(Route::Settings, window, cx)));
+    cx.on_action(|_: &OpenSettings, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Settings, false, window, cx))
+    });
+    cx.on_action(|_: &NewTab, cx| in_workspace(cx, |this, window, cx| this.new_tab(window, cx)));
     cx.on_action(|_: &TogglePalette, cx| in_workspace(cx, |this, window, cx| this.toggle_palette(window, cx)));
 }
 
@@ -91,6 +105,8 @@ pub fn come_back(cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'stati
 }
 
 struct Tab {
+    /// Stays the same while tabs move around.
+    id: u64,
     place: Place,
     /// Built when the tab is first shown, so restoring many tabs costs nothing.
     page: Option<Rc<dyn AnyPage>>,
@@ -111,7 +127,9 @@ const PAGES_KEPT: usize = 3;
 
 impl Tab {
     fn new(place: Place) -> Self {
-        Self { place, page: None, _observe: None, back: vec![], forward: vec![] }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        Self { id, place, page: None, _observe: None, back: vec![], forward: vec![] }
     }
 
     fn build(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -177,6 +195,9 @@ pub struct Workspace {
     /// The user asked for another account, as opposed to having none.
     adding: bool,
     palette: Option<Entity<Palette>>,
+    menu: Option<Entity<SideMenu>>,
+    /// How far the tabs are scrolled, when there are too many to fit.
+    strip: ScrollHandle,
     /// Has the keyboard when nothing on the page does, so shortcuts always work.
     focus: FocusHandle,
     measured: bool,
@@ -190,7 +211,8 @@ pub fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Workspace>)>> 
         window_min_size: Some(size(px(crate::frame::SMALLEST.0), px(crate::frame::SMALLEST.1))),
         titlebar: Some(TitlebarOptions {
             title: Some("Oxel".into()),
-            traffic_light_position: Some(point(px(12.), px(13.))),
+            // In the middle of the row of tabs.
+            traffic_light_position: Some(point(px(16.), px(tabs::HEIGHT / 2. - 7.))),
             ..TitleBar::title_bar_options()
         }),
         ..TitleBar::window_options()
@@ -233,16 +255,14 @@ impl Workspace {
         }
 
         cx.subscribe_in(&hub, window, |this, _, open: &Open, window, cx| {
-            if open.replace {
-                this.replace_active(open.place.clone(), window, cx);
-            } else {
-                this.open(open.place.clone(), open.background, window, cx);
-            }
+            this.open(open.place.clone(), open.how, window, cx);
         })
         .detach();
         cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
             Change::Accounts => this.accounts_changed(window, cx),
             Change::Status(_) | Change::Image(_) | Change::Inbox(_) => cx.notify(),
+            // The numbers next to "Issues" and the like.
+            Change::Page(account, key) if this.shows(*account, key) => cx.notify(),
             _ => {}
         })
         .detach();
@@ -272,6 +292,8 @@ impl Workspace {
             sign_in: None,
             adding: false,
             palette: None,
+            menu: None,
+            strip: ScrollHandle::new(),
             focus: cx.focus_handle(),
             measured: false,
         };
@@ -297,12 +319,22 @@ impl Workspace {
             return;
         }
         let palette = cx.new(|cx| Palette::new(window, cx));
+        self.show_palette(palette, window, cx);
+    }
+
+    /// Asks which repository a new issue or pull request is for.
+    fn choose_repo(&mut self, kind: CreateKind, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = cx.new(|cx| Palette::choosing(kind, window, cx));
+        self.show_palette(palette, window, cx);
+    }
+
+    fn show_palette(&mut self, palette: Entity<Palette>, window: &mut Window, cx: &mut Context<Self>) {
         cx.subscribe_in(&palette, window, |this, _, event: &PaletteEvent, window, cx| {
             this.palette = None;
             this.show(this.active, window, cx);
             match event {
                 PaletteEvent::Close => {}
-                PaletteEvent::Go(route) => this.go(route.clone(), window, cx),
+                PaletteEvent::Go(route) => this.go(route.clone(), false, window, cx),
                 PaletteEvent::Run(action) => window.dispatch_action(action.boxed_clone(), cx),
             }
         })
@@ -312,13 +344,46 @@ impl Workspace {
         cx.notify();
     }
 
+    fn toggle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() || self.sign_in.is_some() {
+            self.show(self.active, window, cx);
+            return;
+        }
+        let hub_ref = hub(cx).read(cx);
+        if let Some(account) = hub_ref.main_account() {
+            hub_ref.engine.want(account.id, sync::profile::my_repos(), sync::Priority::Now, 60);
+        }
+        let unread = self.tabs[0].page.as_ref().map_or(0, |page| page.count(cx));
+        let menu = cx.new(|cx| SideMenu::new(unread, cx));
+        cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
+            this.menu = None;
+            this.show(this.active, window, cx);
+            if let MenuEvent::Go(route, background) = event {
+                this.go(route.clone(), *background, window, cx);
+            }
+        })
+        .detach();
+        menu.update(cx, |menu, cx| menu.focus(window, cx));
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
     /// Opens a page as the current account.
-    fn go(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
-        let account = match route {
-            Route::Inbox | Route::Settings | Route::Clones | Route::Local { .. } => 0,
-            _ => hub(cx).read(cx).main_account().map_or(0, |a| a.id),
+    fn go(&mut self, route: Route, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let account = if has_own_tab(&route) { 0 } else { hub(cx).read(cx).main_account().map_or(0, |a| a.id) };
+        let how = if background { How::Background } else { How::Here };
+        self.open(Place { account, route }, how, window, cx);
+    }
+
+    /// Whether a saved page is part of what the header shows.
+    fn shows(&self, account: u64, key: &str) -> bool {
+        let place = &self.tabs[self.active].place;
+        let want = match (&place.route, place.route.section()) {
+            (Route::Profile { login, .. }, _) => sync::profile::profile(login),
+            (_, Some((repo, _))) => sync::profile::repo_head(&repo),
+            _ => return false,
         };
-        self.open(Place { account, route }, false, window, cx);
+        place.account == account && want.key() == key
     }
 
     fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -331,6 +396,16 @@ impl Workspace {
                 self.show(self.active, window, cx);
             }
             _ => {}
+        }
+        // Home is about whoever is chosen in the account menu.
+        if let Some(main) = hub(cx).read(cx).main_account().map(|a| a.id) {
+            for tab in self.tabs.iter_mut().filter(|t| t.place.route == Route::Home && t.place.account != main) {
+                tab.place.account = main;
+                (tab.page, tab._observe) = (None, None);
+            }
+        }
+        if self.sign_in.is_none() {
+            self.tabs[self.active].build(window, cx);
         }
         let mut i = 0;
         while i < self.tabs.len() {
@@ -348,7 +423,12 @@ impl Workspace {
         let view = cx.new(SignInView::new);
         cx.subscribe_in(&view, window, |this, _, _: &SignedIn, window, cx| {
             this.sign_in = None;
-            this.show(0, window, cx);
+            // The first thing to see is what github.com shows first too.
+            let home = this.tabs.iter().position(|t| t.place.route == Route::Home);
+            match home {
+                Some(home) => this.show(home, window, cx),
+                None => this.new_tab(window, cx),
+            }
         })
         .detach();
         self.sign_in = Some(view);
@@ -364,6 +444,17 @@ impl Workspace {
             (Rc::new(page), observe)
         }
         match &place.route {
+            Route::Home => {
+                let page = cx.new(|cx| HomePage::new(place.account, window, cx));
+                cx.subscribe_in(&page, window, |this, _, _: &SearchFromHome, window, cx| {
+                    this.toggle_palette(window, cx);
+                })
+                .detach();
+                wrap(page, cx)
+            }
+            Route::Profile { login, tab } => {
+                wrap(cx.new(|cx| ProfilePage::new(place.account, login.clone(), *tab, window, cx)), cx)
+            }
             Route::Settings => wrap(cx.new(|cx| SettingsPage::new(window, cx)), cx),
             Route::Pull { repo, number } => {
                 wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, true, window, cx)), cx)
@@ -426,8 +517,8 @@ impl Workspace {
 
     /// A page can move in place, for example to other search results.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let mut moved = None;
-        for (i, tab) in self.tabs.iter_mut().enumerate() {
+        let mut moved = false;
+        for tab in &mut self.tabs {
             if let Some(route) = tab.page.as_ref().and_then(|p| p.route(cx)).filter(|r| *r != tab.place.route) {
                 let old = std::mem::replace(&mut tab.place.route, route);
                 // A branch name with slashes is worked out later, at the same address.
@@ -435,17 +526,11 @@ impl Workspace {
                     let place = Place { account: tab.place.account, route: old };
                     tab.remember(Visit { place, page: None });
                 }
-                moved = Some(i);
+                moved = true;
             }
         }
-        if let Some(moved) = moved {
-            // It may have moved to where another tab already is.
-            let same = |i: usize| i > 0 && i != moved && self.tabs[i].place == self.tabs[moved].place;
-            if let Some(other) = (0..self.tabs.len()).find(|&i| same(i)) {
-                self.tabs.remove(other);
-                self.active = if self.active == other { moved } else { self.active };
-                self.active -= usize::from(self.active > other);
-            }
+        if moved {
+            hub(cx).read(cx).ask_around(&self.tabs[self.active].place);
             self.save(cx);
         }
         cx.notify();
@@ -486,53 +571,52 @@ impl Workspace {
         if let Some(page) = &tab.page {
             page.focus(window, cx);
         }
+        self.strip.scroll_to_item(self.active);
+        hub(cx).read(cx).ask_around(&self.tabs[self.active].place);
         self.save(cx);
         cx.notify();
     }
 
-    fn open(&mut self, place: Place, background: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Browsing one repository stays in its tab. Issues and pull requests get their own.
-        let here = &mut self.tabs[self.active];
-        let same_repo = here.place.route.browses().is_some_and(|repo| place.route.browses() == Some(repo));
-        if same_repo && !background && here.place.account == place.account {
-            if here.place != place {
-                here.go(place);
-            }
-            self.show(self.active, window, cx);
-            return;
-        }
-        let existing = self.tabs.iter().position(|t| t.place == place);
-        let index = existing.unwrap_or_else(|| {
-            // Next to where it came from, like a browser.
-            let at = if background { self.tabs.len() } else { self.active + 1 };
-            self.tabs.insert(at, Tab::new(place));
-            at
-        });
-        if background {
-            self.save(cx);
-            cx.notify();
-        } else {
-            self.show(index, window, cx);
-        }
+    fn insert(&mut self, at: usize, place: Place) {
+        self.tabs.insert(at, Tab::new(place));
+        self.active += usize::from(self.active >= at);
     }
 
-    fn replace_active(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active == 0 {
-            self.open(place, false, window, cx);
+    /// Goes somewhere the way a browser does: in this tab, with a way back.
+    fn open(&mut self, place: Place, how: How, window: &mut Window, cx: &mut Context<Self>) {
+        // The first tab is the inbox, always.
+        if place.route == Route::Inbox {
+            self.show(0, window, cx);
             return;
         }
-        if let Some(existing) = self.tabs.iter().position(|t| t.place == place)
-            && existing != self.active
-        {
-            let active = self.active;
-            self.tabs.remove(active);
-            let target = if existing > active { existing - 1 } else { existing };
-            self.show(target, window, cx);
-            return;
+        let here = &mut self.tabs[self.active];
+        match how_to_get(how, &here.place.route, &place.route) {
+            How::Here => {
+                if here.place != place {
+                    here.go(place);
+                }
+                self.show(self.active, window, cx);
+            }
+            How::Replace => {
+                here.place = place;
+                (here.page, here._observe) = (None, None);
+                self.show(self.active, window, cx);
+            }
+            How::Tab => {
+                let open = self.tabs.iter().position(|t| t.place == place);
+                let index = open.unwrap_or_else(|| {
+                    // Next to where it came from, like a browser.
+                    self.insert(self.active + 1, place);
+                    self.active + 1
+                });
+                self.show(index, window, cx);
+            }
+            How::Background => {
+                self.insert(self.tabs.len(), place);
+                self.save(cx);
+                cx.notify();
+            }
         }
-        let tab = &mut self.tabs[self.active];
-        *tab = Tab::new(place);
-        self.show(self.active, window, cx);
     }
 
     fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -566,265 +650,21 @@ impl Workspace {
         let places = self.tabs.iter().skip(1).map(|t| t.place.clone()).collect();
         let _ = hub(cx).read(cx).store.set_setting("tabs", &Saved { places, active: self.active });
     }
+}
 
-    // Drawing
+/// Pages that aren't places on github.com. They keep to their own tab.
+fn has_own_tab(route: &Route) -> bool {
+    matches!(route, Route::Inbox | Route::Settings | Route::Clones | Route::Local { .. })
+}
 
-    fn tab(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = cx.palette();
-        let tab = &self.tabs[index];
-        let active = index == self.active;
-        let title = tab.page.as_ref().map_or_else(|| tab.place.route.title().into(), |page| page.title(cx));
-        let (icon, tint) = tab.page.as_ref().map_or((tab.place.route.icon(), p.fg_muted), |page| page.icon(cx));
-        let group = SharedString::from(format!("tab-{index}"));
-        let tip = title.clone();
-        div()
-            .id(("tab", index))
-            .group(group.clone())
-            .role(Role::Tab)
-            .aria_label(title.clone())
-            .aria_selected(active)
-            .h_full()
-            .max_w(px(220.))
-            .min_w(px(if index == 0 { 0. } else { 72. }))
-            .flex_shrink(1.)
-            .pl(px(12.))
-            .pr(px(if index == 0 { 12. } else { 6. }))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(13.))
-            .border_l_1()
-            .border_r_1()
-            .border_color(transparent_black())
-            .text_color(color(if active { p.fg_default } else { p.fg_muted }))
-            .map(|d| match active {
-                true => d.bg(color(p.bg_default)).border_color(color(p.border_default)),
-                false => d.hover(|s| s.bg(color(p.control_transparent_bg_hover))),
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.show(index, window, cx);
-                }),
-            )
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(index, window, cx)))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .child(octicon(icon, tint))
-            .child(div().flex_1().min_w_0().truncate().child(title))
-            .when(index > 0, |d| {
-                d.child(
-                    div()
-                        .id("close")
-                        .role(Role::Button)
-                        .aria_label("Close tab")
-                        .size(px(20.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .when(!active, |d| d.invisible().group_hover(group, |s| s.visible()))
-                        .hover(|s| s.bg(color(p.control_transparent_bg_active)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, window, cx| this.close(index, window, cx)))
-                        .child(octicon(Octicon::X, p.fg_muted).size(px(12.))),
-                )
-            })
-    }
-
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = cx.palette();
-        let tabs: Vec<_> = if self.sign_in.is_some() {
-            vec![]
-        } else {
-            (0..self.tabs.len()).map(|i| self.tab(i, cx).into_any_element()).collect()
-        };
-        TitleBar::new().h(px(40.)).bg(color(p.bg_inset)).border_color(color(p.border_default)).child(
-            div().id("tabs").role(Role::TabList).h_full().flex_1().min_w_0().flex().items_center().children(tabs),
-        )
-    }
-
-    /// One line about the connection, only when there is something to say.
-    fn trouble(&self, cx: &App) -> Option<(Octicon, u32, String)> {
-        let p = cx.palette();
-        let hub = hub(cx).read(cx);
-        hub.accounts.iter().find_map(|a| {
-            let status = hub.engine.status(a.id);
-            let text = match status.health {
-                Health::Starting | Health::Fine => return None,
-                Health::Offline => {
-                    return Some((Octicon::CloudOffline, p.fg_muted, "Offline. Showing what's saved".into()));
-                }
-                Health::RateLimited { until } => {
-                    let minutes = until.saturating_sub(store::now()).div_ceil(60);
-                    format!("GitHub's hourly limit is used up. Back in {minutes} min")
-                }
-                Health::SignedOut => format!("{} is signed out. Sign in again from the account menu", a.login),
-                Health::Trouble(why) => format!("Couldn't sync: {why}"),
-            };
-            Some((Octicon::Alert, p.fg_attention, text))
-        })
-    }
-
-    fn header_link(
-        &self,
-        id: &'static str,
-        tip: &'static str,
-        route: Route,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let p = cx.palette();
-        let icon = route.icon();
-        div()
-            .id(id)
-            .role(Role::Link)
-            .aria_label(tip)
-            .size(px(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(color(p.border_default))
-            .cursor_pointer()
-            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.go(route.clone(), window, cx)))
-            .child(octicon(icon, p.fg_muted))
-    }
-
-    /// The back and forward buttons, once there is somewhere to go.
-    fn steps(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let tab = &self.tabs[self.active];
-        let (back, forward) = (tab.back.is_empty(), tab.forward.is_empty());
-        let button =
-            |id, icon, tip, off: bool| ui::Button::new(id).ghost().small().icon(icon).tooltip(tip).disabled(off);
-        (!back || !forward).then(|| {
-            div()
-                .flex()
-                .child(
-                    button("back", Octicon::ArrowLeft, "Back", back)
-                        .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))),
-                )
-                .child(
-                    button("forward", Octicon::ArrowRight, "Forward", forward)
-                        .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx))),
-                )
-        })
-    }
-
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = cx.palette();
-        let hub_ref = hub(cx).read(cx);
-        let scope = hub_ref.scope;
-        let accounts = hub_ref.accounts.clone();
-        let main = hub_ref.main_account().cloned();
-        let title = self.tabs[self.active].page.as_ref().map(|page| page.heading(cx)).unwrap_or_default();
-        let view = cx.entity();
-        let picture = match &main {
-            Some(a) => avatar(a.id, &a.avatar_url, 28., cx),
-            None => div().size(px(28.)).into_any_element(),
-        };
-        let name = main.as_ref().map(|a| a.login.clone()).unwrap_or_default();
-        div()
-            .h(px(56.))
-            .flex_none()
-            .px(px(16.))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .bg(color(p.bg_default))
-            .border_b_1()
-            .border_color(color(p.border_default))
-            .children(self.steps(cx))
-            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-            .children(self.trouble(cx).map(|(icon, tint, text)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(color(p.fg_muted))
-                    .child(octicon(icon, tint))
-                    .child(text)
-            }))
-            .children(hub(cx).read(cx).update().map(|version| {
-                ui::Button::new("update")
-                    .small()
-                    .icon(Octicon::Download)
-                    .label(format!("Oxel {version} is out"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.go(Route::Releases(views::updates::HOME.into()), window, cx);
-                    }))
-            }))
-            .child(
-                div()
-                    .id("search")
-                    .role(Role::Button)
-                    .aria_label("Search or jump to")
-                    .w(px(260.))
-                    .h(px(32.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(color(p.border_default))
-                    .text_size(px(13.))
-                    .text_color(color(p.fg_muted))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(color(p.border_emphasis)))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)))
-                    .child(octicon(Octicon::Search, p.fg_muted))
-                    .child(div().flex_1().child("Search or jump to"))
-                    .child(div().text_size(px(12.)).child("⌘K")),
-            )
-            .child(self.header_link("clones", "Local repositories", Route::Clones, cx))
-            .child(self.header_link("pulls", "My pull requests", Route::Pulls(views::MY_PULLS.into()), cx))
-            .child(self.header_link("issues", "Issues assigned to me", Route::Issues(views::MY_ISSUES.into()), cx))
-            .child(
-                ui::Button::new("account")
-                    .accessibility_label(format!("Account: {name}"))
-                    .ghost()
-                    .size(px(32.))
-                    .p_0()
-                    .rounded(px(999.))
-                    .child(picture)
-                    .dropdown_menu(move |menu, _, _| {
-                        let mut menu = menu.min_w(px(240.));
-                        if accounts.len() > 1 {
-                            menu = menu.item(
-                                PopupMenuItem::new("All accounts")
-                                    .checked(scope.is_none())
-                                    .on_click(|_, _, cx| set_scope(None, cx)),
-                            );
-                        }
-                        for a in &accounts {
-                            let id = a.id;
-                            menu = menu.item(
-                                PopupMenuItem::new(a.login.clone())
-                                    .checked(scope == Some(id) || accounts.len() == 1)
-                                    .on_click(move |_, _, cx| set_scope(Some(id), cx)),
-                            );
-                        }
-                        let add = view.clone();
-                        menu =
-                            menu.separator().item(PopupMenuItem::new("Add account…").icon(Octicon::Plus).on_click(
-                                move |_, window, cx| add.update(cx, |this, cx| this.start_sign_in(window, cx)),
-                            ));
-                        for a in &accounts {
-                            let (id, login) = (a.id, a.login.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("Sign out of {login}…"))
-                                    .icon(Octicon::SignOut)
-                                    .on_click(move |_, window, cx| confirm_sign_out(id, &login, window, cx)),
-                            );
-                        }
-                        menu
-                    }),
-            )
+/// A click stays in the tab, unless one of the two pages has a tab of its own. An empty tab
+/// becomes whatever is opened from it.
+fn how_to_get(how: How, from: &Route, to: &Route) -> How {
+    let apart = has_own_tab(from) || (has_own_tab(to) && *from != Route::Home);
+    match how {
+        How::Here if apart => How::Tab,
+        How::Replace if has_own_tab(from) => How::Tab,
+        how => how,
     }
 }
 
@@ -835,29 +675,6 @@ fn route_url(route: &Route, cx: &App) -> String {
         return format!("https://github.com/{repo}");
     }
     route.url()
-}
-
-fn set_scope(scope: Option<u64>, cx: &mut App) {
-    hub(cx).clone().update(cx, |hub, cx| {
-        hub.scope = scope;
-        cx.emit(Change::Accounts);
-    });
-}
-
-fn confirm_sign_out(account: u64, login: &str, window: &mut Window, cx: &mut App) {
-    use ui::WindowExt;
-    let title = format!("Sign out of {login}?");
-    window.open_alert_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title(title.clone())
-            .description("This deletes everything Oxel saved for this account on this Mac. Nothing changes on GitHub.")
-            .show_cancel(true)
-            .ok_text("Sign out")
-            .on_ok(move |_, _, cx| {
-                hub(cx).read(cx).engine.clone().sign_out(account);
-                true
-            })
-    });
 }
 
 impl Render for Workspace {
@@ -887,14 +704,21 @@ impl Render for Workspace {
                     ))
                 })
                 .into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(self.header(cx))
-                .child(div().flex_1().min_h_0().children(self.tabs[self.active].page.as_ref().map(|page| page.view())))
-                .into_any_element(),
+            None => {
+                let page = self.tabs[self.active].page.as_ref().map(|page| page.view());
+                div().size_full().children(page).into_any_element()
+            }
         };
+        let signing_in = self.sign_in.is_some();
+        // Everything above the page is one surface, down to the only line there is.
+        let top =
+            div().flex_none().w_full().flex().flex_col().child(self.title_bar(window, cx)).when(!signing_in, |d| {
+                d.bg(color(p.bg_inset))
+                    .border_b_1()
+                    .border_color(color(p.border_default))
+                    .child(self.header(window, cx))
+                    .children(page_nav(&self.tabs[self.active].place, cx))
+            });
         div()
             .size_full()
             .flex()
@@ -913,13 +737,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(this.tabs.len() - 1, window, cx)))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.step(false, window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.step(true, window, cx)))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleMenu, window, cx| this.toggle_menu(window, cx)))
+            .on_action(cx.listener(|this, _: &GoHome, window, cx| this.go(Route::Home, false, window, cx)))
             .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.show(0, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| {
                 if let Some(place) = this.closed.pop() {
-                    this.open(place, false, window, cx);
+                    this.insert(this.active + 1, place);
+                    this.show(this.active + 1, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, false, window, cx)))
             .on_action(cx.listener(|this, _: &AddAccount, window, cx| this.start_sign_in(window, cx)))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
@@ -929,8 +757,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenInBrowser, _, cx| {
                 cx.open_url(&route_url(&this.tabs[this.active].place.route, cx));
             }))
-            .child(self.title_bar(cx))
-            .child(image_cache(self.images.clone()).flex_1().min_h_0().w_full().child(content))
+            .child(
+                image_cache(self.images.clone())
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(top)
+                    .child(div().flex_1().min_h_0().w_full().child(content))
+                    .children(self.menu.clone().map(|menu| deferred(menu).with_priority(1))),
+            )
             .children(self.palette.clone().map(|palette| {
                 deferred(
                     div()
@@ -951,6 +788,18 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn a_click_stays_in_the_tab_like_in_a_browser() {
+        let repo = Route::Repo("acme/rocket".into());
+        let pull = Route::Pull { repo: "acme/rocket".into(), number: 1 };
+        assert_eq!(how_to_get(How::Here, &repo, &pull), How::Here);
+        assert_eq!(how_to_get(How::Background, &repo, &pull), How::Background);
+        // The inbox stays open behind what is opened from it.
+        assert_eq!(how_to_get(How::Here, &Route::Inbox, &pull), How::Tab);
+        assert_eq!(how_to_get(How::Here, &pull, &Route::Settings), How::Tab);
+        assert_eq!(how_to_get(How::Here, &Route::Home, &Route::Settings), How::Here);
+    }
 
     #[test]
     fn an_unknown_page_costs_only_its_own_tab() {

@@ -11,7 +11,7 @@ use ui::{
     octicon, time,
 };
 
-use super::{Refresh, RepoTab, max_age_for, repo_header, short_sha, state_box};
+use super::{Refresh, max_age_for, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
     bits::{hstack, vstack},
@@ -392,7 +392,6 @@ impl Render for BlamePage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Code, cx))
             .child(
                 hstack(8.)
                     .flex_none()

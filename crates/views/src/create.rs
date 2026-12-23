@@ -16,7 +16,7 @@ use ui::{
 };
 
 use crate::{
-    Page, Route, avatar,
+    How, Page, Route, avatar,
     bits::{counter, hstack, icon_button, label_chip, person, strong, tag, vstack},
     editor::{EditorEvent, MarkdownEditor},
     hub,
@@ -315,7 +315,7 @@ impl NewIssuePage {
             } else {
                 let route = Route::Issue { repo: created.repo, number: created.number };
                 let account = self.account;
-                hub_ent.update(cx, |h, cx| h.open_replace(account, route, cx));
+                hub_ent.update(cx, |h, cx| h.open_as(How::Replace, account, route, cx));
             }
             return;
         }
@@ -1115,7 +1115,7 @@ impl NewPullPage {
             }
             let route = Route::Pull { repo: created.repo, number: created.number };
             let account = self.account;
-            hub_ent.update(cx, |h, cx| h.open_replace(account, route, cx));
+            hub_ent.update(cx, |h, cx| h.open_as(How::Replace, account, route, cx));
             return;
         }
         if let Ok(entries) = store.outbox(Some(self.account))

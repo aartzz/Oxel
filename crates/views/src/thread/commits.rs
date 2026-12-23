@@ -8,7 +8,7 @@ use ui::{ActiveLook, color, time};
 use super::{ThreadPage, model::short};
 use crate::{
     avatar,
-    bits::{hstack, strong},
+    bits::{author, hstack},
     hub, open_link,
 };
 
@@ -53,7 +53,7 @@ impl ThreadPage {
                                 .text_size(px(12.))
                                 .text_color(color(p.fg_muted))
                                 .child(avatar(account, &picture, 16., cx))
-                                .child(strong(who))
+                                .child(author(account, commit.author.as_ref(), &who))
                                 .child(format!("committed {when}")),
                         ),
                 )

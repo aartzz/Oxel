@@ -7,10 +7,20 @@ use views::{Route, hub};
 
 use crate::workspace::*;
 
+/// What to create in a repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CreateKind {
+pub enum CreateKind {
     Issue,
     Pull,
+}
+
+impl CreateKind {
+    pub fn route(self, repo: String) -> Route {
+        match self {
+            Self::Issue => Route::NewIssue(repo),
+            Self::Pull => Route::NewPull { repo, range: String::new() },
+        }
+    }
 }
 
 /// What picking a row does.
@@ -40,6 +50,8 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
     vec![
         ("New issue…", Octicon::IssueOpened, Pick::ChooseRepo(CreateKind::Issue)),
         ("New pull request…", Octicon::GitPullRequest, Pick::ChooseRepo(CreateKind::Pull)),
+        ("New tab", Octicon::Plus, Pick::Run(Box::new(NewTab))),
+        ("Go home", Octicon::Home, Pick::Run(Box::new(GoHome))),
         ("Go to inbox", Octicon::Inbox, Pick::Run(Box::new(GoToInbox))),
         ("My pull requests", Octicon::GitPullRequest, Pick::Go(Route::Pulls(views::MY_PULLS.into()))),
         (
@@ -91,6 +103,13 @@ impl Palette {
         this
     }
 
+    /// Only asks for a repository, to create something in it.
+    pub fn choosing(kind: CreateKind, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self { creating: Some(kind), ..Self::new(window, cx) };
+        this.search("", cx);
+        this
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.state.clone().update(cx, |state, cx| state.focus(window, cx));
     }
@@ -104,10 +123,7 @@ impl Palette {
         let mut groups = vec![];
 
         if let Some(kind) = self.creating {
-            let route_for = |repo: String| match kind {
-                CreateKind::Issue => Route::NewIssue(repo),
-                CreateKind::Pull => Route::NewPull { repo, range: String::new() },
-            };
+            let route_for = |repo: String| kind.route(repo);
             let icon = match kind {
                 CreateKind::Issue => Octicon::IssueOpened,
                 CreateKind::Pull => Octicon::GitPullRequest,
@@ -221,6 +237,11 @@ impl Palette {
                 (Octicon::IssueOpened, issues, Route::Issues(rest)),
                 (Octicon::Code, code, Route::CodeSearch { repo: None, query: text.into() }),
             ];
+            // One word can be someone's name.
+            let login = text.trim_start_matches('@');
+            if !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                rows.push((Octicon::Person, format!("Profile of “{login}”"), Route::profile(login)));
+            }
             let has = |word: &str| words.iter().any(|w| w == word);
             rows.retain(|(.., route)| match route {
                 Route::Pulls(_) => !has("is:issue"),

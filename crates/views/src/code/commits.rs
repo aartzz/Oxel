@@ -8,10 +8,10 @@ use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{ActiveLook, Button, Disableable, Octicon, Scrollbar, Sizable, Tooltip, color, octicon, time};
 
-use super::{FRESH, Next, Open, Previous, Refresh, RepoTab, max_age_for, repo_header, short_sha, state_box};
+use super::{FRESH, Next, Open, Previous, Refresh, max_age_for, page_heading, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{hstack, row_height, strong, tag, vstack},
+    bits::{author, hstack, row_height, tag, vstack},
     hub,
 };
 
@@ -251,7 +251,7 @@ impl CommitsPage {
                                             .text_size(px(12.))
                                             .text_color(color(p.fg_muted))
                                             .child(avatar(self.account, &pic, 16., cx))
-                                            .child(strong(who))
+                                            .child(author(self.account, c.author.as_ref(), &who))
                                             .child(format!("committed {when}")),
                                     ),
                             )
@@ -355,10 +355,10 @@ impl Render for CommitsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let subtitle = match (self.rev.is_empty(), self.path.is_empty()) {
-            (true, true) => "Default branch".into(),
-            (false, true) => format!("Branch {}", self.rev),
-            (true, false) => format!("History for {}", self.path),
-            (false, false) => format!("History for {} on {}", self.path, self.rev),
+            (true, true) => "on the default branch".to_string(),
+            (false, true) => format!("on {}", self.rev),
+            (true, false) => format!("of {}", self.path),
+            (false, false) => format!("of {} on {}", self.path, self.rev),
         };
 
         let body: AnyElement = if self.commits.is_empty() {
@@ -404,18 +404,7 @@ impl Render for CommitsPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Commits, cx))
-            .child(
-                hstack(8.)
-                    .flex_none()
-                    .px(px(20.))
-                    .py(px(8.))
-                    .border_b_1()
-                    .border_color(color(p.border_muted))
-                    .text_size(px(12.))
-                    .text_color(color(p.fg_muted))
-                    .child(subtitle),
-            )
+            .child(page_heading("Commits", subtitle, 980., cx))
             .child(body)
     }
 }

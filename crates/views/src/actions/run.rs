@@ -26,9 +26,9 @@ use super::{
     Find, Leave, Next, Previous, Refresh, later, log_view::LogView, look, refusals, refused, runs::cause, seconds,
 };
 use crate::{
-    Page, Route, avatar,
-    bits::{counter, hstack, icon_button, strong, vstack},
-    code::{FRESH, RepoTab, format_bytes, repo_header, short_sha, state_box},
+    Page, Route,
+    bits::{counter, hstack, icon_button, person, strong, vstack},
+    code::{FRESH, format_bytes, short_sha, state_box},
     hub,
 };
 
@@ -638,8 +638,7 @@ impl RunPage {
                     )))
                     .child(
                         hstack(8.)
-                            .children(who.map(|u| avatar(self.account, &u.avatar_url, 20., cx)))
-                            .children(who.map(|u| strong(u.login.clone())))
+                            .children(who.map(|u| person(self.account, u, cx)))
                             .children(pull)
                             .child(
                                 hstack(4.)
@@ -1026,8 +1025,7 @@ impl Render for RunPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &Leave, window, cx| this.focus.clone().focus(window, cx)))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Actions, cx));
+            .on_action(cx.listener(|this, _: &Leave, window, cx| this.focus.clone().focus(window, cx)));
         let Some(run) = self.run.clone() else {
             let key = wants::run(&self.repo, self.id, self.attempt).key();
             let state = hub(cx).read(cx).engine.page_state(self.account, &key);

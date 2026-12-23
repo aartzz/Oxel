@@ -1,0 +1,330 @@
+//! The tabs, on the level of the window's own buttons. They are part of the same surface as
+//! the header below: no boxes and no lines, only a soft highlight behind the open one.
+
+use std::time::Duration;
+
+use gpui_kit::{component::TitleBar, prelude::*, *};
+use ui::{ActiveLook, ContextMenuExt, Octicon, PopupMenuItem, Tooltip, color, octicon};
+use views::{Route, avatar, hub, picture};
+
+use super::{NewTab, ReopenTab, Workspace, route_url};
+
+pub const HEIGHT: f32 = 44.;
+const PILL: f32 = 30.;
+
+/// A tab on its way to another place in the row. Nothing follows the pointer: the tab itself
+/// moves along as the others give way.
+#[derive(Clone, Copy)]
+struct Dragged(u64);
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// Whether the tabs have so little room that a piece of a title says nothing. Then only the open
+/// one keeps its title, and the others are their icons.
+fn crowded(room: f32, tabs: usize) -> bool {
+    tabs > 1 && room / (tabs as f32) < 84.
+}
+
+/// Which way a tab under the pointer has to give way, if it has to. Only once the pointer is
+/// past its middle, or two tabs of different widths would keep swapping.
+fn gives_way(dragged: usize, over: usize, x: f32, middle: f32) -> bool {
+    (dragged < over && x > middle) || (dragged > over && x < middle)
+}
+
+impl Workspace {
+    /// A small button in the row of tabs.
+    fn small_button(&self, id: &'static str, icon: Octicon, tip: &'static str, off: bool, cx: &App) -> Stateful<Div> {
+        let p = cx.palette();
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(tip)
+            .size(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            // Or the window would move with the pointer.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .map(|d| match off {
+                true => d.opacity(0.4),
+                false => d
+                    .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                    .active(|s| s.bg(color(p.control_transparent_bg_active)))
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)),
+            })
+            .child(octicon(icon, p.fg_muted))
+    }
+
+    fn tab(&self, index: usize, crowded: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let tab = &self.tabs[index];
+        let (id, active, pinned) = (tab.id, index == self.active, index == 0);
+        let bare = crowded && !active && !pinned;
+        let (least, shrink) = match (pinned || bare, crowded) {
+            (true, _) => (if bare { 36. } else { 32. }, 0.),
+            (_, true) => (150., 0.),
+            _ => (48., 1.),
+        };
+        let page = tab.page.as_ref();
+        let title = page.map_or_else(|| tab.place.route.title().into(), |page| page.title(cx));
+        let (icon, tint) = page.map_or((tab.place.route.icon(), p.fg_muted), |page| page.icon(cx));
+        let count = page.map_or(0, |page| page.count(cx));
+        // A repository or person is found faster by its picture.
+        let face = page.and_then(|page| page.picture(cx)).filter(|(_, url, _)| !url.is_empty());
+        let face = face.map(|(account, url, square)| match square {
+            true => picture(account, &url, 16., 4., cx),
+            false => avatar(account, &url, 16., cx),
+        });
+        let group = SharedString::from(format!("tab-{id}"));
+        let says: SharedString = match count {
+            0 => title.clone(),
+            n => format!("{title}, {n} unread").into(),
+        };
+        let tip = says.clone();
+        let close = div()
+            .id("close")
+            .role(Role::Button)
+            .aria_label("Close tab")
+            .absolute()
+            .right(px(5.))
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .when(!active, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+            .hover(|s| s.bg(color(p.control_transparent_bg_active)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)))
+            .child(octicon(Octicon::X, p.fg_muted).size(px(12.)));
+        let url = route_url(&tab.place.route, cx);
+        let (many, last) = (self.tabs.len() > 2, index + 1 == self.tabs.len());
+        let view = cx.weak_entity();
+        let pill = div()
+            .id(("tab", id as usize))
+            .group(group)
+            .role(Role::Tab)
+            .aria_label(says)
+            .aria_selected(active)
+            .relative()
+            .h(px(PILL))
+            .flex_shrink(shrink)
+            .min_w(px(least))
+            .max_w(px(240.))
+            .px(px(if pinned { 9. } else { 10. }))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .overflow_hidden()
+            .rounded(px(8.))
+            .text_size(px(13.))
+            .text_color(color(if active { p.fg_default } else { p.fg_muted }))
+            .when(!active, |d| d.hover(|s| s.bg(color(p.control_transparent_bg_hover)).text_color(color(p.fg_default))))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(index) = this.index_of(id) {
+                        this.show(index, window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(face.unwrap_or_else(|| octicon(icon, tint).into_any_element()))
+            .when(pinned && count > 0, |d| {
+                let count = if count > 99 { "99+".to_string() } else { count.to_string() };
+                d.child(div().flex_none().font_weight(FontWeight::MEDIUM).child(count))
+            })
+            .when(!pinned && !bare, |d| {
+                d.child(div().flex_1().min_w_0().truncate().pr(px(18.)).child(title)).child(close)
+            })
+            .when(!pinned, |d| {
+                d.on_drag(Dragged(id), |dragged, _, _, cx| cx.new(|_| *dragged)).on_drag_move(cx.listener(
+                    move |this, e: &DragMoveEvent<Dragged>, _, cx| {
+                        let (from, over) = (this.index_of(e.drag(cx).0), this.index_of(id));
+                        let (Some(from), Some(over)) = (from, over) else { return };
+                        let x = f32::from(e.event.position.x);
+                        let middle = f32::from(e.bounds.center().x);
+                        if e.bounds.contains(&e.event.position) && gives_way(from, over, x, middle) {
+                            this.reorder(from, over, cx);
+                        }
+                    },
+                ))
+            })
+            .context_menu(move |menu, _, _| {
+                let entry = |label: &'static str, icon, does: fn(&mut Self, u64, &mut Window, &mut Context<Self>)| {
+                    let view = view.clone();
+                    PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| does(this, id, window, cx));
+                    })
+                };
+                let (link, page) = (url.clone(), url.clone());
+                let mut menu = menu
+                    .item(entry("New tab", Octicon::Plus, |this, _, window, cx| this.new_tab(window, cx)))
+                    .when(!pinned, |menu| menu.item(entry("Duplicate tab", Octicon::Copy, Self::duplicate)))
+                    .separator()
+                    .item(PopupMenuItem::new("Copy link").icon(Octicon::Link).on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                    }))
+                    .item(
+                        PopupMenuItem::new("Open in browser")
+                            .icon(Octicon::LinkExternal)
+                            .on_click(move |_, _, cx| cx.open_url(&page)),
+                    )
+                    .separator();
+                if !pinned {
+                    menu = menu.item(entry("Close tab", Octicon::X, Self::close_tab));
+                }
+                if many {
+                    menu = menu.item(entry("Close other tabs", Octicon::X, Self::close_others));
+                }
+                if !last {
+                    menu = menu.item(entry("Close tabs to the right", Octicon::X, Self::close_right));
+                }
+                menu.item(PopupMenuItem::new("Reopen closed tab").icon(Octicon::History).action(Box::new(ReopenTab)))
+            });
+        // The highlight fades in, so changing tabs is a change of light and not of furniture.
+        let lit = color(p.fg_default).opacity(if p.dark { 0.13 } else { 0.09 });
+        let behind = active.then(|| {
+            div().absolute().inset_0().rounded(px(8.)).with_animation(
+                ("lit", id as usize),
+                Animation::new(Duration::from_millis(140)),
+                move |d, t| d.bg(lit.opacity(t)),
+            )
+        });
+        div()
+            .relative()
+            .flex_shrink(shrink)
+            .min_w(px(least))
+            .max_w(px(240.))
+            .children(behind)
+            .child(pill)
+            .into_any_element()
+    }
+
+    pub(super) fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let here = &self.tabs[self.active];
+        let (back, forward) = (here.back.is_empty(), here.forward.is_empty());
+        // The title bar would grow with the tabs instead of making them narrower.
+        let taken = px(80.) + if window.is_fullscreen() { px(12.) } else { px(0.) };
+        let row = div()
+            .h_full()
+            .w(window.viewport_size().width - taken)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .pr(px(8.));
+        // Nothing but the window's buttons while signing in.
+        let row = if self.sign_in.is_some() {
+            row
+        } else {
+            // What the arrows, the inbox and the plus leave.
+            let room = f32::from(window.viewport_size().width - taken) - 170.;
+            let tight = crowded(room, self.tabs.len() - 1);
+            let tabs: Vec<_> = (0..self.tabs.len()).map(|i| self.tab(i, tight, cx)).collect();
+            row.child(
+                self.small_button("back", Octicon::ChevronLeft, "Back", back, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))),
+            )
+            .child(
+                self.small_button("forward", Octicon::ChevronRight, "Forward", forward, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx))),
+            )
+            .child(
+                div()
+                    .id("tabs")
+                    .role(Role::TabList)
+                    .min_w_0()
+                    .pl(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .overflow_x_scroll()
+                    .track_scroll(&self.strip)
+                    .children(tabs),
+            )
+            .child(
+                self.small_button("new-tab", Octicon::Plus, "New tab", false, cx)
+                    .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(NewTab), cx))),
+            )
+        };
+        TitleBar::new().h(px(HEIGHT)).bg(transparent_black()).border_color(transparent_black()).child(row)
+    }
+
+    // What the menu of a tab does
+
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    fn close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.index_of(id) {
+            self.close(index, window, cx);
+        }
+    }
+
+    fn close_others(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        for index in (1..self.tabs.len()).rev().filter(|&i| self.tabs[i].id != id).collect::<Vec<_>>() {
+            self.close(index, window, cx);
+        }
+        self.show(self.index_of(id).unwrap_or(0), window, cx);
+    }
+
+    fn close_right(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return };
+        while self.tabs.len() > index + 1 {
+            self.close(self.tabs.len() - 1, window, cx);
+        }
+    }
+
+    fn duplicate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return };
+        let place = self.tabs[index].place.clone();
+        self.insert(index + 1, place);
+        self.show(index + 1, window, cx);
+    }
+
+    fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let open = self.tabs[self.active].id;
+        // The inbox keeps its place.
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to.max(1), tab);
+        self.active = self.index_of(open).unwrap_or(0);
+        self.save(cx);
+        cx.notify();
+    }
+
+    pub(super) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let account = hub(cx).read(cx).main_account().map_or(0, |a| a.id);
+        self.insert(self.tabs.len(), views::Place { account, route: Route::Home });
+        self.show(self.tabs.len() - 1, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn titles_go_when_there_is_no_room_for_them() {
+        assert!(!crowded(950., 1) && !crowded(950., 8) && crowded(950., 14));
+        assert!(!crowded(40., 1), "the only tab always has its title");
+    }
+
+    #[test]
+    fn a_tab_gives_way_only_past_its_middle() {
+        assert!(gives_way(1, 2, 160., 150.) && !gives_way(1, 2, 140., 150.));
+        assert!(gives_way(3, 2, 140., 150.) && !gives_way(3, 2, 160., 150.));
+        assert!(!gives_way(2, 2, 160., 150.));
+    }
+}

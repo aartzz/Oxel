@@ -15,10 +15,10 @@ use ui::{
     keep_selection, octicon, time,
 };
 
-use super::{FRESH, Leave, Refresh, RepoTab, format_bytes, repo_header, short_sha, state_box};
+use super::{FRESH, Leave, Refresh, format_bytes, page_heading, releases_or_tags, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{hstack, strong, tag, vstack},
+    bits::{hstack, login, tag, vstack},
     content::{Draw, Fold, OnFold, PART, text_between},
     hub,
 };
@@ -377,7 +377,7 @@ impl Render for BranchesPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Branches, cx))
+            .child(page_heading("Branches", "", 1020., cx))
             .child(body)
     }
 }
@@ -601,7 +601,7 @@ impl Render for TagsPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Tags, cx))
+            .child(releases_or_tags(self.account, &self.repo, true))
             .child(body)
     }
 }
@@ -742,7 +742,7 @@ impl ReleasesPage {
                             .text_size(px(12.))
                             .text_color(color(p.fg_muted))
                             .child(avatar(account, &pic, 18., cx))
-                            .when(!who.is_empty(), |d| d.child(strong(who)))
+                            .when(!who.is_empty(), |d| d.child(login(account, &who)))
                             .child(format!("released {}", time::ago(when, now)))
                             .child("·")
                             .child(
@@ -943,7 +943,7 @@ impl Render for ReleasesPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Releases, cx))
+            .child(releases_or_tags(self.account, &self.repo, false))
             .child(body)
     }
 }

@@ -8,7 +8,14 @@ use ui::Octicon;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Route {
+    /// What a new tab shows: repositories, and what waits for the user.
+    Home,
     Inbox,
+    /// A person or an organization.
+    Profile {
+        login: String,
+        tab: ProfileTab,
+    },
     /// GitHub search text, such as `is:open author:@me`.
     Pulls(String),
     Issues(String),
@@ -86,6 +93,46 @@ pub enum Route {
     Settings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ProfileTab {
+    #[default]
+    Overview,
+    Repositories,
+    Stars,
+    Followers,
+    Following,
+    /// The members of an organization.
+    People,
+}
+
+impl ProfileTab {
+    /// As the address has it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Overview => "",
+            Self::Repositories => "repositories",
+            Self::Stars => "stars",
+            Self::Followers => "followers",
+            Self::Following => "following",
+            Self::People => "people",
+        }
+    }
+
+    fn from_name(name: &str) -> Self {
+        let all = [Self::Repositories, Self::Stars, Self::Followers, Self::Following, Self::People];
+        all.into_iter().find(|t| t.name() == name).unwrap_or_default()
+    }
+}
+
+/// The part of a repository a page belongs to: what is underlined below the header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Code,
+    Issues,
+    Pulls,
+    Actions,
+}
+
 /// First path segments reserved by github.com (not repository owners).
 const RESERVED_OWNERS: &[&str] = &[
     "settings",
@@ -113,10 +160,48 @@ const RESERVED_OWNERS: &[&str] = &[
     "security",
     "site",
     "contact",
+    "account",
+    "codespaces",
+    "copilot",
+    "customer-terms",
+    "dashboard",
+    "discussions",
+    "events",
+    "home",
+    "join",
+    "logout",
+    "models",
+    "partners",
+    "projects",
+    "readme",
+    "repos",
+    "resources",
+    "signup",
+    "solutions",
+    "team",
+    "watching",
 ];
 
 fn is_reserved_owner(owner: &str) -> bool {
     RESERVED_OWNERS.iter().any(|r| r.eq_ignore_ascii_case(owner))
+}
+
+/// Returns the repository if `query` contains exactly one unique `repo:owner/name` qualifier.
+pub fn single_repo(query: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for token in query.split_whitespace() {
+        let Some(rest) = token.strip_prefix("repo:").or_else(|| token.strip_prefix("REPO:")) else { continue };
+        let trimmed = rest.trim_matches('"');
+        if trimmed.split('/').count() != 2 || trimmed.starts_with('/') || trimmed.ends_with('/') {
+            return None;
+        }
+        match &found {
+            None => found = Some(trimmed.to_string()),
+            Some(prev) if prev.eq_ignore_ascii_case(trimmed) => {}
+            Some(_) => return None,
+        }
+    }
+    found
 }
 
 /// A page as seen by one account.
@@ -183,7 +268,13 @@ impl Route {
     pub fn url(&self) -> String {
         let at = "https://github.com";
         match self {
+            Self::Home => at.into(),
             Self::Inbox => format!("{at}/notifications"),
+            Self::Profile { login, tab } => match tab {
+                ProfileTab::Overview => format!("{at}/{login}"),
+                ProfileTab::People => format!("{at}/orgs/{login}/people"),
+                tab => format!("{at}/{login}?tab={}", tab.name()),
+            },
             Self::Pulls(q) => format!("{at}/pulls?q={}", encode(q)),
             Self::Issues(q) => format!("{at}/issues?q={}", encode(q)),
             Self::Pull { repo, number } => format!("{at}/{repo}/pull/{number}"),
@@ -242,21 +333,31 @@ impl Route {
         }
     }
 
-    /// The repository this page browses. Issues and pull requests are places of their own.
-    pub fn browses(&self) -> Option<&str> {
-        match self {
-            Self::Repo(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => Some(repo),
+    /// The repository this page is in, and where in it.
+    pub fn section(&self) -> Option<(String, Section)> {
+        let (repo, section) = match self {
+            Self::Pull { repo, .. } | Self::NewPull { repo, .. } => (repo.clone(), Section::Pulls),
+            Self::Issue { repo, .. } | Self::NewIssue(repo) => (repo.clone(), Section::Issues),
+            Self::Pulls(query) => (single_repo(query)?, Section::Pulls),
+            Self::Issues(query) => (single_repo(query)?, Section::Issues),
+            Self::Actions { repo, .. } | Self::Run { repo, .. } => (repo.clone(), Section::Actions),
+            Self::Repo(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
+                (repo.clone(), Section::Code)
+            }
             Self::Code { repo, .. }
             | Self::Lines { repo, .. }
             | Self::Blame { repo, .. }
             | Self::Commits { repo, .. }
             | Self::Commit { repo, .. }
-            | Self::Actions { repo, .. }
-            | Self::Run { repo, .. }
-            | Self::Compare { repo, .. } => Some(repo),
-            Self::CodeSearch { repo, .. } => repo.as_deref(),
-            _ => None,
-        }
+            | Self::Compare { repo, .. } => (repo.clone(), Section::Code),
+            Self::CodeSearch { repo, .. } => (repo.clone()?, Section::Code),
+            _ => return None,
+        };
+        Some((repo, section))
+    }
+
+    pub fn profile(login: impl Into<String>) -> Self {
+        Self::Profile { login: login.into(), tab: ProfileTab::Overview }
     }
 
     /// The page for a github.com address, if Oxel can show it.
@@ -274,13 +375,23 @@ impl Route {
         let expand = param("expand").as_deref() == Some("1");
         let parts: Vec<_> = path.split('/').filter(|p| !p.is_empty()).collect();
         match parts[..] {
+            [] | ["dashboard"] => Some(Self::Home),
             ["notifications"] => Some(Self::Inbox),
+            ["orgs", login] => Some(Self::profile(login)),
+            ["orgs", login, tab @ ("repositories" | "people")] => {
+                Some(Self::Profile { login: login.into(), tab: ProfileTab::from_name(tab) })
+            }
             ["pulls"] => Some(Self::Pulls(q.unwrap_or(MY_PULLS.into()))),
             ["issues"] => Some(Self::Issues(q.unwrap_or(MY_ISSUES.into()))),
             ["search"] if kind_param.as_deref() == Some("code") => {
                 Some(Self::CodeSearch { repo: None, query: q.unwrap_or_default() })
             }
             [owner, ..] if is_reserved_owner(owner) => None,
+            // Apps have a page of another kind.
+            [login] if !login.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') => {
+                let tab = param("tab").map_or(ProfileTab::Overview, |t| ProfileTab::from_name(&t));
+                Some(Self::Profile { login: login.into(), tab })
+            }
             [owner, repo] => Some(Self::Repo(format!("{owner}/{repo}"))),
             [owner, repo, "pull", number, ..] => {
                 Some(Self::Pull { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
@@ -349,6 +460,8 @@ impl Route {
 
     pub fn icon(&self) -> Octicon {
         match self {
+            Self::Home => Octicon::Home,
+            Self::Profile { .. } => Octicon::Person,
             Self::Inbox => Octicon::Inbox,
             Self::Pulls(_) | Self::Pull { .. } | Self::NewPull { .. } => Octicon::GitPullRequest,
             Self::Issues(_) | Self::Issue { .. } | Self::NewIssue(_) => Octicon::IssueOpened,
@@ -372,10 +485,16 @@ impl Route {
         fn short_repo(repo: &str) -> &str {
             repo.split('/').next_back().unwrap_or(repo)
         }
+        let list = |what: &str, query: &str| match single_repo(query) {
+            Some(repo) => format!("{what} · {}", short_repo(&repo)),
+            None => what.into(),
+        };
         match self {
+            Self::Home => "Home".into(),
+            Self::Profile { login, .. } => login.clone(),
             Self::Inbox => "Inbox".into(),
-            Self::Pulls(_) => "Pull requests".into(),
-            Self::Issues(_) => "Issues".into(),
+            Self::Pulls(query) => list("Pull requests", query),
+            Self::Issues(query) => list("Issues", query),
             Self::Settings => "Settings".into(),
             Self::Pull { repo, number } | Self::Issue { repo, number } => {
                 format!("{} #{number}", short_repo(repo))
@@ -429,6 +548,11 @@ mod tests {
     fn addresses_round_trip() {
         let repo = || "rust-lang/rust".to_string();
         for route in [
+            Route::Home,
+            Route::profile("mona-dev"),
+            Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Repositories },
+            Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Followers },
+            Route::Profile { login: "acme".into(), tab: ProfileTab::People },
             Route::Inbox,
             Route::Pulls("is:open label:\"good first\" ä".into()),
             Route::Issues("a+b 100%".into()),
@@ -462,6 +586,18 @@ mod tests {
         ] {
             assert_eq!(Route::from_url(&route.url()), Some(route));
         }
+    }
+
+    #[test]
+    fn knows_where_in_a_repository_a_page_is() {
+        let at = |route: Route| route.section();
+        let rocket = || "acme/rocket".to_string();
+        assert_eq!(at(Route::Issue { repo: rocket(), number: 3 }), Some((rocket(), Section::Issues)));
+        assert_eq!(at(Route::Pulls("repo:acme/rocket is:open".into())), Some((rocket(), Section::Pulls)));
+        assert_eq!(at(Route::Tags(rocket())), Some((rocket(), Section::Code)));
+        assert_eq!(at(Route::Issues(MY_ISSUES.into())), None);
+        assert_eq!(at(Route::Issues("repo:a/b repo:c/d".into())), None);
+        assert_eq!(at(Route::profile("acme")), None);
     }
 
     #[test]
@@ -503,12 +639,18 @@ mod tests {
             Some(Route::Run { repo: "o/r".into(), id: 7, attempt: None, job: Some(9) })
         );
         assert_eq!(Route::from_url("https://github.com/o/r"), Some(Route::Repo("o/r".into())));
+        assert_eq!(Route::from_url("https://github.com/orgs/acme"), Some(Route::profile("acme")));
+        assert_eq!(Route::from_url("https://github.com/"), Some(Route::Home));
+        let stars = Route::Profile { login: "ada".into(), tab: ProfileTab::Stars };
+        assert_eq!(Route::from_url("https://github.com/ada?tab=stars&q=x"), Some(stars));
         for url in [
             "https://example.com/o/r/pull/5",
             "https://github.com.evil.io/o/r/pull/5",
             "github.com/o/r/pull/x",
             "https://github.com/settings/profile",
-            "https://github.com/orgs/acme",
+            "https://github.com/orgs/acme/teams",
+            "https://github.com/explore",
+            "https://github.com/dependabot[bot]",
             "https://github.com/marketplace/actions",
             "https://github.com/topics/rust",
             "https://github.com/explore/email",
@@ -536,5 +678,11 @@ mod tests {
         ] {
             assert_eq!(Route::from_url(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn a_list_says_whose_it_is() {
+        assert_eq!(Route::Issues("repo:acme/rocket is:open".into()).title(), "Issues · rocket");
+        assert_eq!(Route::Pulls("is:open author:@me".into()).title(), "Pull requests");
     }
 }

@@ -1,0 +1,381 @@
+//! What a new tab shows: the user's repositories, and what waits for them.
+
+use std::{collections::HashSet, rc::Rc};
+
+use github::models::{Issue, Repository, SearchPage};
+use gpui_kit::{prelude::*, *};
+use store::{Change, Item, ItemState};
+use sync::{Priority, Want, profile as wants, wants::search};
+use ui::{ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Sizable, color, octicon, time};
+
+use crate::{
+    Page, Route,
+    bits::{counter, hstack, leads_to, strong, vstack},
+    hub, picture,
+    route::{MY_ISSUES, MY_PULLS, ProfileTab},
+    search::{api_query, item_icon, repo_of},
+};
+
+gpui_kit::actions!(home, [Refresh]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-r", Refresh, Some("Home"))]);
+}
+
+/// How old a saved answer may be before it's fetched again, in seconds.
+const FRESH: u64 = 60;
+const FEW_REPOS: usize = 8;
+const ROWS: usize = 5;
+
+/// A box of pull requests or issues: a search that github.com has too.
+struct Waiting {
+    icon: Octicon,
+    title: &'static str,
+    empty: &'static str,
+    query: &'static str,
+    pulls: bool,
+}
+
+const WAITING: [Waiting; 3] = [
+    Waiting {
+        icon: Octicon::Eye,
+        title: "Waiting for your review",
+        empty: "Nobody is waiting for your review.",
+        query: "is:open review-requested:@me",
+        pulls: true,
+    },
+    Waiting {
+        icon: Octicon::GitPullRequest,
+        title: "Your pull requests",
+        empty: "You have no open pull requests.",
+        query: MY_PULLS,
+        pulls: true,
+    },
+    Waiting {
+        icon: Octicon::IssueOpened,
+        title: "Assigned to you",
+        empty: "No open issue is assigned to you.",
+        query: MY_ISSUES,
+        pulls: false,
+    },
+];
+
+impl Waiting {
+    fn want(&self) -> Want {
+        search(&api_query(self.query, self.pulls), "created", 1)
+    }
+
+    fn route(&self) -> Route {
+        if self.pulls { Route::Pulls(self.query.into()) } else { Route::Issues(self.query.into()) }
+    }
+}
+
+/// Asks the window for its search field.
+pub struct Search;
+
+impl EventEmitter<Search> for HomePage {}
+
+pub struct HomePage {
+    account: u64,
+    keys: HashSet<String>,
+    repos: Rc<Vec<Repository>>,
+    waiting: Vec<Option<Rc<SearchPage<Issue>>>>,
+    recent: Vec<Item>,
+    filter: Entity<InputState>,
+    all_repos: bool,
+    focus: FocusHandle,
+}
+
+impl HomePage {
+    pub fn new(account: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find a repository…"));
+        cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let hub = hub(cx).clone();
+        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
+            Change::Page(account, key) if *account == this.account && this.keys.contains(key) => this.reload(cx),
+            Change::Image(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        let mut this = Self {
+            account,
+            keys: WAITING.iter().map(Waiting::want).chain([wants::my_repos()]).map(|w| w.key()).collect(),
+            repos: Rc::default(),
+            waiting: vec![],
+            recent: vec![],
+            filter,
+            all_repos: false,
+            focus: cx.focus_handle(),
+        };
+        this.ask(FRESH, cx);
+        this.reload(cx);
+        this
+    }
+
+    fn ask(&self, max_age: u64, cx: &App) {
+        let engine = &hub(cx).read(cx).engine;
+        for want in WAITING.iter().map(Waiting::want).chain([wants::my_repos()]) {
+            engine.want(self.account, want, Priority::Now, max_age);
+        }
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let hub = hub(cx).read(cx);
+        self.repos = hub.my_repos(self.account).unwrap_or_default();
+        self.waiting = WAITING.iter().map(|w| hub.saved(self.account, &w.want())).collect();
+        self.recent = hub.store.find_items(self.account, "", 6).unwrap_or_default();
+        cx.notify();
+    }
+
+    fn repo_line(&self, repo: &Repository, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let link = hstack(8.).id(SharedString::from(repo.full_name.clone())).aria_label(repo.full_name.clone());
+        leads_to(link, self.account, Route::Repo(repo.full_name.clone()))
+            .px(px(8.))
+            .py(px(4.))
+            .mx(px(-8.))
+            .rounded(px(6.))
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .child(picture(self.account, &repo.owner.avatar_url, 18., 5., cx))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(repo.full_name.clone()))
+            .when(repo.private, |d| d.child(octicon(Octicon::Lock, p.fg_muted).size(px(12.))))
+            .into_any_element()
+    }
+
+    /// The column on the left, as on github.com.
+    fn side(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let words = self.filter.read(cx).value().to_lowercase();
+        let fits = |repo: &&Repository| {
+            let name = repo.full_name.to_lowercase();
+            words.split_whitespace().all(|word| name.contains(word))
+        };
+        let found: Vec<_> = self.repos.iter().filter(fits).collect();
+        let few = !self.all_repos && words.trim().is_empty();
+        let shown = if few { FEW_REPOS } else { usize::MAX };
+        let lines: Vec<_> = found.iter().take(shown).map(|repo| self.repo_line(repo, cx)).collect();
+        let more = few && found.len() > FEW_REPOS;
+        let hub = hub(cx).read(cx);
+        let loading = hub.engine.page_state(self.account, &wants::my_repos().key()).loading;
+        let nothing = match () {
+            _ if !lines.is_empty() => None,
+            _ if !words.trim().is_empty() => Some("No repository matches."),
+            _ if loading => Some("Loading…"),
+            _ => Some("No repositories yet."),
+        };
+        let login = hub.account(self.account).map(|a| a.login.clone()).unwrap_or_default();
+        let all = Route::Profile { login, tab: ProfileTab::Repositories };
+        vstack(12.)
+            .id("repositories")
+            .w(px(320.))
+            .h_full()
+            .flex_none()
+            .overflow_y_scroll()
+            .p(px(24.))
+            .border_r_1()
+            .border_color(color(p.border_muted))
+            .child(
+                hstack(8.).child(strong("Top repositories")).child(div().flex_1()).child(
+                    Button::new("new-repo")
+                        .success()
+                        .small()
+                        .icon(Octicon::Repo)
+                        .label("New")
+                        .tooltip("New repository on github.com")
+                        .on_click(|_, _, cx| cx.open_url("https://github.com/new")),
+                ),
+            )
+            .child(Input::new(&self.filter).small().aria_label("Find a repository"))
+            .child(vstack(2.).text_size(px(13.)).children(lines))
+            .children(nothing.map(|text| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(text)))
+            .when(more, |d| {
+                let button = div().id("more").role(Role::Button).aria_label("Show more").cursor_pointer();
+                d.child(
+                    button
+                        .text_size(px(12.))
+                        .text_color(color(p.fg_muted))
+                        .hover(|s| s.text_color(color(p.fg_link)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.all_repos = true;
+                            cx.notify();
+                        }))
+                        .child("Show more"),
+                )
+            })
+            .when(!few && words.trim().is_empty(), |d| {
+                let link = div().id("all").aria_label("All your repositories").text_size(px(12.));
+                d.child(leads_to(link, self.account, all).text_color(color(p.fg_link)).child("All your repositories"))
+            })
+            .into_any_element()
+    }
+
+    fn line(
+        &self,
+        id: SharedString,
+        icon: (Octicon, u32),
+        title: String,
+        detail: String,
+        to: Route,
+        cx: &App,
+    ) -> AnyElement {
+        let p = cx.palette();
+        let row = hstack(8.).id(id).aria_label(format!("{title}, {detail}"));
+        leads_to(row, self.account, to)
+            .w_full()
+            .px(px(16.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(color(p.border_muted))
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .child(octicon(icon.0, icon.1))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(detail))
+            .into_any_element()
+    }
+
+    fn boxed(head: Div, rows: Vec<AnyElement>, empty: &'static str, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let none = rows.is_empty().then(|| {
+            let line = div().px(px(16.)).py(px(12.)).border_t_1().border_color(color(p.border_muted));
+            line.text_color(color(p.fg_muted)).child(empty)
+        });
+        vstack(0.)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .overflow_hidden()
+            .child(head.px(px(16.)).h(px(44.)).bg(color(p.bg_muted)))
+            .children(rows)
+            .children(none)
+            .into_any_element()
+    }
+
+    fn waiting_box(&self, index: usize, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let what = &WAITING[index];
+        let found = self.waiting.get(index).and_then(Option::as_ref);
+        let state = hub(cx).read(cx).engine.page_state(self.account, &what.want().key());
+        let now = time::now();
+        let rows = found.iter().flat_map(|page| page.items.iter()).take(ROWS).map(|issue| {
+            let repo = repo_of(&issue.repository_url).to_string();
+            let number = issue.number;
+            let detail = format!("{repo} #{number} · {}", time::ago(&issue.updated_at, now));
+            let id = format!("{}-{repo}-{number}", what.title);
+            let to = if what.pulls { Route::Pull { repo, number } } else { Route::Issue { repo, number } };
+            self.line(id.into(), item_icon(issue, what.pulls, p), issue.title.clone(), detail, to, cx)
+        });
+        let rows = rows.collect();
+        let total = found.map_or(0, |page| page.total_count);
+        let empty = match (&found, state.error.is_some()) {
+            (Some(_), _) => what.empty,
+            (None, true) => "This couldn't be loaded. Press ⌘R to try again.",
+            (None, false) => "Loading…",
+        };
+        let all = div().id(what.title).aria_label(format!("All: {}", what.title));
+        let all = leads_to(all, self.account, what.route()).text_size(px(12.)).text_color(color(p.fg_link));
+        let head = hstack(8.)
+            .child(octicon(what.icon, p.fg_muted))
+            .child(strong(what.title))
+            .when(total > 0, |d| d.child(counter(total, p)))
+            .child(div().flex_1())
+            .child(all.hover(|s| s.underline()).child("View all"));
+        Self::boxed(head, rows, empty, cx)
+    }
+
+    fn recent_box(&self, cx: &App) -> Option<AnyElement> {
+        let p = cx.palette();
+        let rows: Vec<_> = self
+            .recent
+            .iter()
+            .map(|item| {
+                let (repo, number) = (item.repo.clone(), item.number);
+                let icon = match (item.is_pr, item.state) {
+                    (true, ItemState::Merged) => (Octicon::GitMerge, p.fg_done),
+                    (true, ItemState::Closed) => (Octicon::GitPullRequestClosed, p.fg_closed),
+                    (true, ItemState::Draft) => (Octicon::GitPullRequestDraft, p.fg_muted),
+                    (true, _) => (Octicon::GitPullRequest, p.fg_open),
+                    (false, ItemState::Closed) => (Octicon::IssueClosed, p.fg_done),
+                    (false, ItemState::NotPlanned) => (Octicon::Skip, p.fg_muted),
+                    (false, _) => (Octicon::IssueOpened, p.fg_open),
+                };
+                let id = format!("recent-{repo}-{number}");
+                let detail = format!("{repo} #{number}");
+                let to = if item.is_pr { Route::Pull { repo, number } } else { Route::Issue { repo, number } };
+                self.line(id.into(), icon, item.title.clone(), detail, to, cx)
+            })
+            .collect();
+        let head = hstack(8.).child(octicon(Octicon::History, p.fg_muted)).child(strong("Recent"));
+        (!rows.is_empty()).then(|| Self::boxed(head, rows, "", cx))
+    }
+}
+
+impl Focusable for HomePage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for HomePage {
+    fn title(&self, _: &App) -> SharedString {
+        "Home".into()
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        (Octicon::Home, cx.palette().fg_muted)
+    }
+}
+
+impl Render for HomePage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let wide = window.viewport_size().width > px(820.);
+        let side = wide.then(|| self.side(cx));
+        let search = hstack(10.)
+            .id("jump")
+            .role(Role::Button)
+            .aria_label("Search or jump to")
+            .h(px(44.))
+            .px(px(14.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .bg(color(p.bg_inset))
+            .text_color(color(p.fg_muted))
+            .cursor_pointer()
+            .hover(|s| s.border_color(color(p.border_emphasis)))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Search)))
+            .child(octicon(Octicon::Search, p.fg_muted))
+            .child(div().flex_1().child("Search or jump to a repository, person, pull request…"))
+            .child(div().text_size(px(12.)).child("⌘K"));
+        div()
+            .id("home")
+            .key_context("Home")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .bg(color(p.bg_default))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.ask(0, cx);
+                cx.notify();
+            }))
+            .children(side)
+            .child(
+                div().id("home-scroll").flex_1().min_w_0().h_full().overflow_y_scroll().child(
+                    vstack(24.)
+                        .mx_auto()
+                        .w_full()
+                        .max_w(px(860.))
+                        .p(px(32.))
+                        .child(div().text_size(px(24.)).line_height(px(32.)).child("Home"))
+                        .child(search)
+                        .children((0..WAITING.len()).map(|i| self.waiting_box(i, cx)))
+                        .children(self.recent_box(cx)),
+                ),
+            )
+    }
+}

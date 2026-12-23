@@ -11,10 +11,10 @@ use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, Sizable, color, octicon, time};
 
-use super::{FRESH, Next, Previous, Refresh, RepoTab, repo_header, short_sha, state_box};
+use super::{FRESH, Next, Previous, Refresh, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{counter, hstack, strong, vstack},
+    bits::{author, counter, hstack, vstack},
     hub,
     patch::PatchList,
 };
@@ -277,7 +277,7 @@ impl ComparePage {
                                 hstack(6.)
                                     .text_size(px(12.))
                                     .text_color(color(p.fg_muted))
-                                    .child(strong(who))
+                                    .child(author(self.account, c.author.as_ref(), &who))
                                     .child(format!("committed {when}")),
                             ),
                     )
@@ -455,7 +455,6 @@ impl Render for ComparePage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(repo_header(self.account, &self.repo, self.repo_info.as_ref(), RepoTab::Code, cx))
             .child(self.picker_bar(cx))
             .child(body)
     }

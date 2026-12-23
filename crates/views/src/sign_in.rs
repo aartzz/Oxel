@@ -2,7 +2,7 @@
 
 use gpui_kit::{prelude::*, *};
 use sync::SignIn;
-use ui::{ActiveLook, Button, ButtonVariants, Disableable, Octicon, Spinner, color, octicon};
+use ui::{ActiveLook, Button, ButtonVariants, Disableable, Octicon, Spinner, color, emblem, octicon};
 
 use crate::hub;
 
@@ -142,6 +142,7 @@ impl Render for SignInView {
                 .rounded(px(12.))
                 .border_1()
                 .border_color(color(p.border_default))
+                .child(emblem(72., cx))
                 .child(div().text_size(px(24.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).child("Oxel"))
                 .child(body)
                 .child(small("Not made by or affiliated with GitHub.")),

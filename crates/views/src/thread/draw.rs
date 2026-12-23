@@ -19,7 +19,8 @@ use super::{
 use crate::{
     Route, avatar,
     bits::{
-        counter, diff_colors, hstack, icon_button, label_chip, line_counts, person, shown_text, strong, tag, vstack,
+        counter, diff_colors, hstack, icon_button, label_chip, line_counts, login, person, shown_text, strong, tag,
+        vstack,
     },
     content::{Draw, OnFold, PART},
     hub, open_link,
@@ -165,7 +166,7 @@ impl ThreadPage {
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .child(strong(post.user.login.clone()))
+            .child(login(self.subject.account, &post.user.login))
             .child(when)
             .when(post.edited, |d| d.child(div().text_color(color(p.fg_muted)).child("· edited")));
         let bar = hstack(8.)
@@ -1037,7 +1038,7 @@ impl ThreadPage {
                     branch(&pull.base.name).into_any_element()
                 };
                 hstack(5.)
-                    .child(strong(who))
+                    .child(login(self.subject.account, &who))
                     .child(div().flex_none().child(format!("{verb} {commits} into")))
                     .child(base_el)
                     .child("from")
@@ -1047,7 +1048,7 @@ impl ThreadPage {
                 let comments =
                     if issue.comments == 1 { "1 comment".into() } else { format!("{} comments", issue.comments) };
                 let when = time::ago(&issue.created_at, time::now());
-                hstack(5.).child(strong(author)).child(format!("opened this {when} · {comments}"))
+                hstack(5.).child(login(self.subject.account, &author)).child(format!("opened this {when} · {comments}"))
             }
             _ => hstack(5.),
         };

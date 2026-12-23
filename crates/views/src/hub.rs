@@ -1,16 +1,25 @@
 //! What every page shares: the store, the sync engine, and a way to open other pages.
 
 use std::{
+    any::Any,
+    cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
 
 use git::Repo;
+use github::{
+    models::Repository,
+    profile::{RepoHead, RepoHeadAnswer},
+};
 use gpui_kit::{prelude::*, *};
+use serde::de::DeserializeOwned;
 use settings::{Settings, SettingsError, SettingsFile};
 use store::{Account, Change, Store};
-use sync::Engine;
+use sync::{Engine, Priority, Want, profile as wants};
 use ui::{ActiveLook, color};
 
 use crate::{
@@ -49,16 +58,30 @@ pub struct Hub {
     /// Waits a moment before fetching what the user points at.
     preload: Option<Task<()>>,
     scan_clones: Option<Task<()>>,
+    /// Saved answers that something draws on every frame, already read. `None` if there is none.
+    parsed: RefCell<Parsed>,
+}
+
+type Parsed = HashMap<(u64, String), Option<Rc<dyn Any>>>;
+
+/// How to get to another page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// In the tab the user is in, as a click on a link does.
+    Here,
+    /// In the tab that already shows it, or a new one.
+    Tab,
+    /// In a new tab, staying where the user is. For Cmd-click.
+    Background,
+    /// In place of this page, which can't be gone back to.
+    Replace,
 }
 
 /// Something wants another page.
 #[derive(Debug, Clone)]
 pub struct Open {
     pub place: Place,
-    /// Cmd-click: open the tab, but stay here.
-    pub background: bool,
-    /// Replace the active tab in place instead of opening a new one.
-    pub replace: bool,
+    pub how: How,
 }
 
 /// The settings file changed, here or in an editor.
@@ -97,6 +120,7 @@ impl Hub {
                 clone_prefill: None,
                 preload: None,
                 scan_clones: None,
+                parsed: RefCell::default(),
             };
             hub.reload_settings();
             Self::look_for_updates(cx);
@@ -122,8 +146,12 @@ impl Hub {
                     }
                     let alive = hub.update(cx, |hub, cx| {
                         for change in batch {
-                            if change == Change::Accounts {
-                                hub.reload_accounts();
+                            match &change {
+                                Change::Accounts => hub.reload_accounts(),
+                                Change::Page(account, key) => {
+                                    hub.parsed.get_mut().remove(&(*account, key.clone()));
+                                }
+                                _ => {}
                             }
                             cx.emit(change);
                         }
@@ -180,6 +208,7 @@ impl Hub {
 
     fn reload_accounts(&mut self) {
         self.accounts = self.store.accounts().unwrap_or_default();
+        self.parsed.get_mut().clear();
         if self.scope.is_some_and(|s| !self.accounts.iter().any(|a| a.id == s)) {
             self.scope = None;
         }
@@ -194,12 +223,52 @@ impl Hub {
         self.accounts.iter().find(|a| a.id == id)
     }
 
+    /// Follows a link. `background` is for Cmd-click.
     pub fn open(&self, account: u64, route: Route, background: bool, cx: &mut Context<Self>) {
-        cx.emit(Open { place: Place { account, route }, background, replace: false });
+        let how = if background { How::Background } else { How::Here };
+        cx.emit(Open { place: Place { account, route }, how });
     }
 
-    pub fn open_replace(&self, account: u64, route: Route, cx: &mut Context<Self>) {
-        cx.emit(Open { place: Place { account, route }, background: false, replace: true });
+    pub fn open_as(&self, how: How, account: u64, route: Route, cx: &mut Context<Self>) {
+        cx.emit(Open { place: Place { account, route }, how });
+    }
+
+    /// A saved answer, read once until it changes.
+    pub fn saved<T: DeserializeOwned + 'static>(&self, account: u64, want: &Want) -> Option<Rc<T>> {
+        let id = (account, want.key());
+        let known = self.parsed.borrow().get(&id).cloned();
+        let read = || {
+            let page = self.store.page_as::<T>(account, &id.1).ok().flatten();
+            let page = page.map(|page| Rc::new(page) as Rc<dyn Any>);
+            let mut parsed = self.parsed.borrow_mut();
+            // Enough for every open tab. Reading one again takes a moment, not more.
+            if parsed.len() > 200 {
+                parsed.clear();
+            }
+            parsed.insert(id.clone(), page.clone());
+            page
+        };
+        known.unwrap_or_else(read)?.downcast().ok()
+    }
+
+    /// Stars, counts and more of a repository, if they were fetched before.
+    pub fn repo_head(&self, account: u64, repo: &str) -> Option<RepoHead> {
+        self.saved::<RepoHeadAnswer>(account, &wants::repo_head(repo))?.repository.clone()
+    }
+
+    /// Repositories the user works in, the latest first.
+    pub fn my_repos(&self, account: u64) -> Option<Rc<Vec<Repository>>> {
+        self.saved(account, &wants::my_repos())
+    }
+
+    /// Fetches what the header shows around a page.
+    pub fn ask_around(&self, place: &Place) {
+        if let Some((repo, _)) = place.route.section() {
+            self.engine.want(place.account, wants::repo_head(&repo), Priority::Now, 60);
+        }
+        if let Route::Profile { login, .. } = &place.route {
+            self.engine.want(place.account, wants::profile(login), Priority::Now, 60);
+        }
     }
 
     /// Scans configured (or default) clone folders on the background executor.
@@ -314,7 +383,12 @@ pub fn open_link(account: u64, url: &str, background: bool, cx: &mut App) {
 
 /// A round picture of someone. A plain circle until it has loaded.
 pub fn avatar(account: u64, url: &str, size: f32, cx: &App) -> AnyElement {
-    let base = div().size(px(size)).flex_none().rounded_full().overflow_hidden();
+    picture(account, url, size, size / 2., cx)
+}
+
+/// A picture with rounded corners, which organizations have.
+pub fn picture(account: u64, url: &str, size: f32, corners: f32, cx: &App) -> AnyElement {
+    let base = div().size(px(size)).flex_none().rounded(px(corners)).overflow_hidden();
     let p = cx.palette();
     let placeholder = |d: Div| d.bg(color(p.bg_neutral_muted)).into_any_element();
     if url.is_empty() {
@@ -323,7 +397,7 @@ pub fn avatar(account: u64, url: &str, size: f32, cx: &App) -> AnyElement {
     // Twice the size, for sharp edges on a Retina display.
     let url = format!("{url}{}s={}", if url.contains('?') { '&' } else { '?' }, (size * 2.) as u32);
     match hub(cx).read(cx).engine.image(account, &url) {
-        Some(picture) => base.child(img(picture.file).size_full().rounded_full()).into_any_element(),
+        Some(picture) => base.child(img(picture.file).size_full().rounded(px(corners))).into_any_element(),
         None => placeholder(base),
     }
 }
