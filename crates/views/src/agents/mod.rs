@@ -5,6 +5,9 @@ mod automations;
 mod form;
 mod list;
 mod log;
+mod space;
+mod space_form;
+mod spaces;
 mod task;
 mod triggers;
 
@@ -23,6 +26,8 @@ use crate::{
 pub use automation::AutomationPage;
 pub use automations::{AutomationsPage, NewAutomationPage};
 pub use list::AgentsPage;
+pub use space::SpacePage;
+pub use spaces::{NewSpacePage, SpacesPage};
 pub use task::TaskPage;
 
 gpui_kit::actions!(agents, [Next, Previous, OpenTask, Start, Leave, Refresh]);

@@ -22,6 +22,7 @@ pub mod profile;
 pub mod projects;
 pub mod releases;
 pub mod repos;
+pub mod spaces;
 pub mod suggest;
 pub mod transfers;
 pub mod wants;

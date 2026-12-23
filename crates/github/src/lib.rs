@@ -14,6 +14,7 @@ pub mod profile;
 pub mod projects;
 pub mod scopes;
 pub mod session;
+pub mod spaces;
 pub mod vault;
 
 pub use http::{ApiError, Client, Fetched};

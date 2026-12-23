@@ -35,7 +35,9 @@ mod thread;
 pub mod updates;
 
 pub use actions::{ActionsPage, RunPage};
-pub use agents::{AgentsPage, AutomationPage, AutomationsPage, NewAutomationPage, TaskPage};
+pub use agents::{
+    AgentsPage, AutomationPage, AutomationsPage, NewAutomationPage, NewSpacePage, SpacePage, SpacesPage, TaskPage,
+};
 pub use code::{BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, TagsPage};
 pub use create::{NewIssuePage, NewPullPage};
 pub use files::{DeletePage, EditPage, UploadPage};

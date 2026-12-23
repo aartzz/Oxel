@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{DemoState, automations, create_pull, data, edit_assignees, edit_reviewers};
+use super::{DemoState, automations, create_pull, data, edit_assignees, edit_reviewers, spaces};
 use crate::Recorded;
 
 /// The user's plan, which decides what GitHub lets Oxel do.
@@ -72,6 +72,7 @@ pub struct DemoAgents {
     /// What Copilot may do on the pull requests that it watches, and who turned that on.
     watched: HashMap<(String, u64), (Value, u64)>,
     pub(super) automations: automations::DemoAutomations,
+    pub(super) spaces: spaces::DemoSpaces,
 }
 
 const REPO: &str = "acme/rocket";
@@ -146,7 +147,13 @@ pub fn build_agents() -> DemoAgents {
         task(6, "acme/website", "", "Translate the landing page into German.\nKeep the slogan.", 80, "timed_out"),
     ];
     let watched = HashMap::from([(("acme/website".into(), 7), (json!(["fix_ci"]), 2))]);
-    DemoAgents { copilot: Copilot::default(), tasks, watched, automations: automations::build() }
+    DemoAgents {
+        copilot: Copilot::default(),
+        tasks,
+        watched,
+        automations: automations::build(),
+        spaces: spaces::build(),
+    }
 }
 
 impl Task {
@@ -339,6 +346,10 @@ pub(super) fn handle(
         (method, ["agents", "repos", owner, name, "automations", rest @ ..]) => {
             automations::handle(st, method, &format!("{owner}/{name}"), rest, &body, who)
         }
+        (method, [kind @ ("users" | "orgs"), login, "copilot-spaces", rest @ ..]) => {
+            spaces::handle(st, method, (kind, login), rest, &body, who)
+        }
+        ("GET", ["repositories", id]) => spaces::repository(st, id),
         ("GET", ["agents", "tasks"]) => all(st, None),
         ("GET", ["agents", "tasks", id]) => one(st, id),
         ("GET", ["agents", "repos", owner, name, "tasks"]) => all(st, Some(&format!("{owner}/{name}"))),

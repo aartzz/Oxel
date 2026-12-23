@@ -9,6 +9,7 @@ mod profile;
 mod projects;
 mod releases;
 mod repos;
+mod spaces;
 mod walled;
 
 pub use data::now_iso;
