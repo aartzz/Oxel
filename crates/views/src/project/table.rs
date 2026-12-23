@@ -354,7 +354,7 @@ impl ProjectPage {
                     .border_b_1()
                     .border_color(color(p.border_muted))
                     .cursor_pointer()
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .text_color(color(p.fg_muted))
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)).text_color(color(p.fg_default)))
                     .on_click(cx.listener(move |this, _, window, cx| {

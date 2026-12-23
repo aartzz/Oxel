@@ -10,8 +10,8 @@ use sync::{
     projects::{self as wants, ProjectChange},
 };
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Spinner, WindowExt, color,
-    octicon, time,
+    ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Spinner,
+    WindowExt, color, octicon, time,
 };
 
 use crate::{
@@ -263,10 +263,11 @@ impl DraftPanel {
             let view = view.clone();
             let item_id = item_id.clone();
             dialog
-                .title("Delete item from project?")
-                .description("This removes the draft issue from the project permanently.")
+                .title("Delete this draft?")
+                .description("The draft is only in this project, so it's gone for good.")
                 .show_cancel(true)
                 .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |_, cx| {
                         cx.emit(DraftPanelEvent::Act(ProjectChange::Delete { item: item_id.clone() }));

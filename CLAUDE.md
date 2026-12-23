@@ -14,7 +14,7 @@ full-time with Claude.
 ## Where things stand (23 December 2026)
 
 - Stage 0 is done. Verdict: keep GPUI.
-- **Stages 1 to 3 are built, and Actions and customization from Stage 4.** `NEXT.md` says what
+- **Stages 1 to 3 are built, and Actions, customization and projects from Stage 4.** `NEXT.md` says what
   is left and what was never tried. App code is in `crates/`.
 - The repository is private: `froziiik/Oxel` on GitHub. Pushing there is allowed.
 - **Never credit Claude in commits or pull requests.** No `Co-Authored-By`, no other line.
@@ -48,9 +48,10 @@ Zed's GPL crates may be reused with credit.
   according to the docs, and need installing per account or organization.
 - Client ID `Ov23liHAlVrrrbfTHUoZ`. It is public. There is no client secret and none is
   needed.
-- Device flow works. Scopes: `repo notifications read:org read:user`. Without the last one
-  GitHub only counts a person's contributions to private repositories and doesn't name them.
-  Add `workflow`, `project`, `gist` and `read:packages` only when a feature needs them.
+- Device flow works. Scopes: `repo notifications read:org read:user project gist user:follow`.
+  Without `read:user` GitHub only counts a person's contributions to private repositories and
+  doesn't name them. The user agreed to the last three on 23 December 2026, for one new sign-in
+  instead of several. Add `workflow` and `read:packages` only when a feature needs them.
 - A new scope reaches an account only when the user signs in again. `Engine::has_scope`
   says whether it's there, and `SignInAgain` opens the sign-in.
 - Tokens last 8 hours. Renewing needs no secret but **ends the old token at once**, so

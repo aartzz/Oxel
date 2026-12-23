@@ -9,7 +9,10 @@ use sync::{
     Action,
     projects::{NewValue, ProjectChange},
 };
-use ui::{ActiveLook, Input, InputEvent, InputState, Octicon, Palette, PopupMenu, Small, WindowExt, color, menu_item};
+use ui::{
+    ActiveLook, ButtonVariant, Input, InputEvent, InputState, Octicon, Palette, PopupMenu, Small, WindowExt, color,
+    menu_item,
+};
 
 use super::{
     Layout, ProjectPage,
@@ -721,17 +724,21 @@ impl ProjectPage {
 
     pub(super) fn confirm_delete_item(&mut self, item_id: String, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.item_title(&item_id);
+        let draft = self.items.iter().any(|item| item.id == item_id && item.kind == "DRAFT_ISSUE");
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
             let item_id = item_id.clone();
             dialog
                 .title(format!("Delete \"{title}\" from project?"))
-                .description(
-                    "This removes the item from the project. Issues and pull requests themselves are not deleted.",
-                )
+                .description(if draft {
+                    "The draft is only in this project, so it's gone for good."
+                } else {
+                    "This removes it from the project. The issue or pull request itself stays."
+                })
                 .show_cancel(true)
                 .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
                         this.act(ProjectChange::Delete { item: item_id.clone() }, cx);

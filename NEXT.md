@@ -1,4 +1,4 @@
-# Next: projects
+# Next: discussions, wiki, gists
 
 **Built so far** (23 December 2026):
 
@@ -9,7 +9,7 @@
 - **Stage 3A:** files, blame, history, branches, tags, releases, compare, code search.
 - **Stage 3B:** clones, staging by line, commits, stashes, branches, rebase, conflicts,
   checking out a pull request.
-- **Stage 4:** Actions and customization, see the last point here.
+- **Stage 4:** Actions, customization and projects.
 - **Finding the way as on github.com:** one header with menu, search, create and account
   buttons, the repository's own tabs below it, a home page, profiles with the contribution
   graph, stars and watching. Tabs sit in the title bar, on the same surface as the header.
@@ -22,6 +22,9 @@
   accounts.
 - **A repository's pull requests and issues as on github.com:** lists with filter menus, checks,
   reviews and tasks, and a page whose top shrinks to a slim bar. What's left is below.
+- **Projects:** lists for repositories, people and organizations, and a project's table, board and
+  roadmap, with editing, dragging, adding items and drafts. **Only tried on the demo GitHub.**
+- **A Follow button** that follows at once.
 
 The demo column is from after the new header and tabs, the inbox column from before.
 Measured on the M2 Pro with a release build and `tools/measure.py`:
@@ -39,13 +42,11 @@ The program is 108 MB. About half of that is the grammars that color code.
 ## Next, in this order
 
 1. The rest of customization, once the user has answered the question below.
-2. Projects: table, board, roadmap. Needs the `project` scope, so a new sign-in.
-3. Discussions, wiki, gists. Gists need the `gist` scope.
-4. Stage 5, the long tail. Profiles and stars from its list are already there.
+2. Discussions, wiki, gists. The sign-in asks for the `gist` scope already.
+3. Stage 5, the long tail. Profiles and stars from its list are already there.
 
-**Ask the user before starting on projects:** adding `project` and `gist` together means one
-new sign-in for all of Stage 4 instead of two. `user:follow`, for the Follow button, could
-join them.
+**The user has to sign in again** before projects and the Follow button work: they need the scopes
+`project` and `user:follow`. Until then those pages explain it and offer the sign-in.
 
 ### Customization: what is left
 
@@ -88,8 +89,7 @@ demo GitHub only.
 
 **Left out:**
 
-- The "Projects" filter and the sidebar's "Projects" need the `project` scope. They come with
-  projects.
+- The "Projects" filter and the sidebar's "Projects". The scope is there now, they aren't built.
 - "Labels" and "Milestones" above the list open github.com. Oxel has no such pages.
 - The "Active" tab and the order "Best match".
 - **The changed files weren't compared closely.** GitHub has menus for commits, files and
@@ -111,21 +111,39 @@ signed in, and how fast the lists are in a large repository.
   once it's gone. A new tab needs that room too.
 - The demo's lists have 42 made-up rows each. Those have no page of their own.
 
-### Starting on projects
+### Projects: what is left
 
-Checked against GitHub's GraphQL schema on 23 December 2026:
+**To check with the user's real account, reading only,** once they signed in again:
 
-- `Repository`, `User` and `Organization` have `projectsV2` and `projectV2(number)`.
-- `ProjectV2.views` gives each view's `layout` (`TABLE_LAYOUT`, `BOARD_LAYOUT`,
-  `ROADMAP_LAYOUT`), `filter`, `fields`, `groupByFields`, `verticalGroupByFields` (a board's
-  columns) and `sortByFields`.
-- `ProjectV2.items` takes a `query`. Try whether a view's `filter` works there. Then GitHub
-  does the filtering and Oxel only groups and sorts.
-- Changes: `updateProjectV2ItemFieldValue`, `clearProjectV2ItemFieldValue`,
-  `updateProjectV2ItemPosition`, `addProjectV2ItemById`, `addProjectV2DraftIssue`,
-  `archiveProjectV2Item`, `deleteProjectV2Item`.
-- The user's `gh` login sees no projects on their account, but it lacks the scope, so that
-  proves nothing. The demo GitHub needs projects of its own either way.
+- Whether the queries answer as the demo does. GitHub accepts every field in them, but its `gh`
+  login has no `project` scope, so nobody has seen an answer yet.
+- Whether a view's `filter` works in `ProjectV2.items(query)`, with things such as `@me`,
+  `@current` and `-status:Done`.
+- How fast a large project is. Up to 2,000 items are loaded, 100 at a time, and it was only tried
+  with 45.
+
+**Left out:**
+
+- GitHub's API doesn't say which date fields a roadmap uses, nor the width of columns. Oxel guesses the
+  dates by name, and "Date fields" changes them.
+- Changing views, fields and options, charts, workflows, status updates and the archive open on
+  github.com.
+- Dragging rows in the table and bars in the roadmap.
+- Fields that belong to the issue itself (`isIssueField`), assignees, labels and milestones can't be edited
+  in a project. Open the issue for that.
+
+**How it works now,** for whoever changes it:
+
+- **What GitHub is asked** (`crates/sync/src/projects.rs`): the project with its fields and views, then
+  its items by filter. GitHub filters, Oxel groups and sorts.
+- **Changes** are `Action::Project`. They change every saved page of the project's items, whatever its
+  filter. An added item has an id that starts with `pending:` until GitHub's answer is there.
+- **The page** (`crates/views/src/project/`): `model.rs` groups and sorts, `ops.rs` decides what a drop
+  changes, `dates.rs` does the roadmap's arithmetic. All three are plain functions with tests. `Layout` is worked out
+  when something changes, never while drawing.
+- `DEMO_SCOPES="repo"` makes the demo GitHub refuse projects, as GitHub does without the scope.
+
+### Starting on discussions, wiki and gists
 
 Discussions are in GraphQL too, with changes. Gists are REST only. A wiki has no API: clone
 `REPO.wiki.git` and draw it.
@@ -152,14 +170,12 @@ Actions is the best example to copy. Each step names its file for it.
   Oxel only says that a newer version is out.
 - **An organization that blocks Oxel.** Its pages explain why and link to the request.
   That was only tried on the demo GitHub. The `gh` fallback isn't built.
-- **A Follow button.** It needs the `user:follow` scope, so a new sign-in. Until then the
-  button opens github.com.
+- **Signing in again,** for projects and the Follow button.
 
 ## Known gaps
 
-- A change to an issue or pull request that GitHub refuses, such as a lock, stays on the page
-  until the page is fetched again, up to a minute later. The error shows at once. `send_one` in
-  `crates/sync/src/action.rs` fetches again only for stars, watching and Actions.
+- An issue's page says "You're not receiving notifications" until the user subscribes there, even
+  if they are subscribed. Only the query for pull requests asks for `viewerSubscription`.
 
 ## Never tried
 

@@ -120,6 +120,7 @@ File names refer to `spikes/src/`.
   where its rows do. It needs their height, so rows and headings have fixed ones, and the last
   row has no border. Rows that wrap have no fixed height: see `RepoList::frame`. Beside a sidebar the box goes in `side_column` (24 at the sides, 16 in
   small windows). The inbox has 16 everywhere, as on github.com.
+- A project is the exception: like on github.com its table, board and roadmap fill the window.
 - Text is 14, small text 12, and nothing is smaller. READMEs, release notes and Markdown
   files are 16: `Draw::document()`.
 - A row's bottom border doubles the box's own border on the last row. Put the rows in a
@@ -138,6 +139,26 @@ Measured on github.com at 1240 points wide:
 | Pull request sidebar | 320 wide |
 | Workflow runs, room beside the box | 24, below about 1000 points 16 |
 | Workflow runs, widest column | 1280 with that room, in the middle |
+| List of projects | head 64, rows 85, with a description 114 |
+| Project, tabs of its views | 37 high, padding 8/16 |
+| Project table | head 34, rows 37, groups 44, number column 60, others 200 |
+| Project board | columns 350 wide, 8 apart, head 44, cards with padding 12 |
+| Project roadmap | bar 32, days 24, rows 40, left part 480, a day is 48 in Month zoom |
+
+## Scrolling sideways, dragging, fields in a page
+
+- **A box with only `overflow_x_scroll` also moves sideways when the wheel turns down.** Add
+  `restrict_scroll_to_axis()`, or a list inside it can't be scrolled straight.
+- What `on_drag` draws is outside of the page. It gets no text color, so set one.
+- `on_drag_move` only comes when the pointer moves. For scrolling at an edge, note the place and
+  let a timer scroll until `cx.has_active_drag()` is false. After scrolling, work out again what is
+  below the pointer (`ListState::bounds_for_item`). A positive `scroll_by` moves down.
+- `anchored()` in a row that centers its children opens over the row. Put it in a
+  `div().absolute().top(height)`.
+- An Escape for `Page > Input` also takes it from every menu with a field on that page. Give the
+  field its own `key_context` and bind `ThatField > Input`.
+- A page that changes its own address after loading adds a step to Back, which then leads nowhere.
+  `Route::Project` therefore keeps `view: None`.
 
 ## Checking the interface
 
@@ -148,7 +169,8 @@ cd spikes
 printf 'wait 900\nclick 130 218\nscreenshot data/shot.png\nquit\n' | GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=860x1000 ./target/release/comment data/html/thread-cli-cli-13118-0.html
 ```
 
-Other commands include `drag`, `down`, `move`, `up`, `scroll x y dx dy` and `key`.
+Other commands include `drag`, `down`, `move`, `up`, `scroll x y dx dy`, `key` and
+`click x y right`.
 Click positions are points. Screenshots are twice that size.
 
 Elements can be named: `click label:"Save search"` or `click id:record-shortcut`. Everything
