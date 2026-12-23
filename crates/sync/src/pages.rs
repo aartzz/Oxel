@@ -60,6 +60,8 @@ pub(crate) struct Job {
     pub account: u64,
     want: Want,
     priority: Priority,
+    /// The change in the outbox that this is the answer to.
+    sent: Option<i64>,
 }
 
 impl Engine {
@@ -102,7 +104,7 @@ impl Inner {
             }
             state.wants.remove(i);
         }
-        let job = Job { account, want, priority };
+        let job = Job { account, want, priority, sent: None };
         match priority {
             Priority::Now => state.wants.push_front(job),
             Priority::Background => state.wants.push_back(job),
@@ -156,9 +158,10 @@ impl Inner {
         }
     }
 
-    /// Brings a page up to date right now, on the thread that asks.
-    pub(crate) fn refetch(&self, client: &Client, account: u64, want: Want) {
-        let _ = self.fetch_page(client, &Job { account, want, priority: Priority::Now });
+    /// Brings a page up to date right now, on the thread that asks. `sent` is the change in the
+    /// outbox that GitHub just accepted.
+    pub(crate) fn refetch(&self, client: &Client, account: u64, want: Want, sent: Option<i64>) {
+        let _ = self.fetch_page(client, &Job { account, want, priority: Priority::Now, sent });
     }
 
     fn fetch_page(&self, client: &Client, job: &Job) -> Result<(), ApiError> {
@@ -175,7 +178,7 @@ impl Inner {
             }
             Want::Graph { query, variables, .. } => {
                 let data: serde_json::Value = client.graphql(query, serde_json::from_str(variables)?)?;
-                self.store.save_page(job.account, &key, &data.to_string(), None, None).map_err(local)
+                self.save_answer(job.account, &key, &data.to_string(), (None, None), job.sent).map_err(local)
             }
             Want::Tail { path, keep } => {
                 let (mut text, cut) = client.tail(path, *keep)?;
@@ -224,8 +227,8 @@ impl Inner {
                             saved.and_then(|p| p.next)
                         }
                         Ok(Fetched::New(page)) => {
-                            let (etag, next) = (page.etag.as_deref(), page.next.as_deref());
-                            self.store.save_page(job.account, &key, &page.body, etag, next).map_err(local)?;
+                            let about = (page.etag.as_deref(), page.next.as_deref());
+                            self.save_answer(job.account, &key, &page.body, about, job.sent).map_err(local)?;
                             page.next
                         }
                     };

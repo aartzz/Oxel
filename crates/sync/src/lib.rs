@@ -10,6 +10,7 @@ pub mod editing;
 mod images;
 mod inbox;
 mod pages;
+mod patch;
 pub mod profile;
 pub mod suggest;
 pub mod wants;
@@ -144,6 +145,8 @@ struct Inner {
     vault: Arc<dyn Vault>,
     config: Config,
     state: Mutex<State>,
+    /// Held while a page and the changes that wait to be sent have to fit together.
+    pages: Mutex<()>,
     wake: Condvar,
 }
 
@@ -159,7 +162,14 @@ const KEEP_PAGES: u64 = 60;
 
 impl Engine {
     pub fn start(store: Arc<Store>, vault: Arc<dyn Vault>, config: Config) -> Self {
-        let inner = Arc::new(Inner { store, vault, config, state: Mutex::default(), wake: Condvar::new() });
+        let inner = Arc::new(Inner {
+            store,
+            vault,
+            config,
+            state: Mutex::default(),
+            pages: Mutex::default(),
+            wake: Condvar::new(),
+        });
         let engine = Self { inner, threads: Mutex::default() };
         for _ in 0..FETCHERS {
             engine.spawn(|inner| inner.fetch_pages());

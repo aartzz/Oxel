@@ -5,9 +5,8 @@ use std::path::PathBuf;
 use github::{ApiError, Client, Method, actions::InputValues};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use store::Store;
 
-use crate::{Engine, Want, action::patch_page, code::encode_path, wants::encode};
+use crate::{Engine, Want, code::encode_path, patch::Pages, wants::encode};
 
 /// How much of a log is kept: its end, where the errors are.
 const LOG_BYTES: usize = 8 << 20;
@@ -133,27 +132,23 @@ pub enum RunChange {
 }
 
 impl RunChange {
-    pub(crate) fn apply(&self, account: u64, store: &Store, repo: &str) -> store::Result<()> {
+    pub(crate) fn apply(&self, pages: &mut Pages, repo: &str) -> store::Result<()> {
         match self {
-            Self::Rerun { run, .. } | Self::RerunJob { run, .. } => {
-                patch_page(account, store, &self::run(repo, *run, None), |doc| {
-                    doc["status"] = "queued".into();
-                    doc["conclusion"] = Value::Null;
-                })
-            }
-            Self::Review { run, environments, .. } => {
-                patch_page(account, store, &pending_deployments(repo, *run), |doc| {
-                    if let Some(list) = doc.as_array_mut() {
-                        list.retain(|d| d["environment"]["id"].as_u64().is_none_or(|id| !environments.contains(&id)));
-                    }
-                })
-            }
-            Self::DeleteArtifact { run, artifact } => patch_page(account, store, &artifacts(repo, *run), |doc| {
+            Self::Rerun { run, .. } | Self::RerunJob { run, .. } => pages.patch(&self::run(repo, *run, None), |doc| {
+                doc["status"] = "queued".into();
+                doc["conclusion"] = Value::Null;
+            }),
+            Self::Review { run, environments, .. } => pages.patch(&pending_deployments(repo, *run), |doc| {
+                if let Some(list) = doc.as_array_mut() {
+                    list.retain(|d| d["environment"]["id"].as_u64().is_none_or(|id| !environments.contains(&id)));
+                }
+            }),
+            Self::DeleteArtifact { run, artifact } => pages.patch(&artifacts(repo, *run), |doc| {
                 if let Some(list) = doc["artifacts"].as_array_mut() {
                     list.retain(|a| a["id"].as_u64() != Some(*artifact));
                 }
             }),
-            Self::Enable { workflow, on } => patch_page(account, store, &workflows(repo), |doc| {
+            Self::Enable { workflow, on } => pages.patch(&workflows(repo), |doc| {
                 for entry in doc["workflows"].as_array_mut().into_iter().flatten() {
                     if entry["path"].as_str().is_some_and(|p| p.rsplit('/').next() == Some(workflow)) {
                         entry["state"] = if *on { "active" } else { "disabled_manually" }.into();

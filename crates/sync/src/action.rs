@@ -1,7 +1,10 @@
 //! Changes the user makes. They show at once, are sent one at a time, and are undone if
 //! GitHub refuses them.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use github::{
@@ -14,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{OutboxEntry, OutboxState, Store};
 
-use crate::{Engine, Inner, Want, actions::RunChange, editing, profile, wants};
+use crate::{Engine, Inner, Want, actions::RunChange, editing, patch::Pages, profile, wants};
 
 /// GitHub asks for at least a second between changes.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -302,7 +305,8 @@ pub struct LineComment {
 }
 
 impl Edit {
-    fn apply(&self, account: u64, store: &Store, repo: &str, number: u64) -> store::Result<()> {
+    fn apply(&self, pages: &mut Pages, repo: &str, number: u64) -> store::Result<()> {
+        let (account, store) = (pages.account, pages.store);
         let issue = wants::issue(repo, number);
         let pull = wants::pull(repo, number);
         let extra = wants::pull_extra(repo, number);
@@ -320,8 +324,8 @@ impl Edit {
                     })
                     .collect();
                 let val = serde_json::to_value(labels)?;
-                patch_page(account, store, &issue, |doc| doc["labels"] = val.clone())?;
-                patch_page(account, store, &pull, |doc| doc["labels"] = val)?;
+                pages.patch(&issue, |doc| doc["labels"] = val.clone())?;
+                pages.patch(&pull, |doc| doc["labels"] = val)?;
             }
             Self::Assignees { add, remove } => {
                 let known = known_users(account, store, repo);
@@ -337,8 +341,8 @@ impl Edit {
                         doc["assignees"] = v;
                     }
                 };
-                patch_page(account, store, &issue, update)?;
-                patch_page(account, store, &pull, update)?;
+                pages.patch(&issue, update)?;
+                pages.patch(&pull, update)?;
             }
             Self::Milestone { number: ms_num } => {
                 let val = match ms_num {
@@ -354,13 +358,13 @@ impl Edit {
                         serde_json::to_value(ms)?
                     }
                 };
-                patch_page(account, store, &issue, |doc| doc["milestone"] = val.clone())?;
-                patch_page(account, store, &pull, |doc| doc["milestone"] = val)?;
+                pages.patch(&issue, |doc| doc["milestone"] = val.clone())?;
+                pages.patch(&pull, |doc| doc["milestone"] = val)?;
             }
             Self::Reviewers { add_users, add_teams, remove_users, remove_teams } => {
                 let known_u = known_users(account, store, repo);
                 let known_t: Vec<Team> = store.list(account, &editing::teams(repo).key())?.unwrap_or_default();
-                patch_page(account, store, &pull, |doc| {
+                pages.patch(&pull, |doc| {
                     let mut users: Vec<User> =
                         serde_json::from_value(doc["requested_reviewers"].clone()).unwrap_or_default();
                     users.retain(|u| !remove_users.iter().any(|r| r.eq_ignore_ascii_case(&u.login)));
@@ -401,15 +405,15 @@ impl Edit {
                         json!({ "name": name, "color": color })
                     }
                 };
-                patch_page(account, store, &issue, |doc| doc["type"] = val)?;
+                pages.patch(&issue, |doc| doc["type"] = val)?;
             }
             Self::Lock { locked, .. } => {
-                patch_page(account, store, &issue, |doc| doc["locked"] = json!(locked))?;
-                patch_page(account, store, &pull, |doc| doc["locked"] = json!(locked))?;
+                pages.patch(&issue, |doc| doc["locked"] = json!(locked))?;
+                pages.patch(&pull, |doc| doc["locked"] = json!(locked))?;
             }
             Self::Subscribe { subscribed } => {
                 let state = if *subscribed { "SUBSCRIBED" } else { "UNSUBSCRIBED" };
-                patch_page(account, store, &extra, |doc| {
+                pages.patch(&extra, |doc| {
                     if let Some(pr) = doc.pointer_mut("/repository/pullRequest")
                         && pr.is_object()
                     {
@@ -418,14 +422,14 @@ impl Edit {
                 })?;
             }
             Self::AddSubIssue { id } => {
-                patch_page(account, store, &editing::sub_issues(repo, number), |doc| {
+                pages.patch(&editing::sub_issues(repo, number), |doc| {
                     if let Some(arr) = doc.as_array_mut()
                         && !arr.iter().any(|i| i["id"].as_u64() == Some(*id))
                     {
                         arr.push(json!({ "id": id, "state": "open" }));
                     }
                 })?;
-                patch_page(account, store, &issue, |doc| {
+                pages.patch(&issue, |doc| {
                     let total = doc["sub_issues_summary"]["total"].as_u64().unwrap_or(0) + 1;
                     let completed = doc["sub_issues_summary"]["completed"].as_u64().unwrap_or(0);
                     let pct = (completed * 100).checked_div(total).unwrap_or(0);
@@ -434,12 +438,12 @@ impl Edit {
                 })?;
             }
             Self::RemoveSubIssue { id } => {
-                patch_page(account, store, &editing::sub_issues(repo, number), |doc| {
+                pages.patch(&editing::sub_issues(repo, number), |doc| {
                     if let Some(arr) = doc.as_array_mut() {
                         arr.retain(|i| i["id"].as_u64() != Some(*id));
                     }
                 })?;
-                patch_page(account, store, &issue, |doc| {
+                pages.patch(&issue, |doc| {
                     if doc["sub_issues_summary"].is_object() {
                         let total = doc["sub_issues_summary"]["total"].as_u64().unwrap_or(0).saturating_sub(1);
                         let completed = doc["sub_issues_summary"]["completed"].as_u64().unwrap_or(0).min(total);
@@ -450,14 +454,14 @@ impl Edit {
                 })?;
             }
             Self::ChangeBase { branch } => {
-                patch_page(account, store, &pull, |doc| {
+                pages.patch(&pull, |doc| {
                     if let Some(base) = doc.get_mut("base").and_then(Value::as_object_mut) {
                         base.insert("ref".into(), json!(branch));
                     }
                 })?;
             }
             Self::UpdateBranch { .. } => {
-                patch_page(account, store, &extra, |doc| {
+                pages.patch(&extra, |doc| {
                     if let Some(pr) = doc.pointer_mut("/repository/pullRequest")
                         && pr.is_object()
                         && pr["mergeStateStatus"] == "BEHIND"
@@ -467,14 +471,14 @@ impl Edit {
                 })?;
             }
             Self::DeleteBranch { name, .. } => {
-                patch_page(account, store, &editing::branches(repo), |doc| {
+                pages.patch(&editing::branches(repo), |doc| {
                     if let Some(arr) = doc.as_array_mut() {
                         arr.retain(|b| b["name"].as_str() != Some(name.as_str()));
                     }
                 })?;
             }
             Self::RestoreBranch { name, sha } => {
-                patch_page(account, store, &editing::branches(repo), |doc| {
+                pages.patch(&editing::branches(repo), |doc| {
                     if let Some(arr) = doc.as_array_mut()
                         && !arr.iter().any(|b| b["name"].as_str() == Some(name.as_str()))
                     {
@@ -483,11 +487,11 @@ impl Edit {
                 })?;
             }
             Self::Pin { pinned } => {
-                patch_page(account, store, &issue, |doc| doc["pinned"] = json!(pinned))?;
+                pages.patch(&issue, |doc| doc["pinned"] = json!(pinned))?;
             }
             Self::React { content, node, remove, .. } => {
                 let content = wants::reaction_enum(content);
-                patch_page(account, store, &wants::my_reactions(repo, number, &[]), |doc| {
+                pages.patch(&wants::my_reactions(repo, number, &[]), |doc| {
                     let lists = doc.as_object_mut().into_iter().flat_map(|doc| doc.values_mut());
                     let posts = lists.filter_map(Value::as_array_mut).flatten();
                     for post in posts.filter(|post| post["id"].as_str() == Some(node)) {
@@ -717,9 +721,16 @@ impl Action {
         match self {
             Self::MarkRead { thread } => store.set_unread(account, thread, false),
             Self::MarkDone { thread } => store.set_archived(account, thread, true),
-            Self::Edit { repo, number, edit } => edit.apply(account, store, repo, *number),
-            Self::Run { repo, change } => change.apply(account, store, repo),
-            Self::Star { repo, starred } => patch_page(account, store, &profile::repo_head(repo), |doc| {
+            _ => self.patch(&mut Pages::saved(account, store)),
+        }
+    }
+
+    /// Shows the change in GitHub's answers. The inbox isn't one of them.
+    fn patch(&self, pages: &mut Pages) -> store::Result<()> {
+        match self {
+            Self::Edit { repo, number, edit } => edit.apply(pages, repo, *number),
+            Self::Run { repo, change } => change.apply(pages, repo),
+            Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
                 if head.is_object() && head["viewerHasStarred"].as_bool() != Some(*starred) {
                     let stars = head["stargazerCount"].as_u64().unwrap_or(0);
@@ -727,12 +738,16 @@ impl Action {
                     head["viewerHasStarred"] = json!(starred);
                 }
             }),
-            Self::Watch { repo, watching } => patch_page(account, store, &profile::repo_head(repo), |doc| {
+            Self::Watch { repo, watching } => pages.patch(&profile::repo_head(repo), |doc| {
                 if doc["repository"].is_object() {
                     doc["repository"]["viewerSubscription"] = json!(watching.name());
                 }
             }),
-            Self::Unsubscribe { .. } | Self::CreateIssue { .. } | Self::CreatePull { .. } => Ok(()),
+            Self::MarkRead { .. }
+            | Self::MarkDone { .. }
+            | Self::Unsubscribe { .. }
+            | Self::CreateIssue { .. }
+            | Self::CreatePull { .. } => Ok(()),
         }
     }
 
@@ -868,8 +883,11 @@ impl Engine {
 
     /// Queues a change and returns its outbox entry id, so the caller can watch for `created:<id>`.
     pub fn create(&self, account: u64, action: Action) -> store::Result<u64> {
-        action.apply(account, &self.inner.store)?;
-        let id = self.inner.store.queue(account, &serde_json::to_string(&action)?)?;
+        let id = {
+            let _still = self.inner.hold_pages();
+            action.apply(account, &self.inner.store)?;
+            self.inner.store.queue(account, &serde_json::to_string(&action)?)?
+        };
         self.inner.outbox_changed();
         Ok(id as u64)
     }
@@ -885,10 +903,12 @@ impl Engine {
     }
 
     pub fn retry(&self, entry: &OutboxEntry) -> store::Result<()> {
+        let still = self.inner.hold_pages();
         if let Ok(action) = serde_json::from_str::<Action>(&entry.action) {
             action.apply(entry.account, &self.inner.store)?;
         }
         self.inner.store.set_outbox_state(entry.account, entry.id, OutboxState::Waiting)?;
+        drop(still);
         self.inner.outbox_changed();
         Ok(())
     }
@@ -899,8 +919,42 @@ impl Engine {
 }
 
 impl Inner {
-    /// News from before a change was sent would bring the old state of the inbox back. Only for
-    /// the inbox: changes to a page may have been taken back since, and would show up again.
+    /// Keeps answers from being saved between showing a change and writing down that it waits.
+    /// That answer wouldn't have the change, and nothing would put it back.
+    fn hold_pages(&self) -> MutexGuard<'_, ()> {
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Saves an answer to `key`, with the changes in it that GitHub hasn't heard of yet. They go in
+    /// together and in order, so one that was taken back never shows. `sent` is a change that the
+    /// answer has already.
+    pub(crate) fn save_answer(
+        &self,
+        account: u64,
+        key: &str,
+        body: &str,
+        (etag, next): (Option<&str>, Option<&str>),
+        sent: Option<i64>,
+    ) -> store::Result<()> {
+        let _still = self.hold_pages();
+        let mut pages = Pages::arriving(account, &self.store, key, body);
+        for entry in self.store.outbox(Some(account))? {
+            if entry.state != OutboxState::Failed
+                && Some(entry.id) != sent
+                && let Ok(action) = serde_json::from_str::<Action>(&entry.action)
+            {
+                action.patch(&mut pages)?;
+            }
+        }
+        match pages.changed() {
+            // Without the tag, GitHub sends its own state again next time, also if it refuses the change.
+            Some(body) => self.store.save_page(account, key, &body, None, next),
+            None => self.store.save_page(account, key, body, etag, next),
+        }
+    }
+
+    /// News from before a change was sent would bring the old state of the inbox back. Pages don't
+    /// need this: `save_answer` does it for them.
     pub(crate) fn reapply_to_inbox(&self, account: u64) -> store::Result<()> {
         for entry in self.store.outbox(Some(account))?.iter().filter(|e| e.state != OutboxState::Failed) {
             if let Ok(action @ (Action::MarkRead { .. } | Action::MarkDone { .. })) =
@@ -992,7 +1046,7 @@ impl Inner {
                     // The page already shows it as done.
                     if matches!(action, Action::Run { .. } | Action::Star { .. } | Action::Watch { .. }) {
                         for want in action.touches() {
-                            self.refetch(&client, account, want);
+                            self.refetch(&client, account, want, None);
                         }
                     }
                     if matches!(e, ApiError::ReadOnly) { Duration::ZERO } else { PAUSE }
@@ -1005,7 +1059,7 @@ impl Inner {
                 // Fetch the new state before forgetting the change, or it would flicker.
                 for want in action.touches() {
                     if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
-                        self.refetch(&client, account, want);
+                        self.refetch(&client, account, want, Some(id));
                     }
                 }
                 let _ = self.store.unqueue(account, id);
@@ -1060,14 +1114,6 @@ impl Inner {
             _ => None,
         }
     }
-}
-
-pub(crate) fn patch_page(account: u64, store: &Store, want: &Want, edit: impl FnOnce(&mut Value)) -> store::Result<()> {
-    let key = want.key();
-    let Some(saved) = store.page(account, &key)? else { return Ok(()) };
-    let Ok(mut doc) = serde_json::from_str::<Value>(&saved.body) else { return Ok(()) };
-    edit(&mut doc);
-    store.save_page(account, &key, &doc.to_string(), None, saved.next.as_deref())
 }
 
 fn known_users(account: u64, store: &Store, repo: &str) -> Vec<User> {

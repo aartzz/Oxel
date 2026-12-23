@@ -181,9 +181,9 @@ Actions is the best example to copy. Each step names its file for it.
 
 ## Known gaps
 
-- A page that arrives while a change to it still waits to be sent shows the old state until
-  the change is sent. Seen in the code (`fetch_page` in `crates/sync/src/pages.rs`), not yet
-  in the app. Only the inbox puts waiting changes back.
+- A change to an issue or pull request that GitHub refuses, such as a lock, stays on the page
+  until the page is fetched again, up to a minute later. The error shows at once. `send_one` in
+  `crates/sync/src/action.rs` fetches again only for stars, watching and Actions.
 
 ## Never tried
 
