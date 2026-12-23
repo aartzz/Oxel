@@ -237,8 +237,7 @@ impl Edit {
             Self::Assignees { add, remove } => {
                 let known = known_users(account, store, repo);
                 let update = |doc: &mut Value| {
-                    let mut list: Vec<User> =
-                        serde_json::from_value(doc["assignees"].clone()).unwrap_or_default();
+                    let mut list: Vec<User> = serde_json::from_value(doc["assignees"].clone()).unwrap_or_default();
                     list.retain(|u| !remove.iter().any(|r| r.eq_ignore_ascii_case(&u.login)));
                     for login in add {
                         if !list.iter().any(|u| u.login.eq_ignore_ascii_case(login)) {
@@ -289,15 +288,10 @@ impl Edit {
                     teams.retain(|t| !remove_teams.iter().any(|r| r.eq_ignore_ascii_case(&t.slug)));
                     for slug in add_teams {
                         if !teams.iter().any(|t| t.slug.eq_ignore_ascii_case(slug)) {
-                            let team = known_t
-                                .iter()
-                                .find(|t| t.slug.eq_ignore_ascii_case(slug))
-                                .cloned()
-                                .unwrap_or_else(|| Team {
-                                    slug: slug.clone(),
-                                    name: slug.clone(),
-                                    ..Default::default()
-                                });
+                            let team =
+                                known_t.iter().find(|t| t.slug.eq_ignore_ascii_case(slug)).cloned().unwrap_or_else(
+                                    || Team { slug: slug.clone(), name: slug.clone(), ..Default::default() },
+                                );
                             teams.push(team);
                         }
                     }
@@ -313,10 +307,8 @@ impl Edit {
                         let org = repo.split_once('/').map_or(repo, |(o, _)| o);
                         let known: Vec<OrgIssueType> =
                             store.page_as(account, &editing::issue_types(org).key())?.unwrap_or_default();
-                        let color = known
-                            .iter()
-                            .find(|t| t.name.eq_ignore_ascii_case(name))
-                            .and_then(|t| t.color.clone());
+                        let color =
+                            known.iter().find(|t| t.name.eq_ignore_ascii_case(name)).and_then(|t| t.color.clone());
                         json!({ "name": name, "color": color })
                     }
                 };
@@ -347,7 +339,7 @@ impl Edit {
                 patch_page(account, store, &issue, |doc| {
                     let total = doc["sub_issues_summary"]["total"].as_u64().unwrap_or(0) + 1;
                     let completed = doc["sub_issues_summary"]["completed"].as_u64().unwrap_or(0);
-                    let pct = if total > 0 { completed * 100 / total } else { 0 };
+                    let pct = (completed * 100).checked_div(total).unwrap_or(0);
                     doc["sub_issues_summary"] =
                         json!({ "total": total, "completed": completed, "percent_completed": pct });
                 })?;
@@ -362,7 +354,7 @@ impl Edit {
                     if doc["sub_issues_summary"].is_object() {
                         let total = doc["sub_issues_summary"]["total"].as_u64().unwrap_or(0).saturating_sub(1);
                         let completed = doc["sub_issues_summary"]["completed"].as_u64().unwrap_or(0).min(total);
-                        let pct = if total > 0 { completed * 100 / total } else { 0 };
+                        let pct = (completed * 100).checked_div(total).unwrap_or(0);
                         doc["sub_issues_summary"] =
                             json!({ "total": total, "completed": completed, "percent_completed": pct });
                     }
@@ -512,16 +504,9 @@ impl Edit {
             }
             Self::Lock { locked: false, .. } => client.write(Method::DELETE, &format!("{issue}/lock"), None).map(drop),
             Self::Subscribe { subscribed } => {
-                if client.is_read_only() {
-                    return Err(ApiError::ReadOnly);
-                }
                 let id = resolve_node_id(account, store, repo, number, client)?;
                 let state = if *subscribed { "SUBSCRIBED" } else { "UNSUBSCRIBED" };
-                graph(
-                    "updateSubscription",
-                    "UpdateSubscriptionInput",
-                    json!({ "subscribableId": id, "state": state }),
-                )
+                graph("updateSubscription", "UpdateSubscriptionInput", json!({ "subscribableId": id, "state": state }))
             }
             Self::AddSubIssue { id } => {
                 rest(Method::POST, &format!("{issue}/sub_issues"), json!({ "sub_issue_id": id }))
@@ -534,9 +519,6 @@ impl Edit {
                 rest(Method::PUT, &format!("{pull}/update-branch"), json!({ "expected_head_sha": expected_head }))
             }
             Self::DeleteBranch { name, sha } => {
-                if client.is_read_only() {
-                    return Err(ApiError::ReadOnly);
-                }
                 let current: GitRef = client.get(&format!("/repos/{repo}/git/ref/heads/{name}"))?;
                 if current.object.sha != *sha {
                     return Err(ApiError::Status {
@@ -552,9 +534,6 @@ impl Edit {
                 json!({ "ref": format!("refs/heads/{name}"), "sha": sha }),
             ),
             Self::Pin { pinned } => {
-                if client.is_read_only() {
-                    return Err(ApiError::ReadOnly);
-                }
                 let id = resolve_node_id(account, store, repo, number, client)?;
                 let input = json!({ "issueId": id });
                 match pinned {
@@ -619,14 +598,14 @@ impl Action {
         match self {
             Self::MarkRead { thread } => store.set_unread(account, thread, true),
             Self::MarkDone { thread } => store.set_archived(account, thread, false),
-            Self::Unsubscribe { .. }
-            | Self::Edit { .. }
-            | Self::CreateIssue { .. }
-            | Self::CreatePull { .. } => Ok(()),
+            Self::Unsubscribe { .. } | Self::Edit { .. } | Self::CreateIssue { .. } | Self::CreatePull { .. } => Ok(()),
         }
     }
 
     fn send(&self, account: u64, store: &Store, client: &Client) -> Result<Option<Created>, ApiError> {
+        if client.is_read_only() {
+            return Err(ApiError::ReadOnly);
+        }
         let thread = |method, thread: &str, rest: &str, body: Option<&Value>| {
             client.write(method, &format!("/notifications/threads/{thread}{rest}"), body).map(|_| None)
         };
@@ -689,14 +668,16 @@ impl Action {
 
     /// "Not found" means there is nothing left to do.
     fn fine_if_gone(&self) -> bool {
-        match self {
-            Self::MarkRead { .. } | Self::MarkDone { .. } | Self::Unsubscribe { .. } => true,
-            Self::Edit {
-                edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
-                ..
-            } => true,
-            _ => false,
-        }
+        matches!(
+            self,
+            Self::MarkRead { .. }
+                | Self::MarkDone { .. }
+                | Self::Unsubscribe { .. }
+                | Self::Edit {
+                    edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
+                    ..
+                }
+        )
     }
 }
 
@@ -715,8 +696,11 @@ impl Engine {
         Ok(id as u64)
     }
 
-    /// Removes an outbox entry and returns its action so the user can edit and resubmit it.
+    /// Removes a failed outbox entry and returns its action so the user can edit and resubmit it.
     pub fn take_back(&self, entry: &OutboxEntry) -> Option<Action> {
+        if entry.state != OutboxState::Failed {
+            return None;
+        }
         let action: Action = serde_json::from_str(&entry.action).ok()?;
         self.inner.store.unqueue(entry.account, entry.id).ok()?;
         Some(action)
@@ -824,7 +808,7 @@ impl Inner {
                 e => {
                     let _ = action.undo(account, &self.store);
                     let _ = self.store.fail(account, id, &e.to_string());
-                    PAUSE
+                    if matches!(e, ApiError::ReadOnly) { Duration::ZERO } else { PAUSE }
                 }
             },
             result => {

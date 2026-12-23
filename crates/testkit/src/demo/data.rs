@@ -156,7 +156,6 @@ pub fn build_state() -> DemoState {
     let teams = demo_teams(&repos);
     let issue_types = demo_issue_types();
     let templates = demo_templates(&repos);
-    let branches = demo_branches();
     let sub_issues = HashMap::from([(("acme/rocket".into(), 38), vec![3900])]);
 
     DemoState {
@@ -173,7 +172,6 @@ pub fn build_state() -> DemoState {
         teams,
         issue_types,
         templates,
-        branches,
         sub_issues,
         code: super::code::build_code(),
     }
@@ -887,6 +885,149 @@ fn issue_rocket_38() -> IssueData {
         status: json!({"state": "success", "total_count": 0, "statuses": []}),
         extra: None,
     }
+}
+
+fn issue_rocket_39() -> IssueData {
+    let (created, updated) = (days_ago(4), hours_ago(6));
+    let issue = json!({
+        "id": 3900, "node_id": "I_acme_rocket_39", "number": 39,
+        "title": "Add cold-chamber regression test for telemetry ring",
+        "state": "open", "state_reason": null,
+        "html_url": "https://github.com/acme/rocket/issues/39",
+        "user": ada(), "labels": [label("telemetry", "0e8a16", "Telemetry subsystem")],
+        "assignees": [ada()], "milestone": null, "comments": 0,
+        "created_at": created, "updated_at": updated, "closed_at": null,
+        "body": "Verify telemetry ring never blocks below -10C.",
+        "body_html": "<p>Verify telemetry ring never blocks below -10C.</p>",
+        "author_association": "MEMBER", "draft": false, "locked": false, "pinned": false,
+        "pull_request": null,
+        "repository_url": "https://api.github.com/repos/acme/rocket",
+        "reactions": empty_reactions(), "closed_by": null,
+        "type": {"name": "Task", "color": "blue"},
+    });
+    IssueData {
+        issue,
+        pr: None,
+        timeline: vec![],
+        review_comments: vec![],
+        files: vec![],
+        commits: vec![],
+        check_runs: json!({"total_count": 0, "check_runs": []}),
+        status: json!({"state": "success", "total_count": 0, "statuses": []}),
+        extra: None,
+    }
+}
+
+fn demo_labels(repos: &HashMap<String, Value>) -> HashMap<String, Vec<Value>> {
+    let mut out = HashMap::new();
+    for repo in repos.keys() {
+        let mut list = vec![
+            label("bug", "d73a4a", "Something isn't working"),
+            label("enhancement", "a2eeef", "New feature or request"),
+            label("documentation", "0075ca", "Improvements or additions to documentation"),
+            label("priority:high", "b60205", "Needs prompt attention"),
+            label("wontfix", "ffffff", "This will not be worked on"),
+        ];
+        if repo == "acme/rocket" {
+            list.push(label("telemetry", "0e8a16", "Telemetry subsystem"));
+            list.push(label("guidance", "1d76db", "Guidance and control"));
+        } else if repo == "acme/website" {
+            list.push(label("design", "fbca04", "UI and layout"));
+        }
+        out.insert(repo.clone(), list);
+    }
+    out
+}
+
+fn demo_milestones(repos: &HashMap<String, Value>) -> HashMap<String, Vec<Value>> {
+    let mut out = HashMap::new();
+    for repo in repos.keys() {
+        out.insert(
+            repo.clone(),
+            vec![
+                json!({
+                    "number": 5, "title": "v2.5", "state": "open",
+                    "due_on": ago(0), "open_issues": 4, "closed_issues": 11,
+                }),
+                json!({
+                    "number": 6, "title": "v2.6", "state": "open",
+                    "due_on": null, "open_issues": 2, "closed_issues": 0,
+                }),
+            ],
+        );
+    }
+    out
+}
+
+fn demo_people(repos: &HashMap<String, Value>) -> HashMap<String, Vec<Value>> {
+    let everyone = vec![mona(), sam(), ada(), linus(), priya()];
+    repos.keys().map(|r| (r.clone(), everyone.clone())).collect()
+}
+
+fn demo_teams(repos: &HashMap<String, Value>) -> HashMap<String, Vec<Value>> {
+    let mut out = HashMap::new();
+    for repo in repos.keys() {
+        let list = if repo.starts_with("acme/") {
+            vec![
+                json!({"id": 501, "name": "Propulsion", "slug": "propulsion"}),
+                json!({"id": 502, "name": "Flight Software", "slug": "flight-software"}),
+            ]
+        } else {
+            vec![json!({"id": 503, "name": "Platform", "slug": "platform"})]
+        };
+        out.insert(repo.clone(), list);
+    }
+    out
+}
+
+fn demo_issue_types() -> HashMap<String, Vec<Value>> {
+    HashMap::from([(
+        "acme".into(),
+        vec![
+            json!({"id": 1, "name": "Bug", "description": "An unexpected problem or behavior", "color": "red", "is_enabled": true}),
+            json!({"id": 2, "name": "Feature", "description": "A request, idea, or new functionality", "color": "green", "is_enabled": true}),
+            json!({"id": 3, "name": "Task", "description": "A specific piece of work", "color": "blue", "is_enabled": true}),
+        ],
+    )])
+}
+
+fn demo_templates(repos: &HashMap<String, Value>) -> HashMap<String, Value> {
+    repos
+        .keys()
+        .map(|repo| {
+            (
+                repo.clone(),
+                json!({
+                    "viewerPermission": "WRITE",
+                    "hasIssuesEnabled": true,
+                    "isArchived": false,
+                    "defaultBranchRef": {"name": "main"},
+                    "issueTemplates": [
+                        {
+                            "name": "Bug report",
+                            "about": "Report something that broke",
+                            "title": "[Bug]: ",
+                            "body": "## What happened\n\n## Steps to reproduce\n",
+                            "filename": "bug_report.md"
+                        },
+                        {
+                            "name": "Feature request",
+                            "about": "Suggest a new capability",
+                            "title": "[Feature]: ",
+                            "body": "## Motivation\n\n## Proposal\n",
+                            "filename": "feature_request.md"
+                        }
+                    ],
+                    "pullRequestTemplates": [
+                        {
+                            "filename": "pull_request_template.md",
+                            "body": "## Summary\n\n## Testing\n- [ ] Unit tests\n"
+                        }
+                    ]
+                }),
+            )
+        })
+        .collect()
 }
 
 fn issue_website_3() -> IssueData {

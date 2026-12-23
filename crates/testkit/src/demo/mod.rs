@@ -1,6 +1,8 @@
 mod code;
 mod data;
 
+pub use data::now_iso;
+
 use crate::{FakeGitHub, Recorded};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -10,11 +12,19 @@ use std::time::Duration;
 
 pub struct DemoState {
     pub(crate) next_id: u64,
+    pub(crate) next_number: HashMap<String, u64>,
     pub(crate) users: HashMap<String, Value>,
     pub(crate) repos: HashMap<String, Value>,
     pub(crate) issues: HashMap<(String, u64), IssueData>,
     pub(crate) notifications: HashMap<u64, Vec<Value>>,
     pub(crate) inbox_items: HashMap<(String, u64), Value>,
+    pub(crate) labels: HashMap<String, Vec<Value>>,
+    pub(crate) milestones: HashMap<String, Vec<Value>>,
+    pub(crate) people: HashMap<String, Vec<Value>>,
+    pub(crate) teams: HashMap<String, Vec<Value>>,
+    pub(crate) issue_types: HashMap<String, Vec<Value>>,
+    pub(crate) templates: HashMap<String, Value>,
+    pub(crate) sub_issues: HashMap<(String, u64), Vec<u64>>,
     pub(crate) code: code::DemoCode,
 }
 
@@ -33,6 +43,7 @@ pub(crate) struct IssueData {
 pub(crate) struct PullExtraState {
     pub node_id: String,
     pub review_decision: String,
+    pub subscription: String,
     pub latest_reviews: Vec<Value>,
     pub threads: Vec<ThreadState>,
     pub viewed: HashMap<String, String>,
@@ -49,6 +60,12 @@ impl DemoState {
     fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+    fn next_number(&mut self, repo: &str) -> u64 {
+        let n = self.next_number.entry(repo.into()).or_insert(1);
+        let cur = *n;
+        *n += 1;
+        cur
     }
     fn user_for(&self, auth: Option<&str>) -> Option<Value> {
         let tok = auth?.strip_prefix("Bearer ")?;
@@ -117,10 +134,25 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         }
         ("GET", ["search", "issues"]) => Some((200, handle_search(&st, query))),
         ("POST", ["graphql"]) => handle_graphql(&mut st, &rec.body),
+        ("GET", ["orgs", org, "issue-types"]) => st.issue_types.get(*org).cloned().map(|v| (200, Value::Array(v))),
         ("GET", ["repos", owner, name]) => {
             let repo = format!("{owner}/{name}");
             st.repos.get(&repo).cloned().map(|v| (200, v))
         }
+        ("GET", ["repos", owner, name, "labels"]) => {
+            st.labels.get(&format!("{owner}/{name}")).cloned().map(|v| (200, Value::Array(v)))
+        }
+        ("GET", ["repos", owner, name, "milestones"]) => {
+            st.milestones.get(&format!("{owner}/{name}")).cloned().map(|v| (200, Value::Array(v)))
+        }
+        ("GET", ["repos", owner, name, "assignees" | "collaborators"]) => {
+            st.people.get(&format!("{owner}/{name}")).cloned().map(|v| (200, Value::Array(v)))
+        }
+        ("GET", ["repos", owner, name, "teams"]) => {
+            st.teams.get(&format!("{owner}/{name}")).cloned().map(|v| (200, Value::Array(v)))
+        }
+        ("GET", ["repos", owner, name, "issues"]) => Some((200, list_issues(&st, &format!("{owner}/{name}"), query))),
+        ("GET", ["repos", owner, name, "pulls"]) => Some((200, list_pulls(&st, &format!("{owner}/{name}"), query))),
         ("GET", ["repos", owner, name, "pulls", num]) => {
             let n: u64 = num.parse().ok()?;
             st.issues.get(&(format!("{owner}/{name}"), n)).and_then(|d| d.pr.clone()).map(|v| (200, v))
@@ -128,6 +160,12 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("GET", ["repos", owner, name, "issues", num]) => {
             let n: u64 = num.parse().ok()?;
             st.issues.get(&(format!("{owner}/{name}"), n)).map(|d| (200, d.issue.clone()))
+        }
+        ("GET", ["repos", owner, name, "issues", num, "sub_issues"]) => {
+            get_sub_issues(&st, &format!("{owner}/{name}"), num.parse().ok()?)
+        }
+        ("GET", ["repos", owner, name, "issues", num, "parent"]) => {
+            get_parent_issue(&st, &format!("{owner}/{name}"), num.parse().ok()?)
         }
         ("GET", ["repos", owner, name, "issues", num, "timeline"]) => {
             let n: u64 = num.parse().ok()?;
@@ -166,6 +204,54 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
                     |(_, d)| d.status.clone(),
                 ),
             ))
+        }
+        ("POST", ["repos", owner, name, "issues"]) => {
+            create_issue(&mut st, &format!("{owner}/{name}"), &user, &rec.body)
+        }
+        ("POST", ["repos", owner, name, "pulls"]) => create_pull(&mut st, &format!("{owner}/{name}"), &user, &rec.body),
+        ("PUT", ["repos", owner, name, "issues", num, "labels"]) => {
+            put_labels(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &rec.body)
+        }
+        ("POST", ["repos", owner, name, "issues", num, "assignees"]) => {
+            edit_assignees(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &rec.body, true)
+        }
+        ("DELETE", ["repos", owner, name, "issues", num, "assignees"]) => {
+            edit_assignees(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &rec.body, false)
+        }
+        ("POST", ["repos", owner, name, "pulls", num, "requested_reviewers"]) => {
+            edit_reviewers(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &rec.body, true)
+        }
+        ("DELETE", ["repos", owner, name, "pulls", num, "requested_reviewers"]) => {
+            edit_reviewers(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &rec.body, false)
+        }
+        ("PUT", ["repos", owner, name, "issues", num, "lock"]) => {
+            set_lock(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &user, true, &rec.body)
+        }
+        ("DELETE", ["repos", owner, name, "issues", num, "lock"]) => {
+            set_lock(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &user, false, "")
+        }
+        ("POST", ["repos", owner, name, "issues", num, "sub_issues"]) => {
+            add_sub_issue(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &rec.body)
+        }
+        ("DELETE", ["repos", owner, name, "issues", num, "sub_issue"]) => {
+            remove_sub_issue(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &rec.body)
+        }
+        ("PATCH", ["repos", owner, name, "pulls", num]) => {
+            patch_pull(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &rec.body)
+        }
+        ("PUT", ["repos", owner, name, "pulls", num, "update-branch"]) => {
+            update_branch(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &rec.body)
+        }
+        ("DELETE", ["repos", owner, name, "git", "refs", "heads", rest @ ..]) => {
+            let repo = format!("{owner}/{name}");
+            if st.code.delete_branch(&repo, &rest.join("/")) {
+                Some((204, json!({})))
+            } else {
+                Some((404, json!({"message": "Reference does not exist"})))
+            }
+        }
+        ("POST", ["repos", owner, name, "git", "refs"]) => {
+            restore_branch(&mut st, &format!("{owner}/{name}"), &rec.body)
         }
         ("POST", ["repos", owner, name, "issues", num, "comments"]) => {
             post_issue_comment(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &user, &rec.body)
@@ -214,20 +300,26 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
     let want_issue = tokens.contains(&"is:issue");
     let want_open = tokens.contains(&"is:open");
     let want_closed = tokens.contains(&"is:closed");
+    let want_repo = tokens.iter().find_map(|t| t.strip_prefix("repo:"));
+    let terms: Vec<String> = tokens.iter().filter(|t| !t.contains(':')).map(|t| t.to_lowercase()).collect();
 
     let mut items: Vec<Value> = st
         .issues
-        .values()
-        .map(|d| &d.issue)
-        .filter(|i| {
+        .iter()
+        .filter(|((repo, _), d)| {
+            let i = &d.issue;
             let is_pr = !i["pull_request"].is_null();
             let state = i["state"].as_str().unwrap_or("");
+            let title = i["title"].as_str().unwrap_or("").to_lowercase();
+            let body = i["body"].as_str().unwrap_or("").to_lowercase();
             (!want_pr || is_pr)
                 && (!want_issue || !is_pr)
                 && (!want_open || state == "open")
                 && (!want_closed || state == "closed")
+                && want_repo.is_none_or(|r| r.eq_ignore_ascii_case(repo))
+                && terms.iter().all(|t| title.contains(t) || body.contains(t))
         })
-        .cloned()
+        .map(|(_, d)| d.issue.clone())
         .collect();
     items.sort_by(|a, b| b["updated_at"].as_str().cmp(&a["updated_at"].as_str()));
     json!({"total_count": items.len(), "incomplete_results": false, "items": items})
@@ -289,6 +381,36 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
         let key = if draft { "convertPullRequestToDraft" } else { "markPullRequestReadyForReview" };
         return Some((200, json!({"data": {key: {"pullRequest": {"id": pr_id, "isDraft": draft}}}})));
     }
+    if query.contains("RepoTemplates") {
+        let owner = vars["owner"].as_str().unwrap_or("");
+        let name = vars["name"].as_str().unwrap_or("");
+        let repo = format!("{owner}/{name}");
+        let body = st.templates.get(&repo).cloned().unwrap_or(Value::Null);
+        return Some((200, json!({"data": {"repository": body}})));
+    }
+    if query.contains("updateSubscription") {
+        let id = var_str(&vars, "subscribableId").unwrap_or_default();
+        let state = var_str(&vars, "state").unwrap_or_else(|| "SUBSCRIBED".into());
+        for d in st.issues.values_mut() {
+            if let Some(ex) = &mut d.extra
+                && ex.node_id == id
+            {
+                ex.subscription = state.clone();
+            }
+        }
+        return Some((200, json!({"data": {"updateSubscription": {"clientMutationId": null}}})));
+    }
+    if query.contains("pinIssue") || query.contains("unpinIssue") {
+        let pin = !query.contains("unpinIssue");
+        let id = var_str(&vars, "issueId").unwrap_or_default();
+        for d in st.issues.values_mut() {
+            if d.issue["node_id"].as_str() == Some(id.as_str()) {
+                d.issue["pinned"] = json!(pin);
+            }
+        }
+        let key = if pin { "pinIssue" } else { "unpinIssue" };
+        return Some((200, json!({"data": {key: {"clientMutationId": null}}})));
+    }
     code::handle_graphql(&st.code, query, &vars)
 }
 
@@ -344,7 +466,7 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                     "viewerDidAuthor": pr["user"]["login"].as_str() == Some("mona-dev"),
                     "viewerCanEnableAutoMerge": true,
                     "viewerCanDisableAutoMerge": false,
-                    "viewerSubscription": "SUBSCRIBED",
+                    "viewerSubscription": ex.subscription,
                     "viewerCanReact": true,
                     "autoMergeRequest": null,
                     "latestReviews": {"nodes": ex.latest_reviews},
@@ -584,6 +706,29 @@ fn patch_issue(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
     let payload: Value = serde_json::from_str(body).ok()?;
     let now = data::now_iso();
     let ev_id = st.next_id();
+    let milestone_val = payload.get("milestone").map(|m| match m.as_u64() {
+        Some(n) => st
+            .milestones
+            .get(repo)
+            .and_then(|list| list.iter().find(|ms| ms["number"].as_u64() == Some(n)))
+            .cloned()
+            .unwrap_or_else(|| json!({"number": n, "title": format!("v{n}"), "state": "open"})),
+        None => Value::Null,
+    });
+    let type_val = payload.get("type").map(|t| match t.as_str() {
+        Some(name) => {
+            let org = repo.split_once('/').map_or(repo, |(o, _)| o);
+            let color = st
+                .issue_types
+                .get(org)
+                .and_then(|list| {
+                    list.iter().find(|it| it["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                })
+                .and_then(|it| it["color"].clone().as_str().map(String::from));
+            json!({"name": name, "color": color})
+        }
+        None => Value::Null,
+    });
     let d = st.issues.get_mut(&(repo.into(), num))?;
     if let Some(title) = payload.get("title").and_then(Value::as_str) {
         let old = d.issue["title"].as_str().unwrap_or("").to_string();
@@ -592,6 +737,24 @@ fn patch_issue(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
             pr["title"] = json!(title);
         }
         d.timeline.push(json!({"event": "renamed", "id": ev_id, "actor": user, "rename": {"from": old, "to": title}, "created_at": now}));
+    }
+    if let Some(text) = payload.get("body").and_then(Value::as_str) {
+        let html = format!("<p>{}</p>", escape_html(text));
+        d.issue["body"] = json!(text);
+        d.issue["body_html"] = json!(html);
+        if let Some(pr) = &mut d.pr {
+            pr["body"] = json!(text);
+            pr["body_html"] = json!(html);
+        }
+    }
+    if let Some(ms) = milestone_val {
+        d.issue["milestone"] = ms.clone();
+        if let Some(pr) = &mut d.pr {
+            pr["milestone"] = ms;
+        }
+    }
+    if let Some(kind) = type_val {
+        d.issue["type"] = kind;
     }
     if let Some(state) = payload.get("state").and_then(Value::as_str) {
         d.issue["state"] = json!(state);
@@ -614,6 +777,414 @@ fn patch_issue(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
     }
     d.issue["updated_at"] = json!(now);
     Some((200, d.issue.clone()))
+}
+
+fn list_issues(st: &DemoState, repo: &str, query: &str) -> Value {
+    let params = query_map(query);
+    let state_filter = params.get("state").map(String::as_str).unwrap_or("open");
+    let creator_filter = params.get("creator").map(String::as_str);
+    let mut items: Vec<Value> = st
+        .issues
+        .iter()
+        .filter(|((r, _), d)| {
+            r == repo
+                && (state_filter == "all" || d.issue["state"].as_str() == Some(state_filter))
+                && creator_filter
+                    .is_none_or(|c| d.issue["user"]["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(c)))
+        })
+        .map(|(_, d)| d.issue.clone())
+        .collect();
+    items.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+    Value::Array(items)
+}
+
+fn list_pulls(st: &DemoState, repo: &str, query: &str) -> Value {
+    let params = query_map(query);
+    let state_filter = params.get("state").map(String::as_str).unwrap_or("open");
+    let mut items: Vec<Value> = st
+        .issues
+        .iter()
+        .filter_map(|((r, _), d)| {
+            if r != repo {
+                return None;
+            }
+            let pr = d.pr.as_ref()?;
+            if state_filter != "all" && pr["state"].as_str() != Some(state_filter) {
+                return None;
+            }
+            Some(pr.clone())
+        })
+        .collect();
+    items.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+    Value::Array(items)
+}
+
+fn query_map(query: &str) -> HashMap<String, String> {
+    query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split_once('=').map_or((p.into(), String::new()), |(k, v)| (k.into(), pct_decode_lossy(v))))
+        .collect()
+}
+
+fn lookup_label(st: &DemoState, repo: &str, name: &str) -> Value {
+    st.labels
+        .get(repo)
+        .and_then(|list| list.iter().find(|l| l["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))))
+        .cloned()
+        .unwrap_or_else(|| json!({"name": name, "color": "ededed", "description": null}))
+}
+
+fn lookup_person(st: &DemoState, repo: &str, login: &str) -> Value {
+    st.people
+        .get(repo)
+        .and_then(|list| list.iter().find(|u| u["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(login))))
+        .cloned()
+        .unwrap_or_else(|| data::user(0, login, login, "User"))
+}
+
+fn lookup_team(st: &DemoState, repo: &str, slug: &str) -> Value {
+    st.teams
+        .get(repo)
+        .and_then(|list| list.iter().find(|t| t["slug"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(slug))))
+        .cloned()
+        .unwrap_or_else(|| json!({"id": 0, "name": slug, "slug": slug}))
+}
+
+fn create_issue(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let title = payload["title"].as_str()?.to_string();
+    if title.trim().is_empty() {
+        return Some((422, json!({"message": "Validation Failed", "errors": [{"message": "title can't be blank"}]})));
+    }
+    let text = payload["body"].as_str().unwrap_or("").to_string();
+    let html = format!("<p>{}</p>", escape_html(&text));
+    let number = st.next_number(repo);
+    let id = st.next_id();
+    let now = data::now_iso();
+    let labels: Vec<Value> = payload["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|n| lookup_label(st, repo, n))
+        .collect();
+    let assignees: Vec<Value> = payload["assignees"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|l| lookup_person(st, repo, l))
+        .collect();
+    let milestone = payload["milestone"].as_u64().map(|n| {
+        st.milestones
+            .get(repo)
+            .and_then(|list| list.iter().find(|m| m["number"].as_u64() == Some(n)))
+            .cloned()
+            .unwrap_or_else(|| json!({"number": n, "title": format!("v{n}"), "state": "open"}))
+    });
+    let kind = payload["type"].as_str().map(|name| {
+        let org = repo.split_once('/').map_or(repo, |(o, _)| o);
+        let color = st
+            .issue_types
+            .get(org)
+            .and_then(|list| list.iter().find(|it| it["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))))
+            .and_then(|it| it["color"].as_str().map(String::from));
+        json!({"name": name, "color": color})
+    });
+    let issue = json!({
+        "id": id, "node_id": format!("I_{id}"), "number": number,
+        "title": title, "state": "open", "state_reason": null,
+        "html_url": format!("https://github.com/{repo}/issues/{number}"),
+        "user": user, "labels": labels, "assignees": assignees,
+        "milestone": milestone, "comments": 0,
+        "created_at": now, "updated_at": now, "closed_at": null,
+        "body": text, "body_html": html,
+        "author_association": "MEMBER", "draft": false, "locked": false, "pinned": false,
+        "pull_request": null,
+        "repository_url": format!("https://api.github.com/repos/{repo}"),
+        "reactions": data::empty_reactions(), "closed_by": null,
+        "type": kind,
+    });
+    st.issues.insert(
+        (repo.into(), number),
+        IssueData {
+            issue: issue.clone(),
+            pr: None,
+            timeline: vec![],
+            review_comments: vec![],
+            files: vec![],
+            commits: vec![],
+            check_runs: json!({"total_count": 0, "check_runs": []}),
+            status: json!({"state": "success", "total_count": 0, "statuses": []}),
+            extra: None,
+        },
+    );
+    Some((201, issue))
+}
+
+fn create_pull(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let title = payload["title"].as_str()?.to_string();
+    let head = payload["head"].as_str()?.to_string();
+    let base = payload["base"].as_str()?.to_string();
+    if title.trim().is_empty() || head == base {
+        return Some((
+            422,
+            json!({"message": "Validation Failed", "errors": [{"message": "head and base must differ"}]}),
+        ));
+    }
+    let text = payload["body"].as_str().unwrap_or("").to_string();
+    let html = format!("<p>{}</p>", escape_html(&text));
+    let draft = payload["draft"].as_bool().unwrap_or(false);
+    let number = st.next_number(repo);
+    let id = st.next_id();
+    let now = data::now_iso();
+    let owner = repo.split_once('/').map_or(repo, |(o, _)| o);
+    let head_sha = st.code.branch(repo, &head).map(|b| b.sha.clone()).unwrap_or_else(|| format!("head{id:036}"));
+    let base_sha = st.code.branch(repo, &base).map(|b| b.sha.clone()).unwrap_or_else(|| format!("base{id:036}"));
+    let repo_val = st.repos.get(repo).cloned().unwrap_or_else(|| json!({"full_name": repo}));
+    let node_id = format!("PR_{id}");
+    let pr = json!({
+        "id": id, "node_id": node_id, "number": number,
+        "title": title, "state": "open", "draft": draft, "merged": false,
+        "merged_at": null, "merged_by": null, "merge_commit_sha": null,
+        "mergeable": true, "mergeable_state": "clean", "rebaseable": true,
+        "html_url": format!("https://github.com/{repo}/pull/{number}"),
+        "user": user, "body": text, "body_html": html,
+        "author_association": "MEMBER", "labels": [], "assignees": [],
+        "requested_reviewers": [], "requested_teams": [],
+        "milestone": null, "created_at": now, "updated_at": now, "closed_at": null,
+        "comments": 0, "review_comments": 0, "commits": 1, "additions": 4, "deletions": 1, "changed_files": 1,
+        "head": {"label": format!("{owner}:{head}"), "ref": head, "sha": head_sha, "user": user, "repo": repo_val},
+        "base": {"label": format!("{owner}:{base}"), "ref": base, "sha": base_sha, "user": repo_val["owner"], "repo": repo_val},
+        "auto_merge": null, "locked": false, "maintainer_can_modify": true,
+    });
+    let issue = json!({
+        "id": id, "node_id": node_id, "number": number,
+        "title": title, "state": "open", "state_reason": null,
+        "html_url": format!("https://github.com/{repo}/pull/{number}"),
+        "user": user, "labels": [], "assignees": [],
+        "milestone": null, "comments": 0,
+        "created_at": now, "updated_at": now, "closed_at": null,
+        "body": text, "body_html": html,
+        "author_association": "MEMBER", "draft": draft, "locked": false, "pinned": false,
+        "pull_request": {"html_url": format!("https://github.com/{repo}/pull/{number}"), "merged_at": null},
+        "repository_url": format!("https://api.github.com/repos/{repo}"),
+        "reactions": data::empty_reactions(), "closed_by": null,
+    });
+    let extra = PullExtraState {
+        node_id,
+        review_decision: "REVIEW_REQUIRED".into(),
+        subscription: "SUBSCRIBED".into(),
+        latest_reviews: vec![],
+        threads: vec![],
+        viewed: HashMap::new(),
+        closing_issues: vec![],
+    };
+    st.issues.insert(
+        (repo.into(), number),
+        IssueData {
+            issue,
+            pr: Some(pr.clone()),
+            timeline: vec![],
+            review_comments: vec![],
+            files: vec![],
+            commits: vec![],
+            check_runs: json!({"total_count": 0, "check_runs": []}),
+            status: json!({"state": "success", "total_count": 0, "statuses": []}),
+            extra: Some(extra),
+        },
+    );
+    Some((201, pr))
+}
+
+fn put_labels(st: &mut DemoState, repo: &str, num: u64, body: &str) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let names: Vec<String> = payload["labels"].as_array()?.iter().filter_map(Value::as_str).map(String::from).collect();
+    let labels: Vec<Value> = names.iter().map(|n| lookup_label(st, repo, n)).collect();
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    d.issue["labels"] = Value::Array(labels.clone());
+    if let Some(pr) = &mut d.pr {
+        pr["labels"] = Value::Array(labels.clone());
+    }
+    Some((200, Value::Array(labels)))
+}
+
+fn edit_assignees(st: &mut DemoState, repo: &str, num: u64, body: &str, add: bool) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let logins: Vec<String> =
+        payload["assignees"].as_array()?.iter().filter_map(Value::as_str).map(String::from).collect();
+    let people: Vec<Value> = logins.iter().map(|l| lookup_person(st, repo, l)).collect();
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    let mut list = d.issue["assignees"].as_array().cloned().unwrap_or_default();
+    if add {
+        for p in people {
+            let login = p["login"].as_str().unwrap_or("");
+            if !list.iter().any(|u| u["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(login))) {
+                list.push(p);
+            }
+        }
+    } else {
+        list.retain(|u| !logins.iter().any(|r| u["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(r))));
+    }
+    d.issue["assignees"] = Value::Array(list.clone());
+    if let Some(pr) = &mut d.pr {
+        pr["assignees"] = Value::Array(list);
+    }
+    Some((if add { 201 } else { 200 }, d.issue.clone()))
+}
+
+fn edit_reviewers(st: &mut DemoState, repo: &str, num: u64, body: &str, add: bool) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let user_logins: Vec<String> =
+        payload["reviewers"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    let team_slugs: Vec<String> = payload["team_reviewers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(String::from)
+        .collect();
+    let users: Vec<Value> = user_logins.iter().map(|l| lookup_person(st, repo, l)).collect();
+    let teams: Vec<Value> = team_slugs.iter().map(|s| lookup_team(st, repo, s)).collect();
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    let pr = d.pr.as_mut()?;
+    let mut req_u = pr["requested_reviewers"].as_array().cloned().unwrap_or_default();
+    let mut req_t = pr["requested_teams"].as_array().cloned().unwrap_or_default();
+    if add {
+        for u in users {
+            let login = u["login"].as_str().unwrap_or("");
+            if !req_u.iter().any(|e| e["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(login))) {
+                req_u.push(u);
+            }
+        }
+        for t in teams {
+            let slug = t["slug"].as_str().unwrap_or("");
+            if !req_t.iter().any(|e| e["slug"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(slug))) {
+                req_t.push(t);
+            }
+        }
+    } else {
+        req_u.retain(|e| !user_logins.iter().any(|r| e["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(r))));
+        req_t.retain(|e| !team_slugs.iter().any(|r| e["slug"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(r))));
+    }
+    pr["requested_reviewers"] = Value::Array(req_u);
+    pr["requested_teams"] = Value::Array(req_t);
+    Some((if add { 201 } else { 200 }, pr.clone()))
+}
+
+fn set_lock(st: &mut DemoState, repo: &str, num: u64, user: &Value, locked: bool, body: &str) -> Option<(u16, Value)> {
+    let reason = serde_json::from_str::<Value>(body).ok().and_then(|v| v["lock_reason"].as_str().map(String::from));
+    let ev_id = st.next_id();
+    let now = data::now_iso();
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    d.issue["locked"] = json!(locked);
+    if let Some(pr) = &mut d.pr {
+        pr["locked"] = json!(locked);
+    }
+    let ev_name = if locked { "locked" } else { "unlocked" };
+    d.timeline.push(json!({"event": ev_name, "id": ev_id, "actor": user, "lock_reason": reason, "created_at": now}));
+    Some((204, json!({})))
+}
+
+fn get_sub_issues(st: &DemoState, repo: &str, num: u64) -> Option<(u16, Value)> {
+    if !st.issues.contains_key(&(repo.into(), num)) {
+        return None;
+    }
+    let ids = st.sub_issues.get(&(repo.into(), num)).cloned().unwrap_or_default();
+    let list: Vec<Value> = ids
+        .iter()
+        .filter_map(|id| st.issues.values().find(|d| d.issue["id"].as_u64() == Some(*id)).map(|d| d.issue.clone()))
+        .collect();
+    Some((200, Value::Array(list)))
+}
+
+fn get_parent_issue(st: &DemoState, repo: &str, num: u64) -> Option<(u16, Value)> {
+    let id = st.issues.get(&(repo.into(), num))?.issue["id"].as_u64()?;
+    let parent_key = st.sub_issues.iter().find_map(|(k, kids)| kids.contains(&id).then(|| k.clone()))?;
+    st.issues.get(&parent_key).map(|d| (200, d.issue.clone()))
+}
+
+fn update_sub_summary(st: &mut DemoState, repo: &str, num: u64) {
+    let ids = st.sub_issues.get(&(repo.into(), num)).cloned().unwrap_or_default();
+    let total = ids.len() as u64;
+    let completed = ids
+        .iter()
+        .filter(|id| st.issues.values().any(|d| d.issue["id"].as_u64() == Some(**id) && d.issue["state"] == "closed"))
+        .count() as u64;
+    let pct = (completed * 100).checked_div(total).unwrap_or(0);
+    if let Some(d) = st.issues.get_mut(&(repo.into(), num)) {
+        d.issue["sub_issues_summary"] = json!({"total": total, "completed": completed, "percent_completed": pct});
+    }
+}
+
+fn add_sub_issue(st: &mut DemoState, repo: &str, num: u64, body: &str) -> Option<(u16, Value)> {
+    let sub_id = serde_json::from_str::<Value>(body).ok()?["sub_issue_id"].as_u64()?;
+    if !st.issues.contains_key(&(repo.into(), num)) {
+        return None;
+    }
+    let kids = st.sub_issues.entry((repo.into(), num)).or_default();
+    if !kids.contains(&sub_id) {
+        kids.push(sub_id);
+    }
+    update_sub_summary(st, repo, num);
+    let sub = st
+        .issues
+        .values()
+        .find(|d| d.issue["id"].as_u64() == Some(sub_id))
+        .map(|d| d.issue.clone())
+        .unwrap_or_else(|| json!({"id": sub_id}));
+    Some((201, sub))
+}
+
+fn remove_sub_issue(st: &mut DemoState, repo: &str, num: u64, body: &str) -> Option<(u16, Value)> {
+    let sub_id = serde_json::from_str::<Value>(body).ok()?["sub_issue_id"].as_u64()?;
+    let kids = st.sub_issues.get_mut(&(repo.into(), num))?;
+    let before = kids.len();
+    kids.retain(|id| *id != sub_id);
+    if kids.len() == before {
+        return Some((404, json!({"message": "Sub-issue not found"})));
+    }
+    update_sub_summary(st, repo, num);
+    Some((200, json!({"id": sub_id})))
+}
+
+fn patch_pull(st: &mut DemoState, repo: &str, num: u64, body: &str) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    let pr = d.pr.as_mut()?;
+    if let Some(base) = payload.get("base").and_then(Value::as_str) {
+        let owner = repo.split_once('/').map_or(repo, |(o, _)| o);
+        pr["base"]["ref"] = json!(base);
+        pr["base"]["label"] = json!(format!("{owner}:{base}"));
+    }
+    Some((200, pr.clone()))
+}
+
+fn update_branch(st: &mut DemoState, repo: &str, num: u64, body: &str) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let expected = payload.get("expected_head_sha").and_then(Value::as_str);
+    let next_id = st.next_id();
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    let pr = d.pr.as_mut()?;
+    if let Some(exp) = expected
+        && pr["head"]["sha"].as_str() != Some(exp)
+    {
+        return Some((422, json!({"message": "expected head sha does not match"})));
+    }
+    let new_sha = format!("updated{next_id:033}");
+    pr["head"]["sha"] = json!(new_sha);
+    Some((202, json!({"message": "Updating pull request branch.", "url": pr["html_url"]})))
+}
+
+fn restore_branch(st: &mut DemoState, repo: &str, body: &str) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let full_ref = payload["ref"].as_str()?;
+    let sha = payload["sha"].as_str()?.to_string();
+    let name = full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref).to_string();
+    st.code.restore_branch(repo, name, sha.clone());
+    Some((201, json!({"ref": full_ref, "object": {"sha": sha}})))
 }
 
 fn merge_pr(st: &mut DemoState, repo: &str, num: u64, user: &Value) -> Option<(u16, Value)> {

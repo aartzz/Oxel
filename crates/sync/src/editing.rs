@@ -48,7 +48,7 @@ pub fn parent_issue(repo: &str, number: u64) -> Want {
 }
 
 pub fn branch_comparison(repo: &str, base: &str, head: &str) -> Want {
-    Want::One(format!("/repos/{repo}/compare/{base}...{head}"))
+    Want::One(format!("/repos/{repo}/compare/{}...{}", crate::code::encode_path(base), crate::code::encode_path(head)))
 }
 
 pub fn branches(repo: &str) -> Want {
