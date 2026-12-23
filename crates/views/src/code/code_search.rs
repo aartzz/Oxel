@@ -6,7 +6,7 @@ use github::{code::CodeSearchItem, models::SearchPage};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants};
-use ui::{ActiveLook, Button, Input, InputEvent, InputState, Octicon, Scrollbar, color, octicon};
+use ui::{ActiveLook, Button, Disableable, Input, InputEvent, InputState, Octicon, Scrollbar, color, octicon};
 
 use super::{FRESH, Leave, Next, Open, Previous, Refresh, state_box};
 use crate::{
@@ -14,6 +14,17 @@ use crate::{
     bits::{hstack, strong, vstack},
     hub,
 };
+
+/// GitHub hands out 30 at a time, and no more than the first 1,000.
+const PER_PAGE: u64 = 30;
+const REACHABLE: u64 = 1_000;
+
+/// GitHub counts characters, text styles count bytes.
+fn bytes(text: &str, from: usize, to: usize) -> Option<Range<usize>> {
+    let at = |n: usize| text.char_indices().map(|(i, _)| i).chain([text.len()]).nth(n);
+    let range = at(from)?..at(to)?;
+    (!range.is_empty()).then_some(range)
+}
 
 pub struct CodeSearchPage {
     account: u64,
@@ -105,9 +116,42 @@ impl CodeSearchPage {
         if let Ok(Some(page)) = store.page_as::<SearchPage<CodeSearchItem>>(self.account, &key) {
             self.total_count = Some(page.total_count);
             self.items = page.items;
-            self.list.reset(self.items.len());
+            self.list.reset(self.items.len() + usize::from(self.pages() > 1));
         }
         cx.notify();
+    }
+
+    fn pages(&self) -> u64 {
+        self.total_count.unwrap_or_default().min(REACHABLE).div_ceil(PER_PAGE)
+    }
+
+    fn set_page(&mut self, page: u64, cx: &mut Context<Self>) {
+        (self.page, self.selected) = (page.clamp(1, self.pages().max(1)), None);
+        self.items.clear();
+        self.list.reset(0);
+        self.reload(cx);
+        self.ask(FRESH, cx);
+    }
+
+    fn pager(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (page, pages) = (self.page, self.pages());
+        hstack(8.)
+            .py(px(16.))
+            .justify_center()
+            .child(
+                Button::new("code-previous")
+                    .label("Previous")
+                    .disabled(page <= 1)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_page(page - 1, cx))),
+            )
+            .child(div().text_color(color(cx.palette().fg_muted)).child(format!("Page {page} of {pages}")))
+            .child(
+                Button::new("code-next")
+                    .label("Next")
+                    .disabled(page >= pages)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_page(page + 1, cx))),
+            )
+            .into_any_element()
     }
 
     fn open_item(&self, index: usize, background: bool, cx: &mut App) {
@@ -139,7 +183,7 @@ impl CodeSearchPage {
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = self.items.get(index) else { return div().into_any_element() };
+        let Some(item) = self.items.get(index) else { return self.pager(cx) };
         let p = cx.palette();
         let look = cx.look().clone();
         let selected = self.selected == Some(index);
@@ -150,26 +194,23 @@ impl CodeSearchPage {
             .iter()
             .map(|tm| {
                 let text = SharedString::from(tm.fragment.clone());
-                let mut marks: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-                for m in &tm.matches {
-                    if m.indices.len() == 2 {
-                        let (s, e) = (m.indices[0], m.indices[1]);
-                        if s < e
-                            && e <= tm.fragment.len()
-                            && tm.fragment.is_char_boundary(s)
-                            && tm.fragment.is_char_boundary(e)
-                        {
-                            marks.push((
-                                s..e,
-                                HighlightStyle {
-                                    background_color: Some(color(p.bg_attention_emphasis)),
-                                    font_weight: Some(FontWeight::SEMIBOLD),
-                                    ..Default::default()
-                                },
-                            ));
-                        }
-                    }
-                }
+                let mark = HighlightStyle {
+                    background_color: Some(color(p.bg_attention_muted)),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                };
+                let mut found: Vec<Range<usize>> = tm
+                    .matches
+                    .iter()
+                    .filter_map(|m| match m.indices[..] {
+                        [from, to] => bytes(&tm.fragment, from, to),
+                        _ => None,
+                    })
+                    .collect();
+                // Text styles must be in order and not overlap.
+                found.sort_by_key(|r| r.start);
+                found.dedup_by(|next, kept| next.start < kept.end);
+                let marks: Vec<_> = found.into_iter().map(|r| (r, mark)).collect();
                 div()
                     .w_full()
                     .px(px(12.))
@@ -346,5 +387,20 @@ impl Render for CodeSearchPage {
                     ),
             )
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn matches_are_counted_in_characters() {
+        assert_eq!(bytes("// größe = x", 3, 8), Some(3..10));
+        assert_eq!(bytes("abc", 1, 3), Some(1..3));
+        assert_eq!(bytes("abc", 1, 9), None);
+        assert_eq!(bytes("abc", 2, 2), None);
     }
 }
