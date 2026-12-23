@@ -27,27 +27,14 @@ use crate::{
 };
 
 const MAX_LINE: usize = 2_000;
+/// Room for the line numbers.
+const GUTTER: f32 = 64.;
 const MAX_HIGHLIGHT_LINES: usize = 15_000;
 
 type Highlighted = Vec<Vec<(Range<usize>, Hsla)>>;
 
 /// Callback when the user picks another file from the left tree sidebar.
 pub type OnPickFile = Rc<dyn Fn(String, &mut Window, &mut App)>;
-
-/// Parses GitHub line fragments such as `#L10`, `#L10-L20`, or `L20-L10` into 1-based `(start, end)`.
-pub fn parse_line_range(fragment: &str) -> Option<(usize, usize)> {
-    let trimmed = fragment.trim().trim_start_matches('#');
-    let rest = trimmed.strip_prefix('L').or_else(|| trimmed.strip_prefix('l'))?;
-    if let Some((a, b)) = rest.split_once('-') {
-        let start = a.parse::<usize>().ok().filter(|&n| n > 0)?;
-        let b = b.strip_prefix('L').or_else(|| b.strip_prefix('l')).unwrap_or(b);
-        let end = b.parse::<usize>().ok().filter(|&n| n > 0)?;
-        Some((start.min(end), start.max(end)))
-    } else {
-        let line = rest.parse::<usize>().ok().filter(|&n| n > 0)?;
-        Some((line, line))
-    }
-}
 
 pub fn is_markdown(path: &str) -> bool {
     let ext = path.rsplit('.').next().unwrap_or("");
@@ -158,6 +145,8 @@ pub struct FileView {
     keys: HashSet<String>,
     raw: Option<Arc<String>>,
     lines: Arc<Vec<String>>,
+    /// The longest line, which decides how far the list scrolls sideways.
+    widest: usize,
     /// Syntax highlights computed off the main thread.
     colors: Option<Arc<Highlighted>>,
     theme: &'static str,
@@ -194,6 +183,7 @@ impl FileView {
         repo: String,
         rev: String,
         path: String,
+        lines: Option<(usize, usize)>,
         tree_data: Option<Arc<GitTree>>,
         on_pick: OnPickFile,
         window: &mut Window,
@@ -217,14 +207,10 @@ impl FileView {
         })
         .detach();
 
-        let (path, initial_selection) = match path.split_once('#') {
-            Some((p, frag)) => (p.to_string(), parse_line_range(frag)),
-            None => (path, None),
-        };
         let mut expanded_dirs = HashSet::new();
         expand_ancestors(&path, &mut expanded_dirs);
         let sidebar_nodes = tree_data.as_ref().map(|t| build_sidebar_tree(t, &expanded_dirs)).unwrap_or_default();
-        let preview_mode = is_markdown(&path);
+        let preview_mode = is_markdown(&path) && lines.is_none();
 
         let mut this = Self {
             account,
@@ -235,6 +221,7 @@ impl FileView {
             keys: HashSet::new(),
             raw: None,
             lines: Arc::default(),
+            widest: 0,
             colors: None,
             theme: "",
             highlighting: false,
@@ -245,7 +232,7 @@ impl FileView {
             preview_mode,
             too_large: false,
             binary: false,
-            selection: initial_selection,
+            selection: lines,
             scroll: UniformListScrollHandle::new(),
             find_open: false,
             find_input,
@@ -389,8 +376,16 @@ impl FileView {
                 let same = self.raw.as_ref().is_some_and(|r| **r == saved.body);
                 if !same {
                     let lines: Vec<String> = saved.body.split('\n').map(clean_line).collect();
+                    let first = self.raw.is_none();
                     self.raw = Some(Arc::new(saved.body));
+                    // Letters from about here on, such as Chinese ones, are two columns wide.
+                    let width = |i: &usize| lines[*i].chars().map(|c| 1 + usize::from(c >= '\u{1100}')).sum::<usize>();
+                    self.widest = (0..lines.len()).max_by_key(width).unwrap_or_default();
                     self.lines = Arc::new(lines);
+                    if let Some((from, _)) = self.selection.filter(|_| first) {
+                        let last = self.lines.len().saturating_sub(1);
+                        self.scroll.scroll_to_item((from - 1).min(last), ScrollStrategy::Center);
+                    }
                     self.colors = None;
                     self.highlighting = false;
                     self.update_find(cx);
@@ -757,6 +752,7 @@ impl FileView {
             cx.processor(move |this, range: Range<usize>, _, cx| {
                 let p = cx.palette();
                 let look = cx.look().clone();
+                let scrolled = this.scroll.0.borrow().base_handle.offset().x;
                 let needle =
                     if this.find_open { this.find_input.read(cx).value().to_lowercase() } else { String::new() };
                 range
@@ -810,6 +806,7 @@ impl FileView {
                         };
                         div()
                             .id(("line-row", idx))
+                            .relative()
                             .w_full()
                             .h(px(line_h))
                             .flex()
@@ -819,29 +816,41 @@ impl FileView {
                             .text_size(look.code_size)
                             .line_height(px(line_h))
                             .whitespace_nowrap()
+                            .child(div().flex_none().pl(px(GUTTER)).pr(px(16.)).child(rich))
+                            // The numbers stay in place while the text scrolls sideways.
                             .child(
                                 div()
-                                    .id(("ln", line_no))
-                                    .role(Role::Button)
-                                    .aria_label(format!("Select line {line_no}"))
-                                    .w(px(56.))
-                                    .flex_none()
-                                    .pr(px(12.))
-                                    .text_right()
-                                    .text_color(color(p.fg_muted))
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(color(p.fg_default)))
-                                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                                        this.click_line(line_no, e.modifiers().shift, cx);
-                                    }))
-                                    .child(line_no.to_string()),
+                                    .absolute()
+                                    .top_0()
+                                    .left(-scrolled)
+                                    .h_full()
+                                    .w(px(GUTTER - 8.))
+                                    .bg(color(p.bg_default))
+                                    .child(
+                                        div()
+                                            .id(("ln", line_no))
+                                            .role(Role::Button)
+                                            .aria_label(format!("Select line {line_no}"))
+                                            .size_full()
+                                            .pr(px(12.))
+                                            .text_right()
+                                            .bg(color(bg))
+                                            .text_color(color(p.fg_muted))
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(color(p.fg_default)))
+                                            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                                this.click_line(line_no, e.modifiers().shift, cx);
+                                            }))
+                                            .child(line_no.to_string()),
+                                    ),
                             )
-                            .child(div().flex_1().min_w_0().pr(px(16.)).overflow_hidden().child(rich))
                             .into_any_element()
                     })
                     .collect::<Vec<_>>()
             }),
         )
+        .with_width_from_item(Some(self.widest))
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .track_scroll(&self.scroll)
         .size_full();
 
@@ -853,6 +862,7 @@ impl FileView {
             .min_w_0()
             .child(rows)
             .child(Scrollbar::vertical(&self.scroll))
+            .child(Scrollbar::horizontal(&self.scroll))
             .into_any_element()
     }
 
@@ -1048,16 +1058,6 @@ mod tests {
     use github::code::TreeEntry;
 
     use super::*;
-
-    #[test]
-    fn parses_line_ranges() {
-        assert_eq!(parse_line_range("#L10-L20"), Some((10, 20)));
-        assert_eq!(parse_line_range("#L20-L10"), Some((10, 20)));
-        assert_eq!(parse_line_range("#L42"), Some((42, 42)));
-        assert_eq!(parse_line_range("L5-12"), Some((5, 12)));
-        assert_eq!(parse_line_range("#L0"), None);
-        assert_eq!(parse_line_range("not-a-line"), None);
-    }
 
     #[test]
     fn builds_collapsible_sidebar_tree() {

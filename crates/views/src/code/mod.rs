@@ -551,6 +551,8 @@ pub struct CodePage {
     /// `""` means the repository's default branch.
     rev: String,
     path: String,
+    /// The lines a link pointed at.
+    lines: Option<(usize, usize)>,
     keys: HashSet<String>,
     repo_info: Option<Repository>,
     tree: Option<Arc<GitTree>>,
@@ -590,6 +592,7 @@ impl CodePage {
         repo: String,
         rev: String,
         path: String,
+        lines: Option<(usize, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -636,6 +639,7 @@ impl CodePage {
             repo,
             rev,
             path,
+            lines,
             keys: HashSet::new(),
             repo_info: None,
             tree: None,
@@ -704,6 +708,7 @@ impl CodePage {
     fn navigate(&mut self, rev: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.rev = rev;
         self.path = path.trim_matches('/').to_string();
+        self.lines = None;
         self.is_file = false;
         self.entries.clear();
         self.entry_commits.clear();
@@ -854,8 +859,10 @@ impl CodePage {
                         });
                     });
                     let (account, repo, path) = (self.account, self.repo.clone(), self.path.clone());
+                    let lines = self.lines;
                     let fv = cx.new(|cx| {
-                        let mut f = FileView::new(account, repo, rev.clone(), path, tree_data, on_pick, window, cx);
+                        let mut f =
+                            FileView::new(account, repo, rev.clone(), path, lines, tree_data, on_pick, window, cx);
                         f.set_commit_sha(sha);
                         f
                     });
@@ -1570,7 +1577,11 @@ impl Page for CodePage {
         if self.rev.is_empty() && self.path.is_empty() {
             Some(Route::Repo(self.repo.clone()))
         } else {
-            Some(Route::Code { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() })
+            let (repo, rev, path) = (self.repo.clone(), self.rev.clone(), self.path.clone());
+            Some(match self.lines {
+                Some((from, to)) => Route::Lines { repo, rev, path, from, to },
+                None => Route::Code { repo, rev, path },
+            })
         }
     }
 }

@@ -11,7 +11,7 @@ use ui::{ActiveLook, Button, Disableable, Octicon, Scrollbar, Sizable, Tooltip, 
 use super::{FRESH, Next, Open, Previous, Refresh, RepoTab, max_age_for, repo_header, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
-    bits::{hstack, strong, tag, vstack},
+    bits::{hstack, row_height, strong, tag, vstack},
     hub,
 };
 
@@ -192,7 +192,7 @@ impl CommitsPage {
                     .aria_selected(selected)
                     .w_full()
                     .px(px(14.))
-                    .py(px(10.))
+                    .py(row_height(10., 5., cx))
                     .border_1()
                     .border_color(color(p.border_default))
                     .rounded(px(6.))

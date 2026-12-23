@@ -126,10 +126,11 @@ pub struct Workspace {
 }
 
 pub fn open(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1240.), px(860.)), cx);
+    let (bounds, display_id) = crate::frame::restore(&hub(cx).read(cx).store, cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(760.), px(480.))),
+        window_bounds: Some(bounds),
+        display_id,
+        window_min_size: Some(size(px(crate::frame::SMALLEST.0), px(crate::frame::SMALLEST.1))),
         titlebar: Some(TitlebarOptions {
             title: Some("Oxel".into()),
             traffic_light_position: Some(point(px(12.), px(13.))),
@@ -145,6 +146,7 @@ impl Workspace {
         ui::theme::follow_system(window);
         let hub = hub(cx).clone();
         let store = hub.read(cx).store.clone();
+        crate::frame::remember(store.clone(), window, cx);
         let saved: Saved = store.setting("tabs").ok().flatten().unwrap_or_default();
         let inbox = Place { account: 0, route: Route::Inbox };
         let places = std::iter::once(inbox).chain(saved.places.into_iter().filter(|p| p.route != Route::Inbox));
@@ -310,11 +312,16 @@ impl Workspace {
                 wrap(cx.new(|cx| SearchView::new(place.account, query.clone(), false, window, cx)), cx)
             }
             Route::Repo(repo) => wrap(
-                cx.new(|cx| CodePage::new(place.account, repo.clone(), String::new(), String::new(), window, cx)),
+                cx.new(|cx| CodePage::new(place.account, repo.clone(), String::new(), String::new(), None, window, cx)),
                 cx,
             ),
             Route::Code { repo, rev, path } => {
-                wrap(cx.new(|cx| CodePage::new(place.account, repo.clone(), rev.clone(), path.clone(), window, cx)), cx)
+                let (repo, rev, path) = (repo.clone(), rev.clone(), path.clone());
+                wrap(cx.new(|cx| CodePage::new(place.account, repo, rev, path, None, window, cx)), cx)
+            }
+            Route::Lines { repo, rev, path, from, to } => {
+                let (repo, rev, path, lines) = (repo.clone(), rev.clone(), path.clone(), Some((*from, *to)));
+                wrap(cx.new(|cx| CodePage::new(place.account, repo, rev, path, lines, window, cx)), cx)
             }
             Route::Blame { repo, rev, path } => {
                 wrap(cx.new(|cx| BlamePage::new(place.account, repo.clone(), rev.clone(), path.clone(), cx)), cx)

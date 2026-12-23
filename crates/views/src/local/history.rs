@@ -12,7 +12,7 @@ use ui::{
 
 use super::{BusyOp, LocalPage, util::ago_unix};
 use crate::{
-    bits::{hstack, strong, tag, vstack},
+    bits::{hstack, row_height, strong, tag, vstack},
     patch::PatchList,
 };
 
@@ -152,7 +152,7 @@ fn graph_canvas(row: GraphRow, max_lanes: usize, p: &ui::Palette) -> AnyElement 
         },
     )
     .w(px(width))
-    .h(px(ROW_HEIGHT))
+    .h_full()
     .flex_none()
     .into_any_element()
 }
@@ -512,7 +512,7 @@ impl LocalPage {
                                 .aria_label(format!("{short} {}", c.subject))
                                 .aria_selected(active)
                                 .w_full()
-                                .h(px(ROW_HEIGHT))
+                                .h(row_height(ROW_HEIGHT, 28., cx))
                                 .pr(px(10.))
                                 .border_b_1()
                                 .border_color(color(p.border_muted))

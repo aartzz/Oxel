@@ -3,7 +3,7 @@
 use github::models::{Label, User};
 use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind};
-use ui::{Octicon, Palette, color, octicon};
+use ui::{ActiveLook, Octicon, Palette, color, octicon};
 
 use crate::avatar;
 
@@ -17,6 +17,11 @@ pub fn vstack(gap: f32) -> Div {
 
 pub fn strong(text: impl Into<SharedString>) -> Div {
     div().flex_none().font_weight(FontWeight::SEMIBOLD).child(text.into())
+}
+
+/// The height of a list row, which the density setting can make smaller.
+pub fn row_height(comfortable: f32, compact: f32, cx: &App) -> Pixels {
+    px(if cx.look().compact { compact } else { comfortable })
 }
 
 /// A small outlined word, such as "Member" or "Outdated".

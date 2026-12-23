@@ -776,10 +776,13 @@ impl RunPage {
                 _ => (Octicon::Info, p.fg_accent),
             };
             let place = remark.file().map(|file| {
-                let route = Route::Code {
+                let line = remark.start_line.max(1) as usize;
+                let route = Route::Lines {
                     repo: self.repo.clone(),
                     rev: sha.clone(),
-                    path: format!("{file}#L{}", remark.start_line.max(1)),
+                    path: file.to_string(),
+                    from: line,
+                    to: line,
                 };
                 self.link(("remark-file", i), format!("{file}:{}", remark.start_line), route, cx).text_size(px(12.))
             });

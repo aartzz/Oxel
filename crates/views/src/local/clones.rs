@@ -11,7 +11,7 @@ use ui::{
 
 use crate::{
     CloneInfo, ClonesChanged, Page, Route, SettingsChanged,
-    bits::{counter, hstack, strong, tag, vstack},
+    bits::{counter, hstack, row_height, strong, tag, vstack},
     hub,
     local::util::{describe_git_error, display_path, expand_tilde, scan_roots},
 };
@@ -259,7 +259,7 @@ impl ClonesPage {
             .role(Role::ListItem)
             .aria_label(format!("Open local repository {}", info.name))
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(row_height(ROW_HEIGHT, 48., cx))
             .px(px(20.))
             .border_b_1()
             .border_color(color(p.border_muted))

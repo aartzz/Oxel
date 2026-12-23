@@ -27,7 +27,7 @@ use ui::{
 use super::{Find, Leave, Next, OpenRun, Previous, Refresh, filter, later, look, refusals, refused, seconds};
 use crate::{
     Page, Route,
-    bits::{hstack, strong, tag, vstack},
+    bits::{hstack, row_height, strong, tag, vstack},
     code::{RepoTab, repo_header, short_sha, state_box},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
@@ -829,7 +829,7 @@ impl ActionsPage {
             .aria_label(format!("{state}: {}", run.display_title))
             .aria_selected(selected)
             .w_full()
-            .h(px(62.))
+            .h(row_height(62., 46., cx))
             .px(px(16.))
             .border_b_1()
             .border_color(color(p.border_muted))

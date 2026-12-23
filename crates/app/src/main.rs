@@ -1,6 +1,7 @@
 //! Oxel: GitHub as a native Mac app.
 
 mod alerts;
+mod frame;
 mod keys;
 mod palette;
 mod workspace;

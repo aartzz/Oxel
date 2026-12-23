@@ -15,9 +15,10 @@ pub fn is_full_sha(rev: &str) -> bool {
     rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Encodes each path segment without escaping `/` separators.
+/// Names as they go into an address, keeping the `/` between them. A `+` means a space only after the `?`.
 pub fn encode_path(path: &str) -> String {
-    path.split('/').filter(|s| !s.is_empty()).map(encode).collect::<Vec<_>>().join("/")
+    let encoded = path.split('/').filter(|s| !s.is_empty()).map(|s| encode(s).replace('+', "%20"));
+    encoded.collect::<Vec<_>>().join("/")
 }
 
 fn split_repo(repo: &str) -> (&str, &str) {

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use sync::wants::encode;
+use sync::{code::encode_path, wants::encode};
 use ui::Octicon;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -56,6 +56,14 @@ pub enum Route {
     CodeSearch {
         repo: Option<String>,
         query: String,
+    },
+    /// Lines of a file, counted from 1.
+    Lines {
+        repo: String,
+        rev: String,
+        path: String,
+        from: usize,
+        to: usize,
     },
     /// Workflow runs. `workflow` is a file name such as `ci.yml`, or empty for all of them.
     Actions {
@@ -121,6 +129,37 @@ pub struct Place {
 pub const MY_PULLS: &str = "is:open author:@me";
 pub const MY_ISSUES: &str = "is:open assignee:@me";
 
+/// In names a `+` is just a plus. It stands for a space only after the `?`.
+fn decode_name(text: &str) -> String {
+    decode(&text.replace('+', "%2B"))
+}
+
+fn decode_path(parts: &[&str]) -> String {
+    parts.iter().map(|s| decode_name(s)).collect::<Vec<_>>().join("/")
+}
+
+fn rev_and_path(rev: &str, path: &str) -> String {
+    let rev = if rev.is_empty() { "HEAD" } else { rev };
+    let slash = if path.is_empty() { "" } else { "/" };
+    format!("{}{slash}{}", encode_path(rev), encode_path(path))
+}
+
+/// The lines in `L10`, `L10-L20` or `L10C3-L20C9`, counted from 1.
+pub fn line_range(fragment: &str) -> Option<(usize, usize)> {
+    let line = |text: &str| {
+        let digits = text.trim_start_matches(['L', 'l']);
+        let digits = digits.split(['C', 'c']).next().unwrap_or_default();
+        digits.parse::<usize>().ok().filter(|n| *n > 0)
+    };
+    let fragment = fragment.trim_start_matches('#');
+    if !fragment.starts_with(['L', 'l']) {
+        return None;
+    }
+    let (from, to) = fragment.split_once('-').unwrap_or((fragment, fragment));
+    let (from, to) = (line(from)?, line(to)?);
+    Some((from.min(to), from.max(to)))
+}
+
 fn decode(text: &str) -> String {
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
@@ -160,16 +199,16 @@ impl Route {
             Self::Repo(repo) => format!("{at}/{repo}"),
             Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
                 (true, true) => format!("{at}/{repo}"),
-                (true, false) => format!("{at}/{repo}/tree/HEAD/{path}"),
-                (false, true) => format!("{at}/{repo}/tree/{rev}"),
-                (false, false) => format!("{at}/{repo}/tree/{rev}/{path}"),
+                (_, _) => format!("{at}/{repo}/tree/{}", rev_and_path(rev, path)),
             },
-            Self::Blame { repo, rev, path } => format!("{at}/{repo}/blame/{rev}/{path}"),
+            Self::Lines { repo, rev, path, from, to } => {
+                let end = if from == to { String::new() } else { format!("-L{to}") };
+                format!("{at}/{repo}/blob/{}#L{from}{end}", rev_and_path(rev, path))
+            }
+            Self::Blame { repo, rev, path } => format!("{at}/{repo}/blame/{}", rev_and_path(rev, path)),
             Self::Commits { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
                 (true, true) => format!("{at}/{repo}/commits"),
-                (true, false) => format!("{at}/{repo}/commits/HEAD/{path}"),
-                (false, true) => format!("{at}/{repo}/commits/{rev}"),
-                (false, false) => format!("{at}/{repo}/commits/{rev}/{path}"),
+                (_, _) => format!("{at}/{repo}/commits/{}", rev_and_path(rev, path)),
             },
             Self::Commit { repo, sha } => format!("{at}/{repo}/commit/{sha}"),
             Self::Branches(repo) => format!("{at}/{repo}/branches"),
@@ -187,7 +226,7 @@ impl Route {
             Self::Actions { repo, workflow, query } => {
                 let mut url = format!("{at}/{repo}/actions");
                 if !workflow.is_empty() {
-                    url.push_str(&format!("/workflows/{}", encode(workflow)));
+                    url.push_str(&format!("/workflows/{}", encode_path(workflow)));
                 }
                 if !query.is_empty() {
                     url.push_str(&format!("?query={}", encode(query)));
@@ -208,6 +247,7 @@ impl Route {
         match self {
             Self::Repo(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => Some(repo),
             Self::Code { repo, .. }
+            | Self::Lines { repo, .. }
             | Self::Blame { repo, .. }
             | Self::Commits { repo, .. }
             | Self::Commit { repo, .. }
@@ -223,7 +263,8 @@ impl Route {
     pub fn from_url(url: &str) -> Option<Self> {
         let rest = url.trim().strip_prefix("https://").or(url.trim().strip_prefix("http://")).unwrap_or(url.trim());
         let rest = rest.strip_prefix("www.").unwrap_or(rest).strip_prefix("github.com")?;
-        let (path, query) = rest.split('#').next()?.split_once('?').unwrap_or((rest.split('#').next()?, ""));
+        let (rest, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
         let param = |name: &str| {
             let prefix = format!("{name}=");
             query.split('&').find_map(|p| p.strip_prefix(&prefix)).map(decode)
@@ -252,24 +293,22 @@ impl Route {
                 let q = format!("repo:{owner}/{repo} {}", q.unwrap_or("is:open".into()));
                 Some(if kind == "pulls" { Self::Pulls(q) } else { Self::Issues(q) })
             }
-            [owner, repo, "tree" | "blob", rev, ref rest @ ..] => Some(Self::Code {
-                repo: format!("{owner}/{repo}"),
-                rev: decode(rev),
-                path: rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/"),
-            }),
-            [owner, repo, "blame", rev, ref rest @ ..] if !rest.is_empty() => Some(Self::Blame {
-                repo: format!("{owner}/{repo}"),
-                rev: decode(rev),
-                path: rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/"),
-            }),
+            [owner, repo, "tree" | "blob", rev, ref rest @ ..] => {
+                let (repo, rev, path) = (format!("{owner}/{repo}"), decode_name(rev), decode_path(rest));
+                Some(match line_range(fragment).filter(|_| !rest.is_empty()) {
+                    Some((from, to)) => Self::Lines { repo, rev, path, from, to },
+                    None => Self::Code { repo, rev, path },
+                })
+            }
+            [owner, repo, "blame", rev, ref rest @ ..] if !rest.is_empty() => {
+                Some(Self::Blame { repo: format!("{owner}/{repo}"), rev: decode_name(rev), path: decode_path(rest) })
+            }
             [owner, repo, "commits"] => {
                 Some(Self::Commits { repo: format!("{owner}/{repo}"), rev: String::new(), path: String::new() })
             }
-            [owner, repo, "commits", rev, ref rest @ ..] => Some(Self::Commits {
-                repo: format!("{owner}/{repo}"),
-                rev: decode(rev),
-                path: rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/"),
-            }),
+            [owner, repo, "commits", rev, ref rest @ ..] => {
+                Some(Self::Commits { repo: format!("{owner}/{repo}"), rev: decode_name(rev), path: decode_path(rest) })
+            }
             [owner, repo, "commit", sha] => Some(Self::Commit { repo: format!("{owner}/{repo}"), sha: (*sha).into() }),
             [owner, repo, "actions"] => Some(Self::Actions {
                 repo: format!("{owner}/{repo}"),
@@ -278,7 +317,7 @@ impl Route {
             }),
             [owner, repo, "actions", "workflows", file] => Some(Self::Actions {
                 repo: format!("{owner}/{repo}"),
-                workflow: decode(file),
+                workflow: decode_name(file),
                 query: param("query").unwrap_or_default(),
             }),
             [owner, repo, "actions", "runs", id, ref rest @ ..] => {
@@ -297,7 +336,7 @@ impl Route {
             }
             [owner, repo, "compare"] => Some(Self::Compare { repo: format!("{owner}/{repo}"), range: String::new() }),
             [owner, repo, "compare", ref rest @ ..] => {
-                let range = rest.iter().map(|s| decode(s)).collect::<Vec<_>>().join("/");
+                let range = decode_path(rest);
                 let repo = format!("{owner}/{repo}");
                 if expand { Some(Self::NewPull { repo, range }) } else { Some(Self::Compare { repo, range }) }
             }
@@ -314,7 +353,7 @@ impl Route {
             Self::Pulls(_) | Self::Pull { .. } | Self::NewPull { .. } => Octicon::GitPullRequest,
             Self::Issues(_) | Self::Issue { .. } | Self::NewIssue(_) => Octicon::IssueOpened,
             Self::Repo(_) => Octicon::Repo,
-            Self::Code { .. } => Octicon::Code,
+            Self::Code { .. } | Self::Lines { .. } => Octicon::Code,
             Self::Blame { .. } => Octicon::FileCode,
             Self::Commits { .. } | Self::Commit { .. } => Octicon::GitCommit,
             Self::Branches(_) => Octicon::GitBranch,
@@ -344,7 +383,7 @@ impl Route {
             Self::NewIssue(repo) => format!("New issue · {}", short_repo(repo)),
             Self::NewPull { repo, .. } => format!("New pull request · {}", short_repo(repo)),
             Self::Repo(repo) => repo.clone(),
-            Self::Code { repo, path, .. } => {
+            Self::Code { repo, path, .. } | Self::Lines { repo, path, .. } => {
                 if path.is_empty() {
                     repo.clone()
                 } else {
@@ -401,6 +440,9 @@ mod tests {
             Route::Repo(repo()),
             Route::Code { repo: repo(), rev: "main".into(), path: String::new() },
             Route::Code { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
+            Route::Code { repo: repo(), rev: "a+b".into(), path: "c++/50% off #1?.txt".into() },
+            Route::Lines { repo: repo(), rev: "main".into(), path: "src/a b.rs".into(), from: 3, to: 3 },
+            Route::Lines { repo: repo(), rev: "main".into(), path: "src/lib.rs".into(), from: 3, to: 9 },
             Route::Blame { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
             Route::Commits { repo: repo(), rev: String::new(), path: String::new() },
             Route::Commits { repo: repo(), rev: "main".into(), path: String::new() },
@@ -423,6 +465,17 @@ mod tests {
     }
 
     #[test]
+    fn reads_line_ranges() {
+        assert_eq!(line_range("L10-L20"), Some((10, 20)));
+        assert_eq!(line_range("#L20-10"), Some((10, 20)));
+        assert_eq!(line_range("L42"), Some((42, 42)));
+        assert_eq!(line_range("L4C2-L6C10"), Some((4, 6)));
+        for none in ["", "L", "L0", "readme", "Lists", "L5-x"] {
+            assert_eq!(line_range(none), None, "{none}");
+        }
+    }
+
+    #[test]
     fn understands_what_people_paste() {
         let pull = Some(Route::Pull { repo: "o/r".into(), number: 5 });
         for url in [
@@ -435,7 +488,11 @@ mod tests {
         assert_eq!(Route::from_url("https://github.com/o/r/issues"), Some(Route::Issues("repo:o/r is:open".into())));
         assert_eq!(
             Route::from_url("https://github.com/o/r/blob/main/src/a.rs#L10-L20"),
-            Some(Route::Code { repo: "o/r".into(), rev: "main".into(), path: "src/a.rs".into() })
+            Some(Route::Lines { repo: "o/r".into(), rev: "main".into(), path: "src/a.rs".into(), from: 10, to: 20 })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/o/r/blob/main/c++/my%20file.cc?plain=1#readme"),
+            Some(Route::Code { repo: "o/r".into(), rev: "main".into(), path: "c++/my file.cc".into() })
         );
         assert_eq!(
             Route::from_url("https://github.com/o/r/tree/feat/bar/src/a.rs"),

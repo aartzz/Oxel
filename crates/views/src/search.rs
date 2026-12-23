@@ -13,7 +13,7 @@ use ui::{
 
 use crate::{
     Page, Route, SettingsChanged, avatar,
-    bits::{hstack, label_chip, vstack},
+    bits::{hstack, label_chip, row_height, vstack},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
 };
@@ -627,7 +627,7 @@ impl SearchView {
             .aria_selected(selected)
             .relative()
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(row_height(ROW_HEIGHT, 46., cx))
             .px(px(16.))
             .flex()
             .items_center()

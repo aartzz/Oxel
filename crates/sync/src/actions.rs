@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::Store;
 
-use crate::{Engine, Want, action::patch_page, wants::encode};
+use crate::{Engine, Want, action::patch_page, code::encode_path, wants::encode};
 
 /// How much of a log is kept: its end, where the errors are.
 const LOG_BYTES: usize = 8 << 20;
@@ -33,7 +33,7 @@ pub struct RunFilter {
 pub fn runs(repo: &str, filter: &RunFilter, page: u64) -> Want {
     let mut path = format!("/repos/{repo}/actions");
     if !filter.workflow.is_empty() {
-        path.push_str(&format!("/workflows/{}", encode(&filter.workflow)));
+        path.push_str(&format!("/workflows/{}", encode_path(&filter.workflow)));
     }
     path.push_str(&format!("/runs?per_page={RUNS_PER_PAGE}&page={page}"));
     for (name, value) in
@@ -190,12 +190,12 @@ impl RunChange {
                 client.write(Method::DELETE, &format!("{at}/artifacts/{artifact}"), None).map(drop)
             }
             Self::Start { workflow, branch, inputs } => post(
-                format!("{at}/workflows/{}/dispatches", encode(workflow)),
+                format!("{at}/workflows/{}/dispatches", encode_path(workflow)),
                 Some(json!({ "ref": branch, "inputs": inputs })),
             ),
             Self::Enable { workflow, on } => {
                 let what = if *on { "enable" } else { "disable" };
-                client.write(Method::PUT, &format!("{at}/workflows/{}/{what}", encode(workflow)), None).map(drop)
+                client.write(Method::PUT, &format!("{at}/workflows/{}/{what}", encode_path(workflow)), None).map(drop)
             }
         }
     }

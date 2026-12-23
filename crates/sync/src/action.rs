@@ -524,14 +524,16 @@ impl Edit {
                 rest(Method::PUT, &format!("{pull}/update-branch"), json!({ "expected_head_sha": expected_head }))
             }
             Self::DeleteBranch { name, sha } => {
-                let current: GitRef = client.get(&format!("/repos/{repo}/git/ref/heads/{name}"))?;
+                // A "#" in a branch name would cut the address short, and name another branch.
+                let branch = crate::code::encode_path(name);
+                let current: GitRef = client.get(&format!("/repos/{repo}/git/ref/heads/{branch}"))?;
                 if current.object.sha != *sha {
                     return Err(ApiError::Status {
                         status: 409,
                         message: "branch moved since you last viewed it".into(),
                     });
                 }
-                client.write(Method::DELETE, &format!("/repos/{repo}/git/refs/heads/{name}"), None).map(drop)
+                client.write(Method::DELETE, &format!("/repos/{repo}/git/refs/heads/{branch}"), None).map(drop)
             }
             Self::RestoreBranch { name, sha } => rest(
                 Method::POST,
