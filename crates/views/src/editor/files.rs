@@ -548,7 +548,7 @@ mod tests {
         let window = editor(dir.path(), cx);
         let text = |cx: &mut TestAppContext| window.update(cx, |e, _, cx| e.value(cx).to_string()).unwrap();
         cx.write_to_clipboard(ClipboardItem::new_image(&picture()));
-        cx.simulate_keystrokes(window.into(), "cmd-v");
+        cx.simulate_keystrokes(window.into(), "secondary-v");
         cx.run_until_parked();
         let pasted = text(cx);
         let file = attachments(&pasted).remove(0);
@@ -572,7 +572,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(text(cx), "");
         // It comes back with undo, and is still there.
-        cx.simulate_keystrokes(window.into(), "cmd-z");
+        cx.simulate_keystrokes(window.into(), "secondary-z");
         cx.run_until_parked();
         assert_eq!(attachments(&text(cx)).remove(0).url(), file.url());
         window.update(cx, |editor, _, _| assert!(editor.files.rows[0].facts.is_some())).unwrap();
@@ -584,9 +584,9 @@ mod tests {
         let window = editor(dir.path(), cx);
         window.update(cx, |editor, _, _| editor.refuse_files("to comments on code", "https://x".into())).unwrap();
         cx.write_to_clipboard(ClipboardItem::new_string("words".into()));
-        cx.simulate_keystrokes(window.into(), "cmd-v");
+        cx.simulate_keystrokes(window.into(), "secondary-v");
         cx.write_to_clipboard(ClipboardItem::new_image(&picture()));
-        cx.simulate_keystrokes(window.into(), "cmd-v");
+        cx.simulate_keystrokes(window.into(), "secondary-v");
         cx.run_until_parked();
         window
             .update(cx, |editor, _, cx| {
