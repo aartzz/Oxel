@@ -21,6 +21,7 @@ pub const JSON: &str = "application/vnd.github+json";
 pub const HTML: &str = "application/vnd.github.html+json";
 pub const RAW: &str = "application/vnd.github.raw+json";
 pub const TEXT_MATCH: &str = "application/vnd.github.text-match+json";
+pub const API_VERSION: &str = "2022-11-28";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
@@ -42,6 +43,9 @@ pub enum ApiError {
     NeedsScope(String),
     #[error("Oxel is in read-only mode, so nothing was sent")]
     ReadOnly,
+    /// The `gh` command was to do it and couldn't. Says what would help.
+    #[error("{0}")]
+    Gh(String),
     #[error("not found, or you have no access")]
     NotFound,
     #[error("GitHub answered {status}: {message}")]
@@ -55,6 +59,11 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    /// An answer linked to some other server. It mustn't see a token.
+    pub fn elsewhere() -> Self {
+        Self::Status { status: 0, message: "refused to send credentials to another server".into() }
+    }
+
     /// GitHub may have acted on the request, even though it didn't say so.
     pub fn may_have_arrived(&self) -> bool {
         use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
@@ -133,12 +142,82 @@ impl Page {
     }
 }
 
-/// Talks to GitHub as one account. Cheap to clone.
-#[derive(Clone)]
-pub struct Client {
+/// One request, however it gets to GitHub.
+#[derive(Debug, Clone, Copy)]
+pub struct Ask<'a> {
+    pub method: &'a Method,
+    /// From the first slash, or the whole address of a further page.
+    pub path: &'a str,
+    pub accept: &'a str,
+    pub etag: Option<&'a str>,
+    pub body: Option<&'a str>,
+}
+
+/// GitHub's answer, whatever its status.
+#[derive(Debug, Clone, Default)]
+pub struct Answer {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub body: String,
+    /// It was counted against another app's budget, not Oxel's.
+    pub elsewhere: bool,
+}
+
+impl Answer {
+    /// Why GitHub refused.
+    pub fn refusal(&self) -> ApiError {
+        classify(self)
+    }
+
+    /// The organization that kept Oxel out, if that is the answer. Queries say so in an answer
+    /// that is otherwise fine.
+    pub fn blocked_by(&self) -> Option<String> {
+        if !self.body.contains(BLOCKED) {
+            return None;
+        }
+        let answer: serde_json::Value = serde_json::from_str(&self.body).ok()?;
+        let message = match self.status {
+            403 => answer["message"].as_str(),
+            200 => {
+                let mut errors = answer["errors"].as_array()?.iter().filter(|e| !is_in_a_list(e));
+                errors.find_map(|e| e["message"].as_str().filter(|m| m.contains(BLOCKED)))
+            }
+            _ => None,
+        };
+        blocking_owner(message?).map(String::from)
+    }
+}
+
+/// GitHub's words when an organization hasn't approved an app.
+const BLOCKED: &str = "OAuth App access restrictions";
+
+/// The organization in GitHub's words about it: "… the `acme` organization has enabled OAuth App
+/// access restrictions …"
+pub fn blocking_owner(message: &str) -> Option<&str> {
+    let before = message.split_once(BLOCKED)?.0;
+    before.rsplit('`').nth(1).filter(|name| !name.is_empty())
+}
+
+/// How requests get to GitHub, and as whom. What it returns is GitHub's answer, refusals included:
+/// an error means that there was none.
+pub trait Way: Send + Sync {
+    fn send(&self, ask: &Ask<'_>) -> Result<Answer, ApiError>;
+
+    /// Reads a long answer piece by piece. Meant for files, which GitHub keeps on other servers.
+    fn stream(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError>;
+}
+
+/// Oxel's own login. The way everything goes unless an organization keeps Oxel out.
+pub struct Direct {
     agent: ureq::Agent,
     base: Arc<str>,
     session: Arc<Session>,
+}
+
+/// Talks to GitHub as one account. Cheap to clone.
+#[derive(Clone)]
+pub struct Client {
+    way: Arc<dyn Way>,
     budgets: Arc<Mutex<Budgets>>,
     read_only: bool,
 }
@@ -146,18 +225,8 @@ pub struct Client {
 /// How long a log or a download may take.
 const LONG: Duration = Duration::from_secs(15 * 60);
 
-struct Reply {
-    status: u16,
-    headers: HeaderMap,
-    body: String,
-}
-
-impl Client {
-    pub fn new(session: Arc<Session>) -> Self {
-        Self::with_base(session, API)
-    }
-
-    pub fn with_base(session: Arc<Session>, base: &str) -> Self {
+impl Direct {
+    pub fn new(session: Arc<Session>, base: &str) -> Self {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
@@ -168,10 +237,98 @@ impl Client {
             .user_agent("Oxel")
             .build()
             .into();
+        Self { agent, base: base.trim_end_matches('/').into(), session }
+    }
+
+    fn once(&self, ask: &Ask<'_>, token: &str) -> Result<Answer, ApiError> {
+        let mut reply = self.open(ask, token, None)?;
+        let body = reply.body_mut().with_config().limit(64 << 20).read_to_string().map_err(offline)?;
+        Ok(Answer { status: reply.status().as_u16(), headers: reply.headers().clone(), body, elsewhere: false })
+    }
+
+    fn open(&self, ask: &Ask<'_>, token: &str, patience: Option<Duration>) -> Result<Response<ureq::Body>, ApiError> {
+        let path = ask.path;
+        let url = if path.starts_with("http") { path.to_string() } else { format!("{}{path}", self.base) };
+        // Never send the token anywhere but GitHub, whatever a response links to.
+        if !url.strip_prefix(&*self.base).is_some_and(|rest| rest.starts_with(['/', '?'])) {
+            return Err(ApiError::elsewhere());
+        }
+        let mut request = Request::builder()
+            .method(ask.method)
+            .uri(url)
+            .header("Accept", ask.accept)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-GitHub-Api-Version", API_VERSION);
+        if let Some(etag) = ask.etag {
+            request = request.header("If-None-Match", etag);
+        }
+        match ask.body {
+            Some(body) => {
+                let request = request.header("Content-Type", "application/json").body(body.to_string());
+                self.agent.run(request.map_err(|e| offline(e.into()))?)
+            }
+            None => {
+                let request = request.body(()).map_err(|e| offline(e.into()))?;
+                match patience {
+                    Some(time) => {
+                        self.agent.run(self.agent.configure_request(request).timeout_global(Some(time)).build())
+                    }
+                    None => self.agent.run(request),
+                }
+            }
+        }
+        .map_err(offline)
+    }
+}
+
+impl Way for Direct {
+    /// Renews the token once if GitHub says it's no longer good.
+    fn send(&self, ask: &Ask<'_>) -> Result<Answer, ApiError> {
+        let token = self.session.token()?;
+        let answer = self.once(ask, &token)?;
+        if answer.status == 401 {
+            let token = self.session.renew_if_still(&token)?;
+            return self.once(ask, &token);
+        }
+        Ok(answer)
+    }
+
+    fn stream(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError> {
+        let ask = Ask { method: &Method::GET, path, accept: JSON, etag: None, body: None };
+        let mut token = self.session.token()?;
+        let mut reply = self.open(&ask, &token, Some(LONG))?;
+        if reply.status() == 401 {
+            token = self.session.renew_if_still(&token)?;
+            reply = self.open(&ask, &token, Some(LONG))?;
+        }
+        let status = reply.status().as_u16();
+        if !(200..300).contains(&status) {
+            let body = reply.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default();
+            return Err(Answer { status, headers: reply.headers().clone(), body, elsewhere: false }.refusal());
+        }
+        let mut body = reply.into_body().into_with_config().limit(u64::MAX).reader();
+        let mut piece = vec![0; 64 << 10];
+        loop {
+            match body.read(&mut piece).map_err(|e| offline(e.into()))? {
+                0 => return Ok(()),
+                n => each(&piece[..n]).map_err(ApiError::Disk)?,
+            }
+        }
+    }
+}
+
+impl Client {
+    pub fn new(session: Arc<Session>) -> Self {
+        Self::with_base(session, API)
+    }
+
+    pub fn with_base(session: Arc<Session>, base: &str) -> Self {
+        Self::over(Arc::new(Direct::new(session, base)))
+    }
+
+    pub fn over(way: Arc<dyn Way>) -> Self {
         Self {
-            agent,
-            base: base.trim_end_matches('/').into(),
-            session,
+            way,
             budgets: Arc::new(Mutex::new(Budgets {
                 rest: Budget::FULL,
                 graphql: Budget::FULL,
@@ -199,96 +356,11 @@ impl Client {
         *self.budgets.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn once(
-        &self,
-        method: &Method,
-        path: &str,
-        accept: &str,
-        etag: Option<&str>,
-        body: Option<&str>,
-        token: &str,
-    ) -> Result<Reply, ApiError> {
-        let mut reply = self.open(method, path, accept, etag, body, token, None)?;
-        let body = reply.body_mut().with_config().limit(64 << 20).read_to_string().map_err(offline)?;
-        Ok(Reply { status: reply.status().as_u16(), headers: reply.headers().clone(), body })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn open(
-        &self,
-        method: &Method,
-        path: &str,
-        accept: &str,
-        etag: Option<&str>,
-        body: Option<&str>,
-        token: &str,
-        patience: Option<Duration>,
-    ) -> Result<Response<ureq::Body>, ApiError> {
-        let url = if path.starts_with("http") { path.to_string() } else { format!("{}{path}", self.base) };
-        // Never send the token anywhere but GitHub, whatever a response links to.
-        if !url.strip_prefix(&*self.base).is_some_and(|rest| rest.starts_with(['/', '?'])) {
-            return Err(ApiError::Status {
-                status: 0,
-                message: "refused to send credentials to another server".into(),
-            });
-        }
-        let mut request = Request::builder()
-            .method(method)
-            .uri(url)
-            .header("Accept", accept)
-            .header("Authorization", format!("Bearer {token}"))
-            .header("X-GitHub-Api-Version", "2022-11-28");
-        if let Some(etag) = etag {
-            request = request.header("If-None-Match", etag);
-        }
-        let reply = match body {
-            Some(body) => {
-                let request = request.header("Content-Type", "application/json").body(body.to_string());
-                self.agent.run(request.map_err(|e| offline(e.into()))?)
-            }
-            None => {
-                let request = request.body(()).map_err(|e| offline(e.into()))?;
-                match patience {
-                    Some(time) => {
-                        self.agent.run(self.agent.configure_request(request).timeout_global(Some(time)).build())
-                    }
-                    None => self.agent.run(request),
-                }
-            }
-        }
-        .map_err(offline)?;
-        self.note_budget(reply.headers());
-        Ok(reply)
-    }
-
-    /// Reads a long answer piece by piece. Meant for files, which GitHub keeps on other servers.
-    fn stream(&self, path: &str, mut each: impl FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError> {
-        let mut token = self.session.token()?;
-        let mut reply = self.open(&Method::GET, path, JSON, None, None, &token, Some(LONG))?;
-        if reply.status() == 401 {
-            token = self.session.renew_if_still(&token)?;
-            reply = self.open(&Method::GET, path, JSON, None, None, &token, Some(LONG))?;
-        }
-        let status = reply.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = reply.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default();
-            return Err(classify(&Reply { status, headers: reply.headers().clone(), body }));
-        }
-        let mut body = reply.into_body().into_with_config().limit(u64::MAX).reader();
-        let mut piece = vec![0; 64 << 10];
-        loop {
-            match body.read(&mut piece).map_err(|e| offline(e.into()))? {
-                0 => return Ok(()),
-                n => each(&piece[..n]).map_err(ApiError::Disk)?,
-            }
-        }
-    }
-
     /// Text such as a log. Of a very long one only the last `keep` bytes, from the start of a
     /// line; the second value tells whether something is missing.
     pub fn tail(&self, path: &str, keep: usize) -> Result<(String, bool), ApiError> {
         let (mut text, mut cut) = (Vec::new(), false);
-        self.stream(path, |piece| {
+        self.way.stream(path, &mut |piece| {
             text.extend_from_slice(piece);
             if text.len() > keep * 2 {
                 text.drain(..text.len() - keep);
@@ -313,7 +385,8 @@ impl Client {
         let part = std::path::PathBuf::from(part);
         let mut file = std::fs::File::create(&part).map_err(ApiError::Disk)?;
         let result = self
-            .stream(path, |piece| std::io::Write::write_all(&mut file, piece))
+            .way
+            .stream(path, &mut |piece| std::io::Write::write_all(&mut file, piece))
             .and_then(|()| std::fs::rename(&part, to).map_err(ApiError::Disk));
         if result.is_err() {
             let _ = std::fs::remove_file(&part);
@@ -321,7 +394,6 @@ impl Client {
         result
     }
 
-    /// Sends a request, renewing the token once if GitHub says it's no longer good.
     fn send(
         &self,
         method: Method,
@@ -329,16 +401,14 @@ impl Client {
         accept: &str,
         etag: Option<&str>,
         body: Option<&str>,
-    ) -> Result<Reply, ApiError> {
-        let token = self.session.token()?;
-        let mut reply = self.once(&method, path, accept, etag, body, &token)?;
-        if reply.status == 401 {
-            let token = self.session.renew_if_still(&token)?;
-            reply = self.once(&method, path, accept, etag, body, &token)?;
+    ) -> Result<Answer, ApiError> {
+        let answer = self.way.send(&Ask { method: &method, path, accept, etag, body })?;
+        if !answer.elsewhere {
+            self.note_budget(&answer.headers);
         }
-        match reply.status {
-            200..=299 | 304 => Ok(reply),
-            _ => Err(classify(&reply)),
+        match answer.status {
+            200..=299 | 304 => Ok(answer),
+            _ => Err(answer.refusal()),
         }
     }
 
@@ -415,7 +485,7 @@ impl Client {
                 ApiError::NeedsScope(e["message"].as_str().unwrap_or("missing required OAuth scope").to_string())
             }
             _ => match e["message"].as_str().unwrap_or("no explanation").to_string() {
-                message if message.contains("OAuth App access restrictions") => ApiError::AppBlocked(message),
+                message if message.contains(BLOCKED) => ApiError::AppBlocked(message),
                 message if message.contains("SAML enforcement") => ApiError::NeedsSso { url: None },
                 message => ApiError::Status { status: reply.status, message },
             },
@@ -436,7 +506,7 @@ fn offline(e: ureq::Error) -> ApiError {
     ApiError::Offline(Box::new(e))
 }
 
-fn classify(reply: &Reply) -> ApiError {
+fn classify(reply: &Answer) -> ApiError {
     let header = |name: &str| reply.headers.get(name).and_then(|v| v.to_str().ok());
     let message = serde_json::from_str::<serde_json::Value>(&reply.body)
         .ok()
@@ -466,7 +536,7 @@ fn classify(reply: &Reply) -> ApiError {
         403 if header("x-github-sso").is_some() || message.contains("SAML") => {
             ApiError::NeedsSso { url: header("x-github-sso").and_then(|v| v.split("url=").nth(1)).map(str::to_string) }
         }
-        403 if message.contains("OAuth App access restrictions") => ApiError::AppBlocked(message),
+        403 if message.contains(BLOCKED) => ApiError::AppBlocked(message),
         404 | 410 => ApiError::NotFound,
         status => ApiError::Status { status, message },
     }
@@ -488,6 +558,23 @@ mod tests {
         let link = r#"<https://api.github.com/notifications?page=1>; rel="prev", <https://api.github.com/notifications?page=3>; rel="next""#;
         assert_eq!(next_link(link).as_deref(), Some("https://api.github.com/notifications?page=3"));
         assert_eq!(next_link(r#"<https://x/?page=1>; rel="first""#), None);
+    }
+
+    #[test]
+    fn tells_who_keeps_oxel_out() {
+        let words = "Although you appear to have the correct authorization credentials, the `acme` organization has \
+                     enabled OAuth App access restrictions, meaning that data access to third-parties is limited.";
+        assert_eq!(blocking_owner(words), Some("acme"));
+        assert_eq!(blocking_owner("Not Found"), None);
+        let answer = |status, body: serde_json::Value| Answer { status, body: body.to_string(), ..Default::default() };
+        let refused = serde_json::json!({ "message": words });
+        assert_eq!(answer(403, refused.clone()).blocked_by().as_deref(), Some("acme"));
+        // Someone's comment about it.
+        assert_eq!(answer(200, serde_json::json!({ "body": words })).blocked_by(), None);
+        let mut query = serde_json::json!({ "data": null, "errors": [refused] });
+        assert_eq!(answer(200, query.clone()).blocked_by().as_deref(), Some("acme"));
+        query["errors"][0]["path"] = serde_json::json!(["list", "nodes", 3]);
+        assert_eq!(answer(200, query).blocked_by(), None);
     }
 
     #[test]

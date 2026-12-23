@@ -45,6 +45,9 @@ pub const TEMPLATE: &str = "\
 # folders = []
 # editor = \"\"
 # pull = \"merge\" # \"merge\", \"rebase\" or \"ff\"
+# [gh]
+# enabled = true # lets Oxel use GitHub's own gh command for what only that may do
+# path = \"\" # where it is, if Oxel doesn't find it
 # [keys]
 # \"cmd-k\" = \"oxel::TogglePalette\" # \"\" removes a default shortcut
 # [filters] # your own filters in the inbox
@@ -107,7 +110,7 @@ cfg_enum! {
     PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
-    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
+    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: BTreeMap<String, String> }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool }
     #[derive(Eq)] Tabs { first: Start, new: Start }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
@@ -115,6 +118,7 @@ cfg_struct! {
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
     #[derive(Eq)] Git { folders: Vec<String>, editor: String, pull: PullMode }
+    #[derive(Eq)] Gh { enabled: bool, path: String }
     #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String>, label: Vec<String>, checks: Vec<String> }
 }
 defaults!(
@@ -125,6 +129,7 @@ defaults!(
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
     Updates => Self { check: true },
     Git => Self { folders: vec![], editor: String::new(), pull: PullMode::Merge },
+    Gh => Self { enabled: true, path: String::new() },
     When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![], label: vec![], checks: vec![] },
 );
 /// What a tab shows from the start.
@@ -304,6 +309,9 @@ impl Settings {
                     "folders" => c.list(&mut s.git.folders, "git.folders", v, sp),
                     "editor" => c.set(&mut s.git.editor, v, sp, v.as_str().map(Into::into), "git.editor must be a string."),
                     "pull" => c.en(&mut s.git.pull, "git.pull", v, sp, "\"merge\", \"rebase\" or \"ff\"", PULLS)),
+                "gh" => walk!(c, "gh", item, sp, |c, k, v, sp|
+                    "enabled" => c.bool(&mut s.gh.enabled, "gh.enabled", v, sp),
+                    "path" => c.set(&mut s.gh.path, v, sp, v.as_str().map(Into::into), "gh.path must be a string.")),
                 "keys" => c.texts("keys", item, sp, &mut s.keys),
                 "filters" => c.texts("filters", item, sp, &mut s.filters),
                 "searches" => c.texts("searches", item, sp, &mut s.searches),

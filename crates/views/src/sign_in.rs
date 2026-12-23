@@ -1,12 +1,22 @@
 //! Signing in with a code, shown when there is no account and from the account menu.
 
+use github::scopes;
 use gpui_kit::{prelude::*, *};
-use sync::SignIn;
+use sync::{Permissions, SignIn};
 use ui::{ActiveLook, Button, ButtonVariants, Disableable, Octicon, Spinner, color, emblem, octicon};
 
 use crate::hub;
 
-gpui_kit::actions!(account, [SignInAgain]);
+/// Signs in again, for a permission that wasn't asked for before. Without an account it is for the
+/// one in front.
+#[derive(Clone, Default, PartialEq, Action)]
+#[action(namespace = account, no_json)]
+pub struct SignInAgain {
+    pub account: Option<u64>,
+    /// Besides what every sign-in has.
+    pub add: Vec<String>,
+    pub give_up: Vec<String>,
+}
 
 enum Step {
     Ready,
@@ -20,6 +30,7 @@ pub struct SignedIn(pub u64);
 
 pub struct SignInView {
     step: Step,
+    ask: Permissions,
     /// Dropping this cancels the sign-in.
     progress: Option<Task<()>>,
 }
@@ -27,12 +38,23 @@ pub struct SignInView {
 impl EventEmitter<SignedIn> for SignInView {}
 
 impl SignInView {
-    pub fn new(_: &mut Context<Self>) -> Self {
-        Self { step: Step::Ready, progress: None }
+    pub fn new(ask: Permissions, _: &mut Context<Self>) -> Self {
+        Self { step: Step::Ready, ask, progress: None }
+    }
+
+    /// What this sign-in is for.
+    fn purpose(&self) -> String {
+        let Permissions { account, add, give_up } = &self.ask;
+        match (add.is_empty(), give_up.is_empty()) {
+            (false, _) => format!("Sign in again, and Oxel can also {}.", scopes::meanings(add)),
+            (_, false) => format!("Sign in again, and Oxel can no longer {}.", scopes::meanings(give_up)),
+            _ if account.is_some() => "Sign in again to give Oxel the permissions it lacks.".into(),
+            _ => "Sign in to see your notifications, pull requests and issues.".into(),
+        }
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        let events = hub(cx).read(cx).engine.sign_in();
+        let events = hub(cx).read(cx).engine.sign_in_for(self.ask.clone());
         self.step = Step::Asking;
         self.progress = Some(cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
@@ -85,7 +107,7 @@ impl Render for SignInView {
         let body = div().flex().flex_col().items_center().gap(px(16.));
         let body = match &self.step {
             Step::Ready => body
-                .child(div().text_center().child("Sign in to see your notifications, pull requests and issues."))
+                .child(div().text_center().child(self.purpose()))
                 .child(start("Sign in with GitHub", cx))
                 .child(small("Opens github.com in your browser. Oxel never sees your password.")),
             Step::Asking => {

@@ -70,7 +70,7 @@ impl Session {
     pub fn has_scope(&self, scope: &str) -> Option<bool> {
         let held = self.held.try_lock().ok()?;
         let scopes = held.as_ref().map(|t| t.scopes.as_str()).filter(|s| !s.is_empty())?;
-        Some(scopes.split([',', ' ']).any(|s| s == scope))
+        Some(crate::scopes::covers(scopes, scope))
     }
 
     /// GitHub rejected `rejected`. Renews it, unless someone else already did.

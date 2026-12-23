@@ -273,7 +273,8 @@ pub fn handle_rest(st: &mut DemoState, method: &str, segs: &[&str], body: &str) 
     match (method, segs) {
         ("GET", ["repos", "mona-dev", "mona-dev", "readme"]) => Some((200, Value::String(README.into()))),
         ("GET", ["user", "repos"]) => {
-            let mut repos: Vec<_> = st.repos.values().cloned().collect();
+            let seen = st.repos.iter().filter(|(name, _)| *name != super::walled::REPO);
+            let mut repos: Vec<_> = seen.map(|(_, repo)| repo.clone()).collect();
             repos.sort_by_key(|r| r["id"].as_u64());
             Some((200, Value::Array(repos)))
         }

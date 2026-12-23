@@ -69,7 +69,7 @@ fn label(name: &str, color: &str, desc: &str) -> Value {
     json!({"name": name, "color": color, "description": desc})
 }
 
-fn repo_json(id: u64, owner: &str, owner_id: u64, name: &str, lang: &str, desc: &str) -> Value {
+pub fn repo_json(id: u64, owner: &str, owner_id: u64, name: &str, lang: &str, desc: &str) -> Value {
     let full = format!("{owner}/{name}");
     json!({
         "id": id,
@@ -118,6 +118,8 @@ pub fn build_state() -> DemoState {
     let mut users = HashMap::new();
     users.insert("demo-1".into(), mona());
     users.insert("demo-2".into(), sam());
+    users.insert("fake-gh-mona-dev".into(), mona());
+    users.insert("fake-gh-sam-work".into(), sam());
 
     let r_rocket = repo_json(101, "acme", 1000, "rocket", "Rust", "High-thrust propulsion control");
     let r_web = repo_json(102, "acme", 1000, "website", "TypeScript", "Acme public site and docs");
@@ -137,6 +139,8 @@ pub fn build_state() -> DemoState {
     issues.insert(("acme/rocket".into(), 38), issue_rocket_38());
     issues.insert(("acme/rocket".into(), 39), issue_rocket_39());
     issues.insert(("acme/website".into(), 3), issue_website_3());
+
+    super::walled::add(&mut repos, &mut issues);
 
     let (notifs_1, inbox_items) = notifications_user_1(&repos);
     let notifs_2 = notifications_user_2(&repos);
@@ -176,6 +180,7 @@ pub fn build_state() -> DemoState {
         sub_issues,
         code: super::code::build_code(),
         actions: super::actions::build_actions(),
+        agents: super::agents::build_agents(),
         projects: super::projects::build_projects(),
         my_reactions: [("IC_808".into(), "+1".into()), ("PR_acme_rocket_42".into(), "rocket".into())].into(),
         starred: ["acme/rocket".to_string()].into(),

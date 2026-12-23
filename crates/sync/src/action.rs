@@ -17,7 +17,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{OutboxEntry, OutboxState, Store};
 
-use crate::{Engine, Inner, Want, actions::RunChange, editing, patch::Pages, profile, projects::ProjectChange, wants};
+use crate::{
+    Engine, Inner, Want,
+    actions::RunChange,
+    agents::{self, AgentChange},
+    attachments::{Attachment, SCHEME, attachments},
+    editing,
+    patch::Pages,
+    profile,
+    projects::ProjectChange,
+    wants,
+};
 
 /// GitHub asks for at least a second between changes.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -54,6 +64,11 @@ pub enum Action {
     Run {
         repo: String,
         change: RunChange,
+    },
+    /// Something for Copilot's agent.
+    Agent {
+        repo: String,
+        change: AgentChange,
     },
     /// Something in GitHub Projects (v2).
     Project {
@@ -206,6 +221,15 @@ pub enum Edit {
         add_teams: Vec<String>,
         remove_users: Vec<String>,
         remove_teams: Vec<String>,
+    },
+    /// Asks Copilot for a review. Without an effort GitHub decides.
+    AskCopilot {
+        effort: Option<String>,
+    },
+    /// Lets Copilot fix what keeps a pull request from merging. Without anything it may do, this
+    /// turns it off.
+    AgentMerge {
+        actions: Vec<String>,
     },
     Type {
         name: Option<String>,
@@ -405,6 +429,22 @@ impl Edit {
                     }
                 })?;
             }
+            Self::AskCopilot { .. } => pages.patch(&pull, |doc| {
+                if let Some(list) = doc["requested_reviewers"].as_array_mut()
+                    && let Ok(copilot) = serde_json::to_value(agents::as_user())
+                {
+                    list.push(copilot);
+                }
+            })?,
+            Self::AgentMerge { actions } => pages.patch(&agents::agent_merge(repo, number), |doc| {
+                if actions.is_empty() {
+                    *doc = Value::Null;
+                } else if doc.is_object() {
+                    doc["allowed_actions"] = json!(actions);
+                } else {
+                    *doc = json!({ "allowed_actions": actions, "user": { "id": account } });
+                }
+            })?,
             Self::Type { name } => {
                 let val = match name {
                     None => Value::Null,
@@ -519,7 +559,14 @@ impl Edit {
         Ok(())
     }
 
-    fn send(&self, account: u64, store: &Store, repo: &str, number: u64, client: &Client) -> Result<(), ApiError> {
+    pub(crate) fn send(
+        &self,
+        account: u64,
+        store: &Store,
+        repo: &str,
+        number: u64,
+        client: &Client,
+    ) -> Result<(), ApiError> {
         let issue = format!("/repos/{repo}/issues/{number}");
         let pull = format!("/repos/{repo}/pulls/{number}");
         let at = |on: &Remark| match on {
@@ -617,10 +664,11 @@ impl Edit {
             Self::Labels { names } => rest(Method::PUT, &format!("{issue}/labels"), json!({ "labels": names })),
             Self::Assignees { add, remove } => {
                 if !add.is_empty() {
-                    rest(Method::POST, &format!("{issue}/assignees"), json!({ "assignees": add }))?;
+                    rest(Method::POST, &format!("{issue}/assignees"), json!({ "assignees": agents::assignees(add) }))?;
                 }
                 if !remove.is_empty() {
-                    rest(Method::DELETE, &format!("{issue}/assignees"), json!({ "assignees": remove }))?;
+                    let names = agents::assignees(remove);
+                    rest(Method::DELETE, &format!("{issue}/assignees"), json!({ "assignees": names }))?;
                 }
                 Ok(())
             }
@@ -628,12 +676,29 @@ impl Edit {
             Self::Reviewers { add_users, add_teams, remove_users, remove_teams } => {
                 let path = format!("{pull}/requested_reviewers");
                 if !add_users.is_empty() || !add_teams.is_empty() {
-                    rest(Method::POST, &path, json!({ "reviewers": add_users, "team_reviewers": add_teams }))?;
+                    rest(
+                        Method::POST,
+                        &path,
+                        json!({ "reviewers": agents::reviewers(add_users), "team_reviewers": add_teams }),
+                    )?;
                 }
                 if !remove_users.is_empty() || !remove_teams.is_empty() {
-                    rest(Method::DELETE, &path, json!({ "reviewers": remove_users, "team_reviewers": remove_teams }))?;
+                    rest(
+                        Method::DELETE,
+                        &path,
+                        json!({ "reviewers": agents::reviewers(remove_users), "team_reviewers": remove_teams }),
+                    )?;
                 }
                 Ok(())
+            }
+            // `send_to_copilot` does this.
+            Self::AskCopilot { .. } => Ok(()),
+            Self::AgentMerge { actions } => {
+                let at = format!("/agents{pull}/agent-merge");
+                match actions.is_empty() {
+                    true => client.write(Method::DELETE, &at, None).map(drop),
+                    false => rest(Method::PUT, &at, json!({ "allowed_actions": actions })),
+                }
             }
             Self::Type { name } => rest(Method::PATCH, &issue, json!({ "type": name })),
             Self::Lock { locked: true, reason } => {
@@ -711,7 +776,8 @@ impl Edit {
             Self::Labels { .. } | Self::Assignees { .. } | Self::Milestone { .. } | Self::Lock { .. } => {
                 vec![issue, pull, timeline]
             }
-            Self::Reviewers { .. } | Self::ChangeBase { .. } => vec![pull, extra, timeline],
+            Self::Reviewers { .. } | Self::AskCopilot { .. } | Self::ChangeBase { .. } => vec![pull, extra, timeline],
+            Self::AgentMerge { .. } => vec![agents::agent_merge(repo, number)],
             Self::Type { .. } | Self::Pin { .. } => vec![issue, timeline],
             Self::Subscribe { .. } => vec![extra, issue, pull],
             Self::AddSubIssue { .. } | Self::RemoveSubIssue { .. } => {
@@ -769,6 +835,7 @@ impl Action {
             Self::MarkRead { .. }
             | Self::MarkDone { .. }
             | Self::Unsubscribe { .. }
+            | Self::Agent { .. }
             | Self::CreateIssue { .. }
             | Self::CreatePull { .. } => Ok(()),
         }
@@ -781,6 +848,7 @@ impl Action {
             Self::Unsubscribe { .. }
             | Self::Edit { .. }
             | Self::Run { .. }
+            | Self::Agent { .. }
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
@@ -805,6 +873,8 @@ impl Action {
             }
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
+            // `send_to_copilot` does this.
+            Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
             Self::Star { repo, starred } => {
                 let method = if *starred { Method::PUT } else { Method::DELETE };
@@ -863,11 +933,38 @@ impl Action {
         }
     }
 
+    /// What `gh` didn't get when it made a new issue or pull request. It wants names where Oxel has
+    /// numbers, and would do nothing at all if one of them was wrong.
+    fn rest_of_new(&self) -> Vec<Edit> {
+        let mut rest = vec![];
+        match self {
+            Self::CreateIssue { labels, assignees, milestone, kind, .. } => {
+                if !labels.is_empty() {
+                    rest.push(Edit::Labels { names: labels.clone() });
+                }
+                if !assignees.is_empty() {
+                    rest.push(Edit::Assignees { add: assignees.clone(), remove: vec![] });
+                }
+                rest.extend(milestone.map(|number| Edit::Milestone { number: Some(number) }));
+                rest.extend(kind.clone().map(|name| Edit::Type { name: Some(name) }));
+            }
+            Self::CreatePull { reviewers, .. } if !reviewers.is_empty() => rest.push(Edit::Reviewers {
+                add_users: reviewers.clone(),
+                add_teams: vec![],
+                remove_users: vec![],
+                remove_teams: vec![],
+            }),
+            _ => {}
+        }
+        rest
+    }
+
     /// Saved answers that are out of date once this is done.
     fn touches(&self) -> Vec<Want> {
         match self {
             Self::Edit { repo, number, edit } => edit.touches(repo, *number),
             Self::Run { repo, change } => change.touches(repo),
+            Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
             _ => vec![],
@@ -881,8 +978,37 @@ impl Action {
         }
     }
 
+    /// Whether this hands something to Copilot.
+    fn is_for_copilot(&self) -> bool {
+        match self {
+            Self::Agent { .. } | Self::Edit { edit: Edit::AskCopilot { .. }, .. } => true,
+            Self::Edit { edit: Edit::Assignees { add, .. }, .. } => add.iter().any(|login| agents::is_copilot(login)),
+            _ => false,
+        }
+    }
+
+    /// Files in the text that `gh` has to upload.
+    fn files(&self) -> Vec<Attachment> {
+        let text = match self {
+            Self::Edit { edit: Edit::Comment { body } | Edit::ChangeComment { body, .. }, .. }
+            | Self::CreateIssue { body, .. }
+            | Self::CreatePull { body, .. } => body,
+            Self::Edit { edit: Edit::Reply { body, .. }, .. } => body,
+            Self::Edit { edit: Edit::Review { body, comments, .. }, .. } => {
+                let all = std::iter::once(body).chain(comments.iter().map(|c| &c.body));
+                return all.flat_map(|text| attachments(text)).collect();
+            }
+            _ => return vec![],
+        };
+        attachments(text)
+    }
+
     /// Sending it twice does the same as sending it once.
     fn repeatable(&self) -> bool {
+        // A second time would upload the files again.
+        if !self.files().is_empty() {
+            return false;
+        }
         if let Self::Run { change, .. } = self {
             return change.repeatable();
         }
@@ -891,7 +1017,14 @@ impl Action {
         }
         !matches!(
             self,
-            Self::Edit { edit: Edit::Comment { .. } | Edit::Reply { .. } | Edit::Review { .. } | Edit::Suggest(_), .. }
+            Self::Edit {
+                edit: Edit::Comment { .. }
+                    | Edit::Reply { .. }
+                    | Edit::Review { .. }
+                    | Edit::Suggest(_)
+                    | Edit::AskCopilot { .. },
+                ..
+            } | Self::Agent { .. }
                 | Self::CreateIssue { .. }
                 | Self::CreatePull { .. }
         )
@@ -915,7 +1048,7 @@ impl Action {
                     edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
                     ..
                 }
-        )
+        ) || matches!(self, Self::Edit { edit: Edit::AgentMerge { actions }, .. } if actions.is_empty())
     }
 }
 
@@ -928,13 +1061,7 @@ impl Engine {
 
     /// Queues a change and returns its outbox entry id, so the caller can watch for `created:<id>`.
     pub fn create(&self, account: u64, action: Action) -> store::Result<u64> {
-        let id = {
-            let _still = self.inner.hold_pages();
-            action.apply(account, &self.inner.store)?;
-            self.inner.store.queue(account, &serde_json::to_string(&action)?)?
-        };
-        self.inner.outbox_changed();
-        Ok(id as u64)
+        self.inner.queue(account, &action)
     }
 
     /// Removes a failed outbox entry and returns its action so the user can edit and resubmit it.
@@ -959,11 +1086,25 @@ impl Engine {
     }
 
     pub fn discard(&self, entry: &OutboxEntry) -> store::Result<()> {
-        self.inner.store.unqueue(entry.account, entry.id)
+        self.inner.store.unqueue(entry.account, entry.id)?;
+        if entry.action.contains(SCHEME) {
+            self.spawn(|inner| inner.sweep_attachments());
+        }
+        Ok(())
     }
 }
 
 impl Inner {
+    fn queue(&self, account: u64, action: &Action) -> store::Result<u64> {
+        let id = {
+            let _still = self.hold_pages();
+            action.apply(account, &self.store)?;
+            self.store.queue(account, &serde_json::to_string(action)?)?
+        };
+        self.outbox_changed();
+        Ok(id as u64)
+    }
+
     /// Keeps answers from being saved between showing a change and writing down that it waits.
     /// That answer wouldn't have the change, and nothing would put it back.
     fn hold_pages(&self) -> MutexGuard<'_, ()> {
@@ -1014,7 +1155,7 @@ impl Inner {
     pub(crate) fn send_outbox(self: &Arc<Self>) {
         // Oxel stopped in the middle of these.
         for entry in self.store.outbox(None).unwrap_or_default() {
-            if entry.state == OutboxState::Sending {
+            if entry.state == OutboxState::Sending && !self.arrived_before(&entry) {
                 let _ = self.store.fail(entry.account, entry.id, UNSURE);
             }
         }
@@ -1063,9 +1204,28 @@ impl Inner {
             pause
         };
         let since = entry.created_at.min(store::now()).saturating_sub(5);
-        match action.send(account, &self.store, &client) {
+        let files = action.files();
+        let result = if action.is_for_copilot() && !client.is_read_only() {
+            self.send_to_copilot(account, &action, &client).map(|()| None)
+        } else if files.is_empty() || client.is_read_only() {
+            action.send(account, &self.store, &client)
+        } else {
+            self.send_with_files(account, &action, &files)
+        };
+        if !files.is_empty() && result.as_ref().is_err_and(ApiError::may_have_arrived) && self.state().stop {
+            // Oxel ends. The next start finds out what became of it.
+            return Duration::ZERO;
+        }
+        match result {
             Err(e) if !(matches!(e, ApiError::NotFound) && action.fine_if_gone()) => match e {
                 ApiError::RateLimited { until } => wait(Duration::from_secs(until.saturating_sub(store::now()).max(1))),
+                e if e.may_have_arrived() && !files.is_empty() => {
+                    match self.arrived(&client, account, &action, since) {
+                        Some(created) => self.landed(&client, entry, &action, created),
+                        None => drop(self.store.fail(account, id, UNSURE)),
+                    }
+                    PAUSE
+                }
                 e if e.may_have_arrived() && !action.repeatable() => {
                     if let Some(created) = self.recover_created(&client, account, &action, since) {
                         if let Action::CreatePull { repo, reviewers, .. } = &action
@@ -1098,23 +1258,60 @@ impl Inner {
                 }
             },
             result => {
-                if let Ok(Some(created)) = result {
-                    let _ = self.store.set_setting(&format!("created:{id}"), &created);
-                }
-                // Fetch the new state before forgetting the change, or it would flicker.
-                for want in action.touches_in(account, &self.store) {
-                    if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
-                        self.refetch(&client, account, want, Some(id));
-                    }
-                }
-                let _ = self.store.unqueue(account, id);
+                self.landed(&client, entry, &action, result.ok().flatten());
                 PAUSE
             }
         }
     }
 
+    /// A change is on GitHub.
+    fn landed(self: &Arc<Self>, client: &Client, entry: &OutboxEntry, action: &Action, created: Option<Created>) {
+        let (account, id) = (entry.account, entry.id);
+        let files = !action.files().is_empty();
+        if let Some(created) = created {
+            if files {
+                for edit in action.rest_of_new() {
+                    let _ = self.queue(account, &Action::edit(&created.repo, created.number, edit));
+                }
+            }
+            let _ = self.store.set_setting(&format!("created:{id}"), &created);
+        }
+        // Fetch the new state before forgetting the change, or it would flicker.
+        for want in action.touches_in(account, &self.store) {
+            if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
+                self.refetch(client, account, want, Some(id));
+            }
+        }
+        let _ = self.store.unqueue(account, id);
+        if files {
+            self.sweep_attachments();
+        }
+    }
+
+    /// Whether a change with files that Oxel was sending when it stopped is on GitHub. For others
+    /// the user has to look: they are quick, so this is rare.
+    fn arrived_before(self: &Arc<Self>, entry: &OutboxEntry) -> bool {
+        let Ok(action) = serde_json::from_str::<Action>(&entry.action) else { return false };
+        if action.files().is_empty() {
+            return false;
+        }
+        // Accounts are only just being opened.
+        self.wait(Some(Duration::from_secs(5)), |s| (s.stop || s.accounts.contains_key(&entry.account)).then_some(()));
+        let Some(client) = self.client(entry.account) else { return false };
+        let since = entry.created_at.min(store::now()).saturating_sub(5);
+        let Some(created) = self.arrived(&client, entry.account, &action, since) else { return false };
+        self.landed(&client, entry, &action, created);
+        true
+    }
+
     /// After an unknown outcome on create, checks if exactly one matching open item appeared.
-    fn recover_created(&self, client: &Client, account: u64, action: &Action, since: u64) -> Option<Created> {
+    pub(crate) fn recover_created(
+        &self,
+        client: &Client,
+        account: u64,
+        action: &Action,
+        since: u64,
+    ) -> Option<Created> {
         let login = self
             .store
             .accounts()
@@ -1204,7 +1401,7 @@ pub(crate) fn resolve_node_id(
     if issue.node_id.is_empty() { Err(ApiError::NotFound) } else { Ok(issue.node_id) }
 }
 
-fn parse_iso_unix(s: &str) -> Option<u64> {
+pub(crate) fn parse_iso_unix(s: &str) -> Option<u64> {
     let b = s.as_bytes();
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
         return None;

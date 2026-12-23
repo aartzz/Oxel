@@ -77,6 +77,12 @@ fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
         let projects = Route::Projects { repo: repo.into(), closed: false, words: String::new() };
         items.push(item(Octicon::Table, "Projects", None, Section::Projects, projects));
     }
+    // Asked for beside the rest, because it may not be there.
+    let copilot = hub(cx).read(cx).saved::<serde_json::Value>(account, &sync::agents::copilot(repo));
+    if at == Section::Agents || copilot.is_some_and(|answer| sync::agents::has_copilot(&answer)) {
+        let agents = Route::Agents { repo: Some(repo.into()) };
+        items.push(item(Octicon::Agent, "Agents", None, Section::Agents, agents));
+    }
     items
 }
 

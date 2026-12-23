@@ -1,6 +1,7 @@
 //! One module per GitHub page. Draws from the store, never from the network.
 
 mod actions;
+mod agents;
 mod bits;
 mod code;
 mod content;
@@ -24,11 +25,13 @@ pub mod rules;
 mod search;
 mod settings_page;
 mod sign_in;
+pub mod terminal;
 mod terms;
 mod thread;
 pub mod updates;
 
 pub use actions::{ActionsPage, RunPage};
+pub use agents::{AgentsPage, TaskPage};
 pub use code::{
     BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, ReleasesPage, TagsPage,
 };
@@ -55,6 +58,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     search::bind_keys(cx);
     code::bind_keys(cx);
     actions::bind_keys(cx);
+    agents::bind_keys(cx);
     editor::bind_keys(cx);
     create::bind_keys(cx);
     local::bind_keys(cx);

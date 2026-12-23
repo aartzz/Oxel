@@ -1,6 +1,7 @@
 //! GitHub API client, sign-in and token storage.
 
 pub mod actions;
+pub mod agents;
 pub mod auth;
 pub mod code;
 pub mod editing;
@@ -10,8 +11,12 @@ pub mod lists;
 pub mod models;
 pub mod profile;
 pub mod projects;
+pub mod scopes;
 pub mod session;
 pub mod vault;
 
 pub use http::{ApiError, Client, Fetched};
-pub use ureq::http::Method;
+pub use ureq::{
+    self,
+    http::{HeaderMap, HeaderName, HeaderValue, Method},
+};

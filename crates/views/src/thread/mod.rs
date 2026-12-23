@@ -20,7 +20,7 @@ use std::{
 use github::models::{Issue, Reactions, User};
 use gpui_kit::{prelude::*, *};
 use store::{Change, ItemState, OutboxEntry};
-use sync::{Action, Created, Edit, Priority, Remark, Want, editing, wants};
+use sync::{Action, Created, Edit, Priority, Remark, Want, agents, editing, wants};
 use ui::{ActiveLook, InputEvent, InputState, Octicon, TextareaState, WindowExt};
 
 use crate::{
@@ -233,8 +233,12 @@ impl ThreadPage {
         .detach();
         cx.subscribe(&hub, |_, _, _: &ClonesChanged, cx| cx.notify()).detach();
         let draft: String = hub.read(cx).store.setting(&draft_key(&subject)).ok().flatten().unwrap_or_default();
-        let composer = cx
-            .new(|cx| MarkdownEditor::new(account, subject.repo.clone(), "Add a comment", draft, (4, 16), window, cx));
+        let composer = cx.new(|cx| {
+            let mut ed =
+                MarkdownEditor::new(account, subject.repo.clone(), "Add a comment", draft, (4, 16), window, cx);
+            ed.take_files(window, cx);
+            ed
+        });
         cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Change) {
                 this.keep_draft(cx);
@@ -336,6 +340,8 @@ impl ThreadPage {
             self.want(editing::branches(&repo), 120, cx);
             self.want(wants::review_comments(&repo, number), max_age, cx);
             self.want(wants::pull_extra(&repo, number), max_age, cx);
+            self.want(agents::copilot(&repo), 24 * 3600, cx);
+            self.ask_watched(max_age, cx);
         } else {
             let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
             self.want(editing::issue_types(org), 300, cx);
@@ -359,6 +365,13 @@ impl ThreadPage {
         let max_age = again.unwrap_or(if self.reacted.is_none() { FRESH } else { 0 });
         self.want(wants::my_reactions(&self.subject.repo, self.subject.number, &nodes), max_age, cx);
         self.reacted = Some(now);
+    }
+
+    /// Whether Copilot watches this only matters where it could.
+    fn ask_watched(&mut self, max_age: u64, cx: &App) {
+        if self.can_be_watched(cx) {
+            self.want(agents::agent_merge(&self.subject.repo, self.subject.number), max_age, cx);
+        }
     }
 
     fn ask_checks(&mut self, max_age: u64, cx: &App) {
@@ -402,6 +415,9 @@ impl ThreadPage {
         }
         self.model = Arc::new(model);
         self.ask_reactions(None, cx);
+        if self.model.watched.is_none() {
+            self.ask_watched(FRESH, cx);
+        }
         let people = self.completion_people(cx);
         self.composer.update(cx, |e, _| e.set_people(people.clone()));
         if let Some(w) = &self.writing {
@@ -563,8 +579,14 @@ impl ThreadPage {
         let account = self.subject.account;
         let repo = self.subject.repo.clone();
         let text = text.to_string();
+        let page = self.page_on_github(on);
         let editor = cx.new(|cx| {
             let mut ed = MarkdownEditor::new(account, repo, hint, text, (3, 20), window, cx);
+            match on {
+                Target::Edit(Remark::Description) => ed.take_files(window, cx),
+                Target::Edit(_) => ed.refuse_files("to a comment that is already there", page),
+                Target::Reply(_) | Target::Lines(_) => ed.refuse_files("to comments on code", page),
+            }
             ed.set_people(people);
             ed.set_suggestion(suggestion);
             ed
@@ -579,6 +601,20 @@ impl ThreadPage {
         .detach();
         self.writing = Some(Writing { on, editor });
         self.arrange(cx);
+    }
+
+    /// Where the same can be written on github.com.
+    fn page_on_github(&self, on: Target) -> String {
+        let post = match on {
+            Target::Edit(on) => self.model.post(on),
+            _ => None,
+        };
+        let Subject { repo, number, is_pull, .. } = &self.subject;
+        let page = format!("https://github.com/{repo}/{}/{number}", if *is_pull { "pull" } else { "issues" });
+        match on {
+            Target::Edit(_) => post.map(|post| post.url.clone()).filter(|url| !url.is_empty()).unwrap_or(page),
+            Target::Reply(_) | Target::Lines(_) => page + "/files",
+        }
     }
 
     fn finish_writing(&mut self, send: bool, window: &mut Window, cx: &mut Context<Self>) {

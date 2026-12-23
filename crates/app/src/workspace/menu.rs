@@ -81,6 +81,7 @@ impl Render for SideMenu {
             (Octicon::GitPullRequest, "Pull requests", Route::Pulls(views::MY_PULLS.into())),
             (Octicon::Inbox, "Inbox", Route::Inbox),
             (Octicon::Search, "Search code", Route::CodeSearch { repo: None, query: String::new() }),
+            (Octicon::Agent, "Agents", Route::Agents { repo: None }),
             (Octicon::DeviceDesktop, "Local repositories", Route::Clones),
         ];
         let unread = self.unread;

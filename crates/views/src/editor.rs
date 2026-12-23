@@ -1,5 +1,7 @@
 //! Markdown text editor with formatting toolbar, shortcuts, suggestions, and @/#/emoji completions.
 
+mod files;
+
 use std::ops::Range;
 
 use github::models::User;
@@ -555,6 +557,7 @@ pub struct MarkdownEditor {
     people: Vec<User>,
     suggestion: Option<String>,
     completion: Option<Completion>,
+    files: files::Files,
 }
 
 impl MarkdownEditor {
@@ -578,6 +581,7 @@ impl MarkdownEditor {
         cx.subscribe_in(&textarea, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 this.update_completion(window, cx);
+                this.show_files(window, cx);
                 cx.emit(EditorEvent::Change);
                 cx.notify();
             }
@@ -585,7 +589,7 @@ impl MarkdownEditor {
             _ => {}
         })
         .detach();
-        Self { textarea, account, repo, people: vec![], suggestion: None, completion: None }
+        Self { textarea, account, repo, people: vec![], suggestion: None, completion: None, files: Default::default() }
     }
 
     pub fn set_people(&mut self, people: Vec<User>) {
@@ -602,8 +606,10 @@ impl MarkdownEditor {
 
     pub fn set_value(&mut self, value: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         let text: SharedString = value.into();
+        self.files_left(&text);
         self.textarea.update(cx, |t, cx| t.set_value(text, window, cx));
         self.completion = None;
+        self.show_files(window, cx);
         cx.notify();
     }
 
@@ -633,6 +639,20 @@ impl MarkdownEditor {
             t.focus(window, cx);
         });
         self.completion = None;
+        cx.emit(EditorEvent::Change);
+        cx.notify();
+    }
+
+    /// Changes the text while the user is somewhere else, such as in the description of a picture.
+    fn change_quietly(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (_, range) = self.current_selection(window, cx);
+        let end = utf8_to_utf16(&text, range.end);
+        self.textarea.update(cx, |t, cx| {
+            t.replace_all(text, window, cx);
+            t.set_selected_text_range(end..end, window, cx);
+        });
+        self.completion = None;
+        self.show_files(window, cx);
         cx.emit(EditorEvent::Change);
         cx.notify();
     }
@@ -734,6 +754,7 @@ impl MarkdownEditor {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
+        let files = self.file_button(cx);
         let btn = |id: &'static str, icon: Octicon, tip: &'static str, format: Format| {
             div()
                 .id(id)
@@ -783,6 +804,7 @@ impl MarkdownEditor {
             .child(btn("fmt-quote", Octicon::Quote, "Insert a quote (⌘⇧.)", Format::Quote))
             .child(btn("fmt-code", Octicon::Code, "Insert code (⌘E)", Format::Code))
             .child(btn("fmt-link", Octicon::Link, "Add a link (⌘K)", Format::Link))
+            .child(files)
             .child(sep())
             .child(btn("fmt-bullet", Octicon::ListUnordered, "Add a bulleted list", Format::BulletList))
             .child(btn("fmt-numbered", Octicon::ListOrdered, "Add a numbered list", Format::NumberedList))
@@ -861,6 +883,8 @@ impl Render for MarkdownEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let popup = self.completion.as_ref().map(|c| self.completion_popup(c, cx));
+        let files = self.file_rows(cx);
+        let this = cx.weak_entity();
         vstack(0.)
             .id("markdown-editor")
             .key_context("MarkdownEditor")
@@ -875,6 +899,8 @@ impl Render for MarkdownEditor {
             .on_action(cx.listener(|this, _: &Code, window, cx| this.format(Format::Code, window, cx)))
             .on_action(cx.listener(|this, _: &Link, window, cx| this.format(Format::Link, window, cx)))
             .on_action(cx.listener(|this, _: &Quote, window, cx| this.format(Format::Quote, window, cx)))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(color(p.border_accent_emphasis)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_files(paths, window, cx)))
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 let Some(comp) = &mut this.completion else { return };
                 match e.keystroke.key.as_str() {
@@ -902,7 +928,10 @@ impl Render for MarkdownEditor {
                 }
             }))
             .child(self.toolbar(cx))
-            .child(Textarea::new(&self.textarea).bordered(false))
+            .child(Textarea::new(&self.textarea).bordered(false).on_paste(move |item, window, cx| {
+                this.update(cx, |this, cx| this.paste_files(item, window, cx)).unwrap_or(false)
+            }))
+            .children(files)
             .children(popup)
     }
 }

@@ -93,6 +93,7 @@ fn unknown_looks(theme: &settings::Theme) -> Vec<String> {
 /// Binds the shortcuts from the settings, and collects what didn't work.
 fn follow_settings(hub: &Entity<Hub>, cx: &mut App) {
     let settings = hub.read(cx).settings.clone();
+    hub.read(cx).engine.set_gh(settings.gh.enabled, &settings.gh.path);
     let mut problems = unknown_looks(&settings.theme);
     problems.extend(keys::apply(&settings, cx));
     problems.extend(summon::apply(&settings.global_shortcut, cx));
@@ -149,6 +150,7 @@ fn main() {
         let (current, _) = settings.current();
         ui::theme::apply(look(&current), cx.window_appearance(), cx);
         workspace::handle_actions(cx);
+        config.gh = current.gh.enabled.then(|| current.gh.path.clone());
         let engine = Arc::new(Engine::start(store.clone(), vault, config));
         let changes = settings.changes();
         let shared = Hub::install(store, engine, settings, cx);

@@ -1,0 +1,243 @@
+//! One run of `gh`: started without a shell, read piece by piece, ended when it takes too long.
+
+use std::{
+    io::{Read, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::GhError;
+
+/// What would make gh act as someone else, somewhere else, or print more than we asked for.
+const NOT_FROM_US: &[&str] = &[
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_HOST",
+    "GH_REPO",
+    "GH_DEBUG",
+    "DEBUG",
+    "GH_FORCE_TTY",
+    "CLICOLOR_FORCE",
+];
+
+/// How often to look whether the answer is still wanted.
+const ASK_AGAIN: Duration = Duration::from_millis(200);
+
+/// What a command printed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    /// `None` if something ended it.
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+impl Output {
+    pub fn worked(&self) -> bool {
+        self.code == Some(0)
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
+    /// Why it failed, in gh's words.
+    pub fn why(&self) -> GhError {
+        let said = self.stderr.trim();
+        // A file that didn't go up, and why.
+        let upload = said.strip_prefix("failed to upload ").and_then(|rest| rest.split_once(": "));
+        let said = upload.map_or(said, |(_, why)| why);
+        // Go names the request, then what went wrong with it.
+        let no_answer = ["Get \"", "Post \"", "Put \"", "Patch \"", "Delete \"", "error connecting to "];
+        if no_answer.iter().any(|start| said.starts_with(start)) {
+            let never_left =
+                ["dial ", "no such host", "error connecting to ", "proxyconnect", "TLS handshake", "tls: ", "x509: "];
+            // Without its files nothing was posted.
+            let arrived = upload.is_none() && !never_left.iter().any(|words| said.contains(words));
+            return GhError::Offline { arrived };
+        }
+        let line = said.lines().next().unwrap_or_default().trim_start_matches("gh: ");
+        GhError::Failed(if line.is_empty() { "nothing about why it failed".into() } else { line.into() })
+    }
+}
+
+pub(crate) struct Running {
+    child: Child,
+    stdout: Receiver<Vec<u8>>,
+    stderr: Receiver<Vec<u8>>,
+    token: Option<String>,
+    /// It ended, and its exit code was read.
+    over: bool,
+}
+
+pub(crate) fn start(
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    token: Option<&str>,
+) -> Result<Running, GhError> {
+    let mut command = Command::new(program);
+    // gh looks for a repository in the folder it is in.
+    command.args(args).current_dir(dir).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    for name in NOT_FROM_US {
+        command.env_remove(name);
+    }
+    command.env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
+    // Some commands start git, which a short `PATH` may not have.
+    let mut path: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    path.extend(program.parent().map(Path::to_path_buf));
+    path.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(Into::into));
+    if let Ok(path) = std::env::join_paths(path) {
+        command.env("PATH", path);
+    }
+    if let Some(token) = token {
+        command.env("GH_TOKEN", token);
+    }
+    // A group of its own, so that what it started ends with it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => GhError::NotThere(program.into()),
+        _ => GhError::Failed(format!("it didn't start: {e}")),
+    })?;
+    if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), stdin.map(<[u8]>::to_vec)) {
+        // On its own thread: gh may print before it has read everything.
+        thread::spawn(move || pipe.write_all(&bytes));
+    }
+    let stdout = child.stdout.take().map_or_else(nothing, pieces);
+    let stderr = child.stderr.take().map_or_else(nothing, pieces);
+    Ok(Running { child, stdout, stderr, token: token.map(String::from), over: false })
+}
+
+fn nothing() -> Receiver<Vec<u8>> {
+    sync_channel(0).1
+}
+
+/// Reads a pipe on a thread of its own, so that waiting for it can end.
+fn pieces(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (tell, pieces) = sync_channel(16);
+    thread::spawn(move || {
+        let mut piece = vec![0; 64 << 10];
+        while let Ok(n) = pipe.read(&mut piece) {
+            if n == 0 || tell.send(piece[..n].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    pieces
+}
+
+impl Running {
+    /// Hands over what it prints until it ends. The output that comes back has no `stdout`.
+    /// Ends it early when `go_on` says no.
+    pub(crate) fn each(
+        mut self,
+        patience: Duration,
+        go_on: &dyn Fn() -> bool,
+        each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+    ) -> Result<Output, GhError> {
+        let end = Instant::now() + patience;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.stdout.recv_timeout(left.min(ASK_AGAIN)) {
+                Ok(piece) => each(&piece).map_err(|e| GhError::Disk(e.to_string()))?,
+                Err(RecvTimeoutError::Timeout) if left > ASK_AGAIN && go_on() => {}
+                Err(RecvTimeoutError::Timeout) => return Err(GhError::TimedOut(patience)),
+                Err(RecvTimeoutError::Disconnected) => return self.finish(end).ok_or(GhError::TimedOut(patience)),
+            }
+        }
+    }
+
+    /// Its exit code and what it complained about. `None` if it still runs at `end`.
+    fn finish(&mut self, end: Instant) -> Option<Output> {
+        let mut said = vec![];
+        loop {
+            match self.stderr.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(piece) => said.extend(piece),
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        // Both pipes are closed, so it is about to end.
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < end => thread::sleep(Duration::from_millis(2)),
+                Ok(None) => return None,
+                Err(_) => break None,
+            }
+        };
+        self.over = true;
+        let mut stderr = String::from_utf8_lossy(&said).into_owned();
+        // gh doesn't print it. This is for the day it does.
+        if let Some(token) = &self.token {
+            stderr = stderr.replace(token.as_str(), "…");
+        }
+        Some(Output { code: status.and_then(|s| s.code()), stdout: vec![], stderr })
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if self.over {
+            return;
+        }
+        #[cfg(unix)]
+        // SAFETY: the group has the number of our own child, which wasn't waited for yet, so no
+        // other process can have it.
+        unsafe {
+            libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// What a command that keeps printing did since the last time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    Line(String),
+    /// It still runs, and printed nothing.
+    Nothing,
+    /// It ended. `stdout` is empty.
+    End(Output),
+}
+
+/// A command that keeps printing. It ends when this is dropped.
+pub struct Lines {
+    running: Running,
+    rest: Vec<u8>,
+}
+
+impl Lines {
+    pub(crate) fn new(running: Running) -> Self {
+        Self { running, rest: vec![] }
+    }
+
+    /// The next line, waiting for it no longer than `patience`.
+    pub fn next(&mut self, patience: Duration) -> Heard {
+        let end = Instant::now() + patience;
+        loop {
+            if let Some(at) = self.rest.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = self.rest.drain(..=at).collect();
+                return Heard::Line(String::from_utf8_lossy(&line).trim_end().to_string());
+            }
+            match self.running.stdout.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(piece) => self.rest.extend(piece),
+                Err(RecvTimeoutError::Timeout) => return Heard::Nothing,
+                Err(RecvTimeoutError::Disconnected) if !self.rest.is_empty() => self.rest.push(b'\n'),
+                Err(RecvTimeoutError::Disconnected) => {
+                    let end = end.max(Instant::now() + Duration::from_secs(1));
+                    return self.running.finish(end).map_or(Heard::Nothing, Heard::End);
+                }
+            }
+        }
+    }
+}

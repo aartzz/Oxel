@@ -180,3 +180,10 @@ found on a `Button`. Anything else needs its position.
 macOS kills a program whose file was overwritten in place. Delete it before copying a new one.
 
 Frame times come from `FrameTimingCollector` in gpui-kit's `profiler` feature.
+
+A long list only knows the heights it has drawn, so one `scroll` doesn't reach the end. Send it several times with a short `wait`.
+
+A page that needs the hub can be tested in a window: `Hub::install` with a store in a temporary folder and an engine whose
+address leads nowhere. `editor/files.rs` does this, and pastes through `cx.write_to_clipboard` without touching the user's.
+
+`Textarea::on_paste` sees everything that is pasted. `true` keeps the text field from pasting too.

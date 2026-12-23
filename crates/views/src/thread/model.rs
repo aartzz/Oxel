@@ -8,6 +8,7 @@ use std::{
 };
 
 use github::{
+    agents::AgentMerge,
     editing::{Branch, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
     graph::{PullExtraAnswer, PullExtraRepo, Reacted},
     lists::CheckState,
@@ -17,10 +18,10 @@ use github::{
 };
 use render::{
     diff::FileDiff,
-    html::{Block, Inline, Span, Style, parse},
+    html::{Block, Image, Inline, Span, Style, parse},
 };
 use store::{ItemState, OutboxEntry, OutboxState, Store};
-use sync::{Action, Edit, Remark, Suggestion, Verdict, editing, wants};
+use sync::{Action, Edit, Remark, Suggestion, Verdict, agents, attachments::attachments, editing, wants};
 use ui::Octicon;
 
 /// Which conversation, and as whom.
@@ -50,6 +51,8 @@ pub struct Model {
     /// Edits that GitHub refused and that have no place of their own in the conversation.
     pub refused: Vec<OutboxEntry>,
     pub merging: bool,
+    /// Whether Copilot watches this. The outer one is `None` where it can't, or while nobody knows.
+    pub watched: Option<Option<AgentMerge>>,
     /// Comments whose suggestion is on its way to GitHub.
     pub committing: HashSet<u64>,
     /// The user's id.
@@ -190,15 +193,27 @@ pub fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-/// Text that GitHub hasn't rendered yet, as it was typed.
+/// Text that GitHub hasn't rendered yet. Pictures show already.
 fn plain(body: &str) -> Vec<Block> {
+    let text =
+        |text: &str| (!text.is_empty()).then(|| Inline::Text(Span { text: text.into(), style: Style::default() }));
     let para = |para: &str| {
         let mut parts = vec![];
         for line in para.lines() {
             if !parts.is_empty() {
                 parts.push(Inline::Break);
             }
-            parts.push(Inline::Text(Span { text: line.into(), style: Style::default() }));
+            let mut from = 0;
+            for file in attachments(line) {
+                parts.extend(text(&line[from..file.at.start]));
+                parts.push(if file.is_video() {
+                    Inline::Text(Span { text: file.name.clone(), style: Style { code: true, ..Default::default() } })
+                } else {
+                    Inline::Image(Image { src: file.url(), alt: file.alt.clone(), ..Default::default() })
+                });
+                from = file.at.end;
+            }
+            parts.extend(text(&line[from..]));
         }
         Block::Para { text: parts, align: Default::default() }
     };
@@ -580,6 +595,8 @@ impl Loader<'_> {
             | Edit::Assignees { .. }
             | Edit::Milestone { .. }
             | Edit::Reviewers { .. }
+            | Edit::AskCopilot { .. }
+            | Edit::AgentMerge { .. }
             | Edit::Type { .. }
             | Edit::Lock { .. }
             | Edit::Subscribe { .. }
@@ -789,6 +806,7 @@ impl Model {
             loader.threads(lines.unwrap_or_default());
             loader.model.checks = checks(store, account, repo, loader.model.sha());
             loader.model.branches = store.list(account, &editing::branches(repo).key()).ok().flatten();
+            loader.model.watched = store.page_as(account, &agents::agent_merge(repo, number).key()).ok().flatten();
         } else {
             let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
             loader.model.issue_types =

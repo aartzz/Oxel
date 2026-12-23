@@ -931,7 +931,7 @@ impl RepoList {
             let again = Button::new("try-again").small().label("Try again");
             vstack(10.)
                 .items_center()
-                .child(crate::refused::failed(&error, Octicon::Alert, cx))
+                .child(crate::refused::failed(self.account, &error, Octicon::Alert, cx))
                 .child(again.on_click(cx.listener(|this, _, _, cx| this.load(Some(0), cx))))
                 .into_any_element()
         } else if self.loaded == 0 || state.loading {

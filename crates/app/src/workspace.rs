@@ -4,6 +4,7 @@ mod first;
 mod header;
 mod menu;
 mod tabs;
+mod terminal;
 
 use std::{
     rc::Rc,
@@ -14,12 +15,13 @@ use std::{
 use gpui_kit::{component::TitleBar, prelude::*, *};
 use serde::{Deserialize, Serialize};
 use store::Change;
+use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage,
-    ComparePage, HomePage, How, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ProfilePage,
-    ProjectList, ProjectPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged,
-    SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, ThreadPage, hub, page_nav,
+    ActionsPage, AgentsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage,
+    CommitsPage, ComparePage, HomePage, How, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place,
+    ProfilePage, ProjectList, ProjectPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView,
+    SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -49,6 +51,7 @@ gpui_kit::actions!(
         OpenInBrowser,
         OpenSettings,
         TogglePalette,
+        AskInTerminal,
         AddAccount
     ]
 );
@@ -400,7 +403,7 @@ impl Workspace {
     fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let accounts = hub(cx).read(cx).accounts.clone();
         match (&self.sign_in, accounts.is_empty()) {
-            (None, true) => self.start_sign_in(window, cx),
+            (None, true) => self.start_sign_in(Permissions::default(), window, cx),
             // Not asked for: it was only there because no account was.
             (Some(_), false) if !self.adding => {
                 self.sign_in = None;
@@ -431,9 +434,17 @@ impl Workspace {
         cx.notify();
     }
 
-    fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.new(SignInView::new);
-        cx.subscribe_in(&view, window, |this, _, &SignedIn(account), window, cx| {
+    fn sign_in_again(&mut self, ask: &SignInAgain, window: &mut Window, cx: &mut Context<Self>) {
+        let here = Some(self.tabs[self.active].place.account).filter(|account| *account != 0);
+        let account = ask.account.or(here).or_else(|| hub(cx).read(cx).main_account().map(|a| a.id));
+        let ask = Permissions { account, add: ask.add.clone(), give_up: ask.give_up.clone() };
+        self.start_sign_in(ask, window, cx);
+    }
+
+    fn start_sign_in(&mut self, ask: Permissions, window: &mut Window, cx: &mut Context<Self>) {
+        let again = ask.account;
+        let view = cx.new(|cx| SignInView::new(ask, cx));
+        cx.subscribe_in(&view, window, move |this, _, &SignedIn(account), window, cx| {
             this.sign_in = None;
             // The new sign-in may see more of a profile. Other pages can hold unsent words, so
             // they stay, and ask GitHub again the next time they look.
@@ -444,7 +455,7 @@ impl Workspace {
                 (tab.page, tab._observe) = (None, None);
             }
             // Signed in again from one of its pages: go on there.
-            if this.adding && this.tabs[this.active].place.account == account {
+            if again == Some(account) || this.adding && this.tabs[this.active].place.account == account {
                 return this.show(this.active, window, cx);
             }
             // The first thing to see is what github.com shows first too.
@@ -569,6 +580,10 @@ impl Workspace {
             Route::Project { owner, org, number, view } => {
                 let (owner, org, number, view) = (owner.clone(), *org, *number, *view);
                 wrap(cx.new(|cx| ProjectPage::new(place.account, owner, org, number, view, window, cx)), cx)
+            }
+            Route::Agents { repo } => wrap(cx.new(|cx| AgentsPage::new(place.account, repo.clone(), window, cx)), cx),
+            Route::AgentTask { repo, id } => {
+                wrap(cx.new(|cx| TaskPage::new(place.account, repo.clone(), id.clone(), window, cx)), cx)
             }
             Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
             Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),
@@ -834,9 +849,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.go(Route::Inbox, false, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, false, window, cx)))
-            .on_action(cx.listener(|this, _: &AddAccount, window, cx| this.start_sign_in(window, cx)))
-            .on_action(cx.listener(|this, _: &SignInAgain, window, cx| this.start_sign_in(window, cx)))
+            .on_action(cx.listener(|this, _: &AddAccount, window, cx| {
+                this.start_sign_in(Permissions::default(), window, cx);
+            }))
+            .on_action(cx.listener(|this, ask: &SignInAgain, window, cx| this.sign_in_again(ask, window, cx)))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &AskInTerminal, window, cx| this.ask_in_terminal(window, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
                 let url = route_url(&this.tabs[this.active].place.route, cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(url));

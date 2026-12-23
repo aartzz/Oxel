@@ -491,6 +491,12 @@ impl ThreadPage {
             .bg(color(p.bg_danger_muted))
             .child(octicon(Octicon::Alert, p.fg_danger))
             .child(div().flex_1().min_w_0().child(format!("{what}: {why}.")))
+            .children(crate::refused::use_gh(
+                entry.account,
+                entry.error.as_deref().unwrap_or_default(),
+                Some(entry),
+                cx,
+            ))
             .child(
                 Button::new(("retry", entry.id as u64))
                     .small()
@@ -1112,7 +1118,7 @@ impl ThreadPage {
         // One of them may say more than "not found".
         let error = errors.iter().find(|e| crate::refused::explain(e).is_some()).or(errors.first());
         let content = match error {
-            Some(error) => crate::refused::failed(error, Octicon::Alert, cx),
+            Some(error) => crate::refused::failed(self.subject.account, error, Octicon::Alert, cx),
             None => vstack(8.).items_center().child(ui::Spinner::new()),
         };
         div()

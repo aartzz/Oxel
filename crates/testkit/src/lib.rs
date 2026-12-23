@@ -44,6 +44,8 @@ struct State {
     writes: Vec<(String, Pattern, u16, Value)>,
     graphql: Vec<(String, Value)>,
     on_any: Option<AnyHook>,
+    /// Pictures and videos that came through `gh`, with their names.
+    assets: Vec<(String, Vec<u8>)>,
     recorded: Vec<Recorded>,
 }
 
@@ -154,6 +156,10 @@ impl FakeGitHub {
     pub fn requests(&self) -> Vec<Recorded> {
         self.state.lock().unwrap().recorded.clone()
     }
+    /// Names of the files that were uploaded, and what is in them.
+    pub fn assets(&self) -> Vec<(String, Vec<u8>)> {
+        self.state.lock().unwrap().assets.clone()
+    }
     pub fn clear_requests(&self) {
         self.state.lock().unwrap().recorded.clear();
     }
@@ -189,7 +195,7 @@ struct Request {
     path: String,
     /// Names in lower case.
     headers: HashMap<String, String>,
-    body: String,
+    body: Vec<u8>,
 }
 
 /// `None` for anything but a complete request.
@@ -223,12 +229,18 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
         body = vec![0; length.parse().ok()?];
         reader.read_exact(&mut body).ok()?;
     }
-    Some(Request { method, path, headers, body: String::from_utf8(body).ok()? })
+    Some(Request { method, path, headers, body })
 }
 
 fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let (status, headers, body) = match read_request(&stream) {
+    let request = read_request(&stream);
+    if let Some(bytes) = request.as_ref().and_then(|r| asset(r, state)) {
+        let head = format!("HTTP/1.1 200 \r\nConnection: close\r\nContent-Length: {}\r\n\r\n", bytes.len());
+        let _ = stream.write_all(&[head.as_bytes(), &bytes].concat());
+        return;
+    }
+    let (status, headers, body) = match request {
         Some(request) => answer(request, state),
         None => reply(400, json!({"message": "Bad Request"})),
     };
@@ -242,8 +254,21 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     let _ = stream.write_all(format!("{head}\r\n{body}").as_bytes());
 }
 
+/// `fake_gh.sh` puts a file here and gets its address. Anyone can load it from there.
+fn asset(request: &Request, state: &Mutex<State>) -> Option<Vec<u8>> {
+    const AT: &str = "/user-attachments/assets/";
+    let mut st = state.lock().unwrap();
+    if let Some(name) = request.path.strip_prefix("/upload?name=").filter(|_| request.method == "POST") {
+        st.assets.push((name.into(), request.body.clone()));
+        return Some(format!("{}{AT}{}/{name}", st.base_url, st.assets.len()).into_bytes());
+    }
+    let (number, _) = request.path.strip_prefix(AT)?.split_once('/')?;
+    st.assets.get(number.parse::<usize>().ok()?.checked_sub(1)?).map(|(_, bytes)| bytes.clone())
+}
+
 fn answer(request: Request, state: &Mutex<State>) -> Reply {
     let Request { method, path, headers, body } = request;
+    let Ok(body) = String::from_utf8(body) else { return reply(400, json!({"message": "Bad Request"})) };
     let header = |name: &str| headers.get(name).cloned();
     let (inm, auth, accept) = (header("if-none-match"), header("authorization"), header("accept"));
     let hook = {

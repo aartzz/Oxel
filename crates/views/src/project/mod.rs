@@ -133,7 +133,7 @@ pub(super) fn permission_box(github_url: String, cx: &App) -> AnyElement {
                     Button::new("project-sign-in-again")
                         .primary()
                         .label("Sign in again")
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain), cx)),
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain::default()), cx)),
                 )
                 .child(
                     Button::new("project-open-github")
@@ -812,7 +812,7 @@ impl ProjectPage {
                 return center(
                     vstack(10.)
                         .items_center()
-                        .child(crate::refused::failed(&error, Octicon::Alert, cx))
+                        .child(crate::refused::failed(self.account, &error, Octicon::Alert, cx))
                         .child(again.on_click(cx.listener(|this, _, _, cx| this.reload(Some(0), None, cx))))
                         .into_any_element(),
                 );
@@ -843,7 +843,7 @@ impl ProjectPage {
                 return center(
                     vstack(10.)
                         .items_center()
-                        .child(crate::refused::failed(&error, Octicon::Alert, cx))
+                        .child(crate::refused::failed(self.account, &error, Octicon::Alert, cx))
                         .child(again.on_click(cx.listener(|this, _, _, cx| this.reload(Some(0), None, cx))))
                         .into_any_element(),
                 );

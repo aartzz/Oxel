@@ -105,8 +105,10 @@ impl AuthClient {
         Ok(reply.body_mut().read_json()?)
     }
 
-    pub fn start(&self) -> Result<DeviceCode, AuthError> {
-        self.post("/login/device/code", &[("client_id", CLIENT_ID), ("scope", SCOPES)])
+    /// Asks for `SCOPES` and whatever else a feature needs.
+    pub fn start(&self, extra: &[String]) -> Result<DeviceCode, AuthError> {
+        let scopes = extra.iter().fold(SCOPES.to_string(), |all, scope| format!("{all} {scope}"));
+        self.post("/login/device/code", &[("client_id", CLIENT_ID), ("scope", &scopes)])
     }
 
     /// Asks once whether the code was approved. `interval` is the wait GitHub last asked for.

@@ -10,7 +10,7 @@ use std::{
 
 use store::Change;
 
-use crate::{Engine, Inner};
+use crate::{Engine, Inner, attachments::SCHEME};
 
 const MAX_BYTES: u64 = 20 << 20;
 /// Drawings are kept as pixels, at twice their size for Retina displays.
@@ -37,6 +37,9 @@ impl Engine {
     /// The file with this image. Starts a download and returns `None` if there isn't one
     /// yet. [`Change::Image`] tells when to ask again.
     pub fn image(&self, account: u64, url: &str) -> Option<Picture> {
+        if url.starts_with(SCHEME) {
+            return self.inner.attached_file(url).and_then(|file| Picture::not_sent(&file));
+        }
         let id = (account, url.to_string());
         let mut state = self.inner.state();
         if let Some(known) = state.images.known.get(&id) {
@@ -47,7 +50,7 @@ impl Engine {
             return Some(picture);
         }
         state.images.known.insert(id.clone(), None);
-        if is_github(url) {
+        if self.inner.may_load(url) {
             state.images.queue.push_back(id);
             drop(state);
             self.inner.wake.notify_all();
@@ -66,15 +69,32 @@ fn is_github(url: &str) -> bool {
 }
 
 impl Picture {
+    /// A file that waits for being sent.
+    fn not_sent(file: &Path) -> Option<Self> {
+        if file.extension().is_none_or(|e| e != "svg") {
+            return Self::saved(file);
+        }
+        let drawing = drawn(file);
+        if !drawing.exists() {
+            let bytes = std::fs::read(file).ok()?;
+            save(&drawing, &draw(&bytes)?).ok()?;
+        }
+        Self::pixels(drawing)
+    }
+
+    /// A drawing, which was saved at twice its size.
+    fn pixels(file: PathBuf) -> Option<Self> {
+        let mut head = [0; 24];
+        std::fs::File::open(&file).ok()?.read_exact(&mut head).ok()?;
+        let side = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as f32 / SCALE;
+        Some(Self { file: file.into(), size: Some((side(16), side(20))) })
+    }
+
     fn saved(file: &Path) -> Option<Self> {
         if file.exists() {
             return Some(Self { file: file.into(), size: None });
         }
-        let drawn = drawn(file);
-        let mut head = [0; 24];
-        std::fs::File::open(&drawn).ok()?.read_exact(&mut head).ok()?;
-        let side = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as f32 / SCALE;
-        Some(Self { file: drawn.into(), size: Some((side(16), side(20))) })
+        Self::pixels(drawn(file))
     }
 }
 
@@ -140,6 +160,15 @@ fn name(url: &str) -> String {
 }
 
 impl Inner {
+    /// On a fake GitHub its own pictures count, too.
+    fn may_load(&self, url: &str) -> bool {
+        is_github(url) || (self.is_fake() && url.starts_with(&format!("{}/", self.config.api.trim_end_matches('/'))))
+    }
+
+    fn is_fake(&self) -> bool {
+        self.config.api.trim_end_matches('/') != github::http::API
+    }
+
     fn image_dir(&self, account: u64) -> PathBuf {
         self.config.home.join("images").join(account.to_string())
     }
@@ -159,7 +188,7 @@ impl Inner {
     pub(crate) fn fetch_images(self: &Arc<Self>) {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
-            .https_only(true)
+            .https_only(!self.is_fake())
             .user_agent("Oxel")
             .build()
             .into();

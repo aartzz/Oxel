@@ -1,11 +1,15 @@
 mod actions;
+mod agents;
 mod code;
 mod data;
 mod lists;
 mod profile;
 mod projects;
+mod walled;
 
 pub use data::now_iso;
+
+pub use agents::{Copilot, Plan};
 
 use crate::{FakeGitHub, Recorded};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
@@ -33,6 +37,7 @@ pub struct DemoState {
     pub(crate) code: code::DemoCode,
     pub(crate) actions: actions::DemoActions,
     pub(crate) projects: projects::DemoProjects,
+    pub(crate) agents: agents::DemoAgents,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
     pub(crate) starred: HashSet<String>,
@@ -107,10 +112,26 @@ pub fn start_on(port: u16) -> FakeGitHub {
     gh
 }
 
+/// With another Copilot than the usual one.
+pub fn start_with(port: u16, copilot: Copilot) -> FakeGitHub {
+    let gh = FakeGitHub::start_on(port);
+    install_with(&gh, copilot);
+    gh
+}
+
 pub fn install(gh: &FakeGitHub) {
+    install_with(gh, Copilot::default());
+}
+
+fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     gh.add_user_with_token(1, "mona-dev", "demo-1");
     gh.add_user_with_token(2, "sam-work", "demo-2");
-    let state = Arc::new(Mutex::new(data::build_state()));
+    // The same people through GitHub's own `gh`.
+    gh.add_user_with_token(1, "mona-dev", "fake-gh-mona-dev");
+    gh.add_user_with_token(2, "sam-work", "fake-gh-sam-work");
+    let mut state = data::build_state();
+    state.agents.copilot = copilot;
+    let state = Arc::new(Mutex::new(state));
     gh.on_any(move |rec| handle_request(&state, rec));
 }
 
@@ -133,6 +154,12 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
     let (base, query) = rec.path.split_once('?').unwrap_or((&rec.path, ""));
     let segs: Vec<&str> = base.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
 
+    if let Some(refusal) = walled::refuse(rec, &segs, query) {
+        return Some(refusal);
+    }
+    if let Some(answer) = agents::handle(&mut st, rec, &segs, query, &user) {
+        return Some(answer);
+    }
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
         return Some(answer);
     }
@@ -192,6 +219,13 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("GET", ["repos", owner, name, "pulls", num]) => {
             let n: u64 = num.parse().ok()?;
             st.issues.get(&(format!("{owner}/{name}"), n)).and_then(|d| d.pr.clone()).map(|v| (200, v))
+        }
+        ("GET", ["repos", owner, name, "issues", "comments"]) => {
+            let repo = format!("{owner}/{name}");
+            let of = st.issues.iter().filter(|((r, _), _)| *r == repo).flat_map(|(_, d)| &d.timeline);
+            let mut list: Vec<Value> = of.filter(|e| e["event"] == "commented").cloned().collect();
+            list.sort_by_key(|c| std::cmp::Reverse(c["created_at"].as_str().unwrap_or_default().to_string()));
+            Some((200, Value::Array(list)))
         }
         ("GET", ["repos", owner, name, "issues", num]) => {
             let n: u64 = num.parse().ok()?;
@@ -324,8 +358,6 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("POST", ["repos", owner, name, "pulls", "comments", cid, "reactions"]) => {
             post_comment_reaction(&mut st, &format!("{owner}/{name}"), cid.parse().ok()?, true, &user, &rec.body)
         }
-        // An organization that hasn't approved Oxel, in GitHub's words.
-        (_, ["repos", "walled", ..]) => Some((403, json!({"message": WALLED}))),
         // To see how an update is offered.
         ("GET", ["repos", "froziiik", "Oxel", "releases", "latest"]) => {
             std::env::var("OXEL_DEMO_UPDATE").ok().map(|version| {
@@ -364,7 +396,7 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
                 && (!want_issue || !is_pr)
                 && (!want_open || state == "open")
                 && (!want_closed || state == "closed")
-                && want_repo.is_none_or(|r| r.eq_ignore_ascii_case(repo))
+                && want_repo.map_or(repo != walled::REPO, |r| r.eq_ignore_ascii_case(repo))
                 && terms.iter().all(|t| title.contains(t) || body.contains(t))
         })
         .map(|(_, d)| d.issue.clone())
@@ -382,22 +414,10 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
     json!({"total_count": items.len(), "incomplete_results": false, "items": items})
 }
 
-const WALLED: &str = "Although you appear to have the correct authorization credentials, the `walled` organization \
-                      has enabled OAuth App access restrictions, meaning that data access to third-parties is limited. \
-                      For more information on these restrictions, including how to enable this app, visit \
-                      https://docs.github.com/articles/restricting-access-to-your-organization-s-data/";
-
 fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
     let req: Value = serde_json::from_str(body).ok()?;
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
-
-    if vars.get("owner").and_then(Value::as_str) == Some("walled") {
-        return Some((
-            200,
-            json!({"data": {"repository": null}, "errors": [{"type": "FORBIDDEN", "message": WALLED}]}),
-        ));
-    }
 
     if let Some(answer) = lists::handle_graphql(st, query, &vars) {
         return Some((200, answer));
@@ -680,7 +700,7 @@ fn post_issue_comment(st: &mut DemoState, repo: &str, num: u64, user: &Value, bo
     let text = payload["body"].as_str()?.to_string();
     let id = st.next_id();
     let now = data::now_iso();
-    let html = format!("<p>{}</p>", escape_html(&text));
+    let html = to_html(&text);
     let comment = json!({
         "event": "commented", "id": id, "node_id": format!("IC_{id}"),
         "actor": user, "user": user, "body": text, "body_html": html,
@@ -702,7 +722,7 @@ fn post_issue_comment(st: &mut DemoState, repo: &str, num: u64, user: &Value, bo
 fn patch_issue_comment(st: &mut DemoState, repo: &str, cid: u64, body: &str) -> Option<(u16, Value)> {
     let payload: Value = serde_json::from_str(body).ok()?;
     let text = payload["body"].as_str()?.to_string();
-    let html = format!("<p>{}</p>", escape_html(&text));
+    let html = to_html(&text);
     let now = data::now_iso();
     for ((r, _), d) in &mut st.issues {
         if r == repo
@@ -750,7 +770,7 @@ fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
     };
     let review_id = st.next_id();
     let now = data::now_iso();
-    let html = if text.is_empty() { String::new() } else { format!("<p>{}</p>", escape_html(text)) };
+    let html = if text.is_empty() { String::new() } else { to_html(text) };
     let pr = st.issues.get_mut(&(repo.into(), num))?.pr.as_mut()?;
     let head_sha = pr["head"]["sha"].as_str().unwrap_or("").to_string();
     // A review answers the request for it.
@@ -777,7 +797,7 @@ fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
             new_comments.push(json!({
                 "id": cid, "node_id": format!("PRRC_{cid}"),
                 "pull_request_review_id": review_id, "in_reply_to_id": null,
-                "user": user, "body": cbody, "body_html": format!("<p>{}</p>", escape_html(cbody)),
+                "user": user, "body": cbody, "body_html": to_html(cbody),
                 "path": path, "line": line, "original_line": line, "side": side,
                 "diff_hunk": "", "commit_id": head_sha, "original_commit_id": head_sha,
                 "created_at": now, "updated_at": now,
@@ -826,7 +846,7 @@ fn post_review_reply(
         "id": cid, "node_id": format!("PRRC_{cid}"),
         "pull_request_review_id": parent["pull_request_review_id"],
         "in_reply_to_id": root_id,
-        "user": user, "body": text, "body_html": format!("<p>{}</p>", escape_html(&text)),
+        "user": user, "body": text, "body_html": to_html(&text),
         "path": parent["path"], "line": parent["line"], "original_line": parent["original_line"],
         "side": parent["side"], "diff_hunk": parent["diff_hunk"],
         "commit_id": parent["commit_id"], "original_commit_id": parent["original_commit_id"],
@@ -883,7 +903,7 @@ fn patch_issue(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
         d.timeline.push(json!({"event": "renamed", "id": ev_id, "actor": user, "rename": {"from": old, "to": title}, "created_at": now}));
     }
     if let Some(text) = payload.get("body").and_then(Value::as_str) {
-        let html = format!("<p>{}</p>", escape_html(text));
+        let html = to_html(text);
         d.issue["body"] = json!(text);
         d.issue["body_html"] = json!(html);
         if let Some(pr) = &mut d.pr {
@@ -1002,7 +1022,7 @@ fn create_issue(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Opt
         return Some((422, json!({"message": "Validation Failed", "errors": [{"message": "title can't be blank"}]})));
     }
     let text = payload["body"].as_str().unwrap_or("").to_string();
-    let html = format!("<p>{}</p>", escape_html(&text));
+    let html = to_html(&text);
     let number = st.next_number(repo);
     let id = st.next_id();
     let now = data::now_iso();
@@ -1079,7 +1099,7 @@ fn create_pull(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Opti
         ));
     }
     let text = payload["body"].as_str().unwrap_or("").to_string();
-    let html = format!("<p>{}</p>", escape_html(&text));
+    let html = to_html(&text);
     let draft = payload["draft"].as_bool().unwrap_or(false);
     let number = st.next_number(repo);
     let id = st.next_id();
@@ -1431,6 +1451,26 @@ fn dec_u64(v: &mut Value) {
 }
 fn var_str(vars: &Value, key: &str) -> Option<String> {
     vars.get(key).or_else(|| vars.get("input").and_then(|i| i.get(key))).and_then(Value::as_str).map(String::from)
+}
+
+/// Paragraphs and pictures. A picture's address is the only one that gets this far.
+fn to_html(text: &str) -> String {
+    let mut out = String::new();
+    for para in text.replace("\r\n", "\n").split("\n\n").filter(|p| !p.trim().is_empty()) {
+        let mut rest = para;
+        out.push_str("<p>");
+        while let Some((before, (alt, (url, after)))) = rest.split_once("![").and_then(|(before, image)| {
+            let (alt, link) = image.split_once("](")?;
+            Some((before, (alt, link.split_once(')')?)))
+        }) {
+            let alt = escape_html(&alt.replace('\\', ""));
+            let url = escape_html(url);
+            out += &format!("{}<a href=\"{url}\"><img src=\"{url}\" alt=\"{alt}\"></a>", escape_html(before));
+            rest = after;
+        }
+        out += &format!("{}</p>", escape_html(rest).replace('\n', "<br>"));
+    }
+    out
 }
 
 fn escape_html(s: &str) -> String {

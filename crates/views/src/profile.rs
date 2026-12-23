@@ -361,7 +361,7 @@ impl ProfilePage {
             button
                 .label("Follow")
                 .tooltip("Sign in again to give Oxel permission to follow")
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain), cx))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain::default()), cx))
         }
     }
 
@@ -803,7 +803,7 @@ impl ProfilePage {
                         .cursor_pointer()
                         .text_color(color(p.fg_link))
                         .hover(|s| s.underline())
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain), cx))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain::default()), cx))
                         .child("Sign in again to see which ones")
                         .into_any_element()
                 });

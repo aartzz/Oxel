@@ -2,10 +2,10 @@
 
 use gpui_kit::{prelude::*, *};
 use store::ItemState;
-use sync::{Edit, Remark, Suggestion};
+use sync::{Edit, Remark, Suggestion, agents};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputState, Octicon, PopupMenuItem, Textarea,
-    TextareaState, WindowExt, badge, color, octicon,
+    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputState, Octicon, PopupMenuItem, Switch,
+    Textarea, TextareaState, WindowExt, badge, color, octicon,
 };
 
 use super::{MergeForm, ThreadPage, checks::summary, model::Outcome};
@@ -266,6 +266,8 @@ impl ThreadPage {
         });
         parts.push(section(icon, tint, title.into(), text.into()).children(update_btn).into_any_element());
 
+        parts.extend(self.watch_part(cx));
+
         let ready = matches!(merge_state, "CLEAN" | "UNSTABLE" | "HAS_HOOKS") && !draft;
         if self.model.merging {
             let row = hstack(8.).p(px(16.)).child(ui::Spinner::new()).child("Merging…");
@@ -292,6 +294,71 @@ impl ThreadPage {
             card = card.when(i > 0, |d| d.child(line())).child(part);
         }
         card.into_any_element()
+    }
+
+    /// Whether Copilot could watch this and fix what keeps it from merging. GitHub doesn't offer
+    /// that for forks.
+    pub(super) fn can_be_watched(&self, cx: &App) -> bool {
+        let Some(pull) = &self.model.pull else { return false };
+        let same_repo = pull.head.repo.as_ref().is_some_and(|r| r.full_name.eq_ignore_ascii_case(&self.subject.repo));
+        pull.is_open() && same_repo && self.can_write() && self.has_copilot(cx)
+    }
+
+    /// What Copilot may do here by itself. It fixes, but it never merges.
+    fn watch_part(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let watched = self.model.watched.as_ref()?;
+        if !self.can_be_watched(cx) {
+            return None;
+        }
+        let p = cx.palette();
+        let allowed = watched.as_ref().map(|w| w.allowed_actions.clone()).unwrap_or_default();
+        let act = |actions: Vec<String>| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                this.act(Edit::AgentMerge { actions: actions.clone() }, cx);
+            })
+        };
+        let (title, text, button) = match watched {
+            None => (
+                "Copilot can watch this",
+                "It starts working when a check fails or a conflict comes up. It never merges. This uses credits.",
+                Button::new("watch")
+                    .label("Watch and fix")
+                    .on_click(act(agents::FIXES.iter().map(|(id, _)| id.to_string()).collect())),
+            ),
+            Some(_) => (
+                "Copilot watches this",
+                "It starts working by itself, and uses credits for it. It never merges.",
+                Button::new("unwatch").label("Stop watching").on_click(act(vec![])),
+            ),
+        };
+        let words = vstack(2.)
+            .flex_1()
+            .min_w_0()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_color(color(p.fg_muted)).child(text));
+        let icon = octicon(Octicon::Agent, if watched.is_some() { p.fg_accent } else { p.fg_muted });
+        let mut part = vstack(12.).p(px(16.)).child(hstack(12.).child(icon.size(px(20.))).child(words).child(button));
+        let Some(watched) = watched else { return Some(part.into_any_element()) };
+
+        // Only the one who turned it on may change what it may do. Everyone may stop it.
+        let mine = watched.user.as_ref().is_none_or(|u| u.id == self.subject.account);
+        for (id, name) in agents::FIXES {
+            let on = allowed.iter().any(|a| a == id);
+            let mut then: Vec<String> = allowed.iter().filter(|a| *a != id).cloned().collect();
+            if !on {
+                then.push(id.into());
+            }
+            let toggle =
+                Switch::new(id).checked(on).disabled(!mine).on_click(cx.listener(move |this, _: &bool, _, cx| {
+                    this.act(Edit::AgentMerge { actions: then.clone() }, cx);
+                }));
+            part = part.child(hstack(8.).pl(px(32.)).child(toggle).child(name));
+        }
+        if !mine {
+            let text = "Someone else turned this on, so only they can change what Copilot may do.";
+            part = part.child(div().pl(px(32.)).text_color(color(p.fg_muted)).child(text));
+        }
+        Some(part.into_any_element())
     }
 
     fn merge_buttons(&self, ready: bool, extra: &github::graph::PullExtra, cx: &mut Context<Self>) -> Div {

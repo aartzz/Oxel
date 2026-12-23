@@ -5,8 +5,11 @@
 
 mod action;
 pub mod actions;
+pub mod agents;
+pub mod attachments;
 pub mod code;
 pub mod editing;
+mod gh;
 mod images;
 mod inbox;
 pub mod lists;
@@ -28,13 +31,16 @@ use std::{
 use github::{
     ApiError, Client,
     auth::{AuthClient, Poll},
+    http::Direct,
     models::User,
+    scopes,
     session::Session,
     vault::Vault,
 };
 use store::{Change, Store};
 
 pub use action::{Action, Created, Edit, LineComment, Remark, Suggestion, Verdict, Watching};
+pub use gh::GhInfo;
 pub use images::Picture;
 pub use pages::{PageState, Priority, Want};
 
@@ -50,6 +56,9 @@ pub struct Config {
     pub read_only: bool,
     /// The shortest wait between inbox polls. GitHub may ask for longer.
     pub poll_every: Duration,
+    /// Where `gh` is, empty to look for it, and `None` if Oxel may not use it. The outbox starts
+    /// with the engine, so this can't come later.
+    pub gh: Option<String>,
 }
 
 impl Config {
@@ -61,6 +70,7 @@ impl Config {
             api: github::http::API.into(),
             read_only: false,
             poll_every: Duration::from_secs(60),
+            gh: None,
         }
     }
 }
@@ -102,6 +112,19 @@ pub struct Status {
     pub synced_at: Option<u64>,
 }
 
+/// What a sign-in asks for besides the permissions that every sign-in has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Permissions {
+    /// The account it is for. What it was given before is asked for again.
+    pub account: Option<u64>,
+    pub add: Vec<String>,
+    pub give_up: Vec<String>,
+}
+
+fn extra_scopes_key(account: u64) -> String {
+    format!("extra_scopes:{account}")
+}
+
 /// Progress of a sign-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignIn {
@@ -134,16 +157,21 @@ struct State {
     wants: VecDeque<pages::Job>,
     busy: HashSet<(u64, String)>,
     page_errors: HashMap<(u64, String), (String, bool)>,
+    /// What an organization refused to Oxel, by the page's key, and its name.
+    blocked: HashMap<(u64, String), (Want, String)>,
     /// Threads that were fetched before anyone opened them.
     loaded_ahead: HashSet<(u64, String)>,
     outbox_version: u64,
     epochs: u64,
     images: images::Images,
+    /// Folders of files that an open text field may still need.
+    held: Vec<String>,
     stop: bool,
 }
 
 struct Inner {
     store: Arc<Store>,
+    desk: Arc<gh::Desk>,
     vault: Arc<dyn Vault>,
     config: Config,
     state: Mutex<State>,
@@ -164,8 +192,10 @@ const KEEP_PAGES: u64 = 60;
 
 impl Engine {
     pub fn start(store: Arc<Store>, vault: Arc<dyn Vault>, config: Config) -> Self {
+        let desk = Arc::new(gh::Desk::new(store.clone(), &config));
         let inner = Arc::new(Inner {
             store,
+            desk,
             vault,
             config,
             state: Mutex::default(),
@@ -186,6 +216,7 @@ impl Engine {
         }
         engine.spawn(move |inner| {
             let _ = inner.store.forget_old_pages(KEEP_PAGES);
+            inner.sweep_attachments();
             inner.find_lost_accounts(&known);
         });
         engine
@@ -205,10 +236,15 @@ impl Engine {
 
     /// Starts signing in. Dropping the receiver cancels it.
     pub fn sign_in(self: &Arc<Self>) -> async_channel::Receiver<SignIn> {
+        self.sign_in_for(Permissions::default())
+    }
+
+    /// The same with permissions that only some features need, or without some again.
+    pub fn sign_in_for(self: &Arc<Self>, ask: Permissions) -> async_channel::Receiver<SignIn> {
         let (tx, rx) = async_channel::unbounded();
         let engine = Arc::downgrade(self);
         self.spawn(move |inner| {
-            let end = match inner.sign_in(&tx) {
+            let end = match inner.sign_in(&tx, &ask) {
                 Ok(Some(user)) => {
                     if let Some(engine) = engine.upgrade() {
                         engine.open_account(user.id);
@@ -238,6 +274,8 @@ impl Engine {
             let result = inner.vault.delete(account).map_err(|e| e.to_string());
             let result = result.and_then(|()| inner.store.remove_account(account).map_err(|e| e.to_string()));
             inner.forget_images(account);
+            inner.desk.forget(account);
+            let _ = inner.store.forget_setting(&extra_scopes_key(account));
             match result {
                 Ok(()) => drop(inner.state().accounts.remove(&account)),
                 Err(e) => inner.set_status(account, |s| s.health = Health::StillSignedIn(e)),
@@ -252,6 +290,11 @@ impl Engine {
     /// Whether the user allowed `scope` when signing in. `None` while that isn't known.
     pub fn has_scope(&self, account: u64, scope: &str) -> Option<bool> {
         self.inner.state().accounts.get(&account)?.session.has_scope(scope)
+    }
+
+    /// What the account was given besides the usual permissions, and is asked for at every sign-in.
+    pub fn extra_scopes(&self, account: u64) -> Vec<String> {
+        self.inner.extra_scopes(account)
     }
 
     /// Polls the inbox now.
@@ -284,7 +327,9 @@ impl Inner {
     fn connect(&self, account: u64) -> u64 {
         let auth = AuthClient::new(&self.config.web);
         let session = Arc::new(Session::new(account, auth, self.vault.clone(), self.config.locks.clone()));
-        let client = Client::with_base(session.clone(), &self.config.api).read_only(self.config.read_only);
+        let direct = Direct::new(session.clone(), &self.config.api);
+        let way = gh::Detour::new(account, direct, self.desk.clone());
+        let client = Client::over(Arc::new(way)).read_only(self.config.read_only);
         let mut state = self.state();
         state.epochs += 1;
         let epoch = state.epochs;
@@ -333,9 +378,17 @@ impl Inner {
         }
     }
 
-    fn sign_in(&self, tx: &async_channel::Sender<SignIn>) -> Result<Option<User>, String> {
+    fn extra_scopes(&self, account: u64) -> Vec<String> {
+        self.store.setting(&extra_scopes_key(account)).ok().flatten().unwrap_or_default()
+    }
+
+    fn sign_in(&self, tx: &async_channel::Sender<SignIn>, ask: &Permissions) -> Result<Option<User>, String> {
         let auth = AuthClient::new(&self.config.web);
-        let code = auth.start().map_err(|e| e.to_string())?;
+        // Some of what it had may be part of every sign-in by now.
+        let mut extra = ask.account.map(|account| self.extra_scopes(account)).unwrap_or_default();
+        extra.extend(ask.add.iter().filter(|s| !extra.contains(s)).cloned().collect::<Vec<_>>());
+        extra.retain(|s| !ask.give_up.contains(s) && !scopes::covers(github::auth::SCOPES, s));
+        let code = auth.start(&extra).map_err(|e| e.to_string())?;
         let show = SignIn::Code { code: code.user_code.clone(), url: code.verification_uri.clone() };
         let _ = tx.try_send(show);
         let mut pause = Duration::from_secs(code.interval);
@@ -361,6 +414,11 @@ impl Inner {
         let _ = self.vault.delete(user.id);
         self.vault.save(user.id, &tokens).map_err(|e| e.to_string())?;
         self.store.save_account(&user).map_err(|e| e.to_string())?;
+        // Someone else may have signed in than the one who was asked.
+        let mut kept = self.extra_scopes(user.id);
+        kept.extend(extra.into_iter().filter(|s| !kept.contains(s)).collect::<Vec<_>>());
+        kept.retain(|s| !ask.give_up.contains(s) && !scopes::ONCE.contains(&s.as_str()));
+        self.store.set_setting(&extra_scopes_key(user.id), &kept).map_err(|e| e.to_string())?;
         Ok(Some(user))
     }
 

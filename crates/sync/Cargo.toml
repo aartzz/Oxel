@@ -9,7 +9,9 @@ publish.workspace = true
 [dependencies]
 async-channel.workspace = true
 base64 = "0.22"
+gh = { path = "../gh" }
 github = { path = "../github" }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 serde.workspace = true
 serde_json.workspace = true
 store = { path = "../store" }
