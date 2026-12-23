@@ -215,7 +215,7 @@ pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Va
     let query = request["query"].as_str()?;
     let vars = &request["variables"];
     let login = vars["login"].as_str().unwrap_or_default();
-    let name = query.trim_start().strip_prefix("query ")?.split('(').next()?;
+    let name = query.trim_start().strip_prefix("query ")?.split(['(', ' ']).next()?;
     let list = |rows: Vec<Value>| json!({"totalCount": rows.len(), "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": rows});
     let others = || PEOPLE.iter().filter(|p| p.0 != login).map(|p| person(p.0)).collect::<Vec<_>>();
     let data = match name {

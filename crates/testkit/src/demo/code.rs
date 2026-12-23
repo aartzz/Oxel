@@ -552,7 +552,7 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                 }
                 entries.push(json!({
                     "path": path,
-                    "mode": "100644",
+                    "mode": if super::files::PROGRAMS.contains(&&**path) { "100755" } else { "100644" },
                     "type": "blob",
                     "sha": SHA_HEAD,
                     "size": content.len(),

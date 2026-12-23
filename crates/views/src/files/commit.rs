@@ -18,7 +18,7 @@ use ui::{
 use super::text::free_branch;
 use crate::{
     bits::{hstack, strong, vstack},
-    hub,
+    hub, refused,
     repos::{field_label, fork::my_fork, outcome, small_note, trouble},
     sign_in::SignInAgain,
 };
@@ -262,6 +262,15 @@ impl CommitForm {
                 None => "Looking for your fork…".into(),
             };
             let about = format!("You can't commit to {} itself. {to}", self.plan.repo);
+            let failed = hub(cx).read(cx).engine.page_state(self.plan.account, &wants::my_forks().key()).error;
+            if let Some(why) = failed.filter(|_| self.fork(cx).is_none()) {
+                let text = format!("Oxel couldn't ask GitHub for your forks: {}.", refused::why(&why));
+                let account = self.plan.account;
+                let again = Button::new("ask-for-forks").label("Try again").on_click(move |_, _, cx| {
+                    hub(cx).read(cx).engine.want(account, wants::my_forks(), Priority::Now, 0);
+                });
+                return vstack(8.).child(trouble(text, cx)).child(again);
+            }
             return vstack(6.)
                 .child(field_label("Branch in your fork", true, cx))
                 .child(name)
@@ -304,8 +313,8 @@ impl Render for CommitForm {
         let many = self.plan.files.len();
         let sign_in = self.needs_sign_in(cx).then(|| {
             let text = "Files in .github/workflows need a permission that you haven't given Oxel yet. Sign in again to \
-                        give it. What you wrote stays here.";
-            hstack(12.).child(div().flex_1().child(trouble(text, cx))).child(
+                        give it. What you wrote is kept.";
+            vstack(8.).child(trouble(text, cx)).child(
                 Button::new("sign-in-again")
                     .label("Sign in again")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain), cx)),
@@ -326,11 +335,12 @@ impl Render for CommitForm {
             .children(sign_in)
             .children(self.error.clone().map(|e| trouble(e, cx)))
             .child(
-                hstack(8.)
-                    .children(waiting.map(|text| small_note(text, cx)))
-                    .child(div().flex_1())
-                    .child(Button::new("cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(send.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))),
+                hstack(8.).child(div().flex_1().min_w_0().children(waiting.map(|text| small_note(text, cx)))).child(
+                    hstack(8.)
+                        .flex_none()
+                        .child(Button::new("cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(send.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))),
+                ),
             )
     }
 }

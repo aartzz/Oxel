@@ -11,7 +11,7 @@ use super::{DemoState, code, data, repos};
 /// Somebody else commits to this file as soon as it's opened for editing, so that saving it conflicts.
 const CONTESTED: &str = "docs/runbook.md";
 /// The demo's program: its executable bit has to survive.
-const PROGRAMS: [&str; 1] = ["scripts/launch.sh"];
+pub const PROGRAMS: [&str; 1] = ["scripts/launch.sh"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct File {

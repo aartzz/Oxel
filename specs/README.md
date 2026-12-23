@@ -135,7 +135,7 @@ user: anything that changes their real account, spends money, or deletes somethi
 
 ## Permissions a feature needs
 
-The sign-in asks for `repo notifications read:org read:user project gist user:follow` today. `repo` includes
+The sign-in asks for `repo notifications read:org read:user project gist user:follow workflow` today. `repo` includes
 security alerts and webhooks.
 
 | Scope | For | Spec | Asked for |

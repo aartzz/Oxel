@@ -134,11 +134,15 @@ impl EditPage {
             true => format!("{folder}/"),
             false => path.clone(),
         };
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name your file…").default_value(typed));
-        cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.typed(cx);
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name your file…"));
+        // This puts the cursor behind the folder, unlike a default value.
+        name.update(cx, |name, cx| name.set_value(typed, window, cx));
+        cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => this.typed(cx),
+            InputEvent::PressEnter { .. } if this.tab == Tab::Edit => {
+                this.editor.focus_handle(cx).focus(window, cx);
             }
+            _ => {}
         })
         .detach();
         let wrap = is_markdown(&path);
@@ -634,7 +638,11 @@ impl Changes for EditPage {
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(on) = self.on.clone().filter(|_| self.is_ready(cx)) else { return };
         let Ok(path) = self.checked_path(cx) else { return };
-        let text = self.text(cx);
+        let mut text = self.text(cx);
+        // As github.com does it. In a file that was there, the end stays as it is.
+        if on.text.is_none() && !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
         let was = Some(self.desk.path.clone()).filter(|was| !was.is_empty() && on.text.is_some());
         let moved = was.as_ref().is_some_and(|was| *was != path);
         let same = moved && text == on.text();

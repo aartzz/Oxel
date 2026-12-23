@@ -58,8 +58,8 @@ so that comes first.
 | **5. The app and 1.0** | [Small conveniences](specs/43-conveniences.md), [palette and keys](specs/45-palette-keys.md), [Mac integration](specs/46-mac-integration.md), [accessibility](specs/48-accessibility.md), [Enterprise Server](specs/52-enterprise.md) | [Offline and full-text search](specs/44-offline.md), [speed and known gaps](specs/49-speed-gaps.md), [releasing Oxel](specs/50-releasing.md), [Windows and Linux](specs/51-windows-linux.md) |
 
 **The user has to sign in again** before projects and the Follow button work: they need the scopes
-`project` and `user:follow`. Until then those pages explain it and offer the sign-in. Specs 09 and 39 add
-`workflow` and `read:packages`. If they're built before the user signs in, one sign-in is enough.
+`project` and `user:follow`. Until then those pages explain it and offer the sign-in. Spec 09 added
+`workflow`, and 39 will add `read:packages`. If that is built before the user signs in, one sign-in is enough.
 
 ### Built from the specs
 
@@ -77,6 +77,10 @@ Each track writes only under its own name, so that the branches merge without tr
   (`code/fork_bar.rs`). `RepoName` is the owner and name with the look whether it's free, `Work` a list of steps by git and
   GitHub. A repository GitHub still fills is remembered with `Making`. git finds repositories through `repos::git_address`:
   with the fake GitHub that's the folder in `OXEL_GIT`, so nothing tried there reaches the real one.
+- [Editing files](specs/09-editing-files.md): `views/src/files/`. Pages that write, upload and delete (`Route::EditFile`, `NewFile`,
+  `UploadFiles`, `DeleteFile`), which share `Desk` (branch, rights, commit box) and the trait `Changes`. `CommitForm` is the box: it goes
+  to the branch, to a new one with a pull request, or to a fork. Drafts and conflicts are in `edit.rs`. A page can ask before its tab
+  closes with `Page::ask_before_closing`. `Document` draws GitHub's Markdown, also for the file viewer.
 
 ### Customization: what is left
 

@@ -1093,7 +1093,7 @@ impl CodePage {
             .child(hstack(0.).flex_none().children(links))
             .child(crumbs)
             .child(field)
-            .children(add)
+            .children(add.map(|add| div().flex_none().child(add)))
             .child(more)
             .when(parts.is_empty(), |d| {
                 let head = hub(cx).read(cx).repo_head(account, &self.repo);

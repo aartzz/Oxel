@@ -489,9 +489,10 @@ impl FileView {
         let md = is_markdown(&self.path);
         let line_count = self.lines.len();
         let bytes = self.raw.as_ref().map(|r| r.len() as u64).or_else(|| self.meta.as_ref().map(|m| m.size));
+        let lines = if line_count == 1 { "line" } else { "lines" };
         let info = match (line_count > 0 && !self.binary && !is_image(&self.path), bytes) {
-            (true, Some(b)) => format!("{line_count} lines · {}", format_bytes(b)),
-            (true, None) => format!("{line_count} lines"),
+            (true, Some(b)) => format!("{line_count} {lines} · {}", format_bytes(b)),
+            (true, None) => format!("{line_count} {lines}"),
             (false, Some(b)) => format_bytes(b),
             (false, None) => String::new(),
         };

@@ -1,8 +1,9 @@
 # 09 Editing files
 
-**Status:** partly built, 23 December 2026: everything below the pages. `sync::commit` commits, moves, deletes, uploads and forks,
-`sync::files` asks what can be edited and by whom, `Want::Markdown` is the preview, and the demo GitHub applies commits
-(`demo/files.rs`), all with tests. **Missing: every page and button.** · **Track:** B · **Size:** one session ·
+**Status:** built, 23 December 2026. Everything in "Done when" was tried on the demo GitHub, and the fork that is made first.
+Left out: workflow files through `gh` before the new sign-in (needs spec 01, the commit box offers the sign-in instead), and merging
+both sides of a conflict by hand. Never tried: dropping files with the mouse (a script can't; `OXEL_DROP` hands them over instead),
+the file dialog, "Open in editor" in the new menu, Windows line ends in the app, and anything on the real GitHub · **Track:** B · **Size:** one session ·
 **Needs:** nothing, 01 only for workflow files before the new sign-in
 
 ## Goal

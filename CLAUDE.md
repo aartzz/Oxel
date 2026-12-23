@@ -48,7 +48,7 @@ Zed's GPL crates may be reused with credit.
   according to the docs, and need installing per account or organization.
 - Client ID `Ov23liHAlVrrrbfTHUoZ`. It is public. There is no client secret and none is
   needed.
-- Device flow works. Scopes: `repo notifications read:org read:user project gist user:follow`.
+- Device flow works. Scopes: `repo notifications read:org read:user project gist user:follow workflow`.
   Without `read:user` GitHub only counts a person's contributions to private repositories and
   doesn't name them. The user agreed to the last three on 23 December 2026, for one new sign-in
   instead of several. Add `workflow` and `read:packages` only when a feature needs them.
@@ -81,7 +81,7 @@ Zed's GPL crates may be reused with credit.
 - `OXEL_HOME=dir` gives a test its own cache. `OXEL_GITHUB=http://127.0.0.1:PORT` with
   `OXEL_FAKE_TOKENS=id:token` points it at `testkit`'s fake GitHub. `cargo run -p testkit
   --bin demo -- PORT` starts one with demo content, for the token `demo-1` of account 1.
-  `OXEL_FAKE_SCOPES` says what that sign-in allows.
+  `OXEL_FAKE_SCOPES` says what that sign-in allows. `OXEL_DROP=file:folder` hands files to the first upload page, as if dropped.
 - `tools/shot.sh` drives the app from a script and takes screenshots.
   `tools/measure.py` measures launch, memory and idle CPU, with `--demo` also ten tabs.
 - Only `ui` uses gpui-kit's components. Other crates may use its GPUI part, because

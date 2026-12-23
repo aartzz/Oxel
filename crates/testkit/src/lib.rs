@@ -271,6 +271,8 @@ fn answer(request: Request, state: &Mutex<State>) -> Reply {
     let mut st = state.lock().unwrap();
     let (status, hdrs, resp_body) = match hook_reply {
         Some((200, Value::String(raw))) if method == "GET" && raw_accept => etag_reply(raw, Vec::new(), inm.as_deref()),
+        // The one write that is answered with a text.
+        Some((200, Value::String(raw))) if path == "/markdown" => (200, Vec::new(), raw),
         Some((200, val)) if method == "GET" => etag_reply(val.to_string(), Vec::new(), inm.as_deref()),
         Some((204, _)) => (204, Vec::new(), String::new()),
         Some((status, val)) => reply(status, val),

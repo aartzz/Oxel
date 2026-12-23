@@ -122,7 +122,8 @@ impl Hub {
                 clones: vec![],
                 clones_scanning: false,
                 clone_prefill: None,
-                dropped: vec![],
+                // A script can't drop files on a window.
+                dropped: std::env::var_os("OXEL_DROP").map_or(vec![], |all| std::env::split_paths(&all).collect()),
                 scratch: std::env::temp_dir().join("oxel-scratch"),
                 preload: None,
                 scan_clones: None,
