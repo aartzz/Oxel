@@ -6,6 +6,7 @@ pub mod code;
 pub mod editing;
 pub mod graph;
 pub mod http;
+pub mod lists;
 pub mod models;
 pub mod profile;
 pub mod session;

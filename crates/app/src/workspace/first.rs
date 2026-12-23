@@ -141,14 +141,14 @@ mod tests {
     #[test]
     fn the_first_tab_moves_only_within_its_own() {
         let rocket = Route::Repo("acme/rocket".into());
-        assert!(stays(&rocket, &Route::Pull { repo: "acme/rocket".into(), number: 1 }));
+        assert!(stays(&rocket, &Route::pull("acme/rocket", 1)));
         assert!(stays(&rocket, &Route::Issues("repo:acme/rocket is:open".into())));
         assert!(!stays(&rocket, &Route::Repo("acme/moon".into())));
         assert!(!stays(&rocket, &Route::Home) && !stays(&rocket, &Route::Pulls(MY_PULLS.into())));
         let mine = Route::Pulls(MY_PULLS.into());
         assert!(stays(&mine, &Route::Pulls("is:closed author:@me".into())));
         assert!(!stays(&mine, &Route::Issues(MY_ISSUES.into())));
-        assert!(!stays(&mine, &Route::Pull { repo: "acme/rocket".into(), number: 1 }));
+        assert!(!stays(&mine, &Route::pull("acme/rocket", 1)));
         assert!(stays(&Route::profile("ada"), &Route::profile("Ada")) && !stays(&Route::profile("ada"), &rocket));
         assert!(!stays(&Route::Home, &rocket) && !stays(&Route::Inbox, &rocket));
     }

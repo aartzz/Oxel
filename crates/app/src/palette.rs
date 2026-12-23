@@ -177,7 +177,7 @@ impl Palette {
             .map(|i| {
                 let (glyph, tint) = icon(&i, p);
                 let route = if i.is_pr {
-                    Route::Pull { repo: i.repo.clone(), number: i.number }
+                    Route::pull(&i.repo, i.number)
                 } else {
                     Route::Issue { repo: i.repo.clone(), number: i.number }
                 };

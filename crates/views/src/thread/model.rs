@@ -10,6 +10,7 @@ use std::{
 use github::{
     editing::{Branch, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
     graph::{PullExtraAnswer, PullExtraRepo, Reacted},
+    lists::CheckState,
     models::{
         CheckRuns, CombinedStatus, Issue, Label, Milestone, PullRequest, Reactions, ReviewComment, TimelineEvent, User,
     },
@@ -64,7 +65,12 @@ pub enum Entry {
     Commit {
         sha: String,
         title: String,
+        /// The message after its first line.
+        body: String,
+        /// As in the commit. The person is only known if GitHub knows the address.
         author: String,
+        user: Option<User>,
+        checks: Option<CheckState>,
         when: String,
     },
     /// Index into `threads`.
@@ -395,10 +401,25 @@ impl Loader<'_> {
                 }
                 "committed" => {
                     let message = event.message.as_deref().unwrap_or_default();
+                    let (title, body) = message.split_once('\n').unwrap_or((message, ""));
+                    let sha = event.sha.clone().unwrap_or_default();
+                    let known = self.model.extra.pull_request.as_ref();
+                    let known = known.and_then(|e| e.commits.iter().map(|c| &c.commit).find(|c| c.oid == sha));
+                    let user = known.and_then(|c| c.author.as_ref()?.user.as_ref()).map(|u| User {
+                        id: u.database_id.unwrap_or_default(),
+                        login: u.login.clone(),
+                        avatar_url: u.avatar_url.clone(),
+                        ..Default::default()
+                    });
                     self.model.entries.push(Entry::Commit {
-                        sha: event.sha.clone().unwrap_or_default(),
-                        title: message.lines().next().unwrap_or_default().into(),
+                        checks: known
+                            .and_then(|c| c.status_check_rollup.as_ref())
+                            .map(|checks| CheckState::of(&checks.state)),
+                        sha,
+                        title: title.trim_end().into(),
+                        body: body.trim().into(),
                         author: event.author.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                        user,
                         when: event.when().into(),
                     });
                 }

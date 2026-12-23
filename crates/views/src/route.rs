@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use sync::{code::encode_path, wants::encode};
 use ui::Octicon;
 
+use crate::terms;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Route {
     /// What a new tab shows: repositories, and what waits for the user.
@@ -22,6 +24,8 @@ pub enum Route {
     Pull {
         repo: String,
         number: u64,
+        #[serde(default)]
+        tab: PullTab,
     },
     Issue {
         repo: String,
@@ -124,6 +128,39 @@ impl ProfileTab {
     }
 }
 
+/// The parts of a pull request's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PullTab {
+    #[default]
+    Conversation,
+    Commits,
+    Checks,
+    Files,
+}
+
+impl PullTab {
+    pub const ALL: [Self; 4] = [Self::Conversation, Self::Commits, Self::Checks, Self::Files];
+
+    /// As the address has it, with a slash.
+    fn path(self) -> &'static str {
+        match self {
+            Self::Conversation => "",
+            Self::Commits => "/commits",
+            Self::Checks => "/checks",
+            Self::Files => "/files",
+        }
+    }
+
+    fn from_path(name: &str) -> Self {
+        match name {
+            "commits" => Self::Commits,
+            "checks" => Self::Checks,
+            "files" | "changes" => Self::Files,
+            _ => Self::Conversation,
+        }
+    }
+}
+
 /// The part of a repository a page belongs to: what is underlined below the header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -189,15 +226,13 @@ fn is_reserved_owner(owner: &str) -> bool {
 /// Returns the repository if `query` contains exactly one unique `repo:owner/name` qualifier.
 pub fn single_repo(query: &str) -> Option<String> {
     let mut found: Option<String> = None;
-    for token in query.split_whitespace() {
-        let Some(rest) = token.strip_prefix("repo:").or_else(|| token.strip_prefix("REPO:")) else { continue };
-        let trimmed = rest.trim_matches('"');
-        if trimmed.split('/').count() != 2 || trimmed.starts_with('/') || trimmed.ends_with('/') {
+    for repo in terms::values(query, "repo") {
+        if repo.split('/').count() != 2 || repo.starts_with('/') || repo.ends_with('/') {
             return None;
         }
         match &found {
-            None => found = Some(trimmed.to_string()),
-            Some(prev) if prev.eq_ignore_ascii_case(trimmed) => {}
+            None => found = Some(repo),
+            Some(prev) if prev.eq_ignore_ascii_case(&repo) => {}
             Some(_) => return None,
         }
     }
@@ -264,6 +299,18 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// What a repository's lists show at first.
+pub const OPEN: &str = "state:open";
+
+/// A repository's own list has its own address.
+fn list_url(query: &str, page: &str, kind: &str) -> String {
+    let Some(repo) = single_repo(query) else { return format!("https://github.com/{page}?q={}", encode(query)) };
+    match terms::without_repo(query) {
+        rest if rest == OPEN => format!("https://github.com/{repo}/{page}"),
+        rest => format!("https://github.com/{repo}/{page}?q={}", encode(format!("{kind} {rest}").trim())),
+    }
+}
+
 impl Route {
     pub fn url(&self) -> String {
         let at = "https://github.com";
@@ -275,9 +322,9 @@ impl Route {
                 ProfileTab::People => format!("{at}/orgs/{login}/people"),
                 tab => format!("{at}/{login}?tab={}", tab.name()),
             },
-            Self::Pulls(q) => format!("{at}/pulls?q={}", encode(q)),
-            Self::Issues(q) => format!("{at}/issues?q={}", encode(q)),
-            Self::Pull { repo, number } => format!("{at}/{repo}/pull/{number}"),
+            Self::Pulls(q) => list_url(q, "pulls", "is:pr"),
+            Self::Issues(q) => list_url(q, "issues", "is:issue"),
+            Self::Pull { repo, number, tab } => format!("{at}/{repo}/pull/{number}{}", tab.path()),
             Self::Issue { repo, number } => format!("{at}/{repo}/issues/{number}"),
             Self::NewIssue(repo) => format!("{at}/{repo}/issues/new"),
             Self::NewPull { repo, range } => {
@@ -356,6 +403,32 @@ impl Route {
         Some((repo, section))
     }
 
+    pub fn pull(repo: impl Into<String>, number: u64) -> Self {
+        Self::Pull { repo: repo.into(), number, tab: PullTab::Conversation }
+    }
+
+    /// The list for a search as github.com writes it. `is:pr` and `is:issue` say which one,
+    /// else it is the one the text was typed into.
+    pub fn list(text: &str, pulls: bool) -> Self {
+        let (text, kind) = terms::split_kind(text);
+        if kind.unwrap_or(pulls) { Self::Pulls(text) } else { Self::Issues(text) }
+    }
+
+    /// What is open in a repository.
+    pub fn list_of(repo: &str, pulls: bool) -> Self {
+        Self::list(&format!("repo:{repo} {OPEN}"), pulls)
+    }
+
+    /// Whether both are the same page, maybe with another tab of it in front.
+    pub fn same_page(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Pull { repo, number, .. }, Self::Pull { repo: other, number: n, .. }) => {
+                (repo, number) == (other, n)
+            }
+            _ => self == other,
+        }
+    }
+
     pub fn profile(login: impl Into<String>) -> Self {
         Self::Profile { login: login.into(), tab: ProfileTab::Overview }
     }
@@ -393,16 +466,24 @@ impl Route {
                 Some(Self::Profile { login: login.into(), tab })
             }
             [owner, repo] => Some(Self::Repo(format!("{owner}/{repo}"))),
-            [owner, repo, "pull", number, ..] => {
-                Some(Self::Pull { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
-            }
+            [owner, repo, "pull", number, ref rest @ ..] => Some(Self::Pull {
+                repo: format!("{owner}/{repo}"),
+                number: number.parse().ok()?,
+                tab: rest.first().map_or(PullTab::Conversation, |name| PullTab::from_path(name)),
+            }),
             [owner, repo, "issues", "new"] => Some(Self::NewIssue(format!("{owner}/{repo}"))),
             [owner, repo, "issues", number] => {
                 Some(Self::Issue { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
             }
             [owner, repo, kind @ ("pulls" | "issues")] => {
-                let q = format!("repo:{owner}/{repo} {}", q.unwrap_or("is:open".into()));
-                Some(if kind == "pulls" { Self::Pulls(q) } else { Self::Issues(q) })
+                let text = terms::without_repo(&q.unwrap_or(OPEN.into()));
+                Some(Self::list(format!("repo:{owner}/{repo} {text}").trim(), kind == "pulls"))
+            }
+            [owner, repo, "pulls", author] => {
+                Some(Self::Pulls(format!("repo:{owner}/{repo} {OPEN} {}", terms::term("author", &decode_name(author)))))
+            }
+            [owner, repo, "labels", label] => {
+                Some(Self::Issues(format!("repo:{owner}/{repo} {OPEN} {}", terms::term("label", &decode_name(label)))))
             }
             [owner, repo, "tree" | "blob", rev, ref rest @ ..] => {
                 let (repo, rev, path) = (format!("{owner}/{repo}"), decode_name(rev), decode_path(rest));
@@ -496,7 +577,7 @@ impl Route {
             Self::Pulls(query) => list("Pull requests", query),
             Self::Issues(query) => list("Issues", query),
             Self::Settings => "Settings".into(),
-            Self::Pull { repo, number } | Self::Issue { repo, number } => {
+            Self::Pull { repo, number, .. } | Self::Issue { repo, number } => {
                 format!("{} #{number}", short_repo(repo))
             }
             Self::NewIssue(repo) => format!("New issue · {}", short_repo(repo)),
@@ -556,7 +637,14 @@ mod tests {
             Route::Inbox,
             Route::Pulls("is:open label:\"good first\" ä".into()),
             Route::Issues("a+b 100%".into()),
-            Route::Pull { repo: repo(), number: 5 },
+            Route::pull(repo(), 5),
+            Route::Pull { repo: repo(), number: 5, tab: PullTab::Commits },
+            Route::Pull { repo: repo(), number: 5, tab: PullTab::Checks },
+            Route::Pull { repo: repo(), number: 5, tab: PullTab::Files },
+            Route::list_of("rust-lang/rust", true),
+            Route::list_of("rust-lang/rust", false),
+            Route::Pulls("repo:rust-lang/rust".into()),
+            Route::Issues("repo:rust-lang/rust state:closed label:\"good first\" sort:updated-desc".into()),
             Route::Issue { repo: repo(), number: 6 },
             Route::NewIssue(repo()),
             Route::NewPull { repo: repo(), range: String::new() },
@@ -601,6 +689,14 @@ mod tests {
     }
 
     #[test]
+    fn extracts_single_repo_from_query() {
+        assert_eq!(single_repo("repo:acme/oxel is:open"), Some("acme/oxel".into()));
+        assert_eq!(single_repo("is:open author:@me"), None);
+        assert_eq!(single_repo("repo:acme/a repo:acme/b"), None);
+        assert_eq!(single_repo("repo:acme/a repo:acme/a"), Some("acme/a".into()));
+    }
+
+    #[test]
     fn reads_line_ranges() {
         assert_eq!(line_range("L10-L20"), Some((10, 20)));
         assert_eq!(line_range("#L20-10"), Some((10, 20)));
@@ -613,15 +709,25 @@ mod tests {
 
     #[test]
     fn understands_what_people_paste() {
-        let pull = Some(Route::Pull { repo: "o/r".into(), number: 5 });
-        for url in [
-            "github.com/o/r/pull/5",
-            "https://www.github.com/o/r/pull/5/files#diff-1",
-            " http://github.com/o/r/pull/5?w=1 ",
+        for (url, tab) in [
+            ("github.com/o/r/pull/5", PullTab::Conversation),
+            ("https://www.github.com/o/r/pull/5/files#diff-1", PullTab::Files),
+            ("https://github.com/o/r/pull/5/changes", PullTab::Files),
+            ("https://github.com/o/r/pull/5/commits/abc123", PullTab::Commits),
+            (" http://github.com/o/r/pull/5?w=1 ", PullTab::Conversation),
         ] {
-            assert_eq!(Route::from_url(url), pull, "{url}");
+            assert_eq!(Route::from_url(url), Some(Route::Pull { repo: "o/r".into(), number: 5, tab }), "{url}");
         }
-        assert_eq!(Route::from_url("https://github.com/o/r/issues"), Some(Route::Issues("repo:o/r is:open".into())));
+        for (url, text) in [
+            ("https://github.com/o/r/issues", "repo:o/r state:open"),
+            ("https://github.com/o/r/issues?q=is%3Aissue+is%3Aclosed+crash", "repo:o/r is:closed crash"),
+            ("https://github.com/o/r/pulls?q=is%3Aissue", "repo:o/r"),
+            ("https://github.com/o/r/labels/good%20first%20issue", "repo:o/r state:open label:\"good first issue\""),
+        ] {
+            assert_eq!(Route::from_url(url), Some(Route::Issues(text.into())), "{url}");
+        }
+        let ada = Route::Pulls("repo:o/r state:open author:ada".into());
+        assert_eq!(Route::from_url("https://github.com/o/r/pulls/ada"), Some(ada));
         assert_eq!(
             Route::from_url("https://github.com/o/r/blob/main/src/a.rs#L10-L20"),
             Some(Route::Lines { repo: "o/r".into(), rev: "main".into(), path: "src/a.rs".into(), from: 10, to: 20 })
@@ -678,6 +784,14 @@ mod tests {
         ] {
             assert_eq!(Route::from_url(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn tabs_saved_before_pull_requests_had_parts_still_open() {
+        let saved = r#"{"Pull": {"repo": "o/r", "number": 5}}"#;
+        assert_eq!(serde_json::from_str::<Route>(saved).unwrap(), Route::pull("o/r", 5));
+        let files = Route::Pull { repo: "o/r".into(), number: 5, tab: PullTab::Files };
+        assert!(files.same_page(&Route::pull("o/r", 5)) && !files.same_page(&Route::pull("o/r", 6)));
     }
 
     #[test]

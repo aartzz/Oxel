@@ -1,0 +1,23 @@
+# One page of a repository's pull requests: what draws a row at once. PullChecks has the rest.
+query RepoPulls($owner: String!, $name: String!, $text: String!, $open: String!, $closed: String!, $after: String, $first: Boolean!) {
+  list: search(type: ISSUE_ADVANCED, query: $text, first: 25, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        number title state isDraft createdAt mergedAt closedAt authorAssociation reviewDecision totalCommentsCount
+        author { __typename login avatarUrl }
+        labels(first: 20) { nodes { name color } }
+        assignees(first: 5) { nodes { login avatarUrl } }
+        milestone { number title }
+        closingIssuesReferences(first: 5) { totalCount nodes { number title state repository { nameWithOwner } } }
+      }
+    }
+  }
+  open: search(type: ISSUE_ADVANCED, query: $open, first: 0) @include(if: $first) { issueCount }
+  closed: search(type: ISSUE_ADVANCED, query: $closed, first: 0) @include(if: $first) { issueCount }
+  repository(owner: $owner, name: $name) @include(if: $first) {
+    labels { totalCount }
+    milestones(states: OPEN) { totalCount }
+  }
+}

@@ -615,7 +615,7 @@ impl RunPage {
         let who = run.triggering_actor.as_ref().or(run.actor.as_ref());
         let commit = Route::Commit { repo: self.repo.clone(), sha: run.head_sha.clone() };
         let pull = run.pull_requests.first().map(|pull| {
-            let route = Route::Pull { repo: self.repo.clone(), number: pull.number };
+            let route = Route::pull(&self.repo, pull.number);
             self.link("run-pull", format!("#{}", pull.number), route, cx)
         });
         let branch = run.head_branch.clone().map(|branch| {

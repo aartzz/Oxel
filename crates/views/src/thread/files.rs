@@ -29,6 +29,8 @@ const WORKERS: usize = 3;
 /// Longer files stay plain: coloring them takes seconds.
 const MAX_COLORED: usize = 20_000;
 const TREE: f32 = 296.;
+/// Height of the bar above the files.
+const BAR: Pixels = px(48.);
 
 type Colors = Vec<Vec<(Range<usize>, Hsla)>>;
 
@@ -47,6 +49,8 @@ type Words = HashMap<usize, Vec<Range<usize>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileRow {
+    /// Room for the top of the page.
+    Top,
     Head(usize),
     Line(usize, usize),
     Pair(usize, usize),
@@ -124,9 +128,10 @@ impl Files {
         self.folded.get(path).copied().unwrap_or(viewed.contains(path))
     }
 
-    /// The file a list row belongs to.
+    /// The file a list row belongs to. The page's top belongs to the first.
     fn file_at(&self, row: usize) -> Option<usize> {
-        self.rows[..=row.min(self.rows.len().checked_sub(1)?)].iter().rev().find_map(|r| match r {
+        let row = row.min(self.rows.len().checked_sub(1)?).max(1);
+        self.rows.get(..=row)?.iter().rev().find_map(|r| match r {
             FileRow::Head(f) | FileRow::Line(f, _) | FileRow::Pair(f, _) | FileRow::End(f) | FileRow::Message(f) => {
                 Some(*f)
             }
@@ -260,7 +265,7 @@ impl ThreadPage {
             Some(Writing { on: Target::Lines(lines), .. }) => Some(*lines),
             _ => None,
         };
-        let mut rows = vec![];
+        let mut rows = if state.files.is_empty() { vec![] } else { vec![FileRow::Top] };
         for (f, file) in state.files.iter().enumerate() {
             rows.push(FileRow::Head(f));
             if state.is_folded(&file.info.filename, &self.model.viewed) {
@@ -319,6 +324,10 @@ impl ThreadPage {
         state.list.remeasure();
         state.rows = rows;
         cx.notify();
+    }
+
+    pub(super) fn files_list(&self) -> Option<&ListState> {
+        self.files.as_ref().map(|state| &state.list)
     }
 
     pub(super) fn remeasure_files(&self) {
@@ -547,6 +556,7 @@ impl ThreadPage {
         let Some(at) = state.file_at(top.item_ix) else { return };
         let inside = state.rows.get(top.item_ix) != Some(&FileRow::Head(at)) || top.offset_in_item > px(1.);
         let to = match (forward, inside) {
+            _ if top.item_ix == 0 => at,
             (true, _) => (at + 1).min(state.files.len() - 1),
             (false, true) => at,
             (false, false) => at.saturating_sub(1),
@@ -823,6 +833,7 @@ impl ThreadPage {
                 .line_height(look.code_size * 1.667)
         };
         let content = match row {
+            FileRow::Top => return div().w_full().h(self.room()).into_any_element(),
             FileRow::Head(f) => div().pt(px(16.)).child(self.file_head(f, false, cx)).into_any_element(),
             FileRow::Line(f, row) => {
                 let old_side = self.files.as_ref().is_some_and(|s| s.files[f].diff.rows[row].kind == RowKind::Removed);
@@ -1029,7 +1040,7 @@ impl ThreadPage {
             .id("review")
             .occlude()
             .absolute()
-            .top(px(48.))
+            .top(self.covered() + BAR)
             .right(px(24.))
             .w(px(480.))
             .p(px(16.))
@@ -1117,9 +1128,12 @@ impl ThreadPage {
                 .collect::<Vec<_>>()
         });
         div()
+            .absolute()
+            .top(self.covered() + BAR)
+            .bottom_0()
+            .left_0()
             .w(px(TREE))
-            .h_full()
-            .flex_none()
+            .bg(color(p.bg_default))
             .py(px(8.))
             .pl(gutter(window) - px(8.))
             .pr(px(8.))
@@ -1160,8 +1174,12 @@ impl ThreadPage {
                 .child(name)
         };
         hstack(12.)
-            .flex_none()
-            .h(px(48.))
+            .absolute()
+            .top(self.covered())
+            .left_0()
+            .right_0()
+            .h(BAR)
+            .bg(color(p.bg_default))
             .pl(gutter(window) - px(6.))
             .pr(gutter(window))
             .border_b_1()
@@ -1214,7 +1232,7 @@ impl ThreadPage {
         // The name of a file stays in view while its lines scroll past.
         let head_visible =
             matches!(state.rows.get(top.item_ix), Some(FileRow::Head(_))) && top.offset_in_item < px(16.);
-        let ending = matches!(state.rows.get(top.item_ix), Some(FileRow::End(_)));
+        let ending = matches!(state.rows.get(top.item_ix), Some(FileRow::End(_) | FileRow::Top));
         let stuck = current.filter(|_| !head_visible && !ending);
         let (list_state, tree) = (state.list.clone(), state.tree.clone());
         let p = cx.palette();
@@ -1243,29 +1261,22 @@ impl ThreadPage {
             .flex_1()
             .min_h_0()
             .w_full()
-            .flex()
-            .flex_col()
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.finish_pick(window, cx)))
-            .child(self.files_bar(window, cx))
             .child(
                 div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .when(show_tree, |d| d.child(self.file_tree(tree, current, window, cx)))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_hidden()
-                            .child(list)
-                            .children(stuck)
-                            .child(div().absolute().inset_0().child(Scrollbar::vertical(&list_state))),
-                    ),
+                    .absolute()
+                    .top(BAR)
+                    .bottom_0()
+                    .left(px(if show_tree { TREE } else { 0. }))
+                    .right_0()
+                    .overflow_hidden()
+                    .child(list)
+                    .children(stuck)
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&list_state))),
             )
+            // These move up with the page's top, over the list, and stay at its end.
+            .when(show_tree, |d| d.child(self.file_tree(tree, current, window, cx)))
+            .child(self.files_bar(window, cx))
             .children(form)
             .into_any_element()
     }

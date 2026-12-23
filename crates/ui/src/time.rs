@@ -104,6 +104,19 @@ pub fn ago_unix(then: i64, now: i64) -> String {
     }
 }
 
+/// "3h ago", "2d ago", "1w ago", then "on Dec 3", as in GitHub's lists of issues.
+pub fn short_ago(text: &str, now: i64) -> String {
+    let Some(then) = parse(text) else { return String::new() };
+    match (now - then).max(0) {
+        0..60 => "now".into(),
+        gone @ 60..3600 => format!("{}m ago", gone / 60),
+        gone @ 3600..86_400 => format!("{}h ago", gone / 3600),
+        gone @ 86_400..604_800 => format!("{}d ago", gone / 86_400),
+        gone @ 604_800..2_592_000 => format!("{}w ago", gone / 604_800),
+        _ => ago_unix(then, now),
+    }
+}
+
 /// "2m 5s", as GitHub writes how long something took.
 pub fn took(seconds: i64) -> String {
     match seconds.max(0) {
@@ -224,6 +237,10 @@ mod tests {
         ] {
             assert_eq!(ago(when, now), says);
         }
+        let short = |when| short_ago(when, now);
+        assert_eq!([short("2026-12-23T11:55:00Z"), short("2026-12-23T03:00:00Z")], ["5m ago", "9h ago"]);
+        assert_eq!([short("2026-12-21T12:00:00Z"), short("2026-12-15T12:00:00Z")], ["2d ago", "1w ago"]);
+        assert_eq!(short("2026-04-08T15:10:37Z"), "on Apr 8");
         assert_eq!(day_group("2026-12-22T23:59:00Z", now, 0), "Yesterday");
         assert_eq!(day_group("2026-12-22T23:59:00Z", now, 7200), "Today", "past midnight two hours east");
     }

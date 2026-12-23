@@ -79,7 +79,15 @@ impl ThreadPage {
 
     pub(super) fn checks(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
-        let body = div().id("checks").flex_1().min_h_0().w_full().overflow_y_scroll().py(px(24.));
+        let body = div()
+            .id("checks")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .pt(self.room() + px(24.))
+            .pb(px(24.));
         if self.model.checks.is_empty() {
             let text = "No checks have run on this commit.";
             return body.child(div().text_center().text_color(color(p.fg_muted)).child(text)).into_any_element();

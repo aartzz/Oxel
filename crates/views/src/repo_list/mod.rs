@@ -1,0 +1,429 @@
+//! The pull requests or issues of one repository, laid out as on github.com.
+//! The lists across repositories are in `search.rs`.
+
+mod draw;
+mod filters;
+
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
+
+use github::lists::{CheckCount, ChecksAnswer, ListAnswer, ListItem, ListRepo, PullChecks, StackEntry};
+use gpui_kit::{prelude::*, *};
+use store::Change;
+use sync::{
+    Priority, Want,
+    lists::{self, Search},
+};
+use ui::{ActiveLook, InputEvent, InputState, Octicon};
+
+use crate::{
+    Page, Route, SettingsChanged, hub,
+    picker::Picker,
+    route::{OPEN, PullTab, single_repo},
+    terms,
+};
+use filters::Filter;
+
+/// Saved answers younger than this are shown without asking again.
+const FRESH: u64 = 30;
+/// Where the choice between one and two lines per row is kept, and whether the sidebar shows.
+const DENSITY: &str = "lists.compact";
+const SIDEBAR: &str = "lists.sidebar";
+
+/// What the second query says about a pull request.
+#[derive(Clone, Copy)]
+struct Extra {
+    checks: Option<CheckCount>,
+    tasks: Option<(u64, u64)>,
+    stack: Option<StackEntry>,
+}
+
+impl From<&PullChecks> for Extra {
+    fn from(pull: &PullChecks) -> Self {
+        Self { checks: pull.checks(), tasks: pull.tasks(), stack: pull.stack_entry }
+    }
+}
+
+pub struct RepoList {
+    account: u64,
+    repo: String,
+    pulls: bool,
+    /// The search, without `repo:` and `is:pr`.
+    query: String,
+    input: Entity<InputState>,
+    /// Asks for the name of a search that is about to be saved.
+    naming: Option<Entity<InputState>>,
+    items: Vec<ListItem>,
+    extras: HashMap<u64, Extra>,
+    /// How many are open and closed, whatever state the list shows.
+    open: Option<u64>,
+    closed: Option<u64>,
+    /// Labels, milestones and pinned issues.
+    above: Option<ListRepo>,
+    /// Pages wanted, and how many of them are here.
+    pages: usize,
+    loaded: usize,
+    more: bool,
+    /// The saved answers this page is drawn from.
+    keys: HashSet<String>,
+    first_key: String,
+    selected: Option<usize>,
+    /// One line per row. `None` follows the app's density.
+    compact: Option<bool>,
+    sidebar: bool,
+    list: ListState,
+    picker: Option<(Filter, Entity<Picker>)>,
+    /// The filter whose list was closed last, and when.
+    just_closed: Option<(Filter, Instant)>,
+    focus: FocusHandle,
+    /// When this was last on screen.
+    seen: Instant,
+    /// Something was changed on GitHub since the list was asked for.
+    stale: bool,
+}
+
+impl RepoList {
+    pub fn new(
+        account: u64,
+        repo: String,
+        query: &str,
+        pulls: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = if pulls { "Search pull requests" } else { "Search issues" };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let typed = input.read(cx).value().trim().to_string();
+                this.focus.clone().focus(window, cx);
+                this.submit(&typed, window, cx);
+            }
+            // Its text is drawn in color while nobody types.
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        let hub = hub(cx).clone();
+        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
+            Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
+                this.load(None, cx);
+                this.refresh_picker(cx);
+            }
+            Change::Outbox(account) if *account == this.account => this.stale = true,
+            Change::Image(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| {
+            this.list.remeasure();
+            cx.notify();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                let alive = this.update(cx, |this, cx| {
+                    // The window redraws every minute, so this is a page someone can see.
+                    if this.seen.elapsed() < Duration::from_secs(70) {
+                        this.load(Some(FRESH), cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let store = hub.read(cx).store.clone();
+        let mut this = Self {
+            account,
+            repo,
+            pulls,
+            query: String::new(),
+            input,
+            naming: None,
+            items: vec![],
+            extras: HashMap::new(),
+            open: None,
+            closed: None,
+            above: None,
+            pages: 1,
+            loaded: 0,
+            more: false,
+            keys: HashSet::new(),
+            first_key: String::new(),
+            selected: None,
+            compact: store.setting(DENSITY).ok().flatten(),
+            sidebar: store.setting(SIDEBAR).ok().flatten().unwrap_or(true),
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            picker: None,
+            just_closed: None,
+            focus: cx.focus_handle(),
+            seen: Instant::now(),
+            stale: false,
+        };
+        this.show(terms::without_repo(query), window, cx);
+        this
+    }
+
+    // The search
+
+    fn kind(&self) -> &'static str {
+        if self.pulls { "is:pr" } else { "is:issue" }
+    }
+
+    /// The search as the field shows it.
+    fn shown(&self) -> String {
+        format!("{} {}", self.kind(), self.query).trim().into()
+    }
+
+    /// What GitHub is asked. It would put the best match first if nothing said otherwise.
+    fn search(&self) -> Search {
+        let about = |text: &str| format!("repo:{} {} {text}", self.repo, self.kind());
+        let sorted = !terms::values(&self.query, "sort").is_empty();
+        let unsorted = terms::without_sort(&self.query);
+        Search {
+            text: if sorted { about(&self.query) } else { about(&format!("{unsorted} sort:created-desc")) },
+            open: about(&terms::with_state(&unsorted, "open")),
+            closed: about(&terms::with_state(&unsorted, "closed")),
+        }
+    }
+
+    /// Shows what another search finds.
+    fn show(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.query = query;
+        self.naming = None;
+        self.picker = None;
+        let shown = self.shown();
+        self.input.update(cx, |input, cx| input.set_value(shown, window, cx));
+        self.pages = 1;
+        self.keys.clear();
+        self.selected = None;
+        self.list.reset(0);
+        self.items.clear();
+        self.load(Some(FRESH), cx);
+    }
+
+    /// The search of a route, if it is this page's list.
+    fn query_in(&self, route: &Route) -> Option<String> {
+        let query = match route {
+            Route::Pulls(query) if self.pulls => query,
+            Route::Issues(query) if !self.pulls => query,
+            _ => return None,
+        };
+        single_repo(query).filter(|repo| repo.eq_ignore_ascii_case(&self.repo)).map(|_| terms::without_repo(query))
+    }
+
+    /// Follows what was typed, which may be about another repository or the other list.
+    fn submit(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let elsewhere = !terms::values(typed, "repo").is_empty();
+        let text = if elsewhere { typed.into() } else { format!("repo:{} {typed}", self.repo) };
+        let route = Route::list(&text, self.pulls);
+        match self.query_in(&route) {
+            Some(query) => self.show(query, window, cx),
+            None => {
+                let account = self.account;
+                hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, false, cx));
+            }
+        }
+    }
+
+    // Loading
+
+    fn ask(&mut self, want: Want, max_age: Option<u64>, cx: &App) {
+        let new = self.keys.insert(want.key());
+        if let Some(max_age) = max_age.or(new.then_some(FRESH)) {
+            hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+        }
+    }
+
+    /// Reads the saved pages, and asks for those that weren't asked for yet. With `max_age`
+    /// also for those that are older.
+    fn load(&mut self, max_age: Option<u64>, cx: &mut Context<Self>) {
+        let search = self.search();
+        let (mut items, mut seen, mut cursor) = (vec![], HashSet::new(), None::<String>);
+        self.loaded = 0;
+        self.more = false;
+        for page in 0..self.pages {
+            if self.pulls {
+                let want = lists::checks(&search, cursor.as_deref());
+                self.ask(want.clone(), max_age, cx);
+                if let Some(answer) = hub(cx).read(cx).saved::<ChecksAnswer>(self.account, &want) {
+                    self.extras.extend(answer.list.iter().map(|pull| (pull.number, Extra::from(pull))));
+                }
+            }
+            // The one asked for last is fetched first.
+            let want = lists::page(&self.repo, self.pulls, &search, cursor.as_deref());
+            self.ask(want.clone(), max_age, cx);
+            if page == 0 {
+                self.first_key = want.key();
+            }
+            let Some(answer) = hub(cx).read(cx).saved::<ListAnswer>(self.account, &want) else { break };
+            self.loaded = page + 1;
+            if page == 0 {
+                self.open = answer.open.map(|n| n.issue_count);
+                self.closed = answer.closed.map(|n| n.issue_count);
+                self.above = answer.repository.clone();
+            }
+            // Rows move to the next page when something new comes in.
+            items.extend(answer.list.nodes.iter().flatten().filter(|item| seen.insert(item.number)).cloned());
+            cursor = answer.list.page_info.end_cursor.clone().filter(|_| answer.list.page_info.has_next_page);
+            self.more = cursor.is_some();
+            if !self.more {
+                break;
+            }
+        }
+        let same = self.items.iter().zip(&items).take_while(|(a, b)| a.number == b.number).count();
+        self.list.splice(same..self.items.len(), items.len() - same);
+        self.list.remeasure();
+        self.items = items;
+        self.selected = self.selected.filter(|at| *at < self.items.len());
+        cx.notify();
+    }
+
+    /// Asks for the next page once the end is near.
+    fn load_more(&mut self, drawn: usize, cx: &mut Context<Self>) {
+        if self.more && self.loaded == self.pages && drawn + 8 >= self.items.len() {
+            self.pages += 1;
+            // The list is being drawn right now, and can't change until that's over.
+            let view = cx.entity();
+            cx.defer(move |cx| view.update(cx, |this, cx| this.load(None, cx)));
+        }
+    }
+
+    // Moving around
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(last) = self.items.len().checked_sub(1) else { return };
+        let next = self.selected.map_or(0, |at| at.saturating_add_signed(by).min(last));
+        self.selected = Some(next);
+        self.list.scroll_to_reveal_item(next);
+        if let Some(route) = self.route_of(next, PullTab::Conversation) {
+            let account = self.account;
+            hub(cx).clone().update(cx, |hub, cx| hub.preload(account, &route, cx));
+        }
+        cx.notify();
+    }
+
+    fn route_of(&self, index: usize, tab: PullTab) -> Option<Route> {
+        let (repo, number) = (self.repo.clone(), self.items.get(index)?.number);
+        Some(if self.pulls { Route::Pull { repo, number, tab } } else { Route::Issue { repo, number } })
+    }
+
+    fn open_item(&mut self, index: usize, tab: PullTab, background: bool, cx: &mut Context<Self>) {
+        let Some(route) = self.route_of(index, tab) else { return };
+        self.selected = Some(index);
+        let account = self.account;
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+        cx.notify();
+    }
+
+    fn is_compact(&self, cx: &App) -> bool {
+        self.compact.unwrap_or(cx.look().compact)
+    }
+
+    fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        self.compact = Some(compact);
+        let _ = hub(cx).read(cx).store.set_setting(DENSITY, &compact);
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    fn set_sidebar(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.sidebar = shown;
+        let _ = hub(cx).read(cx).store.set_setting(SIDEBAR, &shown);
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    // Saved searches
+
+    /// As it goes into the settings: complete, so that it can be opened from any list.
+    fn whole_search(&self) -> String {
+        format!("{} repo:{} {}", self.kind(), self.repo, self.query).trim().into()
+    }
+
+    fn name_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.whole_search();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name this search"));
+        cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let typed = input.read(cx).value().trim().to_string();
+                let name = if typed.is_empty() { query.clone() } else { typed };
+                hub(cx).clone().update(cx, |hub, cx| hub.set(&["searches", &name], &*query, cx));
+                this.stop_typing(window, cx);
+            }
+        })
+        .detach();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.naming = Some(input);
+        cx.notify();
+    }
+
+    fn stop_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.naming = None;
+        self.focus.clone().focus(window, cx);
+        cx.notify();
+    }
+}
+
+impl Focusable for RepoList {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for RepoList {
+    fn route(&self) -> Option<Route> {
+        let query = format!("repo:{} {}", self.repo, self.query).trim().to_string();
+        Some(if self.pulls { Route::Pulls(query) } else { Route::Issues(query) })
+    }
+
+    fn go(&mut self, route: &Route, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.query_in(route).map(|query| self.show(query, window, cx)).is_some()
+    }
+
+    fn title(&self, _: &App) -> SharedString {
+        self.route().map_or_else(SharedString::default, |route| route.title().into())
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        let icon = if self.pulls { Octicon::GitPullRequest } else { Octicon::IssueOpened };
+        (icon, cx.palette().fg_muted)
+    }
+}
+
+/// The views in the sidebar of the issues, and the first filters for pull requests.
+struct View {
+    icon: Octicon,
+    name: &'static str,
+    query: String,
+}
+
+fn views(pulls: bool) -> Vec<View> {
+    let view = |icon, name, more: &str| View { icon, name, query: format!("{OPEN} {more}").trim().into() };
+    let mut views = if pulls {
+        vec![
+            view(Octicon::GitPullRequest, "All pull requests", ""),
+            view(Octicon::Smiley, "Your pull requests", "author:@me"),
+            view(Octicon::CodeReview, "Waiting for your review", "review-requested:@me"),
+            view(Octicon::People, "Assigned to you", "assignee:@me"),
+            view(Octicon::Mention, "Mentioning you", "mentions:@me"),
+        ]
+    } else {
+        vec![
+            view(Octicon::IssueOpened, "Issues", ""),
+            view(Octicon::People, "Assigned to me", "assignee:@me"),
+            view(Octicon::Smiley, "Created by me", "author:@me"),
+            view(Octicon::Mention, "Mentioned", "mentions:@me"),
+        ]
+    };
+    if !pulls {
+        let query = "updated:>@today-1w sort:updated-desc".into();
+        views.push(View { icon: Octicon::Clock, name: "Recent activity", query });
+    }
+    views
+}

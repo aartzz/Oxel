@@ -8,7 +8,7 @@ use ui::{ActiveLook, color, time};
 use super::{ThreadPage, model::short};
 use crate::{
     avatar,
-    bits::{author, hstack, page_row},
+    bits::{author, code_title, hstack, page_row},
     hub, open_link,
 };
 
@@ -48,7 +48,7 @@ impl ThreadPage {
                                 .font_weight(FontWeight::MEDIUM)
                                 .hover(|s| s.text_color(color(p.fg_link)))
                                 .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
-                                .child(commit.title().to_string()),
+                                .child(code_title(commit.title(), cx)),
                         )
                         .child(
                             hstack(6.)
@@ -87,7 +87,9 @@ impl ThreadPage {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
-            .py(px(24.))
+            .track_scroll(&self.scroll)
+            .pt(self.room() + px(24.))
+            .pb(px(24.))
             .child(page_row(window, list))
             .into_any_element()
     }

@@ -13,13 +13,14 @@ use ui::{
 use super::{
     At, CheckoutPull, Entry, NEW_SIDE, NextTab, PickAssignees, PickLabels, PickMilestone, PickReviewers, PreviousTab,
     Refresh, Row, Send, SubIssueMode, Tab, Target, ThreadPage,
-    model::{Note, Outcome, Piece, Post, REACTIONS, Tone, short},
+    model::{Note, Piece, Post, REACTIONS, Tone, short},
     side::{PickerKind, SIDE_GAP, SIDEBAR, has_sidebar},
+    top::SLIM,
 };
 use crate::{
     Route, avatar,
     bits::{
-        PAGE, counter, diff_colors, gutter, hstack, icon_button, label_chip, line_counts, login, page_column,
+        PAGE, check_mark, diff_colors, face, gutter, hstack, icon_button, label_chip, leads_to, login, page_column,
         page_room, page_row, person, shown_text, strong, tag, vstack,
     },
     content::{Draw, OnFold, PART},
@@ -31,7 +32,7 @@ const GUTTER: f32 = 56.;
 /// Lines of code shown above a comment on them.
 const HUNK_LINES: usize = 6;
 
-fn role_name(role: &str) -> Option<&'static str> {
+pub fn role_name(role: &str) -> Option<&'static str> {
     Some(match role {
         "OWNER" => "Owner",
         "MEMBER" => "Member",
@@ -42,24 +43,34 @@ fn role_name(role: &str) -> Option<&'static str> {
     })
 }
 
-fn state_name(state: ItemState) -> &'static str {
-    match state {
-        ItemState::Open => "Open",
-        ItemState::Draft => "Draft",
-        ItemState::Merged => "Merged",
-        ItemState::Closed | ItemState::NotPlanned => "Closed",
-        ItemState::Unknown => "",
-    }
+/// The ring cuts the timeline's line off around the badge.
+fn ringed(badge: impl IntoElement, p: &Palette) -> Div {
+    div().rounded_full().border_2().m(px(-2.)).border_color(color(p.bg_default)).child(badge)
 }
 
-fn state_background(state: ItemState, is_pull: bool, p: &Palette) -> u32 {
-    match state {
-        ItemState::Open => p.bg_open_emphasis,
-        ItemState::Merged => p.bg_done_emphasis,
-        ItemState::Closed if is_pull => p.bg_closed_emphasis,
-        ItemState::Closed => p.bg_done_emphasis,
-        _ => p.bg_draft_emphasis,
-    }
+/// The small arrow from a comment toward the picture of who wrote it.
+fn pointer(border: u32, background: u32, p: &Palette) -> impl IntoElement {
+    let (border, page, background) = (color(border), color(p.bg_default), color(background));
+    let draw = move |bounds: Bounds<Pixels>, (): (), window: &mut Window, _: &mut App| {
+        // `inset` leaves the border visible.
+        let mut triangle = |inset: f32, tint: Hsla| {
+            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+            let mut path = PathBuilder::fill();
+            path.move_to(at(inset * 1.4, 8.));
+            path.line_to(at(8. + inset, inset * 0.4));
+            path.line_to(at(8. + inset, 16. - inset * 0.4));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, tint);
+            }
+        };
+        triangle(0., page);
+        triangle(0., border);
+        // The accent color is see-through, and so is its border.
+        triangle(1., page);
+        triangle(1., background);
+    };
+    canvas(|_, _, _| (), draw).absolute().left(px(-8.)).top(px(11.)).w(px(9.)).h(px(16.))
 }
 
 impl ThreadPage {
@@ -94,11 +105,13 @@ impl ThreadPage {
         let Some(row) = self.rows.get(index).copied() else { return div().into_any_element() };
         let p = cx.palette();
         let content = match row {
+            Row::Top => return div().w_full().h(self.room()).into_any_element(),
             Row::Head(at) => self.head(at, cx),
             Row::Block(at, block) => self.block(index, at, block, width, window, cx),
             Row::Editor(at) => self.editor(at, width, cx),
             Row::Foot(at) => self.foot(at, width, cx),
             Row::Note(i) => self.note(i, cx),
+            Row::Commits(i, count) => self.commits_head(i, count, cx),
             Row::Commit(i) => self.commit(i, cx),
             Row::ThreadHead(t) => self.thread_head(t, cx),
             Row::Hunk(t) => self.hunk(t, cx),
@@ -108,7 +121,7 @@ impl ThreadPage {
             Row::Composer => self.comment_box(cx),
         };
         // The line that ties the timeline together, behind everything.
-        let line = !matches!(row, Row::Composer) && index > 0;
+        let line = !matches!(row, Row::Composer) && index > 1;
         let beside = if has_sidebar(window) { px(SIDEBAR + SIDE_GAP) } else { px(0.) };
         div()
             .id(("row", index))
@@ -153,9 +166,12 @@ impl ThreadPage {
             .hover(|s| s.text_color(color(p.fg_link)))
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone())))
             .tooltip(|window, cx| ui::Tooltip::new("Copy link").build(window, cx))
-            .child(match post.when.as_str() {
-                "" => String::new(),
-                when => time::ago(when, time::now()),
+            .child(match (post.when.as_str(), post.on) {
+                ("", _) => String::new(),
+                // The line above says what kind of review this was, and when.
+                (_, None) => "left a comment".into(),
+                (when, _) if entry => format!("commented {}", time::ago(when, time::now())),
+                (when, _) => time::ago(when, time::now()),
             });
         let name = hstack(6.)
             .flex_1()
@@ -172,6 +188,7 @@ impl ThreadPage {
             .children(role_name(&post.role).map(|name| tag(name, p.fg_muted, p.border_default)))
             .children(post.on.is_some().then(|| self.post_menu(at, cx)));
         let border = if mine { p.border_accent_muted } else { p.border_default };
+        let background = if mine { p.bg_accent_muted } else { p.bg_muted };
         if !entry {
             return div()
                 .pl(px(self.thread_left()))
@@ -198,6 +215,7 @@ impl ThreadPage {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .relative()
                     .rounded_t(px(6.))
                     // The accent color is see-through, and the timeline runs behind it.
                     .bg(color(p.bg_default))
@@ -208,9 +226,10 @@ impl ThreadPage {
                             .rounded_t(px(6.))
                             .border_1()
                             .border_color(color(border))
-                            .bg(color(if mine { p.bg_accent_muted } else { p.bg_muted }))
+                            .bg(color(background))
                             .child(bar),
-                    ),
+                    )
+                    .child(pointer(border, background, p)),
             )
             .into_any_element()
     }
@@ -533,15 +552,7 @@ impl ThreadPage {
             .pt(px(16.))
             .flex()
             .gap(px(8.))
-            .child(
-                // The ring cuts the timeline's line off around the badge.
-                div()
-                    .rounded_full()
-                    .border_2()
-                    .m(px(-2.))
-                    .border_color(color(p.bg_default))
-                    .child(badge(*icon, tint, background)),
-            )
+            .child(ringed(badge(*icon, tint, background), p))
             .child(
                 hstack(5.)
                     .flex_1()
@@ -555,52 +566,132 @@ impl ThreadPage {
             .into_any_element()
     }
 
+    /// Above several commits in a row: whose they are.
+    fn commits_head(&self, index: usize, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let commits: Vec<_> = self.model.entries[index..]
+            .iter()
+            .take(count)
+            .filter_map(|entry| match entry {
+                Entry::Commit { author, user, when, .. } => Some((user.as_ref(), author, when)),
+                _ => None,
+            })
+            .collect();
+        let Some((user, author, _)) = commits.first() else { return div().into_any_element() };
+        let p = cx.palette();
+        let who = match user {
+            Some(user) => person(self.subject.account, user, cx).into_any_element(),
+            None => strong(author.to_string()).into_any_element(),
+        };
+        let others = commits.iter().any(|(_, other, _)| other != author);
+        let when = commits.last().map(|(.., when)| time::ago(when, time::now())).unwrap_or_default();
+        let others = if others { "and others " } else { "" };
+        div()
+            .pl(px(GUTTER))
+            .pt(px(16.))
+            .flex()
+            .gap(px(8.))
+            .child(ringed(badge(Octicon::RepoPush, p.fg_muted, p.timeline_badge_bg), p))
+            .child(
+                hstack(5.)
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(px(32.))
+                    .text_color(color(p.fg_muted))
+                    .child(div().text_color(color(p.fg_default)).child(who))
+                    .child(format!("{others}added {count} commits {when}")),
+            )
+            .into_any_element()
+    }
+
     fn commit(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Entry::Commit { sha, title, author, when } = &self.model.entries[index] else {
+        let Entry::Commit { sha, title, body, author, user, checks, when } = &self.model.entries[index] else {
             return div().into_any_element();
         };
         let p = cx.palette();
-        let url = format!("https://github.com/{}/commit/{sha}", self.subject.repo);
         let account = self.subject.account;
-        div()
-            .pl(px(GUTTER + 8.))
-            .pt(px(8.))
+        let code = cx.look().code_font.clone();
+        let route = Route::Commit { repo: self.subject.repo.clone(), sha: sha.clone() };
+        let link = |el: Stateful<Div>, name: String| {
+            leads_to(el.aria_label(name), account, route.clone()).hover(|s| s.text_color(color(p.fg_link)))
+        };
+        let opened = self.opened_commits.contains(sha);
+        let more = (!body.is_empty()).then(|| {
+            let sha = sha.clone();
+            div()
+                .id("more")
+                .role(Role::Button)
+                .aria_label("Show the whole message")
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(12.))
+                .px(px(5.))
+                .rounded(px(2.))
+                .cursor_pointer()
+                .bg(color(if opened { p.bg_accent_emphasis } else { p.bg_neutral_muted }))
+                .hover(|s| s.opacity(0.8))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.opened_commits.remove(&sha) {
+                        this.opened_commits.insert(sha.clone());
+                    }
+                    this.list.remeasure();
+                    cx.notify();
+                }))
+                .child(octicon(Octicon::Ellipsis, if opened { p.fg_on_emphasis } else { p.fg_muted }).size(px(12.)))
+        });
+        let who = match user {
+            Some(user) => face(account, user, 20., cx),
+            None => octicon(Octicon::Person, p.fg_muted).into_any_element(),
+        };
+        let says = format!("{} committed {}", user.as_ref().map_or(author, |u| &u.login), time::ago(when, time::now()));
+        let who = div()
+            .id("who")
+            .flex_none()
+            .tooltip(move |window, cx| ui::Tooltip::new(says.clone()).build(window, cx))
+            .child(who);
+        let checks = checks.map(|state| {
+            let (icon, tint, says) = check_mark(state, p);
+            div()
+                .id("checks")
+                .role(Role::Button)
+                .aria_label(says)
+                .flex_none()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, window, cx| this.set_tab(Tab::Checks, window, cx)))
+                .tooltip(move |window, cx| ui::Tooltip::new(says).build(window, cx))
+                .child(octicon(icon, tint))
+        });
+        let small = |id: &'static str| div().id(id).text_size(px(12.)).font_family(code.clone());
+        let line = hstack(8.)
+            .min_h(px(28.))
+            .child(div().bg(color(p.bg_default)).py(px(2.)).child(octicon(Octicon::GitCommit, p.fg_muted)))
+            .child(div().ml(px(8.)).child(who))
             .child(
                 hstack(8.)
-                    .min_h(px(24.))
-                    .child(div().bg(color(p.bg_default)).py(px(2.)).child(octicon(Octicon::GitCommit, p.fg_muted)))
-                    .child(
-                        div()
-                            .id("commit")
-                            .role(Role::Link)
-                            .aria_label(title.clone())
-                            .ml(px(8.))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .cursor_pointer()
-                            .text_color(color(p.fg_muted))
-                            .hover(|s| s.text_color(color(p.fg_link)))
-                            .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
-                            .child(title.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(color(p.fg_muted))
-                            .child(format!("{author}, {}", time::ago(when, time::now()))),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .font_family(cx.look().code_font.clone())
-                            .text_color(color(p.fg_muted))
-                            .child(short(sha).to_string()),
-                    ),
+                    .flex_1()
+                    .min_w_0()
+                    .child(link(small("commit"), title.clone()).min_w_0().truncate().underline().child(title.clone()))
+                    .children(more),
             )
-            .into_any_element()
+            .children(checks)
+            .child(
+                link(small("sha"), format!("Commit {}", short(sha)))
+                    .flex_none()
+                    .text_color(color(p.fg_muted))
+                    .underline()
+                    .child(short(sha).to_string()),
+            );
+        let whole = opened.then(|| {
+            div()
+                .ml(px(60.))
+                .pb(px(8.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .font_family(code.clone())
+                .text_color(color(p.fg_muted))
+                .child(body.clone())
+        });
+        div().pl(px(GUTTER + 8.)).pt(px(4.)).child(line).children(whole).into_any_element()
     }
 
     pub(super) fn thread_head(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -970,236 +1061,6 @@ impl ThreadPage {
 
     // Around the conversation
 
-    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = cx.palette();
-        let state = self.model.state();
-        let is_pull = self.subject.is_pull;
-        let (icon, _) = super::state_icon(is_pull, state, p);
-        let pill = (state != ItemState::Unknown).then(|| {
-            hstack(4.)
-                .flex_none()
-                .h(px(28.))
-                .px(px(10.))
-                .rounded_full()
-                .bg(color(state_background(state, is_pull, p)))
-                .text_color(color(p.fg_on_emphasis))
-                .font_weight(FontWeight::MEDIUM)
-                .child(octicon(icon, p.fg_on_emphasis))
-                .child(state_name(state))
-        });
-        let author = self.model.author().map(|a| a.login.clone()).unwrap_or_default();
-        let meta = match (&self.model.pull, &self.model.issue) {
-            (Some(pull), _) => {
-                let branch = |name: &str| {
-                    div()
-                        .px(px(6.))
-                        .rounded(px(6.))
-                        .bg(color(p.bg_accent_muted))
-                        .text_color(color(p.fg_link))
-                        .font_family(cx.look().code_font.clone())
-                        .text_size(px(12.))
-                        .line_height(px(20.))
-                        .truncate()
-                        .child(name.to_string())
-                };
-                let commits = if pull.commits == 1 { "1 commit".into() } else { format!("{} commits", pull.commits) };
-                let verb = if pull.is_merged() { "merged" } else { "wants to merge" };
-                let who = match &pull.merged_by {
-                    Some(by) if pull.is_merged() => by.login.clone(),
-                    _ => author,
-                };
-                let can_edit_base = pull.is_open() && self.can_change(cx);
-                let base_el: AnyElement = if can_edit_base {
-                    hstack(4.)
-                        .id("change-base-branch")
-                        .role(Role::Button)
-                        .aria_label(format!("Change base branch {}", pull.base.name))
-                        .px(px(6.))
-                        .rounded(px(6.))
-                        .bg(color(p.bg_accent_muted))
-                        .text_color(color(p.fg_link))
-                        .font_family(cx.look().code_font.clone())
-                        .text_size(px(12.))
-                        .line_height(px(20.))
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.85))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_picker(PickerKind::BaseBranch, window, cx)),
-                        )
-                        .child(pull.base.name.clone())
-                        .child(octicon(Octicon::TriangleDown, p.fg_link).size(px(12.)))
-                        .into_any_element()
-                } else {
-                    branch(&pull.base.name).into_any_element()
-                };
-                hstack(5.)
-                    .child(login(self.subject.account, &who))
-                    .child(div().flex_none().child(format!("{verb} {commits} into")))
-                    .child(base_el)
-                    .child("from")
-                    .child(branch(pull.head.label.as_deref().unwrap_or(&pull.head.name)))
-            }
-            (_, Some(issue)) => {
-                let comments =
-                    if issue.comments == 1 { "1 comment".into() } else { format!("{} comments", issue.comments) };
-                let when = time::ago(&issue.created_at, time::now());
-                hstack(5.).child(login(self.subject.account, &author)).child(format!("opened this {when} · {comments}"))
-            }
-            _ => hstack(5.),
-        };
-        let title = match &self.new_title {
-            Some(input) => hstack(8.)
-                .child(div().flex_1().child(Input::new(input)))
-                .child(
-                    Button::new("save-title")
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|this, _, window, cx| this.finish_title(true, window, cx))),
-                )
-                .child(
-                    Button::new("cancel-title")
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, window, cx| this.finish_title(false, window, cx))),
-                ),
-            None => hstack(8.)
-                .group("title")
-                .text_size(px(24.))
-                .line_height(px(32.))
-                .child(
-                    div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.model.title().to_string()),
-                )
-                .child(div().flex_none().text_color(color(p.fg_muted)).child(format!("#{}", self.subject.number)))
-                .when(self.can_change(cx), |d| {
-                    d.child(
-                        icon_button("edit-title", Octicon::Pencil, "Edit title", p)
-                            .invisible()
-                            .group_hover("title", |s| s.visible())
-                            .on_click(cx.listener(|this, _, window, cx| this.start_title(window, cx))),
-                    )
-                }),
-        };
-        let parent_row = (!is_pull).then(|| self.model.parent_issue.as_ref()).flatten().map(|parent| {
-            let repo = parent.repo_full_name().unwrap_or(&self.subject.repo).to_string();
-            let number = parent.number;
-            let account = self.subject.account;
-            let state = if parent.is_open() { ItemState::Open } else { ItemState::Closed };
-            let (glyph, tint) = super::state_icon(false, state, p);
-            hstack(6.)
-                .id("parent-issue-link")
-                .role(Role::Link)
-                .aria_label(format!("Parent issue #{number} {}", parent.title))
-                .text_size(px(12.))
-                .text_color(color(p.fg_muted))
-                .cursor_pointer()
-                .hover(|s| s.text_color(color(p.fg_link)))
-                .on_click(move |e, _, cx| {
-                    let route = Route::Issue { repo: repo.clone(), number };
-                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
-                })
-                .child(octicon(glyph, tint).size(px(14.)))
-                .child(div().truncate().child(parent.title.clone()))
-                .child(div().flex_none().child(format!("#{number}")))
-        });
-        // The changed files use the whole window, and the title goes along.
-        let column = page_column(window).when(self.tab == Tab::Files, |d| d.max_w_full());
-        let content = column
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .pt(px(16.))
-            .when(!is_pull, |d| d.pb(px(16.)))
-            .children(parent_row)
-            .child(title)
-            .child(
-                hstack(8.)
-                    .min_h(px(28.))
-                    .text_color(color(p.fg_muted))
-                    .children(pill)
-                    .child(meta.flex_1().min_w_0().overflow_hidden())
-                    .when(is_pull, |d| {
-                        d.child(
-                            Button::new("pr-checkout")
-                                .small()
-                                .icon(Octicon::GitBranch)
-                                .label("Check out")
-                                .tooltip("Check out pull request locally (⇧O)")
-                                .loading(self.checking_out)
-                                .disabled(self.checking_out)
-                                .on_click(cx.listener(|this, _, window, cx| this.checkout_pull(window, cx))),
-                        )
-                    }),
-            )
-            .children(self.checkout_error.as_ref().map(|err| {
-                hstack(8.)
-                    .mt(px(6.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .bg(color(p.bg_danger_muted))
-                    .border_1()
-                    .border_color(color(p.border_danger_muted))
-                    .child(octicon(Octicon::Alert, p.fg_danger))
-                    .child(div().flex_1().text_size(px(12.)).text_color(color(p.fg_danger)).child(err.clone()))
-                    .child(
-                        Button::new("pr-checkout-err-close")
-                            .xsmall()
-                            .ghost()
-                            .icon(Octicon::X)
-                            .accessibility_label("Dismiss error")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.checkout_error = None;
-                                cx.notify();
-                            })),
-                    )
-            }))
-            .when(is_pull, |d| d.child(self.tabs(cx).mt(px(8.))));
-        div().flex_none().w_full().border_b_1().border_color(color(p.border_default)).child(content)
-    }
-
-    fn tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let p = cx.palette();
-        let pull = self.model.pull.as_ref();
-        let failing = self.model.checks.iter().any(|c| c.outcome == Outcome::Failed);
-        let tab = |id: &'static str, tab: Tab, icon: Octicon, name: &'static str, count: Option<u64>| {
-            let active = self.tab == tab;
-            div()
-                .id(id)
-                .role(Role::Tab)
-                .aria_label(name)
-                .aria_selected(active)
-                .h(px(40.))
-                .mb(px(-1.))
-                .border_b_2()
-                .border_color(if active { color(p.underline_nav_border_active) } else { transparent_black() })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
-                .child(
-                    hstack(8.)
-                        .h(px(32.))
-                        .px(px(8.))
-                        .mt(px(3.))
-                        .rounded(px(6.))
-                        .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(octicon(icon, if active { p.fg_default } else { p.fg_muted }))
-                        .child(name)
-                        .children(count.map(|n| counter(n, p))),
-                )
-        };
-        let comments = pull.map(|p| p.comments + p.review_comments);
-        let checks = Some(self.model.checks.len() as u64).filter(|n| *n > 0);
-        let check_icon = if failing { Octicon::X } else { Octicon::Checklist };
-        hstack(8.)
-            .id("tabs")
-            .role(Role::TabList)
-            .child(tab("conversation", Tab::Conversation, Octicon::CommentDiscussion, "Conversation", comments))
-            .child(tab("commits", Tab::Commits, Octicon::GitCommit, "Commits", pull.map(|p| p.commits)))
-            .child(tab("checks", Tab::Checks, check_icon, "Checks", checks))
-            .child(tab("files", Tab::Files, Octicon::FileDiff, "Files changed", pull.map(|p| p.changed_files)))
-            .child(div().flex_1())
-            .children(pull.map(|pull| line_counts(pull.additions, pull.deletions, p)))
-    }
-
     fn conversation(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         if self.rows.is_empty() {
@@ -1227,7 +1088,7 @@ impl ThreadPage {
         // The list has the whole width, so that the wheel works everywhere.
         let beside = sidebar.then(|| {
             let column = page_column(window).h_full().flex().justify_end().child(self.sidebar(cx));
-            div().absolute().inset_0().child(column)
+            div().absolute().top(self.covered()).bottom_0().left_0().right_0().child(column)
         });
         div()
             .relative()
@@ -1256,6 +1117,7 @@ impl ThreadPage {
         };
         div()
             .flex_1()
+            .pt(self.covered())
             .flex()
             .items_center()
             .justify_center()
@@ -1287,8 +1149,8 @@ impl Render for ThreadPage {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .flex()
-            .flex_col()
+            // The top of the page moves out at its upper edge.
+            .overflow_hidden()
             .bg(color(p.bg_default))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.ask(0, cx)))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(true, window, cx)))
@@ -1310,9 +1172,9 @@ impl Render for ThreadPage {
             )
             .on_action(cx.listener(|this, _: &CheckoutPull, window, cx| this.checkout_pull(window, cx)))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
-            .child(self.header(window, cx))
-            .children(refused)
-            .child(body)
+            .child(div().absolute().top(SLIM).bottom_0().left_0().right_0().flex().flex_col().child(body))
+            .child(self.whole_top(refused, window, cx))
+            .child(self.slim_top(window, cx))
             .children(self.picker_overlay(window))
     }
 }

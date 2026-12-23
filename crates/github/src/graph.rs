@@ -70,6 +70,44 @@ pub struct PullExtra {
     pub review_threads: Nodes<ReviewThread>,
     pub files: Nodes<ViewedFile>,
     pub closing_issues_references: Nodes<ClosingIssue>,
+    pub commits: Nodes<PullCommit>,
+}
+
+/// A commit of a pull request: what REST's timeline leaves out about it.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct PullCommit {
+    pub commit: CommitExtra,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CommitExtra {
+    pub oid: String,
+    pub status_check_rollup: Option<Rollup>,
+    pub author: Option<CommitAuthor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Rollup {
+    /// `SUCCESS`, `FAILURE`, `ERROR`, `PENDING` or `EXPECTED`.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct CommitAuthor {
+    /// `None` if GitHub doesn't know the address in the commit.
+    pub user: Option<CommitUser>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CommitUser {
+    pub login: String,
+    pub avatar_url: String,
+    pub database_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

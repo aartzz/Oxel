@@ -236,10 +236,7 @@ pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Va
         "RepoHead" => {
             let full = format!("{}/{}", vars["owner"].as_str()?, vars["name"].as_str()?);
             let repo = st.repos.get(&full)?;
-            let open = |pulls: bool| {
-                let here = st.issues.iter().filter(|((r, _), d)| *r == full && d.pr.is_some() == pulls);
-                here.filter(|(_, d)| d.issue["state"] == "open").count()
-            };
+            let open = |pulls: bool| super::lists::open_count(st, &full, pulls);
             let starred = st.starred.contains(&full);
             json!({"repository": {
                 "nameWithOwner": full,

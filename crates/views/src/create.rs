@@ -1097,7 +1097,7 @@ impl NewPullPage {
                     Action::edit(&created.repo, created.number, Edit::Labels { names: self.labels.clone() }),
                 );
             }
-            let route = Route::Pull { repo: created.repo, number: created.number };
+            let route = Route::pull(created.repo, created.number);
             let account = self.account;
             hub_ent.update(cx, |h, cx| h.open_as(How::Replace, account, route, cx));
             return;

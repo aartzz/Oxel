@@ -9,6 +9,7 @@ pub mod code;
 pub mod editing;
 mod images;
 mod inbox;
+pub mod lists;
 mod pages;
 mod patch;
 pub mod profile;

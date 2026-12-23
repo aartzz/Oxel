@@ -18,8 +18,8 @@ use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage,
     ComparePage, HomePage, How, InboxView, LocalPage, NewIssuePage, NewPullPage, Open, Page, Place, ProfilePage,
-    ReleasesPage, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView,
-    SignedIn, TagsPage, ThreadPage, hub, page_nav,
+    ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain,
+    SignInView, SignedIn, TagsPage, ThreadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -158,9 +158,17 @@ impl Tab {
         self.back[..old].iter_mut().for_each(|v| v.page = None);
     }
 
-    fn step(&mut self, forward: bool) -> bool {
+    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut App) -> bool {
         let Some(next) = (if forward { &mut self.forward } else { &mut self.back }).pop() else { return false };
-        let left = self.visit(next.place, next.page);
+        // Another part of the page that is already here, which keeps what was typed there.
+        let stays = next.page.is_none()
+            && next.place.account == self.place.account
+            && self.page.as_ref().is_some_and(|page| page.go(&next.place.route, window, cx));
+        let left = if stays {
+            Visit { place: std::mem::replace(&mut self.place, next.place), page: None }
+        } else {
+            self.visit(next.place, next.page)
+        };
         if forward { &mut self.back } else { &mut self.forward }.push(left);
         true
     }
@@ -496,21 +504,24 @@ impl Workspace {
                 wrap(cx.new(|cx| ProfilePage::new(place.account, login.clone(), *tab, window, cx)), cx)
             }
             Route::Settings => wrap(cx.new(|cx| SettingsPage::new(window, cx)), cx),
-            Route::Pull { repo, number } => {
-                wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, true, window, cx)), cx)
+            Route::Pull { repo, number, tab } => {
+                wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, Some(*tab), window, cx)), cx)
             }
             Route::Issue { repo, number } => {
-                wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, false, window, cx)), cx)
+                wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, None, window, cx)), cx)
             }
             Route::NewIssue(repo) => wrap(cx.new(|cx| NewIssuePage::new(place.account, repo.clone(), window, cx)), cx),
             Route::NewPull { repo, range } => {
                 wrap(cx.new(|cx| NewPullPage::new(place.account, repo.clone(), range.clone(), window, cx)), cx)
             }
-            Route::Pulls(query) => {
-                wrap(cx.new(|cx| SearchView::new(place.account, query.clone(), true, window, cx)), cx)
-            }
-            Route::Issues(query) => {
-                wrap(cx.new(|cx| SearchView::new(place.account, query.clone(), false, window, cx)), cx)
+            Route::Pulls(query) | Route::Issues(query) => {
+                let pulls = matches!(place.route, Route::Pulls(_));
+                match place.route.section() {
+                    Some((repo, _)) => {
+                        wrap(cx.new(|cx| RepoList::new(place.account, repo, query, pulls, window, cx)), cx)
+                    }
+                    None => wrap(cx.new(|cx| SearchView::new(place.account, query.clone(), pulls, window, cx)), cx),
+                }
             }
             Route::Repo(repo) => wrap(
                 cx.new(|cx| CodePage::new(place.account, repo.clone(), String::new(), String::new(), None, window, cx)),
@@ -650,7 +661,8 @@ impl Workspace {
                 self.show(self.active, window, cx);
             }
             How::Tab => {
-                let open = self.tabs.iter().position(|t| t.place == place);
+                let same = |t: &Tab| t.place.account == place.account && t.place.route.same_page(&place.route);
+                let open = self.tabs.iter().position(same);
                 let index = open.unwrap_or_else(|| {
                     // Next to where it came from, like a browser.
                     self.insert(self.active + 1, place);
@@ -667,7 +679,7 @@ impl Workspace {
     }
 
     fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs[self.active].step(forward) {
+        if self.tabs[self.active].step(forward, window, cx) {
             self.show(self.active, window, cx);
         }
     }
@@ -863,7 +875,7 @@ mod tests {
     #[test]
     fn a_click_stays_in_the_tab_like_in_a_browser() {
         let repo = Route::Repo("acme/rocket".into());
-        let pull = Route::Pull { repo: "acme/rocket".into(), number: 1 };
+        let pull = Route::pull("acme/rocket", 1);
         assert_eq!(how_to_get(How::Here, None, &repo, &pull), How::Here);
         assert_eq!(how_to_get(How::Background, None, &repo, &pull), How::Background);
         // The inbox stays open behind what is opened from it.
@@ -875,7 +887,7 @@ mod tests {
     #[test]
     fn the_first_tab_keeps_its_page() {
         let (rocket, moon) = (Route::Repo("acme/rocket".into()), Route::Repo("acme/moon".into()));
-        let pull = Route::Pull { repo: "acme/rocket".into(), number: 1 };
+        let pull = Route::pull("acme/rocket", 1);
         assert_eq!(how_to_get(How::Here, Some(&Route::Home), &Route::Home, &rocket), How::Tab);
         assert_eq!(how_to_get(How::Here, Some(&Route::Home), &Route::Home, &Route::Settings), How::Tab);
         assert_eq!(how_to_get(How::Here, Some(&rocket), &rocket, &pull), How::Here);

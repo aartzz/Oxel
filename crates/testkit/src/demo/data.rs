@@ -442,6 +442,13 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
             "html_url": format!("https://github.com/acme/rocket/commit/{c1_sha}"),
         }),
         json!({
+            "event": "committed", "sha": c2_sha,
+            "message": "Add exponential smoothing and telemetry frames to Engine::step\n\nThe factor is 0.2 for now. A lower one hides the ignition spike.",
+            "author": git_actor("Ada Lin", "ada@acme.invalid", &days_ago(2)),
+            "committer": git_actor("Ada Lin", "ada@acme.invalid", &days_ago(2)),
+            "html_url": format!("https://github.com/acme/rocket/commit/{c2_sha}"),
+        }),
+        json!({
             "event": "labeled", "id": 801, "actor": ada(),
             "label": label("performance", "0e8a16", "Latency or throughput improvement"),
             "created_at": days_ago(3),
@@ -450,13 +457,6 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
             "event": "renamed", "id": 802, "actor": ada(),
             "rename": {"from": "WIP: telemetry stream", "to": "Stream thruster telemetry from Engine::step"},
             "created_at": days_ago(2),
-        }),
-        json!({
-            "event": "committed", "sha": c2_sha,
-            "message": "Add exponential smoothing and telemetry frames to Engine::step",
-            "author": git_actor("Ada Lin", "ada@acme.invalid", &days_ago(2)),
-            "committer": git_actor("Ada Lin", "ada@acme.invalid", &days_ago(2)),
-            "html_url": format!("https://github.com/acme/rocket/commit/{c2_sha}"),
         }),
         json!({
             "event": "commented", "id": 803, "node_id": "IC_803", "actor": bot(), "user": bot(),
@@ -946,7 +946,7 @@ fn issue_rocket_39() -> IssueData {
         "created_at": created, "updated_at": updated, "closed_at": null,
         "body": "Verify telemetry ring never blocks below -10C.",
         "body_html": "<p>Verify telemetry ring never blocks below -10C.</p>",
-        "author_association": "MEMBER", "draft": false, "locked": false, "pinned": false,
+        "author_association": "MEMBER", "draft": false, "locked": false, "pinned": true,
         "pull_request": null,
         "repository_url": "https://api.github.com/repos/acme/rocket",
         "reactions": empty_reactions(), "closed_by": null,

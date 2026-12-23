@@ -63,15 +63,14 @@ impl Item {
 fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
     let head = hub(cx).read(cx).repo_head(account, repo);
     let count = |n: fn(&github::profile::RepoHead) -> u64| head.as_ref().map(n);
-    let open = format!("repo:{repo} is:open");
     let item = |icon, label, count, section, route| Item { icon, label, count, active: at == section, route };
     let mut items = vec![item(Octicon::Code, "Code", None, Section::Code, Route::Repo(repo.into()))];
     if head.as_ref().is_none_or(|h| h.has_issues_enabled) {
         let issues = count(|h| h.issues.total_count);
-        items.push(item(Octicon::IssueOpened, "Issues", issues, Section::Issues, Route::Issues(open.clone())));
+        items.push(item(Octicon::IssueOpened, "Issues", issues, Section::Issues, Route::list_of(repo, false)));
     }
     let pulls = count(|h| h.pull_requests.total_count);
-    items.push(item(Octicon::GitPullRequest, "Pull requests", pulls, Section::Pulls, Route::Pulls(open)));
+    items.push(item(Octicon::GitPullRequest, "Pull requests", pulls, Section::Pulls, Route::list_of(repo, true)));
     let actions = Route::Actions { repo: repo.into(), workflow: String::new(), query: String::new() };
     items.push(item(Octicon::Play, "Actions", None, Section::Actions, actions));
     items
