@@ -170,6 +170,13 @@ impl Store {
         Ok(Some(all))
     }
 
+    /// Drops answers that weren't refreshed for a long time. They can be fetched again.
+    pub fn forget_old_pages(&self, days: u64) -> Result<usize> {
+        let before = now().saturating_sub(days * 24 * 60 * 60);
+        let sql = "DELETE FROM page WHERE fetched_at < ?1 AND used_at < ?1 AND key NOT LIKE 'inbox#%'";
+        Ok(self.writer().execute(sql, [before as i64])?)
+    }
+
     pub fn page_as<T: DeserializeOwned>(&self, account: u64, key: &str) -> Result<Option<T>> {
         self.page(account, key)?.map(|p| Ok(serde_json::from_str(&p.body)?)).transpose()
     }

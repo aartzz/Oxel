@@ -13,6 +13,8 @@ const MAX_PAGES: usize = 20;
 const OLDER_EVERY: u64 = 5 * 60;
 /// Issues and pull requests to look up in one GraphQL query, which costs one point.
 const LOOK_UP: usize = 50;
+/// Unread threads to have ready before they are opened.
+const LOAD_AHEAD: usize = 25;
 
 enum Next {
     Poll,
@@ -70,7 +72,12 @@ impl Inner {
     }
 
     /// Returns how long GitHub wants us to wait.
-    fn sync_inbox(&self, account: u64, client: &Client, everything: bool) -> Result<Option<Duration>, ApiError> {
+    fn sync_inbox(
+        self: &Arc<Self>,
+        account: u64,
+        client: &Client,
+        everything: bool,
+    ) -> Result<Option<Duration>, ApiError> {
         let mut path = "/notifications?all=true&per_page=50".to_string();
         // The oldest time on the page before. Saved as each page's body, because an
         // unchanged page doesn't say.
@@ -114,7 +121,19 @@ impl Inner {
             }
         }
         while self.look_up_items(account, client)? {}
+        self.load_unread(account).map_err(local)?;
         Ok(asked)
+    }
+
+    /// Fetches what unread threads point at, so they open at once and offline.
+    fn load_unread(self: &Arc<Self>, account: u64) -> store::Result<()> {
+        for t in self.store.threads_to_load(account, LOAD_AHEAD)? {
+            // One that can't be read isn't asked for again until it has news.
+            if self.state().loaded_ahead.insert((account, format!("{}#{}@{}", t.repo, t.number, t.at))) {
+                self.prefetch(account, &t.repo, t.number, t.is_pr, 0);
+            }
+        }
+        Ok(())
     }
 
     /// Finds out whether the inbox's issues and pull requests are open, merged and so on.
@@ -158,8 +177,11 @@ fn item_query(checks: &[Check]) -> (String, serde_json::Value) {
     }
     let query = format!(
         "query({head}){{{body}}}
-         fragment I on Issue{{__typename title state stateReason updatedAt author{{login}}}}
-         fragment P on PullRequest{{__typename title state isDraft updatedAt author{{login}}}}"
+         fragment I on Issue{{__typename title state stateReason updatedAt author{{login}}
+             labels(first:20){{nodes{{name}}}}}}
+         fragment P on PullRequest{{__typename title state isDraft updatedAt author{{login}}
+             labels(first:20){{nodes{{name}}}}
+             commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}}}"
     );
     (query, variables.into())
 }
@@ -174,7 +196,16 @@ fn read_item(repo: &str, number: u64, v: &serde_json::Value) -> Option<Item> {
         (_, Some("NOT_PLANNED" | "DUPLICATE")) => ItemState::NotPlanned,
         _ => ItemState::Closed,
     };
+    let labels = v["labels"]["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let checks = match v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"].as_str() {
+        Some("SUCCESS") => "passing",
+        Some("FAILURE" | "ERROR") => "failing",
+        Some(_) => "pending",
+        None => "",
+    };
     Some(Item {
+        labels: labels.iter().filter_map(|l| l["name"].as_str()).map(Into::into).collect(),
+        checks: checks.into(),
         repo: repo.into(),
         number,
         is_pr,

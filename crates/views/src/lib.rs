@@ -6,6 +6,7 @@ mod hub;
 mod inbox;
 mod page;
 mod route;
+pub mod rules;
 mod search;
 mod settings_page;
 mod sign_in;

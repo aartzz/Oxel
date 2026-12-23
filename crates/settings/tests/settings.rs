@@ -254,6 +254,7 @@ state = "open"
 
 #[test]
 fn rule_matching() {
+    let labels = ["Dependencies".to_string()];
     let thread = Subject {
         repo: "Rust-Lang/cargo",
         reason: "review_requested",
@@ -261,6 +262,8 @@ fn rule_matching() {
         title: "Bump SERDE from 1.0 to 1.1",
         kind: "pull_request",
         state: "open",
+        labels: &labels,
+        checks: "failing",
     };
 
     assert!(When::default().matches(&thread));
@@ -272,6 +275,8 @@ fn rule_matching() {
         title: Some("serde".into()),
         kind: vec!["PULL_REQUEST".into()],
         state: vec!["*en".into()],
+        label: vec!["depend*".into()],
+        checks: vec!["failing".into()],
     };
     assert!(w.matches(&thread));
 

@@ -1,5 +1,6 @@
 //! Oxel: GitHub as a native Mac app.
 
+mod alerts;
 mod keys;
 mod palette;
 mod workspace;
@@ -15,7 +16,7 @@ use settings::{Density, Mode, Settings, SettingsFile};
 use store::Store;
 use sync::{Config, Engine};
 use ui::Look;
-use views::Hub;
+use views::{Hub, hub};
 
 fn default_home() -> PathBuf {
     let user = std::env::home_dir().unwrap_or_default();
@@ -124,6 +125,9 @@ fn main() {
         Hub::install(store, engine, settings, cx).update(cx, |hub, _| hub.settings_problems.extend(problems));
         keys::set_menus(cx);
         workspace::open(cx);
+        alerts::watch(cx, |place, cx| {
+            hub(cx).clone().update(cx, |hub, cx| hub.open(place.account, place.route, false, cx));
+        });
         cx.activate(true);
     });
 }

@@ -47,6 +47,22 @@ pub fn timeline(repo: &str, number: u64) -> Want {
     Want::rest(format!("/repos/{repo}/issues/{number}/timeline?per_page=100"))
 }
 
+/// Everything the page of an issue or pull request starts with. The timeline comes last,
+/// because it tells whether the rest is there.
+pub fn thread(repo: &str, number: u64, is_pull: bool) -> Vec<Want> {
+    let mut wants = vec![issue(repo, number)];
+    if is_pull {
+        wants.extend([
+            pull(repo, number),
+            pull_extra(repo, number),
+            review_comments(repo, number),
+            files(repo, number),
+        ]);
+    }
+    wants.push(timeline(repo, number));
+    wants
+}
+
 /// Issues and pull requests that match GitHub's search text, 50 at a time.
 /// `sort` is `created`, `updated` or `comments`, with `-asc` for the oldest or fewest first.
 pub fn search(text: &str, sort: &str, page: u64) -> Want {

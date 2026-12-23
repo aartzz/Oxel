@@ -6,7 +6,7 @@ use github::{ApiError, Client, Fetched, http::FULL};
 use serde::{Deserialize, Serialize};
 use store::now;
 
-use crate::{Engine, Health, Inner, inbox::local};
+use crate::{Engine, Health, Inner, inbox::local, wants};
 
 /// How many pages of a long list to load: 3,000 rows, which is also where GitHub stops
 /// listing a pull request's files.
@@ -60,12 +60,33 @@ impl Engine {
     /// Asks for a page. Does nothing if the saved one is younger than `max_age` seconds
     /// or it's already on its way. The answer shows up as a store change.
     pub fn want(&self, account: u64, want: Want, priority: Priority, max_age: u64) {
+        self.inner.want(account, want, priority, max_age);
+    }
+
+    /// Fetches everything the page of an issue or pull request shows, if there is time.
+    pub fn prefetch(&self, account: u64, repo: &str, number: u64, is_pull: bool) {
+        self.inner.prefetch(account, repo, number, is_pull, 5 * 60);
+    }
+
+    pub fn page_state(&self, account: u64, key: &str) -> PageState {
+        let state = self.inner.state();
+        let id = (account, key.to_string());
+        PageState {
+            loading: state.busy.contains(&id)
+                || state.wants.iter().any(|j| j.account == account && j.want.key() == key),
+            error: state.page_errors.get(&id).cloned(),
+        }
+    }
+}
+
+impl Inner {
+    pub(crate) fn want(&self, account: u64, want: Want, priority: Priority, max_age: u64) {
         let key = want.key();
-        let saved = self.inner.store.page(account, &key).ok().flatten();
+        let saved = self.store.page(account, &key).ok().flatten();
         if saved.is_some_and(|p| now().saturating_sub(p.fetched_at) < max_age) {
             return;
         }
-        let mut state = self.inner.state();
+        let mut state = self.state();
         if state.busy.contains(&(account, key.clone())) {
             return;
         }
@@ -82,21 +103,15 @@ impl Engine {
         }
         state.page_errors.remove(&(account, key));
         drop(state);
-        self.inner.wake.notify_all();
+        self.wake.notify_all();
     }
 
-    pub fn page_state(&self, account: u64, key: &str) -> PageState {
-        let state = self.inner.state();
-        let id = (account, key.to_string());
-        PageState {
-            loading: state.busy.contains(&id)
-                || state.wants.iter().any(|j| j.account == account && j.want.key() == key),
-            error: state.page_errors.get(&id).cloned(),
+    pub(crate) fn prefetch(&self, account: u64, repo: &str, number: u64, is_pull: bool, max_age: u64) {
+        for want in wants::thread(repo, number, is_pull) {
+            self.want(account, want, Priority::Background, max_age);
         }
     }
-}
 
-impl Inner {
     pub(crate) fn fetch_pages(self: &Arc<Self>) {
         loop {
             let job = self.wait(None, |state| {

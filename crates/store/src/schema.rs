@@ -81,6 +81,15 @@ const STEPS: &[&str] = &[
 
     CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;
     ",
+    // 2: what inbox rules and alerts need
+    "
+    ALTER TABLE item ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';
+    -- 'passing', 'failing', 'pending' or nothing.
+    ALTER TABLE item ADD COLUMN checks TEXT NOT NULL DEFAULT '';
+    UPDATE item SET checked_for = '', updated_at = '';
+    -- The reason a thread last sent an alert for.
+    ALTER TABLE thread_mark ADD COLUMN alerted TEXT;
+    ",
 ];
 
 pub fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

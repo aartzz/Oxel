@@ -123,6 +123,8 @@ struct State {
     wants: VecDeque<pages::Job>,
     busy: HashSet<(u64, String)>,
     page_errors: HashMap<(u64, String), String>,
+    /// Threads that were fetched before anyone opened them.
+    loaded_ahead: HashSet<(u64, String)>,
     outbox_version: u64,
     epochs: u64,
     images: images::Images,
@@ -144,6 +146,8 @@ pub struct Engine {
 
 /// Page fetches at the same time. GitHub asks clients not to send many at once.
 const FETCHERS: usize = 4;
+/// Days until pages nobody looked at are dropped.
+const KEEP_PAGES: u64 = 60;
 
 impl Engine {
     pub fn start(store: Arc<Store>, vault: Arc<dyn Vault>, config: Config) -> Self {
@@ -160,7 +164,10 @@ impl Engine {
         for account in &known {
             engine.open_account(*account);
         }
-        engine.spawn(move |inner| inner.find_lost_accounts(&known));
+        engine.spawn(move |inner| {
+            inner.find_lost_accounts(&known);
+            let _ = inner.store.forget_old_pages(KEEP_PAGES);
+        });
         engine
     }
 

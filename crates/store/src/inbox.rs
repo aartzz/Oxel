@@ -1,7 +1,7 @@
 //! Notification threads, and the issues and pull requests they point at.
 
 use github::models::Notification;
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 
 use crate::{Change, Result, Store, now};
 
@@ -47,6 +47,9 @@ pub struct Item {
     pub state: ItemState,
     pub author: String,
     pub updated_at: String,
+    pub labels: Vec<String>,
+    /// "passing", "failing", "pending" or empty.
+    pub checks: String,
 }
 
 /// An item to look up because of news at `at`.
@@ -77,6 +80,10 @@ pub struct Thread {
     pub author: String,
     pub saved: bool,
     pub snoozed_until: Option<u64>,
+    pub labels: Vec<String>,
+    pub checks: String,
+    /// Where the API has the newest comment.
+    pub comment_url: String,
 }
 
 /// One page of GitHub's list, newest first, and where it sits in the whole.
@@ -88,7 +95,8 @@ pub struct InboxPage<'a> {
 }
 
 const THREAD: &str = "SELECT t.account, t.id, t.repo, t.kind, t.number, t.title, t.reason, t.unread, t.updated_at,
-        t.private, t.avatar_url, coalesce(i.state, ''), coalesce(i.author, ''), coalesce(m.saved, 0), m.snoozed_until
+        t.private, t.avatar_url, coalesce(i.state, ''), coalesce(i.author, ''), coalesce(m.saved, 0), m.snoozed_until,
+        coalesce(i.labels, '[]'), coalesce(i.checks, ''), coalesce(t.comment_url, '')
      FROM thread t
      LEFT JOIN item i ON i.account = t.account AND i.repo = t.repo AND i.number = t.number
      LEFT JOIN thread_mark m ON m.account = t.account AND m.id = t.id";
@@ -110,6 +118,9 @@ fn thread(r: &Row) -> rusqlite::Result<Thread> {
         author: r.get(12)?,
         saved: r.get(13)?,
         snoozed_until: r.get::<_, Option<i64>>(14)?.map(|n| n as u64),
+        labels: serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or_default(),
+        checks: r.get(16)?,
+        comment_url: r.get(17)?,
     })
 }
 
@@ -215,6 +226,42 @@ impl Store {
         )
     }
 
+    /// The reason a thread last sent an alert for.
+    pub fn alerted(&self, account: u64, thread: &str) -> Result<Option<String>> {
+        let conn = self.reader();
+        let mut q = conn.prepare_cached("SELECT alerted FROM thread_mark WHERE account = ?1 AND id = ?2")?;
+        Ok(q.query_row(params![account as i64, thread], |r| r.get(0)).optional()?.flatten())
+    }
+
+    pub fn set_alerted(&self, account: u64, thread: &str, reason: Option<&str>) -> Result<()> {
+        self.writer()
+            .prepare_cached(
+                "INSERT INTO thread_mark (account, id, alerted) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (account, id) DO UPDATE SET alerted = ?3",
+            )?
+            .execute(params![account as i64, thread, reason])?;
+        Ok(())
+    }
+
+    /// Unread issues and pull requests with news that isn't on this Mac yet, newest first.
+    pub fn threads_to_load(&self, account: u64, limit: usize) -> Result<Vec<Check>> {
+        let conn = self.reader();
+        let mut q = conn.prepare_cached(
+            "SELECT t.repo, t.number, t.kind = 'PullRequest', t.updated_at FROM thread t
+             LEFT JOIN page p ON p.account = t.account
+                 AND p.key = '/repos/' || t.repo || '/issues/' || t.number || '/timeline?per_page=100'
+             LEFT JOIN thread_mark m ON m.account = t.account AND m.id = t.id
+             WHERE t.account = ?1 AND t.unread AND t.number IS NOT NULL AND t.kind IN ('PullRequest', 'Issue')
+               AND (m.archived_at IS NULL OR m.archived_at < t.updated_at)
+               AND (p.fetched_at IS NULL OR p.fetched_at < unixepoch(t.updated_at))
+             ORDER BY t.updated_at DESC LIMIT ?2",
+        )?;
+        let rows = q.query_map(params![account as i64, limit as i64], |r| {
+            Ok(Check { repo: r.get(0)?, number: r.get::<_, i64>(1)? as u64, is_pr: r.get(2)?, at: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn edit_thread(&self, account: u64, sql: &str, thread: &str, value: impl rusqlite::ToSql) -> Result<()> {
         self.writer().prepare_cached(sql)?.execute(params![account as i64, thread, value])?;
         self.announce(Change::Inbox(account));
@@ -230,11 +277,12 @@ impl Store {
             let tx = conn.transaction()?;
             {
                 let mut put = tx.prepare_cached(
-                    "INSERT INTO item (account, repo, number, is_pr, title, state, author, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "INSERT INTO item (account, repo, number, is_pr, title, state, author, updated_at, labels, checks)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                      ON CONFLICT (account, repo, number) DO UPDATE SET is_pr = ?4, title = ?5, state = ?6,
-                         author = ?7, updated_at = ?8
-                     WHERE updated_at <= ?8 AND (title, state, author, updated_at) IS NOT (?5, ?6, ?7, ?8)",
+                         author = ?7, updated_at = ?8, labels = ?9, checks = ?10
+                     WHERE updated_at <= ?8
+                         AND (title, state, author, updated_at, labels, checks) IS NOT (?5, ?6, ?7, ?8, ?9, ?10)",
                 )?;
                 for i in items {
                     changed += put.execute(params![
@@ -245,7 +293,9 @@ impl Store {
                         i.title,
                         i.state.as_str(),
                         i.author,
-                        i.updated_at
+                        i.updated_at,
+                        serde_json::to_string(&i.labels)?,
+                        i.checks,
                     ])?;
                 }
             }
@@ -314,6 +364,7 @@ impl Store {
                 state: ItemState::parse(&r.get::<_, String>(4)?),
                 author: r.get(5)?,
                 updated_at: r.get(6)?,
+                ..Default::default()
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -419,6 +470,7 @@ mod tests {
             state,
             author: "ana".into(),
             updated_at: at.into(),
+            ..Default::default()
         };
         store.save_items(1, &[item(ItemState::Merged, "2026-03")]).unwrap();
         store.save_items(1, &[item(ItemState::Open, "2026-01")]).unwrap();

@@ -48,6 +48,8 @@ pub const TEMPLATE: &str = "\
 # title = \"bump\"
 # kind = [\"pull_request\"]
 # state = [\"open\"]
+# label = [\"dependencies\"]
+# checks = [\"failing\"] # \"passing\", \"failing\" or \"pending\"
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +98,7 @@ cfg_struct! {
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
-    #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String> }
+    #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String>, label: Vec<String>, checks: Vec<String> }
 }
 defaults!(
     Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into() },
@@ -104,7 +106,7 @@ defaults!(
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
     Updates => Self { check: true },
-    When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![] },
+    When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![], label: vec![], checks: vec![] },
 );
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
@@ -122,11 +124,16 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Then {
+    /// Skips the inbox.
     Archive,
     Highlight,
     Alert,
+    /// Stays in the inbox, but never counts as unread and never alerts.
     Mute,
-    Snooze { hours: u32 },
+    /// Skips the inbox for this long after each piece of news.
+    Snooze {
+        hours: u32,
+    },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Subject<'a> {
@@ -136,6 +143,9 @@ pub struct Subject<'a> {
     pub title: &'a str,
     pub kind: &'a str,
     pub state: &'a str,
+    pub labels: &'a [String],
+    /// "passing", "failing", "pending" or empty.
+    pub checks: &'a str,
 }
 impl When {
     pub fn matches(&self, t: &Subject<'_>) -> bool {
@@ -149,6 +159,8 @@ impl When {
             && title
             && g(&self.kind, t.kind)
             && g(&self.state, t.state)
+            && g(&self.checks, t.checks)
+            && (self.label.is_empty() || t.labels.iter().any(|l| g(&self.label, l)))
     }
 }
 fn glob_match(pat: &str, text: &str) -> bool {
@@ -313,7 +325,9 @@ impl Ctx<'_> {
                     "author" => c.list(&mut when.author, &format!("{pre}.when.{wk}"), wv, ws),
                     "title" => c.set(&mut when.title, wv, ws, wv.as_str().map(|x| Some(x.into())), &format!("{pre}.when.{wk} must be a string.")),
                     "kind" => c.list(&mut when.kind, &format!("{pre}.when.{wk}"), wv, ws),
-                    "state" => c.list(&mut when.state, &format!("{pre}.when.{wk}"), wv, ws)),
+                    "state" => c.list(&mut when.state, &format!("{pre}.when.{wk}"), wv, ws),
+                    "label" => c.list(&mut when.label, &format!("{pre}.when.{wk}"), wv, ws),
+                    "checks" => c.list(&mut when.checks, &format!("{pre}.when.{wk}"), wv, ws)),
                 "then" => (saw, then) = (true, self.then(&format!("{pre}.then"), v, s)),
                 _ => self.unk(&pre, k, s),
             }
