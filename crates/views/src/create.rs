@@ -806,6 +806,16 @@ enum PullTab {
     Commits,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PullDraft {
+    title: String,
+    body: String,
+}
+
+fn pull_draft_key(account: u64, repo: &str, head: &str) -> String {
+    format!("new-pull:{account}:{repo}:{head}")
+}
+
 pub struct NewPullPage {
     account: u64,
     repo: String,
@@ -831,6 +841,7 @@ pub struct NewPullPage {
     tab: PullTab,
     patches: Entity<PatchList>,
     pending_id: Option<u64>,
+    save_draft: Option<Task<()>>,
     error: Option<String>,
     focus: FocusHandle,
 }
@@ -842,6 +853,7 @@ impl NewPullPage {
         cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.title_touched = true;
+                this.keep_draft(cx);
                 cx.notify();
             }
         })
@@ -855,6 +867,7 @@ impl NewPullPage {
         cx.subscribe(&body, |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Change) {
                 this.body_touched = true;
+                this.keep_draft(cx);
                 cx.notify();
             }
         })
@@ -905,12 +918,46 @@ impl NewPullPage {
             tab: PullTab::Files,
             patches,
             pending_id: None,
+            save_draft: None,
             error: None,
             focus: cx.focus_handle(),
         };
+        this.take_draft(window, cx);
         this.reload(window, cx);
         this.ask(cx);
         this
+    }
+
+    /// Title and description, by branch: they describe what is on it. The title can be a suggestion.
+    fn keep_draft(&mut self, cx: &mut Context<Self>) {
+        self.save_draft = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.head.is_empty() || this.pending_id.is_some() {
+                    return;
+                }
+                let draft = PullDraft {
+                    title: this.title.read(cx).value().to_string(),
+                    body: this.body.read(cx).value(cx).to_string(),
+                };
+                let _ =
+                    hub(cx).read(cx).store.set_setting(&pull_draft_key(this.account, &this.repo, &this.head), &draft);
+            });
+        }));
+    }
+
+    /// What was written about this branch before. Suggestions don't replace it.
+    fn take_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = pull_draft_key(self.account, &self.repo, &self.head);
+        let draft: PullDraft = hub(cx).read(cx).store.setting(&key).ok().flatten().unwrap_or_default();
+        if !self.title_touched && !draft.title.is_empty() {
+            self.title_touched = true;
+            self.title.update(cx, |title, cx| title.set_value(draft.title, window, cx));
+        }
+        if !self.body_touched && !draft.body.is_empty() {
+            self.body_touched = true;
+            self.body.update(cx, |body, cx| body.set_value(draft.body, window, cx));
+        }
     }
 
     fn range(&self) -> String {
@@ -951,6 +998,7 @@ impl NewPullPage {
         self.head = head;
         self.comparison = None;
         self.patches.update(cx, |p, cx| p.set_files(vec![], cx));
+        self.take_draft(window, cx);
         self.reload(window, cx);
         self.ask_compare(cx);
     }
@@ -1068,6 +1116,8 @@ impl NewPullPage {
         let store = hub_ent.read(cx).store.clone();
         if let Ok(Some(created)) = store.setting::<Created>(&format!("created:{id}")) {
             self.pending_id = None;
+            self.save_draft = None;
+            let _ = store.set_setting(&pull_draft_key(self.account, &self.repo, &self.head), &PullDraft::default());
             self.error = None;
             let engine = hub_ent.read(cx).engine.clone();
             // Follow-up edits for team reviewers, assignees, and labels if selected.
