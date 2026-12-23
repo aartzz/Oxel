@@ -241,10 +241,10 @@ from your editor.
 ### Stage 4: Actions and planning
 
 - Actions: runs, jobs, logs, re-run, cancel, manual triggers, deployment approvals (done)
-- Projects: table, board and roadmap views
-- Discussions, wiki, gists
 - Customization: accent color, more themes with a preview, the first tab, the new tab, small
   conveniences. Asked for on 23 December 2026, details in [NEXT.md](NEXT.md)
+- Projects: table, board and roadmap views
+- Discussions, wiki, gists
 
 ### Stage 5: the long tail
 

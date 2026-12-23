@@ -1,4 +1,4 @@
-# Next: Stage 4, projects first
+# Next: customization, then projects
 
 **Built so far** (23 December 2026):
 
@@ -32,35 +32,15 @@ The program is 108 MB. About half of that is the grammars that color code.
 
 ## Next, in this order
 
-1. Projects: table, board, roadmap. Needs the `project` scope, so a new sign-in.
-2. Discussions, wiki, gists. Gists need the `gist` scope.
-3. Stage 5, the long tail. Profiles and stars from its list are already there.
+1. Customization: accent color, themes, first tab, new tab. The user chose to have it first.
+   Details below.
+2. Projects: table, board, roadmap. Needs the `project` scope, so a new sign-in.
+3. Discussions, wiki, gists. Gists need the `gist` scope.
+4. Stage 5, the long tail. Profiles and stars from its list are already there.
 
-**Customization** (below) has no place in this order yet. Ask the user. Suggestion: before
-projects. It's smaller, needs no new sign-in, and new pages then use the accent color from
-the start.
-
-**Ask the user first:** adding `project` and `gist` together means one new sign-in for all of
-Stage 4 instead of two. `user:follow`, for the Follow button, could join them.
-
-### Starting on projects
-
-Checked against GitHub's GraphQL schema on 23 December 2026:
-
-- `Repository`, `User` and `Organization` have `projectsV2` and `projectV2(number)`.
-- `ProjectV2.views` gives each view's `layout` (`TABLE_LAYOUT`, `BOARD_LAYOUT`,
-  `ROADMAP_LAYOUT`), `filter`, `fields`, `groupByFields`, `verticalGroupByFields` (a board's
-  columns) and `sortByFields`.
-- `ProjectV2.items` takes a `query`. Try whether a view's `filter` works there. Then GitHub
-  does the filtering and Oxel only groups and sorts.
-- Changes: `updateProjectV2ItemFieldValue`, `clearProjectV2ItemFieldValue`,
-  `updateProjectV2ItemPosition`, `addProjectV2ItemById`, `addProjectV2DraftIssue`,
-  `archiveProjectV2Item`, `deleteProjectV2Item`.
-- The user's `gh` login sees no projects on their account, but it lacks the scope, so that
-  proves nothing. The demo GitHub needs projects of its own either way.
-
-Discussions are in GraphQL too, with changes. Gists are REST only. A wiki has no API: clone
-`REPO.wiki.git` and draw it.
+**Ask the user before starting on projects:** adding `project` and `gist` together means one
+new sign-in for all of Stage 4 instead of two. `user:follow`, for the Follow button, could
+join them.
 
 ### Customization
 
@@ -127,6 +107,25 @@ Ideas to show them, not decisions:
 
 New settings go in `crates/settings/src/lib.rs`. A missing or wrong value falls back to
 today's behavior, and the settings file's comments explain each one.
+
+### Starting on projects
+
+Checked against GitHub's GraphQL schema on 23 December 2026:
+
+- `Repository`, `User` and `Organization` have `projectsV2` and `projectV2(number)`.
+- `ProjectV2.views` gives each view's `layout` (`TABLE_LAYOUT`, `BOARD_LAYOUT`,
+  `ROADMAP_LAYOUT`), `filter`, `fields`, `groupByFields`, `verticalGroupByFields` (a board's
+  columns) and `sortByFields`.
+- `ProjectV2.items` takes a `query`. Try whether a view's `filter` works there. Then GitHub
+  does the filtering and Oxel only groups and sorts.
+- Changes: `updateProjectV2ItemFieldValue`, `clearProjectV2ItemFieldValue`,
+  `updateProjectV2ItemPosition`, `addProjectV2ItemById`, `addProjectV2DraftIssue`,
+  `archiveProjectV2Item`, `deleteProjectV2Item`.
+- The user's `gh` login sees no projects on their account, but it lacks the scope, so that
+  proves nothing. The demo GitHub needs projects of its own either way.
+
+Discussions are in GraphQL too, with changes. Gists are REST only. A wiki has no API: clone
+`REPO.wiki.git` and draw it.
 
 ### How a page gets added
 
