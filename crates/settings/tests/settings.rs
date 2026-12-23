@@ -414,3 +414,27 @@ fn rules_and_filters_are_edited_in_place() {
     assert_eq!(file.current().0.filters.into_keys().collect::<Vec<_>>(), ["My PRs"]);
     assert!(fs::read_to_string(&path).unwrap().starts_with("# mine"));
 }
+
+#[test]
+fn the_first_change_goes_below_the_explanations() {
+    let dir = TempDir::new("comments");
+    let path = dir.path().join("settings.toml");
+    let file = SettingsFile::open(path.clone());
+    file.edit(&["density"], "compact").unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(TEMPLATE.trim_end()), "{text}");
+    assert!(text.ends_with("\n\ndensity = \"compact\"\n"), "{text}");
+    file.edit(&["inbox", "group_by"], "none").unwrap();
+    file.edit(&["updates", "check"], false).unwrap();
+    let (settings, problems) = Settings::parse(&std::fs::read_to_string(&path).unwrap());
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        (settings.density, settings.inbox.group_by, settings.updates.check),
+        (Density::Compact, GroupBy::None, false)
+    );
+
+    // Nothing but the user's own comments, and a change that changes nothing.
+    std::fs::write(&path, "# mine\n").unwrap();
+    file.remove(&["density"]).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# mine\n");
+}

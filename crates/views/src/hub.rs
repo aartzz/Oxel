@@ -99,6 +99,7 @@ impl Hub {
                 scan_clones: None,
             };
             hub.reload_settings();
+            Self::look_for_updates(cx);
             // Once the window is up: looking through folders can wait.
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(3)).await;

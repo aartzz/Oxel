@@ -310,6 +310,12 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("POST", ["repos", owner, name, "pulls", "comments", cid, "reactions"]) => {
             post_comment_reaction(&mut st, &format!("{owner}/{name}"), cid.parse().ok()?, true, &user, &rec.body)
         }
+        // To see how an update is offered.
+        ("GET", ["repos", "froziiik", "Oxel", "releases", "latest"]) => {
+            std::env::var("OXEL_DEMO_UPDATE").ok().map(|version| {
+                (200, json!({"id": 1, "tag_name": version, "name": version, "created_at": data::now_iso()}))
+            })
+        }
         ("PUT", ["repos", "acme", "rocket", "contents", rest @ ..]) => {
             let path = rest.iter().map(|s| pct_decode_lossy(s)).collect::<Vec<_>>().join("/");
             put_file(&mut st, &path, &user, &rec.body)

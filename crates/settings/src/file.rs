@@ -112,8 +112,17 @@ impl SettingsFile {
             line: e.span().map_or(1, |s| line_of(&text, s.start)),
             message: e.message().into(),
         })?;
+        // A file with only comments keeps them on top.
+        let comments = doc.is_empty().then(|| doc.trailing().as_str().unwrap_or_default().to_string());
+        if comments.is_some() {
+            doc.set_trailing("");
+        }
         edit(&mut doc)?;
-        let out = doc.to_string();
+        let out = match comments.filter(|c| !c.trim().is_empty()) {
+            Some(comments) if !doc.is_empty() => format!("{}\n\n{}", comments.trim_end(), doc.to_string().trim_start()),
+            Some(comments) => comments,
+            None => doc.to_string(),
+        };
         let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         fs::create_dir_all(dir)?;
         let tmp = dir.join(format!(".settings.tmp.{}.{}", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::Relaxed)));

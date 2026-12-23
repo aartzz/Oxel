@@ -19,6 +19,7 @@ mod search;
 mod settings_page;
 mod sign_in;
 mod thread;
+pub mod updates;
 
 pub use actions::{ActionsPage, RunPage};
 pub use code::{

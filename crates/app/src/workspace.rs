@@ -651,6 +651,15 @@ impl Workspace {
                     .child(octicon(icon, tint))
                     .child(text)
             }))
+            .children(hub(cx).read(cx).update().map(|version| {
+                ui::Button::new("update")
+                    .small()
+                    .icon(Octicon::Download)
+                    .label(format!("Oxel {version} is out"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.go(Route::Releases(views::updates::HOME.into()), window, cx);
+                    }))
+            }))
             .child(
                 div()
                     .id("search")

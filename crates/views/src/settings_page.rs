@@ -9,7 +9,14 @@ use ui::{
     theme::PALETTES,
 };
 
-use crate::{Page, SettingsChanged, bits::icon_button, hub, local::util::EDITOR_PRESETS, rules};
+use crate::{
+    Page, Route, SettingsChanged,
+    bits::icon_button,
+    hub,
+    local::util::EDITOR_PRESETS,
+    rules,
+    updates::{HOME, VERSION},
+};
 
 const MODES: &[(&str, &str, Mode)] =
     &[("System", "system", Mode::System), ("Light", "light", Mode::Light), ("Dark", "dark", Mode::Dark)];
@@ -389,13 +396,32 @@ impl Render for SettingsPage {
                 off,
             ));
 
-        let updates = section("Updates", cx).child(tog(
-            "Check for updates",
-            "Check for new versions of Oxel.",
-            &["updates", "check"],
-            s.updates.check,
-            false,
-        ));
+        let newer = hub(cx).read(cx).update();
+        let version = match &newer {
+            Some(new) => format!("This is Oxel {VERSION}. Version {new} is out."),
+            None => format!("This is Oxel {VERSION}."),
+        };
+        let releases = Button::new("releases").small().label("See releases").on_click(cx.listener(|_, _, _, cx| {
+            hub(cx).clone().update(cx, |hub, cx| {
+                if let Some(account) = hub.main_account().map(|a| a.id) {
+                    hub.open(account, Route::Releases(HOME.into()), false, cx);
+                }
+            });
+        }));
+        let updates = section("Updates", cx)
+            .child(tog(
+                "Check for updates",
+                "Look on GitHub once a day for a newer version.",
+                &["updates", "check"],
+                s.updates.check,
+                false,
+            ))
+            .child(
+                hstack(12.)
+                    .py(px(8.))
+                    .child(div().flex_1().text_color(color(cx.palette().fg_muted)).child(version))
+                    .when(newer.is_some(), |d| d.child(releases)),
+            );
 
         let git_section = self.git_section(&s.git, cx);
 
