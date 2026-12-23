@@ -78,7 +78,11 @@ impl Repo {
         let (events, incoming) = mpsc::channel::<Option<Vec<PathBuf>>>();
         let sender = events.clone();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            if let Ok(mut event) = res {
+            // Linux also tells of files being opened. Looking at the change would then count as
+            // the next change, without end.
+            if let Ok(mut event) = res
+                && !event.kind.is_access()
+            {
                 event.paths.retain(|p| !is_ignored_watch_path(p));
                 if !event.paths.is_empty() {
                     let _ = sender.send(Some(event.paths));

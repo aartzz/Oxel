@@ -4,7 +4,9 @@
 set -eu
 bin=$(PRINT=1 "$(dirname "$0")/run.sh" --features driver)
 export OXEL_READ_ONLY=1 GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE="${SIZE:-1240x860}"
-"$(dirname "$0")/../$bin" &
+# A program in the background gets no input unless it is handed over.
+exec 3<&0
+"$(dirname "$0")/../$bin" <&3 &
 pid=$!
 # The driver ends with `quit`. This is for when it doesn't get there.
 (sleep "${LIMIT:-40}"; kill "$pid" 2>/dev/null) &
