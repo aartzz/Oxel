@@ -7,7 +7,15 @@ cd "$(dirname "$0")/.."
 cargo build -q -p oxel "$@"
 profile=debug
 for arg in "$@"; do [ "$arg" = --release ] && profile=release; done
-bin="${CARGO_TARGET_DIR:-target}/$profile/oxel"
+built="${CARGO_TARGET_DIR:-target}/$profile"
+# A small app around it, or the Dock shows a blank icon.
+app="$built/Oxel.app"
+bin="$app/Contents/MacOS/oxel"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+sed "s/__VERSION__/0.0.0/g" assets/Info.plist > "$app/Contents/Info.plist"
+cp assets/Oxel.icns "$app/Contents/Resources/Oxel.icns"
+rm -f "$bin"
+cp -c "$built/oxel" "$bin" 2>/dev/null || cp "$built/oxel" "$bin"
 identity=$(security find-identity -v -p codesigning | awk '/Apple Development|Developer ID Application/ {print $2; exit}')
-codesign --force --sign "${identity:--}" --identifier dev.oxel.Oxel "$bin" 2>/dev/null
+codesign --force --sign "${identity:--}" --identifier dev.oxel.Oxel "$app" 2>/dev/null
 if [ -n "${PRINT:-}" ]; then echo "$bin"; else exec "$bin"; fi

@@ -3,15 +3,23 @@
 use std::borrow::Cow;
 
 use gpui_kit::{
-    AssetSource, IntoElement, Result, SharedString, Styled, Svg, assets::Assets as KitAssets, component::Icon, px, svg,
+    App, AssetSource, Img, IntoElement, Result, SharedString, Styled, Svg, assets::Assets as KitAssets,
+    component::Icon, img, px, svg,
 };
 
-use crate::{icons, icons::Octicon, theme::color};
+use crate::{
+    icons,
+    icons::Octicon,
+    theme::{ActiveLook, color},
+};
 
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(name) = path.strip_prefix("emblem/") {
+            return Ok(sized_emblem(name).map(|svg| Cow::Owned(svg.into_bytes())));
+        }
         match icons::svg(path) {
             Some(svg) => Ok(Some(Cow::Borrowed(svg))),
             None => KitAssets.load(path),
@@ -20,6 +28,26 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         KitAssets.list(path)
     }
+}
+
+/// The drawing for a name such as `dark-32`. GPUI makes a picture as large as the drawing says it
+/// is, and this one is 1172 units wide: 60 MB for a mark in the corner.
+fn sized_emblem(name: &str) -> Option<String> {
+    let (theme, size) = name.split_once('-')?;
+    let size: u32 = size.parse().ok()?;
+    let svg = match theme {
+        "dark" => include_str!("../assets/emblem/dark.svg"),
+        "light" => include_str!("../assets/emblem/light.svg"),
+        _ => return None,
+    };
+    Some(svg.replacen("viewBox", &format!("width=\"{size}\" height=\"{size}\" viewBox"), 1))
+}
+
+/// Oxel's own mark, without the background it has in the Dock.
+pub fn emblem(size: f32, cx: &App) -> Img {
+    // The branch is white in the dark, which would vanish on a light page.
+    let theme = if cx.palette().dark { "dark" } else { "light" };
+    img(SharedString::from(format!("emblem/{theme}-{}", size.round()))).size(px(size)).flex_none()
 }
 
 /// A 16 px icon in a palette color.
@@ -45,4 +73,18 @@ pub fn badge(icon: Octicon, fg: u32, bg: u32) -> impl IntoElement {
         .justify_center()
         .bg(color(bg))
         .child(octicon(icon, fg))
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::sized_emblem;
+
+    #[test]
+    fn the_emblem_is_only_as_large_as_it_shows() {
+        let svg = sized_emblem("dark-32").unwrap();
+        assert!(svg.starts_with("<svg") && svg.contains(r#"width="32" height="32" viewBox"#));
+        assert!(sized_emblem("dark").is_none() && sized_emblem("blue-32").is_none());
+    }
 }

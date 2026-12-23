@@ -9,11 +9,11 @@ mod rich_text;
 pub mod theme;
 pub mod time;
 
-pub use assets::{Assets, badge, octicon};
+pub use assets::{Assets, badge, emblem, octicon};
 pub use gpui_kit::{
     base::TestSupportExt,
     component::{
-        Disableable, Sizable, WindowExt,
+        Disableable, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
         command::{Command, CommandGroup, CommandItem, CommandState},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
