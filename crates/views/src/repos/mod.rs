@@ -26,7 +26,7 @@ use crate::{
 
 pub use forks::ForksPage;
 pub use import::ImportPage;
-pub use new::NewRepoPage;
+pub use new::{NewRepoPage, form};
 pub use publish::PublishPage;
 
 gpui_kit::actions!(repos, [Submit]);

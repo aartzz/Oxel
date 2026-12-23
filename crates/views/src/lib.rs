@@ -21,6 +21,7 @@ mod profile;
 mod project;
 mod query;
 mod refused;
+pub mod releases;
 mod repo_list;
 pub mod repos;
 mod route;
@@ -35,9 +36,7 @@ pub mod updates;
 
 pub use actions::{ActionsPage, RunPage};
 pub use agents::{AgentsPage, TaskPage};
-pub use code::{
-    BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, ReleasesPage, TagsPage,
-};
+pub use code::{BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, TagsPage};
 pub use create::{NewIssuePage, NewPullPage};
 pub use files::{DeletePage, EditPage, UploadPage};
 pub use home::{HomePage, Search as SearchFromHome};
@@ -48,6 +47,7 @@ pub use nav::page_nav;
 pub use page::{AnyPage, Page};
 pub use profile::ProfilePage;
 pub use project::{ProjectList, ProjectPage};
+pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
 pub use route::{MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section};

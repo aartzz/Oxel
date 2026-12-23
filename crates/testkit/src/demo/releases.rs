@@ -73,7 +73,7 @@ pub fn handle(st: &mut DemoState, method: &str, segs: &[&str], query: &str, body
         let to = format!("{base}/uploads/repos/acme/rocket/releases/{}/assets{{?name,label}}", release["id"]);
         release["upload_url"] = json!(to);
     }
-    let at = |list: &[Value], id: &str| list.iter().position(|r| r["id"].to_string() == id);
+    let at = |list: &[Value], id: &str| list.iter().position(|r| r["id"].as_u64() == id.parse().ok());
     let with_file = |list: &[Value], id: &str| {
         list.iter().position(|r| r["assets"].as_array().is_some_and(|a| at(a, id).is_some()))
     };
@@ -176,7 +176,7 @@ pub fn handle(st: &mut DemoState, method: &str, segs: &[&str], query: &str, body
             Some((201, reaction))
         }
         ("DELETE", ["releases", _, "reactions", id]) => {
-            st.new_releases.reactions.retain(|(_, r)| r["id"].to_string() != **id);
+            st.new_releases.reactions.retain(|(_, r)| r["id"].as_u64() != id.parse().ok());
             Some((204, Value::Null))
         }
         ("GET", ["releases", id]) => at(list, id).map_or_else(missing, |i| Some((200, list[i].clone()))),

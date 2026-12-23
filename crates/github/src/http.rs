@@ -58,7 +58,8 @@ pub enum ApiError {
     /// GitHub works in the background on something this needs, such as a fork.
     #[error("GitHub isn't done yet: {0}")]
     NotReady(String),
-    #[error("GitHub answered {status}: {message}")]
+    /// With the status 0, Oxel itself says it and GitHub had no part in it.
+    #[error("{}{message}", if *status == 0 { String::new() } else { format!("GitHub answered {status}: ") })]
     Status { status: u16, message: String },
     #[error("could not write the file: {0}")]
     Disk(#[source] std::io::Error),
@@ -672,7 +673,9 @@ fn classify(reply: &Answer) -> ApiError {
             let mut message = v["message"].as_str()?.to_string();
             // Validation errors keep the useful part in `errors`.
             for e in v["errors"].as_array().into_iter().flatten() {
-                if let Some(detail) = e["message"].as_str().or(e.as_str()) {
+                // Some have only a field and a code: `tag_name`, `already_exists`.
+                let code = || Some(format!("{} {}", e["field"].as_str()?, e["code"].as_str()?).replace('_', " "));
+                if let Some(detail) = e["message"].as_str().or(e.as_str()).map(String::from).or_else(code) {
                     message = format!("{message}: {detail}");
                 }
             }

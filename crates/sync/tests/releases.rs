@@ -263,7 +263,7 @@ fn downloads_are_checked_and_can_be_canceled() {
     let wrong = &world.release("v1.5.0-rc.1").unwrap().assets[0];
     let id = world.engine().download(1, Wanted::file(REPO, "v1.5.0-rc.1", wrong));
     let Some(Stage::Failed { why, .. }) = ended(id) else { panic!("it was kept") };
-    assert!(why.contains("checksum"), "{why}");
+    assert_eq!(why, "the file has another checksum than on GitHub");
 
     let big = &world.release("v1.4.0").unwrap().assets[0];
     let id = world.engine().download(1, Wanted::file(REPO, "v1.4.0", big));
