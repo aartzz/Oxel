@@ -123,6 +123,27 @@ pub fn commits(repo: &str, rev: &str, path: &str, page: u64) -> Want {
     Want::One(url)
 }
 
+/// Which commits a list shows. Empty texts leave it open.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CommitFilter {
+    /// A login, or the email address of a commit.
+    pub author: String,
+    /// The first day, such as `2026-12-01`.
+    pub since: String,
+}
+
+/// Paged commits list with a filter. Without one it's the same as `commits`.
+pub fn commits_by(repo: &str, rev: &str, path: &str, page: u64, filter: &CommitFilter) -> Want {
+    let Want::One(mut url) = commits(repo, rev, path, page) else { unreachable!("a list of commits is one page") };
+    if !filter.author.is_empty() {
+        url.push_str(&format!("&author={}", encode(&filter.author)));
+    }
+    if !filter.since.is_empty() {
+        url.push_str(&format!("&since={}T00:00:00Z", filter.since));
+    }
+    Want::One(url)
+}
+
 /// Single commit with stats and file diffs.
 pub fn commit(repo: &str, sha: &str) -> Want {
     Want::One(format!("/repos/{repo}/commits/{sha}"))
@@ -238,6 +259,15 @@ mod tests {
         assert_ne!(raw.key(), html.key());
         assert_ne!(raw.key(), meta.key());
         assert_ne!(html.key(), meta.key());
+    }
+
+    #[test]
+    fn commits_are_filtered_by_person_and_day() {
+        let none = CommitFilter::default();
+        assert_eq!(commits_by("o/r", "main", "src", 2, &none), commits("o/r", "main", "src", 2));
+        let filter = CommitFilter { author: "a b@c.d".into(), since: "2026-12-01".into() };
+        let path = "/repos/o/r/commits?per_page=30&page=1&author=a+b%40c.d&since=2026-12-01T00:00:00Z";
+        assert_eq!(commits_by("o/r", "", "", 1, &filter), Want::One(path.into()));
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod branch_tools;
 mod cite;
 mod code_search;
 mod commit;
+mod commit_filter;
 mod commits;
 mod compare;
 mod documents;

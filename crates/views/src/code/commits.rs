@@ -1,11 +1,17 @@
 //! Commits history page: grouped by day with expandable bodies, short SHA copy, verified badge, and paging.
 
-use std::{collections::HashSet, rc::Rc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    rc::Rc,
+};
 
 use github::models::{CommitItem, Repository};
 use gpui_kit::{prelude::*, *};
 use store::Change;
-use sync::{Priority, Want, code as wants};
+use sync::{
+    Priority, Want,
+    code::{self as wants, CommitFilter},
+};
 use ui::{ActiveLook, Button, Disableable, Octicon, Scrollbar, Tooltip, color, octicon, time};
 
 use super::{FRESH, Next, Open, Previous, Refresh, max_age_for, page_heading, short_sha, state_box};
@@ -29,11 +35,16 @@ fn day_label(iso: &str) -> String {
 }
 
 pub struct CommitsPage {
-    account: u64,
-    repo: String,
+    pub(super) account: u64,
+    pub(super) repo: String,
     rev: String,
-    path: String,
+    pub(super) path: String,
     page: u64,
+    pub(super) filter: CommitFilter,
+    /// The name of the time that was chosen.
+    pub(super) period: &'static str,
+    /// Everybody seen in the list so far, for the menu.
+    pub(super) people: BTreeSet<String>,
     keys: HashSet<String>,
     repo_info: Option<Repository>,
     commits: Vec<CommitItem>,
@@ -60,6 +71,9 @@ impl CommitsPage {
             rev,
             path,
             page: 1,
+            filter: CommitFilter::default(),
+            period: super::commit_filter::ALWAYS,
+            people: BTreeSet::new(),
             keys: HashSet::new(),
             repo_info: None,
             commits: vec![],
@@ -79,9 +93,13 @@ impl CommitsPage {
         hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
     }
 
+    fn list_want(&self) -> Want {
+        wants::commits_by(&self.repo, &self.rev, &self.path, self.page, &self.filter)
+    }
+
     fn ask(&mut self, max_age: u64, cx: &App) {
         self.want(wants::repository(&self.repo), FRESH, cx);
-        self.want(wants::commits(&self.repo, &self.rev, &self.path, self.page), max_age, cx);
+        self.want(self.list_want(), max_age, cx);
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -89,9 +107,11 @@ impl CommitsPage {
         let repo_key = wants::repository(&self.repo).key();
         self.repo_info = store.page_as(self.account, &repo_key).ok().flatten();
 
-        let key = wants::commits(&self.repo, &self.rev, &self.path, self.page).key();
+        let key = self.list_want().key();
         if let Ok(Some(list)) = store.page_as::<Vec<CommitItem>>(self.account, &key) {
             self.commits = list;
+            let seen = self.commits.iter().filter_map(|c| c.author.as_ref().map(|user| user.login.clone()));
+            self.people.extend(seen.filter(|login| !login.is_empty()));
             self.arrange();
         }
         cx.notify();
@@ -122,7 +142,7 @@ impl CommitsPage {
         self.rows = rows;
     }
 
-    fn set_page(&mut self, page: u64, cx: &mut Context<Self>) {
+    pub(super) fn set_page(&mut self, page: u64, cx: &mut Context<Self>) {
         self.page = page.max(1);
         self.commits.clear();
         self.selected = None;
@@ -263,7 +283,7 @@ impl CommitsPage {
                             )
                             .when(verified, |d| d.child(tag("Verified", p.fg_success, p.border_success_muted)))
                             .child(
-                                hstack(2.).flex_none().child(
+                                hstack(2.).flex_none().child(self.browse_button(idx, &c.sha, cx)).child(
                                     div()
                                         .id(("copy-sha", idx))
                                         .role(Role::Button)
@@ -363,13 +383,13 @@ impl Render for CommitsPage {
         };
 
         let body: AnyElement = if self.commits.is_empty() {
-            let key = wants::commits(&self.repo, &self.rev, &self.path, self.page).key();
+            let key = self.list_want().key();
             let state = hub(cx).read(cx).engine.page_state(self.account, &key);
             let view = cx.weak_entity();
             state_box(
                 self.account,
                 &state,
-                "No commits found.",
+                if self.filter == CommitFilter::default() { "No commits found." } else { "No commits match this." },
                 Rc::new(move |cx| {
                     let _ = view.update(cx, |this, cx| {
                         this.ask(0, cx);
@@ -407,6 +427,7 @@ impl Render for CommitsPage {
                 cx.notify();
             }))
             .child(page_heading("Commits", subtitle, window, cx))
+            .child(self.filter_bar(window, cx))
             .child(body)
     }
 }
