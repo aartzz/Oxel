@@ -472,8 +472,11 @@ impl DemoActions {
                 let run = id(run)?;
                 self.pending.remove(&run);
                 self.run_mut(run)?["status"] = json!("queued");
-                if body["state"] == "approved" {
-                    self.next += 1;
+                self.next += 1;
+                if body["state"] != "approved" {
+                    let steps = vec![step("Rejected", 0, "failure")];
+                    self.add_job(self.next, run, "deploy / production", now(), steps);
+                } else {
                     let steps = vec![
                         step("Set up job", 3, "success"),
                         step("Deploy", 25, "success"),

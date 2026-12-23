@@ -193,3 +193,22 @@ fn starting_and_switching_off_a_workflow() {
     let body: serde_json::Value = serde_json::from_str(&start.body).unwrap();
     assert_eq!(body, json!({ "ref": "main", "inputs": { "level": "high" } }));
 }
+
+#[test]
+fn rejecting_a_deployment_never_approves_it() {
+    let world = World::new();
+    let at = "/repos/o/r/actions/runs/7/pending_deployments";
+    world.github.on_write("POST", at, 200, json!([]));
+    let review = |approve| RunChange::Review { run: 7, environments: vec![61], approve, comment: "Not today".into() };
+    let sent = || -> Vec<serde_json::Value> {
+        let requests = world.github.requests();
+        let posts = requests.iter().filter(|r| r.method == "POST" && r.path == at);
+        posts.map(|r| serde_json::from_str(&r.body).unwrap()).collect()
+    };
+    world.act(review(false));
+    until("the rejection", || sent().len() == 1);
+    assert_eq!(sent()[0], json!({ "environment_ids": [61], "state": "rejected", "comment": "Not today" }));
+    world.act(review(true));
+    until("the approval", || sent().len() == 2);
+    assert_eq!(sent()[1]["state"], "approved");
+}
