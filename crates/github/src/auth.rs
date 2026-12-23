@@ -12,7 +12,7 @@ pub const CLIENT_ID: &str = "Ov23liHAlVrrrbfTHUoZ";
 /// `read:user` makes GitHub name the private repositories someone contributed to.
 /// `project` reads and edits GitHub Projects, `gist` is for gists, and `user:follow`
 /// is for following people.
-pub const SCOPES: &str = "repo notifications read:org read:user project gist user:follow";
+pub const SCOPES: &str = "repo notifications read:org read:user project gist user:follow workflow";
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {

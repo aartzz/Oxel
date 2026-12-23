@@ -19,7 +19,7 @@ pub use gpui_kit::{
         button::{ButtonVariant, ButtonVariants},
         checkbox::Checkbox,
         command::{Command, CommandGroup, CommandItem, CommandState},
-        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        input::{Editor, EditorState, Input, InputEvent, InputState, TabSize, Textarea, TextareaState},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
         notification::Notification,
         radio::Radio,

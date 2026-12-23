@@ -5,17 +5,20 @@ use std::ops::Range;
 use gpui_kit::{
     HighlightStyle, Hsla,
     base::input::HighlightStyleResolver,
-    component::{Rope, highlighter::SyntaxHighlighter},
+    component::{
+        Rope,
+        highlighter::{HighlightTheme, SyntaxHighlighter},
+    },
 };
 
 use crate::theme::{Palette, color};
 
 struct GitHubColors<'a>(&'a Palette);
 
-impl HighlightStyleResolver for GitHubColors<'_> {
-    fn style(&self, name: &str) -> Option<HighlightStyle> {
+impl GitHubColors<'_> {
+    fn hex(&self, name: &str) -> Option<u32> {
         let p = self.0;
-        let hex = match name {
+        Some(match name {
             "string.regex" | "string.escape" | "string.special" => p.prettylights_syntax_string_regexp,
             "variable.special" => p.prettylights_syntax_constant,
             _ => match name.split('.').next().unwrap_or(name) {
@@ -32,9 +35,68 @@ impl HighlightStyleResolver for GitHubColors<'_> {
                 "link_uri" | "link_text" => p.fg_note,
                 _ => return None,
             },
-        };
-        Some(HighlightStyle { color: Some(color(hex)), ..Default::default() })
+        })
     }
+}
+
+impl HighlightStyleResolver for GitHubColors<'_> {
+    fn style(&self, name: &str) -> Option<HighlightStyle> {
+        Some(HighlightStyle { color: Some(color(self.hex(name)?)), ..Default::default() })
+    }
+}
+
+/// The names that languages use for parts of code, as far as [`GitHubColors`] tells them apart.
+const NAMES: [&str; 27] = [
+    "attribute",
+    "boolean",
+    "comment",
+    "comment_doc",
+    "constant",
+    "constructor",
+    "enum",
+    "function",
+    "keyword",
+    "label",
+    "link_text",
+    "link_uri",
+    "number",
+    "operator",
+    "preproc",
+    "property",
+    "string",
+    "string.escape",
+    "string.regex",
+    "string.special",
+    "string.special.symbol",
+    "tag",
+    "text.literal",
+    "title",
+    "type",
+    "variable.special",
+    "variant",
+];
+
+/// The same colors for the code editor.
+pub(crate) fn editor_theme(p: &Palette) -> HighlightTheme {
+    let hex = |c: u32| format!("#{c:08x}");
+    let one = |name: &&str| {
+        let name = if *name == "comment_doc" { "comment" } else { name };
+        Some(serde_json::json!({ "color": hex(GitHubColors(p).hex(name)?) }))
+    };
+    let syntax: serde_json::Map<_, _> = NAMES.iter().filter_map(|name| Some((name.to_string(), one(name)?))).collect();
+    let theme = serde_json::json!({
+        "name": p.name,
+        "appearance": if p.dark { "dark" } else { "light" },
+        "style": {
+            "editor.background": hex(p.bg_default),
+            "editor.foreground": hex(p.fg_default),
+            "editor.active_line.background": hex(p.control_transparent_bg_hover),
+            "editor.line_number": hex(p.fg_muted),
+            "editor.active_line_number": hex(p.fg_default),
+            "syntax": syntax,
+        },
+    });
+    serde_json::from_value(theme).expect("a theme as the editor reads it")
 }
 
 /// The language of a file, by name. `None` if there are no colors for it.
@@ -133,6 +195,17 @@ mod tests {
         let string = color(p.prettylights_syntax_string);
         assert!(spans[1].iter().any(|(r, c)| *c == string && lines[1][r.clone()].contains('ü')), "{spans:?}");
         assert!(spans[2].is_empty());
+    }
+
+    #[test]
+    fn the_editor_has_the_same_colors() {
+        for p in crate::theme::palettes() {
+            let theme = editor_theme(p);
+            for name in NAMES.iter().filter(|name| **name != "comment_doc") {
+                let editor = theme.style(name).and_then(|s| s.color);
+                assert_eq!(editor, GitHubColors(p).hex(name).map(color), "{name} in {}", p.id);
+            }
+        }
     }
 
     #[test]

@@ -61,6 +61,28 @@ pub enum Route {
         rev: String,
         path: String,
     },
+    /// The pages that change files with a commit. `rev` is a branch, or empty for the default one.
+    EditFile {
+        repo: String,
+        rev: String,
+        path: String,
+    },
+    NewFile {
+        repo: String,
+        rev: String,
+        folder: String,
+    },
+    UploadFiles {
+        repo: String,
+        rev: String,
+        folder: String,
+    },
+    /// A file, or a folder with everything in it.
+    DeleteFile {
+        repo: String,
+        rev: String,
+        path: String,
+    },
     Commits {
         repo: String,
         rev: String,
@@ -378,6 +400,10 @@ impl Route {
                 format!("{at}/{repo}/blob/{}#L{from}{end}", rev_and_path(rev, path))
             }
             Self::Blame { repo, rev, path } => format!("{at}/{repo}/blame/{}", rev_and_path(rev, path)),
+            Self::EditFile { repo, rev, path } => format!("{at}/{repo}/edit/{}", rev_and_path(rev, path)),
+            Self::NewFile { repo, rev, folder } => format!("{at}/{repo}/new/{}", rev_and_path(rev, folder)),
+            Self::UploadFiles { repo, rev, folder } => format!("{at}/{repo}/upload/{}", rev_and_path(rev, folder)),
+            Self::DeleteFile { repo, rev, path } => format!("{at}/{repo}/delete/{}", rev_and_path(rev, path)),
             Self::Commits { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
                 (true, true) => format!("{at}/{repo}/commits"),
                 (_, _) => format!("{at}/{repo}/commits/{}", rev_and_path(rev, path)),
@@ -446,6 +472,10 @@ impl Route {
             Self::Code { repo, .. }
             | Self::Lines { repo, .. }
             | Self::Blame { repo, .. }
+            | Self::EditFile { repo, .. }
+            | Self::NewFile { repo, .. }
+            | Self::UploadFiles { repo, .. }
+            | Self::DeleteFile { repo, .. }
             | Self::Commits { repo, .. }
             | Self::Commit { repo, .. }
             | Self::Compare { repo, .. } => (repo.clone(), Section::Code),
@@ -563,6 +593,17 @@ impl Route {
             [owner, repo, "blame", rev, ref rest @ ..] if !rest.is_empty() => {
                 Some(Self::Blame { repo: format!("{owner}/{repo}"), rev: decode_name(rev), path: decode_path(rest) })
             }
+            [owner, repo, kind @ ("edit" | "new" | "upload" | "delete"), rev, ref rest @ ..] => {
+                let (repo, rev, path) = (format!("{owner}/{repo}"), decode_name(rev), decode_path(rest));
+                match kind {
+                    "new" => Some(Self::NewFile { repo, rev, folder: path }),
+                    "upload" => Some(Self::UploadFiles { repo, rev, folder: path }),
+                    // The repository itself is neither edited nor deleted here.
+                    _ if path.is_empty() => None,
+                    "edit" => Some(Self::EditFile { repo, rev, path }),
+                    _ => Some(Self::DeleteFile { repo, rev, path }),
+                }
+            }
             [owner, repo, "commits"] => {
                 Some(Self::Commits { repo: format!("{owner}/{repo}"), rev: String::new(), path: String::new() })
             }
@@ -637,6 +678,10 @@ impl Route {
             Self::Forks(_) => Octicon::RepoForked,
             Self::Code { .. } | Self::Lines { .. } => Octicon::Code,
             Self::Blame { .. } => Octicon::FileCode,
+            Self::EditFile { .. } => Octicon::Pencil,
+            Self::NewFile { .. } => Octicon::FileAdded,
+            Self::UploadFiles { .. } => Octicon::Upload,
+            Self::DeleteFile { .. } => Octicon::Trash,
             Self::Commits { .. } | Self::Commit { .. } => Octicon::GitCommit,
             Self::Branches(_) => Octicon::GitBranch,
             Self::Tags(_) | Self::Releases(_) => Octicon::Tag,
@@ -688,6 +733,14 @@ impl Route {
             }
             Self::Blame { repo, path, .. } => {
                 format!("Blame {} · {}", path.rsplit('/').next().unwrap_or(path), short_repo(repo))
+            }
+            Self::EditFile { repo, path, .. } => {
+                format!("Edit {} · {}", path.rsplit('/').next().unwrap_or(path), short_repo(repo))
+            }
+            Self::NewFile { repo, .. } => format!("New file · {}", short_repo(repo)),
+            Self::UploadFiles { repo, .. } => format!("Upload · {}", short_repo(repo)),
+            Self::DeleteFile { repo, path, .. } => {
+                format!("Delete {} · {}", path.rsplit('/').next().unwrap_or(path), short_repo(repo))
             }
             Self::Commits { repo, .. } => format!("Commits · {}", short_repo(repo)),
             Self::Commit { repo, sha } => {
@@ -759,6 +812,11 @@ mod tests {
             Route::Lines { repo: repo(), rev: "main".into(), path: "src/a b.rs".into(), from: 3, to: 3 },
             Route::Lines { repo: repo(), rev: "main".into(), path: "src/lib.rs".into(), from: 3, to: 9 },
             Route::Blame { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
+            Route::EditFile { repo: repo(), rev: "main".into(), path: "src/a b.rs".into() },
+            Route::NewFile { repo: repo(), rev: "main".into(), folder: String::new() },
+            Route::NewFile { repo: repo(), rev: "main".into(), folder: "src/bin".into() },
+            Route::UploadFiles { repo: repo(), rev: "main".into(), folder: "docs".into() },
+            Route::DeleteFile { repo: repo(), rev: "main".into(), path: "docs/old.md".into() },
             Route::Commits { repo: repo(), rev: String::new(), path: String::new() },
             Route::Commits { repo: repo(), rev: "main".into(), path: String::new() },
             Route::Commits { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },

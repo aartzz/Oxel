@@ -103,7 +103,7 @@ impl Making {
 }
 
 /// What GitHub made of a change, by its number. `None` while nobody knows.
-fn outcome(account: u64, id: u64, cx: &App) -> Option<Result<Created, String>> {
+pub fn outcome(account: u64, id: u64, cx: &App) -> Option<Result<Created, String>> {
     let hub = hub(cx).read(cx);
     if let Ok(Some(created)) = hub.store.setting::<Created>(&format!("created:{id}")) {
         return Some(Ok(created));
@@ -139,17 +139,17 @@ fn open_new(account: u64, repo: String, cx: &mut App) {
     });
 }
 
-fn field_label(text: &'static str, needed: bool, cx: &App) -> Div {
+pub fn field_label(text: &'static str, needed: bool, cx: &App) -> Div {
     let star = needed.then(|| div().text_color(color(cx.palette().fg_danger)).child("*"));
     hstack(4.).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(text).children(star)
 }
 
-fn small_note(text: impl Into<SharedString>, cx: &App) -> Div {
+pub fn small_note(text: impl Into<SharedString>, cx: &App) -> Div {
     div().text_size(px(12.)).text_color(color(cx.palette().fg_muted)).child(text.into())
 }
 
 /// A red line with GitHub's or git's words.
-fn trouble(text: impl Into<SharedString>, cx: &App) -> Div {
+pub fn trouble(text: impl Into<SharedString>, cx: &App) -> Div {
     let p = cx.palette();
     hstack(8.)
         .items_start()

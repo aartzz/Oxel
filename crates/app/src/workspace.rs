@@ -17,10 +17,10 @@ use store::Change;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage,
-    ComparePage, ForksPage, HomePage, How, ImportPage, InboxView, LocalPage, NewIssuePage, NewPullPage, NewRepoPage,
-    Open, Page, Place, ProfilePage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage,
-    SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, ThreadPage,
-    hub, page_nav,
+    ComparePage, DeletePage, EditPage, ForksPage, HomePage, How, ImportPage, InboxView, LocalPage, NewIssuePage,
+    NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage, ProjectList, ProjectPage, PublishPage, ReleasesPage,
+    RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView,
+    SignedIn, TagsPage, ThreadPage, UploadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -425,7 +425,7 @@ impl Workspace {
         while i < self.tabs.len() {
             let account = self.tabs[i].place.account;
             if i > 0 && account != 0 && !accounts.iter().any(|a| a.id == account) {
-                self.close(i, window, cx);
+                self.close_now(i, window, cx);
             } else {
                 i += 1;
             }
@@ -579,6 +579,22 @@ impl Workspace {
             Route::Publish { path, repo } => {
                 wrap(cx.new(|cx| PublishPage::new(place.account, path.clone(), repo.clone(), window, cx)), cx)
             }
+            Route::EditFile { repo, rev, path } => {
+                let (repo, rev, path) = (repo.clone(), rev.clone(), path.clone());
+                wrap(cx.new(|cx| EditPage::new(place.account, repo, rev, path, String::new(), window, cx)), cx)
+            }
+            Route::NewFile { repo, rev, folder } => {
+                let (repo, rev, folder) = (repo.clone(), rev.clone(), folder.clone());
+                wrap(cx.new(|cx| EditPage::new(place.account, repo, rev, String::new(), folder, window, cx)), cx)
+            }
+            Route::UploadFiles { repo, rev, folder } => {
+                let (repo, rev, folder) = (repo.clone(), rev.clone(), folder.clone());
+                wrap(cx.new(|cx| UploadPage::new(place.account, repo, rev, folder, window, cx)), cx)
+            }
+            Route::DeleteFile { repo, rev, path } => {
+                let (repo, rev, path) = (repo.clone(), rev.clone(), path.clone());
+                wrap(cx.new(|cx| DeletePage::new(place.account, repo, rev, path, window, cx)), cx)
+            }
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
             Route::Clones => wrap(cx.new(|cx| ClonesPage::new(window, cx)), cx),
             Route::Local { path } => wrap(cx.new(|cx| LocalPage::new(path.clone(), window, cx)), cx),
@@ -704,7 +720,27 @@ impl Workspace {
         }
     }
 
+    /// Closes a tab, after a question if there is something in it that would be lost.
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tabs.get(index).filter(|_| index > 0);
+        if let Some((page, id)) = tab.and_then(|tab| Some((tab.page.clone()?, tab.id))) {
+            let view = cx.weak_entity();
+            let close = Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    // Other tabs may have moved while the question was open.
+                    if let Some(index) = this.tabs.iter().position(|tab| tab.id == id) {
+                        this.close_now(index, window, cx);
+                    }
+                });
+            });
+            if page.ask_before_closing(window, cx, close) {
+                return;
+            }
+        }
+        self.close_now(index, window, cx);
+    }
+
+    fn close_now(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // The first tab stays, but closing the last one closes the window, as everywhere on a Mac.
         if index == 0 && self.tabs.len() == 1 {
             window.remove_window();

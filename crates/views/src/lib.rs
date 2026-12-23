@@ -5,7 +5,9 @@ mod bits;
 mod code;
 mod content;
 mod create;
+mod document;
 mod editor;
+mod files;
 mod home;
 mod hub;
 mod inbox;
@@ -34,6 +36,7 @@ pub use code::{
     BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, ReleasesPage, TagsPage,
 };
 pub use create::{NewIssuePage, NewPullPage};
+pub use files::{DeletePage, EditPage, UploadPage};
 pub use home::{HomePage, Search as SearchFromHome};
 pub use hub::{CloneInfo, ClonesChanged, How, Hub, Open, SettingsChanged, avatar, hub, open_link, picture};
 pub use inbox::InboxView;
@@ -66,4 +69,5 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     settings_page::bind_keys(cx);
     picker::bind_keys(cx);
     repos::bind_keys(cx);
+    files::bind_keys(cx);
 }

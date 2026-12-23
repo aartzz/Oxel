@@ -49,8 +49,12 @@ pub use title::page_heading;
 use title::{releases_or_tags, repo_title};
 
 use file::FileView;
+pub use file::is_markdown;
 
-gpui_kit::actions!(code, [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, FindInFile, Leave, Refresh]);
+gpui_kit::actions!(
+    code,
+    [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, EditThis, FindInFile, Leave, Refresh]
+);
 
 pub fn bind_keys(cx: &mut App) {
     let nav = Some("Code && !Input");
@@ -64,6 +68,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("t", GoToFile, nav),
         KeyBinding::new("y", CopyPermalink, nav),
         KeyBinding::new("b", OpenBlame, nav),
+        KeyBinding::new("e", EditThis, nav),
         KeyBinding::new("cmd-f", FindInFile, page),
         KeyBinding::new("cmd-r", Refresh, page),
         KeyBinding::new("escape", Leave, Some("Code > Input")),
@@ -893,6 +898,48 @@ impl CodePage {
         cx.notify();
     }
 
+    /// The branch for a page that changes files. An empty one is the default branch there too.
+    fn upload_route(&self) -> Route {
+        Route::UploadFiles { repo: self.repo.clone(), rev: self.rev.clone(), folder: self.path.clone() }
+    }
+
+    /// New files, and what else changes a folder.
+    fn add_menu(&self) -> impl IntoElement + use<> {
+        let account = self.account;
+        let (repo, rev, folder) = (self.repo.clone(), self.rev.clone(), self.path.clone());
+        let new = Route::NewFile { repo: repo.clone(), rev: rev.clone(), folder: folder.clone() };
+        let upload = self.upload_route();
+        let delete = (!folder.is_empty()).then_some(Route::DeleteFile { repo, rev, path: folder });
+        let add = Button::new("add-file").icon(Octicon::Plus).dropdown_caret(true).tooltip("Add file");
+        add.accessibility_label("Add file").dropdown_menu(move |menu, _, _| {
+            let to = |route: Route| {
+                move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    let (route, background) = (route.clone(), e.modifiers().platform);
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
+                }
+            };
+            let menu = menu
+                .item(menu_item("Create new file", Octicon::FileAdded).on_click(to(new.clone())))
+                .item(menu_item("Upload files", Octicon::Upload).on_click(to(upload.clone())));
+            match delete.clone() {
+                Some(delete) => {
+                    let item = menu_item("Delete this folder", Octicon::Trash);
+                    menu.separator().item(item.on_click(to(delete)))
+                }
+                None => menu,
+            }
+        })
+    }
+
+    /// Files that were dropped on the list go to the page that uploads them.
+    fn dropped(&mut self, files: &ExternalPaths, cx: &mut Context<Self>) {
+        let (account, route, files) = (self.account, self.upload_route(), files.paths().to_vec());
+        hub(cx).clone().update(cx, |hub, cx| {
+            hub.dropped = files;
+            hub.open(account, route, false, cx);
+        });
+    }
+
     fn controls_bar(&self, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let rev_label = if self.rev.is_empty() {
@@ -1013,6 +1060,10 @@ impl CodePage {
             },
         );
 
+        let archived = hub(cx).read(cx).repo_head(account, &self.repo).is_some_and(|head| head.is_archived);
+        let can_add = !self.is_file && !archived && !wants::is_full_sha(&self.rev);
+        let add = can_add.then(|| self.add_menu());
+
         hstack(8.)
             .w_full()
             .flex_none()
@@ -1042,6 +1093,7 @@ impl CodePage {
             .child(hstack(0.).flex_none().children(links))
             .child(crumbs)
             .child(field)
+            .children(add)
             .child(more)
             .when(parts.is_empty(), |d| {
                 let head = hub(cx).read(cx).repo_head(account, &self.repo);
@@ -1599,6 +1651,17 @@ impl Render for CodePage {
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
             }))
+            .on_action(cx.listener(|this, _: &EditThis, _, cx| {
+                if this.is_file {
+                    let (repo, rev, path) = (this.repo.clone(), this.rev.clone(), this.path.clone());
+                    let (account, route) = (this.account, Route::EditFile { repo, rev, path });
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, false, cx));
+                }
+            }))
+            .when(!self.is_file, |d| {
+                d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(color(p.bg_accent_muted)))
+                    .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.dropped(files, cx)))
+            })
             .on_action(cx.listener(|this, _: &OpenBlame, _, cx| {
                 if this.is_file {
                     let route =
