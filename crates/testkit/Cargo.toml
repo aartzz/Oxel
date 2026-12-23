@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 base64 = "0.22"
 serde_json.workspace = true
+sha2 = "0.11"
 similar = "2.7"
 
 [dev-dependencies]

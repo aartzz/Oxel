@@ -13,7 +13,7 @@ use std::{
 use ::gh::{Call, Gh, GhError, LONG};
 use github::{
     ApiError, HeaderMap, HeaderName, HeaderValue, Method,
-    http::{API, API_VERSION, Answer, Ask, Direct, JSON, Way},
+    http::{API, API_VERSION, Answer, Ask, Direct, JSON, Progress, Upload, Way},
     ureq,
 };
 use serde_json::Value;
@@ -285,6 +285,15 @@ impl Way for Detour {
             return self.desk.stream(self.account, path, each);
         }
         self.direct.stream(path, each)
+    }
+
+    fn stream_file(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError> {
+        self.direct.stream_file(path, each)
+    }
+
+    /// gh can't say how far it is, so files always go with Oxel's own login.
+    fn upload(&self, upload: &Upload<'_>, progress: &Progress<'_>) -> Result<Answer, ApiError> {
+        self.direct.upload(upload, progress)
     }
 }
 

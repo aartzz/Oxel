@@ -18,11 +18,12 @@ use store::Change;
 use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, AgentsPage, AnyPage, BlamePage, BranchesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage,
-    CommitsPage, ComparePage, DeletePage, EditPage, ForksPage, HomePage, How, ImportPage, InboxView, LocalPage,
-    NewIssuePage, NewPullPage, NewRepoPage, Open, Page, Place, ProfilePage, ProjectList, ProjectPage, PublishPage,
-    ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain,
-    SignInView, SignedIn, TagsPage, TaskPage, ThreadPage, UploadPage, hub, page_nav,
+    ActionsPage, AgentsPage, AnyPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, ClonesPage, CodePage,
+    CodeSearchPage, CommitPage, CommitsPage, ComparePage, DeletePage, EditPage, EditReleasePage, ForksPage, HomePage,
+    How, ImportPage, InboxView, LocalPage, NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage, Open, Page,
+    Place, ProfilePage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome,
+    SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, TagsPage, TaskPage, ThreadPage,
+    UploadPage, hub, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -277,7 +278,7 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
             Change::Accounts => this.accounts_changed(window, cx),
-            Change::Status(_) | Change::Image(_) | Change::Inbox(_) => cx.notify(),
+            Change::Status(_) | Change::Image(_) | Change::Inbox(_) | Change::Transfers => cx.notify(),
             // The numbers next to "Issues" and the like.
             Change::Page(account, key) if this.shows(*account, key) => cx.notify(),
             _ => {}
@@ -566,7 +567,13 @@ impl Workspace {
             }
             Route::Branches(repo) => wrap(cx.new(|cx| BranchesPage::new(place.account, repo.clone(), window, cx)), cx),
             Route::Tags(repo) => wrap(cx.new(|cx| TagsPage::new(place.account, repo.clone(), window, cx)), cx),
-            Route::Releases(repo) => wrap(cx.new(|cx| ReleasesPage::new(place.account, repo.clone(), cx)), cx),
+            Route::Releases(repo) => wrap(cx.new(|cx| ReleasesPage::new(place.account, repo.clone(), None, cx)), cx),
+            Route::Release { repo, tag } => {
+                wrap(cx.new(|cx| ReleasesPage::new(place.account, repo.clone(), Some(tag.clone()), cx)), cx)
+            }
+            Route::EditRelease { repo, tag } => {
+                wrap(cx.new(|cx| EditReleasePage::new(place.account, repo.clone(), tag.clone(), window, cx)), cx)
+            }
             Route::Compare { repo, range } => {
                 wrap(cx.new(|cx| ComparePage::new(place.account, repo.clone(), range.clone(), cx)), cx)
             }
@@ -591,6 +598,13 @@ impl Workspace {
             Route::Agents { repo } => wrap(cx.new(|cx| AgentsPage::new(place.account, repo.clone(), window, cx)), cx),
             Route::AgentTask { repo, id } => {
                 wrap(cx.new(|cx| TaskPage::new(place.account, repo.clone(), id.clone(), window, cx)), cx)
+            }
+            Route::Automations(repo) => wrap(cx.new(|cx| AutomationsPage::new(place.account, repo.clone(), cx)), cx),
+            Route::NewAutomation(repo) => {
+                wrap(cx.new(|cx| NewAutomationPage::new(place.account, repo.clone(), window, cx)), cx)
+            }
+            Route::Automation { repo, id } => {
+                wrap(cx.new(|cx| AutomationPage::new(place.account, repo.clone(), id.clone(), window, cx)), cx)
             }
             Route::NewRepo { template } => {
                 wrap(cx.new(|cx| NewRepoPage::new(place.account, template.clone(), window, cx)), cx)

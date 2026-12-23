@@ -164,6 +164,12 @@ impl Repo {
         self.git_write(["remote", "add", name, url]).map(drop)
     }
 
+    pub fn set_remote_url(&self, name: &str, url: &str) -> Result<()> {
+        validate_name(name, "remote")?;
+        validate_name(url, "address")?;
+        self.git_write(["remote", "set-url", name, url]).map(drop)
+    }
+
     /// Copies all branches and tags of a repository into `dir`, without its files. What GitHub keeps
     /// besides, such as `refs/pull`, stays behind: another repository would refuse it.
     pub fn copy_from(url: &str, dir: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Self> {

@@ -15,7 +15,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Repositories** | Creating, from a template too, forking, syncing a fork, importing, publishing a local folder |
 | **Code** | Repository page, files, README, highlighting, blame, history, commits, branches, tags, releases (reading), compare, code search |
 | **Changing files** | Writing, uploading, moving and deleting files without a clone, on a branch, with a pull request or in a fork |
-| **Copilot's agent** | Giving it a task or an issue, asking it for a review, following its log, letting it fix a pull request, opening it in the terminal |
+| **Copilot's agent** | Giving it a task or an issue, asking it for a review, following its log, letting it fix a pull request, opening it in the terminal, automations that start it by themselves |
 | **People** | Profiles with the contribution graph, repositories, stars, followers, an organization's people, following, starring, watching |
 | **Git client** | Cloning, finding clones, staging by file, hunk or line, commit, amend, stash, branches, tags, worktrees, fetch, pull, push, history graph, merge, conflicts, cherry-pick, revert, interactive rebase, undo, checking out a pull request |
 | **Organizations** | Opening the ones that block Oxel, through your `gh` login |
@@ -27,7 +27,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 
 | Area | What's coming |
 |---|---|
-| **Copilot's agent** | Automations and spaces |
+| **Copilot's agent** | Spaces |
 | **Releases** | Writing and publishing, uploading and downloading files |
 
 ### Planned

@@ -2,7 +2,11 @@
 
 use std::{
     io::Read,
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -21,6 +25,9 @@ pub const JSON: &str = "application/vnd.github+json";
 pub const HTML: &str = "application/vnd.github.html+json";
 pub const RAW: &str = "application/vnd.github.raw+json";
 pub const TEXT_MATCH: &str = "application/vnd.github.text-match+json";
+const BYTES: &str = "application/octet-stream";
+/// Where GitHub takes the files of releases. Besides the API, the only place that may see a token.
+const UPLOADS: &str = "https://uploads.github.com";
 pub const API_VERSION: &str = "2022-11-28";
 
 #[derive(Debug, thiserror::Error)]
@@ -51,14 +58,24 @@ pub enum ApiError {
     /// GitHub works in the background on something this needs, such as a fork.
     #[error("GitHub isn't done yet: {0}")]
     NotReady(String),
-    #[error("GitHub answered {status}: {message}")]
+    /// What GitHub refused, or with 0 what Oxel refuses by itself.
+    #[error("{}", refusal(*.status, .message))]
     Status { status: u16, message: String },
     #[error("could not write the file: {0}")]
     Disk(#[source] std::io::Error),
+    #[error("could not read the file: {0}")]
+    Unreadable(#[source] std::io::Error),
+    /// The user stopped it.
+    #[error("canceled")]
+    Canceled,
     #[error("GitHub sent something unexpected: {0}")]
     Decode(#[from] serde_json::Error),
     #[error(transparent)]
     Session(#[from] crate::session::SessionError),
+}
+
+fn refusal(status: u16, message: &str) -> String {
+    if status == 0 { message.into() } else { format!("GitHub answered {status}: {message}") }
 }
 
 impl ApiError {
@@ -201,6 +218,21 @@ pub fn blocking_owner(message: &str) -> Option<&str> {
     before.rsplit('`').nth(1).filter(|name| !name.is_empty())
 }
 
+/// A file for a release.
+#[derive(Debug, Clone, Copy)]
+pub struct Upload<'a> {
+    /// The `upload_url` that GitHub gave the release, as it is.
+    pub to: &'a str,
+    pub file: &'a Path,
+    pub name: &'a str,
+    /// What the page of the release shows instead of the name.
+    pub label: Option<&'a str>,
+    pub kind: &'a str,
+}
+
+/// Hears how many bytes are through so far. `false` stops the transfer.
+pub type Progress<'a> = dyn Fn(u64) -> bool + 'a;
+
 /// How requests get to GitHub, and as whom. What it returns is GitHub's answer, refusals included:
 /// an error means that there was none.
 pub trait Way: Send + Sync {
@@ -208,12 +240,19 @@ pub trait Way: Send + Sync {
 
     /// Reads a long answer piece by piece. Meant for files, which GitHub keeps on other servers.
     fn stream(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError>;
+
+    /// Reads the bytes of a release's file, or of its code as an archive.
+    fn stream_file(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError>;
+
+    /// Sends a file to a release, piece by piece.
+    fn upload(&self, upload: &Upload<'_>, progress: &Progress<'_>) -> Result<Answer, ApiError>;
 }
 
 /// Oxel's own login. The way everything goes unless an organization keeps Oxel out.
 pub struct Direct {
     agent: ureq::Agent,
     base: Arc<str>,
+    uploads: Arc<str>,
     session: Arc<Session>,
 }
 
@@ -227,6 +266,37 @@ pub struct Client {
 
 /// How long a log or a download may take.
 const LONG: Duration = Duration::from_secs(15 * 60);
+/// How long a file of a release may take. They have up to 2 GB.
+const VERY_LONG: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// How long a file may stand still. Whoever cancels one, or quits, waits this long at most.
+const STALLED: Duration = Duration::from_secs(60);
+
+/// Counts what is read, and stops when nobody wants the rest.
+struct Counted<'a> {
+    file: std::fs::File,
+    sent: u64,
+    /// What GitHub was told. A file that grows or shrinks meanwhile can't change it.
+    length: u64,
+    stopped: &'a AtomicBool,
+    progress: &'a Progress<'a>,
+}
+
+impl Read for Counted<'_> {
+    fn read(&mut self, piece: &mut [u8]) -> std::io::Result<usize> {
+        if !(self.progress)(self.sent) {
+            self.stopped.store(true, Ordering::Relaxed);
+            return Err(std::io::Error::other("canceled"));
+        }
+        let left = usize::try_from(self.length - self.sent).unwrap_or(usize::MAX).min(piece.len());
+        let read = self.file.read(&mut piece[..left])?;
+        if read == 0 && left > 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.sent += read as u64;
+        Ok(read)
+    }
+}
 
 impl Direct {
     pub fn new(session: Arc<Session>, base: &str) -> Self {
@@ -240,7 +310,52 @@ impl Direct {
             .user_agent("Oxel")
             .build()
             .into();
-        Self { agent, base: base.trim_end_matches('/').into(), session }
+        let base = base.trim_end_matches('/');
+        // The fake GitHub has one address for everything.
+        let uploads = if base == API { UPLOADS.into() } else { format!("{base}/uploads") };
+        Self { agent, base: base.into(), uploads: uploads.into(), session }
+    }
+
+    /// The address for a file, if `to` is where GitHub takes files. GitHub ends it with a hint
+    /// about the names it takes: `…/assets{?name,label}`.
+    fn upload_address(&self, upload: &Upload<'_>) -> Result<String, ApiError> {
+        let to = upload.to.split('{').next().unwrap_or_default();
+        if !to.strip_prefix(&*self.uploads).is_some_and(|rest| rest.starts_with('/')) || to.contains(['?', '#']) {
+            return Err(ApiError::elsewhere());
+        }
+        let label = upload.label.map(|label| format!("&label={}", encode(label))).unwrap_or_default();
+        Ok(format!("{to}?name={}{label}", encode(upload.name)))
+    }
+
+    fn upload_once(&self, upload: &Upload<'_>, progress: &Progress<'_>, token: &str) -> Result<Answer, ApiError> {
+        let url = self.upload_address(upload)?;
+        let file = std::fs::File::open(upload.file).map_err(ApiError::Unreadable)?;
+        let length = file.metadata().map_err(ApiError::Unreadable)?.len();
+        let stopped = AtomicBool::new(false);
+        let mut body = Counted { file, sent: 0, length, stopped: &stopped, progress };
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(url)
+            .header("Accept", JSON)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-GitHub-Api-Version", API_VERSION)
+            .header("Content-Type", upload.kind)
+            .header("Content-Length", length)
+            .body(ureq::SendBody::from_reader(&mut body))
+            .map_err(|e| offline(e.into()))?;
+        // It answers by itself. Whoever sends us elsewhere doesn't get the file.
+        let request = self.agent.configure_request(request).timeout_global(Some(VERY_LONG)).max_redirects(0);
+        let request = request.timeout_per_read(Some(STALLED)).timeout_per_write(Some(STALLED)).build();
+        let reply = self.agent.run(request);
+        if stopped.load(Ordering::Relaxed) {
+            return Err(ApiError::Canceled);
+        }
+        if reply.is_err() && upload.file.metadata().is_ok_and(|now| now.len() < length) {
+            return Err(ApiError::Unreadable(std::io::Error::other("it got shorter meanwhile")));
+        }
+        let mut reply = reply.map_err(offline)?;
+        let text = reply.body_mut().with_config().limit(1 << 20).read_to_string().map_err(offline)?;
+        Ok(Answer { status: reply.status().as_u16(), headers: reply.headers().clone(), body: text, elsewhere: false })
     }
 
     fn once(&self, ask: &Ask<'_>, token: &str) -> Result<Answer, ApiError> {
@@ -274,7 +389,8 @@ impl Direct {
                 let request = request.body(()).map_err(|e| offline(e.into()))?;
                 match patience {
                     Some(time) => {
-                        self.agent.run(self.agent.configure_request(request).timeout_global(Some(time)).build())
+                        let request = self.agent.configure_request(request).timeout_global(Some(time));
+                        self.agent.run(request.timeout_per_read(Some(STALLED)).build())
                     }
                     None => self.agent.run(request),
                 }
@@ -297,12 +413,38 @@ impl Way for Direct {
     }
 
     fn stream(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError> {
-        let ask = Ask { method: &Method::GET, path, accept: JSON, etag: None, body: None };
+        self.stream_as(path, JSON, LONG, each)
+    }
+
+    fn stream_file(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError> {
+        self.stream_as(path, BYTES, VERY_LONG, each)
+    }
+
+    fn upload(&self, upload: &Upload<'_>, progress: &Progress<'_>) -> Result<Answer, ApiError> {
+        let token = self.session.token()?;
+        let answer = self.upload_once(upload, progress, &token)?;
+        if answer.status == 401 {
+            let token = self.session.renew_if_still(&token)?;
+            return self.upload_once(upload, progress, &token);
+        }
+        Ok(answer)
+    }
+}
+
+impl Direct {
+    fn stream_as(
+        &self,
+        path: &str,
+        accept: &str,
+        patience: Duration,
+        each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+    ) -> Result<(), ApiError> {
+        let ask = Ask { method: &Method::GET, path, accept, etag: None, body: None };
         let mut token = self.session.token()?;
-        let mut reply = self.open(&ask, &token, Some(LONG))?;
+        let mut reply = self.open(&ask, &token, Some(patience))?;
         if reply.status() == 401 {
             token = self.session.renew_if_still(&token)?;
-            reply = self.open(&ask, &token, Some(LONG))?;
+            reply = self.open(&ask, &token, Some(patience))?;
         }
         let status = reply.status().as_u16();
         if !(200..300).contains(&status) {
@@ -395,6 +537,31 @@ impl Client {
             let _ = std::fs::remove_file(&part);
         }
         result
+    }
+
+    /// Saves a file of a release, or its code as an archive. Hears about it like `upload`.
+    pub fn download_file(
+        &self,
+        path: &str,
+        to: &mut dyn std::io::Write,
+        progress: &Progress<'_>,
+    ) -> Result<(), ApiError> {
+        let (mut got, mut stopped) = (0, false);
+        let result = self.way.stream_file(path, &mut |piece| {
+            to.write_all(piece)?;
+            got += piece.len() as u64;
+            stopped = !progress(got);
+            if stopped { Err(std::io::Error::other("canceled")) } else { Ok(()) }
+        });
+        if stopped { Err(ApiError::Canceled) } else { result }
+    }
+
+    /// Adds a file to a release and returns what GitHub says about it. The file isn't loaded into
+    /// memory. A file with the same name isn't replaced: GitHub refuses it.
+    pub fn upload(&self, upload: &Upload<'_>, progress: &Progress<'_>) -> Result<String, ApiError> {
+        self.check_writable()?;
+        let answer = self.way.upload(upload, progress)?;
+        if (200..300).contains(&answer.status) { Ok(answer.body) } else { Err(answer.refusal()) }
     }
 
     fn send(
@@ -523,7 +690,9 @@ fn classify(reply: &Answer) -> ApiError {
             let mut message = v["message"].as_str()?.to_string();
             // Validation errors keep the useful part in `errors`.
             for e in v["errors"].as_array().into_iter().flatten() {
-                if let Some(detail) = e["message"].as_str().or(e.as_str()) {
+                // Some have only a field and a code: `tag_name`, `already_exists`.
+                let code = || Some(format!("{} {}", e["field"].as_str()?, e["code"].as_str()?).replace('_', " "));
+                if let Some(detail) = e["message"].as_str().or(e.as_str()).map(String::from).or_else(code) {
                     message = format!("{message}: {detail}");
                 }
             }
@@ -549,6 +718,12 @@ fn classify(reply: &Answer) -> ApiError {
         404 | 410 => ApiError::NotFound,
         status => ApiError::Status { status, message },
     }
+}
+
+/// A value in the query of an address.
+fn encode(value: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
+    value.bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 fn next_link(header: &str) -> Option<String> {

@@ -7,6 +7,7 @@ mod action;
 pub mod actions;
 pub mod agents;
 pub mod attachments;
+pub mod automations;
 pub mod code;
 pub mod commit;
 pub mod editing;
@@ -19,8 +20,10 @@ mod pages;
 mod patch;
 pub mod profile;
 pub mod projects;
+pub mod releases;
 pub mod repos;
 pub mod suggest;
+pub mod transfers;
 pub mod wants;
 
 use std::{
@@ -62,6 +65,8 @@ pub struct Config {
     /// Where `gh` is, empty to look for it, and `None` if Oxel may not use it. The outbox starts
     /// with the engine, so this can't come later.
     pub gh: Option<String>,
+    /// Where downloads go.
+    pub downloads: PathBuf,
 }
 
 impl Config {
@@ -74,6 +79,7 @@ impl Config {
             read_only: false,
             poll_every: Duration::from_secs(60),
             gh: None,
+            downloads: std::env::home_dir().unwrap_or_default().join("Downloads"),
         }
     }
 }
@@ -167,6 +173,7 @@ struct State {
     outbox_version: u64,
     epochs: u64,
     images: images::Images,
+    transfers: transfers::Transfers,
     /// Folders of files that an open text field may still need.
     held: Vec<String>,
     stop: bool,
@@ -212,6 +219,9 @@ impl Engine {
         for _ in 0..FETCHERS {
             engine.spawn(|inner| inner.fetch_images());
         }
+        engine.inner.remember_uploads();
+        engine.spawn(|inner| inner.transfer(true));
+        engine.spawn(|inner| inner.transfer(false));
         let known: Vec<u64> = engine.inner.store.accounts().unwrap_or_default().iter().map(|a| a.id).collect();
         for account in &known {
             engine.open_account(*account);
@@ -272,8 +282,9 @@ impl Engine {
             live.stop = true;
         }
         state.wants.retain(|j| j.account != account);
+        state.transfers.forget(account);
         drop(state);
-        self.inner.wake.notify_all();
+        self.inner.transfers_changed();
         self.spawn(move |inner| {
             let result = inner.vault.delete(account).map_err(|e| e.to_string());
             let result = result.and_then(|()| inner.store.remove_account(account).map_err(|e| e.to_string()));

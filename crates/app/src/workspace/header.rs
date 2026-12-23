@@ -276,6 +276,7 @@ impl Workspace {
                 .child(octicon(icon, tint))
                 .child(text)
         });
+        let on_the_way = views::releases::on_the_way(cx);
         let update = hub(cx).read(cx).update().map(|version| {
             Button::new("update").small().icon(Octicon::Download).label(format!("Oxel {version} is out")).on_click(
                 cx.listener(|this, _, window, cx| {
@@ -338,6 +339,7 @@ impl Workspace {
             .child(self.crumbs(cx))
             .child(div().flex_1())
             .children(trouble)
+            .children(on_the_way)
             .children(update)
             .child(search)
             .child(div().flex_none().w(px(1.)).h(px(20.)).mx(px(4.)).bg(color(p.border_default)))

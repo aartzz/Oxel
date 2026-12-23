@@ -109,7 +109,7 @@ pub fn why(error: &str) -> String {
 }
 
 /// `not found` → `Not found.`
-fn sentence(error: &str) -> String {
+pub(crate) fn sentence(error: &str) -> String {
     // A command keeps its name.
     if error.starts_with("gh ") {
         return format!("{}.", error.trim_end_matches('.'));

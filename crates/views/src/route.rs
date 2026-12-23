@@ -95,6 +95,15 @@ pub enum Route {
     Branches(String),
     Tags(String),
     Releases(String),
+    Release {
+        repo: String,
+        tag: String,
+    },
+    /// The form for a release. Without a tag it makes a new one.
+    EditRelease {
+        repo: String,
+        tag: Option<String>,
+    },
     Compare {
         repo: String,
         range: String,
@@ -139,6 +148,13 @@ pub enum Route {
     /// Tasks of Copilot's agent, the user's or those in a repository.
     Agents {
         repo: Option<String>,
+    },
+    /// What starts Copilot by itself in a repository.
+    Automations(String),
+    NewAutomation(String),
+    Automation {
+        repo: String,
+        id: String,
     },
     AgentTask {
         /// Empty if nothing said which one.
@@ -422,6 +438,11 @@ impl Route {
             Self::Branches(repo) => format!("{at}/{repo}/branches"),
             Self::Tags(repo) => format!("{at}/{repo}/tags"),
             Self::Releases(repo) => format!("{at}/{repo}/releases"),
+            Self::Release { repo, tag } => format!("{at}/{repo}/releases/tag/{}", encode_path(tag)),
+            Self::EditRelease { repo, tag: None } => format!("{at}/{repo}/releases/new"),
+            Self::EditRelease { repo, tag: Some(tag) } => {
+                format!("{at}/{repo}/releases/edit/{}", encode_path(tag))
+            }
             Self::Compare { repo, range } => {
                 if range.is_empty() {
                     format!("{at}/{repo}/compare")
@@ -466,6 +487,9 @@ impl Route {
             Self::Agents { repo: Some(repo) } => format!("{at}/{repo}/agents"),
             Self::AgentTask { repo, id } if repo.is_empty() => format!("{at}/copilot/tasks/{id}"),
             Self::AgentTask { repo, id } => format!("{at}/{repo}/copilot/tasks/{id}"),
+            Self::Automations(repo) => format!("{at}/{repo}/agents/automations"),
+            Self::NewAutomation(repo) => format!("{at}/{repo}/agents/automations/new"),
+            Self::Automation { repo, id } => format!("{at}/{repo}/agents/automations/{id}"),
             Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
@@ -482,9 +506,13 @@ impl Route {
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
+            Self::Automations(repo) | Self::NewAutomation(repo) | Self::Automation { repo, .. } => {
+                (repo.clone(), Section::Agents)
+            }
             Self::Repo(repo) | Self::Forks(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
                 (repo.clone(), Section::Code)
             }
+            Self::Release { repo, .. } | Self::EditRelease { repo, .. } => (repo.clone(), Section::Code),
             Self::Code { repo, .. }
             | Self::Lines { repo, .. }
             | Self::Blame { repo, .. }
@@ -663,6 +691,11 @@ impl Route {
                 Some(Self::Run { repo: format!("{owner}/{repo}"), id: id.parse().ok()?, attempt, job })
             }
             [owner, repo, "agents"] => Some(Self::Agents { repo: Some(format!("{owner}/{repo}")) }),
+            [owner, repo, "agents", "automations"] => Some(Self::Automations(format!("{owner}/{repo}"))),
+            [owner, repo, "agents", "automations", "new"] => Some(Self::NewAutomation(format!("{owner}/{repo}"))),
+            [owner, repo, "agents", "automations", id] => {
+                Some(Self::Automation { repo: format!("{owner}/{repo}"), id: decode_name(id) })
+            }
             [owner, repo, "copilot", "tasks", id] => {
                 Some(Self::AgentTask { repo: format!("{owner}/{repo}"), id: decode_name(id) })
             }
@@ -672,6 +705,13 @@ impl Route {
             }
             [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
             [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
+            [owner, repo, "releases", "new"] => Some(Self::EditRelease { repo: format!("{owner}/{repo}"), tag: None }),
+            [owner, repo, "releases", "tag", ref rest @ ..] if !rest.is_empty() => {
+                Some(Self::Release { repo: format!("{owner}/{repo}"), tag: decode_name(&rest.join("/")) })
+            }
+            [owner, repo, "releases", "edit", ref rest @ ..] if !rest.is_empty() => {
+                Some(Self::EditRelease { repo: format!("{owner}/{repo}"), tag: Some(decode_name(&rest.join("/"))) })
+            }
             [owner, repo, "releases", ..] => Some(Self::Releases(format!("{owner}/{repo}"))),
             [owner, repo, "compare"] if expand => {
                 Some(Self::NewPull { repo: format!("{owner}/{repo}"), range: String::new() })
@@ -706,13 +746,14 @@ impl Route {
             Self::DeleteFile { .. } => Octicon::Trash,
             Self::Commits { .. } | Self::Commit { .. } => Octicon::GitCommit,
             Self::Branches(_) => Octicon::GitBranch,
-            Self::Tags(_) | Self::Releases(_) => Octicon::Tag,
+            Self::Tags(_) | Self::Releases(_) | Self::Release { .. } | Self::EditRelease { .. } => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
             Self::CodeSearch { .. } => Octicon::Search,
             Self::Actions { .. } | Self::Run { .. } => Octicon::Play,
             Self::Projects { .. } => Octicon::Table,
             Self::Project { .. } => Octicon::Project,
             Self::Agents { .. } | Self::AgentTask { .. } => Octicon::Agent,
+            Self::Automations(_) | Self::NewAutomation(_) | Self::Automation { .. } => Octicon::Zap,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings => Octicon::Gear,
@@ -773,6 +814,9 @@ impl Route {
             Self::Branches(repo) => format!("Branches · {}", short_repo(repo)),
             Self::Tags(repo) => format!("Tags · {}", short_repo(repo)),
             Self::Releases(repo) => format!("Releases · {}", short_repo(repo)),
+            Self::Release { repo, tag } => format!("{tag} · {}", short_repo(repo)),
+            Self::EditRelease { repo, tag: None } => format!("New release · {}", short_repo(repo)),
+            Self::EditRelease { repo, tag: Some(tag) } => format!("Edit {tag} · {}", short_repo(repo)),
             Self::Compare { repo, .. } => format!("Compare · {}", short_repo(repo)),
             Self::CodeSearch { query, .. } => {
                 if query.is_empty() {
@@ -789,6 +833,9 @@ impl Route {
             Self::Agents { repo: Some(repo) } => format!("Agents · {}", short_repo(repo)),
             Self::AgentTask { repo, .. } if repo.is_empty() => "Task".into(),
             Self::AgentTask { repo, .. } => format!("Task · {}", short_repo(repo)),
+            Self::Automations(repo) => format!("Automations · {}", short_repo(repo)),
+            Self::NewAutomation(repo) => format!("New automation · {}", short_repo(repo)),
+            Self::Automation { repo, .. } => format!("Automation · {}", short_repo(repo)),
             Self::Clones => "Local repositories".into(),
             Self::Local { path } => path
                 .file_name()
@@ -851,6 +898,10 @@ mod tests {
             Route::Branches(repo()),
             Route::Tags(repo()),
             Route::Releases(repo()),
+            Route::Release { repo: repo(), tag: "v1.0.0".into() },
+            Route::Release { repo: repo(), tag: "cli/v1.0 50%".into() },
+            Route::EditRelease { repo: repo(), tag: None },
+            Route::EditRelease { repo: repo(), tag: Some("cli/v1".into()) },
             Route::Compare { repo: repo(), range: "main...feat/x".into() },
             Route::Actions { repo: repo(), workflow: String::new(), query: String::new() },
             Route::Actions { repo: repo(), workflow: "ci.yml".into(), query: "branch:feat/x is:failure".into() },
@@ -871,6 +922,9 @@ mod tests {
             Route::Agents { repo: Some(repo()) },
             Route::AgentTask { repo: repo(), id: "5f0c-41d2".into() },
             Route::AgentTask { repo: String::new(), id: "5f0c-41d2".into() },
+            Route::Automations(repo()),
+            Route::NewAutomation(repo()),
+            Route::Automation { repo: repo(), id: "a017e-11aa".into() },
         ] {
             assert_eq!(Route::from_url(&route.url()), Some(route));
         }
@@ -891,6 +945,7 @@ mod tests {
         assert_eq!(at(Route::Issues(MY_ISSUES.into())), None);
         assert_eq!(at(Route::Agents { repo: Some(rocket()) }), Some((rocket(), Section::Agents)));
         assert_eq!(at(Route::Agents { repo: None }), None);
+        assert_eq!(at(Route::NewAutomation(rocket())), Some((rocket(), Section::Agents)));
         assert_eq!(at(Route::Issues("repo:a/b repo:c/d".into())), None);
         assert_eq!(at(Route::profile("acme")), None);
     }

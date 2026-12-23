@@ -24,7 +24,7 @@ use ui::{
 };
 
 use super::{
-    Leave, Next, OpenTask, Previous, Refresh, STATES, Start, known_without, later, look, model_name, none_key,
+    Leave, MODELS, Next, OpenTask, Previous, Refresh, STATES, Start, known_without, later, look, model_name, none_key,
     pull_chip,
 };
 use crate::{
@@ -35,17 +35,6 @@ use crate::{
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     refused,
 };
-
-/// The models GitHub documents for tasks.
-const MODELS: [&str; 7] = [
-    "claude-sonnet-4.6",
-    "claude-opus-4.6",
-    "claude-sonnet-4.5",
-    "claude-opus-4.5",
-    "gpt-5.4",
-    "gpt-5.3-codex",
-    "gpt-5.2-codex",
-];
 
 const HEAD_HEIGHT: f32 = 49.;
 
@@ -761,7 +750,17 @@ impl Render for AgentsPage {
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .child(heading("Agents").flex_none())
+                .child(hstack(8.).flex_none().child(heading("Agents")).child(div().flex_1()).children(
+                    self.repo.clone().map(|repo| {
+                        let (account, to) = (self.account, Route::Automations(repo));
+                        Button::new("to-automations").icon(Octicon::Zap).label("Automations").on_click(
+                            move |_, _, cx| {
+                                let to = to.clone();
+                                hub(cx).clone().update(cx, |h, cx| h.open(account, to, false, cx));
+                            },
+                        )
+                    }),
+                ))
                 .child(self.form(cx))
                 .children(refused::banners(&self.refused, cx))
                 .child(list_box(HEAD_HEIGHT + height, p).child(self.filters(cx)).child(body))
