@@ -109,7 +109,7 @@ fn is_svg(bytes: &[u8]) -> bool {
 }
 
 /// Turns an SVG into a PNG. GPUI can draw SVG too, but loads every font on the Mac for it.
-fn draw(svg: &[u8]) -> Option<Vec<u8>> {
+pub fn draw(svg: &[u8]) -> Option<Vec<u8>> {
     use resvg::{tiny_skia, usvg};
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     let fontdb = FONTS.get_or_init(|| {

@@ -86,7 +86,8 @@ fn files_at(st: &DemoState, sha: &str) -> Files {
     }
     let file = |(path, text): (&String, &String)| {
         let mode = if PROGRAMS.contains(&path.as_str()) { "100755" } else { "100644" };
-        (path.clone(), File { bytes: text.clone().into_bytes(), mode: mode.into() })
+        let bytes = super::samples::bytes(path).map_or_else(|| text.clone().into_bytes(), <[u8]>::to_vec);
+        (path.clone(), File { bytes, mode: mode.into() })
     };
     st.code.files.iter().map(file).collect()
 }

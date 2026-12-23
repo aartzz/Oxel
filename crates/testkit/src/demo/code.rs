@@ -114,6 +114,7 @@ pub fn is_commit(code: &DemoCode, sha: &str) -> bool {
 
 pub fn build_code() -> DemoCode {
     let mut files = BTreeMap::new();
+    super::samples::add(&mut files);
     files.insert(".github/workflows/ci.yml".into(), super::actions::CI.into());
     files.insert(".github/workflows/release.yml".into(), super::actions::RELEASE.into());
 
@@ -572,7 +573,7 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                     "mode": if super::files::PROGRAMS.contains(&&**path) { "100755" } else { "100644" },
                     "type": "blob",
                     "sha": SHA_HEAD,
-                    "size": content.len(),
+                    "size": super::samples::bytes(path).map_or(content.len(), <[u8]>::len),
                 }));
             }
             for dir in dirs {
@@ -587,6 +588,18 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
         }
         ["repos", "acme", "rocket", "contents", rest @ ..] => {
             let path = rest.iter().map(|s| super::pct_decode_lossy(s)).collect::<Vec<_>>().join("/");
+            if let Some(bytes) = super::samples::bytes(&path) {
+                if want_raw {
+                    return Some((200, Value::String(String::from_utf8_lossy(bytes).into_owned())));
+                }
+                return Some((
+                    200,
+                    json!({
+                        "name": path.rsplit('/').next(), "path": path, "sha": SHA_HEAD, "size": bytes.len(),
+                        "type": "file", "encoding": "base64", "content": BASE64_STANDARD.encode(bytes),
+                    }),
+                ));
+            }
             if let Some(body) = code.files.get(&path) {
                 if want_raw {
                     return Some((200, Value::String(body.clone())));
@@ -594,6 +607,8 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                 if want_html {
                     let html = if path == "docs/architecture.md" {
                         "<h1>Guidance Architecture</h1><p>Overview of control loops and update rates.</p><table><thead><tr><th>Subsystem</th><th>Rate</th><th>Owner</th></tr></thead><tbody><tr><td>Gimbal PID</td><td>200 Hz</td><td>mona-dev</td></tr><tr><td>Telemetry</td><td>50 Hz</td><td>ada</td></tr><tr><td>Propulsion</td><td>100 Hz</td><td>priya-ops</td></tr></tbody></table><div class=\"highlight highlight-source-rust\"><pre><span class=\"pl-k\">let</span> angle = clamp_angle(pid.step(<span class=\"pl-c1\">0.0</span>, pitch, <span class=\"pl-c1\">0.005</span>));</pre></div>".to_string()
+                    } else if path == "samples/checklist.rst" {
+                        super::samples::CHECKLIST_HTML.to_string()
                     } else {
                         format!("<pre>{}</pre>", super::escape_html(body))
                     };

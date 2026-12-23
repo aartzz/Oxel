@@ -48,7 +48,7 @@ use store::{Change, Store};
 
 pub use action::{Action, Created, Edit, LineComment, Remark, Suggestion, Verdict, Watching};
 pub use gh::GhInfo;
-pub use images::Picture;
+pub use images::{Picture, draw as draw_svg};
 pub use pages::{PageState, Priority, Want};
 
 pub struct Config {

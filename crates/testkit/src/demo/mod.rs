@@ -9,6 +9,7 @@ mod profile;
 mod projects;
 mod releases;
 mod repos;
+mod samples;
 mod spaces;
 mod walled;
 
