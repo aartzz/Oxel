@@ -6,6 +6,7 @@
 mod action;
 pub mod actions;
 pub mod code;
+pub mod commit;
 pub mod editing;
 mod images;
 mod inbox;

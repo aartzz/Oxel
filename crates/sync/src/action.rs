@@ -20,6 +20,7 @@ use store::{OutboxEntry, OutboxState, Store};
 use crate::{
     Engine, Inner, Want,
     actions::RunChange,
+    commit::Commit,
     editing,
     patch::Pages,
     profile,
@@ -104,6 +105,8 @@ pub enum Action {
         draft: bool,
         reviewers: Vec<String>,
     },
+    /// Changes files on a branch, without a clone.
+    Commit(Box<Commit>),
     CreateRepo(NewRepo),
     Fork(NewFork),
     /// Brings a branch of a fork up to date with `upstream`.
@@ -785,6 +788,8 @@ impl Action {
                     }
                 }
             }),
+            // What it changes is fetched again: only GitHub knows the new names of things.
+            Self::Commit(_) => Ok(()),
             Self::CreateRepo(new) => new.apply(pages),
             Self::Fork(new) => new.apply(pages),
             Self::SyncFork { repo, upstream, branch } => repos::show_synced(pages, repo, upstream, branch),
@@ -809,6 +814,7 @@ impl Action {
             | Self::Follow { .. }
             | Self::CreateIssue { .. }
             | Self::CreatePull { .. }
+            | Self::Commit(_)
             | Self::CreateRepo(_)
             | Self::Fork(_)
             | Self::SyncFork { .. } => Ok(()),
@@ -848,6 +854,7 @@ impl Action {
                 let method = if *on { Method::PUT } else { Method::DELETE };
                 client.write(method, &format!("/user/following/{login}"), None).map(|_| None)
             }
+            Self::Commit(commit) => commit.send(client),
             Self::CreateRepo(new) => new.send(client),
             Self::Fork(new) => new.send(client),
             Self::SyncFork { repo, branch, .. } => repos::sync_fork(client, repo, branch).map(|()| None),
@@ -898,6 +905,7 @@ impl Action {
             Self::Run { repo, change } => change.touches(repo),
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
+            Self::Commit(commit) => commit.touches(),
             Self::CreateRepo(_) => vec![profile::my_repos()],
             Self::Fork(new) => vec![profile::my_repos(), repos::my_forks(), profile::repo_head(&new.from)],
             Self::SyncFork { repo, upstream, branch } => repos::touched_by_sync(repo, upstream, branch),
@@ -925,6 +933,7 @@ impl Action {
             Self::Edit { edit: Edit::Comment { .. } | Edit::Reply { .. } | Edit::Review { .. } | Edit::Suggest(_), .. }
                 | Self::CreateIssue { .. }
                 | Self::CreatePull { .. }
+                | Self::Commit(_)
                 | Self::CreateRepo(_)
                 | Self::Fork(_)
         )
@@ -1189,6 +1198,7 @@ impl Inner {
                 }
                 Some(Created { number: found.number, repo: repo.clone(), is_pr: true })
             }
+            Action::Commit(commit) => commit.recover(client, since),
             Action::CreateRepo(new) => new.recover(client, since),
             Action::Fork(new) => new.recover(client, since),
             _ => None,
