@@ -317,6 +317,9 @@ fn send_file(stream: &mut TcpStream, at: &str, state: &Mutex<State>) {
 fn asset(request: &Request, state: &Mutex<State>) -> Option<(u16, Headers, Vec<u8>)> {
     const AT: &str = "/user-attachments/assets/";
     let mut st = state.lock().unwrap();
+    if let Some(zip) = st.on_any.as_ref().and_then(|_| demo::artifacts::zip(&request.path)) {
+        return Some((200, Vec::new(), zip));
+    }
     if let Some(name) = request.path.strip_prefix("/upload?name=").filter(|_| request.method == "POST") {
         st.assets.push((name.into(), request.body.clone()));
         return Some((200, Vec::new(), format!("{}{AT}{}/{name}", st.base_url, st.assets.len()).into_bytes()));

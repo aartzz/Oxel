@@ -1,11 +1,19 @@
 //! GitHub Actions: the list of runs, a run with its jobs, and their logs.
 
+mod artifact;
+mod caches;
+mod compare_runs;
+mod earlier;
+mod failures;
 mod filter;
+mod graph;
 mod log;
 mod log_view;
 mod run;
 mod runs;
+mod starters;
 mod tries;
+mod watched;
 
 use std::time::Duration;
 
@@ -16,8 +24,13 @@ use ui::{Octicon, Palette, time};
 
 use crate::refused;
 
+pub use artifact::ArtifactPage;
+pub use caches::CachesPage;
+pub use compare_runs::CompareRunsPage;
 pub use run::RunPage;
 pub use runs::ActionsPage;
+pub use starters::StartersPage;
+pub use watched::{WatchedRun, watch as watch_run, watched as watched_runs};
 
 gpui_kit::actions!(actions, [Next, Previous, OpenRun, Find, Leave, Refresh]);
 
@@ -93,9 +106,11 @@ fn refused(
 
 fn what_failed(change: &RunChange) -> &'static str {
     match change {
-        RunChange::Rerun { .. } | RunChange::RerunJob { .. } => "Not run again",
+        RunChange::Rerun { .. } | RunChange::RerunJob { .. } | RunChange::RerequestCheck { .. } => "Not run again",
         RunChange::Cancel { .. } => "Not cancelled",
         RunChange::Approve { .. } | RunChange::Review { .. } => "Review not sent",
+        RunChange::DeleteRun { .. } => "Run not deleted",
+        RunChange::DeleteCache { .. } => "Cache not deleted",
         RunChange::DeleteArtifact { .. } => "Artifact not deleted",
         RunChange::Start { .. } => "Workflow not started",
         RunChange::Enable { on: true, .. } => "Workflow not enabled",

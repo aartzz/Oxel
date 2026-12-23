@@ -56,7 +56,12 @@ pub fn on_the_way(cx: &App) -> Option<impl IntoElement + use<>> {
     let far = percent.map_or_else(|| format_bytes(done), |percent| format!("{percent}%"));
     let icon = if first.is_upload() { Octicon::Upload } else { Octicon::Download };
     let label = if open.len() == 1 { far } else { format!("{} files, {far}", open.len()) };
-    let (account, route) = (first.account, Route::Release { repo: first.repo.clone(), tag: first.tag.clone() });
+    let repo = first.repo.clone();
+    let route = match first.tag.strip_prefix("run:").and_then(|id| id.parse().ok()) {
+        Some(id) => Route::Run { repo, id, attempt: None, job: None },
+        None => Route::Release { repo, tag: first.tag.clone() },
+    };
+    let account = first.account;
     let button = Button::new("on-the-way").small().icon(icon).label(label).tooltip(first.name.clone());
     Some(button.on_click(move |_, _, cx| {
         let route = route.clone();
@@ -81,7 +86,7 @@ fn again_button(id: u64, label: &'static str, replace: bool) -> Button {
 }
 
 /// What a download has to say, at the right of its row.
-fn download_state(transfer: &Transfer, cx: &App) -> Div {
+pub(crate) fn download_state(transfer: &Transfer, cx: &App) -> Div {
     let p = cx.palette();
     let (id, row) = (transfer.id, hstack(8.).flex_none());
     match &transfer.stage {
@@ -100,14 +105,14 @@ fn download_state(transfer: &Transfer, cx: &App) -> Div {
 }
 
 /// Why a file didn't make it, below its row: next to the name, a long reason would hide it.
-fn trouble(transfer: &Transfer, cx: &App) -> Option<Div> {
+pub(crate) fn trouble(transfer: &Transfer, cx: &App) -> Option<Div> {
     let Stage::Failed { why, .. } = &transfer.stage else { return None };
     let line = div().px(px(16.)).pb(px(8.)).text_size(px(12.)).text_color(color(cx.palette().fg_danger));
     Some(line.child(crate::refused::sentence(why)))
 }
 
 /// Where a downloaded file came from, below its row.
-fn origin(account: u64, transfer: &Transfer, cx: &App) -> Option<Div> {
+pub(crate) fn origin(account: u64, transfer: &Transfer, cx: &App) -> Option<Div> {
     let p = cx.palette();
     let line = hstack(8.).px(px(16.)).pb(px(8.)).text_size(px(12.));
     Some(match transfer.origin.as_ref()? {

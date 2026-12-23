@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
+flate2 = "1.1"
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 # With all kinds of diagrams it would add 30 MB to the program, with these less than 15.
@@ -29,3 +30,4 @@ ratex-parser = "0.1.16"
 ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
 ratex-types = "0.1.16"
 serde_json.workspace = true
+roxmltree = "0.21"

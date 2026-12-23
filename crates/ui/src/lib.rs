@@ -2,6 +2,7 @@
 
 mod assets;
 mod button;
+mod completions;
 mod highlight;
 pub mod icons;
 mod images;
@@ -13,6 +14,7 @@ pub mod video;
 
 pub use assets::{Assets, badge, emblem, emblem_on, menu_item, octicon};
 pub use button::{Button, Small};
+pub use completions::{EditorCompletion, set_editor_completions};
 pub use gpui_kit::{
     base::TestSupportExt,
     component::{
@@ -20,7 +22,7 @@ pub use gpui_kit::{
         button::{ButtonVariant, ButtonVariants},
         checkbox::Checkbox,
         command::{Command, CommandGroup, CommandItem, CommandState},
-        input::{Editor, EditorState, Input, InputEvent, InputState, TabSize, Textarea, TextareaState},
+        input::{Editor, EditorState, Input, InputEvent, InputState, Position, TabSize, Textarea, TextareaState},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
         notification::Notification,
         radio::Radio,

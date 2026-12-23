@@ -203,6 +203,43 @@ pub struct Artifacts {
     pub artifacts: Vec<Artifact>,
 }
 
+/// Files a workflow keeps for its next run.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cache {
+    #[serde(deserialize_with = "null_default")]
+    pub id: u64,
+    /// `refs/heads/main` or `refs/pull/42/merge`.
+    #[serde(rename = "ref", deserialize_with = "null_default")]
+    pub reference: String,
+    #[serde(deserialize_with = "null_default")]
+    pub key: String,
+    #[serde(deserialize_with = "null_default")]
+    pub last_accessed_at: String,
+    #[serde(deserialize_with = "null_default")]
+    pub created_at: String,
+    #[serde(deserialize_with = "null_default")]
+    pub size_in_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Caches {
+    #[serde(deserialize_with = "null_default")]
+    pub total_count: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub actions_caches: Vec<Cache>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CacheUsage {
+    #[serde(deserialize_with = "null_default")]
+    pub active_caches_size_in_bytes: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub active_caches_count: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Environment {
@@ -248,6 +285,42 @@ pub struct Reviewer {
 pub struct ReviewerName {
     pub login: Option<String>,
     pub name: Option<String>,
+}
+
+/// Concurrency groups a workflow run belongs to, and who holds them.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConcurrencyGroups {
+    #[serde(deserialize_with = "null_default")]
+    pub total_count: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub concurrency_groups: Vec<ConcurrencyGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConcurrencyGroup {
+    #[serde(alias = "name", deserialize_with = "null_default")]
+    pub group_name: String,
+    #[serde(alias = "url")]
+    pub group_url: Option<String>,
+    #[serde(alias = "members", deserialize_with = "null_default")]
+    pub group_members: Vec<ConcurrencyMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConcurrencyMember {
+    #[serde(alias = "id")]
+    pub run_id: Option<u64>,
+    pub run_number: Option<u64>,
+    pub run_name: Option<String>,
+    pub job_id: Option<u64>,
+    pub job_name: Option<String>,
+    /// `in_progress` or `pending`.
+    #[serde(deserialize_with = "null_default")]
+    pub status: String,
+    pub position: Option<u64>,
 }
 
 /// One field of the "Run workflow" form.
@@ -346,6 +419,50 @@ mod tests {
         assert_eq!((find("dry").kind.clone(), &*find("dry").default), (InputKind::Switch, "false"));
         assert_eq!((find("count").kind.clone(), &*find("count").default), (InputKind::Number, "3"));
         assert_eq!(find("note").kind, InputKind::Text);
+    }
+
+    #[test]
+    fn reads_concurrency_groups_with_holes() {
+        let full: ConcurrencyGroups = serde_json::from_value(json!({
+            "total_count": 1,
+            "concurrency_groups": [{
+                "group_name": "deploy-production",
+                "group_members": [
+                    { "run_id": 9002, "run_number": 41, "status": "in_progress", "position": 0 },
+                    { "run_id": 9005, "status": "pending", "position": 1 }
+                ]
+            }]
+        }))
+        .unwrap();
+        assert_eq!(full.total_count, 1);
+        assert_eq!(full.concurrency_groups[0].group_name, "deploy-production");
+        assert_eq!(full.concurrency_groups[0].group_members[0].run_id, Some(9002));
+        assert_eq!(full.concurrency_groups[0].group_members[0].run_number, Some(41));
+        assert_eq!(full.concurrency_groups[0].group_members[1].run_number, None);
+
+        let sparse: ConcurrencyGroups = serde_json::from_value(json!({
+            "total_count": null,
+            "concurrency_groups": [{ "name": "ci", "members": null }]
+        }))
+        .unwrap();
+        assert_eq!(sparse.concurrency_groups[0].group_name, "ci");
+        assert!(sparse.concurrency_groups[0].group_members.is_empty());
+
+        let empty: ConcurrencyGroups = serde_json::from_value(json!({})).unwrap();
+        assert!(empty.concurrency_groups.is_empty());
+
+        let single: ConcurrencyGroup = serde_json::from_value(json!({
+            "group_name": "deploy/prod west",
+            "group_members": [
+                { "run_id": 9002, "run_name": "Release", "status": "in_progress", "position": 0 },
+                { "run_id": 9005, "status": "pending", "position": 1 }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(single.group_name, "deploy/prod west");
+        assert_eq!(single.group_members.len(), 2);
+        assert_eq!(single.group_members[0].run_id, Some(9002));
+        assert_eq!(single.group_members[0].run_number, None);
     }
 
     #[test]

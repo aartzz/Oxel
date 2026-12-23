@@ -417,7 +417,9 @@ impl Way for Direct {
     }
 
     fn stream_file(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError> {
-        self.stream_as(path, BYTES, VERY_LONG, each)
+        // An artifact is asked for as JSON and answered with an address, unlike a release's file.
+        let accept = if path.contains("/actions/artifacts/") { JSON } else { BYTES };
+        self.stream_as(path, accept, VERY_LONG, each)
     }
 
     fn upload(&self, upload: &Upload<'_>, progress: &Progress<'_>) -> Result<Answer, ApiError> {

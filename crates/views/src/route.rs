@@ -134,6 +134,22 @@ pub enum Route {
         attempt: Option<u64>,
         job: Option<u64>,
     },
+    /// What a repository's workflows keep between runs.
+    Caches(String),
+    /// Starter workflows to add a new workflow file.
+    NewWorkflow(String),
+    /// Two runs of a workflow, side by side.
+    CompareRuns {
+        repo: String,
+        before: u64,
+        after: u64,
+    },
+    /// Inside an artifact of a run.
+    Artifact {
+        repo: String,
+        run: u64,
+        id: u64,
+    },
     Projects {
         repo: String,
         closed: bool,
@@ -508,6 +524,10 @@ impl Route {
             Self::Run { repo, id, job: Some(job), .. } => format!("{at}/{repo}/actions/runs/{id}/job/{job}"),
             Self::Run { repo, id, attempt: Some(n), .. } => format!("{at}/{repo}/actions/runs/{id}/attempts/{n}"),
             Self::Run { repo, id, .. } => format!("{at}/{repo}/actions/runs/{id}"),
+            Self::Caches(repo) => format!("{at}/{repo}/actions/caches"),
+            Self::NewWorkflow(repo) => format!("{at}/{repo}/actions/new"),
+            Self::CompareRuns { repo, before, after } => format!("{at}/{repo}/actions/runs/{after}?compare={before}"),
+            Self::Artifact { repo, run, id } => format!("{at}/{repo}/actions/runs/{run}/artifacts/{id}"),
             Self::Projects { repo, closed, words } => {
                 let words = words.trim();
                 if !closed && words.is_empty() {
@@ -562,7 +582,12 @@ impl Route {
             Self::Issue { repo, .. } | Self::NewIssue(repo) => (repo.clone(), Section::Issues),
             Self::Pulls(query) => (single_repo(query)?, Section::Pulls),
             Self::Issues(query) => (single_repo(query)?, Section::Issues),
-            Self::Actions { repo, .. } | Self::Run { repo, .. } => (repo.clone(), Section::Actions),
+            Self::Actions { repo, .. }
+            | Self::Run { repo, .. }
+            | Self::Caches(repo)
+            | Self::NewWorkflow(repo)
+            | Self::CompareRuns { repo, .. }
+            | Self::Artifact { repo, .. } => (repo.clone(), Section::Actions),
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
@@ -670,6 +695,7 @@ impl Route {
         let q = param("q");
         let kind_param = param("type");
         let expand = param("expand").as_deref() == Some("1");
+        let compare_run = param("compare").and_then(|v| v.parse::<u64>().ok());
         let parts: Vec<_> = path.split('/').filter(|p| !p.is_empty()).collect();
         match parts[..] {
             [] | ["dashboard"] => Some(Self::Home),
@@ -784,6 +810,16 @@ impl Route {
                 workflow: decode_name(file),
                 query: param("query").unwrap_or_default(),
             }),
+            [owner, repo, "actions", "caches"] => Some(Self::Caches(format!("{owner}/{repo}"))),
+            [owner, repo, "actions", "new"] => Some(Self::NewWorkflow(format!("{owner}/{repo}"))),
+            [owner, repo, "actions", "runs", run, "artifacts", id] => {
+                Some(Self::Artifact { repo: format!("{owner}/{repo}"), run: run.parse().ok()?, id: id.parse().ok()? })
+            }
+            [owner, repo, "actions", "runs", after] if compare_run.is_some() => Some(Self::CompareRuns {
+                repo: format!("{owner}/{repo}"),
+                before: compare_run?,
+                after: after.parse().ok()?,
+            }),
             [owner, repo, "actions", "runs", id, ref rest @ ..] => {
                 let (attempt, job) = match rest {
                     ["job", job, ..] => (None, Some(job.parse().ok()?)),
@@ -851,7 +887,10 @@ impl Route {
             Self::Tags(_) | Self::Releases(_) | Self::Release { .. } | Self::EditRelease { .. } => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
             Self::CodeSearch { .. } => Octicon::Search,
-            Self::Actions { .. } | Self::Run { .. } => Octicon::Play,
+            Self::Actions { .. } | Self::Run { .. } | Self::NewWorkflow(_) => Octicon::Play,
+            Self::Artifact { .. } => Octicon::Package,
+            Self::Caches(_) => Octicon::Cache,
+            Self::CompareRuns { .. } => Octicon::GitCompare,
             Self::Projects { .. } => Octicon::Table,
             Self::Project { .. } | Self::ProjectFields { .. } => Octicon::Project,
             Self::Agents { .. } | Self::AgentTask { .. } => Octicon::Agent,
@@ -930,6 +969,10 @@ impl Route {
                 }
             }
             Self::Actions { repo, .. } => format!("Actions · {}", short_repo(repo)),
+            Self::Caches(repo) => format!("Caches · {}", short_repo(repo)),
+            Self::NewWorkflow(repo) => format!("New workflow · {}", short_repo(repo)),
+            Self::CompareRuns { repo, .. } => format!("Compare runs · {}", short_repo(repo)),
+            Self::Artifact { repo, .. } => format!("Artifact · {}", short_repo(repo)),
             Self::Run { repo, id, .. } => format!("Run {id} · {}", short_repo(repo)),
             Self::Projects { repo, .. } => format!("Projects · {}", short_repo(repo)),
             Self::Project { owner, number, .. } => format!("{owner}/#{number}"),
@@ -1022,6 +1065,10 @@ mod tests {
             Route::Run { repo: repo(), id: 7, attempt: None, job: None },
             Route::Run { repo: repo(), id: 7, attempt: Some(2), job: None },
             Route::Run { repo: repo(), id: 7, attempt: None, job: Some(9) },
+            Route::Caches(repo()),
+            Route::NewWorkflow(repo()),
+            Route::CompareRuns { repo: repo(), before: 6, after: 7 },
+            Route::Artifact { repo: repo(), run: 7, id: 12 },
             Route::CodeSearch { repo: None, query: "fn main".into() },
             Route::CodeSearch { repo: Some(repo()), query: "Vec<u8>".into() },
             Route::Projects { repo: repo(), closed: false, words: String::new() },

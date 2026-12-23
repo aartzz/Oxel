@@ -18,13 +18,13 @@ use store::Change;
 use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, AgentsPage, AnyPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, ClonesPage, CodePage,
-    CodeSearchPage, CommitPage, CommitsPage, ComparePage, DeletePage, EditPage, EditReleasePage, ForksPage, GistForm,
-    GistPage, GistsPage, HomePage, How, ImportPage, InboxView, LocalPage, NewAutomationPage, NewIssuePage, NewPullPage,
-    NewRepoPage, NewSpacePage, Open, Page, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage,
-    PublishPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage,
-    SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, TagsPage, TaskPage, ThreadPage, UploadPage, hub,
-    new_gist_with, page_nav,
+    ActionsPage, AgentsPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage,
+    CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage,
+    DeletePage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How, ImportPage,
+    InboxView, LocalPage, NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, Place,
+    ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage,
+    SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
+    SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -588,6 +588,16 @@ impl Workspace {
             }
             Route::Run { repo, id, attempt, job } => {
                 wrap(cx.new(|cx| RunPage::new(place.account, repo.clone(), *id, *attempt, *job, window, cx)), cx)
+            }
+            Route::Caches(repo) => wrap(cx.new(|cx| CachesPage::new(place.account, repo.clone(), window, cx)), cx),
+            Route::NewWorkflow(repo) => {
+                wrap(cx.new(|cx| StartersPage::new(place.account, repo.clone(), window, cx)), cx)
+            }
+            Route::CompareRuns { repo, before, after } => {
+                wrap(cx.new(|cx| CompareRunsPage::new(place.account, repo.clone(), *before, *after, cx)), cx)
+            }
+            Route::Artifact { repo, run, id } => {
+                wrap(cx.new(|cx| ArtifactPage::new(place.account, repo.clone(), *run, *id, cx)), cx)
             }
             Route::Projects { repo, closed, words } => {
                 let (repo, closed, words) = (repo.clone(), *closed, words.clone());

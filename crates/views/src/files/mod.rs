@@ -23,7 +23,7 @@ use crate::{
 use commit::{CommitEvent, CommitForm, Landed, Plan};
 
 pub use delete::DeletePage;
-pub use edit::EditPage;
+pub use edit::{EditPage, new_file_with};
 pub use upload::UploadPage;
 
 gpui_kit::actions!(files, [CommitChanges]);

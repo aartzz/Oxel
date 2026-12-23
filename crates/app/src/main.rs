@@ -4,6 +4,7 @@ mod alerts;
 mod frame;
 mod keys;
 mod palette;
+mod run_alerts;
 mod summon;
 mod workspace;
 
@@ -169,6 +170,7 @@ fn main() {
         .detach();
         keys::set_menus(cx);
         workspace::open(cx).detach_and_log_err(cx);
+        run_alerts::watch(cx);
         alerts::watch(cx, |place, cx| {
             workspace::come_back(cx, move |_, cx| {
                 hub(cx).clone().update(cx, |hub, cx| hub.open(place.account, place.route, false, cx));

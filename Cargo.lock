@@ -2437,6 +2437,7 @@ version = "0.1.0"
 dependencies = [
  "security-framework",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -7889,6 +7890,7 @@ name = "render"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "html5ever 0.27.0",
  "markup5ever_rcdom",
  "merman",
@@ -7897,6 +7899,7 @@ dependencies = [
  "ratex-parser",
  "ratex-svg",
  "ratex-types",
+ "roxmltree",
  "serde_json",
 ]
 
@@ -8881,6 +8884,7 @@ dependencies = [
  "github",
  "image",
  "imagesize",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",
@@ -9050,6 +9054,7 @@ name = "testkit"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "pulldown-cmark",
  "serde_json",
  "sha2",
@@ -9846,6 +9851,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "libc",
+ "lsp-types",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",

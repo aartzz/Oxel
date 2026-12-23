@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use github::actions::Artifact;
 use github::{
     ApiError, Client, Method,
     code::{Release, ReleaseAsset},
@@ -188,6 +189,18 @@ impl Wanted {
         }
     }
 
+    /// An artifact of a workflow run, as a zip. No tag has a colon, so `run:` tells it apart.
+    pub fn artifact(repo: &str, run: u64, artifact: &Artifact) -> Self {
+        Self {
+            repo: repo.into(),
+            tag: format!("run:{run}"),
+            name: format!("{}.zip", artifact.name),
+            size: artifact.size_in_bytes,
+            path: format!("/repos/{repo}/actions/artifacts/{}/zip", artifact.id),
+            digest: None,
+        }
+    }
+
     /// The code at a tag, as a zip or a tar.
     pub fn code(repo: &str, tag: &str, zip: bool) -> Self {
         let (kind, end) = if zip { ("zipball", "zip") } else { ("tarball", "tar.gz") };
@@ -272,6 +285,33 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What stays free on the disk after a download.
+const SPARE: u64 = 500 << 20;
+
+/// How much room there is where `folder` lies, if the system says so.
+#[cfg(unix)]
+fn free_space(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut found = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: the path ends with a zero, and `found` is only read after the call filled it.
+    let found = unsafe { (libc::statvfs(path.as_ptr(), found.as_mut_ptr()) == 0).then(|| found.assume_init()) }?;
+    #[allow(clippy::unnecessary_cast)]
+    Some(found.f_bavail as u64 * found.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+fn free_space(_: &Path) -> Option<u64> {
+    None
+}
+
+/// Why a file of this size doesn't fit.
+fn too_large(size: u64, free: Option<u64>) -> Option<ApiError> {
+    let free = free.filter(|free| size > 0 && *free < size.saturating_add(SPARE))?;
+    let message = format!("the disk is too full: the file has {} MB, and {} MB are free", size >> 20, free >> 20);
+    Some(ApiError::Status { status: 0, message })
+}
+
 /// Loads a file into `folder`. What breaks off, or isn't what GitHub has, leaves nothing behind.
 fn download(
     client: &Client,
@@ -281,6 +321,9 @@ fn download(
 ) -> Result<Stage, ApiError> {
     let Direction::Down { path, digest } = &transfer.way else { return Err(ApiError::NotFound) };
     std::fs::create_dir_all(folder).map_err(ApiError::Disk)?;
+    if let Some(why) = too_large(transfer.size, free_space(folder)) {
+        return Err(why);
+    }
     let name = safe_name(&transfer.name);
     let part = free_place(folder, &format!("{name}.part"));
     let load = || {
@@ -672,6 +715,15 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_has_to_fit_with_room_to_spare() {
+        assert!(too_large(1 << 30, Some(1 << 30)).is_some());
+        assert!(too_large(1 << 30, Some(2 << 30)).is_none());
+        assert!(too_large(0, Some(0)).is_none(), "nobody knows the size");
+        assert!(too_large(1 << 30, None).is_none());
+        assert!(free_space(&std::env::temp_dir()).is_none_or(|free| free > 0));
+    }
 
     #[test]
     fn names_stay_in_the_folder() {

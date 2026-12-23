@@ -641,8 +641,9 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
     ];
 
     let app_ci = json!({"id": 15368, "slug": "github-actions", "name": "GitHub Actions"});
+    let app_preview = json!({"id": 8329, "slug": "vercel", "name": "Vercel"});
     let check_runs = json!({
-        "total_count": 5,
+        "total_count": 6,
         "check_runs": [
             {
                 "id": 5001, "name": "cargo test (macos)", "status": "completed", "conclusion": "success",
@@ -673,6 +674,12 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
                 "started_at": mins_ago(19), "completed_at": mins_ago(19),
                 "html_url": "https://github.com/acme/rocket/runs/5005", "details_url": null,
                 "app": app_ci, "output": {"title": "Skipped due to upstream failure", "summary": null},
+            },
+            {
+                "id": 5006, "name": "Vercel", "status": "completed", "conclusion": "failure",
+                "started_at": mins_ago(22), "completed_at": mins_ago(20),
+                "html_url": "https://vercel.com/acme/rocket/5006", "details_url": null,
+                "app": app_preview, "output": {"title": "Preview deployment failed", "summary": "Build error"},
             },
         ]
     });
