@@ -150,6 +150,7 @@ fn main() {
         let (current, _) = settings.current();
         ui::theme::apply(look(&current), cx.window_appearance(), cx);
         workspace::handle_actions(cx);
+        config.gh = current.gh.enabled.then(|| current.gh.path.clone());
         let engine = Arc::new(Engine::start(store.clone(), vault, config));
         let changes = settings.changes();
         let shared = Hub::install(store, engine, settings, cx);

@@ -276,6 +276,13 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a setting or a change in the outbox has this text in it.
+    pub fn mentions(&self, text: &str) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM setting WHERE instr(value, ?1))
+                       OR EXISTS (SELECT 1 FROM outbox WHERE instr(action, ?1))";
+        Ok(self.reader().query_row(sql, [text], |r| r.get(0))?)
+    }
+
     pub fn forget_setting(&self, key: &str) -> Result<()> {
         self.writer().execute("DELETE FROM setting WHERE key = ?1", [key])?;
         Ok(())

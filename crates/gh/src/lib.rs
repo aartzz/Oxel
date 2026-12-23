@@ -26,6 +26,8 @@ pub const PATIENCE: Duration = Duration::from_secs(30);
 pub const LONG: Duration = Duration::from_secs(10 * 60);
 /// `gh auth status` prints JSON since this one.
 const JSON_STATUS: Version = Version(2, 81, 0);
+/// Comments, issues and pull requests take `--attach` since this one.
+pub const ATTACH: Version = Version(2, 99, 0);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GhError {
@@ -33,6 +35,8 @@ pub enum GhError {
     Missing,
     #[error("there is no gh at {}", .0.display())]
     NotThere(PathBuf),
+    #[error("GitHub's gh command is off in the settings")]
+    Off,
     #[error("gh isn't signed in as {0}. Run `gh auth login`")]
     NotSignedIn(String),
     #[error("this needs gh {needs}, and yours is {has}. Run `brew upgrade gh`")]
@@ -173,6 +177,21 @@ impl Gh {
         self.run_as(args, stdin, token.as_deref(), patience)
     }
 
+    /// Uploads the files that `args` name, seen from the folder `dir`. Ends early when `go_on` says no.
+    pub fn upload(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        text: &str,
+        login: &str,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<Output, GhError> {
+        self.at_least(ATTACH)?;
+        self.check(args, Some(text.as_bytes()))?;
+        let token = self.token(login)?;
+        collect(start(&self.path, dir, args, Some(text.as_bytes()), token.as_deref())?, LONG, go_on)
+    }
+
     /// Starts a command that keeps printing. Dropping what this returns ends it.
     pub fn lines(&self, args: &[&str], login: &str) -> Result<Lines, GhError> {
         self.check(args, None)?;
@@ -204,17 +223,21 @@ impl Gh {
         token: Option<&str>,
         patience: Duration,
     ) -> Result<Output, GhError> {
-        let mut stdout = vec![];
-        let end = self.start(args, stdin, token)?.each(patience, &mut |piece| {
-            stdout.extend_from_slice(piece);
-            Ok(())
-        })?;
-        Ok(Output { stdout, ..end })
+        collect(self.start(args, stdin, token)?, patience, &|| true)
     }
 
     fn start(&self, args: &[&str], stdin: Option<&[u8]>, token: Option<&str>) -> Result<Running, GhError> {
-        start(&self.path, args, stdin, token)
+        start(&self.path, Path::new("/"), args, stdin, token)
     }
+}
+
+fn collect(running: Running, patience: Duration, go_on: &dyn Fn() -> bool) -> Result<Output, GhError> {
+    let mut stdout = vec![];
+    let end = running.each(patience, go_on, &mut |piece| {
+        stdout.extend_from_slice(piece);
+        Ok(())
+    })?;
+    Ok(Output { stdout, ..end })
 }
 
 fn places(home: &Path) -> Vec<PathBuf> {

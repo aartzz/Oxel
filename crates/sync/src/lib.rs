@@ -5,6 +5,7 @@
 
 mod action;
 pub mod actions;
+pub mod attachments;
 pub mod code;
 pub mod editing;
 mod gh;
@@ -54,6 +55,9 @@ pub struct Config {
     pub read_only: bool,
     /// The shortest wait between inbox polls. GitHub may ask for longer.
     pub poll_every: Duration,
+    /// Where `gh` is, empty to look for it, and `None` if Oxel may not use it. The outbox starts
+    /// with the engine, so this can't come later.
+    pub gh: Option<String>,
 }
 
 impl Config {
@@ -65,6 +69,7 @@ impl Config {
             api: github::http::API.into(),
             read_only: false,
             poll_every: Duration::from_secs(60),
+            gh: None,
         }
     }
 }
@@ -158,6 +163,8 @@ struct State {
     outbox_version: u64,
     epochs: u64,
     images: images::Images,
+    /// Folders of files that an open text field may still need.
+    held: Vec<String>,
     stop: bool,
 }
 
@@ -208,6 +215,7 @@ impl Engine {
         }
         engine.spawn(move |inner| {
             let _ = inner.store.forget_old_pages(KEEP_PAGES);
+            inner.sweep_attachments();
             inner.find_lost_accounts(&known);
         });
         engine

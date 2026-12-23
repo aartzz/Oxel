@@ -41,7 +41,7 @@ Checked against the whole API and `gh` 2.106.0 on 23 December 2026. Most limits 
 | Feature | Before | Now | Spec |
 |---|---|---|---|
 | Logs of a running job | 404 until the whole job is done | Each step's log is there seconds after the step ends. Tried on four public repositories | [03](specs/03-step-logs.md) |
-| Images and videos in comments | No documented API | `gh issue comment --attach` and five commands like it, with write access | [02](specs/02-attachments.md) |
+| Images and videos in comments | No documented API, built with `gh` | `gh issue comment --attach` and five commands like it, with write access | [02](specs/02-attachments.md) |
 | Copilot agents | No public API confirmed | A public API for tasks, automations and agent merge. Starting a task needs Copilot Business, or goes through `gh agent-task` | [04](specs/04-copilot-agents.md) |
 | Organizations that block Oxel | Ask for approval | The user's `gh` login, asked for once for each organization | [01](specs/01-gh-login.md) |
 | Views, fields and status updates of projects | Browser | The API can change them. Sorting, grouping and charts stay on this Mac | [06](specs/06-projects-editing.md) |

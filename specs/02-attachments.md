@@ -1,6 +1,6 @@
 # 02 Images in comments
 
-**Status:** not started · **Track:** A · **Size:** one session · **Needs:** 01
+**Status:** built on 23 December 2026, see the end · **Track:** A · **Size:** one session · **Needs:** 01
 
 ## Goal
 
@@ -60,3 +60,22 @@ address. One test each for a comment, a new issue, a refused upload, and a crash
 
 Pasting a screenshot into a comment on the demo shows it at once, also after a restart before it was sent. The sent
 comment shows the uploaded one. All six places in step 3 work, the others say why not.
+
+## Built
+
+In `crates/sync/src/attachments.rs` (files, sending), `crates/views/src/editor/files.rs` (the rows below a text) and `Gh::upload`.
+
+- **The text is the only list of files.** There is no `attachments` field: `![alt](oxel-attachment:<folder>/<name>)` says it all,
+  so drafts and the outbox needed no change. Removing a row takes the reference out of the text, and undo brings it back.
+- **The alt text stays in the text.** Oxel passes no `#alt` to gh, which refuses one on a video.
+- **An open text field holds its files** through a `Shelf`. Files go when no field holds them and neither a setting nor the
+  outbox names them. That is checked at launch, after sending and after discarding.
+- **A new issue or pull request with files** gets its labels, assignees, milestone, type and reviewers as changes that are
+  queued after it. gh takes names where the outbox has numbers.
+- **If Oxel stops while gh uploads,** the next start looks for the text on GitHub. If it isn't there, the user decides.
+- **If only some files arrive,** gh posts the text anyway. Oxel then says which file is missing and doesn't send again.
+- **`Config::gh`** gives the engine the setting before the outbox starts. Before, a waiting change could ask a gh that the
+  settings don't name.
+- **Greyed out with a reason:** comments on code, comments that are already there, drafts in a project.
+- **Never tried:** an upload to the real GitHub, since only the demo may be changed. Dropping a file and the file dialog were not tried
+  by hand. Pasting was tested in a window, but not from another app. The page for a new pull request wasn't looked at with a file.

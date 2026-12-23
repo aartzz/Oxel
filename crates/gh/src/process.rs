@@ -25,6 +25,9 @@ const NOT_FROM_US: &[&str] = &[
     "CLICOLOR_FORCE",
 ];
 
+/// How often to look whether the answer is still wanted.
+const ASK_AGAIN: Duration = Duration::from_millis(200);
+
 /// What a command printed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Output {
@@ -46,12 +49,17 @@ impl Output {
     /// Why it failed, in gh's words.
     pub fn why(&self) -> GhError {
         let said = self.stderr.trim();
+        // A file that didn't go up, and why.
+        let upload = said.strip_prefix("failed to upload ").and_then(|rest| rest.split_once(": "));
+        let said = upload.map_or(said, |(_, why)| why);
         // Go names the request, then what went wrong with it.
         let no_answer = ["Get \"", "Post \"", "Put \"", "Patch \"", "Delete \"", "error connecting to "];
         if no_answer.iter().any(|start| said.starts_with(start)) {
             let never_left =
                 ["dial ", "no such host", "error connecting to ", "proxyconnect", "TLS handshake", "tls: ", "x509: "];
-            return GhError::Offline { arrived: !never_left.iter().any(|words| said.contains(words)) };
+            // Without its files nothing was posted.
+            let arrived = upload.is_none() && !never_left.iter().any(|words| said.contains(words));
+            return GhError::Offline { arrived };
         }
         let line = said.lines().next().unwrap_or_default().trim_start_matches("gh: ");
         GhError::Failed(if line.is_empty() { "nothing about why it failed".into() } else { line.into() })
@@ -69,13 +77,14 @@ pub(crate) struct Running {
 
 pub(crate) fn start(
     program: &Path,
+    dir: &Path,
     args: &[&str],
     stdin: Option<&[u8]>,
     token: Option<&str>,
 ) -> Result<Running, GhError> {
     let mut command = Command::new(program);
-    // gh looks for a repository in the folder it is in. There is none here.
-    command.args(args).current_dir("/").stdout(Stdio::piped()).stderr(Stdio::piped());
+    // gh looks for a repository in the folder it is in.
+    command.args(args).current_dir(dir).stdout(Stdio::piped()).stderr(Stdio::piped());
     command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     for name in NOT_FROM_US {
         command.env_remove(name);
@@ -127,15 +136,19 @@ fn pieces(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
 
 impl Running {
     /// Hands over what it prints until it ends. The output that comes back has no `stdout`.
+    /// Ends it early when `go_on` says no.
     pub(crate) fn each(
         mut self,
         patience: Duration,
+        go_on: &dyn Fn() -> bool,
         each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
     ) -> Result<Output, GhError> {
         let end = Instant::now() + patience;
         loop {
-            match self.stdout.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.stdout.recv_timeout(left.min(ASK_AGAIN)) {
                 Ok(piece) => each(&piece).map_err(|e| GhError::Disk(e.to_string()))?,
+                Err(RecvTimeoutError::Timeout) if left > ASK_AGAIN && go_on() => {}
                 Err(RecvTimeoutError::Timeout) => return Err(GhError::TimedOut(patience)),
                 Err(RecvTimeoutError::Disconnected) => return self.finish(end).ok_or(GhError::TimedOut(patience)),
             }

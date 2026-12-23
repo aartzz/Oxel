@@ -8052,6 +8052,7 @@ dependencies = [
  "base64 0.22.1",
  "gh",
  "github",
+ "image",
  "resvg",
  "serde",
  "serde_json",
@@ -9227,6 +9228,7 @@ dependencies = [
  "git",
  "github",
  "gpui-kit",
+ "image",
  "render",
  "serde",
  "serde-saphyr",
@@ -9234,6 +9236,7 @@ dependencies = [
  "settings",
  "store",
  "sync",
+ "tempfile",
  "ui",
 ]
 

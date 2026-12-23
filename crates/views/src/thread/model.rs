@@ -17,10 +17,10 @@ use github::{
 };
 use render::{
     diff::FileDiff,
-    html::{Block, Inline, Span, Style, parse},
+    html::{Block, Image, Inline, Span, Style, parse},
 };
 use store::{ItemState, OutboxEntry, OutboxState, Store};
-use sync::{Action, Edit, Remark, Suggestion, Verdict, editing, wants};
+use sync::{Action, Edit, Remark, Suggestion, Verdict, attachments::attachments, editing, wants};
 use ui::Octicon;
 
 /// Which conversation, and as whom.
@@ -191,14 +191,27 @@ pub fn short(sha: &str) -> &str {
 }
 
 /// Text that GitHub hasn't rendered yet, as it was typed.
+/// Text that GitHub hasn't rendered yet. Pictures show already.
 fn plain(body: &str) -> Vec<Block> {
+    let text =
+        |text: &str| (!text.is_empty()).then(|| Inline::Text(Span { text: text.into(), style: Style::default() }));
     let para = |para: &str| {
         let mut parts = vec![];
         for line in para.lines() {
             if !parts.is_empty() {
                 parts.push(Inline::Break);
             }
-            parts.push(Inline::Text(Span { text: line.into(), style: Style::default() }));
+            let mut from = 0;
+            for file in attachments(line) {
+                parts.extend(text(&line[from..file.at.start]));
+                parts.push(if file.is_video() {
+                    Inline::Text(Span { text: file.name.clone(), style: Style { code: true, ..Default::default() } })
+                } else {
+                    Inline::Image(Image { src: file.url(), alt: file.alt.clone(), ..Default::default() })
+                });
+                from = file.at.end;
+            }
+            parts.extend(text(&line[from..]));
         }
         Block::Para { text: parts, align: Default::default() }
     };

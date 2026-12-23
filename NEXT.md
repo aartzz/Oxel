@@ -69,6 +69,8 @@ Each track writes only under its own name, so that the branches merge without tr
 
 - **The gh login (01).** An organization that blocks Oxel opens through the user's `gh` after one click, for reading and for
   changes. Settings shows which gh is used and where. Extra permissions can be asked for and given up one at a time.
+- **Images in comments (02).** Pictures and videos can be pasted, dropped or picked in comments, descriptions, new issues and
+  new pull requests. They wait on this Mac until `gh` has uploaded them. Try one upload on the real GitHub.
 
 **Track B:** nothing yet.
 

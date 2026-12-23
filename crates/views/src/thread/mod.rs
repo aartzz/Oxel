@@ -233,8 +233,12 @@ impl ThreadPage {
         .detach();
         cx.subscribe(&hub, |_, _, _: &ClonesChanged, cx| cx.notify()).detach();
         let draft: String = hub.read(cx).store.setting(&draft_key(&subject)).ok().flatten().unwrap_or_default();
-        let composer = cx
-            .new(|cx| MarkdownEditor::new(account, subject.repo.clone(), "Add a comment", draft, (4, 16), window, cx));
+        let composer = cx.new(|cx| {
+            let mut ed =
+                MarkdownEditor::new(account, subject.repo.clone(), "Add a comment", draft, (4, 16), window, cx);
+            ed.take_files(window, cx);
+            ed
+        });
         cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Change) {
                 this.keep_draft(cx);
@@ -563,8 +567,14 @@ impl ThreadPage {
         let account = self.subject.account;
         let repo = self.subject.repo.clone();
         let text = text.to_string();
+        let page = self.page_on_github(on);
         let editor = cx.new(|cx| {
             let mut ed = MarkdownEditor::new(account, repo, hint, text, (3, 20), window, cx);
+            match on {
+                Target::Edit(Remark::Description) => ed.take_files(window, cx),
+                Target::Edit(_) => ed.refuse_files("to a comment that is already there", page),
+                Target::Reply(_) | Target::Lines(_) => ed.refuse_files("to comments on code", page),
+            }
             ed.set_people(people);
             ed.set_suggestion(suggestion);
             ed
@@ -579,6 +589,20 @@ impl ThreadPage {
         .detach();
         self.writing = Some(Writing { on, editor });
         self.arrange(cx);
+    }
+
+    /// Where the same can be written on github.com.
+    fn page_on_github(&self, on: Target) -> String {
+        let post = match on {
+            Target::Edit(on) => self.model.post(on),
+            _ => None,
+        };
+        let Subject { repo, number, is_pull, .. } = &self.subject;
+        let page = format!("https://github.com/{repo}/{}/{number}", if *is_pull { "pull" } else { "issues" });
+        match on {
+            Target::Edit(_) => post.map(|post| post.url.clone()).filter(|url| !url.is_empty()).unwrap_or(page),
+            Target::Reply(_) | Target::Lines(_) => page + "/files",
+        }
     }
 
     fn finish_writing(&mut self, send: bool, window: &mut Window, cx: &mut Context<Self>) {

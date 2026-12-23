@@ -64,7 +64,8 @@ fn owners_key(account: u64) -> String {
 impl Desk {
     pub(crate) fn new(store: Arc<Store>, config: &Config) -> Self {
         let base = config.api.trim_end_matches('/').to_string();
-        Self { store, read_only: config.read_only, base, state: Mutex::default() }
+        let state = State { off: config.gh.is_none(), path: config.gh.clone().unwrap_or_default(), ..State::default() };
+        Self { store, read_only: config.read_only, base, state: Mutex::new(state) }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -91,14 +92,18 @@ impl Desk {
         self.state().owners.remove(&account);
     }
 
-    fn login(&self, account: u64) -> Option<String> {
+    pub(crate) fn login(&self, account: u64) -> Option<String> {
         self.store.accounts().ok()?.into_iter().find(|a| a.id == account).map(|a| a.login)
     }
 
-    /// Finds it, unless that was done before and it is still there.
-    fn find(&self) -> Result<Arc<Gh>, GhError> {
+    /// Finds it, unless that was done before and it is still there. Every use of `gh` starts here,
+    /// so this also holds back what the user doesn't want.
+    pub(crate) fn find(&self) -> Result<Arc<Gh>, GhError> {
         let (known, path) = {
             let state = self.state();
+            if !self.is_on(&state) {
+                return Err(GhError::Off);
+            }
             (state.gh.clone(), state.path.clone())
         };
         if let Some(gh) = known.filter(|gh| gh.path().exists()) {
@@ -175,7 +180,7 @@ fn answer(given: ::gh::Answer) -> Answer {
     Answer { status: given.status, headers, body, elsewhere: true }
 }
 
-fn refusal(e: GhError) -> ApiError {
+pub(crate) fn refusal(e: GhError) -> ApiError {
     let offline = |e: ureq::Error| ApiError::Offline(Box::new(e));
     match e {
         GhError::ReadOnly => ApiError::ReadOnly,

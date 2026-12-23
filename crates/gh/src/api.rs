@@ -65,16 +65,21 @@ impl Gh {
                 answer.body.extend_from_slice(piece);
                 Ok(())
             };
-            let end = self.start(args, stdin, token.as_deref())?.each(patience, &mut |piece| match &mut answer {
-                Some(answer) => take(answer, piece),
-                None => {
-                    start.extend_from_slice(piece);
-                    let Some((mut head, at)) = head(&start) else { return Ok(()) };
-                    let result = take(&mut head, &start[at..]);
-                    answer = Some(head);
-                    result
-                }
-            })?;
+            let end =
+                self.start(args, stdin, token.as_deref())?.each(
+                    patience,
+                    &|| true,
+                    &mut |piece| match &mut answer {
+                        Some(answer) => take(answer, piece),
+                        None => {
+                            start.extend_from_slice(piece);
+                            let Some((mut head, at)) = head(&start) else { return Ok(()) };
+                            let result = take(&mut head, &start[at..]);
+                            answer = Some(head);
+                            result
+                        }
+                    },
+                )?;
             Ok((answer, end))
         };
         let (mut answer, mut end) = run(&args)?;

@@ -141,7 +141,10 @@ impl NewIssuePage {
         .detach();
 
         let body = cx.new(|cx| {
-            MarkdownEditor::new(account, repo.clone(), "Add a description", draft.body.clone(), (8, 28), window, cx)
+            let text = draft.body.clone();
+            let mut ed = MarkdownEditor::new(account, repo.clone(), "Add a description", text, (8, 28), window, cx);
+            ed.take_files(window, cx);
+            ed
         });
         cx.subscribe(&body, |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Change) {
@@ -844,8 +847,11 @@ impl NewPullPage {
         })
         .detach();
 
-        let body =
-            cx.new(|cx| MarkdownEditor::new(account, repo.clone(), "Add a description", "", (6, 20), window, cx));
+        let body = cx.new(|cx| {
+            let mut ed = MarkdownEditor::new(account, repo.clone(), "Add a description", "", (6, 20), window, cx);
+            ed.take_files(window, cx);
+            ed
+        });
         cx.subscribe(&body, |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Change) {
                 this.body_touched = true;

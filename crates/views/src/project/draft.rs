@@ -84,8 +84,11 @@ impl DraftPanel {
         .detach();
 
         let default_repo = project_repos.first().cloned().unwrap_or_default();
-        let body_editor =
-            cx.new(|cx| MarkdownEditor::new(account, default_repo, "Add a description…", "", (8, 24), window, cx));
+        let body_editor = cx.new(|cx| {
+            let mut ed = MarkdownEditor::new(account, default_repo, "Add a description…", "", (8, 24), window, cx);
+            ed.refuse_files("to drafts in a project", String::new());
+            ed
+        });
         cx.subscribe(&body_editor, |_, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Change) {
                 cx.notify();
