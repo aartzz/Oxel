@@ -2,8 +2,9 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU32, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -232,9 +233,17 @@ fn a_refused_change_goes_from_every_page_at_once() {
             pages.iter().all(|(want, body)| saved(want) == *body)
         };
         assert!(as_github_says());
-        // The fake GitHub knows none of these addresses, and answers "not found".
+        // The fake GitHub knows none of these addresses, and answers "not found". Only after the look at the
+        // pages: on a busy machine the refusal would be faster.
+        let (looked, answer) = mpsc::channel::<()>();
+        let answer = Mutex::new(answer);
+        world.github.on_any(move |_| {
+            let _ = answer.lock().unwrap().recv();
+            None
+        });
         world.act(edit.clone());
         assert!(!as_github_says(), "shows at once: {edit:?}");
+        drop(looked);
         until("the refusal", || world.store.outbox(None).unwrap()[0].state == OutboxState::Failed);
         until(&format!("the pages to forget {edit:?}"), as_github_says);
     };
