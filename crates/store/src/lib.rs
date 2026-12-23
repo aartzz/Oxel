@@ -41,6 +41,8 @@ pub enum Change {
     Items(u64),
     Page(u64, String),
     Outbox(u64),
+    /// An image arrived. Holds its URL.
+    Image(String),
     /// Online, offline, syncing. Nothing in the database changed.
     Status(u64),
 }

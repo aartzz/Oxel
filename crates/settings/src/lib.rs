@@ -1,0 +1,354 @@
+//! The settings file: read, checked, watched and edited.
+mod file;
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use toml_edit::{ImDocument, Item, TableLike};
+
+pub use file::SettingsFile;
+
+/// Commented example settings file listing every option with its default.
+pub const TEMPLATE: &str = "\
+## Oxel settings — uncomment any option to override its default.
+# density = \"comfortable\" # \"comfortable\" or \"compact\"
+# [theme]
+# mode = \"system\" # \"system\", \"light\" or \"dark\"
+# light = \"light\"
+# dark = \"dark\"
+# [font]
+# ui = \"SF Pro\"
+# code = \"SF Mono\"
+# size = 14.0 # 10..=24
+# code_size = 12.0 # 9..=24
+# [inbox]
+# group_by = \"date\" # \"date\", \"repository\" or \"none\"
+# mark_read_on_open = true
+# [alerts]
+# enabled = true
+# review_requests = true
+# mentions = true
+# failed_checks = true
+# [updates]
+# check = true
+# [keys]
+# \"cmd-k\" = \"palette::Toggle\" # \"\" removes a default shortcut
+# [[rules]]
+# name = \"Mute bot PRs\"
+# enabled = true
+# then = \"mute\" # \"archive\", \"highlight\", \"alert\", \"mute\" or { snooze = { hours = 4 } }
+# [rules.when]
+# repo = [\"rust-lang/*\"]
+# reason = [\"subscribed\"]
+# author = [\"dependabot*\"]
+# title = \"bump\"
+# kind = [\"pull_request\"]
+# state = [\"open\"]
+";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub line: usize,
+    pub message: String,
+}
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    #[error("key path cannot be empty")]
+    EmptyKey,
+    #[error("setting \"{0}\" is not a table")]
+    NotATable(String),
+    #[error("settings file has a syntax error on line {line}: {message}")]
+    Syntax { line: usize, message: String },
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+macro_rules! cfg_enum {
+    ($($e:ident { $d:ident $(, $v:ident)* })*) => {
+        $(#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $e { #[default] $d, $($v),* })*
+    };
+}
+macro_rules! cfg_struct {
+    ($($(#[$d:meta])* $s:ident { $($f:ident: $t:ty),* $(,)? })*) => {
+        $(#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        $(#[$d])*
+        #[serde(default)]
+        pub struct $s { $(pub $f: $t),* })*
+    };
+}
+macro_rules! defaults {
+    ($($t:ty => $e:expr),* $(,)?) => { $(impl Default for $t { fn default() -> Self { $e } })* };
+}
+cfg_enum! {
+    Mode { System, Light, Dark }
+    Density { Comfortable, Compact }
+    GroupBy { Date, Repository, None }
+}
+cfg_struct! {
+    #[derive(Default)] Settings { theme: Theme, font: Font, density: Density, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates }
+    #[derive(Eq)] Theme { mode: Mode, light: String, dark: String }
+    Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
+    #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
+    #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
+    #[derive(Eq)] Updates { check: bool }
+    #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String> }
+}
+defaults!(
+    Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into() },
+    Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0 },
+    Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
+    Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
+    Updates => Self { check: true },
+    When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![] },
+);
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub when: When,
+    pub then: Then,
+}
+fn default_true() -> bool {
+    true
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Then {
+    Archive,
+    Highlight,
+    Alert,
+    Mute,
+    Snooze { hours: u32 },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Subject<'a> {
+    pub repo: &'a str,
+    pub reason: &'a str,
+    pub author: &'a str,
+    pub title: &'a str,
+    pub kind: &'a str,
+    pub state: &'a str,
+}
+impl When {
+    pub fn matches(&self, t: &Subject<'_>) -> bool {
+        let g = |ps: &[String], s: &str| ps.is_empty() || ps.iter().any(|p| glob_match(p, s));
+        let title = self.title.as_deref().is_none_or(|p| {
+            p.is_empty() || t.title.as_bytes().windows(p.len()).any(|w| w.eq_ignore_ascii_case(p.as_bytes()))
+        });
+        g(&self.repo, t.repo)
+            && g(&self.reason, t.reason)
+            && g(&self.author, t.author)
+            && title
+            && g(&self.kind, t.kind)
+            && g(&self.state, t.state)
+    }
+}
+fn glob_match(pat: &str, text: &str) -> bool {
+    let (p, t, mut pi, mut ti, mut star, mut mt) = (pat.as_bytes(), text.as_bytes(), 0, 0, None, 0);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            (star, pi, mt) = (Some(pi), pi + 1, ti);
+        } else if pi < p.len() && p[pi].eq_ignore_ascii_case(&t[ti]) {
+            (pi, ti) = (pi + 1, ti + 1);
+        } else if let Some(sp) = star {
+            (pi, mt, ti) = (sp + 1, mt + 1, mt + 1);
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&b| b == b'*')
+}
+
+type Span = Option<Range<usize>>;
+pub(crate) fn line_of(text: &str, off: usize) -> usize {
+    text.as_bytes()[..off.min(text.len())].iter().filter(|&&b| b == b'\n').count() + 1
+}
+macro_rules! walk {
+    ($ctx:expr, $pre:expr, $item:expr, $sp:expr, |$c:ident, $k:ident, $v:ident, $s:ident| $($pat:literal => $arm:expr),* $(,)?) => {
+        $ctx.each($pre, $item, $sp, |$c, $k, $v, $s| match $k.replace('-', "_").as_str() { $($pat => $arm,)* _ => $c.unk($pre, $k, $s) })
+    };
+}
+impl Settings {
+    pub fn parse(text: &str) -> (Self, Vec<Problem>) {
+        const MODES: &[(&str, Mode)] = &[("system", Mode::System), ("light", Mode::Light), ("dark", Mode::Dark)];
+        const DENS: &[(&str, Density)] = &[("comfortable", Density::Comfortable), ("compact", Density::Compact)];
+        const GRPS: &[(&str, GroupBy)] =
+            &[("date", GroupBy::Date), ("repository", GroupBy::Repository), ("none", GroupBy::None)];
+        let doc = match ImDocument::parse(text) {
+            Ok(d) => d,
+            Err(e) => {
+                return (
+                    Self::default(),
+                    vec![Problem { line: e.span().map_or(1, |s| line_of(text, s.start)), message: e.message().into() }],
+                );
+            }
+        };
+        let (mut c, mut s) = (Ctx { text, problems: Vec::new() }, Self::default());
+        for (k, item) in doc.as_table().iter() {
+            let sp = doc.as_table().key(k).and_then(|key| key.span()).or_else(|| item.span());
+            match k.replace('-', "_").as_str() {
+                "theme" => walk!(c, "theme", item, sp, |c, k, v, sp|
+                    "mode" => c.en(&mut s.theme.mode, "theme.mode", v, sp, "\"system\", \"light\" or \"dark\"", MODES),
+                    "light" => c.set(&mut s.theme.light, v, sp, v.as_str().map(Into::into), "theme.light must be a string."),
+                    "dark" => c.set(&mut s.theme.dark, v, sp, v.as_str().map(Into::into), "theme.dark must be a string.")),
+                "font" => walk!(c, "font", item, sp, |c, k, v, sp|
+                    "ui" => c.set(&mut s.font.ui, v, sp, v.as_str().map(|x| Some(x.into())), "font.ui must be a string."),
+                    "code" => c.set(&mut s.font.code, v, sp, v.as_str().map(|x| Some(x.into())), "font.code must be a string."),
+                    "size" => c.num(&mut s.font.size, "font.size", v, sp, 10.0, 24.0),
+                    "code_size" => c.num(&mut s.font.code_size, "font.code_size", v, sp, 9.0, 24.0)),
+                "density" => c.en(&mut s.density, "density", item, sp, "\"comfortable\" or \"compact\"", DENS),
+                "inbox" => walk!(c, "inbox", item, sp, |c, k, v, sp|
+                    "group_by" => c.en(&mut s.inbox.group_by, "inbox.group_by", v, sp, "\"date\", \"repository\" or \"none\"", GRPS),
+                    "mark_read_on_open" => c.bool(&mut s.inbox.mark_read_on_open, "inbox.mark_read_on_open", v, sp)),
+                "alerts" => walk!(c, "alerts", item, sp, |c, k, v, sp|
+                    "enabled" => c.bool(&mut s.alerts.enabled, "alerts.enabled", v, sp),
+                    "review_requests" => c.bool(&mut s.alerts.review_requests, "alerts.review_requests", v, sp),
+                    "mentions" => c.bool(&mut s.alerts.mentions, "alerts.mentions", v, sp),
+                    "failed_checks" => c.bool(&mut s.alerts.failed_checks, "alerts.failed_checks", v, sp)),
+                "updates" => walk!(c, "updates", item, sp, |c, k, v, sp|
+                    "check" => c.bool(&mut s.updates.check, "updates.check", v, sp)),
+                "keys" => c.each("keys", item, sp, |c, k, v, sp| match v.as_str() {
+                    Some(val) => {
+                        s.keys.insert(k.into(), val.into());
+                    }
+                    None => c.push(sp, format!("keys.{k} must be a string.")),
+                }),
+                "rules" => c.rules(item, sp, &mut s.rules),
+                _ => c.unk("", k, sp),
+            }
+        }
+        (s, c.problems)
+    }
+}
+struct Ctx<'a> {
+    text: &'a str,
+    problems: Vec<Problem>,
+}
+impl Ctx<'_> {
+    fn push(&mut self, sp: Span, message: String) {
+        self.problems.push(Problem { line: sp.map_or(1, |s| line_of(self.text, s.start)), message });
+    }
+    fn unk(&mut self, pre: &str, k: &str, sp: Span) {
+        self.push(sp, format!("Unknown setting \"{}\".", if pre.is_empty() { k.into() } else { format!("{pre}.{k}") }));
+    }
+    fn set<T>(&mut self, dst: &mut T, i: &Item, sp: Span, val: Option<T>, msg: &str) {
+        match val {
+            Some(v) => *dst = v,
+            None => self.push(i.span().or(sp), msg.into()),
+        }
+    }
+    fn each(&mut self, name: &str, item: &Item, sp: Span, mut f: impl FnMut(&mut Self, &str, &Item, Span)) {
+        let Some(t) = item.as_table_like() else {
+            return self.push(item.span().or(sp), format!("{name} must be a table."));
+        };
+        for (k, v) in t.iter() {
+            f(self, k, v, v.span().or_else(|| item.span()).or_else(|| sp.clone()));
+        }
+    }
+    fn bool(&mut self, d: &mut bool, p: &str, i: &Item, s: Span) {
+        self.set(d, i, s, i.as_bool(), &format!("{p} must be true or false."));
+    }
+    fn num(&mut self, d: &mut f32, p: &str, i: &Item, s: Span, lo: f32, hi: f32) {
+        let v = i.as_float().or_else(|| i.as_integer().map(|n| n as f64)).filter(|x| x.is_finite());
+        self.set(d, i, s, v.map(|x| (x as f32).clamp(lo, hi)), &format!("{p} must be a number between {lo} and {hi}."));
+    }
+    fn en<T: Clone>(&mut self, d: &mut T, p: &str, i: &Item, sp: Span, help: &str, ch: &[(&str, T)]) {
+        let Some(v) = i.as_str() else {
+            return self.push(i.span().or(sp), format!("{p} must be a string. Use {help}."));
+        };
+        let m = ch.iter().find(|(n, _)| *n == v.replace('-', "_")).map(|x| x.1.clone());
+        self.set(d, i, sp, m, &format!("{p} is \"{v}\". Use {help}."));
+    }
+    fn list(&mut self, d: &mut Vec<String>, p: &str, i: &Item, sp: Span) {
+        if let Some(s) = i.as_str() {
+            *d = vec![s.into()];
+        } else if let Some(a) = i.as_array() {
+            d.clear();
+            for e in a.iter() {
+                match e.as_str() {
+                    Some(s) => d.push(s.into()),
+                    None => self.push(e.span().or_else(|| sp.clone()), format!("{p} entries must be strings.")),
+                }
+            }
+        } else {
+            self.push(i.span().or(sp), format!("{p} must be a string or list of strings."));
+        }
+    }
+    fn rules(&mut self, item: &Item, sp: Span, out: &mut Vec<Rule>) {
+        if let Some(a) = item.as_array_of_tables() {
+            out.extend(a.iter().enumerate().filter_map(|(i, t)| self.rule(t, t.span().or_else(|| sp.clone()), i)));
+        } else if let Some(a) = item.as_array() {
+            for (i, v) in a.iter().enumerate() {
+                let s = v.span().or_else(|| sp.clone());
+                match v.as_inline_table() {
+                    Some(t) => out.extend(self.rule(t, s, i)),
+                    None => self.push(s, format!("rules[{}] must be a table.", i + 1)),
+                }
+            }
+        } else {
+            self.push(item.span().or(sp), "rules must be a list of tables.".into());
+        }
+    }
+    fn rule(&mut self, t: &dyn TableLike, sp: Span, idx: usize) -> Option<Rule> {
+        let pre = format!("rules[{}]", idx + 1);
+        let (mut name, mut enabled, mut when, mut then, mut saw) = (String::new(), true, When::default(), None, false);
+        for (k, v) in t.iter() {
+            let s = v.span().or_else(|| sp.clone());
+            match k.replace('-', "_").as_str() {
+                "name" => {
+                    self.set(&mut name, v, s, v.as_str().map(Into::into), &format!("{pre}.name must be a string."))
+                }
+                "enabled" => self.bool(&mut enabled, &format!("{pre}.enabled"), v, s),
+                "when" => walk!(self, &format!("{pre}.when"), v, s, |c, wk, wv, ws|
+                    "repo" => c.list(&mut when.repo, &format!("{pre}.when.{wk}"), wv, ws),
+                    "reason" => c.list(&mut when.reason, &format!("{pre}.when.{wk}"), wv, ws),
+                    "author" => c.list(&mut when.author, &format!("{pre}.when.{wk}"), wv, ws),
+                    "title" => c.set(&mut when.title, wv, ws, wv.as_str().map(|x| Some(x.into())), &format!("{pre}.when.{wk} must be a string.")),
+                    "kind" => c.list(&mut when.kind, &format!("{pre}.when.{wk}"), wv, ws),
+                    "state" => c.list(&mut when.state, &format!("{pre}.when.{wk}"), wv, ws)),
+                "then" => (saw, then) = (true, self.then(&format!("{pre}.then"), v, s)),
+                _ => self.unk(&pre, k, s),
+            }
+        }
+        if !saw {
+            self.push(sp, format!("{pre} is missing \"then\"."));
+        }
+        then.map(|then| Rule { name, enabled, when, then })
+    }
+    fn then(&mut self, p: &str, item: &Item, sp: Span) -> Option<Then> {
+        const H: &str = "\"archive\", \"highlight\", \"alert\", \"mute\" or { snooze = { hours = N } }";
+        let s = item.span().or(sp);
+        if let Some(v) = item.as_str() {
+            let mut out = None;
+            let m = match v.replace('-', "_").as_str() {
+                "archive" => Some(Some(Then::Archive)),
+                "highlight" => Some(Some(Then::Highlight)),
+                "alert" => Some(Some(Then::Alert)),
+                "mute" => Some(Some(Then::Mute)),
+                _ => None,
+            };
+            self.set(&mut out, item, s, m, &format!("{p} is \"{v}\". Use {H}."));
+            return out;
+        }
+        let Some(t) = item.as_table_like() else {
+            self.push(s, format!("{p} must be {H}."));
+            return None;
+        };
+        let mut hours = None;
+        walk!(self, p, item, s.clone(), |c, k, v, sp|
+            "snooze" => walk!(c, &format!("{p}.snooze"), v, sp, |c, sk, sv, ss|
+                "hours" => c.set(&mut hours, sv, ss, sv.as_integer().and_then(|n| u32::try_from(n).ok()).map(Some), &format!("{p}.snooze.hours must be a non-negative integer."))));
+        if hours.is_none()
+            && t.get("snooze").is_none_or(|v| v.as_table_like().is_some_and(|st| st.get("hours").is_none()))
+        {
+            self.push(s, format!("{p} must be {H}."));
+        }
+        hours.map(|hours| Then::Snooze { hours })
+    }
+}

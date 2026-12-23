@@ -12,6 +12,7 @@ github = { path = "../github" }
 serde.workspace = true
 serde_json.workspace = true
 store = { path = "../store" }
+ureq = "3"
 
 [dev-dependencies]
 tempfile = "3"

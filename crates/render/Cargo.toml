@@ -1,0 +1,11 @@
+[package]
+name = "render"
+description = "GitHub HTML and diffs, turned into plain data that views draw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"

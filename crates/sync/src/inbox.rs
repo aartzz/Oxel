@@ -20,7 +20,7 @@ enum Next {
 }
 
 impl Inner {
-    pub(crate) fn poll_inbox(self: &Arc<Self>, account: u64) {
+    pub(crate) fn poll_inbox(self: &Arc<Self>, account: u64, epoch: u64) {
         let mut older_at = 0;
         let mut failures = 0u32;
         let mut everything = true;
@@ -54,7 +54,7 @@ impl Inner {
             let next = self.wait(Some(pause), |state| {
                 let stop = state.stop;
                 match state.accounts.get_mut(&account) {
-                    Some(live) if !live.stop && !stop => std::mem::take(&mut live.poll_now).then_some(Next::Poll),
+                    Some(live) if !live.stop && !stop && live.epoch == epoch => std::mem::take(&mut live.poll_now).then_some(Next::Poll),
                     _ => Some(Next::Stop),
                 }
             });

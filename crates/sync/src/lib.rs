@@ -4,6 +4,7 @@
 //! which never wait for the network, and learn about results through the store's changes.
 
 mod action;
+mod images;
 mod inbox;
 mod pages;
 
@@ -101,6 +102,8 @@ pub enum SignIn {
 }
 
 struct Live {
+    /// Tells a poller that the account was signed in again and has a new one.
+    epoch: u64,
     client: Client,
     status: Status,
     /// Set to poll now instead of waiting.
@@ -115,6 +118,8 @@ struct State {
     busy: HashSet<(u64, String)>,
     page_errors: HashMap<(u64, String), String>,
     outbox_version: u64,
+    epochs: u64,
+    images: images::Images,
     stop: bool,
 }
 
@@ -141,6 +146,9 @@ impl Engine {
         for _ in 0..FETCHERS {
             engine.spawn(|inner| inner.fetch_pages());
         }
+        for _ in 0..FETCHERS {
+            engine.spawn(|inner| inner.fetch_images());
+        }
         engine.spawn(|inner| inner.send_outbox());
         let known: Vec<u64> = engine.inner.store.accounts().unwrap_or_default().iter().map(|a| a.id).collect();
         for account in &known {
@@ -158,8 +166,8 @@ impl Engine {
     }
 
     fn open_account(&self, account: u64) {
-        self.inner.connect(account);
-        self.spawn(move |inner| inner.poll_inbox(account));
+        let epoch = self.inner.connect(account);
+        self.spawn(move |inner| inner.poll_inbox(account, epoch));
     }
 
     /// Starts signing in. Dropping the receiver cancels it.
@@ -194,6 +202,7 @@ impl Engine {
         self.spawn(move |inner| {
             let result = inner.vault.delete(account).map_err(|e| e.to_string());
             let result = result.and_then(|()| inner.store.remove_account(account).map_err(|e| e.to_string()));
+            inner.forget_images(account);
             match result {
                 Ok(()) => drop(inner.state().accounts.remove(&account)),
                 Err(e) => inner.set_status(account, |s| s.health = Health::Trouble(e)),
@@ -232,12 +241,17 @@ impl Inner {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn connect(&self, account: u64) {
+    fn connect(&self, account: u64) -> u64 {
         let auth = AuthClient::new(&self.config.web);
         let session = Session::new(account, auth, self.vault.clone(), self.config.home.join("locks"));
         let client = Client::with_base(Arc::new(session), &self.config.api).read_only(self.config.read_only);
-        let live = Live { client, status: Status::default(), poll_now: false, stop: false };
-        self.state().accounts.insert(account, live);
+        let mut state = self.state();
+        state.epochs += 1;
+        let epoch = state.epochs;
+        state.accounts.insert(account, Live { epoch, client, status: Status::default(), poll_now: false, stop: false });
+        drop(state);
+        self.wake.notify_all();
+        epoch
     }
 
     fn client(&self, account: u64) -> Option<Client> {
@@ -310,11 +324,11 @@ impl Inner {
     fn find_lost_accounts(self: &Arc<Self>, known: &[u64]) {
         let saved = self.vault.accounts().unwrap_or_default();
         for account in saved.into_iter().filter(|a| !known.contains(a)) {
-            self.connect(account);
+            let epoch = self.connect(account);
             let user = self.client(account).map(|c| c.get::<User>("/user"));
             match user {
                 Some(Ok(user)) if user.id == account && self.store.save_account(&user).is_ok() => {
-                    self.poll_inbox(account);
+                    self.poll_inbox(account, epoch);
                 }
                 _ => drop(self.state().accounts.remove(&account)),
             }

@@ -1,0 +1,386 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use settings::{Density, GroupBy, Mode, Settings, SettingsError, SettingsFile, Subject, TEMPLATE, Then, When};
+
+static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let id = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("oxel-settings-test-{label}-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wait_change(rx: &async_channel::Receiver<()>, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if rx.try_recv().is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+#[test]
+fn defaults_and_missing_file_not_created() {
+    let (s, probs) = Settings::parse("");
+    assert!(probs.is_empty());
+    assert_eq!(s.theme.mode, Mode::System);
+    assert_eq!(s.theme.light, "light");
+    assert_eq!(s.theme.dark, "dark");
+    assert_eq!(s.font.ui, None);
+    assert_eq!(s.font.code, None);
+    assert_eq!(s.font.size, 14.0);
+    assert_eq!(s.font.code_size, 12.0);
+    assert_eq!(s.density, Density::Comfortable);
+    assert_eq!(s.inbox.group_by, GroupBy::Date);
+    assert!(s.inbox.mark_read_on_open);
+    assert!(s.alerts.enabled);
+    assert!(s.alerts.review_requests);
+    assert!(s.alerts.mentions);
+    assert!(s.alerts.failed_checks);
+    assert!(s.keys.is_empty());
+    assert!(s.rules.is_empty());
+    assert!(s.updates.check);
+
+    let tmp = TempDir::new("missing");
+    let path = tmp.path().join("nested/settings.toml");
+    let sf = SettingsFile::open(path.clone());
+    assert_eq!(sf.path(), path);
+    assert!(!path.exists());
+    let (cur, cur_probs) = sf.current();
+    assert_eq!(cur, Settings::default());
+    assert!(cur_probs.is_empty());
+}
+
+#[test]
+fn template_uncommented_is_valid() {
+    let uncommented: String = TEMPLATE
+        .lines()
+        .map(|line| {
+            if line.starts_with("##") {
+                line.to_string()
+            } else if let Some(rest) = line.strip_prefix("# ") {
+                rest.to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let (s, probs) = Settings::parse(&uncommented);
+    assert!(probs.is_empty(), "TEMPLATE problems: {probs:?}\n{uncommented}");
+    assert_eq!(s.theme.mode, Mode::System);
+    assert_eq!(s.font.size, 14.0);
+    assert_eq!(s.font.code_size, 12.0);
+    assert_eq!(s.density, Density::Comfortable);
+    assert_eq!(s.inbox.group_by, GroupBy::Date);
+    assert!(s.inbox.mark_read_on_open);
+    assert!(s.alerts.enabled);
+    assert!(s.updates.check);
+    assert_eq!(s.keys.get("cmd-k").map(String::as_str), Some("palette::Toggle"));
+    assert_eq!(s.rules.len(), 1);
+    assert_eq!(s.rules[0].then, Then::Mute);
+}
+
+#[test]
+fn wrong_values_keep_defaults_and_other_fields() {
+    let input = r#"
+density = 99
+
+[theme]
+mode = "drak"
+light = 42
+dark = "nord"
+
+[font]
+ui = true
+code = "JetBrains Mono"
+size = "huge"
+code_size = 50
+
+[inbox]
+group_by = "author"
+mark_read_on_open = "nope"
+
+[alerts]
+enabled = false
+mentions = "yes"
+
+[updates]
+check = 123
+
+[keys]
+"cmd-k" = ""
+"cmd-j" = 7
+
+[[rules]]
+name = "bad action"
+then = "explode"
+
+[[rules]]
+name = "bad snooze"
+then = { snooze = { hours = -5 } }
+
+[[rules]]
+name = "good rule"
+when = { repo = ["rust-lang/*", 123], title = "RFC" }
+then = { snooze = { hours = 4 } }
+"#;
+    let (s, probs) = Settings::parse(input);
+    assert_eq!(s.density, Density::Comfortable);
+    assert_eq!(s.theme.mode, Mode::System);
+    assert_eq!(s.theme.light, "light");
+    assert_eq!(s.theme.dark, "nord");
+    assert_eq!(s.font.ui, None);
+    assert_eq!(s.font.code.as_deref(), Some("JetBrains Mono"));
+    assert_eq!(s.font.size, 14.0);
+    assert_eq!(s.font.code_size, 24.0); // clamped
+    assert_eq!(s.inbox.group_by, GroupBy::Date);
+    assert!(s.inbox.mark_read_on_open);
+    assert!(!s.alerts.enabled);
+    assert!(s.alerts.mentions);
+    assert!(s.updates.check);
+    assert_eq!(s.keys.get("cmd-k").map(String::as_str), Some(""));
+    assert!(!s.keys.contains_key("cmd-j"));
+    assert_eq!(s.rules.len(), 1);
+    assert_eq!(s.rules[0].name, "good rule");
+    assert_eq!(s.rules[0].when.repo, vec!["rust-lang/*"]);
+    assert_eq!(s.rules[0].then, Then::Snooze { hours: 4 });
+
+    let mode_prob = probs.iter().find(|p| p.message.contains("theme.mode")).expect("theme.mode problem");
+    assert_eq!(mode_prob.message, "theme.mode is \"drak\". Use \"system\", \"light\" or \"dark\".");
+    assert_eq!(mode_prob.line, 5);
+    assert!(probs.len() >= 11, "expected problems for every bad field, got {probs:?}");
+}
+
+#[test]
+fn font_size_clamping_and_kebab_case() {
+    let (s, probs) = Settings::parse(
+        r#"
+density = "compact"
+[font]
+size = 4
+code-size = 2.5
+[inbox]
+group-by = "repository"
+mark-read-on-open = false
+[alerts]
+review-requests = false
+failed-checks = false
+"#,
+    );
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(s.density, Density::Compact);
+    assert_eq!(s.font.size, 10.0);
+    assert_eq!(s.font.code_size, 9.0);
+    assert_eq!(s.inbox.group_by, GroupBy::Repository);
+    assert!(!s.inbox.mark_read_on_open);
+    assert!(!s.alerts.review_requests);
+    assert!(!s.alerts.failed_checks);
+}
+
+#[test]
+fn syntax_error_reports_line_and_defaults() {
+    let input = "[theme]\nmode = \"dark\"\nbroken = ===\n";
+    let (s, probs) = Settings::parse(input);
+    assert_eq!(s, Settings::default());
+    assert_eq!(probs.len(), 1);
+    assert_eq!(probs[0].line, 3);
+}
+
+#[test]
+fn unknown_key_warnings() {
+    let input = "\
+mystery = 1
+[theme]
+mode = \"dark\"
+accent = \"blue\"
+[inbox]
+extra = true
+";
+    let (s, probs) = Settings::parse(input);
+    assert_eq!(s.theme.mode, Mode::Dark);
+    assert_eq!(probs.len(), 3, "{probs:?}");
+    assert_eq!(probs[0].line, 1);
+    assert!(probs[0].message.contains("mystery"));
+    assert_eq!(probs[1].line, 4);
+    assert!(probs[1].message.contains("theme.accent"));
+    assert_eq!(probs[2].line, 6);
+    assert!(probs[2].message.contains("inbox.extra"));
+}
+
+#[test]
+fn single_string_as_list() {
+    let input = r#"
+[[rules]]
+name = "single"
+then = "archive"
+[rules.when]
+repo = "rust-lang/*"
+reason = "subscribed"
+author = "bors"
+kind = "pull_request"
+state = "open"
+"#;
+    let (s, probs) = Settings::parse(input);
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(s.rules.len(), 1);
+    let w = &s.rules[0].when;
+    assert_eq!(w.repo, vec!["rust-lang/*"]);
+    assert_eq!(w.reason, vec!["subscribed"]);
+    assert_eq!(w.author, vec!["bors"]);
+    assert_eq!(w.kind, vec!["pull_request"]);
+    assert_eq!(w.state, vec!["open"]);
+}
+
+#[test]
+fn rule_matching() {
+    let thread = Subject {
+        repo: "Rust-Lang/cargo",
+        reason: "review_requested",
+        author: "Dependabot[bot]",
+        title: "Bump SERDE from 1.0 to 1.1",
+        kind: "pull_request",
+        state: "open",
+    };
+
+    assert!(When::default().matches(&thread));
+
+    let w = When {
+        repo: vec!["other/*".into(), "rust-lang/*".into()],
+        reason: vec!["review_*".into()],
+        author: vec!["dependabot*".into()],
+        title: Some("serde".into()),
+        kind: vec!["PULL_REQUEST".into()],
+        state: vec!["*en".into()],
+    };
+    assert!(w.matches(&thread));
+
+    let mut wrong_repo = w.clone();
+    wrong_repo.repo = vec!["tokio-rs/*".into()];
+    assert!(!wrong_repo.matches(&thread));
+
+    let mut wrong_title = w.clone();
+    wrong_title.title = Some("tokio".into());
+    assert!(!wrong_title.matches(&thread));
+
+    let multi_star = When { repo: vec!["*lang*car*".into()], ..When::default() };
+    assert!(multi_star.matches(&thread));
+}
+
+#[test]
+fn edit_keeps_comments_and_refuses_syntax_error() {
+    let tmp = TempDir::new("edit-comments");
+    let path = tmp.path().join("settings.toml");
+    let initial = "\
+# Top comment
+[theme]
+# Mode comment
+mode = \"light\" # inline comment
+dark = \"nord\"
+";
+    fs::write(&path, initial).unwrap();
+    let sf = SettingsFile::open(path.clone());
+    sf.edit(&["theme", "mode"], "dark").unwrap();
+
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("# Top comment"), "{after}");
+    assert!(after.contains("# Mode comment"), "{after}");
+    assert!(after.contains("# inline comment"), "{after}");
+    assert!(after.contains("dark = \"nord\""), "{after}");
+    assert_eq!(sf.current().0.theme.mode, Mode::Dark);
+
+    // Syntax error on disk causes edit to refuse.
+    fs::write(&path, "[theme\nmode = \"dark\"\n").unwrap();
+    let err = sf.edit(&["theme", "mode"], "light").unwrap_err();
+    assert!(matches!(err, SettingsError::Syntax { line: 1, .. }), "{err:?}");
+}
+
+#[test]
+fn edit_creates_missing_file_and_dirs() {
+    let tmp = TempDir::new("edit-create");
+    let path = tmp.path().join("deep/dir/settings.toml");
+    let sf = SettingsFile::open(path.clone());
+    assert!(!path.exists());
+
+    sf.edit(&["theme", "mode"], "dark").unwrap();
+    assert!(path.exists());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("## Oxel settings"), "{text}");
+    let (s, probs) = Settings::parse(&text);
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(s.theme.mode, Mode::Dark);
+    assert_eq!(sf.current().0.theme.mode, Mode::Dark);
+}
+
+#[test]
+fn edit_through_symlink_preserves_symlink() {
+    let tmp = TempDir::new("symlink");
+    let dotfiles = tmp.path().join("dotfiles");
+    let config = tmp.path().join("config");
+    fs::create_dir_all(&dotfiles).unwrap();
+    fs::create_dir_all(&config).unwrap();
+
+    let real = dotfiles.join("settings.toml");
+    let link = config.join("settings.toml");
+    fs::write(&real, "# Dotfile\n[theme]\nmode = \"light\"\n").unwrap();
+    symlink(&real, &link).unwrap();
+
+    let sf = SettingsFile::open(link.clone());
+    sf.edit(&["theme", "mode"], "dark").unwrap();
+
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    let text = fs::read_to_string(&real).unwrap();
+    assert!(text.contains("# Dotfile"));
+    assert_eq!(Settings::parse(&text).0.theme.mode, Mode::Dark);
+}
+
+#[test]
+fn watcher_fires_on_rewrite_and_rename_and_not_on_touch() {
+    let tmp = TempDir::new("watch");
+    let path = tmp.path().join("settings.toml");
+    let initial = "[theme]\nmode = \"light\"\n";
+    fs::write(&path, initial).unwrap();
+
+    let sf = SettingsFile::open(path.clone());
+    let rx = sf.changes();
+    std::thread::sleep(Duration::from_millis(150));
+
+    // 1. Touch without content change -> should NOT fire.
+    fs::write(&path, initial).unwrap();
+    assert!(!wait_change(&rx, Duration::from_millis(400)), "watcher fired on unchanged rewrite");
+
+    // 2. Rewrite in place with new value -> should fire.
+    fs::write(&path, "[theme]\nmode = \"dark\"\n").unwrap();
+    assert!(wait_change(&rx, Duration::from_secs(3)), "watcher did not fire on rewrite");
+    assert_eq!(sf.current().0.theme.mode, Mode::Dark);
+
+    // 3. Atomic rename-replace -> should fire.
+    let swap = tmp.path().join("settings.toml.swap");
+    fs::write(&swap, "density = \"compact\"\n[theme]\nmode = \"system\"\n").unwrap();
+    fs::rename(&swap, &path).unwrap();
+    assert!(wait_change(&rx, Duration::from_secs(3)), "watcher did not fire on rename-replace");
+    let (cur, probs) = sf.current();
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(cur.theme.mode, Mode::System);
+    assert_eq!(cur.density, Density::Compact);
+}

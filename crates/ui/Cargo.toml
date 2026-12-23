@@ -1,9 +1,15 @@
 [package]
 name = "ui"
-description = "Theme, icons and components. The only crate that touches gpui-kit directly"
+description = "Theme, icons and components. The only crate that uses gpui-kit's components"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+gpui-kit.workspace = true
+
+[features]
+# Lets a script or a test click through the app and take screenshots.
+driver = ["gpui-kit/driver", "gpui-kit/driver-in-release"]
+profiler = ["gpui-kit/profiler"]
