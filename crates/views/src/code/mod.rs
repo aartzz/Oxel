@@ -27,7 +27,7 @@ use crate::{
     Page, Route, avatar,
     bits::{counter, hstack, strong, tag, vstack},
     content::{Draw, Fold, OnFold, text_between},
-    hub,
+    hub, refused,
 };
 
 pub use blame::BlamePage;
@@ -384,12 +384,11 @@ pub fn state_box(
             .items_center()
             .justify_center()
             .p(px(24.))
-            .child(octicon(if offline { Octicon::CloudOffline } else { Octicon::Alert }, p.fg_muted).size(px(24.)))
-            .child(div().text_color(color(p.fg_muted)).child(if offline {
-                "You're offline. Nothing saved for this page yet.".to_string()
+            .child(if offline {
+                refused::failed("You're offline. Nothing saved for this page yet.", Octicon::CloudOffline, cx)
             } else {
-                error.clone()
-            }))
+                refused::failed(error, Octicon::Alert, cx)
+            })
             .child(Button::new("retry-page").small().label("Try again").on_click(move |_, _, cx| on_retry(cx)))
             .into_any_element();
     }

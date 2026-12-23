@@ -13,6 +13,7 @@ mod page;
 mod patch;
 mod picker;
 mod query;
+mod refused;
 mod route;
 pub mod rules;
 mod search;

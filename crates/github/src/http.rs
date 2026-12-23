@@ -35,7 +35,7 @@ pub enum ApiError {
     #[error("{0}")]
     AppBlocked(String),
     /// The organization needs a single sign-on session. The link starts one.
-    #[error("this organization needs single sign-on")]
+    #[error("this organization needs single sign-on: {}", url.as_deref().unwrap_or_default())]
     NeedsSso { url: Option<String> },
     #[error("Oxel is in read-only mode, so nothing was sent")]
     ReadOnly,
@@ -407,9 +407,10 @@ impl Client {
         let error = answer["errors"].get(0).map(|e| match e["type"].as_str() {
             Some("RATE_LIMITED") => ApiError::RateLimited { until: self.budgets().graphql.reset.max(now() + 60) },
             Some("NOT_FOUND") => ApiError::NotFound,
-            _ => ApiError::Status {
-                status: reply.status,
-                message: e["message"].as_str().unwrap_or("no explanation").to_string(),
+            _ => match e["message"].as_str().unwrap_or("no explanation").to_string() {
+                message if message.contains("OAuth App access restrictions") => ApiError::AppBlocked(message),
+                message if message.contains("SAML enforcement") => ApiError::NeedsSso { url: None },
+                message => ApiError::Status { status: reply.status, message },
             },
         });
         match error {

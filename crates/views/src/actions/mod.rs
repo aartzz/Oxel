@@ -108,7 +108,7 @@ fn what_failed(change: &RunChange) -> &'static str {
 fn refusals(list: &[(OutboxEntry, RunChange)], cx: &App) -> Option<Div> {
     let p = cx.palette();
     let banner = |(entry, change): &(OutboxEntry, RunChange)| {
-        let why = entry.error.clone().unwrap_or_default();
+        let why = crate::refused::why(entry.error.as_deref().unwrap_or_default());
         let (again, away) = (entry.clone(), entry.clone());
         hstack(12.)
             .px(px(12.))

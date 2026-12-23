@@ -463,7 +463,7 @@ impl ThreadPage {
     /// An edit that didn't go through, with a way out.
     fn refusal(&self, what: &'static str, entry: &OutboxEntry, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
-        let why = entry.error.clone().unwrap_or_default();
+        let why = crate::refused::why(entry.error.as_deref().unwrap_or_default());
         let (again, away) = (entry.clone(), entry.clone());
         hstack(12.)
             .px(px(12.))
@@ -1245,12 +1245,12 @@ impl ThreadPage {
     pub(super) fn nothing_yet(&self, cx: &App) -> AnyElement {
         let p = cx.palette();
         let hub = crate::hub(cx).read(cx);
-        let error = self.keys.iter().find_map(|key| hub.engine.page_state(self.subject.account, key).error);
+        let state = |key: &String| hub.engine.page_state(self.subject.account, key).error;
+        let errors: Vec<_> = self.keys.iter().filter_map(state).collect();
+        // One of them may say more than "not found".
+        let error = errors.iter().find(|e| crate::refused::explain(e).is_some()).or(errors.first());
         let content = match error {
-            Some(error) => vstack(8.)
-                .items_center()
-                .child(octicon(Octicon::Alert, p.fg_muted).size(px(24.)))
-                .child(format!("This page didn't load: {error}.")),
+            Some(error) => crate::refused::failed(error, Octicon::Alert, cx),
             None => vstack(8.).items_center().child(ui::Spinner::new()),
         };
         div()

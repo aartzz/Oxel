@@ -715,18 +715,12 @@ impl SearchView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        vstack(10.)
-                            .items_center()
-                            .child(octicon(Octicon::Alert, p.fg_muted).size(px(24.)))
-                            .child(div().text_color(color(p.fg_muted)).child(error))
-                            .child(Button::new("try-again").small().label("Try again").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.ask_page(1, 0, cx);
-                                    cx.notify();
-                                },
-                            ))),
-                    )
+                    .child(vstack(10.).items_center().child(crate::refused::failed(&error, Octicon::Alert, cx)).child(
+                        Button::new("try-again").small().label("Try again").on_click(cx.listener(|this, _, _, cx| {
+                            this.ask_page(1, 0, cx);
+                            cx.notify();
+                        })),
+                    ))
                     .into_any_element();
             }
             if self.total_count.is_none() || state.loading {
