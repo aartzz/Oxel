@@ -53,9 +53,20 @@ pub fn handle_actions(cx: &mut App) {
         come_back(cx, |_, _| {});
     }
     cx.on_action(reopen::<GoToInbox>);
-    cx.on_action(|_: &OpenSettings, cx| come_back(cx, |window, cx| window.dispatch_action(Box::new(OpenSettings), cx)));
-    cx.on_action(|_: &TogglePalette, cx| {
-        come_back(cx, |window, cx| window.dispatch_action(Box::new(TogglePalette), cx));
+    // Straight to the workspace: an action the window doesn't handle would come back here.
+    cx.on_action(|_: &OpenSettings, cx| in_workspace(cx, |this, window, cx| this.go(Route::Settings, window, cx)));
+    cx.on_action(|_: &TogglePalette, cx| in_workspace(cx, |this, window, cx| this.toggle_palette(window, cx)));
+}
+
+/// The workspace of the window, for actions from outside of it.
+struct Shown(WeakEntity<Workspace>);
+
+impl Global for Shown {}
+
+fn in_workspace(cx: &mut App, then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
+    come_back(cx, |window, cx| {
+        let shown = cx.try_global::<Shown>().map(|shown| shown.0.clone());
+        let _ = shown.map(|shown| shown.update(cx, |this, cx| then(this, window, cx)));
     });
 }
 
@@ -159,6 +170,8 @@ pub struct Workspace {
     /// The user asked for another account, as opposed to having none.
     adding: bool,
     palette: Option<Entity<Palette>>,
+    /// Has the keyboard when nothing on the page does, so shortcuts always work.
+    focus: FocusHandle,
     measured: bool,
 }
 
@@ -181,6 +194,18 @@ pub fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Workspace>)>> 
 impl Workspace {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         ui::theme::follow_system(window);
+        cx.set_global(Shown(cx.weak_entity()));
+        // The focused field went away, for example with its popover.
+        cx.on_focus_lost(window, |this, window, cx| {
+            let lost = window.focused(cx);
+            if let (Some(page), None) = (&this.tabs[this.active].page, &this.sign_in) {
+                page.focus(window, cx);
+            }
+            if window.focused(cx) == lost {
+                this.focus.focus(window, cx);
+            }
+        })
+        .detach();
         let hub = hub(cx).clone();
         let store = hub.read(cx).store.clone();
         crate::frame::remember(store.clone(), window, cx);
@@ -232,8 +257,17 @@ impl Workspace {
         .detach();
 
         let images = cx.new(|_| RecentImages::new(IMAGE_LIMIT));
-        let mut this =
-            Self { tabs, active, closed: vec![], images, sign_in: None, adding: false, palette: None, measured: false };
+        let mut this = Self {
+            tabs,
+            active,
+            closed: vec![],
+            images,
+            sign_in: None,
+            adding: false,
+            palette: None,
+            focus: cx.focus_handle(),
+            measured: false,
+        };
         if forced_local.is_none() {
             this.accounts_changed(window, cx);
         }
@@ -853,6 +887,7 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .key_context("Oxel")
+            .track_focus(&self.focus)
             .bg(color(p.bg_default))
             .text_color(color(p.fg_default))
             .font_family(look.ui_font)

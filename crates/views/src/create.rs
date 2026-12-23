@@ -624,8 +624,10 @@ impl NewIssuePage {
 }
 
 impl Focusable for NewIssuePage {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        let choosing = !self.template_chosen && self.templates.as_ref().is_some_and(|t| !t.issue_templates.is_empty());
+        let start = !choosing && self.title.read(cx).value().is_empty();
+        if start { self.title.focus_handle(cx) } else { self.focus.clone() }
     }
 }
 

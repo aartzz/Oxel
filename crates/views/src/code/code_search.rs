@@ -273,8 +273,9 @@ impl CodeSearchPage {
 }
 
 impl Focusable for CodeSearchPage {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        // Nothing to look at yet, so start typing.
+        if self.query.is_empty() { self.input.focus_handle(cx) } else { self.focus.clone() }
     }
 }
 
@@ -382,7 +383,9 @@ impl Render for CodeSearchPage {
                         hstack(8.)
                             .text_size(px(12.))
                             .text_color(color(p.fg_muted))
-                            .when_some(self.total_count, |d, n| d.child(strong(format!("{n} results"))))
+                            .when_some(self.total_count, |d, n| {
+                                d.child(strong(if n == 1 { "1 result".into() } else { format!("{n} results") }))
+                            })
                             .child("GitHub's code search API searches default branches only."),
                     ),
             )
