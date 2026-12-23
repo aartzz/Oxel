@@ -6,7 +6,7 @@ full-time with Claude.
 
 ## Read first
 
-1. `NEXT.md`: what to build now.
+1. `NEXT.md`: what to build now. Each feature has its spec in `specs/`, with the rules in `specs/README.md`.
 2. `PLAN.md`: decisions, architecture, performance targets, stages.
 3. `STAGE0.md`: what the prototypes measured, and what is still open.
 4. `docs/gpui-notes.md`: GPUI lessons that cost time to learn. Read it before writing UI.
@@ -66,7 +66,10 @@ Zed's GPL crates may be reused with credit.
 
 - M2 Pro, 16 GB RAM, 120 Hz display. Disk space is tight, about 13 GB free.
   Each worktree builds into its own `target`, and the one in `actions` has reached 20 GB. A
-  second full build may not fit, so ask the user before clearing one.
+  second full build may not fit, so ask the user before clearing one. A new worktree copies a build folder with
+  `cp -c`, which takes no space: see `specs/README.md`.
+- **Often on battery with nobody watching.** Start builds and tests through `tools/careful.sh`: one at a time, and none when
+  battery or disk run low.
 - The Metal toolchain is not installed, so `gpui_platform` needs `runtime_shaders`.
 - Chromium is installed, Chrome is not. Use a temporary profile for comparisons.
 

@@ -1,4 +1,6 @@
-# Next: discussions, wiki, gists
+# Next: past the old limits, then everything else
+
+**Every feature that isn't built has a spec in [specs/](specs/README.md),** ready to start on: say "Build `specs/19-discussions.md`".
 
 **Built so far** (23 December 2026):
 
@@ -41,26 +43,37 @@ The program is 108 MB. About half of that is the grammars that color code.
 
 ## Next, in this order
 
-1. The rest of customization, once the user has answered the question below.
-2. Discussions, wiki, gists. The sign-in asks for the `gist` scope already.
-3. Stage 5, the long tail. Profiles and stars from its list are already there.
+**Two sessions work at once,** one on each track, without touching the same files. Each goes down its
+list. The rules for them, battery and disk included, are in [specs/README.md](specs/README.md).
+
+GitHub's API was checked from end to end on 23 December 2026. Much of what `PLAN.md` called impossible works now,
+so that comes first.
+
+| | Track A: conversations, people, the app | Track B: repositories, git, releases of Oxel |
+|---|---|---|
+| **1. Past the old limits** | [The gh login](specs/01-gh-login.md), [images in comments](specs/02-attachments.md), [Copilot agents](specs/04-copilot-agents.md), [diagrams, math, task lists](specs/08-rich-content.md), [views and fields of projects](specs/06-projects-editing.md), [projects in threads](specs/07-projects-in-threads.md), [live updates](specs/05-live-updates.md) | [Logs while a job runs](specs/03-step-logs.md) |
+| **2. Planned before** | [Link-out counter](specs/47-link-out-counter.md), [writing](specs/11-writing.md), [discussions](specs/19-discussions.md), [gists](specs/20-gists.md), [wiki](specs/21-wiki.md) | [New repository and forks](specs/27-new-repository.md), [editing files](specs/09-editing-files.md), [releases](specs/28-releases.md), [file types](specs/30-file-types.md), [Actions extras](specs/38-actions-extras.md) |
+| **3. Finishing what's there** | [Changed files](specs/14-changed-files.md), [reviews](specs/15-reviews.md), [issue relations](specs/12-issue-relations.md), [comment tools](specs/13-comment-tools.md), [labels and milestones](specs/17-labels-milestones.md), [lists](specs/18-lists.md), [stacks and merging](specs/16-stacks-and-merging.md) | [Code pages](specs/29-code-pages.md), [finding your way in code](specs/31-code-navigation.md), [activity and commits](specs/32-activity-commits.md) |
+| **4. The long tail** | [Inbox](specs/22-inbox.md), [profile and account](specs/23-profile-account.md), [organizations](specs/24-organizations.md), [home and Explore](specs/25-home-explore.md), [search](specs/26-search.md) | [Insights](specs/33-insights.md), [security](specs/34-security.md), repository settings: [general](specs/35-settings-general.md), [rules](specs/36-settings-rules.md), [automation](specs/37-settings-automation.md), [packages](specs/39-packages.md), [Codespaces](specs/10-codespaces.md), then the git client: [remotes, submodules, LFS](specs/40-remotes-submodules-lfs.md), [history tools](specs/41-history-tools.md), [committing](specs/42-committing.md) |
+| **5. The app and 1.0** | [Small conveniences](specs/43-conveniences.md), [palette and keys](specs/45-palette-keys.md), [Mac integration](specs/46-mac-integration.md), [accessibility](specs/48-accessibility.md), [Enterprise Server](specs/52-enterprise.md) | [Offline and full-text search](specs/44-offline.md), [speed and known gaps](specs/49-speed-gaps.md), [releasing Oxel](specs/50-releasing.md), [Windows and Linux](specs/51-windows-linux.md) |
 
 **The user has to sign in again** before projects and the Follow button work: they need the scopes
-`project` and `user:follow`. Until then those pages explain it and offer the sign-in.
+`project` and `user:follow`. Until then those pages explain it and offer the sign-in. Specs 09 and 39 add
+`workflow` and `read:packages`. If they're built before the user signs in, one sign-in is enough.
+
+### Built from the specs
+
+Each track writes only under its own name, so that the branches merge without trouble.
+
+**Track A:** nothing yet.
+
+**Track B:** nothing yet.
 
 ### Customization: what is left
 
-**A question for the user,** asked on 23 December 2026 and not answered yet: which of these
-small conveniences do they want? They are ideas, not decisions.
-
-- Fonts for the interface and for code, and keyboard shortcuts, on the settings page. Both
-  only work through the settings file today.
-- Whether tabs come back after a restart
-- Unified or split diffs as the default, tab width, wrapping long lines
-- The merge method that's selected first
-- Dates as "3 days ago" or in full
-- What the pull request and issue lists show first
-- The order of the repository's tabs, and hiding the ones never used
+The small conveniences the user was asked about (fonts, shortcuts and diffs on the settings page, dates, what lists show
+first, the order of tabs) are in [spec 43](specs/43-conveniences.md). The user said on 23 December 2026 to build
+everything that's planned, so all of them get built, with today's behavior as the default.
 
 **How it works now,** for whoever changes it:
 
@@ -87,13 +100,13 @@ A repository's lists and the page of a single pull request or issue follow githu
 23 December 2026. Compared with `cli/cli` in a browser that wasn't signed in, and tried on the
 demo GitHub only.
 
-**Left out:**
+**Left out,** with the spec that has it:
 
-- The "Projects" filter and the sidebar's "Projects". The scope is there now, they aren't built.
-- "Labels" and "Milestones" above the list open github.com. Oxel has no such pages.
-- The "Active" tab and the order "Best match".
+- The "Projects" filter and the sidebar's "Projects": 07.
+- "Labels" and "Milestones" above the list open github.com: 17.
+- The "Active" tab and the order "Best match": 18.
 - **The changed files weren't compared closely.** GitHub has menus for commits, files and
-  conversations above them.
+  conversations above them: 14.
 
 **To check with the user's real account, reading only:** whether GitHub shows more when
 signed in, and how fast the lists are in a large repository.
@@ -125,7 +138,7 @@ signed in, and how fast the lists are in a large repository.
 **Never tried, not even on the demo:** editing a date or text cell in the table (no demo view has such a
 column), "Show more" in a lane, more than 30 projects in a list.
 
-**Left out:**
+**Left out.** [Spec 06](specs/06-projects-editing.md) has all of it, because GitHub's API can do more now:
 
 - GitHub's API doesn't say which date fields a roadmap uses, nor the width of columns. Oxel guesses the
   dates by name, and "Date fields" changes them.
@@ -149,11 +162,6 @@ column), "Show more" in a lane, more than 30 projects in a list.
   when something changes, never while drawing.
 - `DEMO_SCOPES="repo"` makes the demo GitHub refuse projects, as GitHub does without the scope.
 
-### Starting on discussions, wiki and gists
-
-Discussions are in GraphQL too, with changes. Gists are REST only. A wiki has no API: clone
-`REPO.wiki.git` and draw it.
-
 ### How a page gets added
 
 Actions is the best example to copy. Each step names its file for it.
@@ -175,13 +183,13 @@ Actions is the best example to copy. Each step names its file for it.
 - **Automatic updates and notarization** need a paid Apple Developer account. Until then
   Oxel only says that a newer version is out.
 - **An organization that blocks Oxel.** Its pages explain why and link to the request.
-  That was only tried on the demo GitHub. The `gh` fallback isn't built.
+  That was only tried on the demo GitHub. The `gh` fallback is spec 01.
 - **Signing in again,** for projects and the Follow button.
 
 ## Known gaps
 
 - An issue's page says "You're not receiving notifications" until the user subscribes there, even
-  if they are subscribed. Only the query for pull requests asks for `viewerSubscription`.
+  if they are subscribed. Only the query for pull requests asks for `viewerSubscription`. Spec 12 fixes it.
 
 ## Never tried
 

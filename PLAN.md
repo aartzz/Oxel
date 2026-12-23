@@ -12,7 +12,7 @@ includes a full git client. Pure Rust, no webview, open source.
 |---|---|
 | UI | Rust with GPUI and gpui-kit. No Tauri: it always renders in a webview |
 | Look | GitHub's layout, colors and icons, from Primer (MIT). Own name and app icon |
-| Coverage | Fully native. What GitHub's API can't do opens in your browser |
+| Coverage | Fully native. What GitHub's API can't do goes through your `gh` login where that works, and opens in your browser otherwise |
 | Git | Full client: staging, commits, rebase, conflicts, worktrees |
 | Platform | macOS first. CI builds Windows and Linux from the start |
 | Accounts | Several github.com accounts. Enterprise Server later |
@@ -32,21 +32,31 @@ A default I picked, easy to change now:
   weekly pain but skipped workspaces, so tabs restore after a restart. A click stays in
   its tab, as in a browser. From the inbox, a PR that is already open focuses its tab.
 
-## What GitHub won't let us do natively
+## What GitHub lets us do, and what it doesn't
 
-| Feature | Limit | What the app does |
-|---|---|---|
-| Live Actions logs | Log requests return 404 until the job finishes | Step status updates live, log loads on completion, "Watch live" opens the browser |
-| Image uploads in comments | No documented API | Uses `gh --attach` when `gh` is installed. Otherwise opens the browser |
-| Applying a suggested change | No API action found for PRs | App creates the commit itself, through the API or local git |
-| Code search | 10 requests a minute, default branch only, files under 384 KB | Instant local search in cloned repos, API search elsewhere |
-| "Saved" notifications | No API | Saved locally, not synced to github.com |
-| Wiki | No API that I know of | Cloned as a git repo and rendered natively |
-| Copilot chat and agents | No public API confirmed | Browser. Requesting a Copilot review is native |
-| Home feed, Explore, Marketplace, billing, account security | Little or no API | Browser |
+Checked against the whole API and `gh` 2.106.0 on 23 December 2026. Most limits of the first plan are gone.
+
+**Possible now, and first in line:**
+
+| Feature | Before | Now | Spec |
+|---|---|---|---|
+| Logs of a running job | 404 until the whole job is done | Each step's log is there seconds after the step ends. Tried on four public repositories | [03](specs/03-step-logs.md) |
+| Images and videos in comments | No documented API | `gh issue comment --attach` and five commands like it, with write access | [02](specs/02-attachments.md) |
+| Copilot agents | No public API confirmed | A public API for tasks, automations and agent merge. Starting a task needs Copilot Business, or goes through `gh agent-task` | [04](specs/04-copilot-agents.md) |
+| Organizations that block Oxel | Ask for approval | The user's `gh` login, asked for once for each organization | [01](specs/01-gh-login.md) |
+| Views, fields and status updates of projects | Browser | The API can change them. Sorting, grouping and charts stay on this Mac | [06](specs/06-projects-editing.md) |
+| News about an open pull request | Asking again and again | `gh event listen` says when something happens, where GitHub has switched it on | [05](specs/05-live-updates.md) |
+| Suggestions, editing files | Oxel's own commit | The same, for whole files and several at once | [09](specs/09-editing-files.md) |
+| Home feed, Explore, usage | Little or no API | Events up to six hours late, topics, new and popular repositories, usage of the account | [25](specs/25-home-explore.md), [23](specs/23-profile-account.md) |
+| Wiki | No API | Still none, so cloned as a git repository and drawn natively | [21](specs/21-wiki.md) |
+| Code search | 10 a minute, default branch only, files under 384 KB | The same, so search in clones happens on this Mac | [31](specs/31-code-navigation.md) |
+
+**Still not possible:** the output of a step that is running, Copilot Chat, "Saved" notifications (kept on this Mac), images in
+review comments, discussions and gists, creating polls and discussion categories, pinned repositories, the Marketplace, payments, passwords and
+two-factor. The full list with reasons is in [specs/README.md](specs/README.md#what-still-cant-be-built).
 
 Every link-out uses the same visible button. A counter kept only on your machine
-shows which gaps you hit most, which tells us what to build next.
+shows which gaps you hit most, which tells us what to build next ([spec 47](specs/47-link-out-counter.md)).
 
 ## Architecture
 
@@ -84,9 +94,12 @@ support both come from this.
   the new token is saved to the Keychain before anything uses it.
 - **Fallback for blocked organizations.** New organizations block unapproved OAuth
   apps by default. The app detects this, offers the approval request, and lets
-  you use your `gh` login instead. GitHub's docs exempt its own apps, including
+  you use your `gh` login instead ([spec 01](specs/01-gh-login.md)). GitHub's docs exempt its own apps, including
   `gh`, from that block. Classic tokens also work unless the organization has
   turned them off.
+- **Permissions grow with use.** The sign-in asks for what the everyday pages need. Powerful ones, such as
+  deleting a repository or changing keys, are asked for when you first want the feature.
+- **The `gh` login is only used through the `gh` command.** Oxel never keeps its token.
 - **Organizations with SAML single sign-on** need an active SSO session when you
   authorize the app, so login opens that page first.
 
@@ -246,19 +259,36 @@ from your editor.
 - A repository's pull requests as on github.com: the list with its filter menus, checks and
   reviews, the same for issues, and the details of a single one (done). What's left is in
   [NEXT.md](NEXT.md)
-- Projects: table, board and roadmap views
-- Discussions, wiki, gists
+- Projects: table, board and roadmap views (done). Views, fields and status updates: [06](specs/06-projects-editing.md),
+  in issues and pull requests: [07](specs/07-projects-in-threads.md)
+- What the API didn't allow before: [01](specs/01-gh-login.md) to [05](specs/05-live-updates.md), [08](specs/08-rich-content.md)
+- [Writing](specs/11-writing.md), [discussions](specs/19-discussions.md), [gists](specs/20-gists.md), [wiki](specs/21-wiki.md)
+- The rest of pull requests and issues: [12](specs/12-issue-relations.md) to [18](specs/18-lists.md)
+
+**Done when:** a week of work needs the browser only for what the table above calls impossible.
 
 ### Stage 5: the long tail
 
-Repo settings (rulesets, collaborators, secrets, webhooks, environments),
-organization and team pages, security alerts, insights, packages, profiles, stars
-and lists, Codespaces list with start and stop. The link-out counter sets the order.
+- **Repositories:** [creating and forking](specs/27-new-repository.md), [releases](specs/28-releases.md), [editing files](specs/09-editing-files.md),
+  [code pages](specs/29-code-pages.md), [file types](specs/30-file-types.md), [code navigation](specs/31-code-navigation.md),
+  [activity](specs/32-activity-commits.md), [Actions extras](specs/38-actions-extras.md)
+- **Looking after them:** [insights](specs/33-insights.md), [security](specs/34-security.md), [settings](specs/35-settings-general.md) with
+  [rules](specs/36-settings-rules.md) and [secrets, environments, webhooks](specs/37-settings-automation.md), [packages](specs/39-packages.md), [Codespaces](specs/10-codespaces.md)
+- **People:** [inbox](specs/22-inbox.md), [profile, lists, keys](specs/23-profile-account.md), [organizations and teams](specs/24-organizations.md),
+  [home and Explore](specs/25-home-explore.md), [search](specs/26-search.md)
+- **Git client:** [remotes, submodules, LFS](specs/40-remotes-submodules-lfs.md), [history tools](specs/41-history-tools.md), [committing](specs/42-committing.md)
+
+The link-out counter may change the order.
+
+**Done when:** "More" in a repository's tabs is empty.
 
 ### Stage 6: 1.0
 
-Screen reader pass, performance pass, docs, then Windows and Linux releases, then
-Enterprise Server.
+[Small conveniences](specs/43-conveniences.md), [offline and full-text search](specs/44-offline.md), [palette and keys](specs/45-palette-keys.md),
+[Mac integration](specs/46-mac-integration.md), [accessibility](specs/48-accessibility.md), a [performance pass](specs/49-speed-gaps.md), docs and
+[releasing](specs/50-releasing.md), then [Windows and Linux](specs/51-windows-linux.md), then [Enterprise Server](specs/52-enterprise.md).
+
+**Done when:** a stranger can install Oxel, sign in and stay up to date, and the targets above hold with everything built.
 
 ## Risks
 
@@ -275,4 +305,5 @@ Enterprise Server.
 ## Still open
 
 1. **Apple Developer account.** Needed by the end of Stage 1 for signed builds.
-2. **An organization that blocks Oxel**, to test login against in Stage 1.
+2. **An organization that blocks Oxel**, to test login against in Stage 1, and the `gh` fallback of spec 01.
+3. **Copilot and live events:** which of them the user's account has. Oxel finds out by reading, and hides what isn't there.
