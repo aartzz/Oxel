@@ -13,7 +13,7 @@ pub const SCOPES: &str = "repo notifications read:org";
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
-    #[error("could not reach GitHub: {0}")]
+    #[error("GitHub can't be reached. Check your internet connection")]
     Network(#[from] ureq::Error),
     #[error("GitHub refused: {0}")]
     Refused(String),

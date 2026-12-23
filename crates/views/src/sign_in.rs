@@ -126,8 +126,8 @@ impl Render for SignInView {
                         .flex()
                         .gap(px(8.))
                         .text_color(color(p.fg_danger))
-                        .child(octicon(Octicon::Alert, p.fg_danger).mt(px(2.)))
-                        .child(format!("Signing in didn't work: {why}.")),
+                        .child(octicon(Octicon::Alert, p.fg_danger).flex_none().mt(px(2.)))
+                        .child(div().max_w(px(320.)).child(format!("Signing in didn't work: {why}."))),
                 )
                 .child(start("Try again", cx)),
         };
