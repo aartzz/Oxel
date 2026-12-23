@@ -6,6 +6,8 @@ against the code at `a2b099b` and against GitHub's API as it answered that day.
 **To start:** open a session and say "Build `specs/19-discussions.md`". The spec, this page and
 [docs/gpui-notes.md](../docs/gpui-notes.md) are all it needs.
 
+**To start a whole track:** open a session with a worktree and say "Follow `specs/track-a.md`" or "Follow `specs/track-b.md`".
+
 What is built and what isn't:
 
 ```bash
