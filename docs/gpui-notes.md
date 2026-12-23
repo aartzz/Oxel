@@ -34,6 +34,43 @@ File names refer to `spikes/src/`.
 - **Table columns:** measure the text with `shape_line`. Guessing from character counts
   wraps too early. See `Draw::columns`.
 
+- `StyledText::with_highlights` needs sorted ranges that don't overlap, in bytes.
+
+## Lists
+
+- Rows need `w_full()`. Focusing a field in a row that isn't drawn does nothing.
+- Sideways scrolling: `with_width_from_item(...)` and
+  `with_horizontal_sizing_behavior(Unconstrained)` on a `uniform_list`.
+- A hidden tab isn't drawn, so timers started from `render` stop.
+
+## Keyboard and focus
+
+- **If the focused element isn't drawn, no shortcut reaches the window.** `Workspace` gives
+  the keyboard back to the page with `on_focus_lost`. A page's `focus_handle` must return
+  something it is drawing right now.
+- Global `cx.on_action` handlers run only when no window handled the action. Never dispatch
+  the same action to the window from there: that goes round forever. See `in_workspace`.
+- `!Input` looks at the whole focus stack, but `A && B` must match one element. Write
+  `"Thread > Input"`.
+- A page's own key bindings win over `capture_key_down`. Give a popover its own
+  `key_context`, and bind its keys last.
+- `cx.intercept_keystrokes` runs before key bindings. Recording a shortcut needs it.
+- Alert dialogs focus Cancel first.
+
+## Windows
+
+- macOS keeps the app running without a window, so `app.on_reopen` must open one.
+  `gpui_kit::open_window` is asynchronous.
+- `cx.active_window()` is `None` while another app is in front.
+
+## Compiler traps
+
+- With `gpui_kit::*` imported, a test module needs `use core::prelude::v1::test;`.
+  Otherwise: "recursion limit reached while expanding `#[test]`".
+- A `Div` needs `.id()` before `.role()`. `.disabled()` needs `Disableable`, `.small()`
+  needs `Sizable`.
+- Watch text fields with `cx.subscribe` and `InputEvent::Change`, not `cx.observe`.
+
 ## Images and memory
 
 - GPUI keeps every decoded image, in memory and on the GPU. `Lru` in `bin/comment.rs`
@@ -54,6 +91,11 @@ printf 'wait 900\nclick 130 218\nscreenshot data/shot.png\nquit\n' | GPUI_KIT_DR
 
 Other commands include `drag`, `down`, `move`, `up`, `scroll x y dx dy` and `key`.
 Click positions are points. Screenshots are twice that size.
+
+Elements can be named: `click label:"Save search"` or `click id:record-shortcut`. Everything
+clickable needs a `.role()` and an `.aria_label()`, for this and for VoiceOver.
+
+macOS kills a program whose file was overwritten in place. Delete it before copying a new one.
 
 Frame times come from `FrameTimingCollector` in gpui-kit's `profiler` feature.
 

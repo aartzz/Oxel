@@ -47,7 +47,7 @@ about 15 ms. At a fast scroll, fewer than 1 frame in 100 still takes over 8.3 ms
 
 Left for the real renderer:
 
-- **Selection is lost when its start scrolls far off screen.** The most important one.
+- **Selection is lost when its start scrolls far off screen.** Solved in Stage 1, see `docs/gpui-notes.md`.
 - Mermaid shows as source. No math or video turned up in the documents I looked at.
 - Images floated to the right stack instead. Superscript is not smaller.
 - Inline code is slightly too large, nested bullets all look alike, and alert icons

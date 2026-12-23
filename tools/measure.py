@@ -80,6 +80,15 @@ def idle_cpu(app, seconds):
     return round((cpu_seconds(app.pid) - start) / seconds * 100, 2)
 
 
+def settle(app, limit=60):
+    """Waits for the first sync, avatars and preloaded pages: until 5 quiet seconds in a row.
+    Something that never stops still shows in the measurement after it."""
+    time.sleep(5)
+    quiet, end = 0, time.time() + limit
+    while quiet < 5 and time.time() < end:
+        quiet = quiet + 1 if idle_cpu(app, 1) < 2 else 0
+
+
 def median(numbers):
     return sorted(numbers)[len(numbers) // 2]
 
@@ -91,7 +100,7 @@ def real(offline):
         times.append(ms)
         stop(app)
     app, _, _ = launch(offline)
-    time.sleep(12)  # first sync and avatars
+    settle(app)
     cpu, memory = idle_cpu(app, 20), footprint_mb(app.pid)
     stop(app)
     return {"threads": threads, "launch_ms": sorted(times), "launch_median_ms": median(times), "idle_cpu_percent": cpu, "memory_mb": round(memory, 1)}

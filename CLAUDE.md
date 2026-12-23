@@ -14,7 +14,8 @@ full-time with Claude.
 ## Where things stand (23 December 2026)
 
 - Stage 0 is done. Verdict: keep GPUI.
-- **Stage 1 is in progress.** `NEXT.md` says where it is. App code is in `crates/`.
+- **Stages 1 to 3 are built, and Actions from Stage 4.** `NEXT.md` says what is left and
+  what was never tried. App code is in `crates/`.
 - The repository is private: `froziiik/Oxel` on GitHub. Pushing there is allowed.
 
 ## Decided by the user, don't reopen
@@ -59,7 +60,7 @@ Zed's GPL crates may be reused with credit.
 - `OXEL_HOME=dir` gives a test its own cache. `OXEL_GITHUB=http://127.0.0.1:PORT` with
   `OXEL_FAKE_TOKENS=id:token` points it at `testkit`'s fake GitHub.
 - `tools/shot.sh` drives the app from a script and takes screenshots.
-  `tools/measure.py` measures launch, memory and idle CPU.
+  `tools/measure.py` measures launch, memory and idle CPU, with `--demo` also ten tabs.
 - Only `ui` uses gpui-kit's components. Other crates may use its GPUI part, because
   the derive macros need it.
 
