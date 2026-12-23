@@ -88,6 +88,7 @@ impl CodePage {
             .children(homepage)
             .children(topics)
             .child(vstack(8.).children(license.map(|l| line(Octicon::Law, l.name.clone()))).children(numbers))
+            .children(self.cite_button().map(|cite| div().flex().ml(px(-8.)).child(cite)))
     }
 
     fn newest_release(&self, section: Div, cx: &App) -> Option<Div> {

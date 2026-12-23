@@ -2,6 +2,7 @@
 
 mod about;
 mod blame;
+mod cite;
 mod code_search;
 mod commit;
 mod commits;
@@ -388,6 +389,7 @@ pub struct CodePage {
     /// README, license and the like of this folder, and which one shows.
     documents: Vec<documents::Document>,
     document: usize,
+    citation: Option<cite::Citation>,
     folds: HashSet<Fold>,
     languages: Languages,
     latest_release: Option<Release>,
@@ -491,6 +493,7 @@ impl CodePage {
             readme_blocks: vec![],
             documents: vec![],
             document: 0,
+            citation: None,
             folds: HashSet::new(),
             languages: Languages::new(),
             latest_release: None,
@@ -783,6 +786,7 @@ impl CodePage {
         } else {
             self.reload_documents(&rev, cx);
         }
+        self.reload_citation(&rev, cx);
 
         // Ensure FileView exists when viewing a file.
         let sha = self.latest_commit.as_ref().map(|c| c.sha.clone()).unwrap_or_default();
