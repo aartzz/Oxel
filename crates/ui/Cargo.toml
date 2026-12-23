@@ -1,0 +1,9 @@
+[package]
+name = "ui"
+description = "Theme, icons and components. The only crate that touches gpui-kit directly"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

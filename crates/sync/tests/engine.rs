@@ -1,0 +1,258 @@
+//! The engine against a fake GitHub.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use github::{
+    auth::{Tokens, now},
+    vault::{MemoryVault, Vault},
+};
+use serde_json::{Value, json};
+use store::{Change, ItemState, OutboxState, Store};
+use sync::{Action, Config, Engine, Health, Priority, SignIn, Want};
+use testkit::FakeGitHub;
+
+struct World {
+    github: FakeGitHub,
+    vault: Arc<MemoryVault>,
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let github = FakeGitHub::start();
+        github.on_graphql("issueOrPullRequest", json!({ "data": {} }));
+        Self { github, vault: Arc::default(), dir: tempfile::tempdir().unwrap() }
+    }
+
+    /// A world where account 1 already signed in.
+    fn signed_in() -> Self {
+        let world = Self::new();
+        let access = world.github.add_user(1, "ana");
+        world.vault.save(1, &tokens(&access)).unwrap();
+        world
+    }
+
+    fn store(&self) -> Arc<Store> {
+        Arc::new(Store::open(&self.dir.path().join("oxel.db")).unwrap())
+    }
+
+    fn engine(&self, store: &Arc<Store>, edit: impl FnOnce(&mut Config)) -> Arc<Engine> {
+        let mut config = Config::new(self.dir.path().into());
+        config.web = self.github.url();
+        config.api = self.github.url();
+        config.poll_every = Duration::from_millis(50);
+        edit(&mut config);
+        Arc::new(Engine::start(store.clone(), self.vault.clone(), config))
+    }
+
+    fn count(&self, method: &str, start: &str) -> usize {
+        self.github.requests().iter().filter(|r| r.method == method && r.path.starts_with(start)).count()
+    }
+}
+
+fn tokens(access: &str) -> Tokens {
+    Tokens { access: access.into(), refresh: None, expires_at: Some(now() + 9999), scopes: String::new() }
+}
+
+fn note(id: u32, at: &str) -> Value {
+    json!({
+        "id": id.to_string(), "unread": true, "reason": "mention", "updated_at": at,
+        "subject": { "title": format!("Change {id}"), "url": format!("https://api.github.com/repos/o/r/pulls/{id}"), "type": "PullRequest" },
+        "repository": { "full_name": "o/r", "owner": { "login": "o" } }
+    })
+}
+
+#[track_caller]
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(5), "waited too long for: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn signs_in_and_shows_the_inbox() {
+    let world = World::new();
+    world.github.add_user(1, "ana");
+    world.github.set("/notifications", json!([note(7, "2026-02-01T00:00:00Z")]));
+    world.github.on_graphql(
+        "issueOrPullRequest",
+        json!({ "data": { "r0": { "item": { "__typename": "PullRequest", "title": "Change 7", "state": "MERGED",
+            "isDraft": false, "updatedAt": "2026-02-01T00:00:00Z", "author": { "login": "ben" } } } } }),
+    );
+    world.github.approve_sign_in_after(2, 1);
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+
+    let progress = engine.sign_in();
+    assert!(matches!(progress.recv_blocking(), Ok(SignIn::Code { code, .. }) if code == "ABCD-1234"));
+    assert_eq!(progress.recv_blocking(), Ok(SignIn::Done { account: 1, login: "ana".into() }));
+
+    until("the merged pull request", || {
+        store.inbox(None).unwrap().first().is_some_and(|t| t.state == ItemState::Merged && t.author == "ben")
+    });
+    assert!(world.vault.load(1).unwrap().unwrap().refresh.is_some());
+    until("a healthy status", || engine.status(1).health == Health::Fine);
+}
+
+#[test]
+fn opens_offline_after_a_restart_and_recovers() {
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([note(1, "2026-01-01T00:00:00Z")]));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("the first inbox", || store.inbox(None).unwrap().len() == 1);
+    drop(engine);
+    drop(store);
+
+    world.github.set_offline(true);
+    let store = world.store();
+    assert_eq!(store.inbox(None).unwrap().len(), 1, "readable before any thread has run");
+    let engine = world.engine(&store, |_| {});
+    until("noticing the outage", || engine.status(1).health == Health::Offline);
+    assert_eq!(store.inbox(None).unwrap().len(), 1);
+
+    world.github.set("/notifications", json!([note(2, "2026-02-01T00:00:00Z"), note(1, "2026-01-01T00:00:00Z")]));
+    world.github.set_offline(false);
+    until("the news", || store.inbox(None).unwrap().len() == 2);
+}
+
+#[test]
+fn polling_without_news_is_free_and_silent() {
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([note(1, "2026-01-01T00:00:00Z")]));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("a few polls", || world.count("GET", "/notifications") > 3);
+    let polls: Vec<_> = world.github.requests().into_iter().filter(|r| r.path.starts_with("/notifications")).collect();
+    assert_eq!(polls[0].status, 200);
+    assert!(polls[1..].iter().all(|r| r.status == 304));
+    let changes = store.changes();
+    let seen = world.count("GET", "/notifications");
+    until("another poll", || world.count("GET", "/notifications") > seen + 1);
+    while let Ok(change) = changes.try_recv() {
+        assert_eq!(change, Change::Status(1));
+    }
+    assert_eq!(world.count("POST", "/graphql"), 1, "an unreadable pull request is asked for once");
+    drop(engine);
+}
+
+#[test]
+fn a_token_that_ran_out_is_renewed_once_for_everyone() {
+    let world = World::signed_in();
+    // Sign in for real to get a refresh token.
+    world.github.approve_sign_in_after(0, 1);
+    world.github.set("/notifications", json!([]));
+    let store = world.store();
+    let engine = world.engine(&store, |c| c.poll_every = Duration::from_secs(60));
+    let progress = engine.sign_in();
+    while !matches!(progress.recv_blocking().unwrap(), SignIn::Done { .. }) {}
+    let old = world.vault.load(1).unwrap().unwrap();
+    until("the first poll", || engine.status(1).synced_at.is_some());
+
+    world.github.expire(&old.access);
+    world.github.clear_requests();
+    for n in 0..12 {
+        world.github.set(&format!("/thing/{n}"), json!({ "n": n }));
+        engine.want(1, Want::rest(format!("/thing/{n}")), Priority::Now, 0);
+    }
+    until("every page", || (0..12).all(|n| store.page(1, &format!("/thing/{n}")).unwrap().is_some()));
+    assert_eq!(world.count("POST", "/login/oauth/access_token"), 1);
+    assert_ne!(world.vault.load(1).unwrap().unwrap().access, old.access, "saved for the next start");
+}
+
+#[test]
+fn a_dead_sign_in_says_so_and_keeps_the_cache() {
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([note(1, "2026-01-01T00:00:00Z")]));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("the first inbox", || store.inbox(None).unwrap().len() == 1);
+    world.github.expire(&world.vault.load(1).unwrap().unwrap().access);
+    until("signed out", || engine.status(1).health == Health::SignedOut);
+    assert_eq!(store.inbox(None).unwrap().len(), 1);
+}
+
+#[test]
+fn changes_show_at_once_and_a_refusal_undoes_them() {
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([note(2, "2026-02-01T00:00:00Z"), note(1, "2026-01-01T00:00:00Z")]));
+    world.github.on_write("PATCH", "/notifications/threads/1", 403, json!({ "message": "No." }));
+    world.github.on_write("PATCH", "/notifications/threads/2", 205, json!(null));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("the inbox", || store.inbox(None).unwrap().len() == 2);
+    let unread = |id: &str| store.inbox(None).unwrap().iter().find(|t| t.id == id).unwrap().unread;
+
+    engine.act(1, Action::MarkRead { thread: "1".into() }).unwrap();
+    until("the refusal", || store.outbox(None).unwrap().first().is_some_and(|e| e.state == OutboxState::Failed));
+    assert!(unread("1"), "rolled back");
+    assert!(store.outbox(None).unwrap()[0].error.as_deref().unwrap().contains("No."));
+
+    engine.act(1, Action::MarkRead { thread: "2".into() }).unwrap();
+    assert!(!unread("2"), "visible before GitHub answers");
+    until("sent", || store.outbox(None).unwrap().len() == 1);
+    assert_eq!(world.count("PATCH", "/notifications/threads/2"), 1);
+}
+
+#[test]
+fn read_only_mode_never_writes() {
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([note(1, "2026-01-01T00:00:00Z")]));
+    let store = world.store();
+    let engine = world.engine(&store, |c| c.read_only = true);
+    until("the inbox", || store.inbox(None).unwrap().len() == 1);
+    engine.act(1, Action::MarkDone { thread: "1".into() }).unwrap();
+    until("the refusal", || store.outbox(None).unwrap().first().is_some_and(|e| e.state == OutboxState::Failed));
+    let writes = world.github.requests().iter().any(|r| !matches!((&*r.method, &*r.path), ("GET", _) | (_, "/graphql")));
+    assert!(!writes);
+}
+
+#[test]
+fn long_lists_are_put_back_together() {
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([]));
+    let next = format!("<{}/files?page=2>; rel=\"next\"", world.github.url());
+    world.github.set("/files?page=2", json!([3]));
+    world.github.set_with_headers("/files?per_page=2", json!([1, 2]), &[("Link", &next)]);
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    let key = "/files?per_page=2";
+    until("the account", || engine.status(1).synced_at.is_some());
+    engine.want(1, Want::rest(key), Priority::Now, 0);
+    until("both pages", || store.list::<u8>(1, key).unwrap() == Some(vec![1, 2, 3]));
+
+    engine.want(1, Want::rest("/missing"), Priority::Now, 0);
+    until("the error", || engine.page_state(1, "/missing").error.is_some());
+}
+
+#[test]
+fn the_token_never_goes_to_another_server() {
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([]));
+    let other = FakeGitHub::start();
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("the account", || engine.status(1).synced_at.is_some());
+    let wrong = format!("{}/user", other.url());
+    engine.want(1, Want::rest(&wrong), Priority::Now, 0);
+    until("the refusal", || engine.page_state(1, &wrong).error.is_some());
+    assert!(other.requests().is_empty());
+}
+
+#[test]
+fn signing_out_forgets_everything() {
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([note(1, "2026-01-01T00:00:00Z")]));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("the inbox", || store.inbox(None).unwrap().len() == 1);
+    engine.sign_out(1);
+    until("an empty store", || store.accounts().unwrap().is_empty());
+    assert!(store.inbox(None).unwrap().is_empty());
+    assert!(world.vault.load(1).unwrap().is_none());
+}

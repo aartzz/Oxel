@@ -127,6 +127,20 @@ impl AuthClient {
         }
     }
 
+    /// Whose tokens these are.
+    pub fn user(&self, tokens: &Tokens, api: &str) -> Result<crate::models::User, AuthError> {
+        let mut reply = self
+            .agent
+            .get(format!("{api}/user"))
+            .header("Accept", "application/vnd.github+json")
+            .header("Authorization", format!("Bearer {}", tokens.access))
+            .call()?;
+        if reply.status() != 200 {
+            return Err(AuthError::Refused(format!("it answered {} for the new sign-in", reply.status())));
+        }
+        Ok(reply.body_mut().read_json()?)
+    }
+
     /// Ends the old tokens at once, so save the result before using it.
     pub fn renew(&self, refresh: &str) -> Result<Tokens, AuthError> {
         let reply: TokenReply = self.post(

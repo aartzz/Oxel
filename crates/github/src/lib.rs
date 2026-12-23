@@ -1,4 +1,10 @@
 //! GitHub API client, sign-in and token storage.
 
 pub mod auth;
+pub mod http;
+pub mod models;
+pub mod session;
 pub mod vault;
+
+pub use http::{ApiError, Client, Fetched};
+pub use ureq::http::Method;

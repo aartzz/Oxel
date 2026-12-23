@@ -1,0 +1,323 @@
+//! Keeps the store up to date: polling, page fetches, sign-in and the outbox.
+//!
+//! Everything here runs on its own threads. Views call the short methods on [`Engine`],
+//! which never wait for the network, and learn about results through the store's changes.
+
+mod action;
+mod inbox;
+mod pages;
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use github::{
+    ApiError, Client,
+    auth::{AuthClient, Poll},
+    models::User,
+    session::Session,
+    vault::Vault,
+};
+use store::{Change, Store};
+
+pub use action::Action;
+pub use pages::{PageState, Priority, Want};
+
+pub struct Config {
+    /// Holds the lock files that keep two copies of the app from renewing the same token.
+    pub home: PathBuf,
+    pub web: String,
+    pub api: String,
+    /// Never change anything on GitHub.
+    pub read_only: bool,
+    /// The shortest wait between inbox polls. GitHub may ask for longer.
+    pub poll_every: Duration,
+}
+
+impl Config {
+    pub fn new(home: PathBuf) -> Self {
+        Self {
+            home,
+            web: "https://github.com".into(),
+            api: github::http::API.into(),
+            read_only: false,
+            poll_every: Duration::from_secs(60),
+        }
+    }
+}
+
+/// How an account's connection is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Health {
+    #[default]
+    Starting,
+    Fine,
+    Offline,
+    RateLimited {
+        until: u64,
+    },
+    SignedOut,
+    Trouble(String),
+}
+
+impl From<&ApiError> for Health {
+    fn from(e: &ApiError) -> Self {
+        match e {
+            ApiError::Offline(_) => Self::Offline,
+            ApiError::RateLimited { until } => Self::RateLimited { until: *until },
+            ApiError::SignedOut => Self::SignedOut,
+            ApiError::Session(github::session::SessionError::SignedOut) => Self::SignedOut,
+            ApiError::Session(e) if e.is_temporary() => Self::Offline,
+            e => Self::Trouble(e.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Status {
+    pub health: Health,
+    pub syncing: bool,
+    /// When the inbox last matched GitHub, in Unix seconds.
+    pub synced_at: Option<u64>,
+}
+
+/// Progress of a sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignIn {
+    /// The user has to enter this code at this address.
+    Code {
+        code: String,
+        url: String,
+    },
+    Done {
+        account: u64,
+        login: String,
+    },
+    Failed(String),
+}
+
+struct Live {
+    client: Client,
+    status: Status,
+    /// Set to poll now instead of waiting.
+    poll_now: bool,
+    stop: bool,
+}
+
+#[derive(Default)]
+struct State {
+    accounts: HashMap<u64, Live>,
+    wants: VecDeque<pages::Job>,
+    busy: HashSet<(u64, String)>,
+    page_errors: HashMap<(u64, String), String>,
+    outbox_version: u64,
+    stop: bool,
+}
+
+struct Inner {
+    store: Arc<Store>,
+    vault: Arc<dyn Vault>,
+    config: Config,
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+pub struct Engine {
+    inner: Arc<Inner>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// Page fetches at the same time. GitHub asks clients not to send many at once.
+const FETCHERS: usize = 4;
+
+impl Engine {
+    pub fn start(store: Arc<Store>, vault: Arc<dyn Vault>, config: Config) -> Self {
+        let inner = Arc::new(Inner { store, vault, config, state: Mutex::default(), wake: Condvar::new() });
+        let engine = Self { inner, threads: Mutex::default() };
+        for _ in 0..FETCHERS {
+            engine.spawn(|inner| inner.fetch_pages());
+        }
+        engine.spawn(|inner| inner.send_outbox());
+        let known: Vec<u64> = engine.inner.store.accounts().unwrap_or_default().iter().map(|a| a.id).collect();
+        for account in &known {
+            engine.open_account(*account);
+        }
+        engine.spawn(move |inner| inner.find_lost_accounts(&known));
+        engine
+    }
+
+    fn spawn(&self, run: impl FnOnce(&Arc<Inner>) + Send + 'static) {
+        let inner = self.inner.clone();
+        let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        threads.retain(|t| !t.is_finished());
+        threads.push(thread::spawn(move || run(&inner)));
+    }
+
+    fn open_account(&self, account: u64) {
+        self.inner.connect(account);
+        self.spawn(move |inner| inner.poll_inbox(account));
+    }
+
+    /// Starts signing in. Dropping the receiver cancels it.
+    pub fn sign_in(self: &Arc<Self>) -> async_channel::Receiver<SignIn> {
+        let (tx, rx) = async_channel::unbounded();
+        let engine = Arc::downgrade(self);
+        self.spawn(move |inner| {
+            let end = match inner.sign_in(&tx) {
+                Ok(Some(user)) => {
+                    if let Some(engine) = engine.upgrade() {
+                        engine.open_account(user.id);
+                    }
+                    SignIn::Done { account: user.id, login: user.login }
+                }
+                Ok(None) => return,
+                Err(message) => SignIn::Failed(message),
+            };
+            let _ = tx.try_send(end);
+        });
+        rx
+    }
+
+    /// Forgets the account's tokens and deletes everything cached for it.
+    pub fn sign_out(&self, account: u64) {
+        let mut state = self.inner.state();
+        if let Some(live) = state.accounts.get_mut(&account) {
+            live.stop = true;
+        }
+        state.wants.retain(|j| j.account != account);
+        drop(state);
+        self.inner.wake.notify_all();
+        self.spawn(move |inner| {
+            let result = inner.vault.delete(account).map_err(|e| e.to_string());
+            let result = result.and_then(|()| inner.store.remove_account(account).map_err(|e| e.to_string()));
+            match result {
+                Ok(()) => drop(inner.state().accounts.remove(&account)),
+                Err(e) => inner.set_status(account, |s| s.health = Health::Trouble(e)),
+            }
+        });
+    }
+
+    pub fn status(&self, account: u64) -> Status {
+        self.inner.state().accounts.get(&account).map(|l| l.status.clone()).unwrap_or_default()
+    }
+
+    /// Polls the inbox now.
+    pub fn refresh(&self, account: u64) {
+        if let Some(live) = self.inner.state().accounts.get_mut(&account) {
+            live.poll_now = true;
+        }
+        self.inner.wake.notify_all();
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.inner.state().stop = true;
+        self.inner.wake.notify_all();
+        for t in std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner)) {
+            // The last owner can be one of these threads.
+            if t.thread().id() != thread::current().id() {
+                let _ = t.join();
+            }
+        }
+    }
+}
+
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn connect(&self, account: u64) {
+        let auth = AuthClient::new(&self.config.web);
+        let session = Session::new(account, auth, self.vault.clone(), self.config.home.join("locks"));
+        let client = Client::with_base(Arc::new(session), &self.config.api).read_only(self.config.read_only);
+        let live = Live { client, status: Status::default(), poll_now: false, stop: false };
+        self.state().accounts.insert(account, live);
+    }
+
+    fn client(&self, account: u64) -> Option<Client> {
+        self.state().accounts.get(&account).filter(|l| !l.stop).map(|l| l.client.clone())
+    }
+
+    fn set_status(&self, account: u64, edit: impl FnOnce(&mut Status)) {
+        let mut state = self.state();
+        let Some(live) = state.accounts.get_mut(&account) else { return };
+        let old = live.status.clone();
+        edit(&mut live.status);
+        let changed = old != live.status;
+        drop(state);
+        if changed {
+            self.store.announce(Change::Status(account));
+        }
+    }
+
+    /// Waits until `done` returns something or the time is up. `None` when the time is up.
+    fn wait<T>(&self, limit: Option<Duration>, mut done: impl FnMut(&mut State) -> Option<T>) -> Option<T> {
+        let end = limit.map(|l| Instant::now() + l);
+        let mut state = self.state();
+        loop {
+            if let Some(result) = done(&mut state) {
+                return Some(result);
+            }
+            state = match end {
+                None => self.wake.wait(state).unwrap_or_else(PoisonError::into_inner),
+                Some(end) => {
+                    let left = end.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    self.wake.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0
+                }
+            };
+        }
+    }
+
+    fn sign_in(&self, tx: &async_channel::Sender<SignIn>) -> Result<Option<User>, String> {
+        let auth = AuthClient::new(&self.config.web);
+        let code = auth.start().map_err(|e| e.to_string())?;
+        let show = SignIn::Code { code: code.user_code.clone(), url: code.verification_uri.clone() };
+        let _ = tx.try_send(show);
+        let mut pause = Duration::from_secs(code.interval);
+        let tokens = loop {
+            // Stops early when the window was closed or the app quits.
+            let end = Instant::now() + pause;
+            while Instant::now() < end {
+                if tx.is_closed() || self.state().stop {
+                    return Ok(None);
+                }
+                thread::sleep(Duration::from_millis(200).min(end.saturating_duration_since(Instant::now())));
+            }
+            match auth.poll(&code, pause) {
+                Ok(Poll::Done(tokens)) => break tokens,
+                Ok(Poll::Wait(next)) => pause = next,
+                // A dropped connection shouldn't throw away a code the user is typing.
+                Err(github::auth::AuthError::Network(_)) => pause = pause.max(Duration::from_secs(1)),
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let user = auth.user(&tokens, &self.config.api).map_err(|e| e.to_string())?;
+        self.vault.save(user.id, &tokens).map_err(|e| e.to_string())?;
+        self.store.save_account(&user).map_err(|e| e.to_string())?;
+        Ok(Some(user))
+    }
+
+    /// Accounts with a saved sign-in but no row in the cache, for example after it was deleted.
+    fn find_lost_accounts(self: &Arc<Self>, known: &[u64]) {
+        let saved = self.vault.accounts().unwrap_or_default();
+        for account in saved.into_iter().filter(|a| !known.contains(a)) {
+            self.connect(account);
+            let user = self.client(account).map(|c| c.get::<User>("/user"));
+            match user {
+                Some(Ok(user)) if user.id == account && self.store.save_account(&user).is_ok() => {
+                    self.poll_inbox(account);
+                }
+                _ => drop(self.state().accounts.remove(&account)),
+            }
+        }
+    }
+}

@@ -1,0 +1,171 @@
+//! Fetching the API answers that views ask for.
+
+use std::sync::Arc;
+
+use github::{ApiError, Client, Fetched, http::FULL};
+use serde::{Deserialize, Serialize};
+use store::now;
+
+use crate::{Engine, Health, Inner, inbox::local};
+
+/// How many pages of a long list to load: 3,000 rows, which is also where GitHub stops
+/// listing a pull request's files.
+const MAX_PAGES: usize = 30;
+
+/// Something a view needs from GitHub. Its key is where the answer lands in the store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Want {
+    /// A REST path. Lists are followed to their last page.
+    Rest(String),
+    /// A GraphQL query under a name, with variables as JSON text.
+    Graph { name: String, query: String, variables: String },
+}
+
+impl Want {
+    pub fn rest(path: impl Into<String>) -> Self {
+        Self::Rest(path.into())
+    }
+
+    pub fn key(&self) -> String {
+        match self {
+            Self::Rest(path) => path.clone(),
+            Self::Graph { name, variables, .. } => format!("graphql:{name}:{variables}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    /// Prefetching. Skipped once half the hourly budget is gone.
+    Background,
+    /// The user is looking at it.
+    Now,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PageState {
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+pub(crate) struct Job {
+    pub account: u64,
+    want: Want,
+    priority: Priority,
+}
+
+impl Engine {
+    /// Asks for a page. Does nothing if the saved one is younger than `max_age` seconds
+    /// or it's already on its way. The answer shows up as a store change.
+    pub fn want(&self, account: u64, want: Want, priority: Priority, max_age: u64) {
+        let key = want.key();
+        let saved = self.inner.store.page(account, &key).ok().flatten();
+        if saved.is_some_and(|p| now().saturating_sub(p.fetched_at) < max_age) {
+            return;
+        }
+        let mut state = self.inner.state();
+        if state.busy.contains(&(account, key.clone())) {
+            return;
+        }
+        if let Some(i) = state.wants.iter().position(|j| j.account == account && j.want == want) {
+            if state.wants[i].priority >= priority {
+                return;
+            }
+            state.wants.remove(i);
+        }
+        let job = Job { account, want, priority };
+        match priority {
+            Priority::Now => state.wants.push_front(job),
+            Priority::Background => state.wants.push_back(job),
+        }
+        state.page_errors.remove(&(account, key));
+        drop(state);
+        self.inner.wake.notify_all();
+    }
+
+    pub fn page_state(&self, account: u64, key: &str) -> PageState {
+        let state = self.inner.state();
+        let id = (account, key.to_string());
+        PageState {
+            loading: state.busy.contains(&id) || state.wants.iter().any(|j| j.account == account && j.want.key() == key),
+            error: state.page_errors.get(&id).cloned(),
+        }
+    }
+}
+
+impl Inner {
+    pub(crate) fn fetch_pages(self: &Arc<Self>) {
+        loop {
+            let job = self.wait(None, |state| {
+                if state.stop {
+                    return Some(None);
+                }
+                let job = state.wants.pop_front()?;
+                state.busy.insert((job.account, job.want.key()));
+                Some(Some(job))
+            });
+            let Some(Some(job)) = job else { return };
+            let id = (job.account, job.want.key());
+            let result = match self.client(job.account) {
+                Some(client) => self.fetch_page(&client, &job),
+                None => Ok(()),
+            };
+            let mut state = self.state();
+            state.busy.remove(&id);
+            if let Err(e) = &result {
+                state.page_errors.insert(id.clone(), e.to_string());
+            }
+            drop(state);
+            // Views also need to hear that loading ended without news.
+            self.store.announce(store::Change::Page(id.0, id.1));
+            match &result {
+                Err(e @ (ApiError::Offline(_) | ApiError::SignedOut)) => {
+                    self.set_status(job.account, |s| s.health = e.into());
+                }
+                Ok(()) => self.set_status(job.account, |s| {
+                    if s.health == Health::Offline {
+                        s.health = Health::Fine;
+                    }
+                }),
+                _ => {}
+            }
+        }
+    }
+
+    fn fetch_page(&self, client: &Client, job: &Job) -> Result<(), ApiError> {
+        let budgets = client.budgets();
+        let key = job.want.key();
+        match &job.want {
+            Want::Rest(_) if job.priority == Priority::Background && !budgets.rest.allows_background() => Ok(()),
+            Want::Graph { .. } if job.priority == Priority::Background && !budgets.graphql.allows_background() => Ok(()),
+            Want::Graph { query, variables, .. } => {
+                let data: serde_json::Value = client.graphql(query, serde_json::from_str(variables)?)?;
+                self.store.save_page(job.account, &key, &data.to_string(), None, None).map_err(local)
+            }
+            Want::Rest(path) => {
+                let mut path = path.clone();
+                for n in 1..=MAX_PAGES {
+                    let key = if n == 1 { key.clone() } else { format!("{key}#{n}") };
+                    let saved = self.store.page(job.account, &key).map_err(local)?;
+                    let etag = saved.as_ref().and_then(|p| p.etag.as_deref());
+                    let next = match client.fetch(&path, FULL, etag)? {
+                        Fetched::Unchanged { .. } => {
+                            self.store.touch_page(job.account, &key).map_err(local)?;
+                            saved.and_then(|p| p.next)
+                        }
+                        Fetched::New(page) => {
+                            let (etag, next) = (page.etag.as_deref(), page.next.as_deref());
+                            self.store.save_page(job.account, &key, &page.body, etag, next).map_err(local)?;
+                            page.next
+                        }
+                    };
+                    match next {
+                        Some(next) => path = next,
+                        None => break,
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}

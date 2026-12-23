@@ -1,0 +1,18 @@
+[package]
+name = "sync"
+description = "Polling, rate budget and outbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+github = { path = "../github" }
+serde.workspace = true
+serde_json.workspace = true
+store = { path = "../store" }
+
+[dev-dependencies]
+tempfile = "3"
+testkit = { path = "../testkit" }

@@ -6,7 +6,7 @@ use std::{error::Error, io::Write, thread, time::Duration};
 
 use github::{
     auth::{AuthClient, Poll, now},
-    vault,
+    vault::{SystemVault, Vault},
 };
 
 #[derive(serde::Deserialize)]
@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let [cmd, id] = &args[..]
         && cmd == "check"
     {
-        let tokens = vault::load(id.parse()?)?.ok_or("no saved sign-in for that id")?;
+        let tokens = SystemVault.load(id.parse()?)?.ok_or("no saved sign-in for that id")?;
         let left = tokens.expires_at.map(|t| t.saturating_sub(now()) / 60);
         println!("Keychain read works from a rebuilt program. Minutes left: {left:?}, can renew: {}", tokens.refresh.is_some());
         return Ok(());
@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .call()?
         .body_mut()
         .read_json()?;
-    vault::save(user.id, &tokens)?;
+    SystemVault.save(user.id, &tokens)?;
     println!("SAVED {} (id {}), scopes: {}, can renew: {}", user.login, user.id, tokens.scopes, tokens.refresh.is_some());
     Ok(())
 }

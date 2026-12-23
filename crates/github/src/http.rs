@@ -1,0 +1,346 @@
+//! One HTTP client for the REST and GraphQL APIs: conditional requests, rate limits, clear errors.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use serde::de::DeserializeOwned;
+use ureq::http::{HeaderMap, Method, Request};
+
+use crate::{auth::now, session::Session};
+
+pub const API: &str = "https://api.github.com";
+/// Adds `body_html` next to `body`, which is what the app draws.
+pub const FULL: &str = "application/vnd.github.full+json";
+pub const JSON: &str = "application/vnd.github+json";
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    /// No answer at all: offline, timed out, or the connection broke.
+    #[error("could not reach GitHub")]
+    Offline(#[source] Box<ureq::Error>),
+    #[error("you are signed out of this account")]
+    SignedOut,
+    #[error("GitHub's rate limit is used up")]
+    RateLimited { until: u64 },
+    /// The organization blocks apps it hasn't approved.
+    #[error("{0}")]
+    AppBlocked(String),
+    /// The organization needs a single sign-on session. The link starts one.
+    #[error("this organization needs single sign-on")]
+    NeedsSso { url: Option<String> },
+    #[error("Oxel is in read-only mode, so nothing was sent")]
+    ReadOnly,
+    #[error("not found, or you have no access")]
+    NotFound,
+    #[error("GitHub answered {status}: {message}")]
+    Status { status: u16, message: String },
+    #[error("GitHub sent something unexpected: {0}")]
+    Decode(#[from] serde_json::Error),
+    #[error(transparent)]
+    Session(#[from] crate::session::SessionError),
+}
+
+impl ApiError {
+    /// Worth trying again later without anything else changing.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Self::Offline(_) | Self::RateLimited { .. } => true,
+            Self::Status { status, .. } => *status >= 500,
+            Self::Session(e) => e.is_temporary(),
+            _ => false,
+        }
+    }
+}
+
+/// What GitHub last said about one of its request budgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    pub limit: u32,
+    pub remaining: u32,
+    pub reset: u64,
+}
+
+impl Budget {
+    const FULL: Self = Self { limit: 5000, remaining: 5000, reset: 0 };
+
+    /// The budget now, counting a reset that has passed.
+    pub fn current(self) -> Self {
+        if self.reset <= now() { Self { remaining: self.limit, ..self } } else { self }
+    }
+
+    /// Background work stops at half, so clicks always have room.
+    pub fn allows_background(self) -> bool {
+        let b = self.current();
+        b.remaining > b.limit / 2
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Budgets {
+    pub rest: Budget,
+    pub graphql: Budget,
+    pub search: Budget,
+}
+
+/// What a conditional request came back with.
+#[derive(Debug)]
+pub enum Fetched {
+    Unchanged { poll_after: Option<Duration> },
+    New(Page),
+}
+
+#[derive(Debug)]
+pub struct Page {
+    pub body: String,
+    pub etag: Option<String>,
+    /// The `rel="next"` link, as a path.
+    pub next: Option<String>,
+    pub poll_after: Option<Duration>,
+}
+
+impl Page {
+    pub fn parse<T: DeserializeOwned>(&self) -> Result<T, ApiError> {
+        Ok(serde_json::from_str(&self.body)?)
+    }
+}
+
+/// Talks to GitHub as one account. Cheap to clone.
+#[derive(Clone)]
+pub struct Client {
+    agent: ureq::Agent,
+    base: Arc<str>,
+    session: Arc<Session>,
+    budgets: Arc<Mutex<Budgets>>,
+    read_only: bool,
+}
+
+struct Reply {
+    status: u16,
+    headers: HeaderMap,
+    body: String,
+}
+
+impl Client {
+    pub fn new(session: Arc<Session>) -> Self {
+        Self::with_base(session, API)
+    }
+
+    pub fn with_base(session: Arc<Session>, base: &str) -> Self {
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(30)))
+            .user_agent("Oxel")
+            .build()
+            .into();
+        Self {
+            agent,
+            base: base.trim_end_matches('/').into(),
+            session,
+            budgets: Arc::new(Mutex::new(Budgets {
+                rest: Budget::FULL,
+                graphql: Budget::FULL,
+                search: Budget { limit: 30, remaining: 30, reset: 0 },
+            })),
+            read_only: false,
+        }
+    }
+
+    /// Refuses every change to GitHub. For trying things out with a real account.
+    pub fn read_only(mut self, on: bool) -> Self {
+        self.read_only = on;
+        self
+    }
+
+    fn check_writable(&self) -> Result<(), ApiError> {
+        if self.read_only { Err(ApiError::ReadOnly) } else { Ok(()) }
+    }
+
+    pub fn budgets(&self) -> Budgets {
+        *self.budgets.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn once(&self, method: &Method, path: &str, accept: &str, etag: Option<&str>, body: Option<&str>, token: &str) -> Result<Reply, ApiError> {
+        let url = if path.starts_with("http") { path.to_string() } else { format!("{}{path}", self.base) };
+        // Never send the token anywhere but GitHub, whatever a response links to.
+        if !url.strip_prefix(&*self.base).is_some_and(|rest| rest.starts_with(['/', '?'])) {
+            return Err(ApiError::Status { status: 0, message: "refused to send credentials to another server".into() });
+        }
+        let mut request = Request::builder()
+            .method(method)
+            .uri(url)
+            .header("Accept", accept)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(etag) = etag {
+            request = request.header("If-None-Match", etag);
+        }
+        let offline = |e: ureq::Error| ApiError::Offline(Box::new(e));
+        let mut reply = match body {
+            Some(body) => {
+                let request = request.header("Content-Type", "application/json").body(body.to_string());
+                self.agent.run(request.map_err(|e| offline(e.into()))?)
+            }
+            None => self.agent.run(request.body(()).map_err(|e| offline(e.into()))?),
+        }
+        .map_err(offline)?;
+        let body = reply.body_mut().with_config().limit(64 << 20).read_to_string().map_err(offline)?;
+        let reply = Reply { status: reply.status().as_u16(), headers: reply.headers().clone(), body };
+        self.note_budget(&reply.headers);
+        Ok(reply)
+    }
+
+    /// Sends a request, renewing the token once if GitHub says it's no longer good.
+    fn send(&self, method: Method, path: &str, accept: &str, etag: Option<&str>, body: Option<&str>) -> Result<Reply, ApiError> {
+        let token = self.session.token()?;
+        let mut reply = self.once(&method, path, accept, etag, body, &token)?;
+        if reply.status == 401 {
+            let token = self.session.renew_if_still(&token)?;
+            reply = self.once(&method, path, accept, etag, body, &token)?;
+        }
+        match reply.status {
+            200..=299 | 304 => Ok(reply),
+            _ => Err(classify(&reply)),
+        }
+    }
+
+    fn note_budget(&self, headers: &HeaderMap) {
+        let number = |name: &str| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+        let (Some(limit), Some(remaining), Some(reset)) =
+            (number("x-ratelimit-limit"), number("x-ratelimit-remaining"), number("x-ratelimit-reset"))
+        else {
+            return;
+        };
+        let budget = Budget { limit: limit as u32, remaining: remaining as u32, reset };
+        let mut budgets = self.budgets.lock().unwrap_or_else(|e| e.into_inner());
+        match headers.get("x-ratelimit-resource").and_then(|v| v.to_str().ok()) {
+            Some("graphql") => budgets.graphql = budget,
+            Some("search") => budgets.search = budget,
+            Some("core") | None => budgets.rest = budget,
+            Some(_) => {}
+        }
+    }
+
+    /// GET, skipping the download when nothing changed. A 304 costs nothing.
+    pub fn fetch(&self, path: &str, accept: &str, etag: Option<&str>) -> Result<Fetched, ApiError> {
+        let reply = self.send(Method::GET, path, accept, etag, None)?;
+        let header = |name: &str| reply.headers.get(name).and_then(|v| v.to_str().ok());
+        let poll_after = header("x-poll-interval").and_then(|v| v.parse().ok()).map(Duration::from_secs);
+        if reply.status == 304 {
+            return Ok(Fetched::Unchanged { poll_after });
+        }
+        Ok(Fetched::New(Page {
+            etag: header("etag").map(str::to_string),
+            next: header("link").and_then(next_link),
+            poll_after,
+            body: reply.body,
+        }))
+    }
+
+    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+        Ok(serde_json::from_str(&self.send(Method::GET, path, FULL, None, None)?.body)?)
+    }
+
+    /// A change on GitHub. Returns the body, which may be empty.
+    pub fn write(&self, method: Method, path: &str, body: Option<&serde_json::Value>) -> Result<String, ApiError> {
+        self.check_writable()?;
+        let body = body.map(|b| b.to_string());
+        Ok(self.send(method, path, FULL, None, body.as_deref())?.body)
+    }
+
+    /// Runs a query. Any error in the answer fails the whole call.
+    pub fn graphql<T: DeserializeOwned>(&self, query: &str, variables: serde_json::Value) -> Result<T, ApiError> {
+        let (data, error) = self.graphql_partial(query, variables)?;
+        match error {
+            Some(e) => Err(e),
+            None => Ok(serde_json::from_value(data)?),
+        }
+    }
+
+    /// Runs a query and keeps the parts that worked. The error is the first one GitHub reported.
+    pub fn graphql_partial(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<(serde_json::Value, Option<ApiError>), ApiError> {
+        if query.trim_start().starts_with("mutation") {
+            self.check_writable()?;
+        }
+        let body = serde_json::json!({ "query": query, "variables": variables }).to_string();
+        let reply = self.send(Method::POST, "/graphql", JSON, None, Some(&body))?;
+        let mut answer: serde_json::Value = serde_json::from_str(&reply.body)?;
+        let error = answer["errors"].get(0).map(|e| match e["type"].as_str() {
+            Some("RATE_LIMITED") => ApiError::RateLimited { until: self.budgets().graphql.reset.max(now() + 60) },
+            Some("NOT_FOUND") => ApiError::NotFound,
+            _ => ApiError::Status {
+                status: reply.status,
+                message: e["message"].as_str().unwrap_or("no explanation").to_string(),
+            },
+        });
+        match error {
+            Some(e @ ApiError::RateLimited { .. }) => Err(e),
+            error => Ok((answer["data"].take(), error)),
+        }
+    }
+}
+
+fn classify(reply: &Reply) -> ApiError {
+    let header = |name: &str| reply.headers.get(name).and_then(|v| v.to_str().ok());
+    let message = serde_json::from_str::<serde_json::Value>(&reply.body)
+        .ok()
+        .and_then(|v| {
+            let mut message = v["message"].as_str()?.to_string();
+            // Validation errors keep the useful part in `errors`.
+            for e in v["errors"].as_array().into_iter().flatten() {
+                if let Some(detail) = e["message"].as_str().or(e.as_str()) {
+                    message = format!("{message}: {detail}");
+                }
+            }
+            Some(message)
+        })
+        .unwrap_or_else(|| "no explanation".into());
+    let limited = header("x-ratelimit-remaining") == Some("0") || header("retry-after").is_some() || message.contains("rate limit");
+    match reply.status {
+        401 => ApiError::SignedOut,
+        403 | 429 if limited => {
+            let wait = header("retry-after").and_then(|v| v.parse::<u64>().ok()).map(|s| now() + s);
+            let reset = header("x-ratelimit-reset").and_then(|v| v.parse().ok()).filter(|_| header("x-ratelimit-remaining") == Some("0"));
+            ApiError::RateLimited { until: wait.or(reset).unwrap_or(now() + 60) }
+        }
+        403 if header("x-github-sso").is_some() || message.contains("SAML") => {
+            ApiError::NeedsSso { url: header("x-github-sso").and_then(|v| v.split("url=").nth(1)).map(str::to_string) }
+        }
+        403 if message.contains("OAuth App access restrictions") => ApiError::AppBlocked(message),
+        404 | 410 => ApiError::NotFound,
+        status => ApiError::Status { status, message },
+    }
+}
+
+fn next_link(header: &str) -> Option<String> {
+    header.split(',').find_map(|part| {
+        let (url, rel) = part.split_once(';')?;
+        rel.contains("rel=\"next\"").then(|| url.trim().trim_start_matches('<').trim_end_matches('>').to_string())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_next_page() {
+        let link = r#"<https://api.github.com/notifications?page=1>; rel="prev", <https://api.github.com/notifications?page=3>; rel="next""#;
+        assert_eq!(next_link(link).as_deref(), Some("https://api.github.com/notifications?page=3"));
+        assert_eq!(next_link(r#"<https://x/?page=1>; rel="first""#), None);
+    }
+
+    #[test]
+    fn background_work_stops_at_half() {
+        let soon = now() + 600;
+        assert!(Budget { limit: 5000, remaining: 2501, reset: soon }.allows_background());
+        assert!(!Budget { limit: 5000, remaining: 2500, reset: soon }.allows_background());
+        assert!(Budget { limit: 5000, remaining: 0, reset: now() - 1 }.allows_background());
+    }
+}

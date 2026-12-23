@@ -1,0 +1,307 @@
+//! SQLite cache with change notices.
+//!
+//! Views read from here and nowhere else. Sync writes here, and every write tells the
+//! views what changed.
+
+mod inbox;
+mod outbox;
+mod schema;
+
+use std::{
+    path::Path,
+    sync::{Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use github::models::User;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
+
+pub use inbox::{Check, InboxPage, Item, ItemState, Thread};
+pub use outbox::{OutboxEntry, OutboxState};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("the local cache failed: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("the local cache holds something unreadable: {0}")]
+    Decode(#[from] serde_json::Error),
+    #[error("could not open the cache folder: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+
+/// What a write touched.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Change {
+    Accounts,
+    Inbox(u64),
+    /// Issue and pull request states or titles.
+    Items(u64),
+    Page(u64, String),
+    Outbox(u64),
+    /// Online, offline, syncing. Nothing in the database changed.
+    Status(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub id: u64,
+    pub login: String,
+    pub name: Option<String>,
+    pub avatar_url: String,
+}
+
+/// A saved API answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedPage {
+    pub body: String,
+    pub etag: Option<String>,
+    pub next: Option<String>,
+    pub fetched_at: u64,
+}
+
+pub struct Store {
+    write: Mutex<Connection>,
+    /// Views read through this one, so a long write never makes them wait.
+    read: Mutex<Connection>,
+    listeners: Mutex<Vec<async_channel::Sender<Change>>>,
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+            private(dir, 0o700)?;
+        }
+        let mut write = connect(path)?;
+        private(path, 0o600)?;
+        schema::migrate(&mut write)?;
+        let read = connect(path)?;
+        read.pragma_update(None, "query_only", true)?;
+        Ok(Self { write: Mutex::new(write), read: Mutex::new(read), listeners: Mutex::default() })
+    }
+
+    fn writer(&self) -> MutexGuard<'_, Connection> {
+        self.write.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn reader(&self) -> MutexGuard<'_, Connection> {
+        self.read.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Every change from now on, in order.
+    pub fn changes(&self) -> async_channel::Receiver<Change> {
+        let (tx, rx) = async_channel::unbounded();
+        self.listeners.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
+        rx
+    }
+
+    pub fn announce(&self, change: Change) {
+        self.listeners.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.try_send(change.clone()).is_ok());
+    }
+
+    // Accounts
+
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        let conn = self.reader();
+        let mut q = conn.prepare_cached("SELECT id, login, name, avatar_url FROM account ORDER BY position, id")?;
+        let rows = q.query_map([], |r| {
+            Ok(Account { id: r.get::<_, i64>(0)? as u64, login: r.get(1)?, name: r.get(2)?, avatar_url: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_account(&self, user: &User) -> Result<()> {
+        self.writer().execute(
+            "INSERT INTO account (id, login, name, avatar_url, position)
+             VALUES (?1, ?2, ?3, ?4, (SELECT coalesce(max(position), 0) + 1 FROM account))
+             ON CONFLICT (id) DO UPDATE SET login = ?2, name = ?3, avatar_url = ?4",
+            params![user.id as i64, user.login, user.name, user.avatar_url],
+        )?;
+        self.announce(Change::Accounts);
+        Ok(())
+    }
+
+    /// Deletes the account and everything cached for it.
+    pub fn remove_account(&self, account: u64) -> Result<()> {
+        {
+            let conn = self.writer();
+            conn.execute("DELETE FROM account WHERE id = ?1", [account as i64])?;
+            // The rows are gone, but their content stays in free pages until this.
+            conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
+        self.announce(Change::Accounts);
+        Ok(())
+    }
+
+    // Saved API answers
+
+    pub fn page(&self, account: u64, key: &str) -> Result<Option<SavedPage>> {
+        let conn = self.reader();
+        let mut q =
+            conn.prepare_cached("SELECT body, etag, next, fetched_at FROM page WHERE account = ?1 AND key = ?2")?;
+        Ok(q.query_row(params![account as i64, key], |r| {
+            Ok(SavedPage { body: r.get(0)?, etag: r.get(1)?, next: r.get(2)?, fetched_at: r.get::<_, i64>(3)? as u64 })
+        })
+        .optional()?)
+    }
+
+    /// A list that GitHub split into pages, put back together. `None` until the first page is here.
+    pub fn list<T: DeserializeOwned>(&self, account: u64, key: &str) -> Result<Option<Vec<T>>> {
+        let Some(mut page) = self.page(account, key)? else { return Ok(None) };
+        let mut all: Vec<T> = serde_json::from_str(&page.body)?;
+        for n in 2.. {
+            if page.next.is_none() {
+                break;
+            }
+            // Later pages may still be loading. Show what is here.
+            let Some(more) = self.page(account, &format!("{key}#{n}"))? else { break };
+            all.extend(serde_json::from_str::<Vec<T>>(&more.body)?);
+            page = more;
+        }
+        Ok(Some(all))
+    }
+
+    pub fn page_as<T: DeserializeOwned>(&self, account: u64, key: &str) -> Result<Option<T>> {
+        self.page(account, key)?.map(|p| Ok(serde_json::from_str(&p.body)?)).transpose()
+    }
+
+    pub fn save_page(
+        &self,
+        account: u64,
+        key: &str,
+        body: &str,
+        etag: Option<&str>,
+        next: Option<&str>,
+    ) -> Result<()> {
+        let changed = {
+            let conn = self.writer();
+            let old: Option<String> = conn
+                .prepare_cached("SELECT body FROM page WHERE account = ?1 AND key = ?2")?
+                .query_row(params![account as i64, key], |r| r.get(0))
+                .optional()?;
+            conn.prepare_cached(
+                "INSERT INTO page (account, key, body, etag, next, fetched_at, used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                 ON CONFLICT (account, key) DO UPDATE SET body = ?3, etag = ?4, next = ?5, fetched_at = ?6",
+            )?
+            .execute(params![account as i64, key, body, etag, next, now() as i64])?;
+            old.as_deref() != Some(body)
+        };
+        if changed {
+            let root = key.split_once('#').map_or(key, |(root, _)| root);
+            self.announce(Change::Page(account, root.to_string()));
+        }
+        Ok(())
+    }
+
+    /// GitHub said the saved answer is still right.
+    pub fn touch_page(&self, account: u64, key: &str) -> Result<()> {
+        self.writer()
+            .prepare_cached("UPDATE page SET fetched_at = ?3 WHERE account = ?1 AND key = ?2")?
+            .execute(params![account as i64, key, now() as i64])?;
+        Ok(())
+    }
+
+    // Small bits of app state, such as open tabs
+
+    pub fn setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let conn = self.reader();
+        let text: Option<String> = conn
+            .prepare_cached("SELECT value FROM setting WHERE key = ?1")?
+            .query_row([key], |r| r.get(0))
+            .optional()?;
+        Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
+    }
+
+    pub fn set_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        self.writer()
+            .prepare_cached(
+                "INSERT INTO setting (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+            )?
+            .execute(params![key, serde_json::to_string(value)?])?;
+        Ok(())
+    }
+}
+
+fn connect(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.set_prepared_statement_cache_capacity(64);
+    Ok(conn)
+}
+
+/// The cache holds private repositories, so only this user may read it.
+#[cfg(unix)]
+fn private(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn private(_: &Path, _: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn open() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("oxel.db")).unwrap();
+        for (id, login) in [(1, "ana"), (2, "ben")] {
+            store.save_account(&User { id, login: login.into(), ..Default::default() }).unwrap();
+        }
+        (dir, store)
+    }
+
+    #[test]
+    fn pages_survive_a_restart_and_announce_real_changes_only() {
+        let (dir, store) = open();
+        let rx = store.changes();
+        store.save_page(1, "k", "[1]", Some("\"a\""), None).unwrap();
+        store.save_page(1, "k", "[1]", Some("\"a\""), None).unwrap();
+        assert_eq!(rx.try_recv(), Ok(Change::Page(1, "k".into())));
+        assert!(rx.try_recv().is_err(), "the same answer again is not a change");
+        drop(store);
+
+        let store = Store::open(&dir.path().join("oxel.db")).unwrap();
+        assert_eq!(store.page_as::<Vec<u8>>(1, "k").unwrap(), Some(vec![1]));
+        assert_eq!(store.page(2, "k").unwrap(), None, "accounts never see each other's pages");
+    }
+
+    #[test]
+    fn signing_out_erases_the_account_from_disk() {
+        let (dir, store) = open();
+        store.save_page(1, "k", "\"very-secret-text\"", None, None).unwrap();
+        store.save_page(2, "k", "\"other\"", None, None).unwrap();
+        store.remove_account(1).unwrap();
+        assert_eq!(store.accounts().unwrap().len(), 1);
+        assert!(store.page(1, "k").unwrap().is_none() && store.page(2, "k").unwrap().is_some());
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            assert!(!bytes.windows(16).any(|w| w == b"very-secret-text"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_user_can_read_the_cache() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, _store) = open();
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let mode = file.as_ref().unwrap().metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{:?}", file.unwrap().path());
+        }
+    }
+}
