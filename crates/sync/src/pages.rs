@@ -233,8 +233,9 @@ impl Inner {
                     let next = match client.fetch(&path, FULL, etag) {
                         Err(ApiError::NotFound) if n == 1 => {
                             if let Some(empty) = empty_on_404(&path) {
-                                self.store.save_page(job.account, &key, empty, None, None).map_err(local)?;
-                                return Ok(());
+                                return self
+                                    .save_answer(job.account, &key, empty, (None, None), job.sent)
+                                    .map_err(local);
                             }
                             return Err(ApiError::NotFound);
                         }
@@ -265,7 +266,7 @@ fn empty_on_404(path: &str) -> Option<&'static str> {
     let base = path.split('?').next().unwrap_or(path);
     if base.starts_with("/orgs/") && base.ends_with("/issue-types") {
         Some("[]")
-    } else if base.contains("/issues/") && base.ends_with("/parent") {
+    } else if (base.contains("/issues/") && base.ends_with("/parent")) || base.ends_with("/agent-merge") {
         Some("null")
     } else {
         None

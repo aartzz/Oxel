@@ -1,6 +1,9 @@
 //! Invented work of Copilot's agent. A task that somebody starts makes progress while you watch.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use serde_json::{Value, json};
 
@@ -64,6 +67,8 @@ struct Task {
 pub struct DemoAgents {
     pub copilot: Copilot,
     tasks: Vec<Task>,
+    /// What Copilot may do on the pull requests that it watches, and who turned that on.
+    watched: HashMap<(String, u64), (Value, u64)>,
 }
 
 const REPO: &str = "acme/rocket";
@@ -132,7 +137,8 @@ pub fn build_agents() -> DemoAgents {
         task(5, REPO, "Rename the telemetry channel", "Rename `tlm` to `telemetry` everywhere.", 52, "held_for_policy"),
         task(6, "acme/website", "", "Translate the landing page into German.\nKeep the slogan.", 80, "timed_out"),
     ];
-    DemoAgents { copilot: Copilot::default(), tasks }
+    let watched = HashMap::from([(("acme/website".into(), 7), (json!(["fix_ci"]), 2))]);
+    DemoAgents { copilot: Copilot::default(), tasks, watched }
 }
 
 impl Task {
@@ -317,6 +323,31 @@ pub(super) fn handle(
             }
             let prompt = body["prompt"].as_str().filter(|p| !p.trim().is_empty())?.to_string();
             Some((201, start(st, &format!("{owner}/{name}"), &prompt, &body)))
+        }
+        (method, ["agents", "repos", owner, name, "pulls", number, "agent-merge"]) => {
+            let at = (format!("{owner}/{name}"), number.parse().ok()?);
+            let show = |(actions, user): &(Value, u64)| json!({"allowed_actions": actions, "user": {"id": user}, "created_at": data::ago(60), "updated_at": null});
+            let missing = Some((404, json!({"message": "Not Found"})));
+            let me = who["id"].as_u64()?;
+            match (method, st.agents.watched.get(&at).cloned()) {
+                ("GET", Some(watched)) => Some((200, show(&watched))),
+                ("DELETE", Some(_)) => {
+                    st.agents.watched.remove(&at);
+                    Some((204, json!({})))
+                }
+                ("PUT", Some((_, by))) if by != me => refused("Only the user who enabled Agent Merge can change it."),
+                ("PUT", old) => {
+                    let actions = body["allowed_actions"].as_array().filter(|a| !a.is_empty());
+                    let Some(actions) = actions else {
+                        return Some((422, json!({"message": "allowed_actions can't be empty"})));
+                    };
+                    let new = (json!(actions), me);
+                    let answer = show(&new);
+                    st.agents.watched.insert(at, new);
+                    Some((if old.is_some() { 200 } else { 201 }, answer))
+                }
+                _ => missing,
+            }
         }
         // Not GitHub's: `fake_gh.sh` prints this.
         ("GET", ["agent-log", session]) if through_gh => {

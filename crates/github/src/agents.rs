@@ -171,6 +171,17 @@ pub struct TaskPull {
     pub repository: crate::graph::RepoName,
 }
 
+/// Copilot watching a pull request. GitHub calls it agent merge, but it never merges.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct AgentMerge {
+    /// `fix_ci` and `resolve_merge_conflicts`.
+    #[serde(deserialize_with = "null_default")]
+    pub allowed_actions: Vec<String>,
+    /// Who turned it on. Only they can change what it may do.
+    pub user: Option<Numbered>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

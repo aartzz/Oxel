@@ -20,7 +20,7 @@ use std::{
 use github::models::{Issue, Reactions, User};
 use gpui_kit::{prelude::*, *};
 use store::{Change, ItemState, OutboxEntry};
-use sync::{Action, Created, Edit, Priority, Remark, Want, editing, wants};
+use sync::{Action, Created, Edit, Priority, Remark, Want, agents, editing, wants};
 use ui::{ActiveLook, InputEvent, InputState, Octicon, TextareaState, WindowExt};
 
 use crate::{
@@ -340,6 +340,8 @@ impl ThreadPage {
             self.want(editing::branches(&repo), 120, cx);
             self.want(wants::review_comments(&repo, number), max_age, cx);
             self.want(wants::pull_extra(&repo, number), max_age, cx);
+            self.want(agents::copilot(&repo), 24 * 3600, cx);
+            self.ask_watched(max_age, cx);
         } else {
             let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
             self.want(editing::issue_types(org), 300, cx);
@@ -363,6 +365,13 @@ impl ThreadPage {
         let max_age = again.unwrap_or(if self.reacted.is_none() { FRESH } else { 0 });
         self.want(wants::my_reactions(&self.subject.repo, self.subject.number, &nodes), max_age, cx);
         self.reacted = Some(now);
+    }
+
+    /// Whether Copilot watches this only matters where it could.
+    fn ask_watched(&mut self, max_age: u64, cx: &App) {
+        if self.can_be_watched(cx) {
+            self.want(agents::agent_merge(&self.subject.repo, self.subject.number), max_age, cx);
+        }
     }
 
     fn ask_checks(&mut self, max_age: u64, cx: &App) {
@@ -406,6 +415,9 @@ impl ThreadPage {
         }
         self.model = Arc::new(model);
         self.ask_reactions(None, cx);
+        if self.model.watched.is_none() {
+            self.ask_watched(FRESH, cx);
+        }
         let people = self.completion_people(cx);
         self.composer.update(cx, |e, _| e.set_people(people.clone()));
         if let Some(w) = &self.writing {

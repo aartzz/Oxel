@@ -8,6 +8,7 @@ use std::{
 };
 
 use github::{
+    agents::AgentMerge,
     editing::{Branch, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
     graph::{PullExtraAnswer, PullExtraRepo, Reacted},
     lists::CheckState,
@@ -20,7 +21,7 @@ use render::{
     html::{Block, Image, Inline, Span, Style, parse},
 };
 use store::{ItemState, OutboxEntry, OutboxState, Store};
-use sync::{Action, Edit, Remark, Suggestion, Verdict, attachments::attachments, editing, wants};
+use sync::{Action, Edit, Remark, Suggestion, Verdict, agents, attachments::attachments, editing, wants};
 use ui::Octicon;
 
 /// Which conversation, and as whom.
@@ -50,6 +51,8 @@ pub struct Model {
     /// Edits that GitHub refused and that have no place of their own in the conversation.
     pub refused: Vec<OutboxEntry>,
     pub merging: bool,
+    /// Whether Copilot watches this. The outer one is `None` where it can't, or while nobody knows.
+    pub watched: Option<Option<AgentMerge>>,
     /// Comments whose suggestion is on its way to GitHub.
     pub committing: HashSet<u64>,
     /// The user's id.
@@ -593,6 +596,7 @@ impl Loader<'_> {
             | Edit::Milestone { .. }
             | Edit::Reviewers { .. }
             | Edit::AskCopilot { .. }
+            | Edit::AgentMerge { .. }
             | Edit::Type { .. }
             | Edit::Lock { .. }
             | Edit::Subscribe { .. }
@@ -802,6 +806,7 @@ impl Model {
             loader.threads(lines.unwrap_or_default());
             loader.model.checks = checks(store, account, repo, loader.model.sha());
             loader.model.branches = store.list(account, &editing::branches(repo).key()).ok().flatten();
+            loader.model.watched = store.page_as(account, &agents::agent_merge(repo, number).key()).ok().flatten();
         } else {
             let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
             loader.model.issue_types =

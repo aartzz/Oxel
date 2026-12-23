@@ -9,7 +9,7 @@ use std::{
 };
 
 use github::{
-    agents::{Task, TaskPulls, Tasks},
+    agents::{AgentMerge, Task, TaskPulls, Tasks},
     auth::{Tokens, now},
     models::{Issue, PullRequest, User},
     vault::{MemoryVault, Vault},
@@ -212,6 +212,39 @@ fn copilot_reviews_a_pull_request() {
     let edit = Edit::AskCopilot { effort: None };
     let why = world.act(Action::Edit { repo: REPO.into(), number: 42, edit }).unwrap_err();
     assert!(why.contains("Copilot can't review this: not enabled"), "{why}");
+}
+
+#[test]
+fn copilot_watches_a_pull_request() {
+    let world = World::new(Plan::Personal, 60, false);
+    let (own, theirs) = ((REPO, 42), ("acme/website", 7));
+    let watched = |(repo, number)| world.ask::<Option<AgentMerge>>(&agents::agent_merge(repo, number));
+    let allow = |(repo, number): (&str, u64), actions: &[&str]| {
+        let actions = actions.iter().map(|a| a.to_string()).collect();
+        world.act(Action::edit(repo, number, Edit::AgentMerge { actions }))
+    };
+    assert_eq!(watched(own), None, "off is an answer, not an error");
+    allow(own, &["fix_ci", "resolve_merge_conflicts"]).unwrap();
+    assert_eq!(watched(own).unwrap().allowed_actions.len(), 2);
+    allow(own, &["fix_ci"]).unwrap();
+    let now = watched(own).unwrap();
+    assert_eq!((now.allowed_actions, now.user.unwrap().id), (vec!["fix_ci".to_string()], 1));
+    allow(own, &[]).unwrap();
+    assert_eq!(watched(own), None);
+    // Someone else may have stopped it before.
+    allow(own, &[]).unwrap();
+
+    // Another user's can be stopped, but not changed. The page shows theirs again.
+    let before = watched(theirs);
+    let why = allow(theirs, &["resolve_merge_conflicts"]).unwrap_err();
+    assert!(why.contains("Only the user"), "{why}");
+    let key = agents::agent_merge(theirs.0, theirs.1).key();
+    until("the refused change to go", || world.store.page_as(1, &key).unwrap() == Some(before.clone()));
+    for entry in world.store.outbox(Some(1)).unwrap() {
+        world.engine.discard(&entry).unwrap();
+    }
+    allow(theirs, &[]).unwrap();
+    assert_eq!(watched(theirs), None);
 }
 
 #[test]

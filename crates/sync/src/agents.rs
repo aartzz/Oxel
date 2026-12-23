@@ -17,7 +17,6 @@ use store::Store;
 use crate::{
     Engine, Inner, Want,
     action::{Action, Edit, resolve_node_id},
-    code::encode_path,
     gh::refusal,
     wants,
 };
@@ -97,6 +96,15 @@ pub fn agent_names(files: &Value) -> Vec<String> {
     names.sort_unstable();
     names.dedup();
     names
+}
+
+/// What Copilot may do on a pull request that it watches, in GitHub's words and in Oxel's.
+pub const FIXES: [(&str, &str); 2] =
+    [("fix_ci", "Fix failed checks"), ("resolve_merge_conflicts", "Resolve conflicts")];
+
+/// Whether Copilot watches a pull request: an `Option<AgentMerge>`.
+pub fn agent_merge(repo: &str, number: u64) -> Want {
+    Want::One(format!("/agents/repos/{repo}/pulls/{number}/agent-merge"))
 }
 
 /// Whether an error of a page means that there is no Copilot here, and not a bad connection.
@@ -341,11 +349,6 @@ fn ask_for_review(
 /// Copilot as one of the people on an issue, until GitHub has sent it.
 pub(crate) fn as_user() -> User {
     User { login: COPILOT.into(), ..Default::default() }
-}
-
-/// The file of one of the repository's agents.
-pub fn agent_file(name: &str) -> String {
-    format!(".github/agents/{}.md", encode_path(name))
 }
 
 #[cfg(test)]

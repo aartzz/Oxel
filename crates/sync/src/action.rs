@@ -226,6 +226,11 @@ pub enum Edit {
     AskCopilot {
         effort: Option<String>,
     },
+    /// Lets Copilot fix what keeps a pull request from merging. Without anything it may do, this
+    /// turns it off.
+    AgentMerge {
+        actions: Vec<String>,
+    },
     Type {
         name: Option<String>,
     },
@@ -429,6 +434,15 @@ impl Edit {
                     && let Ok(copilot) = serde_json::to_value(agents::as_user())
                 {
                     list.push(copilot);
+                }
+            })?,
+            Self::AgentMerge { actions } => pages.patch(&agents::agent_merge(repo, number), |doc| {
+                if actions.is_empty() {
+                    *doc = Value::Null;
+                } else if doc.is_object() {
+                    doc["allowed_actions"] = json!(actions);
+                } else {
+                    *doc = json!({ "allowed_actions": actions, "user": { "id": account } });
                 }
             })?,
             Self::Type { name } => {
@@ -679,6 +693,13 @@ impl Edit {
             }
             // `send_to_copilot` does this.
             Self::AskCopilot { .. } => Ok(()),
+            Self::AgentMerge { actions } => {
+                let at = format!("/agents{pull}/agent-merge");
+                match actions.is_empty() {
+                    true => client.write(Method::DELETE, &at, None).map(drop),
+                    false => rest(Method::PUT, &at, json!({ "allowed_actions": actions })),
+                }
+            }
             Self::Type { name } => rest(Method::PATCH, &issue, json!({ "type": name })),
             Self::Lock { locked: true, reason } => {
                 let body = reason.as_ref().map(|r| json!({ "lock_reason": r }));
@@ -756,6 +777,7 @@ impl Edit {
                 vec![issue, pull, timeline]
             }
             Self::Reviewers { .. } | Self::AskCopilot { .. } | Self::ChangeBase { .. } => vec![pull, extra, timeline],
+            Self::AgentMerge { .. } => vec![agents::agent_merge(repo, number)],
             Self::Type { .. } | Self::Pin { .. } => vec![issue, timeline],
             Self::Subscribe { .. } => vec![extra, issue, pull],
             Self::AddSubIssue { .. } | Self::RemoveSubIssue { .. } => {
@@ -1026,7 +1048,7 @@ impl Action {
                     edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
                     ..
                 }
-        )
+        ) || matches!(self, Self::Edit { edit: Edit::AgentMerge { actions }, .. } if actions.is_empty())
     }
 }
 

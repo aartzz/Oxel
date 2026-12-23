@@ -213,7 +213,7 @@ impl ThreadPage {
     }
 
     /// Whether Copilot can work on this repository.
-    fn has_copilot(&self, cx: &App) -> bool {
+    pub(super) fn has_copilot(&self, cx: &App) -> bool {
         let want = agents::copilot(&self.subject.repo);
         let saved = hub(cx).read(cx).saved::<serde_json::Value>(self.subject.account, &want);
         saved.is_some_and(|answer| agents::has_copilot(&answer))
