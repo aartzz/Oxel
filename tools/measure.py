@@ -13,7 +13,7 @@ APP = os.path.join(ROOT, "target/release/oxel")
 DEMO = os.path.join(ROOT, "target/release/demo")
 PORT = 4790
 
-# PLAN.md wants 500 ms, 50 ms, 250 MB and 0.5%. The times leave room for CI's slow, shared Macs,
+# The targets are 500 ms, 50 ms, 250 MB and 0.5%. The times leave room for CI's slow, shared Macs,
 # and the demo asks for news every second instead of every minute.
 LIMITS = {"launch_median_ms": 2000, "tab_median_ms": 200, "memory_mb": 250, "idle_cpu_percent": 5}
 

@@ -1,7 +1,8 @@
 # GPUI notes
 
 Learned in Stage 0 with gpui 0.3.0 and gpui-kit 1.1.0. Check again after an upgrade.
-File names refer to `spikes/src/`.
+File names such as `bin/comment.rs` and `richtext.rs` refer to the Stage 0 prototypes, which aren't in the
+repository. Their ideas live on in `crates/ui` and `crates/render`.
 
 ## Drawing
 
@@ -162,11 +163,10 @@ Measured on github.com at 1240 points wide:
 
 ## Checking the interface
 
-Build with `--features shots`, then control the app through standard input:
+`tools/shot.sh` builds the app with gpui-kit's driver and controls it through standard input, read-only:
 
 ```bash
-cd spikes
-printf 'wait 900\nclick 130 218\nscreenshot data/shot.png\nquit\n' | GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=860x1000 ./target/release/comment data/html/thread-cli-cli-13118-0.html
+printf 'wait 900\nclick 130 218\nscreenshot /tmp/shot.png\nquit\n' | OXEL_HOME=/tmp/oxel-shots SIZE=1240x860 tools/shot.sh
 ```
 
 Other commands include `drag`, `down`, `move`, `up`, `scroll x y dx dy`, `key` and
@@ -180,23 +180,3 @@ found on a `Button`. Anything else needs its position.
 macOS kills a program whose file was overwritten in place. Delete it before copying a new one.
 
 Frame times come from `FrameTimingCollector` in gpui-kit's `profiler` feature.
-
-## Running the prototypes
-
-After moving this folder, run `cargo clean --release -p spikes` first. The programs have
-their folder built in, and Cargo doesn't notice a move.
-
-From `spikes/`, after `cargo build --release --bins`:
-
-| Command | What it does |
-|---|---|
-| `./target/release/diff data/big.diff 50000` | Diff viewer. `BENCH=1` measures, `WRAP=1` wraps lines |
-| `./target/release/comment data/html/*.html` | Comment viewer |
-| `IMG=small LIMIT=16 SCROLL=100 PASSES=2 ./target/release/comment data/html/*.html` | Scroll benchmark with the settings that did best |
-| `./shots.sh NAME` | Native and Chromium screenshots of one document |
-| `python3 memory.py` | Memory next to github.com in Chromium |
-| `python3 same_docs.py` | Chromium memory for the same 109 documents |
-| `python3 login_check2.py --gh` | API reads with the `gh` login, no sign-in |
-
-Extra switches for `comment`: `OPEN_ALL=1` expands sections, `NOIMG=1` skips images,
-`BYDOC=1` and `KEEP=1` bring back the slow versions for comparison.

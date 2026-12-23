@@ -1,5 +1,16 @@
+# Build output
 /target/
-.DS_Store
-spikes/data/
-spikes/target/
 /dist/
+
+# macOS
+.DS_Store
+
+# Private notes, plans and prototypes. They stay on this Mac.
+/CLAUDE.md
+/NEXT.md
+/PLAN.md
+/STAGE0.md
+/specs/
+/spikes/
+/.claude/
+/.worktreeinclude
