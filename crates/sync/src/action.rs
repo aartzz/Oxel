@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{OutboxEntry, OutboxState, Store};
 
-use crate::{Engine, Inner, Want, actions::RunChange, editing, wants};
+use crate::{Engine, Inner, Want, actions::RunChange, editing, profile, wants};
 
 /// GitHub asks for at least a second between changes.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -52,6 +52,14 @@ pub enum Action {
         repo: String,
         change: RunChange,
     },
+    Star {
+        repo: String,
+        starred: bool,
+    },
+    Watch {
+        repo: String,
+        watching: Watching,
+    },
     CreateIssue {
         repo: String,
         title: String,
@@ -70,6 +78,27 @@ pub enum Action {
         draft: bool,
         reviewers: Vec<String>,
     },
+}
+
+/// Which news of a repository reach the user's inbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Watching {
+    /// Only what they take part in.
+    Unsubscribed,
+    Subscribed,
+    Ignored,
+}
+
+impl Watching {
+    /// What GraphQL calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unsubscribed => "UNSUBSCRIBED",
+            Self::Subscribed => "SUBSCRIBED",
+            Self::Ignored => "IGNORED",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -690,6 +719,19 @@ impl Action {
             Self::MarkDone { thread } => store.set_archived(account, thread, true),
             Self::Edit { repo, number, edit } => edit.apply(account, store, repo, *number),
             Self::Run { repo, change } => change.apply(account, store, repo),
+            Self::Star { repo, starred } => patch_page(account, store, &profile::repo_head(repo), |doc| {
+                let head = &mut doc["repository"];
+                if head.is_object() && head["viewerHasStarred"].as_bool() != Some(*starred) {
+                    let stars = head["stargazerCount"].as_u64().unwrap_or(0);
+                    head["stargazerCount"] = json!(if *starred { stars + 1 } else { stars.saturating_sub(1) });
+                    head["viewerHasStarred"] = json!(starred);
+                }
+            }),
+            Self::Watch { repo, watching } => patch_page(account, store, &profile::repo_head(repo), |doc| {
+                if doc["repository"].is_object() {
+                    doc["repository"]["viewerSubscription"] = json!(watching.name());
+                }
+            }),
             Self::Unsubscribe { .. } | Self::CreateIssue { .. } | Self::CreatePull { .. } => Ok(()),
         }
     }
@@ -701,6 +743,8 @@ impl Action {
             Self::Unsubscribe { .. }
             | Self::Edit { .. }
             | Self::Run { .. }
+            | Self::Star { .. }
+            | Self::Watch { .. }
             | Self::CreateIssue { .. }
             | Self::CreatePull { .. } => Ok(()),
         }
@@ -721,6 +765,19 @@ impl Action {
             }
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
+            Self::Star { repo, starred } => {
+                let method = if *starred { Method::PUT } else { Method::DELETE };
+                client.write(method, &format!("/user/starred/{repo}"), None).map(|_| None)
+            }
+            Self::Watch { repo, watching } => {
+                let path = format!("/repos/{repo}/subscription");
+                match watching {
+                    Watching::Unsubscribed => client.write(Method::DELETE, &path, None),
+                    Watching::Subscribed => client.write(Method::PUT, &path, Some(&json!({ "subscribed": true }))),
+                    Watching::Ignored => client.write(Method::PUT, &path, Some(&json!({ "ignored": true }))),
+                }
+                .map(|_| None)
+            }
             Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind } => {
                 let mut payload = json!({ "title": title, "body": body });
                 if !labels.is_empty() {
@@ -761,6 +818,16 @@ impl Action {
         }
     }
 
+    /// Saved answers that are out of date once this is done.
+    fn touches(&self) -> Vec<Want> {
+        match self {
+            Self::Edit { repo, number, edit } => edit.touches(repo, *number),
+            Self::Run { repo, change } => change.touches(repo),
+            Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
+            _ => vec![],
+        }
+    }
+
     /// Sending it twice does the same as sending it once.
     fn repeatable(&self) -> bool {
         if let Self::Run { change, .. } = self {
@@ -781,6 +848,8 @@ impl Action {
             Self::MarkRead { .. }
                 | Self::MarkDone { .. }
                 | Self::Unsubscribe { .. }
+                | Self::Star { starred: false, .. }
+                | Self::Watch { watching: Watching::Unsubscribed, .. }
                 | Self::Run { change: RunChange::DeleteArtifact { .. }, .. }
                 | Self::Edit {
                     edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
@@ -918,8 +987,8 @@ impl Inner {
                     let _ = action.undo(account, &self.store);
                     let _ = self.store.fail(account, id, &e.to_string());
                     // The page already shows it as done.
-                    if let Action::Run { repo, change } = &action {
-                        for want in change.touches(repo) {
+                    if matches!(action, Action::Run { .. } | Action::Star { .. } | Action::Watch { .. }) {
+                        for want in action.touches() {
                             self.refetch(&client, account, want);
                         }
                     }
@@ -931,12 +1000,7 @@ impl Inner {
                     let _ = self.store.set_setting(&format!("created:{id}"), &created);
                 }
                 // Fetch the new state before forgetting the change, or it would flicker.
-                let touched = match &action {
-                    Action::Edit { repo, number, edit } => edit.touches(repo, *number),
-                    Action::Run { repo, change } => change.touches(repo),
-                    _ => vec![],
-                };
-                for want in touched {
+                for want in action.touches() {
                     if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
                         self.refetch(&client, account, want);
                     }

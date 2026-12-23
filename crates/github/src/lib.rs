@@ -7,6 +7,7 @@ pub mod editing;
 pub mod graph;
 pub mod http;
 pub mod models;
+pub mod profile;
 pub mod session;
 pub mod vault;
 

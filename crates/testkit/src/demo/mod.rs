@@ -1,6 +1,7 @@
 mod actions;
 mod code;
 mod data;
+mod profile;
 
 pub use data::now_iso;
 
@@ -31,6 +32,9 @@ pub struct DemoState {
     pub(crate) actions: actions::DemoActions,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
+    pub(crate) starred: HashSet<String>,
+    /// How the user watches repositories, in GraphQL's words.
+    pub(crate) watching: HashMap<String, String>,
 }
 
 /// REST's and GraphQL's name for each reaction.
@@ -127,6 +131,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
         return Some(answer);
     }
+    if let Some(answer) = profile::handle_rest(&mut st, rec.method.as_str(), &segs, &rec.body) {
+        return Some(answer);
+    }
     match (rec.method.as_str(), segs.as_slice()) {
         ("GET", ["user"]) => Some((200, user)),
         ("GET", ["notifications"]) => {
@@ -155,7 +162,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
             Some((200, json!({"subscribed": false, "ignored": true})))
         }
         ("GET", ["search", "issues"]) => Some((200, handle_search(&st, query))),
-        ("POST", ["graphql"]) => handle_graphql(&mut st, &rec.body),
+        ("POST", ["graphql"]) => {
+            profile::handle_graphql(&st, &rec.body, &user).or_else(|| handle_graphql(&mut st, &rec.body))
+        }
         ("GET", ["orgs", org, "issue-types"]) => st.issue_types.get(*org).cloned().map(|v| (200, Value::Array(v))),
         ("GET", ["repos", owner, name]) => {
             let repo = format!("{owner}/{name}");

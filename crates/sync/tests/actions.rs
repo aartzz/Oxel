@@ -17,15 +17,17 @@ use github::{
 use serde_json::json;
 use store::{OutboxState, Store};
 use sync::{
-    Action, Config, Engine, Priority, Want,
+    Action, Config, Engine, Priority, Want, Watching,
     actions::{self, RunChange},
+    profile,
 };
 use testkit::FakeGitHub;
 
 struct World {
+    /// First, so it is dropped before the server it still asks things.
+    engine: Engine,
     github: FakeGitHub,
     store: Arc<Store>,
-    engine: Engine,
     dir: tempfile::TempDir,
 }
 
@@ -64,6 +66,14 @@ impl World {
 
     fn act(&self, change: RunChange) {
         self.engine.act(1, Action::Run { repo: "o/r".into(), change }).unwrap();
+    }
+
+    /// Whether the repository has a star, how many it has, and what is watched.
+    fn head(&self) -> (bool, u64, String) {
+        let page = self.store.page_as::<serde_json::Value>(1, &profile::repo_head("o/r").key()).unwrap().unwrap();
+        let head = &page["repository"];
+        let watching = head["viewerSubscription"].as_str().unwrap().to_string();
+        (head["viewerHasStarred"].as_bool().unwrap(), head["stargazerCount"].as_u64().unwrap(), watching)
     }
 
     fn run_status(&self) -> String {
@@ -211,4 +221,54 @@ fn rejecting_a_deployment_never_approves_it() {
     world.act(review(true));
     until("the approval", || sent().len() == 2);
     assert_eq!(sent()[1]["state"], "approved");
+}
+
+fn repo_head(starred: bool, stars: u64, watching: &str) -> serde_json::Value {
+    let head = json!({ "viewerHasStarred": starred, "stargazerCount": stars, "viewerSubscription": watching });
+    json!({ "data": { "repository": head } })
+}
+
+#[test]
+fn a_star_shows_at_once_and_goes_when_refused() {
+    let world = World::new();
+    world.github.on_graphql("RepoHead", repo_head(false, 7, "UNSUBSCRIBED"));
+    world.load(profile::repo_head("o/r"));
+    world.github.fail_next("PUT", "/user/starred/o/r", 403, &[], json!({ "message": "Not for you" }));
+    world.engine.act(1, Action::Star { repo: "o/r".into(), starred: true }).unwrap();
+    assert_eq!(world.head(), (true, 8, "UNSUBSCRIBED".into()));
+    until("the star to go", || world.head().1 == 7);
+    assert!(!world.head().0);
+    assert_eq!(world.count("PUT", "/user/starred/o/r"), 1);
+}
+
+#[test]
+fn starring_twice_counts_once_and_a_missing_star_is_no_trouble() {
+    let world = World::new();
+    world.github.on_graphql("RepoHead", repo_head(true, 7, "UNSUBSCRIBED"));
+    world.load(profile::repo_head("o/r"));
+    world.github.fail_next("DELETE", "/user/starred/o/r", 404, &[], json!({}));
+    world.github.on_write("PUT", "/user/starred/o/r", 204, json!({}));
+    world.engine.act(1, Action::Star { repo: "o/r".into(), starred: true }).unwrap();
+    assert_eq!(world.head().1, 7, "it had one already");
+    world.engine.act(1, Action::Star { repo: "o/r".into(), starred: false }).unwrap();
+    until("both to be sent", || world.store.outbox(Some(1)).unwrap().is_empty());
+    assert_eq!(world.count("DELETE", "/user/starred/o/r"), 1);
+}
+
+#[test]
+fn watching_and_ignoring_a_repository() {
+    let world = World::new();
+    world.github.on_graphql("RepoHead", repo_head(false, 7, "UNSUBSCRIBED"));
+    world.load(profile::repo_head("o/r"));
+    let path = "/repos/o/r/subscription";
+    world.github.on_write("PUT", path, 200, json!({}));
+    world.github.on_write("DELETE", path, 204, json!({}));
+    for watching in [Watching::Subscribed, Watching::Ignored, Watching::Unsubscribed] {
+        world.engine.act(1, Action::Watch { repo: "o/r".into(), watching }).unwrap();
+        assert_eq!(world.head().2, watching.name());
+        until("it to be sent", || world.store.outbox(Some(1)).unwrap().is_empty());
+    }
+    let sent: Vec<_> = world.github.requests().into_iter().filter(|r| r.path == path).collect();
+    assert_eq!(sent.iter().map(|r| &*r.method).collect::<Vec<_>>(), ["PUT", "PUT", "DELETE"]);
+    assert!(sent[0].body.contains("\"subscribed\":true") && sent[1].body.contains("\"ignored\":true"));
 }

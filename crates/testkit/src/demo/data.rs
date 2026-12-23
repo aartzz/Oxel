@@ -176,6 +176,8 @@ pub fn build_state() -> DemoState {
         code: super::code::build_code(),
         actions: super::actions::build_actions(),
         my_reactions: [("IC_808".into(), "+1".into()), ("PR_acme_rocket_42".into(), "rocket".into())].into(),
+        starred: ["acme/rocket".to_string()].into(),
+        watching: HashMap::new(),
     }
 }
 

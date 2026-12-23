@@ -1,0 +1,411 @@
+//! People, organizations and what a repository's header shows, from GraphQL.
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::graph::{Actor, Nodes, RepoName};
+
+/// GitHub answers null where a list or text is empty.
+fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(from: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(from)?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Total {
+    pub total_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProfileAnswer {
+    pub repository_owner: Option<Profile>,
+}
+
+/// A person or an organization.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Profile {
+    /// `User` or `Organization`.
+    #[serde(rename = "__typename")]
+    pub kind: String,
+    pub login: String,
+    pub name: Option<String>,
+    pub avatar_url: String,
+    /// What a person says about themselves.
+    pub bio: Option<String>,
+    /// What an organization says about itself.
+    pub description: Option<String>,
+    pub pronouns: Option<String>,
+    pub company: Option<String>,
+    pub location: Option<String>,
+    pub website_url: Option<String>,
+    pub twitter_username: Option<String>,
+    pub email: Option<String>,
+    pub created_at: String,
+    pub is_viewer: bool,
+    pub is_following_viewer: bool,
+    pub viewer_is_following: bool,
+    pub is_verified: bool,
+    pub status: Option<Status>,
+    #[serde(deserialize_with = "or_default")]
+    pub followers: Total,
+    #[serde(deserialize_with = "or_default")]
+    pub following: Total,
+    #[serde(deserialize_with = "or_default")]
+    pub starred_repositories: Total,
+    #[serde(deserialize_with = "or_default")]
+    pub repositories: Total,
+    #[serde(deserialize_with = "or_default")]
+    pub organizations: Nodes<Person>,
+    #[serde(deserialize_with = "or_default")]
+    pub social_accounts: Nodes<Social>,
+    #[serde(deserialize_with = "or_default")]
+    pub members_with_role: People,
+    #[serde(deserialize_with = "or_default")]
+    pub item_showcase: Showcase,
+    #[serde(deserialize_with = "or_default")]
+    pub contributions_collection: Years,
+}
+
+impl Profile {
+    pub fn is_org(&self) -> bool {
+        self.kind == "Organization"
+    }
+
+    /// The name if there is one, else the login.
+    pub fn shown_name(&self) -> &str {
+        self.name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&self.login)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Status {
+    /// `<div><g-emoji>🚀</g-emoji></div>`, or a picture for GitHub's own ones.
+    #[serde(rename = "emojiHTML")]
+    pub emoji_html: Option<String>,
+    pub message: Option<String>,
+    pub indicates_limited_availability: bool,
+}
+
+impl Status {
+    /// Only the character, or nothing if it is a picture.
+    pub fn emoji(&self) -> String {
+        let html = self.emoji_html.as_deref().unwrap_or_default();
+        let text = html.split('<').map(|part| part.split_once('>').map_or(part, |(_, text)| text));
+        text.collect::<String>().trim().to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Social {
+    pub provider: String,
+    pub display_name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Years {
+    pub contribution_years: Vec<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Showcase {
+    /// Otherwise these are just the most popular ones.
+    pub has_pinned_items: bool,
+    pub items: Nodes<RepoCard>,
+}
+
+/// What a list or a pinned box shows of a repository.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RepoCard {
+    pub name_with_owner: String,
+    pub description: Option<String>,
+    pub is_private: bool,
+    pub is_archived: bool,
+    pub is_fork: bool,
+    pub is_template: bool,
+    pub parent: Option<RepoName>,
+    pub stargazer_count: u64,
+    pub fork_count: u64,
+    pub primary_language: Option<Language>,
+    pub license_info: Option<LicenseName>,
+    pub pushed_at: Option<String>,
+}
+
+impl RepoCard {
+    pub fn name(&self) -> &str {
+        self.name_with_owner.split_once('/').map_or(&self.name_with_owner, |(_, name)| name)
+    }
+
+    /// The word in the little outlined tag, as github.com writes it.
+    pub fn visibility(&self) -> String {
+        let base = if self.is_private { "Private" } else { "Public" };
+        match () {
+            _ if self.is_template => format!("{base} template"),
+            _ if self.is_archived => format!("{base} archive"),
+            _ => base.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Language {
+    pub name: String,
+    /// Such as `#dea584`.
+    pub color: Option<String>,
+}
+
+impl Language {
+    /// As 0xRRGGBBAA.
+    pub fn hex(&self) -> Option<u32> {
+        let digits = self.color.as_deref()?.strip_prefix('#')?;
+        u32::from_str_radix(digits, 16).ok().filter(|_| digits.len() == 6).map(|rgb| rgb << 8 | 0xff)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LicenseName {
+    pub name: String,
+    pub spdx_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Person {
+    pub login: String,
+    pub name: Option<String>,
+    pub avatar_url: String,
+    pub bio: Option<String>,
+    pub company: Option<String>,
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PageInfo {
+    pub has_next_page: bool,
+    pub end_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct People {
+    pub total_count: u64,
+    pub page_info: PageInfo,
+    pub nodes: Vec<Option<Person>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Repos {
+    pub total_count: u64,
+    pub page_info: PageInfo,
+    pub nodes: Vec<Option<RepoCard>>,
+}
+
+/// One page of a list on a profile: whatever was asked for is there, the rest is empty.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ListAnswer {
+    #[serde(alias = "repositoryOwner", alias = "user", alias = "organization")]
+    pub owner: Option<Lists>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Lists {
+    #[serde(alias = "repositories", alias = "starredRepositories")]
+    pub repos: Option<Repos>,
+    #[serde(alias = "followers", alias = "following", alias = "membersWithRole")]
+    pub people: Option<People>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ContributionsAnswer {
+    pub user: Option<Contributor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Contributor {
+    pub contributions_collection: Contributions,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Contributions {
+    pub contribution_calendar: Calendar,
+    /// In private repositories, which GitHub only counts.
+    pub restricted_contributions_count: u64,
+    pub commit_contributions_by_repository: Vec<InRepo>,
+    pub issue_contributions_by_repository: Vec<InRepo>,
+    pub pull_request_contributions_by_repository: Vec<InRepo>,
+    pub pull_request_review_contributions_by_repository: Vec<InRepo>,
+    pub repository_contributions: NewRepos,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Calendar {
+    pub total_contributions: u64,
+    pub weeks: Vec<Week>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Week {
+    pub contribution_days: Vec<Day>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Day {
+    /// `2026-12-23`
+    pub date: String,
+    pub contribution_count: u64,
+    /// `NONE`, or `FIRST_QUARTILE` to `FOURTH_QUARTILE`.
+    pub contribution_level: String,
+    /// From 0 for Sunday.
+    pub weekday: u8,
+}
+
+impl Day {
+    /// From 0 for nothing to 4 for a lot.
+    pub fn level(&self) -> usize {
+        match self.contribution_level.as_str() {
+            "FIRST_QUARTILE" => 1,
+            "SECOND_QUARTILE" => 2,
+            "THIRD_QUARTILE" => 3,
+            "FOURTH_QUARTILE" => 4,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct InRepo {
+    pub repository: RepoName,
+    pub contributions: Total,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NewRepos {
+    pub total_count: u64,
+    pub nodes: Vec<Option<NewRepo>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NewRepo {
+    pub occurred_at: String,
+    pub repository: RepoCard,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct RepoHeadAnswer {
+    pub repository: Option<RepoHead>,
+}
+
+/// The numbers and buttons around a repository's name.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RepoHead {
+    pub name_with_owner: String,
+    pub is_private: bool,
+    pub is_archived: bool,
+    pub is_fork: bool,
+    pub parent: Option<RepoName>,
+    pub viewer_has_starred: bool,
+    /// `SUBSCRIBED`, `UNSUBSCRIBED` or `IGNORED`.
+    pub viewer_subscription: Option<String>,
+    pub stargazer_count: u64,
+    pub fork_count: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub watchers: Total,
+    #[serde(deserialize_with = "or_default")]
+    pub issues: Total,
+    #[serde(deserialize_with = "or_default")]
+    pub pull_requests: Total,
+    pub has_issues_enabled: bool,
+    pub has_discussions_enabled: bool,
+    pub has_wiki_enabled: bool,
+    pub has_projects_enabled: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub branches: Total,
+    #[serde(deserialize_with = "or_default")]
+    pub tags: Total,
+    #[serde(deserialize_with = "or_default")]
+    pub releases: Total,
+    pub owner: Actor,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_people_and_organizations() {
+        let person = r#"{"repositoryOwner": {"__typename": "User", "login": "mona", "name": "", "bio": null,
+            "status": null, "followers": {"totalCount": 3}, "organizations": {"nodes": [null, {"login": "acme"}]},
+            "itemShowcase": {"hasPinnedItems": true, "items": {"nodes": [{}, {"nameWithOwner": "mona/x"}]}}}}"#;
+        let person = serde_json::from_str::<ProfileAnswer>(person).unwrap().repository_owner.unwrap();
+        assert!(!person.is_org());
+        assert_eq!(person.shown_name(), "mona");
+        assert_eq!((person.followers.total_count, person.organizations.iter().count()), (3, 1));
+
+        let org = r#"{"repositoryOwner": {"__typename": "Organization", "login": "acme", "name": "Acme",
+            "membersWithRole": {"totalCount": 9, "nodes": [{"login": "ada"}]}}}"#;
+        let org = serde_json::from_str::<ProfileAnswer>(org).unwrap().repository_owner.unwrap();
+        assert!(org.is_org());
+        assert_eq!((org.shown_name(), org.members_with_role.total_count), ("Acme", 9));
+
+        let nobody = serde_json::from_str::<ProfileAnswer>(r#"{"repositoryOwner": null}"#).unwrap();
+        assert_eq!(nobody.repository_owner, None);
+    }
+
+    #[test]
+    fn reads_every_kind_of_list() {
+        let page =
+            |list: &str| format!(r#"{{"totalCount": 2, "pageInfo": {{"hasNextPage": true}}, "nodes": [{list}]}}"#);
+        let repo = page(r#"{"nameWithOwner": "a/b"}, null"#);
+        for (owner, list) in [("repositoryOwner", "repositories"), ("user", "starredRepositories")] {
+            let answer =
+                serde_json::from_str::<ListAnswer>(&format!(r#"{{"{owner}": {{"{list}": {repo}}}}}"#)).unwrap();
+            let repos = answer.owner.unwrap().repos.unwrap();
+            assert_eq!((repos.nodes.iter().flatten().count(), repos.page_info.has_next_page), (1, true));
+        }
+        let people = page(r#"{"login": "ada"}"#);
+        for (owner, list) in [("user", "followers"), ("user", "following"), ("organization", "membersWithRole")] {
+            let answer =
+                serde_json::from_str::<ListAnswer>(&format!(r#"{{"{owner}": {{"{list}": {people}}}}}"#)).unwrap();
+            assert_eq!(answer.owner.unwrap().people.unwrap().total_count, 2);
+        }
+    }
+
+    #[test]
+    fn finds_the_emoji_of_a_status() {
+        let emoji = |html: &str| Status { emoji_html: Some(html.into()), ..Default::default() }.emoji();
+        assert_eq!(emoji(r#"<div><g-emoji class="g-emoji">🚀</g-emoji></div>"#), "🚀");
+        assert_eq!(emoji(r#"<div><img src="octocat.png"></div>"#), "");
+    }
+
+    #[test]
+    fn reads_colors_and_names() {
+        let rust = Language { name: "Rust".into(), color: Some("#dea584".into()) };
+        assert_eq!(rust.hex(), Some(0xdea5_84ff));
+        assert_eq!(Language { name: "?".into(), color: Some("#fff".into()) }.hex(), None);
+        let repo = RepoCard { name_with_owner: "mona/tool".into(), is_archived: true, ..Default::default() };
+        assert_eq!((repo.name(), repo.visibility().as_str()), ("tool", "Public archive"));
+    }
+}

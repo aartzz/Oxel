@@ -1,0 +1,26 @@
+query Profile($login: String!) {
+  repositoryOwner(login: $login) {
+    __typename
+    login
+    avatarUrl
+    ... on User {
+      name bio pronouns company location websiteUrl twitterUsername createdAt
+      isViewer viewerIsFollowing isFollowingViewer
+      status { emojiHTML message indicatesLimitedAvailability }
+      followers { totalCount }
+      following { totalCount }
+      starredRepositories { totalCount }
+      repositories(ownerAffiliations: [OWNER]) { totalCount }
+      organizations(first: 20) { nodes { login name avatarUrl } }
+      socialAccounts(first: 5) { nodes { provider displayName url } }
+      itemShowcase { hasPinnedItems items(first: 6) { nodes { ...Card } } }
+      contributionsCollection { contributionYears }
+    }
+    ... on Organization {
+      name description location websiteUrl twitterUsername email createdAt isVerified viewerIsFollowing
+      repositories { totalCount }
+      membersWithRole(first: 24) { totalCount nodes { login name avatarUrl } }
+      itemShowcase { hasPinnedItems items(first: 6) { nodes { ...Card } } }
+    }
+  }
+}

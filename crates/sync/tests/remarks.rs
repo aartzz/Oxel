@@ -20,9 +20,10 @@ use testkit::FakeGitHub;
 const REPO: &str = "acme/rocket";
 
 struct World {
+    /// First, so it is dropped before the server it still asks things.
+    engine: Engine,
     github: FakeGitHub,
     store: Arc<Store>,
-    engine: Engine,
     _dir: tempfile::TempDir,
 }
 

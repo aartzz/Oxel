@@ -1,0 +1,302 @@
+//! Profiles, stars and repository headers of the demo GitHub.
+
+use serde_json::{Value, json};
+
+use super::{DemoState, data::ago};
+
+const DAY: u64 = 86_400;
+
+/// Everyone with a page of their own: login, name, bio, company, location.
+const PEOPLE: [(&str, &str, &str, &str, &str); 5] = [
+    ("mona-dev", "Mona Dev", "Making things fly. Mostly on purpose.", "@acme", "Lisbon, Portugal"),
+    ("sam-work", "Sam Work", "Telemetry by day, synthesizers by night.", "@moonbase", "Kyiv, Ukraine"),
+    ("ada", "Ada Lin", "Compilers, control loops and very small fonts.", "@acme", "Taipei, Taiwan"),
+    ("linus-k", "Linus K", "", "", ""),
+    ("priya-ops", "Priya Ops", "Keeping the lights on since 2016.", "Acme Propulsion", "Pune, India"),
+];
+
+fn person(login: &str) -> Value {
+    let known = PEOPLE.iter().find(|p| p.0 == login);
+    let text = |t: &str| if t.is_empty() { Value::Null } else { json!(t) };
+    json!({
+        "login": login,
+        "name": known.map(|p| p.1),
+        "avatarUrl": "",
+        "bio": known.map_or(Value::Null, |p| text(p.2)),
+        "company": known.map_or(Value::Null, |p| text(p.3)),
+        "location": known.map_or(Value::Null, |p| text(p.4)),
+    })
+}
+
+/// Repositories that only have a card, for lists long enough to look real.
+fn own_repos(login: &str) -> Vec<Value> {
+    let rows = [
+        ("orbit-notes", "Field notes on staying in orbit", "Rust", "#dea584", 128, 9, 0),
+        ("tiny-gimbal", "A gimbal controller in 400 lines", "Rust", "#dea584", 2310, 87, 2),
+        ("dotfiles", "", "Shell", "#89e051", 4, 0, 9),
+        ("launch-window", "When can we go? A small calculator", "TypeScript", "#3178c6", 56, 3, 30),
+        ("thermal-camera", "Drivers for a camera that sees heat", "Swift", "#F05138", 611, 40, 75),
+        ("old-blog", "Archived. The new one lives elsewhere", "HTML", "#e34c26", 2, 0, 700),
+    ];
+    let card = |(name, about, language, color, stars, forks, days): (&str, &str, &str, &str, u64, u64, u64)| {
+        json!({
+            "nameWithOwner": format!("{login}/{name}"),
+            "description": if about.is_empty() { Value::Null } else { json!(about) },
+            "isPrivate": name == "dotfiles",
+            "isArchived": name == "old-blog",
+            "isFork": name == "thermal-camera",
+            "isTemplate": false,
+            "parent": if name == "thermal-camera" { json!({"nameWithOwner": "acme/thermal-camera"}) } else { Value::Null },
+            "stargazerCount": stars,
+            "forkCount": forks,
+            "primaryLanguage": {"name": language, "color": color},
+            "pushedAt": ago(days * DAY + 3600),
+            "licenseInfo": {"name": "MIT License", "spdxId": "MIT"},
+        })
+    };
+    rows.into_iter().map(card).collect()
+}
+
+fn card(repo: &Value, starred: bool) -> Value {
+    let rust = repo["language"] == "Rust";
+    json!({
+        "nameWithOwner": repo["full_name"],
+        "description": repo["description"],
+        "isPrivate": repo["private"], "isArchived": repo["archived"], "isFork": repo["fork"], "isTemplate": false,
+        "parent": null,
+        "stargazerCount": repo["stargazers_count"].as_u64().unwrap_or(0) + u64::from(starred),
+        "forkCount": repo["forks_count"],
+        "primaryLanguage": {"name": repo["language"], "color": if rust { "#dea584" } else { "#3178c6" }},
+        "pushedAt": repo["pushed_at"],
+        "licenseInfo": {"name": "MIT License", "spdxId": "MIT"},
+    })
+}
+
+fn cards(st: &DemoState, keep: impl Fn(&str) -> bool) -> Vec<Value> {
+    let mut names: Vec<_> = st.repos.keys().filter(|n| keep(n)).collect();
+    names.sort();
+    names.into_iter().map(|n| card(&st.repos[n], st.starred.contains(n))).collect()
+}
+
+/// Busier in the middle of the week and in some months, the same on every run.
+fn day(login: &str, back: u64) -> (u64, &'static str) {
+    let seed = login.bytes().fold(back.wrapping_mul(2_654_435_761), |a, b| a.wrapping_mul(31) ^ u64::from(b));
+    let noise = (seed >> 7) % 17;
+    let busy = (back / 41) % 3 != 1;
+    let count = match () {
+        () if !busy && noise < 13 => 0,
+        () if noise < 5 => 0,
+        () => noise - 4,
+    };
+    let level = match count {
+        0 => "NONE",
+        1..=3 => "FIRST_QUARTILE",
+        4..=6 => "SECOND_QUARTILE",
+        7..=9 => "THIRD_QUARTILE",
+        _ => "FOURTH_QUARTILE",
+    };
+    (count, level)
+}
+
+fn calendar(login: &str, vars: &Value) -> Value {
+    // A year asked for is shown as the same number of weeks further back.
+    let this_year: u64 = ago(0)[..4].parse().unwrap_or(2026);
+    let asked = vars["from"].as_str().and_then(|f| f[..4].parse::<u64>().ok()).unwrap_or(this_year);
+    let shift = this_year.saturating_sub(asked) * 364;
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // Day 0 was a Thursday.
+    let weekday = (unix / DAY + 4) % 7;
+    let first = 52 * 7 + weekday;
+    let days: Vec<Value> = (0..=first)
+        .rev()
+        .map(|back| {
+            let (count, level) = day(login, back + shift);
+            json!({
+                "date": &ago((back + shift) * DAY)[..10],
+                "contributionCount": count,
+                "contributionLevel": level,
+                "weekday": (first - back) % 7,
+            })
+        })
+        .collect();
+    let total: u64 = days.iter().filter_map(|d| d["contributionCount"].as_u64()).sum();
+    let weeks: Vec<Value> = days.chunks(7).map(|week| json!({"contributionDays": week})).collect();
+    json!({
+        "restrictedContributionsCount": 12,
+        "contributionCalendar": {"totalContributions": total, "weeks": weeks},
+    })
+}
+
+fn activity(login: &str, vars: &Value) -> Value {
+    let month: usize = vars["from"].as_str().and_then(|f| f.get(5..7)?.parse().ok()).unwrap_or(1);
+    let rows = |rows: &[(&str, usize)]| -> Vec<Value> {
+        let row = |(repo, n): &(&str, usize)| json!({"repository": {"nameWithOwner": repo}, "contributions": {"totalCount": n}});
+        rows.iter().map(row).collect()
+    };
+    let created = &own_repos(login)[month % 6];
+    json!({
+        "restrictedContributionsCount": month % 4,
+        "commitContributionsByRepository": rows(&[("acme/rocket", 31 + month), ("moonbase/api", 9), ("acme/website", 2)]),
+        "issueContributionsByRepository": rows(&[("acme/rocket", 3)]),
+        "pullRequestContributionsByRepository": rows(&[("acme/rocket", 4), ("moonbase/cli", 1)]),
+        "pullRequestReviewContributionsByRepository": rows(&[("acme/rocket", 6)]),
+        "repositoryContributions": {
+            "totalCount": 1,
+            "nodes": [{"occurredAt": vars["to"], "repository": created}],
+        },
+    })
+}
+
+fn org(st: &DemoState, login: &str) -> Option<Value> {
+    let repos = cards(st, |n| n.split('/').next() == Some(login));
+    if repos.is_empty() {
+        return None;
+    }
+    let people: Vec<Value> = PEOPLE.iter().map(|p| person(p.0)).collect();
+    Some(json!({
+        "__typename": "Organization",
+        "login": login,
+        "name": if login == "acme" { "Acme Propulsion" } else { "Moonbase" },
+        "avatarUrl": "",
+        "description": if login == "acme" { "Engines that start on the first try." } else { "Software for living on the Moon." },
+        "location": "Low Earth Orbit",
+        "websiteUrl": format!("https://{login}.example"),
+        "twitterUsername": null,
+        "email": format!("hello@{login}.example"),
+        "createdAt": ago(2900 * DAY),
+        "isVerified": login == "acme",
+        "repositories": {"totalCount": repos.len()},
+        "membersWithRole": {"totalCount": people.len(), "nodes": people},
+        "itemShowcase": {"hasPinnedItems": login == "acme", "items": {"nodes": repos}},
+    }))
+}
+
+fn user(st: &DemoState, login: &str, me: &Value) -> Option<Value> {
+    PEOPLE.iter().find(|p| p.0 == login)?;
+    let mut out = person(login);
+    let mut pinned = cards(st, |n| n == "acme/rocket");
+    pinned.extend(own_repos(login).into_iter().filter(|r| r["isPrivate"] == false).take(3));
+    let more = json!({
+        "__typename": "User",
+        "pronouns": if login == "ada" { json!("she/her") } else { Value::Null },
+        "websiteUrl": format!("https://{login}.example"),
+        "twitterUsername": null,
+        "createdAt": ago(1900 * DAY),
+        "isViewer": me["login"] == login,
+        "isFollowingViewer": login == "ada",
+        "viewerIsFollowing": false,
+        "status": if login == "linus-k" { Value::Null } else {
+            json!({"emojiHTML": "<div><g-emoji>🚀</g-emoji></div>", "message": "Preparing the next launch", "indicatesLimitedAvailability": login == "ada"})
+        },
+        "followers": {"totalCount": 1284},
+        "following": {"totalCount": 4},
+        "starredRepositories": {"totalCount": st.starred.len()},
+        "repositories": {"totalCount": own_repos(login).len()},
+        "organizations": {"nodes": [
+            {"login": "acme", "name": "Acme Propulsion", "avatarUrl": ""},
+            {"login": "moonbase", "name": "Moonbase", "avatarUrl": ""},
+        ]},
+        "socialAccounts": {"nodes": [
+            {"provider": "MASTODON", "displayName": format!("@{login}@space.example"), "url": "https://space.example"},
+        ]},
+        "itemShowcase": {"hasPinnedItems": true, "items": {"nodes": pinned}},
+        "contributionsCollection": {"contributionYears": [2026, 2025, 2024, 2023]},
+    });
+    if let (Some(out), Value::Object(more)) = (out.as_object_mut(), more) {
+        out.extend(more);
+    }
+    Some(out)
+}
+
+pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Value)> {
+    let request: Value = serde_json::from_str(body).ok()?;
+    let query = request["query"].as_str()?;
+    let vars = &request["variables"];
+    let login = vars["login"].as_str().unwrap_or_default();
+    let name = query.trim_start().strip_prefix("query ")?.split('(').next()?;
+    let list = |rows: Vec<Value>| json!({"totalCount": rows.len(), "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": rows});
+    let others = || PEOPLE.iter().filter(|p| p.0 != login).map(|p| person(p.0)).collect::<Vec<_>>();
+    let data = match name {
+        "Profile" => match user(st, login, me).or_else(|| org(st, login)) {
+            Some(owner) => json!({"repositoryOwner": owner}),
+            None => json!({"repositoryOwner": null}),
+        },
+        "Calendar" => json!({"user": {"contributionsCollection": calendar(login, vars)}}),
+        "Activity" => json!({"user": {"contributionsCollection": activity(login, vars)}}),
+        "OwnedRepos" if PEOPLE.iter().any(|p| p.0 == login) => {
+            json!({"repositoryOwner": {"repositories": list(own_repos(login))}})
+        }
+        "OwnedRepos" => {
+            json!({"repositoryOwner": {"repositories": list(cards(st, |n| n.split('/').next() == Some(login)))}})
+        }
+        "StarredRepos" => json!({"user": {"starredRepositories": list(cards(st, |n| st.starred.contains(n)))}}),
+        "Followers" => json!({"user": {"followers": list(others())}}),
+        "Following" => json!({"user": {"following": list(others())}}),
+        "Members" => json!({"organization": {"membersWithRole": list(others())}}),
+        "RepoHead" => {
+            let full = format!("{}/{}", vars["owner"].as_str()?, vars["name"].as_str()?);
+            let repo = st.repos.get(&full)?;
+            let open = |pulls: bool| {
+                let here = st.issues.iter().filter(|((r, _), d)| *r == full && d.pr.is_some() == pulls);
+                here.filter(|(_, d)| d.issue["state"] == "open").count()
+            };
+            let starred = st.starred.contains(&full);
+            json!({"repository": {
+                "nameWithOwner": full,
+                "isPrivate": repo["private"], "isArchived": repo["archived"], "isFork": false, "parent": null,
+                "viewerHasStarred": starred,
+                "viewerSubscription": st.watching.get(&full).map_or("UNSUBSCRIBED", String::as_str),
+                "stargazerCount": repo["stargazers_count"].as_u64().unwrap_or(0) + u64::from(starred),
+                "forkCount": repo["forks_count"],
+                "watchers": {"totalCount": repo["subscribers_count"]},
+                "issues": {"totalCount": open(false)},
+                "pullRequests": {"totalCount": open(true)},
+                "hasIssuesEnabled": true, "hasDiscussionsEnabled": true, "hasWikiEnabled": true,
+                "hasProjectsEnabled": true,
+                "branches": {"totalCount": st.code.branches.get(&full).map_or(1, Vec::len)},
+                "tags": {"totalCount": 3},
+                "releases": {"totalCount": 2},
+                "owner": {"login": vars["owner"], "avatarUrl": ""},
+            }})
+        }
+        _ => return None,
+    };
+    Some((200, json!({ "data": data })))
+}
+
+/// Mona's page starts with this one.
+const README: &str = "<h3>Hi, I'm Mona 👋</h3><p>I write <strong>flight software</strong> at \
+    <a class=\"user-mention\" href=\"https://github.com/acme\">@acme</a>, mostly in Rust.</p>\
+    <ul><li>🔭 Working on <a href=\"https://github.com/acme/rocket\">rocket</a></li>\
+    <li>🌱 Learning orbital mechanics, slowly</li></ul>";
+
+pub fn handle_rest(st: &mut DemoState, method: &str, segs: &[&str], body: &str) -> Option<(u16, Value)> {
+    match (method, segs) {
+        ("GET", ["repos", "mona-dev", "mona-dev", "readme"]) => Some((200, Value::String(README.into()))),
+        ("GET", ["user", "repos"]) => {
+            let mut repos: Vec<_> = st.repos.values().cloned().collect();
+            repos.sort_by_key(|r| r["id"].as_u64());
+            Some((200, Value::Array(repos)))
+        }
+        ("PUT" | "DELETE", ["user", "starred", owner, name]) => {
+            let repo = format!("{owner}/{name}");
+            if method == "PUT" {
+                st.starred.insert(repo)
+            } else {
+                st.starred.remove(&repo)
+            };
+            Some((204, json!({})))
+        }
+        ("PUT" | "DELETE", ["repos", owner, name, "subscription"]) => {
+            let ignored = body.contains("ignored");
+            let state = match method {
+                "DELETE" => "UNSUBSCRIBED",
+                _ if ignored => "IGNORED",
+                _ => "SUBSCRIBED",
+            };
+            st.watching.insert(format!("{owner}/{name}"), state.into());
+            Some((if method == "PUT" { 200 } else { 204 }, json!({"subscribed": !ignored, "ignored": ignored})))
+        }
+        _ => None,
+    }
+}
