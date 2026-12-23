@@ -58,7 +58,8 @@ pub enum ApiError {
     /// GitHub works in the background on something this needs, such as a fork.
     #[error("GitHub isn't done yet: {0}")]
     NotReady(String),
-    #[error("GitHub answered {status}: {message}")]
+    /// What GitHub refused, or with 0 what Oxel refuses by itself.
+    #[error("{}", refusal(*.status, .message))]
     Status { status: u16, message: String },
     #[error("could not write the file: {0}")]
     Disk(#[source] std::io::Error),
@@ -71,6 +72,10 @@ pub enum ApiError {
     Decode(#[from] serde_json::Error),
     #[error(transparent)]
     Session(#[from] crate::session::SessionError),
+}
+
+fn refusal(status: u16, message: &str) -> String {
+    if status == 0 { message.into() } else { format!("GitHub answered {status}: {message}") }
 }
 
 impl ApiError {

@@ -352,6 +352,8 @@ fn a_release_that_is_not_there_yet_keeps_its_tag() {
     world.act(ReleaseChange::Delete { id: 0, tag: "v1.4.0".into(), with_tag: true });
     until("the refusal", || world.store.outbox(Some(1)).unwrap().iter().any(|e| e.state == OutboxState::Failed));
     assert_eq!(world.count("DELETE", "/"), 0);
+    let why = world.store.outbox(Some(1)).unwrap()[0].error.clone().unwrap();
+    assert_eq!(why, "this release isn't on GitHub yet");
     until("the tag", || world.tags().contains(&"v1.4.0".into()));
 }
 
