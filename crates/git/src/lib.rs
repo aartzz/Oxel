@@ -1,0 +1,108 @@
+mod branches;
+mod clones;
+mod graph;
+mod history;
+mod patch;
+mod rebase;
+mod remote;
+mod run;
+mod stash;
+mod status;
+mod undo;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use thiserror::Error;
+
+pub use branches::{Branch, Tag};
+pub use clones::{Watcher, Worktree, find_clones};
+pub use graph::{GraphRow, Line, graph};
+pub use history::{BlameLine, Commit, CommitOptions, LogOptions, TreeEntry, TreeEntryKind};
+pub use patch::FileChange;
+pub use rebase::{Conflict, RebaseAction, RebaseStep, ResetMode};
+pub use remote::{Progress, PushOptions, Remote, parse_github_url};
+pub use stash::Stash;
+pub use status::{FileStatus, Head, Kind, Operation, Status};
+pub use undo::{Snapshot, UndoEntry};
+
+#[derive(Debug, Error)]
+pub enum GitError {
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("git executable not found in PATH")]
+    NoGit,
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("push rejected: {0}")]
+    Rejected(String),
+    #[error("authentication failed: {0}")]
+    Auth(String),
+    #[error("git hook failed: {0}")]
+    HookFailed(String),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    #[error("cannot undo: {0}")]
+    UndoBlocked(String),
+    #[error("git {what} failed: {stderr}")]
+    Command { what: String, stderr: String },
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("git read error: {0}")]
+    Gix(String),
+}
+
+pub type Result<T> = std::result::Result<T, GitError>;
+
+#[derive(Debug)]
+struct RepoInner {
+    workdir: PathBuf,
+    git_dir: PathBuf,
+}
+
+/// Handle to a local git repository. Cheap to clone and safe to share across threads.
+#[derive(Debug, Clone)]
+pub struct Repo {
+    inner: Arc<RepoInner>,
+}
+
+impl Repo {
+    /// Opens a git repository at `path`.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let gix_repo = gix::open(path.as_ref()).map_err(|e| map_open_error(path.as_ref(), e.to_string()))?;
+        Ok(Self::from_gix(gix_repo))
+    }
+
+    /// Discovers a git repository by searching upwards from `path`.
+    pub fn discover(path: impl AsRef<Path>) -> Result<Self> {
+        let gix_repo = gix::discover(path.as_ref()).map_err(|e| map_open_error(path.as_ref(), e.to_string()))?;
+        Ok(Self::from_gix(gix_repo))
+    }
+
+    fn from_gix(gix_repo: gix::Repository) -> Self {
+        let git_dir = gix_repo.git_dir().to_path_buf();
+        let workdir = gix_repo.workdir().map(Path::to_path_buf).unwrap_or_else(|| git_dir.clone());
+        Self { inner: Arc::new(RepoInner { workdir, git_dir }) }
+    }
+
+    /// Working tree root, or the git directory for bare repositories.
+    pub fn path(&self) -> &Path {
+        &self.inner.workdir
+    }
+
+    /// Path to the `.git` directory (or linked worktree gitdir).
+    pub fn git_dir(&self) -> &Path {
+        &self.inner.git_dir
+    }
+
+    pub(crate) fn open_gix(&self) -> Result<gix::Repository> {
+        gix::open(&self.inner.git_dir).map_err(|e| GitError::Gix(e.to_string()))
+    }
+}
+
+fn map_open_error(path: &Path, msg: String) -> GitError {
+    if !path.exists() || msg.contains("not a git repository") || msg.contains("No git repository") {
+        GitError::NotFound(format!("{}: {msg}", path.display()))
+    } else {
+        GitError::Gix(msg)
+    }
+}

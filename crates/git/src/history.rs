@@ -1,0 +1,373 @@
+use crate::run::validate_name;
+use crate::{GitError, Repo, Result};
+use gix::ObjectId;
+use gix::objs::tree::EntryKind;
+use gix::revision::walk::Sorting;
+use gix::traverse::commit::simple::CommitTimeOrder;
+use std::collections::HashMap;
+use std::ffi::OsString;
+
+#[derive(Debug, Clone)]
+pub struct CommitOptions {
+    pub message: String,
+    pub amend: bool,
+    pub sign: Option<bool>,
+    pub all: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LogOptions {
+    pub from: Vec<String>,
+    pub all: bool,
+    pub path: Option<String>,
+    pub skip: usize,
+    pub limit: usize,
+    pub search: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub oid: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub subject: String,
+    pub body: String,
+    pub refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeEntryKind {
+    Dir,
+    File,
+    Link,
+    Submodule,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: TreeEntryKind,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    pub oid: String,
+    pub author: String,
+    pub time: i64,
+    pub line: usize,
+    pub text: String,
+}
+
+impl Repo {
+    /// Creates a commit and records the branch move in the undo log. Returns the new commit OID.
+    pub fn commit(&self, opts: &CommitOptions) -> Result<String> {
+        let before = self.current_branch_oid();
+        let mut args: Vec<OsString> = vec!["commit".into()];
+        if opts.amend {
+            args.push("--amend".into());
+        }
+        if opts.all {
+            args.push("-a".into());
+        }
+        match opts.sign {
+            Some(true) => args.push("-S".into()),
+            Some(false) => args.push("--no-gpg-sign".into()),
+            None => {}
+        }
+        args.push("-m".into());
+        args.push(OsString::from(&opts.message));
+
+        self.git_write(args)?;
+        let what = if opts.amend { "amend" } else { "commit" };
+        self.record_branch_move(what, before);
+
+        let head = self.head()?;
+        head.oid.ok_or_else(|| GitError::Gix("HEAD has no commit after commit".into()))
+    }
+
+    /// Full commit message of HEAD, or `None` on an unborn branch.
+    pub fn last_message(&self) -> Result<Option<String>> {
+        let repo = self.open_gix()?;
+        let Ok(head_id) = repo.head_id() else {
+            return Ok(None);
+        };
+        let commit = repo.find_commit(head_id.detach()).map_err(|e| GitError::Gix(e.to_string()))?;
+        let raw = commit.message_raw().map_err(|e| GitError::Gix(e.to_string()))?;
+        Ok(Some(String::from_utf8_lossy(raw.as_ref()).into_owned()))
+    }
+
+    /// Walks commit history in-process with `gix`.
+    pub fn log(&self, opts: &LogOptions) -> Result<Vec<Commit>> {
+        let repo = self.open_gix()?;
+        let ref_map = collect_ref_labels(&repo);
+        let tips = resolve_log_tips(&repo, opts)?;
+        if tips.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let walk = repo
+            .rev_walk(tips)
+            .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
+            .all()
+            .map_err(|e| GitError::Gix(e.to_string()))?;
+
+        let search_lower = opts.search.as_deref().map(str::to_lowercase);
+        let mut results = Vec::new();
+        let mut matched = 0usize;
+
+        for info in walk {
+            let info = info.map_err(|e| GitError::Gix(e.to_string()))?;
+            let commit = repo.find_commit(info.id).map_err(|e| GitError::Gix(e.to_string()))?;
+
+            if let Some(ref filter_path) = opts.path
+                && !commit_touches_path(&repo, &commit, filter_path)
+            {
+                continue;
+            }
+
+            let entry = build_commit(&commit, &ref_map)?;
+            if let Some(ref query) = search_lower
+                && !matches_search(&entry, query)
+            {
+                continue;
+            }
+
+            if matched < opts.skip {
+                matched += 1;
+                continue;
+            }
+            matched += 1;
+            results.push(entry);
+            if opts.limit > 0 && results.len() >= opts.limit {
+                break;
+            }
+        }
+        Ok(results)
+    }
+
+    /// Lists entries in a directory of a tree at `rev` (use `""` for the repository root).
+    pub fn tree(&self, rev: &str, dir: &str) -> Result<Vec<TreeEntry>> {
+        validate_name(rev, "revision")?;
+        let repo = self.open_gix()?;
+        let root_tree = resolve_tree(&repo, rev)?;
+        let dir_clean = dir.trim_matches('/');
+        let target_tree = if dir_clean.is_empty() {
+            root_tree
+        } else {
+            let entry = root_tree
+                .lookup_entry_by_path(dir_clean)
+                .map_err(|e| GitError::Gix(e.to_string()))?
+                .ok_or_else(|| GitError::NotFound(format!("{rev}:{dir_clean}")))?;
+            repo.find_tree(entry.object_id()).map_err(|e| GitError::Gix(e.to_string()))?
+        };
+
+        let mut entries = Vec::new();
+        for item in target_tree.iter() {
+            let item = item.map_err(|e| GitError::Gix(e.to_string()))?;
+            let name = String::from_utf8_lossy(item.filename().as_ref()).into_owned();
+            let path = if dir_clean.is_empty() { name.clone() } else { format!("{dir_clean}/{name}") };
+            let kind = match item.mode().kind() {
+                EntryKind::Tree => TreeEntryKind::Dir,
+                EntryKind::Link => TreeEntryKind::Link,
+                EntryKind::Commit => TreeEntryKind::Submodule,
+                EntryKind::Blob | EntryKind::BlobExecutable => TreeEntryKind::File,
+            };
+            let size = if kind == TreeEntryKind::File || kind == TreeEntryKind::Link {
+                repo.find_header(item.oid()).map(|h| h.size()).unwrap_or(0)
+            } else {
+                0
+            };
+            entries.push(TreeEntry { name, path, kind, size });
+        }
+        Ok(entries)
+    }
+
+    /// Reads the raw bytes of a blob at `rev:path`.
+    pub fn blob(&self, rev: &str, path: &str) -> Result<Vec<u8>> {
+        validate_name(rev, "revision")?;
+        let repo = self.open_gix()?;
+        let root_tree = resolve_tree(&repo, rev)?;
+        let clean = path.trim_matches('/');
+        let entry = root_tree
+            .lookup_entry_by_path(clean)
+            .map_err(|e| GitError::Gix(e.to_string()))?
+            .ok_or_else(|| GitError::NotFound(format!("{rev}:{clean}")))?;
+        let blob = repo.find_blob(entry.object_id()).map_err(|e| GitError::Gix(e.to_string()))?;
+        Ok(blob.data.clone())
+    }
+
+    /// Line-by-line blame via `git blame --porcelain`.
+    pub fn blame(&self, path: &str, rev: &str) -> Result<Vec<BlameLine>> {
+        let rev_arg = if rev.is_empty() { "HEAD" } else { rev };
+        validate_name(rev_arg, "revision")?;
+        let out = self.git_read(["--literal-pathspecs", "blame", "--porcelain", rev_arg, "--", path])?;
+        Ok(parse_blame_porcelain(&out.stdout_string()))
+    }
+}
+
+fn resolve_tree<'a>(repo: &'a gix::Repository, rev: &str) -> Result<gix::Tree<'a>> {
+    let id = repo.rev_parse_single(rev).map_err(|e| GitError::NotFound(format!("{rev}: {e}")))?.detach();
+    let obj = repo.find_object(id).map_err(|e| GitError::Gix(e.to_string()))?;
+    obj.peel_to_tree().map_err(|e| GitError::Gix(e.to_string()))
+}
+
+fn resolve_log_tips(repo: &gix::Repository, opts: &LogOptions) -> Result<Vec<ObjectId>> {
+    if opts.all {
+        let mut tips = Vec::new();
+        if let Ok(head_id) = repo.head_id() {
+            tips.push(head_id.detach());
+        }
+        let platform = repo.references().map_err(|e| GitError::Gix(e.to_string()))?;
+        if let Ok(iter) = platform.all() {
+            for r in iter.flatten() {
+                if let Ok(id) = r.into_fully_peeled_id()
+                    && repo.find_commit(id.detach()).is_ok()
+                {
+                    tips.push(id.detach());
+                }
+            }
+        }
+        return Ok(tips);
+    }
+
+    if !opts.from.is_empty() {
+        let mut tips = Vec::with_capacity(opts.from.len());
+        for rev in &opts.from {
+            validate_name(rev, "revision")?;
+            let id =
+                repo.rev_parse_single(rev.as_str()).map_err(|e| GitError::NotFound(format!("{rev}: {e}")))?.detach();
+            tips.push(id);
+        }
+        return Ok(tips);
+    }
+
+    match repo.head_id() {
+        Ok(id) => Ok(vec![id.detach()]),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+fn collect_ref_labels(repo: &gix::Repository) -> HashMap<ObjectId, Vec<String>> {
+    let mut map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+    if let Ok(head_id) = repo.head_id() {
+        map.entry(head_id.detach()).or_default().push("HEAD".into());
+    }
+    let Ok(platform) = repo.references() else {
+        return map;
+    };
+    let Ok(iter) = platform.all() else {
+        return map;
+    };
+    for mut r in iter.flatten() {
+        let full = r.name().as_bstr().to_string();
+        if full.starts_with("refs/oxel/") || full.ends_with("/HEAD") {
+            continue;
+        }
+        let short = r.name().shorten().to_string();
+        if let Ok(id) = r.peel_to_id() {
+            map.entry(id.detach()).or_default().push(short);
+        }
+    }
+    map
+}
+
+fn build_commit(commit: &gix::Commit<'_>, ref_map: &HashMap<ObjectId, Vec<String>>) -> Result<Commit> {
+    let id = commit.id;
+    let parents = commit.parent_ids().map(|p| p.detach().to_string()).collect();
+    let author_sig = commit.author().map_err(|e| GitError::Gix(e.to_string()))?;
+    let author = String::from_utf8_lossy(author_sig.name.as_ref()).into_owned();
+    let email = String::from_utf8_lossy(author_sig.email.as_ref()).into_owned();
+    let time = author_sig.seconds();
+
+    let raw_msg = commit.message_raw().map_err(|e| GitError::Gix(e.to_string()))?;
+    let msg_str = String::from_utf8_lossy(raw_msg.as_ref());
+    let (subject, body) = split_commit_message(&msg_str);
+    let refs = ref_map.get(&id).cloned().unwrap_or_default();
+
+    Ok(Commit { oid: id.to_string(), parents, author, email, time, subject, body, refs })
+}
+
+pub(crate) fn split_commit_message(msg: &str) -> (String, String) {
+    let trimmed = msg.trim_end_matches('\n');
+    match trimmed.split_once('\n') {
+        Some((first, rest)) => (first.trim_end_matches('\r').to_owned(), rest.trim_start_matches('\n').to_owned()),
+        None => (trimmed.trim_end_matches('\r').to_owned(), String::new()),
+    }
+}
+
+fn matches_search(commit: &Commit, query_lower: &str) -> bool {
+    commit.subject.to_lowercase().contains(query_lower)
+        || commit.body.to_lowercase().contains(query_lower)
+        || commit.author.to_lowercase().contains(query_lower)
+        || commit.email.to_lowercase().contains(query_lower)
+        || commit.oid.starts_with(query_lower)
+}
+
+fn commit_touches_path(repo: &gix::Repository, commit: &gix::Commit<'_>, path: &str) -> bool {
+    let clean = path.trim_matches('/');
+    let Ok(tree) = commit.tree() else {
+        return false;
+    };
+    let cur = tree.lookup_entry_by_path(clean).ok().flatten().map(|e| e.object_id());
+
+    let parents: Vec<ObjectId> = commit.parent_ids().map(|p| p.detach()).collect();
+    if parents.is_empty() {
+        return cur.is_some();
+    }
+
+    for parent_id in parents {
+        let parent_entry = repo
+            .find_commit(parent_id)
+            .ok()
+            .and_then(|c| c.tree().ok())
+            .and_then(|t| t.lookup_entry_by_path(clean).ok().flatten())
+            .map(|e| e.object_id());
+        if parent_entry != cur {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_blame_porcelain(output: &str) -> Vec<BlameLine> {
+    let mut meta: HashMap<String, (String, i64)> = HashMap::new();
+    let mut lines = Vec::new();
+    let mut cur_oid = String::new();
+    let mut cur_line = 0usize;
+    let mut cur_author = String::new();
+    let mut cur_time = 0i64;
+
+    for raw in output.lines() {
+        if let Some(content) = raw.strip_prefix('\t') {
+            if !cur_author.is_empty() {
+                meta.insert(cur_oid.clone(), (cur_author.clone(), cur_time));
+            }
+            let (author, time) = meta.get(&cur_oid).cloned().unwrap_or_else(|| (cur_author.clone(), cur_time));
+            lines.push(BlameLine { oid: cur_oid.clone(), author, time, line: cur_line, text: content.to_owned() });
+            continue;
+        }
+
+        if let Some(a) = raw.strip_prefix("author ") {
+            cur_author = a.to_owned();
+        } else if let Some(t) = raw.strip_prefix("author-time ") {
+            cur_time = t.parse().unwrap_or(0);
+        } else {
+            let mut parts = raw.split_whitespace();
+            if let (Some(oid), Some(_orig), Some(final_line)) = (parts.next(), parts.next(), parts.next())
+                && oid.len() == 40
+                && oid.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Ok(num) = final_line.parse::<usize>()
+            {
+                cur_oid = oid.to_owned();
+                cur_line = num;
+                cur_author.clear();
+                cur_time = 0;
+            }
+        }
+    }
+    lines
+}

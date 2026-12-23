@@ -1,0 +1,310 @@
+use crate::history::split_commit_message;
+use crate::run::validate_name;
+use crate::status::Operation;
+use crate::{GitError, Repo, Result};
+use gix::ObjectId;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static REBASE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebaseAction {
+    Pick,
+    Reword(String),
+    Squash,
+    Fixup,
+    Drop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseStep {
+    pub action: RebaseAction,
+    pub oid: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub path: String,
+    pub base: Option<Vec<u8>>,
+    pub ours: Option<Vec<u8>>,
+    pub theirs: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetMode {
+    Soft,
+    Mixed,
+    Hard,
+}
+
+impl Repo {
+    pub fn merge(&self, name: &str, no_ff: bool) -> Result<()> {
+        validate_name(name, "branch or revision")?;
+        let before = self.current_branch_oid();
+        let mut args = vec!["merge", "--no-edit"];
+        if no_ff {
+            args.push("--no-ff");
+        }
+        args.push(name);
+        self.git_write(args)?;
+        self.record_branch_move(&format!("merge {name}"), before);
+        Ok(())
+    }
+
+    pub fn rebase(&self, onto: &str) -> Result<()> {
+        validate_name(onto, "onto revision")?;
+        let before = self.current_branch_oid();
+        self.git_write(["rebase", onto])?;
+        self.record_branch_move(&format!("rebase onto {onto}"), before);
+        Ok(())
+    }
+
+    pub fn cherry_pick(&self, oids: &[&str]) -> Result<()> {
+        if oids.is_empty() {
+            return Ok(());
+        }
+        for &oid in oids {
+            validate_name(oid, "commit oid")?;
+        }
+        let before = self.current_branch_oid();
+        let mut args = vec!["cherry-pick"];
+        args.extend_from_slice(oids);
+        self.git_write(args)?;
+        self.record_branch_move("cherry-pick", before);
+        Ok(())
+    }
+
+    pub fn revert(&self, oid: &str) -> Result<()> {
+        validate_name(oid, "commit oid")?;
+        let before = self.current_branch_oid();
+        self.git_write(["revert", "--no-edit", oid])?;
+        self.record_branch_move("revert", before);
+        Ok(())
+    }
+
+    pub fn continue_operation(&self) -> Result<()> {
+        let before = self.current_branch_oid();
+        match self.operation()? {
+            Some(Operation::Merge) => {
+                self.git_write(["commit", "--no-edit"])?;
+                self.record_branch_move("merge", before);
+            }
+            Some(Operation::Rebase { .. }) => {
+                self.git_write(["rebase", "--continue"])?;
+                self.record_branch_move("rebase", before);
+            }
+            Some(Operation::CherryPick) => {
+                self.git_write(["cherry-pick", "--continue"])?;
+                self.record_branch_move("cherry-pick", before);
+            }
+            Some(Operation::Revert) => {
+                self.git_write(["revert", "--continue"])?;
+                self.record_branch_move("revert", before);
+            }
+            Some(Operation::Bisect) => {
+                return Err(GitError::InvalidInput("cannot continue a bisect; use abort_operation".into()));
+            }
+            None => {
+                return Err(GitError::InvalidInput("no git operation in progress".into()));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn skip_operation(&self) -> Result<()> {
+        match self.operation()? {
+            Some(Operation::Rebase { .. }) => {
+                self.git_write(["rebase", "--skip"])?;
+            }
+            Some(Operation::CherryPick) => {
+                self.git_write(["cherry-pick", "--skip"])?;
+            }
+            Some(Operation::Revert) => {
+                self.git_write(["revert", "--skip"])?;
+            }
+            _ => {
+                return Err(GitError::InvalidInput("current operation cannot be skipped".into()));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn abort_operation(&self) -> Result<()> {
+        match self.operation()? {
+            Some(Operation::Merge) => {
+                self.git_write(["merge", "--abort"])?;
+            }
+            Some(Operation::Rebase { .. }) => {
+                self.git_write(["rebase", "--abort"])?;
+            }
+            Some(Operation::CherryPick) => {
+                self.git_write(["cherry-pick", "--abort"])?;
+            }
+            Some(Operation::Revert) => {
+                self.git_write(["revert", "--abort"])?;
+            }
+            Some(Operation::Bisect) => {
+                self.git_write(["bisect", "reset"])?;
+            }
+            None => {
+                return Err(GitError::InvalidInput("no git operation in progress".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Lists commits from `onto..HEAD` in oldest-first order, ready for `run_rebase`.
+    pub fn rebase_plan(&self, onto: &str) -> Result<Vec<RebaseStep>> {
+        validate_name(onto, "onto revision")?;
+        let repo = self.open_gix()?;
+        let head_id = repo.head_id().map_err(|e| GitError::NotFound(format!("HEAD: {e}")))?.detach();
+        let onto_id = repo.rev_parse_single(onto).map_err(|e| GitError::NotFound(format!("{onto}: {e}")))?.detach();
+
+        let walk = repo.rev_walk([head_id]).with_hidden([onto_id]).all().map_err(|e| GitError::Gix(e.to_string()))?;
+
+        let mut steps = Vec::new();
+        for info in walk {
+            let info = info.map_err(|e| GitError::Gix(e.to_string()))?;
+            let commit = repo.find_commit(info.id).map_err(|e| GitError::Gix(e.to_string()))?;
+            let raw = commit.message_raw().map_err(|e| GitError::Gix(e.to_string()))?;
+            let (subject, _) = split_commit_message(&String::from_utf8_lossy(raw.as_ref()));
+            steps.push(RebaseStep { action: RebaseAction::Pick, oid: info.id.to_string(), subject });
+        }
+        steps.reverse();
+        Ok(steps)
+    }
+
+    /// Executes an interactive rebase plan by writing the todo list to a file and passing `cp <file>`
+    /// as `GIT_SEQUENCE_EDITOR`.
+    pub fn run_rebase(&self, onto: &str, steps: &[RebaseStep]) -> Result<()> {
+        validate_name(onto, "onto revision")?;
+        for step in steps {
+            validate_name(&step.oid, "step oid")?;
+        }
+
+        let oxel_dir = self.oxel_dir()?;
+        let seq = REBASE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let todo_path = oxel_dir.join(format!("rebase-todo-{pid}-{seq}"));
+        let mut temp_files: Vec<PathBuf> = vec![todo_path.clone()];
+
+        let mut todo = String::new();
+        for (idx, step) in steps.iter().enumerate() {
+            match &step.action {
+                RebaseAction::Pick => {
+                    todo.push_str(&format!("pick {}\n", step.oid));
+                }
+                RebaseAction::Squash => {
+                    todo.push_str(&format!("squash {}\n", step.oid));
+                }
+                RebaseAction::Fixup => {
+                    todo.push_str(&format!("fixup {}\n", step.oid));
+                }
+                RebaseAction::Drop => {
+                    todo.push_str(&format!("drop {}\n", step.oid));
+                }
+                RebaseAction::Reword(msg) => {
+                    let msg_path = oxel_dir.join(format!("reword-{pid}-{seq}-{idx}.txt"));
+                    fs::write(&msg_path, msg)?;
+                    temp_files.push(msg_path.clone());
+                    let escaped = shell_single_quote(&msg_path.to_string_lossy());
+                    todo.push_str(&format!("pick {}\n", step.oid));
+                    todo.push_str(&format!("exec git commit --amend -F {escaped}\n"));
+                }
+            }
+        }
+        fs::write(&todo_path, todo)?;
+
+        let seq_editor = format!("cp {}", shell_single_quote(&todo_path.to_string_lossy()));
+        let before = self.current_branch_oid();
+        let res =
+            self.git_write_env(["rebase", "-i", onto], &[("GIT_SEQUENCE_EDITOR", OsString::from(seq_editor))], None);
+
+        for file in temp_files {
+            let _ = fs::remove_file(file);
+        }
+
+        res?;
+        self.record_branch_move(&format!("interactive rebase onto {onto}"), before);
+        Ok(())
+    }
+
+    /// Returns unmerged files with their base (stage 1), ours (stage 2), and theirs (stage 3) blobs.
+    pub fn conflicts(&self) -> Result<Vec<Conflict>> {
+        let out = self.git_read(["ls-files", "-u", "-z"])?;
+        let repo = self.open_gix()?;
+
+        let mut map: BTreeMap<String, Conflict> = BTreeMap::new();
+        for record in out.stdout.split(|&b| b == 0) {
+            if record.is_empty() {
+                continue;
+            }
+            let text = String::from_utf8_lossy(record);
+            let Some((meta, path)) = text.split_once('\t') else {
+                continue;
+            };
+            let mut fields = meta.split_whitespace();
+            let _mode = fields.next();
+            let Some(oid_hex) = fields.next() else { continue };
+            let Some(stage_str) = fields.next() else { continue };
+            let Ok(stage) = stage_str.parse::<u8>() else { continue };
+            let Ok(oid) = ObjectId::from_hex(oid_hex.as_bytes()) else {
+                continue;
+            };
+            let blob = repo.find_blob(oid).ok().map(|b| b.data.clone());
+            let entry = map.entry(path.to_owned()).or_insert_with(|| Conflict {
+                path: path.to_owned(),
+                base: None,
+                ours: None,
+                theirs: None,
+            });
+            match stage {
+                1 => entry.base = blob,
+                2 => entry.ours = blob,
+                3 => entry.theirs = blob,
+                _ => {}
+            }
+        }
+        Ok(map.into_values().collect())
+    }
+
+    /// Writes resolved content to `path` and stages it.
+    pub fn resolve(&self, path: &str, content: &[u8]) -> Result<()> {
+        if path.is_empty() {
+            return Err(GitError::InvalidInput("path cannot be empty".into()));
+        }
+        let full = self.path().join(path);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&full, content)?;
+        self.stage(&[path])
+    }
+
+    /// Resets HEAD to `oid`. Takes a snapshot first when `mode` is `ResetMode::Hard`.
+    pub fn reset(&self, oid: &str, mode: ResetMode) -> Result<()> {
+        validate_name(oid, "target oid")?;
+        if mode == ResetMode::Hard {
+            self.take_snapshot("reset --hard")?;
+        }
+        let before = self.current_branch_oid();
+        let flag = match mode {
+            ResetMode::Soft => "--soft",
+            ResetMode::Mixed => "--mixed",
+            ResetMode::Hard => "--hard",
+        };
+        self.git_write(["reset", flag, oid])?;
+        self.record_branch_move(&format!("reset {flag} {oid}"), before);
+        Ok(())
+    }
+}
+
+fn shell_single_quote(s: &str) -> String {
+    let escaped = s.replace('\'', "'\\''");
+    format!("'{escaped}'")
+}

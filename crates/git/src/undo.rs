@@ -1,0 +1,238 @@
+use crate::run::validate_name;
+use crate::{GitError, Repo, Result};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_UNDO_ENTRIES: usize = 50;
+const MAX_SNAPSHOTS: usize = 20;
+const SNAPSHOT_PREFIX: &str = "refs/oxel/snapshots/";
+
+static SNAP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UndoEntry {
+    pub what: String,
+    pub branch: String,
+    pub old_oid: String,
+    pub new_oid: String,
+    pub time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub id: String,
+    pub oid: String,
+    pub time: i64,
+    pub message: String,
+}
+
+impl Repo {
+    pub(crate) fn oxel_dir(&self) -> Result<PathBuf> {
+        let dir = self.git_dir().join("oxel");
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    fn undo_file(&self) -> Result<PathBuf> {
+        Ok(self.oxel_dir()?.join("undo.json"))
+    }
+
+    pub(crate) fn current_branch_oid(&self) -> Option<(String, String)> {
+        let head = self.head().ok()?;
+        Some((head.branch?, head.oid?))
+    }
+
+    /// Records a branch move if HEAD stayed on the same branch and its OID changed.
+    pub(crate) fn record_branch_move(&self, what: &str, before: Option<(String, String)>) {
+        let Some((branch, old_oid)) = before else {
+            return;
+        };
+        let Some((after_branch, new_oid)) = self.current_branch_oid() else {
+            return;
+        };
+        if after_branch != branch || new_oid == old_oid {
+            return;
+        }
+        let Ok(mut entries) = self.undo_log() else {
+            return;
+        };
+        entries.push(UndoEntry { what: what.to_owned(), branch, old_oid, new_oid, time: now_secs() });
+        if entries.len() > MAX_UNDO_ENTRIES {
+            let drain = entries.len() - MAX_UNDO_ENTRIES;
+            entries.drain(0..drain);
+        }
+        let _ = self.save_undo_log(&entries);
+    }
+
+    fn save_undo_log(&self, entries: &[UndoEntry]) -> Result<()> {
+        let path = self.undo_file()?;
+        let data = serde_json::to_string_pretty(entries)
+            .map_err(|e| GitError::Gix(format!("failed to serialize undo log: {e}")))?;
+        fs::write(path, data)?;
+        Ok(())
+    }
+
+    /// Returns recorded branch-moving operations (oldest to newest, at most 50).
+    pub fn undo_log(&self) -> Result<Vec<UndoEntry>> {
+        let path = self.undo_file()?;
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = fs::read_to_string(path)?;
+        let entries: Vec<UndoEntry> =
+            serde_json::from_str(&raw).map_err(|e| GitError::Gix(format!("corrupt undo.json: {e}")))?;
+        Ok(entries)
+    }
+
+    /// Moves the branch back to `old_oid` only if it still points at `new_oid` and working tree
+    /// changes can be preserved with `git reset --keep`.
+    pub fn undo_last(&self) -> Result<UndoEntry> {
+        let mut entries = self.undo_log()?;
+        let Some(entry) = entries.last().cloned() else {
+            return Err(GitError::UndoBlocked("no operations to undo".into()));
+        };
+
+        let current_oid = self
+            .local_branch_oid(&entry.branch)
+            .ok_or_else(|| GitError::UndoBlocked(format!("branch '{}' no longer exists", entry.branch)))?;
+        if current_oid != entry.new_oid {
+            return Err(GitError::UndoBlocked(format!(
+                "branch '{}' has moved since '{}' (expected {}, found {})",
+                entry.branch, entry.what, entry.new_oid, current_oid
+            )));
+        }
+
+        let head = self.head()?;
+        if head.branch.as_deref() == Some(entry.branch.as_str()) {
+            self.git_write(["reset", "--keep", &entry.old_oid]).map_err(|err| {
+                GitError::UndoBlocked(format!(
+                    "working tree changes would be overwritten by undoing '{}': {err}",
+                    entry.what
+                ))
+            })?;
+        } else {
+            let ref_name = format!("refs/heads/{}", entry.branch);
+            self.git_write(["update-ref", &ref_name, &entry.old_oid, &entry.new_oid])?;
+        }
+
+        entries.pop();
+        self.save_undo_log(&entries)?;
+        Ok(entry)
+    }
+
+    /// Captures the working tree (including untracked files) into `refs/oxel/snapshots/<id>`
+    /// without disturbing the real index or working tree.
+    pub(crate) fn take_snapshot(&self, reason: &str) -> Result<String> {
+        let oxel_dir = self.oxel_dir()?;
+        let seq = SNAP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let millis = now_millis();
+        let id = format!("{millis}-{seq}");
+
+        let tmp_index = oxel_dir.join(format!("snap-index-{}-{seq}", std::process::id()));
+        let real_index = self.git_dir().join("index");
+        if real_index.exists() {
+            fs::copy(&real_index, &tmp_index)?;
+        }
+
+        let env = [("GIT_INDEX_FILE", OsString::from(&tmp_index))];
+        let res = (|| -> Result<String> {
+            self.git_write_env(["add", "-A"], &env, None)?;
+            let tree = self.git_write_env(["write-tree"], &env, None)?.stdout_string().trim().to_owned();
+
+            let msg = format!("oxel snapshot: {reason}");
+            let mut commit_args =
+                vec!["-c", "user.name=Oxel Snapshot", "-c", "user.email=snapshot@oxel.local", "commit-tree", &tree];
+            let parent_oid = self.head().ok().and_then(|h| h.oid);
+            if let Some(ref p) = parent_oid {
+                commit_args.push("-p");
+                commit_args.push(p);
+            }
+            commit_args.push("-m");
+            commit_args.push(&msg);
+
+            let snap_oid = self.git_write(commit_args)?.stdout_string().trim().to_owned();
+            let ref_name = format!("{SNAPSHOT_PREFIX}{id}");
+            self.git_write(["update-ref", &ref_name, &snap_oid])?;
+            Ok(id.clone())
+        })();
+
+        let _ = fs::remove_file(&tmp_index);
+        let snap_id = res?;
+        self.prune_snapshots();
+        Ok(snap_id)
+    }
+
+    fn prune_snapshots(&self) {
+        let Ok(mut snaps) = self.snapshots() else {
+            return;
+        };
+        if snaps.len() <= MAX_SNAPSHOTS {
+            return;
+        }
+        // `snapshots()` returns newest-first; remove everything past MAX_SNAPSHOTS.
+        for old in snaps.drain(MAX_SNAPSHOTS..) {
+            let ref_name = format!("{SNAPSHOT_PREFIX}{}", old.id);
+            let _ = self.git_write(["update-ref", "-d", &ref_name]);
+        }
+    }
+
+    /// Lists saved working-tree snapshots, newest first.
+    pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
+        let repo = self.open_gix()?;
+        let platform = repo.references().map_err(|e| GitError::Gix(e.to_string()))?;
+        let mut snaps = Vec::new();
+        if let Ok(iter) = platform.prefixed(SNAPSHOT_PREFIX) {
+            for mut r in iter.flatten() {
+                let full = r.name().as_bstr().to_string();
+                let Some(id) = full.strip_prefix(SNAPSHOT_PREFIX) else {
+                    continue;
+                };
+                let Ok(oid) = r.peel_to_id() else {
+                    continue;
+                };
+                let oid = oid.detach();
+                let (time, message) = match repo.find_commit(oid) {
+                    Ok(c) => {
+                        let t = c.author().ok().map(|a| a.seconds()).unwrap_or(0);
+                        let m = c
+                            .message_raw()
+                            .ok()
+                            .map(|b| String::from_utf8_lossy(b.as_ref()).trim().to_owned())
+                            .unwrap_or_default();
+                        (t, m)
+                    }
+                    Err(_) => (0, String::new()),
+                };
+                snaps.push(Snapshot { id: id.to_owned(), oid: oid.to_string(), time, message });
+            }
+        }
+        snaps.sort_by(|a, b| b.id.cmp(&a.id));
+        Ok(snaps)
+    }
+
+    /// Restores working tree files from a previously saved snapshot without moving HEAD.
+    pub fn restore_snapshot(&self, id: &str) -> Result<()> {
+        validate_name(id, "snapshot id")?;
+        let ref_name = format!("{SNAPSHOT_PREFIX}{id}");
+        let repo = self.open_gix()?;
+        let mut reference =
+            repo.find_reference(&ref_name).map_err(|_| GitError::NotFound(format!("snapshot '{id}'")))?;
+        let snap_oid = reference.peel_to_id().map_err(|e| GitError::Gix(e.to_string()))?.detach().to_string();
+
+        let source_arg = format!("--source={snap_oid}");
+        self.git_write(["--literal-pathspecs", "restore", &source_arg, "--worktree", "--", "."])?;
+        Ok(())
+    }
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
