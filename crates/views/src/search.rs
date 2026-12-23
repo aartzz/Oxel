@@ -105,6 +105,28 @@ fn with_state(query: &str, state: &str) -> String {
     out.join(" ")
 }
 
+/// The search without its `sort:`, and what that asks for. Newest first when there is none.
+fn split_sort(query: &str) -> (String, &'static str) {
+    let mut sort = SORTS[0].id;
+    let is_sort = |token: &&str| token.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("sort:"));
+    let rest: Vec<_> = query.split_whitespace().filter(|token| !is_sort(token)).collect();
+    if let Some(token) = query.split_whitespace().rfind(is_sort) {
+        let wanted = token[5..].trim_end_matches("-desc");
+        sort = SORTS.iter().find(|s| s.id == wanted).map_or(sort, |s| s.id);
+    }
+    (rest.join(" "), sort)
+}
+
+/// Puts the order into the search, the way github.com writes it.
+fn with_sort(query: &str, sort: &str) -> String {
+    let (rest, _) = split_sort(query);
+    match sort {
+        _ if sort == SORTS[0].id => rest,
+        _ if sort.ends_with("-asc") => format!("{rest} sort:{sort}").trim().into(),
+        _ => format!("{rest} sort:{sort}-desc").trim().into(),
+    }
+}
+
 /// Which state filter (`"open"` or `"closed"`) is active in `query`, if any.
 fn query_state(query: &str) -> Option<&'static str> {
     for token in query.split_whitespace() {
@@ -158,8 +180,8 @@ fn grouped(n: u64) -> String {
 /// Prepends `is:pr ` or `is:issue ` before sending the query to GitHub.
 fn api_query(query: &str, pulls: bool) -> String {
     let prefix = if pulls { "is:pr" } else { "is:issue" };
-    let trimmed = query.trim();
-    if trimmed.is_empty() { prefix.into() } else { format!("{prefix} {trimmed}") }
+    let (text, _) = split_sort(query);
+    if text.is_empty() { prefix.into() } else { format!("{prefix} {text}") }
 }
 
 fn item_icon(issue: &Issue, pulls: bool, p: &Palette) -> (Octicon, u32) {
@@ -204,8 +226,9 @@ pub struct SearchView {
     account: u64,
     query: String,
     pulls: bool,
-    sort: &'static str,
     input: Entity<InputState>,
+    /// Asks for the name of a search that is about to be saved.
+    naming: Option<Entity<InputState>>,
     items: Vec<Issue>,
     total_count: Option<u64>,
     /// Number of pages (1..=pages) currently requested for this query and sort.
@@ -251,8 +274,8 @@ impl SearchView {
             account,
             query,
             pulls,
-            sort: SORTS[0].id,
             input,
+            naming: None,
             items: Vec::new(),
             total_count: None,
             pages: 1,
@@ -271,7 +294,7 @@ impl SearchView {
     }
 
     fn want_for(&self, page: u64) -> Want {
-        wants::search(&api_query(&self.query, self.pulls), self.sort, page)
+        wants::search(&api_query(&self.query, self.pulls), split_sort(&self.query).1, page)
     }
 
     fn reset_keys(&mut self) {
@@ -325,6 +348,7 @@ impl SearchView {
 
     fn run_query(&mut self, query: String, sync_input: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.query = query;
+        self.naming = None;
         if sync_input {
             let text = self.query.clone();
             self.input.update(cx, |input, cx| input.set_value(text, window, cx));
@@ -332,12 +356,32 @@ impl SearchView {
         self.restart(cx);
     }
 
-    fn set_sort(&mut self, sort: &'static str, cx: &mut Context<Self>) {
-        if self.sort == sort {
-            return;
-        }
-        self.sort = sort;
-        self.restart(cx);
+    fn set_sort(&mut self, sort: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_query(with_sort(&self.query, sort), true, window, cx);
+    }
+
+    /// Asks for a name, then keeps the search as a tab.
+    fn name_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.query.trim().to_string();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name this search"));
+        cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let typed = input.read(cx).value().trim().to_string();
+                let name = if typed.is_empty() { query.clone() } else { typed };
+                hub(cx).clone().update(cx, |hub, cx| hub.set(&["searches", &name], &*query, cx));
+                this.stop_naming(window, cx);
+            }
+        })
+        .detach();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.naming = Some(input);
+        cx.notify();
+    }
+
+    fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.naming = None;
+        self.focus.clone().focus(window, cx);
+        cx.notify();
     }
 
     fn restart(&mut self, cx: &mut Context<Self>) {
@@ -463,23 +507,36 @@ impl SearchView {
     }
 
     /// Keeps the search as a tab, or takes it away again.
-    fn keep_search(&self, cx: &App) -> Option<Button> {
+    fn keep_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(input) = &self.naming {
+            let save = Button::new("save-named").small().primary().label("Save");
+            let save = save.on_click(cx.listener(|this, _, _, cx| {
+                if let Some(input) = &this.naming {
+                    input.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: false }));
+                }
+            }));
+            let cancel = Button::new("cancel-name").small().ghost().label("Cancel");
+            let cancel = cancel.on_click(cx.listener(|this, _, window, cx| this.stop_naming(window, cx)));
+            let field = Input::new(input).small().aria_label("Name of this search");
+            return Some(hstack(6.).child(div().w(px(200.)).child(field)).child(save).child(cancel).into_any_element());
+        }
         let query = self.query.trim().to_string();
         if query.is_empty() || presets_for(self.pulls).iter().any(|p| p.query == query) {
             return None;
         }
         let saved = hub(cx).read(cx).settings.searches.iter().find(|(_, q)| **q == query).map(|(name, _)| name.clone());
         let button = Button::new("keep-search").small().ghost();
-        Some(match saved {
+        let button = match saved {
             Some(name) => button.icon(Octicon::BookmarkSlash).label("Remove search").on_click(move |_, _, cx| {
                 hub(cx).clone().update(cx, |hub, cx| {
                     hub.change_settings(|file| file.remove(&["searches", &name]), cx);
                 });
             }),
-            None => button.icon(Octicon::Bookmark).label("Save search").on_click(move |_, _, cx| {
-                hub(cx).clone().update(cx, |hub, cx| hub.set(&["searches", &query], &*query, cx));
-            }),
-        })
+            None => button.icon(Octicon::Bookmark).label("Save search").on_click(cx.listener(|this, _, window, cx| {
+                this.name_search(window, cx);
+            })),
+        };
+        Some(button.into_any_element())
     }
 
     fn open_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -520,7 +577,7 @@ impl SearchView {
 
     fn search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let current_sort = self.sort;
+        let current_sort = split_sort(&self.query).1;
         let sort_label = SORTS.iter().find(|s| s.id == current_sort).map_or("Sort", |s| s.label);
         let view = cx.weak_entity();
         let sort_menu = Button::new("sort-menu")
@@ -531,8 +588,8 @@ impl SearchView {
                     let view = view.clone();
                     let id = option.id;
                     let item = PopupMenuItem::new(option.label).checked(id == current_sort);
-                    menu = menu.item(item.on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |this, cx| this.set_sort(id, cx));
+                    menu = menu.item(item.on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.set_sort(id, window, cx));
                     }));
                 }
                 menu
@@ -815,9 +872,7 @@ impl Render for SearchView {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.input.read(cx).focus_handle(cx).focus(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &FocusList, window, cx| {
-                this.focus.clone().focus(window, cx);
-            }))
+            .on_action(cx.listener(|this, _: &FocusList, window, cx| this.stop_naming(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.ask_page(1, 0, cx);
                 cx.notify();
@@ -859,6 +914,18 @@ mod tests {
         assert_eq!(query_state("is:open author:@me"), Some("open"));
         assert_eq!(query_state("state:closed author:@me"), Some("closed"));
         assert_eq!(query_state("author:@me"), None);
+    }
+
+    #[test]
+    fn the_order_is_part_of_the_search() {
+        assert_eq!(split_sort("is:open sort:updated-desc bug"), ("is:open bug".into(), "updated"));
+        assert_eq!(split_sort("is:open"), ("is:open".into(), "created"));
+        assert_eq!(split_sort("sort:sideways é"), ("é".into(), "created"));
+        assert_eq!(with_sort("is:open sort:created-asc", "comments"), "is:open sort:comments-desc");
+        assert_eq!(with_sort("is:open", "created-asc"), "is:open sort:created-asc");
+        assert_eq!(with_sort("is:open sort:updated-desc", "created"), "is:open");
+        assert_eq!(api_query("is:open sort:updated-desc", true), "is:pr is:open");
+        assert!(SORTS.iter().all(|s| split_sort(&with_sort("a", s.id)) == ("a".into(), s.id)));
     }
 
     #[test]

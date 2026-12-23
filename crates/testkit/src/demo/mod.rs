@@ -355,7 +355,16 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
         })
         .map(|(_, d)| d.issue.clone())
         .collect();
-    items.sort_by(|a, b| b["updated_at"].as_str().cmp(&a["updated_at"].as_str()));
+    let asked = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name));
+    let (sort, up) = (asked("sort=").unwrap_or("updated"), asked("order=") == Some("asc"));
+    items.sort_by(|a, b| {
+        let order = match sort {
+            "comments" => a["comments"].as_u64().cmp(&b["comments"].as_u64()),
+            "created" => a["created_at"].as_str().cmp(&b["created_at"].as_str()),
+            _ => a["updated_at"].as_str().cmp(&b["updated_at"].as_str()),
+        };
+        if up { order } else { order.reverse() }
+    });
     json!({"total_count": items.len(), "incomplete_results": false, "items": items})
 }
 
@@ -713,7 +722,12 @@ fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
     let review_id = st.next_id();
     let now = data::now_iso();
     let html = if text.is_empty() { String::new() } else { format!("<p>{}</p>", escape_html(text)) };
-    let head_sha = st.issues.get(&(repo.into(), num))?.pr.as_ref()?["head"]["sha"].as_str().unwrap_or("").to_string();
+    let pr = st.issues.get_mut(&(repo.into(), num))?.pr.as_mut()?;
+    let head_sha = pr["head"]["sha"].as_str().unwrap_or("").to_string();
+    // A review answers the request for it.
+    if let Some(asked) = pr["requested_reviewers"].as_array_mut() {
+        asked.retain(|u| u["login"] != user["login"]);
+    }
     let review = json!({
         "event": "reviewed", "id": review_id, "node_id": format!("PRR_{review_id}"),
         "user": user, "actor": user, "state": state, "body": text, "body_html": html,
