@@ -89,8 +89,21 @@ pub fn choose_folder(account: u64, repo: Option<String>, cx: &mut App) {
     .detach();
 }
 
+/// Whether a remote leads to the repository a folder goes to, over HTTPS or SSH.
+fn leads_there(remote: &git::Remote, mine: &Goal) -> bool {
+    let same = |name: &String| name.eq_ignore_ascii_case(&mine.repo);
+    remote.url == mine.url || remote.github.as_ref().is_some_and(same)
+}
+
+/// Where a folder is pushed to.
+#[derive(Debug, Clone)]
+struct Goal {
+    repo: String,
+    url: String,
+}
+
 /// Reads the folder without changing anything in it. `mine` is where it would be pushed to.
-fn look_into(folder: &Path, scratch: &Path, mine: Option<&str>) -> Result<Found, GitError> {
+fn look_into(folder: &Path, scratch: &Path, mine: Option<&Goal>) -> Result<Found, GitError> {
     let stop = |why: String, other: Option<PathBuf>| Found { stop: Some((why, other)), ..Found::default() };
     if std::env::home_dir().is_some_and(|home| home.starts_with(folder)) {
         return Ok(stop("This folder holds everything of yours. Choose the folder of one project.".into(), None));
@@ -103,7 +116,8 @@ fn look_into(folder: &Path, scratch: &Path, mine: Option<&str>) -> Result<Found,
         }
         return Ok(Found { first: Some(look_at_folder(folder, scratch)?), ..Found::default() });
     };
-    if let Some(remote) = repo.remotes()?.into_iter().find(|r| mine != Some(&r.url)) {
+    let other = |remote: &git::Remote| !mine.is_some_and(|mine| leads_there(remote, mine));
+    if let Some(remote) = repo.remotes()?.into_iter().find(other) {
         let to = remote.github.unwrap_or(git::without_passwords(&remote.url));
         return Ok(stop(format!("This folder is connected to {to} already."), Some(folder.into())));
     }
@@ -120,15 +134,25 @@ fn commit(folder: &Path, left: &[String], message: String) -> Result<(), GitErro
     repo.commit(&CommitOptions { message, amend: false, sign: None, all: false }).map(drop)
 }
 
-fn push(folder: &Path, url: &str, progress: &mut dyn FnMut(git::Progress)) -> Result<(), GitError> {
+fn push(folder: &Path, to: &Goal, progress: &mut dyn FnMut(git::Progress)) -> Result<(), GitError> {
     let repo = Repo::open(folder)?;
-    if repo.remotes()?.is_empty() {
-        repo.add_remote("origin", url)?;
-    }
+    let remote = match repo.remotes()?.into_iter().find(|remote| leads_there(remote, to)) {
+        // It was there before, or the last try over HTTPS or SSH added it.
+        Some(remote) => {
+            if remote.url != to.url {
+                repo.set_remote_url(&remote.name, &to.url)?;
+            }
+            remote.name
+        }
+        None => {
+            repo.add_remote("origin", &to.url)?;
+            "origin".into()
+        }
+    };
     let Some(branch) = repo.head()?.branch else {
         return Err(GitError::InvalidInput("Switch to a branch first: git only publishes branches.".into()));
     };
-    repo.push(&PushOptions { remote: "origin".into(), branch, set_upstream: true, force_with_lease: false }, progress)
+    repo.push(&PushOptions { remote, branch, set_upstream: true, force_with_lease: false }, progress)
 }
 
 impl PublishPage {
@@ -174,14 +198,14 @@ impl PublishPage {
         this
     }
 
-    fn address(&self, cx: &App) -> Option<String> {
-        self.repo.as_ref().map(|repo| git_address(repo, uses_ssh(cx)))
+    fn goal(&self, cx: &App) -> Option<Goal> {
+        self.repo.as_ref().map(|repo| Goal { repo: repo.clone(), url: git_address(repo, uses_ssh(cx)) })
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
         self.found = None;
-        let (folder, scratch, mine) = (self.folder.clone(), hub(cx).read(cx).scratch.clone(), self.address(cx));
-        let work = cx.background_spawn(async move { look_into(&folder, &scratch, mine.as_deref()) });
+        let (folder, scratch, mine) = (self.folder.clone(), hub(cx).read(cx).scratch.clone(), self.goal(cx));
+        let work = cx.background_spawn(async move { look_into(&folder, &scratch, mine.as_ref()) });
         cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -255,8 +279,8 @@ impl PublishPage {
                 self.create(cx);
             }
             Some(Step::Push) => {
-                let Some(url) = self.address(cx) else { return };
-                run(self, at, move |progress| push(&folder, &url, progress), cx);
+                let Some(to) = self.goal(cx) else { return };
+                run(self, at, move |progress| push(&folder, &to, progress), cx);
             }
             None => {
                 let Some(repo) = self.repo.clone() else { return };
@@ -518,7 +542,7 @@ mod tests {
         std::fs::create_dir_all(project.join("inside")).unwrap();
         std::fs::create_dir_all(&scratch).unwrap();
         std::fs::write(project.join("a.txt"), "a").unwrap();
-        let look = |folder: &Path, mine| look_into(folder, &scratch, mine).unwrap();
+        let look = |folder: &Path, mine: Option<Goal>| look_into(folder, &scratch, mine.as_ref()).unwrap();
 
         let plain = look(&project, None);
         assert!(plain.stop.is_none() && plain.first.unwrap().files.len() == 1);
@@ -538,7 +562,48 @@ mod tests {
         let (why, _) = look(&project, None).stop.unwrap();
         assert!(why.contains("https://example.com/a.git") && !why.contains("secret"), "{why}");
         // After a push that failed, the address is there already.
-        assert!(look(&project, Some("https://ana:secret@example.com/a.git")).stop.is_none());
+        let goal = |url: &str| Goal { repo: "ana/a".into(), url: url.into() };
+        assert!(look(&project, Some(goal("https://ana:secret@example.com/a.git"))).stop.is_none());
+        // Whoever cloned the empty repository over the other one of HTTPS and SSH is right here too.
+        git(&project, &["remote", "set-url", "origin", "git@github.com:Ana/a.git"]);
+        assert!(look(&project, Some(goal("https://github.com/ana/a.git"))).stop.is_none());
+        let other = Goal { repo: "ana/b".into(), url: "https://github.com/ana/b.git".into() };
+        assert!(look(&project, Some(other)).stop.is_some());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_goes_into_an_empty_repository() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, server) = (root.path().join("project"), root.path().join("ana/app.git"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&server).unwrap();
+        git(&server, &["init", "-q", "--bare", "-b", "main"]);
+        std::fs::write(project.join("a.txt"), "a").unwrap();
+        std::fs::write(project.join(".env"), "KEY=1").unwrap();
+        git(&project, &["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "Test"), ("user.email", "test@oxel.dev"), ("commit.gpgsign", "false")] {
+            git(&project, &["config", key, value]);
+        }
+        let goal = |url: &str| Goal { repo: "ana/app".into(), url: url.into() };
+        let remotes = || Repo::open(&project).unwrap().remotes().unwrap();
+        commit(&project, &[".env".into()], "First commit".into()).unwrap();
+
+        // The first address leads nowhere, and the remote stays from that try.
+        let nowhere = root.path().join("nowhere/ana/app.git").display().to_string();
+        assert!(push(&project, &goal(&nowhere), &mut |_| {}).is_err());
+        assert_eq!(remotes().len(), 1);
+        git(&project, &["remote", "set-url", "origin", "git@github.com:ana/app.git"]);
+        git(&project, &["remote", "rename", "origin", "home"]);
+        // The other way to the same repository takes its place.
+        push(&project, &goal(server.to_str().unwrap()), &mut |_| {}).unwrap();
+        let now = remotes();
+        assert_eq!((now.len(), &*now[0].name, &*now[0].url), (1, "home", server.to_str().unwrap()));
+        let listed = std::process::Command::new("git")
+            .current_dir(&server)
+            .args(["ls-tree", "-r", "--name-only", "main"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&listed.stdout), ".gitignore\na.txt\n");
     }
 }

@@ -75,7 +75,7 @@ pub struct DemoCode {
     pub commits: Vec<Value>,
     pub commit_details: BTreeMap<String, Value>,
     pub branches: HashMap<String, Vec<DemoBranch>>,
-    pub tags: Vec<(&'static str, &'static str)>,
+    pub tags: Vec<(String, String)>,
     pub releases: Vec<Value>,
 }
 
@@ -372,8 +372,23 @@ pub fn build_code() -> DemoCode {
             "html_url": "https://github.com/acme/rocket/releases/tag/v1.5.0-rc.1",
             "author": ada,
             "assets": [
-                {"id": 3, "name": "acme-rocket-1.5.0-rc.1-arm64.tar.gz", "size": 4_910_000, "download_count": 19, "browser_download_url": "https://github.com/acme/rocket/releases/download/v1.5.0-rc.1/acme-rocket-1.5.0-rc.1-arm64.tar.gz", "content_type": "application/gzip"}
+                {"id": 3, "name": "acme-rocket-1.5.0-rc.1-arm64.tar.gz", "size": 4_910_000, "download_count": 19, "browser_download_url": "https://github.com/acme/rocket/releases/download/v1.5.0-rc.1/acme-rocket-1.5.0-rc.1-arm64.tar.gz", "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "content_type": "application/gzip"}
             ]
+        }),
+        json!({
+            "id": 9003,
+            "tag_name": "v1.3.0",
+            "name": "v1.3.0",
+            "body": "First flight.",
+            "body_html": "<p>First flight.</p>",
+            "draft": false,
+            "prerelease": false,
+            "immutable": true,
+            "created_at": days_ago(30),
+            "published_at": days_ago(30),
+            "html_url": "https://github.com/acme/rocket/releases/tag/v1.3.0",
+            "author": mona,
+            "assets": []
         }),
     ];
 
@@ -485,7 +500,9 @@ pub fn build_code() -> DemoCode {
         commits: vec![c1, c2, c3],
         commit_details,
         branches,
-        tags: vec![("v1.5.0-rc.1", SHA_HEAD), ("v1.4.0", SHA_PREV), ("v1.3.0", SHA_OLD)],
+        tags: [("v1.5.0-rc.1", SHA_HEAD), ("v1.4.0", SHA_PREV), ("v1.3.0", SHA_OLD)]
+            .map(|(name, sha)| (name.into(), sha.into()))
+            .into(),
         releases,
     }
 }

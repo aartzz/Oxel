@@ -7,6 +7,7 @@ mod files;
 mod lists;
 mod profile;
 mod projects;
+mod releases;
 mod repos;
 mod walled;
 
@@ -43,6 +44,7 @@ pub struct DemoState {
     pub(crate) agents: agents::DemoAgents,
     pub(crate) new_repos: repos::DemoRepos,
     pub(crate) files: files::DemoFiles,
+    pub(crate) new_releases: releases::DemoReleases,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
     pub(crate) starred: HashSet<String>,
@@ -137,6 +139,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     let mut state = data::build_state();
     repos::add_repos(&mut state);
     files::add_files(&mut state.code.files);
+    state.new_releases.base = gh.url();
     state.agents.copilot = copilot;
     let state = Arc::new(Mutex::new(state));
     gh.on_any(move |rec| handle_request(&state, rec));
@@ -168,6 +171,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         return Some(answer);
     }
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
+        return Some(answer);
+    }
+    if let Some(answer) = releases::handle(&mut st, &rec.method, &segs, query, &rec.body, &user) {
         return Some(answer);
     }
     let request = (rec.method.as_str(), segs.as_slice(), query, rec.body.as_str());
@@ -1628,7 +1634,7 @@ mod tests {
 
         let (s, rels) = get_json(&a, &format!("{base}/repos/acme/rocket/releases"), "demo-1");
         assert_eq!(s, 200);
-        assert_eq!(rels.as_array().unwrap().len(), 2);
+        assert_eq!(rels.as_array().unwrap().len(), 3);
 
         let (s, search) = get_json(&a, &format!("{base}/search/code?q=repo:acme/rocket+PidController"), "demo-1");
         assert_eq!(s, 200);

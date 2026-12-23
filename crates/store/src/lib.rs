@@ -45,6 +45,8 @@ pub enum Change {
     Image(String),
     /// Online, offline, syncing. Nothing in the database changed.
     Status(u64),
+    /// A file of a release got further. Nothing in the database changed.
+    Transfers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
