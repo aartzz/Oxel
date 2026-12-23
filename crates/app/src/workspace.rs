@@ -137,8 +137,15 @@ impl Tab {
 /// What comes back after a restart.
 #[derive(Serialize, Deserialize, Default)]
 struct Saved {
+    #[serde(deserialize_with = "readable")]
     places: Vec<Place>,
     active: usize,
+}
+
+/// Another version may have saved a page this one doesn't know. That costs one tab, not all.
+fn readable<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Place>, D::Error> {
+    let places = Vec::<serde_json::Value>::deserialize(from)?;
+    Ok(places.into_iter().filter_map(|place| serde_json::from_value(place).ok()).collect())
 }
 
 pub struct Workspace {
@@ -392,6 +399,34 @@ impl Workspace {
             self.save(cx);
         }
         cx.notify();
+    }
+
+    /// For `tools/measure.py`: shows every open tab once and prints how long each took to draw.
+    fn tour(window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            for index in 1.. {
+                cx.background_executor().timer(Duration::from_millis(1200)).await;
+                let more = this.update_in(cx, |this, window, cx| {
+                    if index >= this.tabs.len() {
+                        return false;
+                    }
+                    let start = std::time::Instant::now();
+                    this.show(index, window, cx);
+                    // The first of these runs before the page is drawn, the second after.
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |_, _| {
+                            println!("tab {index} after {} ms", start.elapsed().as_millis())
+                        });
+                    });
+                    true
+                });
+                if !more.unwrap_or(false) {
+                    println!("tabs done");
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -785,6 +820,9 @@ impl Render for Workspace {
             window.on_next_frame(move |_, _| {
                 println!("first frame after {:.0} ms with {threads} threads", crate::since_launch());
             });
+            if std::env::var("OXEL_TIMING").is_ok_and(|v| v == "tabs") {
+                Self::tour(window, cx);
+            }
         }
         let p = cx.palette();
         let look = cx.look().clone();
@@ -857,5 +895,24 @@ impl Render for Workspace {
                 )
                 .with_priority(1)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn an_unknown_page_costs_only_its_own_tab() {
+        let saved = r#"{"places": [
+            {"account": 1, "route": {"Repo": "acme/rocket"}},
+            {"account": 1, "route": {"Hologram": "acme/rocket"}},
+            {"account": 1, "route": "Clones"}
+        ], "active": 2}"#;
+        let saved: Saved = serde_json::from_str(saved).unwrap();
+        let routes: Vec<_> = saved.places.into_iter().map(|p| p.route).collect();
+        assert_eq!(routes, [Route::Repo("acme/rocket".into()), Route::Clones]);
     }
 }
