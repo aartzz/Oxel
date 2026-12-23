@@ -1,9 +1,13 @@
 //! What to do when an organization keeps Oxel out, in words that help.
 
 use gpui_kit::{prelude::*, *};
+use store::OutboxEntry;
 use ui::{ActiveLook, Button, Octicon, color, octicon};
 
-use crate::bits::vstack;
+use crate::{
+    bits::{hstack, vstack},
+    hub,
+};
 
 #[derive(Debug, PartialEq)]
 pub struct Refusal {
@@ -70,6 +74,31 @@ pub fn failed(error: &str, icon: Octicon, cx: &App) -> Div {
                 },
             )
         }))
+}
+
+/// Refused outbox changes as a stack of danger banners with "Try again" and "Dismiss".
+pub fn banners(list: &[(OutboxEntry, String)], cx: &App) -> Option<Div> {
+    let p = cx.palette();
+    let banner = |(entry, label): &(OutboxEntry, String)| {
+        let why = why(entry.error.as_deref().unwrap_or_default());
+        let (again, away) = (entry.clone(), entry.clone());
+        hstack(12.)
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(p.border_danger_muted))
+            .bg(color(p.bg_danger_muted))
+            .child(octicon(Octicon::Alert, p.fg_danger))
+            .child(div().flex_1().min_w_0().child(format!("{label}: {why}.")))
+            .child(Button::new(("retry", entry.id as u64)).small().label("Try again").on_click(move |_, _, cx| {
+                let _ = hub(cx).read(cx).engine.retry(&again);
+            }))
+            .child(Button::new(("discard", entry.id as u64)).small().label("Dismiss").on_click(move |_, _, cx| {
+                let _ = hub(cx).read(cx).engine.discard(&away);
+            }))
+    };
+    (!list.is_empty()).then(|| vstack(8.).children(list.iter().map(banner)))
 }
 
 #[cfg(test)]

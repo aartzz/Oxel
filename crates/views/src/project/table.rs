@@ -1,15 +1,17 @@
-//! Precomputed table layout and rendering for a project view.
+//! Precomputed table layout, inline cell editing, and rendering for a project view.
 
 use std::collections::HashSet;
 
 use github::projects::{Field, Item, Project, View};
 use gpui_kit::{prelude::*, *};
-use ui::{ActiveLook, Octicon, Scrollbar, color};
+use ui::{ActiveLook, ContextMenuExt, Input, Octicon, Scrollbar, Small, Tooltip, color, octicon};
 
 use super::{
     ProjectPage,
+    actions::{AddSlot, CellEdit},
     cells::{draw_cell, option_ring},
     model::{self, Cell, ItemKind, format_number},
+    ops::is_pending,
 };
 use crate::{
     Route,
@@ -38,6 +40,11 @@ pub(super) enum TableRow {
         row_num: usize,
         cells: Vec<Cell>,
         route: Option<Route>,
+        is_draft: bool,
+        redacted: bool,
+    },
+    AddItem {
+        group_key: Option<String>,
     },
 }
 
@@ -51,7 +58,13 @@ pub(super) struct TableData {
 impl TableData {
     /// Recomputes visible columns, sorting, grouping, sums and cell values from `project`, `view`,
     /// `items` and `folded`. Called only when data, view, filter or folding change.
-    pub fn build(project: &Project, view: Option<&View>, items: &[Item], folded: &HashSet<Option<String>>) -> Self {
+    pub fn build(
+        project: &Project,
+        view: Option<&View>,
+        items: &[Item],
+        folded: &HashSet<Option<String>>,
+        can_update: bool,
+    ) -> Self {
         let columns = visible_columns(project, view);
         let mut indices: Vec<usize> = (0..items.len()).collect();
         if let Some(v) = view {
@@ -76,11 +89,15 @@ impl TableData {
                     })
                     .collect();
                 let count = g.items.len();
+                let gkey = g.key.clone();
                 rows.push(TableRow::Group { key: g.key, name: g.name, color: g.color, count, sums, collapsed });
                 if !collapsed {
                     for idx in g.items {
                         rows.push(make_item_row(&items[idx], row_num, &columns));
                         row_num += 1;
+                    }
+                    if can_update {
+                        rows.push(TableRow::AddItem { group_key: gkey });
                     }
                 }
             }
@@ -88,6 +105,9 @@ impl TableData {
             for idx in indices {
                 rows.push(make_item_row(&items[idx], row_num, &columns));
                 row_num += 1;
+            }
+            if can_update {
+                rows.push(TableRow::AddItem { group_key: None });
             }
         }
 
@@ -134,7 +154,6 @@ fn visible_columns(project: &Project, view: Option<&View>) -> Vec<Field> {
         }
         _ => project.fields.clone(),
     };
-    // Ensure a Title column is present so rows always show something meaningful.
     if !cols.iter().any(|f| f.data_type == "TITLE") {
         if let Some(title) = project.fields.iter().find(|f| f.data_type == "TITLE") {
             cols.insert(0, title.clone());
@@ -150,16 +169,19 @@ fn visible_columns(project: &Project, view: Option<&View>) -> Vec<Field> {
 
 fn make_item_row(item: &Item, row_num: usize, columns: &[Field]) -> TableRow {
     let cells: Vec<Cell> = columns.iter().map(|f| model::cell(item, f)).collect();
-    let route = match model::title_cell(item) {
+    let title = model::title_cell(item);
+    let (route, is_draft, redacted) = match title {
         Cell::Title { kind: ItemKind::Issue, repo: Some(repo), number: Some(number), .. } => {
-            Some(Route::Issue { repo, number })
+            (Some(Route::Issue { repo, number }), false, false)
         }
         Cell::Title { kind: ItemKind::PullRequest, repo: Some(repo), number: Some(number), .. } => {
-            Some(Route::pull(repo, number))
+            (Some(Route::pull(repo, number)), false, false)
         }
-        _ => None,
+        Cell::Title { kind: ItemKind::Draft, .. } => (None, true, false),
+        Cell::Title { kind: ItemKind::Redacted, .. } => (None, false, true),
+        _ => (None, false, false),
     };
-    TableRow::Item { item_id: item.id.clone(), row_num, cells, route }
+    TableRow::Item { item_id: item.id.clone(), row_num, cells, route, is_draft, redacted }
 }
 
 impl ProjectPage {
@@ -227,6 +249,8 @@ impl ProjectPage {
             .id("project-table-x")
             .size_full()
             .overflow_x_scroll()
+            // Else a wheel that turns down also moves the columns.
+            .restrict_scroll_to_axis()
             .track_scroll(&self.h_scroll)
             .child(table_column);
 
@@ -252,6 +276,7 @@ impl ProjectPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = cx.palette();
+        let can_update = self.can_update();
         let super::Layout::Table(table) = &self.layout else { return Empty.into_any_element() };
         let Some(row) = table.rows.get(index) else { return Empty.into_any_element() };
         match row {
@@ -300,11 +325,65 @@ impl ProjectPage {
                     )
                     .into_any_element()
             }
-            TableRow::Item { item_id, row_num, cells, .. } => {
+            TableRow::AddItem { group_key } => {
+                let is_grouped = self.active_view().is_some_and(|v| !v.group_by.is_empty());
+                let slot = if is_grouped { AddSlot::Group(group_key.clone()) } else { AddSlot::Bottom };
+                let is_open = self.adding.as_ref().is_some_and(|a| a.slot == slot);
+                let shift_x = (-self.h_scroll.offset().x).max(px(0.));
+                if is_open {
+                    let input_box = self.render_add_input(cx);
+                    return div()
+                        .id(("tbl-add-open", index))
+                        .key_context("AddInput")
+                        .w(px(total_width))
+                        .py(px(6.))
+                        .border_b_1()
+                        .border_color(color(p.border_muted))
+                        .child(div().w(px(520.)).pl(px(12.) + shift_x).children(input_box))
+                        .into_any_element();
+                }
+                let gkey = group_key.clone();
+                div()
+                    .id(("tbl-add", index))
+                    .role(Role::Button)
+                    .aria_label("Add item")
+                    .w(px(total_width))
+                    .h(px(ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(color(p.border_muted))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .text_color(color(p.fg_muted))
+                    .hover(|s| s.bg(color(p.control_transparent_bg_hover)).text_color(color(p.fg_default)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let set = if is_grouped { this.add_set_for_group(&gkey) } else { None };
+                        this.start_add(slot.clone(), set, window, cx);
+                    }))
+                    .child(
+                        hstack(6.)
+                            .pl(px(16.) + shift_x)
+                            .child(octicon(Octicon::Plus, p.fg_muted).size(px(14.)))
+                            .child("Add item"),
+                    )
+                    .into_any_element()
+            }
+            TableRow::Item { item_id, row_num, cells, is_draft, redacted, .. } => {
+                let pending = is_pending(item_id);
                 let row_selected = self.selected.as_deref() == Some(item_id.as_str());
                 let selected_col = row_selected.then_some(self.selected_col);
                 let account = self.account;
-                div()
+                let columns = table.columns.clone();
+                let item_id_owned = item_id.clone();
+                let row_num = *row_num;
+                let is_draft = *is_draft;
+                let redacted = *redacted;
+                let cells_owned = cells.clone();
+                let view_weak = cx.weak_entity();
+                let ctx_id = item_id_owned.clone();
+
+                let row_div = div()
                     .id(("row", index))
                     .role(Role::ListItem)
                     .aria_label(format!("Row {row_num}"))
@@ -315,6 +394,7 @@ impl ProjectPage {
                     .items_center()
                     .border_b_1()
                     .border_color(color(p.border_muted))
+                    .when(pending, |d| d.opacity(0.6))
                     .when(row_selected, |d| d.bg(color(p.control_transparent_bg_selected)))
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .child(
@@ -331,31 +411,122 @@ impl ProjectPage {
                             .text_color(color(p.fg_muted))
                             .child(row_num.to_string()),
                     )
-                    .children(cells.iter().enumerate().map(|(col, cell)| {
+                    .children(cells_owned.iter().enumerate().map(|(col, cell)| {
                         let w = col_widths[col];
-                        let last = col + 1 == cells.len();
+                        let last = col + 1 == cells_owned.len();
                         let cell_selected = selected_col == Some(col);
-                        let click_id = item_id.clone();
+                        let field = &columns[col];
+                        let editable = can_update && !pending && !redacted && field.editable();
+                        let has_picker_chevron = editable
+                            && matches!(field.data_type.as_str(), "SINGLE_SELECT" | "MULTI_SELECT" | "ITERATION");
+
+                        let editing_text = match &self.cell_edit {
+                            Some(CellEdit::Text { item_id: eid, field: ef, input, error, .. })
+                                if *eid == item_id_owned && ef.id == field.id =>
+                            {
+                                Some((input.clone(), *error))
+                            }
+                            _ => None,
+                        };
+                        let editing_picker = match &self.cell_edit {
+                            Some(CellEdit::Picker { item_id: eid, field: ef, picker, cell_width: Some(cw) })
+                                if *eid == item_id_owned && ef.id == field.id =>
+                            {
+                                Some((picker.clone(), *cw))
+                            }
+                            _ => None,
+                        };
+
+                        if let Some((input, err)) = editing_text {
+                            let border =
+                                if err.is_some() { p.border_danger_emphasis } else { p.border_accent_emphasis };
+                            let mut editor_box = div()
+                                .id(SharedString::from(format!("edit-{index}-{col}")))
+                                .key_context("CellInput")
+                                .w(px(w))
+                                .h_full()
+                                .flex_none()
+                                .px(px(4.))
+                                .flex()
+                                .items_center()
+                                .border_1()
+                                .border_color(color(border))
+                                .bg(color(p.bg_default))
+                                .child(Input::new(&input).small().aria_label(field.name.clone()));
+                            if let Some(msg) = err {
+                                editor_box = editor_box.tooltip(move |window, cx| Tooltip::new(msg).build(window, cx));
+                            }
+                            return editor_box.into_any_element();
+                        }
+
+                        let group_name = SharedString::from(format!("tcell-{index}-{col}"));
+                        let click_id = item_id_owned.clone();
+                        let is_title = field.data_type == "TITLE";
+                        let picker_el = editing_picker.map(|(pk, cw)| {
+                            let menu = anchored()
+                                .anchor(Anchor::TopLeft)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(div().min_w(cw).child(pk));
+                            // In a place of its own, or the cell centers the menu over itself.
+                            div().absolute().top(px(ROW_HEIGHT)).left_0().child(deferred(menu).with_priority(2))
+                        });
+
                         div()
                             .id(SharedString::from(format!("cell-{index}-{col}")))
+                            .group(group_name.clone())
+                            .relative()
                             .w(px(w))
                             .h_full()
                             .flex_none()
                             .px(px(10.))
                             .flex()
                             .items_center()
+                            .gap(px(4.))
                             .overflow_hidden()
                             .when(!last, |d| d.border_r_1().border_color(color(p.border_muted)))
                             .when(cell_selected, |d| d.border_1().border_color(color(p.border_accent_emphasis)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .when(editable || (is_title && is_draft && !pending), |d| d.cursor_pointer())
+                            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                                let already =
+                                    this.selected.as_deref() == Some(click_id.as_str()) && this.selected_col == col;
                                 this.selected = Some(click_id.clone());
                                 this.selected_col = col;
                                 this.focus.clone().focus(window, cx);
+                                if is_title && is_draft && !pending {
+                                    this.open_item_by_id(&click_id, false, window, cx);
+                                } else if editable && (already || e.click_count() >= 2) {
+                                    this.start_edit_table_cell(click_id.clone(), col, w, window, cx);
+                                }
                                 cx.notify();
                             }))
-                            .child(draw_cell(account, index, col, cell, cx))
-                    }))
-                    .into_any_element()
+                            .child(div().flex_1().min_w_0().child(draw_cell(account, index, col, cell, cx)))
+                            .when(has_picker_chevron, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .when(!cell_selected, |el| {
+                                            el.invisible().group_hover(group_name, |s| s.visible())
+                                        })
+                                        .child(octicon(Octicon::ChevronDown, p.fg_muted).size(px(12.))),
+                                )
+                            })
+                            .children(picker_el)
+                            .into_any_element()
+                    }));
+
+                if pending {
+                    row_div.into_any_element()
+                } else {
+                    row_div
+                        .context_menu(move |menu, _, cx| {
+                            if let Some(ent) = view_weak.upgrade() {
+                                ent.read(cx).build_item_menu(ctx_id.clone(), menu, view_weak.clone())
+                            } else {
+                                menu
+                            }
+                        })
+                        .into_any_element()
+                }
             }
         }
     }
@@ -368,7 +539,7 @@ impl ProjectPage {
             .enumerate()
             .filter_map(|(i, r)| match r {
                 TableRow::Item { item_id, .. } => Some((i, item_id.clone())),
-                TableRow::Group { .. } => None,
+                _ => None,
             })
             .collect();
         let Some(last) = item_rows.len().checked_sub(1) else { return };
@@ -382,14 +553,37 @@ impl ProjectPage {
         cx.notify();
     }
 
-    pub(super) fn step_table_col(&mut self, by: isize, cx: &mut Context<Self>) {
+    pub(super) fn step_table_col(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
         let super::Layout::Table(table) = &self.layout else { return };
         let Some(last_col) = table.columns.len().checked_sub(1) else { return };
         if self.selected.is_some() {
             self.selected_col = self.selected_col.saturating_add_signed(by).min(last_col);
+            let viewport = f32::from(window.viewport_size().width);
+            let (widths, _) = table.column_widths(viewport);
+            let left = NUM_COL_WIDTH + widths[..self.selected_col].iter().sum::<f32>();
+            let right = left + widths[self.selected_col];
+            let x = f32::from(-self.h_scroll.offset().x);
+            // The first column brings the row numbers back too.
+            let left = if self.selected_col == 0 { 0. } else { left };
+            let next = x.max(right - viewport).min(left);
+            self.h_scroll.set_offset(point(px(-next), self.h_scroll.offset().y));
             cx.notify();
         } else {
             self.step_table_row(0, cx);
+        }
+    }
+
+    pub(super) fn activate_table_cell(&mut self, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item_id) = self.selected.clone() else { return };
+        let col = self.selected_col;
+        let super::Layout::Table(table) = &self.layout else { return };
+        let Some(field) = table.columns.get(col) else { return };
+        if field.data_type == "TITLE" {
+            self.open_item_by_id(&item_id, background, window, cx);
+        } else if field.editable() {
+            let (widths, _) = table.column_widths(f32::from(window.viewport_size().width));
+            let w = widths.get(col).copied().unwrap_or(DEFAULT_COL_WIDTH);
+            self.start_edit_table_cell(item_id, col, w, window, cx);
         }
     }
 }

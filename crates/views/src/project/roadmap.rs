@@ -6,17 +6,20 @@ use github::projects::{Field, Item, Project, View};
 use gpui_kit::{prelude::*, *};
 use serde::{Deserialize, Serialize};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, Scrollbar, Tooltip, color, octicon,
+    ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, Octicon, PopupMenuItem, Scrollbar, Tooltip,
+    color, octicon,
 };
 
 use super::{
     Layout, ProjectPage,
+    actions::AddSlot,
     cells::{item_icon, option_colors, option_ring},
     dates::{
         BarPlacement, bar_geometry, days_to_ymd, guess_date_fields, is_weekend, item_dates, month_label, month_starts,
         short_month, today_day, weekday,
     },
     model::{self, Cell, ItemKind, format_number},
+    ops::is_pending,
 };
 use crate::{
     Route,
@@ -100,6 +103,10 @@ pub(super) enum RoadmapRow {
         /// Option color of the single-select group, used as a 3 px left accent on bars.
         group_color: Option<String>,
     },
+    AddItem {
+        group_key: Option<String>,
+        grouped: bool,
+    },
 }
 
 #[derive(Default)]
@@ -119,6 +126,7 @@ impl RoadmapData {
         items: &[Item],
         folded: &HashSet<Option<String>>,
         saved_dates: Option<&SavedDates>,
+        can_update: bool,
     ) -> Self {
         let (start_id, target_id) = match saved_dates {
             Some(s) => (s.start.clone(), s.target.clone()),
@@ -162,6 +170,7 @@ impl RoadmapData {
                     .collect();
                 let count = g.items.len();
                 let bar_color = if single_select_group { g.color.clone() } else { None };
+                let gkey = g.key.clone();
                 rows.push(RoadmapRow::Group { key: g.key, name: g.name, color: g.color, count, sums, collapsed });
                 if !collapsed {
                     for idx in g.items {
@@ -174,12 +183,18 @@ impl RoadmapData {
                         ));
                         row_num += 1;
                     }
+                    if can_update {
+                        rows.push(RoadmapRow::AddItem { group_key: gkey, grouped: true });
+                    }
                 }
             }
         } else {
             for idx in indices {
                 rows.push(make_roadmap_item(&items[idx], row_num, start_field, target_field, None));
                 row_num += 1;
+            }
+            if can_update {
+                rows.push(RoadmapRow::AddItem { group_key: None, grouped: false });
             }
         }
 
@@ -421,18 +436,23 @@ impl ProjectPage {
             )
             .child(div().flex_1().h(px(HEAD_DAYS)).px(px(10.)).flex().items_center().child("Title"));
 
-        // Sticky first month label + further month starts across the top 32px bar.
+        // Sticky first label + further year/month starts across the top 32px bar.
         let (first_y, first_m, _) = days_to_ymd(first_day);
-        let sticky_label = month_label(first_y, first_m, true);
+        let sticky_label = if zoom == Zoom::Year { first_y.to_string() } else { month_label(first_y, first_m, true) };
         let months = month_starts(first_day, last_day);
         let controls_reserve = 320.0;
         let month_labels: Vec<AnyElement> = months
             .iter()
             .filter_map(|&(day, y, m)| {
-                let x = ((day as f64 - view_start) * px_per_day as f64) as f32;
-                if x < 120.0 || x > timeline_w - controls_reserve {
+                if zoom == Zoom::Year && m != 1 {
                     return None;
                 }
+                let x = ((day as f64 - view_start) * px_per_day as f64) as f32;
+                let min_x = if zoom == Zoom::Year { 60.0 } else { 140.0 };
+                if x < min_x || x > timeline_w - controls_reserve {
+                    return None;
+                }
+                let text = if zoom == Zoom::Year { y.to_string() } else { month_label(y, m, true) };
                 Some(
                     div()
                         .absolute()
@@ -441,7 +461,7 @@ impl ProjectPage {
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color(p.fg_default))
-                        .child(month_label(y, m, false))
+                        .child(text)
                         .into_any_element(),
                 )
             })
@@ -749,6 +769,65 @@ impl ProjectPage {
                     .child(right)
                     .into_any_element()
             }
+            RoadmapRow::AddItem { group_key, grouped } => {
+                let slot = if *grouped { AddSlot::Group(group_key.clone()) } else { AddSlot::Bottom };
+                let is_adding = self.adding.as_ref().is_some_and(|a| a.slot == slot);
+                let set = if *grouped { self.add_set_for_group(group_key) } else { None };
+                let left_inner: AnyElement = if is_adding && let Some(input_box) = self.render_add_input(cx) {
+                    div().w_full().py(px(4.)).key_context("AddInput").child(input_box).into_any_element()
+                } else {
+                    hstack(6.)
+                        .id(("rm-add", index))
+                        .role(Role::Button)
+                        .aria_label("Add item")
+                        .w_full()
+                        .h_full()
+                        .cursor_pointer()
+                        .text_size(px(14.))
+                        .text_color(color(p.fg_muted))
+                        .hover(|s| s.text_color(color(p.fg_default)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_add(slot.clone(), set.clone(), window, cx);
+                        }))
+                        .child(octicon(Octicon::Plus, p.fg_muted))
+                        .child("Add item")
+                        .into_any_element()
+                };
+                let left = div()
+                    .w(px(LEFT_WIDTH))
+                    .min_h(px(ROW_HEIGHT))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pl(px(NUM_WIDTH + 10.))
+                    .pr(px(10.))
+                    .border_r_1()
+                    .border_color(color(p.border_default))
+                    .child(left_inner);
+                let right = div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(px(ROW_HEIGHT))
+                    .overflow_hidden()
+                    .children(months.iter().map(|&(day, _, _)| {
+                        let x = ((day as f64 - view_start) * px_per_day as f64) as f32;
+                        div().absolute().left(px(x)).top_0().bottom_0().w(px(1.)).bg(color(p.border_muted))
+                    }))
+                    .when(today_visible, |d| {
+                        d.child(div().absolute().left(px(today_x)).top_0().bottom_0().w(px(1.)).bg(color(p.fg_danger)))
+                    });
+                div()
+                    .id(("rm-add-row", index))
+                    .w_full()
+                    .min_h(px(ROW_HEIGHT))
+                    .flex()
+                    .border_b_1()
+                    .border_color(color(p.border_muted))
+                    .child(left)
+                    .child(right)
+                    .into_any_element()
+            }
             RoadmapRow::Item {
                 item_id,
                 row_num,
@@ -763,6 +842,7 @@ impl ProjectPage {
                 group_color,
             } => {
                 let selected = self.selected.as_deref() == Some(item_id.as_str());
+                let pending = is_pending(item_id);
                 let account = self.account;
                 let (icon, tint) = item_icon(*kind, state.as_deref(), state_reason.as_deref(), *is_draft, p);
                 let title_content: AnyElement = if *kind == ItemKind::Redacted {
@@ -775,15 +855,29 @@ impl ProjectPage {
                         .into_any_element()
                 } else {
                     let text = div().min_w_0().truncate().child(code_title(title, cx));
-                    let title_el = match route {
-                        Some(r) => leads_to(
+                    let title_el = if pending {
+                        text.into_any_element()
+                    } else if let Some(r) = route {
+                        leads_to(
                             text.id(SharedString::from(format!("rmt-{index}"))).aria_label(title.clone()),
                             account,
                             r.clone(),
                         )
                         .hover(|s| s.text_color(color(p.fg_link)).underline())
-                        .into_any_element(),
-                        None => text.into_any_element(),
+                        .into_any_element()
+                    } else if *kind == ItemKind::Draft {
+                        let draft_id = item_id.clone();
+                        text.id(SharedString::from(format!("rmt-{index}")))
+                            .role(Role::Button)
+                            .aria_label(title.clone())
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(color(p.fg_link)).underline())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_item_by_id(&draft_id, false, window, cx);
+                            }))
+                            .into_any_element()
+                    } else {
+                        text.into_any_element()
                     };
                     hstack(8.)
                         .w_full()
@@ -899,46 +993,39 @@ impl ProjectPage {
                         }
                         BarPlacement::Visible { left: bx, width: bw, .. } => {
                             let accent = group_color.as_deref().map(|c| option_colors(c, p).2);
-                            let clickable = route.is_some();
+                            let clickable = !pending && (route.is_some() || *kind == ItemKind::Draft);
                             let bar_id = item_id.clone();
-                            let bar_route = route.clone();
                             let tip = title.clone();
-                            Some(
-                                hstack(6.)
-                                    .id(("bar", index))
-                                    .role(if clickable { Role::Link } else { Role::ListItem })
-                                    .aria_label(title.clone())
-                                    .absolute()
-                                    .left(px(bx))
-                                    .top(px((ROW_HEIGHT - BAR_HEIGHT) / 2.0))
-                                    .w(px(bw))
-                                    .h(px(BAR_HEIGHT))
-                                    .rounded(px(6.))
-                                    .bg(color(p.bg_default))
-                                    .border_1()
-                                    .border_color(color(if selected {
-                                        p.border_accent_emphasis
-                                    } else {
-                                        p.border_default
-                                    }))
-                                    .overflow_hidden()
-                                    .when(clickable, |d| {
-                                        d.cursor_pointer().hover(|s| s.border_color(color(p.border_accent_muted)))
-                                    })
-                                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                                        this.selected = Some(bar_id.clone());
-                                        this.focus.clone().focus(window, cx);
-                                        if let Some(r) = bar_route.clone() {
-                                            let account = this.account;
-                                            hub(cx)
-                                                .clone()
-                                                .update(cx, |hub, cx| hub.open(account, r, e.modifiers().platform, cx));
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .children(accent.map(|fg| div().w(px(3.)).h_full().flex_none().bg(fg)))
-                                    .child(
+                            // Need room for icon (~20px) + padding (12px) + at least 60px of title.
+                            let fits_title = bw >= 92.0;
+                            let fits_icon = bw >= 24.0;
+                            let bar_el = hstack(6.)
+                                .id(("bar", index))
+                                .role(if clickable { Role::Link } else { Role::ListItem })
+                                .aria_label(title.clone())
+                                .absolute()
+                                .left(px(bx))
+                                .top(px((ROW_HEIGHT - BAR_HEIGHT) / 2.0))
+                                .w(px(bw))
+                                .h(px(BAR_HEIGHT))
+                                .rounded(px(6.))
+                                .bg(color(p.bg_default))
+                                .border_1()
+                                .border_color(color(if selected { p.border_accent_emphasis } else { p.border_default }))
+                                .overflow_hidden()
+                                .when(clickable, |d| {
+                                    d.cursor_pointer().hover(|s| s.border_color(color(p.border_accent_muted)))
+                                })
+                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                                    this.selected = Some(bar_id.clone());
+                                    this.focus.clone().focus(window, cx);
+                                    this.open_item_by_id(&bar_id, e.modifiers().platform, window, cx);
+                                    cx.notify();
+                                }))
+                                .children(accent.map(|fg| div().w(px(3.)).h_full().flex_none().bg(fg)))
+                                .when(fits_title, |d| {
+                                    d.child(
                                         hstack(6.)
                                             .flex_1()
                                             .min_w_0()
@@ -953,8 +1040,36 @@ impl ProjectPage {
                                                     .child(code_title(title, cx)),
                                             ),
                                     )
-                                    .into_any_element(),
-                            )
+                                })
+                                .when(!fits_title && fits_icon, |d| {
+                                    d.justify_center().child(octicon(icon, tint).size(px(14.)))
+                                });
+                            if fits_title {
+                                Some(bar_el.into_any_element())
+                            } else {
+                                let side_left = bx + bw + 6.0;
+                                let side_w = (timeline_w - side_left - 8.0).max(0.0);
+                                Some(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .child(bar_el)
+                                        .when(side_w > 20.0, |d| {
+                                            d.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(side_left))
+                                                    .top(px(11.))
+                                                    .max_w(px(side_w))
+                                                    .truncate()
+                                                    .text_size(px(12.))
+                                                    .text_color(color(p.fg_muted))
+                                                    .child(title.clone()),
+                                            )
+                                        })
+                                        .into_any_element(),
+                                )
+                            }
                         }
                     }
                 });
@@ -972,7 +1087,9 @@ impl ProjectPage {
                     })
                     .children(bar);
 
-                div()
+                let menu_id = item_id.clone();
+                let view = cx.weak_entity();
+                let row_div = div()
                     .id(("rm-row", index))
                     .role(Role::ListItem)
                     .aria_label(format!("Row {row_num}"))
@@ -982,11 +1099,24 @@ impl ProjectPage {
                     .flex()
                     .border_b_1()
                     .border_color(color(p.border_muted))
+                    .when(pending, |d| d.opacity(0.6))
                     .when(selected, |d| d.bg(color(p.control_transparent_bg_selected)))
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .child(left)
-                    .child(right)
-                    .into_any_element()
+                    .child(right);
+                if pending {
+                    row_div.into_any_element()
+                } else {
+                    row_div
+                        .context_menu(move |menu, _, cx| {
+                            if let Some(ent) = view.upgrade() {
+                                ent.read(cx).build_item_menu(menu_id.clone(), menu, view.clone())
+                            } else {
+                                menu
+                            }
+                        })
+                        .into_any_element()
+                }
             }
         }
     }
@@ -999,7 +1129,7 @@ impl ProjectPage {
             .enumerate()
             .filter_map(|(i, r)| match r {
                 RoadmapRow::Item { item_id, .. } => Some((i, item_id.clone())),
-                RoadmapRow::Group { .. } => None,
+                RoadmapRow::Group { .. } | RoadmapRow::AddItem { .. } => None,
             })
             .collect();
         let Some(last) = item_rows.len().checked_sub(1) else { return };

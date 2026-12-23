@@ -35,6 +35,77 @@ pub fn parse_day(text: &str) -> Option<i64> {
     Some(ymd_to_days(y, m as u32, d as u32))
 }
 
+/// Formats days since 1970-01-01 as `"YYYY-MM-DD"`.
+pub fn format_iso_day(days: i64) -> String {
+    let (y, m, d) = days_to_ymd(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Number of days in `(year, month)` (1-based month).
+fn days_in_month(year: i64, month: u32) -> u32 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Parses user-entered date text into `"YYYY-MM-DD"`:
+/// - `YYYY-MM-DD`
+/// - `today`, `tomorrow`
+/// - `+N` / `-N` (days from `today`)
+/// - `Dec 23` / `Dec 23, 2026` / `December 23, 2026`
+pub fn parse_user_date(input: &str, today: i64) -> Option<String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let low = s.to_ascii_lowercase();
+    if low == "today" {
+        return Some(format_iso_day(today));
+    }
+    if low == "tomorrow" {
+        return Some(format_iso_day(today + 1));
+    }
+    if (low.starts_with('+') || low.starts_with('-')) && low.len() > 1 {
+        let delta: i64 = low.parse().ok()?;
+        return Some(format_iso_day(today + delta));
+    }
+    // Strict YYYY-MM-DD
+    if s.len() == 10 && s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-') {
+        let y: i64 = s[0..4].parse().ok()?;
+        let m: u32 = s[5..7].parse().ok()?;
+        let d: u32 = s[8..10].parse().ok()?;
+        if (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m) {
+            return Some(format!("{y:04}-{m:02}-{d:02}"));
+        }
+        return None;
+    }
+    // "Dec 23" or "Dec 23, 2026" or "December 23 2026"
+    let cleaned = s.replace(',', " ");
+    let parts: Vec<&str> = cleaned.split_whitespace().collect();
+    if !(parts.len() == 2 || parts.len() == 3) {
+        return None;
+    }
+    let month_word = parts[0].to_ascii_lowercase();
+    let month = MONTHS
+        .iter()
+        .position(|m| m.eq_ignore_ascii_case(&month_word))
+        .or_else(|| LONG_MONTHS.iter().position(|m| m.eq_ignore_ascii_case(&month_word)))? as u32
+        + 1;
+    let day: u32 = parts[1].parse().ok()?;
+    let year: i64 = match parts.get(2) {
+        Some(y) => y.parse().ok()?,
+        None => days_to_ymd(today).0,
+    };
+    if !(1..=9999).contains(&year) || day < 1 || day > days_in_month(year, month) {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
 /// Converts a Gregorian `(year, month, day)` (1-based month and day) into days since 1970-01-01.
 pub fn ymd_to_days(year: i64, month: u32, day: u32) -> i64 {
     let m = month as i64;
@@ -340,5 +411,22 @@ mod tests {
             bar_geometry(base + 1, base + 2, base as f64, 48.0, 480.0),
             BarPlacement::Visible { left: 48.0, width: 96.0, clipped_left: false, clipped_right: false }
         );
+    }
+
+    #[test]
+    fn parses_user_dates_in_all_supported_formats() {
+        let today = ymd_to_days(2026, 12, 23);
+        assert_eq!(parse_user_date("2026-12-31", today), Some("2026-12-31".into()));
+        assert_eq!(parse_user_date("today", today), Some("2026-12-23".into()));
+        assert_eq!(parse_user_date("Tomorrow", today), Some("2026-12-24".into()));
+        assert_eq!(parse_user_date("+7", today), Some("2026-12-30".into()));
+        assert_eq!(parse_user_date("+10", today), Some("2027-01-02".into()));
+        assert_eq!(parse_user_date("-3", today), Some("2026-12-20".into()));
+        assert_eq!(parse_user_date("Dec 23", today), Some("2026-12-23".into()));
+        assert_eq!(parse_user_date("Dec 23, 2026", today), Some("2026-12-23".into()));
+        assert_eq!(parse_user_date("February 29, 2024", today), Some("2024-02-29".into()));
+        assert_eq!(parse_user_date("2025-02-29", today), None);
+        assert_eq!(parse_user_date("Feb 30, 2026", today), None);
+        assert_eq!(parse_user_date("not a date", today), None);
     }
 }

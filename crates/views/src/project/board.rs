@@ -1,6 +1,9 @@
 //! Precomputed board layout (columns and optional swimlanes) and rendering.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use github::{
     graph::Actor,
@@ -8,25 +11,98 @@ use github::{
     projects::{Field, Item, Project, View},
 };
 use gpui_kit::{prelude::*, *};
-use ui::{ActiveLook, Button, Octicon, Palette, Scrollbar, Tooltip, color, octicon};
+use ui::{
+    ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, Octicon, Palette, Scrollbar, Tooltip, color,
+    octicon,
+};
 
 use super::{
     Layout, ProjectPage,
+    actions::AddSlot,
     cells::{format_date, item_icon, option_ring, tinted_pill},
     model::{self, Cell, ItemKind, format_number},
+    ops::{self, DropSpec, is_pending},
 };
 use crate::{
     Route, avatar,
     bits::{code_title, counter, grouped, gutter, hstack, icon_button, label_chip, tag, vstack},
-    hub,
 };
 
 pub(super) const COL_WIDTH: f32 = 350.;
 pub(super) const COL_GAP: f32 = 8.;
 const COL_HEAD_HEIGHT: f32 = 44.;
 const GROUP_HEIGHT: f32 = 44.;
+const DRAG_EDGE: f32 = 60.;
 pub(super) const INITIAL_SWIMLANE_CARDS: usize = 10;
 pub(super) const SWIMLANE_MORE_STEP: usize = 25;
+
+#[derive(Clone)]
+pub(super) struct DraggedCard {
+    pub item_id: String,
+    pub from_col: Option<String>,
+    pub from_lane: Option<String>,
+    pub card: BoardCard,
+    pub account: u64,
+}
+
+impl Render for DraggedCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let (icon, tint) = item_icon(
+            self.card.kind,
+            self.card.state.as_deref(),
+            self.card.state_reason.as_deref(),
+            self.card.is_draft,
+            p,
+        );
+        let chips: Vec<AnyElement> =
+            self.card.chips.iter().flat_map(|ch| draw_card_chip(self.account, ch, p, cx)).collect();
+        vstack(8.)
+            .w(px(COL_WIDTH))
+            .p(px(12.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(p.border_accent_emphasis))
+            .bg(color(p.bg_default))
+            // It's drawn outside of the page, so nothing gives it the text's color.
+            .text_color(color(p.fg_default))
+            .opacity(0.9)
+            .shadow_md()
+            .child(hstack(6.).w_full().child(octicon(icon, tint)).children(self.card.repo_label.as_ref().map(
+                |label| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(color(p.fg_muted))
+                        .child(label.clone())
+                },
+            )))
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .overflow_hidden()
+                    .line_clamp(3)
+                    .text_ellipsis()
+                    .child(if self.card.kind == ItemKind::Redacted {
+                        "You can't see this item".to_string().into_any_element()
+                    } else {
+                        code_title(&self.card.title, cx).into_any_element()
+                    }),
+            )
+            .when(!chips.is_empty(), |d| d.child(div().w_full().flex().flex_wrap().gap(px(4.)).children(chips)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct BoardDropTarget {
+    pub col_idx: usize,
+    pub lane_key: Option<Option<String>>,
+    pub drop_index: usize,
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct CardChip {
@@ -535,6 +611,218 @@ fn column_head(col: &BoardColumn, p: &Palette) -> Div {
 }
 
 impl ProjectPage {
+    fn can_drop_on(
+        &self,
+        from_col: &Option<String>,
+        from_lane: &Option<String>,
+        to_col: &Option<String>,
+        to_lane: Option<&Option<String>>,
+    ) -> bool {
+        if !self.can_update() {
+            return false;
+        }
+        let Some(project) = &self.project else { return false };
+        if to_col != from_col {
+            let Some(cf) = resolve_column_field(project, self.active_view()) else { return false };
+            if !cf.editable() {
+                return false;
+            }
+        }
+        if let Some(tl) = to_lane
+            && tl != from_lane
+        {
+            let gf = self
+                .active_view()
+                .and_then(|v| v.group_by.first())
+                .and_then(|fid| project.fields.iter().find(|f| f.id == *fid));
+            let Some(gf) = gf else { return false };
+            if !gf.editable() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn apply_board_drop(
+        &mut self,
+        dragged: &DraggedCard,
+        ci: usize,
+        lane_key: Option<Option<String>>,
+        drop_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_drag();
+        let Some(project) = &self.project else { return };
+        let Layout::Board(board) = &self.layout else { return };
+        let Some(col) = board.columns.get(ci) else { return };
+        let to_col = col.key.clone();
+        if !self.can_drop_on(&dragged.from_col, &dragged.from_lane, &to_col, lane_key.as_ref()) {
+            cx.notify();
+            return;
+        }
+        let col_field = resolve_column_field(project, self.active_view()).cloned();
+        let lane_field = self
+            .active_view()
+            .and_then(|v| v.group_by.first())
+            .and_then(|fid| project.fields.iter().find(|f| f.id == *fid))
+            .cloned();
+        let target_cards: Vec<String> = match &lane_key {
+            None => col.cards.iter().map(|c| c.item_id.clone()).collect(),
+            Some(lk) => board
+                .lanes
+                .as_ref()
+                .and_then(|lanes| {
+                    lanes.iter().find_map(|r| match r {
+                        LaneRow::Cards { lane_key: rk, cells } if rk == lk => {
+                            cells.get(ci).map(|c| c.cards.iter().map(|x| x.item_id.clone()).collect())
+                        }
+                        _ => None,
+                    })
+                })
+                .unwrap_or_default(),
+        };
+        let project_order: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
+        let no_lane = None;
+        let (from_lane_ref, to_lane_ref) = match &lane_key {
+            Some(lk) => (&dragged.from_lane, lk),
+            None => (&no_lane, &no_lane),
+        };
+        let changes = ops::drop_changes(&DropSpec {
+            item_id: &dragged.item_id,
+            col_field: col_field.as_ref(),
+            from_col: &dragged.from_col,
+            to_col: &to_col,
+            lane_field: lane_field.as_ref(),
+            from_lane: from_lane_ref,
+            to_lane: to_lane_ref,
+            target_col_items: &target_cards,
+            drop_index,
+            project_order: &project_order,
+            sorted: self.is_sorted(),
+        });
+        for change in changes {
+            self.act(change, cx);
+        }
+        cx.notify();
+    }
+
+    /// Notes where a dragged card is, and scrolls for as long as it's held at an edge.
+    fn drag_moved(&mut self, item: String, x: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.drag_board = Some((x, bounds));
+        if self.dragging_item.as_deref() == Some(item.as_str()) {
+            return;
+        }
+        self.dragging_item = Some(item);
+        self.drag_scroll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let going = this.update(cx, |this, cx| {
+                    if !cx.has_active_drag() {
+                        // Also when it was let go outside of every column.
+                        this.end_drag();
+                        cx.notify();
+                        return false;
+                    }
+                    let mut moved = false;
+                    if let Some((x, bounds)) = this.drag_board {
+                        moved |= this.auto_scroll_board_x(x, bounds);
+                    }
+                    if let Some((list, y, bounds)) = &this.drag_list
+                        && Self::auto_scroll_list_y(list, *y, *bounds)
+                    {
+                        moved = true;
+                        // Other cards came below the pointer, and it didn't move to say so.
+                        if let Some(target) = this.drag_target.as_mut().filter(|t| t.lane_key.is_none()) {
+                            let below = (0..list.item_count())
+                                .filter_map(|i| Some((i, list.bounds_for_item(i)?)))
+                                .find(|(_, card)| *y < card.bottom());
+                            target.drop_index =
+                                below.map_or(list.item_count(), |(i, card)| i + usize::from(*y >= card.center().y));
+                        }
+                    }
+                    if moved {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !going.unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn end_drag(&mut self) {
+        self.drag_target = None;
+        self.dragging_item = None;
+        self.drag_board = None;
+        self.drag_list = None;
+    }
+
+    fn auto_scroll_board_x(&self, x: Pixels, bounds: Bounds<Pixels>) -> bool {
+        let max_x = f32::from(self.h_scroll.max_offset().x);
+        let step = if x < bounds.left() + px(DRAG_EDGE) {
+            -10.0
+        } else if x > bounds.right() - px(DRAG_EDGE) {
+            10.0
+        } else {
+            return false;
+        };
+        let cur = f32::from(-self.h_scroll.offset().x);
+        let next = (cur + step).clamp(0.0, max_x.max(0.0));
+        self.h_scroll.set_offset(point(px(-next), self.h_scroll.offset().y));
+        next != cur
+    }
+
+    fn auto_scroll_list_y(ls: &ListState, y: Pixels, bounds: Bounds<Pixels>) -> bool {
+        let delta = if y < bounds.top() + px(DRAG_EDGE) {
+            px(-8.)
+        } else if y > bounds.bottom() - px(DRAG_EDGE) {
+            px(8.)
+        } else {
+            return false;
+        };
+        ls.scroll_by(delta);
+        true
+    }
+
+    fn render_board_add_footer(
+        &self,
+        id: String,
+        col_key: Option<String>,
+        col_name: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = cx.palette();
+        let slot = AddSlot::BoardColumn(col_key.clone());
+        let is_adding = self.adding.as_ref().is_some_and(|a| a.slot == slot);
+        if is_adding && let Some(input_box) = self.render_add_input(cx) {
+            return div().flex_none().w_full().p(px(8.)).key_context("AddInput").child(input_box);
+        }
+        let label = format!("Add item to {col_name}");
+        let set = self.add_set_for_board_col(&col_key);
+        div().flex_none().w_full().p(px(8.)).border_t_1().border_color(color(p.border_muted)).child(
+            hstack(6.)
+                .id(SharedString::from(id))
+                .role(Role::Button)
+                .aria_label(label)
+                .w_full()
+                .h(px(32.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(14.))
+                .text_color(color(p.fg_muted))
+                .hover(|s| s.bg(color(p.control_transparent_bg_hover)).text_color(color(p.fg_default)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_add(slot.clone(), set.clone(), window, cx);
+                }))
+                .child(octicon(Octicon::Plus, p.fg_muted))
+                .child("Add item"),
+        )
+    }
+
     pub(super) fn render_board(&self, board: &BoardData, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if board.lanes.is_some() {
             self.render_swimlane_board(board, window, cx)
@@ -546,6 +834,7 @@ impl ProjectPage {
     fn render_column_board(&self, board: &BoardData, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let side = gutter(window);
+        let can_update = self.can_update();
         let cols: Vec<AnyElement> = board
             .columns
             .iter()
@@ -553,23 +842,34 @@ impl ProjectPage {
             .map(|(ci, col)| {
                 let list_state = self.column_lists.get(ci).cloned();
                 let view = cx.entity();
+                let is_drop_col = self.drag_target.as_ref().is_some_and(|t| t.col_idx == ci && t.lane_key.is_none());
                 let body: AnyElement = match list_state {
                     Some(ls) => {
                         let rows = list(ls.clone(), move |ri, _, cx| {
                             view.update(cx, |this, cx| this.render_column_card(ci, ri, cx))
                         })
                         .size_full();
+                        let ls_scroll = ls.clone();
                         div()
                             .relative()
                             .flex_1()
                             .min_h_0()
                             .w_full()
+                            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedCard>, _, _| {
+                                if e.bounds.contains(&e.event.position) {
+                                    this.drag_list = Some((ls_scroll.clone(), e.event.position.y, e.bounds));
+                                }
+                            }))
                             .child(rows)
                             .child(Scrollbar::vertical(&ls))
                             .into_any_element()
                     }
                     None => div().flex_1().into_any_element(),
                 };
+                let col_key = col.key.clone();
+                let card_len = col.cards.len();
+                let footer = can_update
+                    .then(|| self.render_board_add_footer(format!("board-add-{ci}"), col.key.clone(), &col.name, cx));
                 vstack(0.)
                     .id(("board-col", ci))
                     .w(px(COL_WIDTH))
@@ -577,11 +877,40 @@ impl ProjectPage {
                     .flex_none()
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(color(p.border_default))
+                    .border_color(color(if is_drop_col { p.border_accent_emphasis } else { p.border_default }))
                     .bg(color(p.bg_muted))
                     .overflow_hidden()
+                    .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedCard>, _, cx| {
+                        if !e.bounds.contains(&e.event.position) {
+                            return;
+                        }
+                        let d = e.drag(cx);
+                        if !this.can_drop_on(&d.from_col, &d.from_lane, &col_key, None) {
+                            if this.drag_target.as_ref().is_some_and(|t| t.col_idx == ci && t.lane_key.is_none()) {
+                                this.drag_target = None;
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        let same_col =
+                            this.drag_target.as_ref().is_some_and(|t| t.col_idx == ci && t.lane_key.is_none());
+                        if !same_col {
+                            this.drag_target =
+                                Some(BoardDropTarget { col_idx: ci, lane_key: None, drop_index: card_len });
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
+                        let drop_index = this
+                            .drag_target
+                            .as_ref()
+                            .filter(|t| t.col_idx == ci && t.lane_key.is_none())
+                            .map_or(card_len, |t| t.drop_index);
+                        this.apply_board_drop(dragged, ci, None, drop_index, cx);
+                    }))
                     .child(column_head(col, p))
                     .child(body)
+                    .children(footer)
                     .into_any_element()
             })
             .collect();
@@ -589,8 +918,13 @@ impl ProjectPage {
         let total_w = f32::from(side) * 2.0
             + board.columns.len() as f32 * COL_WIDTH
             + board.columns.len().saturating_sub(1) as f32 * COL_GAP;
-        let horizontal =
-            div().id("project-board-x").size_full().overflow_x_scroll().track_scroll(&self.h_scroll).child(
+        let horizontal = div()
+            .id("project-board-x")
+            .size_full()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.h_scroll)
+            .child(
                 div()
                     .w(px(total_w))
                     .h_full()
@@ -609,18 +943,60 @@ impl ProjectPage {
             .flex_1()
             .min_h_0()
             .w_full()
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DraggedCard>, _, cx| {
+                let id = e.drag(cx).item_id.clone();
+                this.drag_moved(id, e.event.position.x, e.bounds, cx);
+            }))
             .child(horizontal)
             .child(Scrollbar::horizontal(&self.h_scroll))
             .into_any_element()
     }
 
     fn render_column_card(&mut self, ci: usize, ri: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
         let Layout::Board(board) = &self.layout else { return Empty.into_any_element() };
-        let Some(card) = board.columns.get(ci).and_then(|c| c.cards.get(ri)) else {
-            return Empty.into_any_element();
-        };
+        let Some(col) = board.columns.get(ci) else { return Empty.into_any_element() };
+        let Some(card) = col.cards.get(ri) else { return Empty.into_any_element() };
         let card = card.clone();
-        div().w_full().px(px(8.)).pb(px(8.)).child(self.draw_card(&card, format!("c-{ci}-{ri}"), cx)).into_any_element()
+        let col_key = col.key.clone();
+        let total = col.cards.len();
+        let show_line = !self.is_sorted();
+        let drop_before = show_line
+            && self.drag_target.as_ref().is_some_and(|t| t.col_idx == ci && t.lane_key.is_none() && t.drop_index == ri);
+        let drop_after = show_line
+            && ri + 1 == total
+            && self
+                .drag_target
+                .as_ref()
+                .is_some_and(|t| t.col_idx == ci && t.lane_key.is_none() && t.drop_index == total);
+        let ck_move = col_key.clone();
+        vstack(0.)
+            .w_full()
+            .px(px(8.))
+            .pb(px(8.))
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedCard>, _, cx| {
+                if !e.bounds.contains(&e.event.position) {
+                    return;
+                }
+                let d = e.drag(cx);
+                if !this.can_drop_on(&d.from_col, &d.from_lane, &ck_move, None) {
+                    return;
+                }
+                let drop_index = if e.event.position.y < e.bounds.center().y { ri } else { ri + 1 };
+                let next = BoardDropTarget { col_idx: ci, lane_key: None, drop_index };
+                if this.drag_target.as_ref() != Some(&next) {
+                    this.drag_target = Some(next);
+                    cx.notify();
+                }
+            }))
+            .when(drop_before, |d| {
+                d.child(div().w_full().h(px(2.)).mb(px(4.)).rounded_full().bg(color(p.border_accent_emphasis)))
+            })
+            .child(self.draw_card(&card, format!("c-{ci}-{ri}"), col_key, None, cx))
+            .when(drop_after, |d| {
+                d.child(div().w_full().h(px(2.)).mt(px(4.)).rounded_full().bg(color(p.border_accent_emphasis)))
+            })
+            .into_any_element()
     }
 
     fn render_swimlane_board(&self, board: &BoardData, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -657,16 +1033,27 @@ impl ProjectPage {
         })
         .size_full();
 
-        let inner = div()
-            .w(px(total_w))
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(head_row)
-            .child(div().flex_1().min_h_0().w_full().child(rows));
+        let ls_scroll = self.list.clone();
+        let inner = div().w(px(total_w)).h_full().flex().flex_col().child(head_row).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedCard>, _, _| {
+                    if e.bounds.contains(&e.event.position) {
+                        this.drag_list = Some((ls_scroll.clone(), e.event.position.y, e.bounds));
+                    }
+                }))
+                .child(rows),
+        );
 
-        let horizontal =
-            div().id("project-board-x").size_full().overflow_x_scroll().track_scroll(&self.h_scroll).child(inner);
+        let horizontal = div()
+            .id("project-board-x")
+            .size_full()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.h_scroll)
+            .child(inner);
 
         div()
             .id("project-board")
@@ -674,6 +1061,10 @@ impl ProjectPage {
             .flex_1()
             .min_h_0()
             .w_full()
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DraggedCard>, _, cx| {
+                let id = e.drag(cx).item_id.clone();
+                this.drag_moved(id, e.event.position.x, e.bounds, cx);
+            }))
             .child(horizontal)
             .child(Scrollbar::vertical(&self.list))
             .child(Scrollbar::horizontal(&self.h_scroll))
@@ -735,10 +1126,18 @@ impl ProjectPage {
                     .into_any_element()
             }
             LaneRow::Cards { lane_key, cells } => {
+                let can_update = self.can_update();
+                let show_line = !self.is_sorted();
+                let col_names: Vec<String> = board.columns.iter().map(|c| c.name.clone()).collect();
                 let cols: Vec<AnyElement> = cells
                     .into_iter()
                     .enumerate()
                     .map(|(ci, cell)| {
+                        let is_drop_cell = self
+                            .drag_target
+                            .as_ref()
+                            .is_some_and(|t| t.col_idx == ci && t.lane_key.as_ref() == Some(&lane_key));
+                        let total = cell.cards.len();
                         let more_btn = (cell.hidden > 0).then(|| {
                             let lk = lane_key.clone();
                             let ck = cell.col_key.clone();
@@ -755,18 +1154,151 @@ impl ProjectPage {
                             .cards
                             .iter()
                             .enumerate()
-                            .map(|(ki, card)| self.draw_card(card, format!("l-{ri}-{ci}-{ki}"), cx))
+                            .map(|(ki, card)| {
+                                let drop_before = show_line
+                                    && self.drag_target.as_ref().is_some_and(|t| {
+                                        t.col_idx == ci && t.lane_key.as_ref() == Some(&lane_key) && t.drop_index == ki
+                                    });
+                                let drop_after = show_line
+                                    && ki + 1 == total
+                                    && self.drag_target.as_ref().is_some_and(|t| {
+                                        t.col_idx == ci
+                                            && t.lane_key.as_ref() == Some(&lane_key)
+                                            && t.drop_index == total
+                                    });
+                                let ck_m = cell.col_key.clone();
+                                let lk_m = lane_key.clone();
+                                vstack(0.)
+                                    .w_full()
+                                    .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedCard>, _, cx| {
+                                        if !e.bounds.contains(&e.event.position) {
+                                            return;
+                                        }
+                                        let d = e.drag(cx);
+                                        if !this.can_drop_on(&d.from_col, &d.from_lane, &ck_m, Some(&lk_m)) {
+                                            return;
+                                        }
+                                        let drop_index =
+                                            if e.event.position.y < e.bounds.center().y { ki } else { ki + 1 };
+                                        let next =
+                                            BoardDropTarget { col_idx: ci, lane_key: Some(lk_m.clone()), drop_index };
+                                        if this.drag_target.as_ref() != Some(&next) {
+                                            this.drag_target = Some(next);
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .when(drop_before, |d| {
+                                        d.child(
+                                            div()
+                                                .w_full()
+                                                .h(px(2.))
+                                                .mb(px(4.))
+                                                .rounded_full()
+                                                .bg(color(p.border_accent_emphasis)),
+                                        )
+                                    })
+                                    .child(self.draw_card(
+                                        card,
+                                        format!("l-{ri}-{ci}-{ki}"),
+                                        cell.col_key.clone(),
+                                        lane_key.clone(),
+                                        cx,
+                                    ))
+                                    .when(drop_after, |d| {
+                                        d.child(
+                                            div()
+                                                .w_full()
+                                                .h(px(2.))
+                                                .mt(px(4.))
+                                                .rounded_full()
+                                                .bg(color(p.border_accent_emphasis)),
+                                        )
+                                    })
+                                    .into_any_element()
+                            })
                             .collect();
+                        let add_btn = can_update.then(|| {
+                            let col_name = col_names.get(ci).map(String::as_str).unwrap_or("column");
+                            let ck = cell.col_key.clone();
+                            let set = self.add_set_for_board_col(&ck);
+                            let slot = AddSlot::BoardColumn(ck.clone());
+                            let is_adding = self.adding.as_ref().is_some_and(|a| a.slot == slot);
+                            if is_adding && let Some(input_box) = self.render_add_input(cx) {
+                                div().w_full().key_context("AddInput").child(input_box).into_any_element()
+                            } else {
+                                hstack(6.)
+                                    .id(SharedString::from(format!("lane-add-{ri}-{ci}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Add item to {col_name}"))
+                                    .w_full()
+                                    .h(px(28.))
+                                    .px(px(6.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .text_color(color(p.fg_muted))
+                                    .hover(|s| {
+                                        s.bg(color(p.control_transparent_bg_hover)).text_color(color(p.fg_default))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.start_add(slot.clone(), set.clone(), window, cx);
+                                    }))
+                                    .child(octicon(Octicon::Plus, p.fg_muted).size(px(12.)))
+                                    .child("Add item")
+                                    .into_any_element()
+                            }
+                        });
+                        let ck_cell = cell.col_key.clone();
+                        let lk_cell = lane_key.clone();
+                        let lk_drop = lane_key.clone();
                         vstack(8.)
                             .w(px(COL_WIDTH))
                             .flex_none()
                             .p(px(8.))
                             .rounded(px(6.))
                             .border_1()
-                            .border_color(color(p.border_default))
+                            .border_color(color(if is_drop_cell { p.border_accent_emphasis } else { p.border_default }))
                             .bg(color(p.bg_muted))
+                            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DraggedCard>, _, cx| {
+                                if !e.bounds.contains(&e.event.position) {
+                                    return;
+                                }
+                                let d = e.drag(cx);
+                                if !this.can_drop_on(&d.from_col, &d.from_lane, &ck_cell, Some(&lk_cell)) {
+                                    if this
+                                        .drag_target
+                                        .as_ref()
+                                        .is_some_and(|t| t.col_idx == ci && t.lane_key.as_ref() == Some(&lk_cell))
+                                    {
+                                        this.drag_target = None;
+                                        cx.notify();
+                                    }
+                                    return;
+                                }
+                                let same = this
+                                    .drag_target
+                                    .as_ref()
+                                    .is_some_and(|t| t.col_idx == ci && t.lane_key.as_ref() == Some(&lk_cell));
+                                if !same {
+                                    this.drag_target = Some(BoardDropTarget {
+                                        col_idx: ci,
+                                        lane_key: Some(lk_cell.clone()),
+                                        drop_index: total,
+                                    });
+                                    cx.notify();
+                                }
+                            }))
+                            .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
+                                let drop_index = this
+                                    .drag_target
+                                    .as_ref()
+                                    .filter(|t| t.col_idx == ci && t.lane_key.as_ref() == Some(&lk_drop))
+                                    .map_or(total, |t| t.drop_index);
+                                this.apply_board_drop(dragged, ci, Some(lk_drop.clone()), drop_index, cx);
+                            }))
                             .children(cards)
                             .children(more_btn)
+                            .children(add_btn)
                             .into_any_element()
                     })
                     .collect();
@@ -786,14 +1318,26 @@ impl ProjectPage {
         }
     }
 
-    fn draw_card(&self, card: &BoardCard, id: String, cx: &mut Context<Self>) -> AnyElement {
+    fn draw_card(
+        &self,
+        card: &BoardCard,
+        id: String,
+        col_key: Option<String>,
+        lane_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = cx.palette();
         let selected = self.selected.as_deref() == Some(card.item_id.as_str());
+        let pending = is_pending(&card.item_id);
+        let being_dragged = self.dragging_item.as_deref() == Some(card.item_id.as_str());
         let account = self.account;
-        let clickable = card.route.is_some();
+        let clickable = !pending && (card.route.is_some() || card.kind == ItemKind::Draft);
+        let can_drag = self.can_update() && !pending;
+        let card_group = SharedString::from(format!("card-{id}"));
 
-        let base = vstack(8.)
+        let mut base = vstack(8.)
             .id(SharedString::from(id.clone()))
+            .group(card_group.clone())
             .role(if clickable { Role::Link } else { Role::ListItem })
             .aria_label(if card.kind == ItemKind::Redacted { "Redacted item".to_string() } else { card.title.clone() })
             .aria_selected(selected)
@@ -810,12 +1354,44 @@ impl ProjectPage {
                         .hover(|s| s.border_color(color(p.border_accent_muted)))
                 }
             })
+            .when(being_dragged, |d| d.opacity(0.4))
+            .when(!being_dragged && pending, |d| d.opacity(0.6))
             .when(clickable, |d| d.cursor_pointer());
+
+        if can_drag {
+            let drag = DraggedCard {
+                item_id: card.item_id.clone(),
+                from_col: col_key,
+                from_lane: lane_key,
+                card: card.clone(),
+                account,
+            };
+            base = base.on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()));
+        }
+
+        let menu_id = card.item_id.clone();
+        let view = cx.weak_entity();
+        let wrap_menu = |el: Stateful<Div>| -> AnyElement {
+            if pending {
+                el.into_any_element()
+            } else {
+                let mid = menu_id.clone();
+                let v = view.clone();
+                el.context_menu(move |menu, _, cx| {
+                    if let Some(ent) = v.upgrade() {
+                        ent.read(cx).build_item_menu(mid.clone(), menu, v.clone())
+                    } else {
+                        menu
+                    }
+                })
+                .into_any_element()
+            }
+        };
 
         if card.kind == ItemKind::Redacted {
             let item_id = card.item_id.clone();
-            return base
-                .on_click(cx.listener(move |this, _, window, cx| {
+            return wrap_menu(
+                base.on_click(cx.listener(move |this, _, window, cx| {
                     this.selected = Some(item_id.clone());
                     this.focus.clone().focus(window, cx);
                     cx.notify();
@@ -825,8 +1401,8 @@ impl ProjectPage {
                         .text_color(color(p.fg_muted))
                         .child(octicon(Octicon::Lock, p.fg_muted))
                         .child("You can't see this item"),
-                )
-                .into_any_element();
+                ),
+            );
         }
 
         let (icon, tint) = item_icon(card.kind, card.state.as_deref(), card.state_reason.as_deref(), card.is_draft, p);
@@ -843,6 +1419,30 @@ impl ProjectPage {
                 .child(avatar(account, &u.avatar_url, 20., cx))
         }));
 
+        let more_btn = (!pending).then(|| {
+            let mid = menu_id.clone();
+            let v = view.clone();
+            div()
+                .flex_none()
+                .w(px(0.))
+                .overflow_hidden()
+                .group_hover(card_group, |s| s.w(px(24.)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    Button::new(SharedString::from(format!("{id}-more")))
+                        .ghost()
+                        .xsmall()
+                        .icon(Octicon::KebabHorizontal)
+                        .dropdown_menu(move |menu, _, cx| {
+                            if let Some(ent) = v.upgrade() {
+                                ent.read(cx).build_item_menu(mid.clone(), menu, v.clone())
+                            } else {
+                                menu
+                            }
+                        }),
+                )
+        });
+
         let row1 = hstack(6.)
             .w_full()
             .child(octicon(icon, tint))
@@ -856,7 +1456,8 @@ impl ProjectPage {
                     .child(label.clone())
             }))
             .when(card.repo_label.is_none(), |d| d.child(div().flex_1()))
-            .child(faces);
+            .child(faces)
+            .children(more_btn);
 
         let title = div()
             .w_full()
@@ -869,21 +1470,186 @@ impl ProjectPage {
 
         let chips: Vec<AnyElement> = card.chips.iter().flat_map(|ch| draw_card_chip(account, ch, p, cx)).collect();
         let item_id = card.item_id.clone();
-        let route = card.route.clone();
 
-        base.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-            this.selected = Some(item_id.clone());
-            this.focus.clone().focus(window, cx);
-            if let Some(route) = route.clone() {
-                let account = this.account;
-                hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, e.modifiers().platform, cx));
+        wrap_menu(
+            base.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                this.selected = Some(item_id.clone());
+                this.focus.clone().focus(window, cx);
+                this.open_item_by_id(&item_id, e.modifiers().platform, window, cx);
+                cx.notify();
+            }))
+            .child(row1)
+            .child(title)
+            .when(!chips.is_empty(), |d| d.child(div().w_full().flex().flex_wrap().gap(px(4.)).children(chips))),
+        )
+    }
+
+    pub(super) fn move_board_card_horizontal(&mut self, by: isize, cx: &mut Context<Self>) {
+        if !self.can_update() {
+            return;
+        }
+        let Some(item_id) = self.selected.clone() else { return };
+        if is_pending(&item_id) {
+            return;
+        }
+        let Some(project) = &self.project else { return };
+        let Layout::Board(board) = &self.layout else { return };
+        let Some(col_field) = resolve_column_field(project, self.active_view()).cloned() else { return };
+        if !col_field.editable() {
+            return;
+        }
+        if let Some(lanes) = &board.lanes {
+            let Some((ci, _, lane_row)) = board.locate_swimlane(&item_id) else { return };
+            let next_ci = ci as isize + by;
+            if next_ci < 0 || next_ci as usize >= board.columns.len() {
+                return;
             }
-            cx.notify();
-        }))
-        .child(row1)
-        .child(title)
-        .when(!chips.is_empty(), |d| d.child(div().w_full().flex().flex_wrap().gap(px(4.)).children(chips)))
-        .into_any_element()
+            let next_ci = next_ci as usize;
+            let from_col = board.columns[ci].key.clone();
+            let to_col = board.columns[next_ci].key.clone();
+            let (lane_key, target_cards) = match lanes.get(lane_row) {
+                Some(LaneRow::Cards { lane_key, cells }) => (
+                    lane_key.clone(),
+                    cells
+                        .get(next_ci)
+                        .map(|c| c.cards.iter().map(|x| x.item_id.clone()).collect::<Vec<_>>())
+                        .unwrap_or_default(),
+                ),
+                _ => return,
+            };
+            let project_order: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
+            let changes = ops::drop_changes(&DropSpec {
+                item_id: &item_id,
+                col_field: Some(&col_field),
+                from_col: &from_col,
+                to_col: &to_col,
+                lane_field: None,
+                from_lane: &lane_key,
+                to_lane: &lane_key,
+                target_col_items: &target_cards,
+                drop_index: target_cards.len(),
+                project_order: &project_order,
+                sorted: self.is_sorted(),
+            });
+            for change in changes {
+                self.act(change, cx);
+            }
+            self.scroll_board_col_into_view(next_ci);
+            return;
+        }
+
+        let Some((ci, ri)) = board.locate_regular(&item_id) else { return };
+        let next_ci = ci as isize + by;
+        if next_ci < 0 || next_ci as usize >= board.columns.len() {
+            return;
+        }
+        let next_ci = next_ci as usize;
+        let from_col = board.columns[ci].key.clone();
+        let to_col = board.columns[next_ci].key.clone();
+        let target_cards: Vec<String> = board.columns[next_ci].cards.iter().map(|c| c.item_id.clone()).collect();
+        let drop_index = ri.min(target_cards.len());
+        let project_order: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
+        let no_lane = None;
+        let changes = ops::drop_changes(&DropSpec {
+            item_id: &item_id,
+            col_field: Some(&col_field),
+            from_col: &from_col,
+            to_col: &to_col,
+            lane_field: None,
+            from_lane: &no_lane,
+            to_lane: &no_lane,
+            target_col_items: &target_cards,
+            drop_index,
+            project_order: &project_order,
+            sorted: self.is_sorted(),
+        });
+        for change in changes {
+            self.act(change, cx);
+        }
+        self.scroll_board_col_into_view(next_ci);
+    }
+
+    pub(super) fn move_board_card_vertical(&mut self, by: isize, cx: &mut Context<Self>) {
+        if !self.can_update() || self.is_sorted() || by == 0 {
+            return;
+        }
+        let Some(item_id) = self.selected.clone() else { return };
+        if is_pending(&item_id) {
+            return;
+        }
+        let Layout::Board(board) = &self.layout else { return };
+        if let Some(lanes) = &board.lanes {
+            let Some((ci, _, lane_row)) = board.locate_swimlane(&item_id) else { return };
+            let Some(LaneRow::Cards { lane_key, cells }) = lanes.get(lane_row) else { return };
+            let Some(cell) = cells.get(ci) else { return };
+            let Some(pos) = cell.cards.iter().position(|c| c.item_id == item_id) else { return };
+            let drop_index = if by < 0 {
+                if pos == 0 {
+                    return;
+                }
+                pos - 1
+            } else {
+                if pos + 1 >= cell.cards.len() {
+                    return;
+                }
+                pos + 2
+            };
+            let target_cards: Vec<String> = cell.cards.iter().map(|c| c.item_id.clone()).collect();
+            let col_key = board.columns[ci].key.clone();
+            let lane_key = lane_key.clone();
+            let project_order: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
+            let changes = ops::drop_changes(&DropSpec {
+                item_id: &item_id,
+                col_field: None,
+                from_col: &col_key,
+                to_col: &col_key,
+                lane_field: None,
+                from_lane: &lane_key,
+                to_lane: &lane_key,
+                target_col_items: &target_cards,
+                drop_index,
+                project_order: &project_order,
+                sorted: false,
+            });
+            for change in changes {
+                self.act(change, cx);
+            }
+            return;
+        }
+
+        let Some((ci, ri)) = board.locate_regular(&item_id) else { return };
+        let col = &board.columns[ci];
+        let drop_index = if by < 0 {
+            if ri == 0 {
+                return;
+            }
+            ri - 1
+        } else {
+            if ri + 1 >= col.cards.len() {
+                return;
+            }
+            ri + 2
+        };
+        let target_cards: Vec<String> = col.cards.iter().map(|c| c.item_id.clone()).collect();
+        let col_key = col.key.clone();
+        let project_order: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
+        let no_lane = None;
+        let changes = ops::drop_changes(&DropSpec {
+            item_id: &item_id,
+            col_field: None,
+            from_col: &col_key,
+            to_col: &col_key,
+            lane_field: None,
+            from_lane: &no_lane,
+            to_lane: &no_lane,
+            target_col_items: &target_cards,
+            drop_index,
+            project_order: &project_order,
+            sorted: false,
+        });
+        for change in changes {
+            self.act(change, cx);
+        }
     }
 
     pub(super) fn step_board_vertical(&mut self, by: isize, cx: &mut Context<Self>) {

@@ -1,10 +1,13 @@
 //! GitHub Projects (v2): project lists and the project page (table, board, roadmap).
 
+mod actions;
 mod board;
 mod cells;
 mod dates;
+mod draft;
 mod list;
 mod model;
+mod ops;
 mod roadmap;
 mod table;
 
@@ -16,19 +19,25 @@ use std::{
 use github::projects::{Item, ItemsAnswer, Project, ProjectAnswer, View};
 use gpui_kit::{prelude::*, *};
 use store::Change;
-use sync::{PageState, Priority, Want, projects as wants};
+use sync::{
+    PageState, Priority, Want,
+    projects::{self as wants, ProjectChange},
+};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Spinner, Tooltip, color, octicon,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, PopupMenuItem, Spinner,
+    Tooltip, color, octicon,
 };
 
 use crate::{
     Page, Route, SettingsChanged,
     bits::{counter, grouped, gutter, heading, hstack, icon_button, tag, vstack},
-    hub,
+    hub, refused,
     sign_in::SignInAgain,
     terms,
 };
-use board::{BoardData, INITIAL_SWIMLANE_CARDS, SWIMLANE_MORE_STEP};
+use actions::{AddState, CellEdit};
+use board::{BoardData, BoardDropTarget, INITIAL_SWIMLANE_CARDS, SWIMLANE_MORE_STEP};
+use draft::DraftPanel;
 use roadmap::{RoadmapData, Zoom};
 use table::{TableData, layout_icon};
 
@@ -36,7 +45,26 @@ pub use list::ProjectList;
 
 gpui_kit::actions!(
     project,
-    [Next, Previous, Left, Right, Open, OpenBackground, FocusFilter, LeaveFilter, Refresh, GoToday]
+    [
+        Next,
+        Previous,
+        Left,
+        Right,
+        Open,
+        OpenBackground,
+        ClearCell,
+        AddItem,
+        MoveUp,
+        MoveDown,
+        MoveLeft,
+        MoveRight,
+        TabNext,
+        CancelEdit,
+        FocusFilter,
+        LeaveFilter,
+        Refresh,
+        GoToday
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -53,12 +81,24 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("l", Right, nav),
         KeyBinding::new("enter", Open, nav),
         KeyBinding::new("cmd-enter", OpenBackground, nav),
+        KeyBinding::new("backspace", ClearCell, nav),
+        KeyBinding::new("delete", ClearCell, nav),
+        KeyBinding::new("n", AddItem, nav),
+        KeyBinding::new("cmd-shift-up", MoveUp, nav),
+        KeyBinding::new("cmd-shift-down", MoveDown, nav),
+        KeyBinding::new("cmd-shift-left", MoveLeft, nav),
+        KeyBinding::new("cmd-shift-right", MoveRight, nav),
+        KeyBinding::new("tab", TabNext, Some("CellInput > Input")),
+        // Only for these fields: a menu or the draft's panel has an Escape of its own.
+        KeyBinding::new("escape", CancelEdit, Some("CellInput > Input")),
+        KeyBinding::new("escape", CancelEdit, Some("AddInput > Input")),
         KeyBinding::new("t", GoToday, nav),
         KeyBinding::new("cmd-f", FocusFilter, page),
         KeyBinding::new("/", FocusFilter, nav),
-        KeyBinding::new("escape", LeaveFilter, Some("Project > Input")),
+        KeyBinding::new("escape", LeaveFilter, Some("ProjectFilter > Input")),
         KeyBinding::new("cmd-r", Refresh, page),
     ]);
+    draft::bind_keys(cx);
 }
 
 /// Saved answers younger than this are shown without asking again.
@@ -186,6 +226,15 @@ pub struct ProjectPage {
     /// Days from today at the left edge of the roadmap timeline. `None` puts today at 1/3 width.
     roadmap_day: Option<f64>,
     roadmap_drag: Option<(Pixels, f64)>,
+    adding: Option<AddState>,
+    cell_edit: Option<CellEdit>,
+    draft_panel: Option<Entity<DraftPanel>>,
+    drag_target: Option<BoardDropTarget>,
+    dragging_item: Option<String>,
+    /// Where the pointer is while a card is dragged, on the board and in a column.
+    drag_board: Option<(Pixels, Bounds<Pixels>)>,
+    drag_list: Option<(ListState, Pixels, Bounds<Pixels>)>,
+    drag_scroll: Task<()>,
     focus: FocusHandle,
     seen: Instant,
     stale: bool,
@@ -217,7 +266,10 @@ impl ProjectPage {
             Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
                 this.reload(None, Some(window), cx);
             }
-            Change::Outbox(account) if *account == this.account => this.stale = true,
+            Change::Outbox(account) if *account == this.account => {
+                this.stale = true;
+                cx.notify();
+            }
             Change::Image(_) => cx.notify(),
             _ => {}
         })
@@ -259,6 +311,14 @@ impl ProjectPage {
             roadmap_zoom: Zoom::Month,
             roadmap_day: None,
             roadmap_drag: None,
+            adding: None,
+            cell_edit: None,
+            draft_panel: None,
+            drag_target: None,
+            dragging_item: None,
+            drag_board: None,
+            drag_list: None,
+            drag_scroll: Task::ready(()),
             focus: cx.focus_handle(),
             seen: Instant::now(),
             stale: false,
@@ -368,6 +428,7 @@ impl ProjectPage {
         let view = self.active_view();
         let kind = view.map_or("TABLE_LAYOUT", |v| v.layout.as_str());
 
+        let can_update = self.can_update();
         let old_len = self.layout.main_list_len();
         let next = match kind {
             "BOARD_LAYOUT" => {
@@ -377,9 +438,9 @@ impl ProjectPage {
             }
             "ROADMAP_LAYOUT" => {
                 let saved = self.saved_roadmap_dates(vn, cx);
-                Layout::Roadmap(RoadmapData::build(project, view, &self.items, folded, saved.as_ref()))
+                Layout::Roadmap(RoadmapData::build(project, view, &self.items, folded, saved.as_ref(), can_update))
             }
-            _ => Layout::Table(TableData::build(project, view, &self.items, folded)),
+            _ => Layout::Table(TableData::build(project, view, &self.items, folded, can_update)),
         };
 
         let new_len = next.main_list_len();
@@ -444,6 +505,9 @@ impl ProjectPage {
         self.selected = None;
         self.selected_col = 0;
         self.roadmap_drag = None;
+        self.adding = None;
+        self.cell_edit = None;
+        self.end_drag();
         self.load_roadmap_prefs(next, cx);
         let saved_scroll = self.scrolls.get(&next).cloned().unwrap_or_default();
         self.roadmap_day = saved_scroll.roadmap_day;
@@ -509,7 +573,7 @@ impl ProjectPage {
 
     fn step_horizontal(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
         match &self.layout {
-            Layout::Table(_) => self.step_table_col(by, cx),
+            Layout::Table(_) => self.step_table_col(by, window, cx),
             Layout::Board(_) => self.step_board_horizontal(by, cx),
             Layout::Roadmap(_) => {
                 let w = self.timeline_width(window);
@@ -518,11 +582,13 @@ impl ProjectPage {
         }
     }
 
-    fn open_selected(&mut self, background: bool, cx: &mut Context<Self>) {
-        let Some(id) = &self.selected else { return };
-        let Some(route) = self.layout.item_route(id) else { return };
-        let account = self.account;
-        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+    fn open_selected(&mut self, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.layout, Layout::Table(_)) {
+            self.activate_table_cell(background, window, cx);
+            return;
+        }
+        let Some(id) = self.selected.clone() else { return };
+        self.open_item_by_id(&id, background, window, cx);
     }
 
     // Drawing
@@ -538,6 +604,24 @@ impl ProjectPage {
             self.project.as_ref().and_then(|pr| pr.short_description.as_deref()).filter(|s| !s.trim().is_empty());
         let url = self.github_url();
 
+        let view = cx.weak_entity();
+        let more_menu = self.can_update().then(|| {
+            Button::new("project-more").ghost().small().icon(Octicon::KebabHorizontal).dropdown_menu(
+                move |menu, _, _| {
+                    let v = view.clone();
+                    if closed {
+                        menu.item(PopupMenuItem::new("Reopen project").on_click(move |_, _, cx| {
+                            let _ = v.update(cx, |this, cx| this.act(ProjectChange::Close { closed: false }, cx));
+                        }))
+                    } else {
+                        menu.item(PopupMenuItem::new("Close project").on_click(move |_, window, cx| {
+                            let _ = v.update(cx, |this, cx| this.confirm_close_project(window, cx));
+                        }))
+                    }
+                },
+            )
+        });
+
         let row1 = hstack(8.)
             .w_full()
             .px(side)
@@ -550,7 +634,8 @@ impl ProjectPage {
                 icon_button("open-project-github", Octicon::LinkExternal, "Open on github.com", p)
                     .tooltip(|window, cx| Tooltip::new("Open on github.com").build(window, cx))
                     .on_click(move |_, _, cx| cx.open_url(&url)),
-            );
+            )
+            .children(more_menu);
 
         let desc_row = desc.map(|d| {
             div()
@@ -673,7 +758,7 @@ impl ProjectPage {
             .py(px(10.))
             .border_b_1()
             .border_color(color(p.border_muted))
-            .child(div().flex_1().min_w_0().child(field))
+            .child(div().key_context("ProjectFilter").flex_1().min_w_0().child(field))
             .children(discard)
             .children(capped_note)
     }
@@ -804,7 +889,58 @@ impl Render for ProjectPage {
         if std::mem::take(&mut self.stale) || away {
             cx.defer_in(window, |this, _, cx| this.reload(Some(FRESH), None, cx));
         }
+        if (self.drag_target.is_some() || self.dragging_item.is_some()) && !cx.has_active_drag() {
+            self.end_drag();
+        }
         let p = cx.palette();
+        let side = gutter(window);
+        let refused_strip = refused::banners(&self.refused_changes(cx), cx)
+            .map(|strip| div().flex_none().w_full().px(side).py(px(8.)).child(strip));
+        let floating_picker = match &self.cell_edit {
+            Some(CellEdit::Picker { picker, cell_width: None, .. }) => Some(
+                deferred(
+                    div()
+                        .id("project-floating-picker-bg")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_start()
+                        .justify_center()
+                        .pt(px(80.))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.cell_edit = None;
+                                this.focus.clone().focus(window, cx);
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(picker.clone()),
+                        ),
+                )
+                .with_priority(3),
+            ),
+            _ => None,
+        };
+        let draft_overlay =
+            self.draft_panel.clone().map(|panel| div().absolute().top_0().bottom_0().right_0().child(panel));
+
+        let content_area = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(self.project.is_some(), |d| d.child(self.filter_row(window, cx)))
+            .children(refused_strip)
+            .child(self.body(window, cx))
+            .children(draft_overlay)
+            .children(floating_picker);
+
         div()
             .id("project-page")
             .key_context("Project")
@@ -818,8 +954,19 @@ impl Render for ProjectPage {
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step_vertical(-1, cx)))
             .on_action(cx.listener(|this, _: &Left, window, cx| this.step_horizontal(-1, window, cx)))
             .on_action(cx.listener(|this, _: &Right, window, cx| this.step_horizontal(1, window, cx)))
-            .on_action(cx.listener(|this, _: &Open, _, cx| this.open_selected(false, cx)))
-            .on_action(cx.listener(|this, _: &OpenBackground, _, cx| this.open_selected(true, cx)))
+            .on_action(cx.listener(|this, _: &Open, window, cx| this.open_selected(false, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenBackground, window, cx| this.open_selected(true, window, cx)))
+            .on_action(cx.listener(|this, _: &ClearCell, _, cx| this.clear_selected_cell(cx)))
+            .on_action(cx.listener(|this, _: &AddItem, window, cx| this.start_add_shortcut(window, cx)))
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_board_card_vertical(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_board_card_vertical(1, cx)))
+            .on_action(cx.listener(|this, _: &MoveLeft, _, cx| this.move_board_card_horizontal(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveRight, _, cx| this.move_board_card_horizontal(1, cx)))
+            .on_action(cx.listener(|this, _: &TabNext, window, cx| this.commit_text_edit(true, window, cx)))
+            .on_action(cx.listener(|this, _: &CancelEdit, window, cx| {
+                this.cancel_text_edit(window, cx);
+                this.cancel_add(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &GoToday, window, cx| {
                 if matches!(this.layout, Layout::Roadmap(_)) {
                     let w = this.timeline_width(window);
@@ -836,7 +983,6 @@ impl Render for ProjectPage {
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(Some(0), None, cx)))
             .child(self.head(window, cx))
-            .when(self.project.is_some(), |d| d.child(self.filter_row(window, cx)))
-            .child(self.body(window, cx))
+            .child(content_area)
     }
 }

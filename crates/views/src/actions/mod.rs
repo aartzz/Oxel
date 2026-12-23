@@ -11,12 +11,9 @@ use std::time::Duration;
 use gpui_kit::{prelude::*, *};
 use store::{OutboxEntry, OutboxState, Store};
 use sync::{Action, actions::RunChange};
-use ui::{ActiveLook, Button, Octicon, Palette, color, octicon, time};
+use ui::{Octicon, Palette, time};
 
-use crate::{
-    bits::{hstack, vstack},
-    hub,
-};
+use crate::refused;
 
 pub use run::RunPage;
 pub use runs::ActionsPage;
@@ -106,25 +103,6 @@ fn what_failed(change: &RunChange) -> &'static str {
 }
 
 fn refusals(list: &[(OutboxEntry, RunChange)], cx: &App) -> Option<Div> {
-    let p = cx.palette();
-    let banner = |(entry, change): &(OutboxEntry, RunChange)| {
-        let why = crate::refused::why(entry.error.as_deref().unwrap_or_default());
-        let (again, away) = (entry.clone(), entry.clone());
-        hstack(12.)
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(color(p.border_danger_muted))
-            .bg(color(p.bg_danger_muted))
-            .child(octicon(Octicon::Alert, p.fg_danger))
-            .child(div().flex_1().min_w_0().child(format!("{}: {why}.", what_failed(change))))
-            .child(Button::new(("retry", entry.id as u64)).small().label("Try again").on_click(move |_, _, cx| {
-                let _ = hub(cx).read(cx).engine.retry(&again);
-            }))
-            .child(Button::new(("discard", entry.id as u64)).small().label("Dismiss").on_click(move |_, _, cx| {
-                let _ = hub(cx).read(cx).engine.discard(&away);
-            }))
-    };
-    (!list.is_empty()).then(|| vstack(8.).children(list.iter().map(banner)))
+    let labeled: Vec<_> = list.iter().map(|(entry, change)| (entry.clone(), what_failed(change).to_string())).collect();
+    refused::banners(&labeled, cx)
 }

@@ -119,7 +119,9 @@ fn reads_demo_projects_fields_views_and_filters() {
     assert!(!editable("F_SEVERITY") && !editable("F_TITLE"), "values that belong to the issue stay read-only");
     let Want::Graph { query, .. } = projects::project("acme", 1) else { panic!() };
     assert!(query.contains("isIssueField"), "without it GitHub never says which fields those are");
-    assert_eq!(proj.views.len(), 4);
+    assert_eq!(proj.views.len(), 5);
+    assert_eq!(proj.views[4].name, "By priority");
+    assert_eq!(proj.views[4].group_by, vec!["F_PRIORITY"]);
     assert_eq!(proj.views[0].columns_by, vec!["F_STATUS"]);
     assert_eq!(proj.views[1].sort_by, vec![("F_ESTIMATE".into(), true)]);
     let iter_field = proj.fields.iter().find(|f| f.id == "F_ITERATION").unwrap();
