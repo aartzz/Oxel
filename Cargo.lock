@@ -2438,6 +2438,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "ureq",
 ]
@@ -7887,6 +7888,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "render"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "html5ever 0.27.0",
  "markup5ever_rcdom",
  "merman",
@@ -8890,6 +8892,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "sha2",
  "store",
  "tempfile",
  "testkit",
@@ -9049,6 +9052,7 @@ dependencies = [
  "base64 0.22.1",
  "pulldown-cmark",
  "serde_json",
+ "sha2",
  "similar",
  "ureq",
 ]
@@ -10099,6 +10103,7 @@ dependencies = [
  "github",
  "gpui-kit",
  "image",
+ "pulldown-cmark",
  "render",
  "serde",
  "serde-saphyr",

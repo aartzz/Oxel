@@ -460,9 +460,11 @@ impl ThreadPage {
     }
 
     pub(super) fn finish_line_comment(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Writing { on: Target::Lines(lines), editor }) = &self.writing else { return };
+        let Some(Writing { on: on @ Target::Lines(lines), editor, .. }) = &self.writing else { return };
         let body = editor.read(cx).value(cx).trim().to_string();
+        let on = *on;
         let Some(comment) = self.line_comment(*lines, body).filter(|c| !c.body.is_empty()) else { return };
+        self.forget_writing(on, cx);
         self.writing = None;
         self.focus.clone().focus(window, cx);
         if now {

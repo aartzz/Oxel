@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, Octicon, color, emblem, octicon};
-use views::{ProfileTab, Route, hub, picture};
+use views::{GistTab, ProfileTab, Route, hub, picture};
 
 const WIDTH: f32 = 320.;
 const REPOS: usize = 12;
@@ -82,6 +82,7 @@ impl Render for SideMenu {
             (Octicon::Inbox, "Inbox", Route::Inbox),
             (Octicon::Search, "Search code", Route::CodeSearch { repo: None, query: String::new() }),
             (Octicon::Agent, "Agents", Route::Agents { repo: None }),
+            (Octicon::CodeSquare, "Gists", Route::Gists { login: String::new(), tab: GistTab::All }),
             (Octicon::DeviceDesktop, "Local repositories", Route::Clones),
         ];
         let unread = self.unread;

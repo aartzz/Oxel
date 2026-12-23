@@ -128,7 +128,7 @@ pub(crate) fn fonts() -> Arc<resvg::usvg::fontdb::Database> {
 }
 
 /// Turns an SVG into a PNG. GPUI can draw SVG too, but loads every font on the Mac for it.
-fn draw(svg: &[u8]) -> Option<Vec<u8>> {
+pub fn draw(svg: &[u8]) -> Option<Vec<u8>> {
     use resvg::{tiny_skia, usvg};
     let options = usvg::Options {
         fontdb: fonts(),

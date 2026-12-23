@@ -1,8 +1,15 @@
 //! Copilot's agent: the list of its tasks with a field to start one, and a task with its log.
 
+mod automation;
+mod automations;
+mod form;
 mod list;
 mod log;
+mod space;
+mod space_form;
+mod spaces;
 mod task;
+mod triggers;
 
 use std::time::Duration;
 
@@ -16,7 +23,11 @@ use crate::{
     bits::{hstack, leads_to},
 };
 
+pub use automation::AutomationPage;
+pub use automations::{AutomationsPage, NewAutomationPage};
 pub use list::AgentsPage;
+pub use space::SpacePage;
+pub use spaces::{NewSpacePage, SpacesPage};
 pub use task::TaskPage;
 
 gpui_kit::actions!(agents, [Next, Previous, OpenTask, Start, Leave, Refresh]);
@@ -36,6 +47,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Leave, page),
     ]);
 }
+
+/// The models GitHub documents for tasks.
+const MODELS: [&str; 7] = [
+    "claude-sonnet-4.6",
+    "claude-opus-4.6",
+    "claude-sonnet-4.5",
+    "claude-opus-4.5",
+    "gpt-5.4",
+    "gpt-5.3-codex",
+    "gpt-5.2-codex",
+];
 
 /// The states GitHub documents, as someone would say them.
 const STATES: [(&str, &str); 8] = [

@@ -350,20 +350,6 @@ impl TaskPage {
             .into_any_element()
     }
 
-    /// Text that somebody else wrote. Nothing in it leads anywhere.
-    fn text(id: ElementId, order: u64, text: &str) -> RichText {
-        let shared: SharedString = text.to_string().into();
-        RichText {
-            id,
-            order,
-            text: shared.clone(),
-            styled: StyledText::new(shared),
-            code: vec![],
-            links: Rc::new([]),
-            on_link: Rc::new(|_, _, _, _| {}),
-        }
-    }
-
     fn session(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let Some(session) = self.sessions().get(index) else { return div().into_any_element() };
@@ -406,7 +392,7 @@ impl TaskPage {
             div().text_color(color(p.fg_muted)).child("No description.").into_any_element()
         } else {
             let order = (index as u64 + 1) << 8;
-            Self::text(("prompt", index).into(), order, session.prompt.trim()).into_any_element()
+            text(("prompt", index).into(), order, session.prompt.trim()).into_any_element()
         };
         vstack(0.)
             .my(px(8.))
@@ -470,7 +456,7 @@ impl TaskPage {
         let order = (index as u64 + 1) << 24;
         match &self.parts[index] {
             Part::Text(text) => {
-                div().py(px(6.)).child(Self::text(("said", index).into(), order, text)).into_any_element()
+                div().py(px(6.)).child(self::text(("said", index).into(), order, text)).into_any_element()
             }
             Part::Code { text, .. } => {
                 // Pieces of the same output look like one.
@@ -489,7 +475,7 @@ impl TaskPage {
                     .font_family(cx.look().code_font.clone())
                     .text_size(px(12.))
                     .line_height(px(18.))
-                    .child(Self::text(("printed", index).into(), order, text))
+                    .child(self::text(("printed", index).into(), order, text))
                     .into_any_element()
             }
             Part::Step(title) => {
@@ -564,6 +550,20 @@ impl TaskPage {
             Row::End => self.end(cx),
         };
         page_row(window, inner).into_any_element()
+    }
+}
+
+/// Text that somebody else wrote. Nothing in it leads anywhere.
+pub fn text(id: ElementId, order: u64, text: &str) -> RichText {
+    let shared: SharedString = text.to_string().into();
+    RichText {
+        id,
+        order,
+        text: shared.clone(),
+        styled: StyledText::new(shared),
+        code: vec![],
+        links: Rc::new([]),
+        on_link: Rc::new(|_, _, _, _| {}),
     }
 }
 

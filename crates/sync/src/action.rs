@@ -24,11 +24,14 @@ use crate::{
     attachments::{Attachment, SCHEME, attachments},
     commit::Commit,
     editing,
+    gists::GistChange,
     patch::Pages,
     profile,
     projects::ProjectChange,
+    releases::ReleaseChange,
     repos,
     repos::{NewFork, NewRepo},
+    spaces::{self, SpaceChange},
     tasks::Tick,
     wants,
 };
@@ -74,6 +77,14 @@ pub enum Action {
     Agent {
         repo: String,
         change: AgentChange,
+    },
+    /// Something in Copilot's spaces.
+    Space {
+        owner: spaces::Owner,
+        change: SpaceChange,
+    },
+    Gist {
+        change: GistChange,
     },
     /// Something in GitHub Projects (v2).
     Project {
@@ -122,6 +133,10 @@ pub enum Action {
         repo: String,
         upstream: String,
         branch: String,
+    },
+    Release {
+        repo: String,
+        change: ReleaseChange,
     },
 }
 
@@ -829,6 +844,9 @@ impl Action {
         match self {
             Self::Edit { repo, number, edit } => edit.apply(pages, repo, *number),
             Self::Run { repo, change } => change.apply(pages, repo),
+            Self::Agent { repo, change: AgentChange::Automation(change) } => change.apply(pages, repo),
+            Self::Space { owner, change } => change.apply(pages, owner),
+            Self::Gist { change } => change.apply(pages),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
@@ -858,6 +876,7 @@ impl Action {
             Self::CreateRepo(new) => new.apply(pages),
             Self::Fork(new) => new.apply(pages),
             Self::SyncFork { repo, upstream, branch } => repos::show_synced(pages, repo, upstream, branch),
+            Self::Release { repo, change } => change.apply(pages, repo),
             Self::MarkRead { .. }
             | Self::MarkDone { .. }
             | Self::Unsubscribe { .. }
@@ -875,6 +894,8 @@ impl Action {
             | Self::Edit { .. }
             | Self::Run { .. }
             | Self::Agent { .. }
+            | Self::Space { .. }
+            | Self::Gist { .. }
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
@@ -884,7 +905,8 @@ impl Action {
             | Self::Commit(_)
             | Self::CreateRepo(_)
             | Self::Fork(_)
-            | Self::SyncFork { .. } => Ok(()),
+            | Self::SyncFork { .. }
+            | Self::Release { .. } => Ok(()),
         }
     }
 
@@ -903,6 +925,9 @@ impl Action {
             }
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
+            Self::Agent { repo, change: AgentChange::Automation(change) } => change.send(repo, client).map(|()| None),
+            Self::Space { owner, change } => change.send(owner, client).map(|()| None),
+            Self::Gist { change } => change.send(client),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
@@ -927,6 +952,7 @@ impl Action {
             Self::CreateRepo(new) => new.send(client),
             Self::Fork(new) => new.send(client),
             Self::SyncFork { repo, branch, .. } => repos::sync_fork(client, repo, branch).map(|()| None),
+            Self::Release { repo, change } => change.send(repo, client),
             Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind } => {
                 let mut payload = json!({ "title": title, "body": body });
                 if !labels.is_empty() {
@@ -998,6 +1024,9 @@ impl Action {
         match self {
             Self::Edit { repo, number, edit } => edit.touches(repo, *number),
             Self::Run { repo, change } => change.touches(repo),
+            Self::Agent { repo, change: AgentChange::Automation(change) } => change.touches(repo),
+            Self::Space { owner, change } => change.touches(owner),
+            Self::Gist { change } => change.touches(),
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
@@ -1005,6 +1034,7 @@ impl Action {
             Self::CreateRepo(_) => vec![profile::my_repos()],
             Self::Fork(new) => vec![profile::my_repos(), repos::my_forks(), profile::repo_head(&new.from)],
             Self::SyncFork { repo, upstream, branch } => repos::touched_by_sync(repo, upstream, branch),
+            Self::Release { repo, change } => change.touches(repo),
             _ => vec![],
         }
     }
@@ -1019,6 +1049,7 @@ impl Action {
     /// Whether this hands something to Copilot.
     fn is_for_copilot(&self) -> bool {
         match self {
+            Self::Agent { change: AgentChange::Automation(_), .. } => false,
             Self::Agent { .. } | Self::Edit { edit: Edit::AskCopilot { .. }, .. } => true,
             Self::Edit { edit: Edit::Assignees { add, .. }, .. } => add.iter().any(|login| agents::is_copilot(login)),
             _ => false,
@@ -1053,6 +1084,18 @@ impl Action {
         if let Self::Project { change, .. } = self {
             return change.repeatable();
         }
+        if let Self::Agent { change: AgentChange::Automation(change), .. } = self {
+            return change.repeatable();
+        }
+        if let Self::Release { change, .. } = self {
+            return change.repeatable();
+        }
+        if let Self::Space { change, .. } = self {
+            return change.repeatable();
+        }
+        if let Self::Gist { change } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1074,6 +1117,15 @@ impl Action {
     /// "Not found" means there is nothing left to do.
     fn fine_if_gone(&self) -> bool {
         if let Self::Project { change, .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Agent { change: AgentChange::Automation(change), .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Release { change, .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Gist { change } = self {
             return change.fine_if_gone();
         }
         matches!(
@@ -1101,7 +1153,8 @@ impl Engine {
     }
 
     /// Queues a change and returns its outbox entry id, so the caller can watch for `created:<id>`.
-    pub fn create(&self, account: u64, action: Action) -> store::Result<u64> {
+    pub fn create(&self, account: u64, mut action: Action) -> store::Result<u64> {
+        self.inner.mind_uploads(account, &mut action);
         self.inner.queue(account, &action)
     }
 
@@ -1136,7 +1189,7 @@ impl Engine {
 }
 
 impl Inner {
-    fn queue(&self, account: u64, action: &Action) -> store::Result<u64> {
+    pub(crate) fn queue(&self, account: u64, action: &Action) -> store::Result<u64> {
         let id = {
             let _still = self.hold_pages();
             action.apply(account, &self.store)?;
@@ -1278,6 +1331,7 @@ impl Inner {
                                 Some(&json!({ "reviewers": reviewers })),
                             );
                         }
+                        self.send_files_of(account, &action, &created);
                         let _ = self.store.set_setting(&format!("created:{id}"), &created);
                         let _ = self.store.unqueue(account, id);
                         return PAUSE;
@@ -1315,6 +1369,7 @@ impl Inner {
                     let _ = self.queue(account, &Action::edit(&created.repo, created.number, edit));
                 }
             }
+            self.send_files_of(account, action, &created);
             let _ = self.store.set_setting(&format!("created:{id}"), &created);
         }
         // Fetch the new state before forgetting the change, or it would flicker.
@@ -1394,9 +1449,11 @@ impl Inner {
                 }
                 Some(Created { number: found.number, repo: repo.clone(), is_pr: true })
             }
+            Action::Gist { change } => change.recover(client, &login, since),
             Action::Commit(commit) => commit.recover(client, since),
             Action::CreateRepo(new) => new.recover(client, since),
             Action::Fork(new) => new.recover(client, since),
+            Action::Release { repo, change } => change.recover(repo, client, since),
             _ => None,
         }
     }

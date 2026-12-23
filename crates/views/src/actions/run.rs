@@ -592,7 +592,7 @@ impl RunPage {
                     .child(
                         icon_button("run-web", Octicon::LinkExternal, "Open in browser", p)
                             .tooltip(|w, cx| Tooltip::new("Open in browser").build(w, cx))
-                            .on_click(move |_, _, cx| cx.open_url(&web)),
+                            .on_click(move |_, _, cx| crate::leave(&web, crate::Gap::SamePage, cx)),
                     ),
             )
     }

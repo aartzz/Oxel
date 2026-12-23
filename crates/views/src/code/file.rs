@@ -17,7 +17,11 @@ use ui::{
     Scrollbar, Small, TextBetween, Tooltip, color, keep_selection, menu_item, octicon,
 };
 
-use super::{FindInFile, Leave, format_bytes, max_age_for, state_box};
+use super::{
+    FindInFile, Leave, format_bytes,
+    kinds::{KindView, has_kind},
+    max_age_for, state_box,
+};
 use crate::{
     Route,
     bits::{folder_tint, gutter, hstack, icon_button, row_height, vstack},
@@ -41,9 +45,24 @@ pub fn is_markdown(path: &str) -> bool {
     matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx")
 }
 
+/// Whether GitHub turns this file into HTML.
+fn is_rendered(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let others = ["adoc", "asciidoc", "creole", "mediawiki", "org", "pod", "rdoc", "rst", "textile", "wiki"];
+    is_markdown(path) || others.contains(&&*ext)
+}
+
+/// Whether a file has another form than its text.
+fn has_preview(path: &str) -> bool {
+    is_rendered(path) || has_kind(path)
+}
+
 pub fn is_image(path: &str) -> bool {
     let ext = path.rsplit('.').next().unwrap_or("");
-    matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp")
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp" | "tif" | "tiff"
+    )
 }
 
 pub fn is_binary_ext(path: &str) -> bool {
@@ -56,6 +75,10 @@ pub fn is_binary_ext(path: &str) -> bool {
             | "xz"
             | "7z"
             | "pdf"
+            | "avif"
+            | "heic"
+            | "jar"
+            | "whl"
             | "wasm"
             | "exe"
             | "dll"
@@ -155,6 +178,8 @@ pub struct FileView {
     /// Markdown as GitHub draws it.
     preview: Entity<Document>,
     preview_mode: bool,
+    /// Tables, notebooks, and files without text.
+    kind: Option<KindView>,
     too_large: bool,
     binary: bool,
     /// Selected 1-based line range `(start, end)`.
@@ -208,7 +233,7 @@ impl FileView {
         let mut expanded_dirs = HashSet::new();
         expand_ancestors(&path, &mut expanded_dirs);
         let sidebar_nodes = tree_data.as_ref().map(|t| build_sidebar_tree(t, &expanded_dirs)).unwrap_or_default();
-        let preview_mode = is_markdown(&path) && lines.is_none();
+        let preview_mode = has_preview(&path) && lines.is_none();
 
         let mut this = Self {
             account,
@@ -226,6 +251,7 @@ impl FileView {
             meta: None,
             preview: cx.new(|_| Document::new(account)),
             preview_mode,
+            kind: None,
             too_large: false,
             binary: false,
             selection: lines,
@@ -268,7 +294,8 @@ impl FileView {
             self.highlighting = false;
             self.meta = None;
             self.preview = cx.new(|_| Document::new(self.account));
-            self.preview_mode = is_markdown(&self.path);
+            self.preview_mode = has_preview(&self.path);
+            self.kind = None;
             self.too_large = false;
             self.binary = false;
             self.selection = None;
@@ -290,6 +317,9 @@ impl FileView {
     }
 
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind.as_ref().is_some_and(|kind| self.preview_mode && kind.search(window, cx)) {
+            return;
+        }
         self.find_open = true;
         self.find_input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -338,20 +368,37 @@ impl FileView {
             return;
         }
         if is_binary_ext(&self.path) {
-            self.binary = true;
+            self.want_bytes(max_age, cx);
             return;
         }
         self.want(wants::blob_raw(&self.repo, &self.rev, &self.path), max_age, cx);
-        if is_markdown(&self.path) {
+        if is_rendered(&self.path) {
             self.want(wants::blob_html(&self.repo, &self.rev, &self.path), max_age, cx);
         }
     }
 
+    /// A file without text comes with GitHub's `contents`, up to 1 MB.
+    fn want_bytes(&mut self, max_age: u64, cx: &App) {
+        self.binary = true;
+        self.want(wants::contents(&self.repo, &self.rev, &self.path), max_age, cx);
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         let store = hub(cx).read(cx).store.clone();
-        if is_image(&self.path) {
+        if self.binary || is_image(&self.path) || is_binary_ext(&self.path) {
             let key = wants::contents(&self.repo, &self.rev, &self.path).key();
-            self.meta = store.page_as::<ContentEntry>(self.account, &key).ok().flatten();
+            if let Ok(Some(saved)) = store.page(self.account, &key) {
+                let meta: Option<ContentEntry> = serde_json::from_str(&saved.body).ok();
+                let same = self.meta.as_ref().is_some_and(|old| meta.as_ref().is_some_and(|new| new.sha == old.sha));
+                if self.kind.is_none() || !same {
+                    self.meta = meta;
+                    self.kind = Some(if is_image(&self.path) {
+                        KindView::of_picture(self.account, &self.path, saved.body, cx)
+                    } else {
+                        KindView::of_bytes(&self.path, saved.body, cx)
+                    });
+                }
+            }
             cx.notify();
             return;
         }
@@ -360,7 +407,9 @@ impl FileView {
             if saved.body.len() > wants::MAX_BLOB_BYTES {
                 self.too_large = true;
             } else if saved.body.as_bytes().contains(&0) {
-                self.binary = true;
+                self.want_bytes(max_age_for(&self.rev), cx);
+                self.reload(cx);
+                return;
             } else {
                 let same = self.raw.as_ref().is_some_and(|r| **r == saved.body);
                 if !same {
@@ -375,6 +424,8 @@ impl FileView {
                         let last = self.lines.len().saturating_sub(1);
                         self.scroll.scroll_to_item((from - 1).min(last), ScrollStrategy::Center);
                     }
+                    let raw = self.raw.clone().unwrap_or_default();
+                    self.kind = KindView::of_text(self.account, &self.repo, &self.path, &raw, cx);
                     self.colors = None;
                     self.highlighting = false;
                     self.update_find(cx);
@@ -382,7 +433,7 @@ impl FileView {
                 }
             }
         }
-        if is_markdown(&self.path) {
+        if is_rendered(&self.path) {
             let html_key = wants::blob_html(&self.repo, &self.rev, &self.path).key();
             if let Ok(Some(saved)) = store.page(self.account, &html_key) {
                 self.preview.update(cx, |preview, cx| preview.set_html(&saved.body, cx));
@@ -472,21 +523,21 @@ impl FileView {
         cx.notify();
     }
 
+    fn selected_lines(&self) -> Option<String> {
+        let (start, end) = self.selection?;
+        let lines = self.raw.as_ref()?.lines().skip(start.saturating_sub(1));
+        Some(lines.take(end.saturating_sub(start) + 1).collect::<Vec<_>>().join("\n"))
+    }
+
     fn copy_selected_lines(&self, cx: &mut App) {
-        let Some((start, end)) = self.selection else { return };
-        let Some(raw) = &self.raw else { return };
-        let text: String = raw
-            .lines()
-            .skip(start.saturating_sub(1))
-            .take(end.saturating_sub(start) + 1)
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if let Some(text) = self.selected_lines() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let md = is_markdown(&self.path);
+        let md = has_preview(&self.path);
         let line_count = self.lines.len();
         let bytes = self.raw.as_ref().map(|r| r.len() as u64).or_else(|| self.meta.as_ref().map(|m| m.size));
         let lines = if line_count == 1 { "line" } else { "lines" };
@@ -578,7 +629,14 @@ impl FileView {
                                 .ghost()
                                 .label("Copy lines")
                                 .on_click(cx.listener(|this, _, _, cx| this.copy_selected_lines(cx))),
-                        ),
+                        )
+                        .child(Button::new("gist-lines").small().ghost().label("Create gist").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(text) = this.selected_lines() {
+                                    crate::gists::new_gist_with(this.account, &this.path, text, cx);
+                                }
+                            },
+                        ))),
                 )
             })
             .when(raw_copy.is_some(), |d| {
@@ -637,7 +695,7 @@ impl FileView {
             .child(
                 icon_button("open-web", Octicon::LinkExternal, "Open in browser", p)
                     .tooltip(|w, cx| Tooltip::new("Open in browser").build(w, cx))
-                    .on_click(move |_, _, cx| cx.open_url(&web_url)),
+                    .on_click(move |_, _, cx| crate::leave(&web_url, crate::Gap::SamePage, cx)),
             )
     }
 
@@ -904,51 +962,11 @@ impl FileView {
                 .p(px(32.))
                 .child(octicon(Octicon::FileBinary, p.fg_muted).size(px(28.)))
                 .child(div().text_color(color(p.fg_muted)).child("This file is larger than 1 MB and isn't shown here."))
-                .child(
-                    Button::new("open-large")
-                        .label("Open in browser")
-                        .icon(Octicon::LinkExternal)
-                        .on_click(move |_, _, cx| cx.open_url(&web_url)),
-                )
+                .child(crate::outside("open-large", "Open in browser", crate::Gap::FileType, web_url))
                 .into_any_element();
         }
-        if self.binary {
-            return vstack(12.)
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .p(px(32.))
-                .child(octicon(Octicon::FileBinary, p.fg_muted).size(px(28.)))
-                .child(div().text_color(color(p.fg_muted)).child("Binary file not shown."))
-                .child(
-                    Button::new("open-binary")
-                        .label("Open in browser")
-                        .icon(Octicon::LinkExternal)
-                        .on_click(move |_, _, cx| cx.open_url(&web_url)),
-                )
-                .into_any_element();
-        }
-        if is_image(&self.path) {
-            let download = self.meta.as_ref().and_then(|m| m.download_url.clone());
-            let picture = download.as_deref().and_then(|u| hub(cx).read(cx).engine.image(self.account, u));
-            return vstack(12.)
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .p(px(24.))
-                .map(|d| match picture {
-                    Some(pic) => d.child(img(pic.file).max_w(px(800.)).max_h(px(600.)).object_fit(ObjectFit::Contain)),
-                    None => d
-                        .child(octicon(Octicon::FileMedia, p.fg_muted).size(px(28.)))
-                        .child(div().text_color(color(p.fg_muted)).child("Image preview unavailable."))
-                        .child(
-                            Button::new("open-image")
-                                .label("Open in browser")
-                                .icon(Octicon::LinkExternal)
-                                .on_click(move |_, _, cx| cx.open_url(&web_url)),
-                        ),
-                })
-                .into_any_element();
+        if let Some(kind) = self.kind.as_ref().filter(|_| self.preview_mode || self.binary || is_image(&self.path)) {
+            return div().flex_1().min_h_0().child(kind.element()).into_any_element();
         }
         if self.preview_mode && !self.preview.read(cx).is_empty() {
             return div().flex_1().min_h_0().child(self.preview.clone()).into_any_element();
@@ -956,7 +974,11 @@ impl FileView {
         if self.raw.is_some() {
             return self.code_body(cx);
         }
-        let key = wants::blob_raw(&self.repo, &self.rev, &self.path).key();
+        let key = if self.binary || is_image(&self.path) {
+            wants::contents(&self.repo, &self.rev, &self.path).key()
+        } else {
+            wants::blob_raw(&self.repo, &self.rev, &self.path).key()
+        };
         let state = hub(cx).read(cx).engine.page_state(self.account, &key);
         let view = cx.weak_entity();
         state_box(

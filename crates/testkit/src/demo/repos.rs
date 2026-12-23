@@ -201,7 +201,9 @@ pub fn handle(st: &mut DemoState, method: &str, segs: &[&str], body: &str) -> Op
                 return Some((409, json!({ "message": "There are merge conflicts" })));
             }
             let repo = format!("{owner}/{name}");
-            let (_, _, behind) = st.new_repos.apart.iter_mut().find(|(r, ..)| *r == repo)?;
+            let (_, ahead, behind) = st.new_repos.apart.iter_mut().find(|(r, ..)| *r == repo)?;
+            // The merge is a commit of its own, unless the fork had none.
+            *ahead += u64::from(*ahead > 0 && *behind > 0);
             *behind = 0;
             Some((200, json!({ "merge_type": "merge", "base_branch": "acme:main", "message": "Successfully fetched" })))
         }

@@ -11,38 +11,34 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Merging** | Merge, squash, rebase, auto-merge, merge queue, deleting and restoring the branch |
 | **Issues** | Lists, creating from templates, comments, pictures and videos pasted or dropped into them, reactions, labels, assignees, milestones, types, sub-issues, closing with a reason, locking, pinning |
 | **In comments and READMEs** | Task lists to tick and reorder (in comments), math, the usual Mermaid diagrams, maps, 3D models, videos, color dots, pictures opened large |
-| **Projects** | Lists, table, board and roadmap views, editing fields, dragging cards, adding items, drafts, archiving items |
+| **Projects** | Lists, table, board and roadmap views, creating and changing views and fields, local view settings, editing fields, dragging cards, table rows, columns and roadmap bars, adding items, drafts, archiving items |
+| **Writing** | Preview (GitHub Markdown with local fallback), saved replies, slash commands, continuing lists and quotes, pasting links on words and spreadsheet cells as tables, drafts that survive closing the app |
+| **Gists** | Lists (mine, starred, public), searching loaded gists, viewing with Code, Revisions and Forks tabs, writing, editing, starring, forking, commenting, deleting, cloning, embed code, creating from selected file lines, job logs or the clipboard |
 | **Actions** | Runs, jobs, logs, also step by step while a job runs, starting a workflow by hand, re-running, cancelling, approving deployments, switching workflows on or off, deleting artifacts |
 | **Repositories** | Creating, from a template too, forking, syncing a fork, importing, publishing a local folder |
-| **Code** | Repository page, files, README, highlighting, blame, history, commits, branches, tags, releases (reading), compare, code search |
+| **Code** | Repository page, files, README, highlighting, CSV and TSV tables, Jupyter notebooks, rendered AsciiDoc/reStructuredText/Org, images with zoom and backgrounds, zip and tar listings, hex view of binary files, blame, history, commits, branches, tags (creating and deleting), compare, code search |
+| **Releases** | Reading, writing, editing, publishing, deleting, generating notes, uploading and downloading files with checksum verification, verifying with `gh`, comparing releases, reactions |
 | **Changing files** | Writing, uploading, moving and deleting files without a clone, on a branch, with a pull request or in a fork |
-| **Copilot's agent** | Giving it a task or an issue, asking it for a review, following its log, letting it fix a pull request, opening it in the terminal |
+| **Copilot's agent** | Giving it a task or an issue, asking it for a review, following its log, letting it fix a pull request, opening it in the terminal, automations that start it by themselves, spaces |
 | **People** | Profiles with the contribution graph, repositories, stars, followers, an organization's people, following, starring, watching |
 | **Git client** | Cloning, finding clones, staging by file, hunk or line, commit, amend, stash, branches, tags, worktrees, fetch, pull, push, history graph, merge, conflicts, cherry-pick, revert, interactive rebase, undo, checking out a pull request |
 | **Organizations** | Opening the ones that block Oxel, through your `gh` login |
-| **The app** | Several accounts, tabs that survive a restart, command palette, global shortcut, all 14 GitHub themes and 20 others, accent color, settings file that reloads by itself |
+| **The app** | Several accounts, tabs that survive a restart, command palette, global shortcut, all 14 GitHub themes and 20 others, accent color, settings file that reloads by itself, local count of what opens in the browser |
 
 ## 🚧 Coming later
-
-### Being worked on now
-
-| Area | What's coming |
-|---|---|
-| **Copilot's agent** | Automations and spaces |
-| **Releases** | Writing and publishing, uploading and downloading files |
 
 ### Planned
 
 | Area | What's coming |
 |---|---|
-| **Writing** | Preview, saved replies, slash commands, more kinds of Mermaid diagrams, links to footnotes |
+| **Writing** | More kinds of Mermaid diagrams, links to footnotes, drafts page, side-by-side preview, external editor, spelling |
 | **Pull requests** | Stacks, a review shared with github.com, code owners, hiding whitespace, image and rich diffs, very large pull requests, live updates |
 | **Issues** | Blocked by and blocking, duplicates, linked branches, issue fields, transferring, deleting, changing many at once, pages for labels and milestones |
 | **Comments** | Hiding, pinning, edit history, blocking people |
-| **Projects** | Creating and copying projects, changing views and fields, status updates, projects in the sidebar of issues and pull requests |
+| **Projects** | Creating and copying projects, project settings, status updates, archive page, workflows, charts, projects in the sidebar of issues and pull requests |
 | **Discussions** | Reading, writing, answers, voting in polls |
-| **Gists and wikis** | Reading, writing and history |
-| **Code** | Jump to definition, instant search in clones, more file types such as PDF, CSV and notebooks, commit comments, activity, deployments |
+| **Wikis** | Reading, writing and history |
+| **Code** | Jump to definition, instant search in clones, more file types such as PDF, SQLite, fonts, video, audio, 3D models and Quick Look, commit comments, activity, deployments |
 | **Actions** | Graph of a run, caches, downloading artifacts, editing workflows, attestations |
 | **Search** | One search for repositories, people, commits, topics and discussions |
 | **Home** | Activity feed, Explore, topics, new and popular repositories |

@@ -3,6 +3,7 @@
 pub mod demo;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -48,6 +49,9 @@ struct State {
     assets: Vec<(String, Vec<u8>)>,
     /// Files that were there from the start. Uploads are counted without them.
     fixtures: Vec<(String, Vec<u8>)>,
+    /// Files of releases.
+    stash: Vec<Vec<u8>>,
+    on_upload: Option<Arc<dyn Fn() + Send + Sync>>,
     recorded: Vec<Recorded>,
 }
 
@@ -114,6 +118,10 @@ impl FakeGitHub {
         F: Fn(&Recorded) -> Option<(u16, Value)> + Send + Sync + 'static,
     {
         self.state.lock().unwrap().on_any = Some(Arc::new(f));
+    }
+    /// Runs when all of a release's file has arrived, before the answer.
+    pub fn on_upload(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.state.lock().unwrap().on_upload = Some(Arc::new(f));
     }
     pub fn set(&self, path: &str, body: Value) {
         self.set_with_headers(path, body, &[]);
@@ -242,7 +250,17 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
 
 fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let request = read_request(&stream);
+    let mut request = read_request(&stream);
+    if let Some(at) = request.as_ref().and_then(|r| r.path.strip_prefix("/stash/")) {
+        return send_file(&mut stream, at, state);
+    }
+    if let Some(request) = request.as_mut().filter(|r| r.path.starts_with("/uploads/")) {
+        keep_file(request, state);
+        let hook = state.lock().unwrap().on_upload.clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
     if let Some((status, headers, bytes)) = request.as_ref().and_then(|r| asset(r, state)) {
         let mut head = format!("HTTP/1.1 {status} \r\nConnection: close\r\nContent-Length: {}\r\n", bytes.len());
         for (name, value) in headers {
@@ -267,6 +285,32 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         head += &format!("{name}: {value}\r\n");
     }
     let _ = stream.write_all(format!("{head}\r\n{body}").as_bytes());
+}
+
+/// Keeps a release's file. Whoever answers only sees its size, its checksum and where it is.
+fn keep_file(request: &mut Request, state: &Mutex<State>) {
+    let sum: String = Sha256::digest(&request.body).iter().map(|b| format!("{b:02x}")).collect();
+    let mut st = state.lock().unwrap();
+    let about = json!({ "size": request.body.len(), "sha256": sum, "stash": st.stash.len() });
+    st.stash.push(std::mem::replace(&mut request.body, about.to_string().into_bytes()));
+}
+
+/// GitHub keeps files on other servers and links there: anyone can load them. `made/500` is a file
+/// of 500 bytes nobody put there. It comes slowly enough to see.
+fn send_file(stream: &mut TcpStream, at: &str, state: &Mutex<State>) {
+    let made = at.strip_prefix("made/").and_then(|size| size.parse().ok());
+    let kept = at.parse::<usize>().ok().and_then(|i| state.lock().unwrap().stash.get(i).cloned());
+    let Some(bytes) = made.map(|size| vec![b'x'; size]).or(kept) else { return };
+    let head = format!("HTTP/1.1 200 \r\nConnection: close\r\nContent-Length: {}\r\n\r\n", bytes.len());
+    let _ = stream.write_all(head.as_bytes());
+    for piece in bytes.chunks(100_000) {
+        if stream.write_all(piece).is_err() {
+            return;
+        }
+        if made.is_some() {
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
 }
 
 /// `fake_gh.sh` puts a file here and gets its address. Anyone can load it from there.
@@ -353,6 +397,7 @@ fn answer(request: Request, state: &Mutex<State>) -> Reply {
         Some((200, Value::String(raw))) if path == "/markdown" => (200, Vec::new(), raw),
         Some((200, val)) if method == "GET" => etag_reply(val.to_string(), Vec::new(), inm.as_deref()),
         Some((204, _)) => (204, Vec::new(), String::new()),
+        Some((302, Value::String(to))) => (302, to_hdrs(&[("Location", &to)]), String::new()),
         Some((status, val)) => reply(status, val),
         None => route(&mut st, &method, &path, inm.as_deref(), auth.as_deref(), &body),
     };

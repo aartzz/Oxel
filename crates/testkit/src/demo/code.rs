@@ -75,7 +75,7 @@ pub struct DemoCode {
     pub commits: Vec<Value>,
     pub commit_details: BTreeMap<String, Value>,
     pub branches: HashMap<String, Vec<DemoBranch>>,
-    pub tags: Vec<(&'static str, &'static str)>,
+    pub tags: Vec<(String, String)>,
     pub releases: Vec<Value>,
 }
 
@@ -114,6 +114,7 @@ pub fn is_commit(code: &DemoCode, sha: &str) -> bool {
 
 pub fn build_code() -> DemoCode {
     let mut files = BTreeMap::new();
+    super::samples::add(&mut files);
     files.insert(".github/workflows/ci.yml".into(), super::actions::CI.into());
     files.insert(".github/workflows/release.yml".into(), super::actions::RELEASE.into());
 
@@ -372,8 +373,23 @@ pub fn build_code() -> DemoCode {
             "html_url": "https://github.com/acme/rocket/releases/tag/v1.5.0-rc.1",
             "author": ada,
             "assets": [
-                {"id": 3, "name": "acme-rocket-1.5.0-rc.1-arm64.tar.gz", "size": 4_910_000, "download_count": 19, "browser_download_url": "https://github.com/acme/rocket/releases/download/v1.5.0-rc.1/acme-rocket-1.5.0-rc.1-arm64.tar.gz", "content_type": "application/gzip"}
+                {"id": 3, "name": "acme-rocket-1.5.0-rc.1-arm64.tar.gz", "size": 4_910_000, "download_count": 19, "browser_download_url": "https://github.com/acme/rocket/releases/download/v1.5.0-rc.1/acme-rocket-1.5.0-rc.1-arm64.tar.gz", "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "content_type": "application/gzip"}
             ]
+        }),
+        json!({
+            "id": 9003,
+            "tag_name": "v1.3.0",
+            "name": "v1.3.0",
+            "body": "First flight.",
+            "body_html": "<p>First flight.</p>",
+            "draft": false,
+            "prerelease": false,
+            "immutable": true,
+            "created_at": days_ago(30),
+            "published_at": days_ago(30),
+            "html_url": "https://github.com/acme/rocket/releases/tag/v1.3.0",
+            "author": mona,
+            "assets": []
         }),
     ];
 
@@ -485,7 +501,9 @@ pub fn build_code() -> DemoCode {
         commits: vec![c1, c2, c3],
         commit_details,
         branches,
-        tags: vec![("v1.5.0-rc.1", SHA_HEAD), ("v1.4.0", SHA_PREV), ("v1.3.0", SHA_OLD)],
+        tags: [("v1.5.0-rc.1", SHA_HEAD), ("v1.4.0", SHA_PREV), ("v1.3.0", SHA_OLD)]
+            .map(|(name, sha)| (name.into(), sha.into()))
+            .into(),
         releases,
     }
 }
@@ -555,7 +573,7 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                     "mode": if super::files::PROGRAMS.contains(&&**path) { "100755" } else { "100644" },
                     "type": "blob",
                     "sha": SHA_HEAD,
-                    "size": content.len(),
+                    "size": super::samples::bytes(path).map_or(content.len(), <[u8]>::len),
                 }));
             }
             for dir in dirs {
@@ -570,6 +588,18 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
         }
         ["repos", "acme", "rocket", "contents", rest @ ..] => {
             let path = rest.iter().map(|s| super::pct_decode_lossy(s)).collect::<Vec<_>>().join("/");
+            if let Some(bytes) = super::samples::bytes(&path) {
+                if want_raw {
+                    return Some((200, Value::String(String::from_utf8_lossy(bytes).into_owned())));
+                }
+                return Some((
+                    200,
+                    json!({
+                        "name": path.rsplit('/').next(), "path": path, "sha": SHA_HEAD, "size": bytes.len(),
+                        "type": "file", "encoding": "base64", "content": BASE64_STANDARD.encode(bytes),
+                    }),
+                ));
+            }
             if let Some(body) = code.files.get(&path) {
                 if want_raw {
                     return Some((200, Value::String(body.clone())));
@@ -577,6 +607,8 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                 if want_html {
                     let html = if path == "docs/architecture.md" {
                         "<h1>Guidance Architecture</h1><p>Overview of control loops and update rates.</p><table><thead><tr><th>Subsystem</th><th>Rate</th><th>Owner</th></tr></thead><tbody><tr><td>Gimbal PID</td><td>200 Hz</td><td>mona-dev</td></tr><tr><td>Telemetry</td><td>50 Hz</td><td>ada</td></tr><tr><td>Propulsion</td><td>100 Hz</td><td>priya-ops</td></tr></tbody></table><div class=\"highlight highlight-source-rust\"><pre><span class=\"pl-k\">let</span> angle = clamp_angle(pid.step(<span class=\"pl-c1\">0.0</span>, pitch, <span class=\"pl-c1\">0.005</span>));</pre></div>".to_string()
+                    } else if path == "samples/checklist.rst" {
+                        super::samples::CHECKLIST_HTML.to_string()
                     } else {
                         format!("<pre>{}</pre>", super::escape_html(body))
                     };

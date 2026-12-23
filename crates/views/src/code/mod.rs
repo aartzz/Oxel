@@ -6,8 +6,9 @@ mod code_search;
 mod commit;
 mod commits;
 mod compare;
-mod file;
+pub(crate) mod file;
 mod fork_bar;
+mod kinds;
 mod refs;
 mod title;
 
@@ -44,9 +45,10 @@ pub use code_search::CodeSearchPage;
 pub use commit::CommitPage;
 pub use commits::CommitsPage;
 pub use compare::ComparePage;
-pub use refs::{BranchesPage, ReleasesPage, TagsPage};
+pub use refs::{BranchesPage, TagsPage};
 pub use title::page_heading;
-use title::{releases_or_tags, repo_title};
+pub(crate) use title::releases_or_tags;
+use title::repo_title;
 
 use file::FileView;
 pub use file::is_markdown;

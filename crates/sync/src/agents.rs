@@ -17,6 +17,7 @@ use store::Store;
 use crate::{
     Engine, Inner, Want,
     action::{Action, Edit, resolve_node_id},
+    automations::AutomationChange,
     gh::refusal,
     wants,
 };
@@ -146,6 +147,7 @@ pub enum AgentChange {
         #[serde(default)]
         model: Option<String>,
     },
+    Automation(AutomationChange),
 }
 
 /// Something a running log says.

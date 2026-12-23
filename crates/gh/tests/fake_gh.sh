@@ -133,6 +133,13 @@ case "$*" in
 esac
 
 case "$1 ${2:-}" in
+  "attestation verify")
+    # `gh attestation verify FILE -R REPO --format json`, about a file that is there.
+    [ -f "$3" ] || fail "no such file: $3"
+    printf '[{"verificationResult":{"signature":{"certificate":{"buildConfigURI":"%s","sourceRepositoryDigest":"abc123"}}}}]' \
+      "https://github.com/$5/.github/workflows/release.yml@refs/tags/v1.4.0"
+    exit
+    ;;
   "agent-task create") shift 2; agent_create "$@" ;;
   "agent-task view") shift 2; agent_log "$@" ;;
   "issue comment" | "issue create" | "issue edit" | "pr comment" | "pr create" | "pr edit") attach "$@" ;;

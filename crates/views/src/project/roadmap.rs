@@ -19,7 +19,7 @@ use super::{
         short_month, today_day, weekday,
     },
     model::{self, Cell, ItemKind, format_number},
-    ops::is_pending,
+    ops::{BarPart, bar_changes, can_move_bar, can_pull, is_pending, moved_bar},
 };
 use crate::{
     Route,
@@ -251,6 +251,18 @@ fn make_roadmap_item(
     }
 }
 
+/// A bar while it is held.
+pub(super) struct BarDrag {
+    pub item: String,
+    pub dates: (i64, i64),
+    pub part: BarPart,
+    pub from_x: Pixels,
+    /// Whole days so far.
+    pub by: i64,
+    /// Past the few points that a click may shake.
+    pub moved: bool,
+}
+
 #[derive(Clone, Copy)]
 struct TimelineCtx {
     width: f32,
@@ -384,6 +396,19 @@ impl ProjectPage {
             .min_h_0()
             .w_full()
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button.is_none() && this.bar_drag.is_some() {
+                    // It was let go outside of the window.
+                    this.drop_bar(cx);
+                }
+                if let Some(drag) = &mut this.bar_drag {
+                    let dx = f32::from(e.position.x - drag.from_x);
+                    let by = (dx / this.roadmap_zoom.px_per_day()).round() as i64;
+                    let moved = drag.moved || dx.abs() > 4.;
+                    if (by, moved) != (drag.by, drag.moved) {
+                        (drag.by, drag.moved) = (by, moved);
+                        cx.notify();
+                    }
+                }
                 if let Some((start_x, start_day)) = this.roadmap_drag {
                     let dx = f32::from(e.position.x - start_x) as f64;
                     let px_per_day = this.roadmap_zoom.px_per_day() as f64;
@@ -394,6 +419,7 @@ impl ProjectPage {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.drop_bar(cx);
                     if this.roadmap_drag.take().is_some() {
                         cx.notify();
                     }
@@ -402,6 +428,27 @@ impl ProjectPage {
             .child(head)
             .child(body)
             .into_any_element()
+    }
+
+    /// The fields the bars come from: start and target.
+    fn bar_fields(&self) -> (Option<&Field>, Option<&Field>) {
+        let (Layout::Roadmap(roadmap), Some(project)) = (&self.layout, &self.project) else { return (None, None) };
+        let find = |id: &Option<String>| id.as_deref().and_then(|id| project.fields.iter().find(|f| f.id == id));
+        (find(&roadmap.start_field), find(&roadmap.target_field))
+    }
+
+    fn hold_bar(&mut self, item: String, dates: (i64, i64), part: BarPart, from_x: Pixels) {
+        self.bar_drag = Some(BarDrag { item, dates, part, from_x, by: 0, moved: false });
+    }
+
+    fn drop_bar(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.bar_drag.take() else { return };
+        cx.notify();
+        let (start, target) = self.bar_fields();
+        let Some(item) = self.item_by_id(&drag.item) else { return };
+        for change in bar_changes(item, start, target, drag.dates, drag.part, drag.by) {
+            self.act(change, cx);
+        }
     }
 
     fn roadmap_head(&self, roadmap: &RoadmapData, tctx: TimelineCtx, cx: &mut Context<Self>) -> Div {
@@ -955,47 +1002,52 @@ impl ProjectPage {
                     div().absolute().left(px(x)).top_0().bottom_0().w(px(1.)).bg(color(p.border_muted))
                 });
 
-                let bar: Option<AnyElement> = dates.and_then(|(s_day, e_day)| {
+                let real_dates = *dates;
+                let held = self.bar_drag.as_ref().filter(|d| d.item == *item_id && d.moved);
+                let dates = dates.map(|dates| held.map_or(dates, |d| moved_bar(dates, d.part, d.by)));
+                let held = held.is_some();
+                let free = self.can_update() && !pending && *kind != ItemKind::Redacted;
+                let (start_field, target_field) = self.bar_fields();
+                let can_move = free && can_move_bar(start_field, target_field);
+                let pulls = [(BarPart::Start, start_field), (BarPart::End, target_field)]
+                    .map(|(part, field)| (part, free && can_pull(field)));
+                let bar: Option<AnyElement> = dates.map(|(s_day, e_day)| {
                     match bar_geometry(s_day, e_day, view_start, px_per_day, timeline_w) {
                         BarPlacement::OffLeft => {
                             let label = format!("Jump to {title}");
-                            Some(
-                                icon_button(("jump-l", index), Octicon::ChevronLeft, "Scroll to bar", p)
-                                    .aria_label(label)
-                                    .size(px(24.))
-                                    .bg(color(p.bg_muted))
-                                    .border_1()
-                                    .border_color(color(p.border_default))
-                                    .tooltip(|window, cx| Tooltip::new("Scroll to item").build(window, cx))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.roadmap_scroll_to_day(s_day, timeline_w, cx);
-                                    }))
-                                    .absolute()
-                                    .left(px(6.))
-                                    .top(px(8.))
-                                    .into_any_element(),
-                            )
+                            icon_button(("jump-l", index), Octicon::ChevronLeft, "Scroll to bar", p)
+                                .aria_label(label)
+                                .size(px(24.))
+                                .bg(color(p.bg_muted))
+                                .border_1()
+                                .border_color(color(p.border_default))
+                                .tooltip(|window, cx| Tooltip::new("Scroll to item").build(window, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.roadmap_scroll_to_day(s_day, timeline_w, cx);
+                                }))
+                                .absolute()
+                                .left(px(6.))
+                                .top(px(8.))
+                                .into_any_element()
                         }
                         BarPlacement::OffRight => {
                             let label = format!("Jump to {title}");
-                            Some(
-                                icon_button(("jump-r", index), Octicon::ChevronRight, "Scroll to bar", p)
-                                    .aria_label(label)
-                                    .size(px(24.))
-                                    .bg(color(p.bg_muted))
-                                    .border_1()
-                                    .border_color(color(p.border_default))
-                                    .tooltip(|window, cx| Tooltip::new("Scroll to item").build(window, cx))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.roadmap_scroll_to_day(s_day, timeline_w, cx);
-                                    }))
-                                    .absolute()
-                                    .right(px(6.))
-                                    .top(px(8.))
-                                    .into_any_element(),
-                            )
+                            icon_button(("jump-r", index), Octicon::ChevronRight, "Scroll to bar", p)
+                                .aria_label(label)
+                                .size(px(24.))
+                                .bg(color(p.bg_muted))
+                                .border_1()
+                                .border_color(color(p.border_default))
+                                .tooltip(|window, cx| Tooltip::new("Scroll to item").build(window, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.roadmap_scroll_to_day(s_day, timeline_w, cx);
+                                }))
+                                .absolute()
+                                .right(px(6.))
+                                .top(px(8.))
+                                .into_any_element()
                         }
-                        BarPlacement::Visible { left: bx, width: bw, .. } => {
+                        BarPlacement::Visible { left: bx, width: bw, clipped_left, clipped_right } => {
                             let accent = group_color.as_deref().map(|c| option_colors(c, p).2);
                             let clickable = !pending && (route.is_some() || *kind == ItemKind::Draft);
                             let bar_id = item_id.clone();
@@ -1015,13 +1067,32 @@ impl ProjectPage {
                                 .rounded(px(6.))
                                 .bg(color(p.bg_default))
                                 .border_1()
-                                .border_color(color(if selected { p.border_accent_emphasis } else { p.border_default }))
+                                .border_color(color(if selected || held {
+                                    p.border_accent_emphasis
+                                } else {
+                                    p.border_default
+                                }))
                                 .overflow_hidden()
+                                .when_some(real_dates.filter(|_| can_move), |d, dates| {
+                                    let id = item_id.clone();
+                                    d.on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                                            this.hold_bar(id.clone(), dates, BarPart::Whole, e.position.x);
+                                        }),
+                                    )
+                                })
                                 .when(clickable, |d| {
                                     d.cursor_pointer().hover(|s| s.border_color(color(p.border_accent_muted)))
                                 })
-                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .when(!held, |d| {
+                                    d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                })
                                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                                    if this.bar_drag.as_ref().is_some_and(|d| d.moved) {
+                                        // The end of a move, not a click.
+                                        return;
+                                    }
                                     this.selected = Some(bar_id.clone());
                                     this.focus.clone().focus(window, cx);
                                     this.open_item_by_id(&bar_id, e.modifiers().platform, window, cx);
@@ -1047,32 +1118,54 @@ impl ProjectPage {
                                 })
                                 .when(!fits_title && fits_icon, |d| {
                                     d.justify_center().child(octicon(icon, tint).size(px(14.)))
-                                });
+                                })
+                                .children(pulls.into_iter().filter_map(|(part, can)| {
+                                    let first = part == BarPart::Start;
+                                    let cut = if first { clipped_left } else { clipped_right };
+                                    let dates = real_dates.filter(|_| can && !cut)?;
+                                    let id = item_id.clone();
+                                    let handle = div().id((if first { "bar-start" } else { "bar-end" }, index));
+                                    Some(
+                                        handle
+                                            .absolute()
+                                            .top_0()
+                                            .bottom_0()
+                                            .w(px((bw / 4.).min(8.)))
+                                            .map(|d| if first { d.left_0() } else { d.right_0() })
+                                            .cursor_col_resize()
+                                            .hover(|s| s.bg(color(p.border_accent_muted)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.hold_bar(id.clone(), dates, part, e.position.x);
+                                                }),
+                                            ),
+                                    )
+                                }));
                             if fits_title {
-                                Some(bar_el.into_any_element())
+                                bar_el.into_any_element()
                             } else {
                                 let side_left = bx + bw + 6.0;
                                 let side_w = (timeline_w - side_left - 8.0).max(0.0);
-                                Some(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .child(bar_el)
-                                        .when(side_w > 20.0, |d| {
-                                            d.child(
-                                                div()
-                                                    .absolute()
-                                                    .left(px(side_left))
-                                                    .top(px(11.))
-                                                    .max_w(px(side_w))
-                                                    .truncate()
-                                                    .text_size(px(12.))
-                                                    .text_color(color(p.fg_muted))
-                                                    .child(title.clone()),
-                                            )
-                                        })
-                                        .into_any_element(),
-                                )
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(bar_el)
+                                    .when(side_w > 20.0, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .left(px(side_left))
+                                                .top(px(11.))
+                                                .max_w(px(side_w))
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .text_color(color(p.fg_muted))
+                                                .child(title.clone()),
+                                        )
+                                    })
+                                    .into_any_element()
                             }
                         }
                     }

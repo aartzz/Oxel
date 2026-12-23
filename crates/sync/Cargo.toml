@@ -15,6 +15,7 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 serde.workspace = true
 serde_json.workspace = true
 render = { path = "../render" }
+sha2 = "0.11"
 store = { path = "../store" }
 imagesize = "0.15.0"
 resvg = { version = "0.49", default-features = false, features = ["memmap-fonts", "raster-images", "system-fonts", "text"] }

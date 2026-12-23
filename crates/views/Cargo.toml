@@ -11,6 +11,8 @@ async-channel.workspace = true
 git = { path = "../git" }
 github = { path = "../github" }
 gpui-kit.workspace = true
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 render = { path = "../render" }
 serde.workspace = true
 serde_json.workspace = true
@@ -23,5 +25,4 @@ ui = { path = "../ui" }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"

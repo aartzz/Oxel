@@ -5,11 +5,16 @@ mod board;
 mod cells;
 mod dates;
 mod draft;
+mod fields;
+mod iterations;
 mod list;
+mod local;
 mod model;
 mod ops;
 mod roadmap;
+mod rows;
 mod table;
+mod views;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -38,9 +43,11 @@ use crate::{
 use actions::{AddState, CellEdit};
 use board::{BoardData, BoardDropTarget, INITIAL_SWIMLANE_CARDS, SWIMLANE_MORE_STEP};
 use draft::DraftPanel;
+use local::LocalView;
 use roadmap::{RoadmapData, Zoom};
-use table::{TableData, layout_icon};
+use table::TableData;
 
+pub use fields::ProjectFieldsPage;
 pub use list::ProjectList;
 
 gpui_kit::actions!(
@@ -135,12 +142,12 @@ pub(super) fn permission_box(github_url: String, cx: &App) -> AnyElement {
                         .label("Sign in again")
                         .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain::default()), cx)),
                 )
-                .child(
-                    Button::new("project-open-github")
-                        .icon(Octicon::LinkExternal)
-                        .label("Open on github.com")
-                        .on_click(move |_, _, cx| cx.open_url(&github_url)),
-                ),
+                .child(crate::outside(
+                    "project-open-github",
+                    "Open on github.com",
+                    crate::Gap::ProjectScope,
+                    github_url,
+                )),
         )
         .into_any_element()
 }
@@ -227,6 +234,23 @@ pub struct ProjectPage {
     /// Days from today at the left edge of the roadmap timeline. `None` puts today at 1/3 width.
     roadmap_day: Option<f64>,
     roadmap_drag: Option<(Pixels, f64)>,
+    /// A bar of the roadmap that is being moved or made longer.
+    bar_drag: Option<roadmap::BarDrag>,
+    /// Where a dragged row of the table would land: at this row, and whether below it.
+    row_target: Option<(usize, bool)>,
+    /// A column being made wider: its field, where the pointer began, and how wide it was.
+    col_drag: Option<(String, Pixels, f32)>,
+    /// The views as GitHub has them, without what is kept on this Mac.
+    github_views: Vec<View>,
+    /// By the id of a view.
+    local_views: HashMap<String, LocalView>,
+    /// Copies GitHub hasn't given an id yet, and how they are to look.
+    copied: Vec<(String, LocalView)>,
+    /// A view the user just made, to stay on it once GitHub has numbered it.
+    follow_view: Option<String>,
+    /// Where the last right click was, and where the open picker belongs.
+    menu_at: Option<Point<Pixels>>,
+    picker_at: Option<Point<Pixels>>,
     adding: Option<AddState>,
     cell_edit: Option<CellEdit>,
     draft_panel: Option<Entity<DraftPanel>>,
@@ -266,6 +290,7 @@ impl ProjectPage {
         cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
             Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
                 this.reload(None, Some(window), cx);
+                this.follow_new_view(window, cx);
             }
             Change::Outbox(account) if *account == this.account => {
                 this.stale = true;
@@ -312,6 +337,15 @@ impl ProjectPage {
             roadmap_zoom: Zoom::Month,
             roadmap_day: None,
             roadmap_drag: None,
+            bar_drag: None,
+            row_target: None,
+            col_drag: None,
+            github_views: vec![],
+            local_views: HashMap::new(),
+            copied: vec![],
+            follow_view: None,
+            menu_at: None,
+            picker_at: None,
             adding: None,
             cell_edit: None,
             draft_panel: None,
@@ -375,6 +409,7 @@ impl ProjectPage {
         self.ask(pwant.clone(), max_age, cx);
         if let Some(answer) = hub(cx).read(cx).saved::<ProjectAnswer>(self.account, &pwant) {
             self.project = answer.project().cloned();
+            self.apply_local_views(cx);
         }
         if !had_project && self.project.is_some() {
             let vn = self.active_view_number();
@@ -441,7 +476,13 @@ impl ProjectPage {
                 let saved = self.saved_roadmap_dates(vn, cx);
                 Layout::Roadmap(RoadmapData::build(project, view, &self.items, folded, saved.as_ref(), can_update))
             }
-            _ => Layout::Table(TableData::build(project, view, &self.items, folded, can_update)),
+            _ => {
+                let mut table = TableData::build(project, view, &self.items, folded, can_update);
+                if let Some(mine) = view.and_then(|v| self.local_views.get(&v.id)) {
+                    table.widths.clone_from(&mine.widths);
+                }
+                Layout::Table(table)
+            }
         };
 
         let new_len = next.main_list_len();
@@ -524,6 +565,8 @@ impl ProjectPage {
         self.selected = None;
         self.selected_col = 0;
         self.roadmap_drag = None;
+        self.bar_drag = None;
+        self.col_drag = None;
         self.adding = None;
         self.cell_edit = None;
         self.draft_panel = None;
@@ -633,6 +676,12 @@ impl ProjectPage {
             Button::new("project-more").ghost().small().icon(Octicon::KebabHorizontal).dropdown_menu(
                 move |menu, _, _| {
                     let v = view.clone();
+                    let menu = menu.item(PopupMenuItem::new("Fields…").on_click({
+                        let v = v.clone();
+                        move |_, _, cx| {
+                            let _ = v.update(cx, |this, cx| this.open_fields(cx));
+                        }
+                    }));
                     if closed {
                         menu.item(PopupMenuItem::new("Reopen project").on_click(move |_, _, cx| {
                             let _ = v.update(cx, |this, cx| this.act(ProjectChange::Close { closed: false }, cx));
@@ -657,7 +706,7 @@ impl ProjectPage {
             .child(
                 icon_button("open-project-github", Octicon::LinkExternal, "Open on github.com", p)
                     .tooltip(|window, cx| Tooltip::new("Open on github.com").build(window, cx))
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                    .on_click(move |_, _, cx| crate::leave(&url, crate::Gap::SamePage, cx)),
             )
             .children(more_menu);
 
@@ -672,48 +721,7 @@ impl ProjectPage {
                 .child(d.to_string())
         });
 
-        let active_vn = self.active_view_number();
-        let views = self.project.as_ref().map(|pr| pr.views.as_slice()).unwrap_or(&[]);
-        let tabs = hstack(2.)
-            .id("project-view-tabs")
-            .role(Role::TabList)
-            .w_full()
-            .overflow_x_scroll()
-            .track_scroll(&self.tab_scroll)
-            .px(side)
-            .pt(px(12.))
-            .children(views.iter().enumerate().map(|(i, v)| {
-                let on = v.number == active_vn;
-                let vn = v.number;
-                let icon = layout_icon(&v.layout);
-                hstack(8.)
-                    .id(("view-tab", i))
-                    .role(Role::Tab)
-                    .aria_label(v.name.clone())
-                    .aria_selected(on)
-                    .flex_none()
-                    .h(px(37.))
-                    .px(px(16.))
-                    .py(px(8.))
-                    .rounded_t(px(6.))
-                    .cursor_pointer()
-                    .text_color(color(if on { p.fg_default } else { p.fg_muted }))
-                    .when(on, |d| {
-                        d.bg(color(p.bg_default))
-                            .border_t_1()
-                            .border_x_1()
-                            .border_color(color(p.border_default))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!on, |d| d.hover(|s| s.bg(color(p.control_transparent_bg_hover))))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.active_view_number() != vn {
-                            this.switch_view(Some(vn), window, cx);
-                        }
-                    }))
-                    .child(octicon(icon, p.fg_muted))
-                    .child(v.name.clone())
-            }));
+        let tabs = self.view_tabs(window, cx);
 
         // Draw the bottom border as an absolute first child so the active tab covers it seamlessly.
         div()
@@ -770,6 +778,12 @@ impl ProjectPage {
                 .label("Discard")
                 .on_click(cx.listener(|this, _, window, cx| this.discard_filter(window, cx)))
         });
+        let known = self.active_view().is_some_and(|v| !ops::is_pending(&v.id));
+        let save = (self.filter_is_modified() && self.can_update() && known).then(|| {
+            Button::new("save-filter")
+                .label("Save to view")
+                .on_click(cx.listener(|this, _, _, cx| this.save_filter(cx)))
+        });
 
         let capped_note = self.capped.then(|| {
             div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child("Showing the first 2,000 items")
@@ -784,6 +798,7 @@ impl ProjectPage {
             .border_color(color(p.border_muted))
             .child(div().key_context("ProjectFilter").flex_1().min_w_0().child(field))
             .children(discard)
+            .children(save)
             .children(capped_note)
     }
 
@@ -926,10 +941,8 @@ impl Render for ProjectPage {
                         .id("project-floating-picker-bg")
                         .absolute()
                         .inset_0()
-                        .flex()
-                        .items_start()
-                        .justify_center()
-                        .pt(px(80.))
+                        // Without a place it's in the middle.
+                        .when(self.picker_at.is_none(), |d| d.flex().items_start().justify_center().pt(px(80.)))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
@@ -938,11 +951,17 @@ impl Render for ProjectPage {
                                 cx.notify();
                             }),
                         )
-                        .child(
-                            div()
+                        .map(|d| {
+                            let inner = div()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(picker.clone()),
-                        ),
+                                .child(picker.clone());
+                            match self.picker_at {
+                                Some(at) => {
+                                    d.child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(inner))
+                                }
+                                None => d.child(inner),
+                            }
+                        }),
                 )
                 .with_priority(3),
             ),
@@ -973,6 +992,11 @@ impl Render for ProjectPage {
             .flex()
             .flex_col()
             .bg(color(p.bg_default))
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, _| {
+                if e.button == MouseButton::Right {
+                    this.menu_at = Some(e.position);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Next, window, cx| {
                 if !this.overlay_open(window, cx) {
                     this.step_vertical(1, cx);

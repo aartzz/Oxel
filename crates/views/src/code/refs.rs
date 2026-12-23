@@ -1,26 +1,22 @@
-//! Branches, Tags, and Releases pages.
+//! Branches and tags pages.
 
 use std::{collections::HashSet, rc::Rc};
 
 use github::{
-    code::{GqlBranch, GqlBranchesData, Release, TagItem},
+    code::{GqlBranch, GqlBranchesData, TagItem},
     models::Repository,
 };
 use gpui_kit::{prelude::*, *};
-use render::html::Block;
 use store::Change;
-use sync::{Priority, Want, code as wants};
-use ui::{
-    ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Scrollbar, TextBetween, color,
-    keep_selection, octicon, time,
-};
+use sync::{Priority, Want, code as wants, releases::ReleaseChange, transfers::Wanted};
+use ui::{ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, color, octicon, time};
 
-use super::{FRESH, Leave, Refresh, format_bytes, page_heading, releases_or_tags, short_sha, state_box};
+use super::{FRESH, Leave, Refresh, page_heading, releases_or_tags, short_sha, state_box};
 use crate::{
-    Page, Route, avatar,
-    bits::{counter, hstack, login, page_column, page_room, page_row, row_height, strong, tag, vstack},
-    content::{Draw, Fold, OnFold, PART, text_between},
+    Page, Route,
+    bits::{counter, hstack, icon_button, page_column, row_height, tag, vstack},
     hub,
+    releases::{ask, can_write, new_tag},
 };
 
 const STALE_SECONDS: i64 = 90 * 86_400;
@@ -478,6 +474,12 @@ impl Render for TagsPage {
         let p = cx.palette();
         let needle = self.filter.read(cx).value().to_lowercase();
         let account = self.account;
+        let writable = can_write(account, &self.repo, cx);
+        let new = writable.then(|| {
+            let repo = self.repo.clone();
+            let button = Button::new("new-tag").primary().label("New tag");
+            button.on_click(move |_, window, cx| new_tag(account, repo.clone(), window, cx))
+        });
 
         let body: AnyElement = if self.tags.is_empty() {
             let key = wants::tags(&self.repo).key();
@@ -504,7 +506,8 @@ impl Render for TagsPage {
                 .map(|(i, t)| {
                     let code_route = Route::Code { repo: self.repo.clone(), rev: t.name.clone(), path: String::new() };
                     let commit_route = Route::Commit { repo: self.repo.clone(), sha: t.commit.sha.clone() };
-                    let zip = t.zipball_url.clone();
+                    let zip = Wanted::code(&self.repo, &t.name, true);
+                    let gone = t.name.clone();
                     hstack(10.)
                         .id(("tag-row", i))
                         .role(Role::ListItem)
@@ -546,15 +549,26 @@ impl Render for TagsPage {
                                 })
                                 .child(short_sha(&t.commit.sha).to_string()),
                         )
-                        .when(!zip.is_empty(), |d| {
-                            d.child(
-                                Button::new(("tag-zip", i))
-                                    .small()
-                                    .ghost()
-                                    .icon(Octicon::Download)
-                                    .label("zip")
-                                    .on_click(move |_, _, cx| cx.open_url(&zip)),
-                            )
+                        .child(
+                            Button::new(("tag-zip", i))
+                                .small()
+                                .ghost()
+                                .icon(Octicon::Download)
+                                .label("zip")
+                                .tooltip("Save to Downloads")
+                                .on_click(move |_, _, cx| {
+                                    hub(cx).read(cx).engine.download(account, zip.clone());
+                                }),
+                        )
+                        .when(writable, |d| {
+                            let repo = self.repo.clone();
+                            let delete = icon_button(("tag-delete", i), Octicon::Trash, "Delete the tag", p);
+                            d.child(delete.on_click(move |_, window, cx| {
+                                let change = ReleaseChange::DeleteTag { tag: gone.clone() };
+                                let text = "The commit it marks stays. A release of this tag becomes a draft.".into();
+                                let ways = vec![("Delete tag", change)];
+                                ask(format!("Delete the tag {gone}?"), text, ways, (account, repo.clone()), window, cx);
+                            }))
                         })
                         .into_any_element()
                 })
@@ -601,348 +615,7 @@ impl Render for TagsPage {
                 this.ask(0, cx);
                 cx.notify();
             }))
-            .child(releases_or_tags(self.account, &self.repo, true, window))
-            .child(body)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ReleasesPage
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy)]
-enum ReleaseRow {
-    Head(usize),
-    Block(usize, usize),
-    Assets(usize),
-}
-
-pub struct ReleasesPage {
-    account: u64,
-    repo: String,
-    keys: HashSet<String>,
-    repo_info: Option<Repository>,
-    releases: Vec<Release>,
-    blocks: Vec<Vec<Block>>,
-    rows: Vec<ReleaseRow>,
-    folds: HashSet<Fold>,
-    list: ListState,
-    focus: FocusHandle,
-}
-
-impl ReleasesPage {
-    pub fn new(account: u64, repo: String, cx: &mut Context<Self>) -> Self {
-        let hub = hub(cx).clone();
-        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
-            Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => this.reload(cx),
-            Change::Image(_) => cx.notify(),
-            _ => {}
-        })
-        .detach();
-
-        let mut this = Self {
-            account,
-            repo,
-            keys: HashSet::new(),
-            repo_info: None,
-            releases: vec![],
-            blocks: vec![],
-            rows: vec![],
-            folds: HashSet::new(),
-            list: ListState::new(0, ListAlignment::Top, px(600.)),
-            focus: cx.focus_handle(),
-        };
-        this.reload(cx);
-        this.ask(FRESH, cx);
-        this
-    }
-
-    fn want(&mut self, want: Want, max_age: u64, cx: &App) {
-        self.keys.insert(want.key());
-        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
-    }
-
-    fn ask(&mut self, max_age: u64, cx: &App) {
-        self.want(wants::repository(&self.repo), FRESH, cx);
-        self.want(wants::releases(&self.repo), max_age, cx);
-    }
-
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        let store = hub(cx).read(cx).store.clone();
-        let repo_key = wants::repository(&self.repo).key();
-        self.repo_info = store.page_as(self.account, &repo_key).ok().flatten();
-        let key = wants::releases(&self.repo).key();
-        if let Ok(Some(list)) = store.list::<Release>(self.account, &key) {
-            let blocks: Vec<Vec<Block>> = list
-                .iter()
-                .map(|r| {
-                    if let Some(html) = &r.body_html
-                        && !html.is_empty()
-                    {
-                        render::html::parse(html)
-                    } else if let Some(body) = &r.body
-                        && !body.is_empty()
-                    {
-                        render::html::parse(&format!("<p>{}</p>", body.replace('&', "&amp;").replace('<', "&lt;")))
-                    } else {
-                        vec![]
-                    }
-                })
-                .collect();
-            let mut rows = Vec::new();
-            for (i, b) in blocks.iter().enumerate() {
-                rows.push(ReleaseRow::Head(i));
-                for j in 0..b.len() {
-                    rows.push(ReleaseRow::Block(i, j));
-                }
-                rows.push(ReleaseRow::Assets(i));
-            }
-            self.releases = list;
-            self.blocks = blocks;
-            self.list.reset(rows.len());
-            self.rows = rows;
-        }
-        cx.notify();
-    }
-
-    fn row(&self, index: usize, now: i64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(row) = self.rows.get(index).copied() else { return div().into_any_element() };
-        let p = cx.palette();
-        let account = self.account;
-        let latest_idx = self.releases.iter().position(|r| !r.draft && !r.prerelease);
-
-        let inner = match row {
-            ReleaseRow::Head(i) => {
-                let r = &self.releases[i];
-                let title = r.name.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| r.tag_name.clone());
-                let when = r.published_at.as_deref().unwrap_or(&r.created_at);
-                let who = r.author.as_ref().map(|u| u.login.clone()).unwrap_or_default();
-                let pic = r.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
-                let tag_route = Route::Code { repo: self.repo.clone(), rev: r.tag_name.clone(), path: String::new() };
-                vstack(8.)
-                    .mt(px(if i == 0 { 8. } else { 0. }))
-                    .px(px(16.))
-                    .pt(px(16.))
-                    .border_t_1()
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(color(p.border_default))
-                    .rounded_t(px(6.))
-                    .child(
-                        hstack(8.)
-                            .child(strong(title).flex_initial().min_w_0().text_size(px(24.)).line_height(px(32.)))
-                            .when(latest_idx == Some(i), |d| {
-                                d.child(tag("Latest", p.fg_success, p.border_success_muted))
-                            })
-                            .when(r.prerelease, |d| {
-                                d.child(tag("Pre-release", p.fg_attention, p.border_attention_muted))
-                            })
-                            .when(r.draft, |d| d.child(tag("Draft", p.fg_muted, p.border_default))),
-                    )
-                    .child(
-                        hstack(8.)
-                            .pb(px(16.))
-                            .border_b_1()
-                            .border_color(color(p.border_muted))
-                            .text_color(color(p.fg_muted))
-                            .child(avatar(account, &pic, 20., cx))
-                            .when(!who.is_empty(), |d| d.child(login(account, &who)))
-                            .child(format!("released {}", time::ago(when, now)))
-                            .child("·")
-                            .child(
-                                hstack(4.)
-                                    .id(("rel-tag", i))
-                                    .role(Role::Link)
-                                    .aria_label(format!("Tag {}", r.tag_name))
-                                    .cursor_pointer()
-                                    .text_color(color(p.fg_link))
-                                    .on_click(move |e, _, cx| {
-                                        let rt = tag_route.clone();
-                                        hub(cx)
-                                            .clone()
-                                            .update(cx, |h, cx| h.open(account, rt, e.modifiers().platform, cx));
-                                    })
-                                    .child(octicon(Octicon::Tag, p.fg_muted))
-                                    .child(r.tag_name.clone()),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            ReleaseRow::Block(i, b) => {
-                let Some(block) = self.blocks.get(i).and_then(|bs| bs.get(b)) else { return div().into_any_element() };
-                let view = cx.weak_entity();
-                let on_fold: OnFold = Rc::new(move |fold, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        if !this.folds.remove(&fold) {
-                            this.folds.insert(fold);
-                        }
-                        this.list.remeasure();
-                        cx.notify();
-                    });
-                });
-                let room = page_room(window) - 34.;
-                let mut draw = Draw::new(account, 100 + i as u64, &self.folds, on_fold, room)
-                    .document()
-                    .at(b, ((i as u64) << 16) | b as u64);
-                div()
-                    .id(("rel-block", (i << 16) | b))
-                    .w_full()
-                    .px(px(16.))
-                    .pt(px(if b == 0 { 16. } else { 0. }))
-                    .pb(px(16.))
-                    .bg(color(p.bg_default))
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(color(p.border_default))
-                    .flex()
-                    .flex_col()
-                    .child(draw.block(block, Some(window), cx))
-                    .into_any_element()
-            }
-            ReleaseRow::Assets(i) => {
-                let r = &self.releases[i];
-                let assets: Vec<AnyElement> = r
-                    .assets
-                    .iter()
-                    .enumerate()
-                    .map(|(ai, a)| {
-                        let url = a.browser_download_url.clone();
-                        hstack(8.)
-                            .id(("asset", (i << 16) | ai))
-                            .role(Role::Link)
-                            .aria_label(format!("Download {}", a.name))
-                            .w_full()
-                            .px(px(16.))
-                            .h(row_height(40., 32., cx))
-                            .border_t_1()
-                            .border_color(color(p.border_muted))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                            .on_click(move |_, _, cx| cx.open_url(&url))
-                            .child(octicon(Octicon::Package, p.fg_muted))
-                            .child(
-                                div().flex_1().min_w_0().truncate().text_color(color(p.fg_link)).child(a.name.clone()),
-                            )
-                            .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format_bytes(a.size)))
-                            .into_any_element()
-                    })
-                    .collect();
-
-                let has_assets = !assets.is_empty();
-                div()
-                    .w_full()
-                    .mb(px(16.))
-                    .border_l_1()
-                    .border_r_1()
-                    .border_b_1()
-                    .border_color(color(p.border_default))
-                    .rounded_b(px(6.))
-                    .overflow_hidden()
-                    .when(has_assets, |d| {
-                        d.child(
-                            div()
-                                .px(px(16.))
-                                .py(px(9.))
-                                .border_t_1()
-                                .border_color(color(p.border_default))
-                                .child(hstack(8.).child(strong("Assets")).child(counter(assets.len(), p))),
-                        )
-                        .children(assets)
-                    })
-                    .when(!has_assets, |d| d.h(px(8.)))
-                    .into_any_element()
-            }
-        };
-
-        div().id(("rel-row", index)).w_full().child(page_row(window, inner)).into_any_element()
-    }
-}
-
-impl Focusable for ReleasesPage {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Page for ReleasesPage {
-    fn title(&self, _: &App) -> SharedString {
-        format!("Releases · {}", self.repo.split('/').next_back().unwrap_or(&self.repo)).into()
-    }
-
-    fn heading(&self, _: &App) -> SharedString {
-        format!("{} · Releases", self.repo.replace('/', " / ")).into()
-    }
-
-    fn icon(&self, cx: &App) -> (Octicon, u32) {
-        (Octicon::Tag, cx.palette().fg_muted)
-    }
-
-    fn route(&self) -> Option<Route> {
-        Some(Route::Releases(self.repo.clone()))
-    }
-}
-
-impl Render for ReleasesPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = cx.palette();
-        let body: AnyElement = if self.releases.is_empty() {
-            let key = wants::releases(&self.repo).key();
-            let state = hub(cx).read(cx).engine.page_state(self.account, &key);
-            let view = cx.weak_entity();
-            state_box(
-                self.account,
-                &state,
-                "This repository has no releases.",
-                Rc::new(move |cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.ask(0, cx);
-                        cx.notify();
-                    });
-                }),
-                cx,
-            )
-        } else {
-            let now = time::now();
-            let view = cx.entity();
-            let rows =
-                list(self.list.clone(), move |i, window, cx| view.update(cx, |this, cx| this.row(i, now, window, cx)))
-                    .size_full();
-            let (view, account) = (cx.entity(), self.account);
-            let between: TextBetween = Rc::new(move |from, to, cx| {
-                let this = view.read(cx);
-                let mut texts = vec![];
-                for (i, blocks) in this.blocks.iter().enumerate() {
-                    // Only this release's part of the way.
-                    let (low, high) = ((i as u64) << 16, (i as u64) << 16 | blocks.len() as u64);
-                    let (from, to) = (from.max(low << PART), to.min(high << PART));
-                    if from < to {
-                        texts.extend(text_between(from, to, cx, |at| {
-                            let b = (at & 0xffff) as usize;
-                            let draw =
-                                Draw::new(account, 100 + i as u64, &this.folds, Rc::new(|_, _, _| {}), 0.).document();
-                            Some((draw.at(b, at), blocks.get(b)?))
-                        }));
-                    }
-                }
-                texts
-            });
-            let rows = keep_selection("releases", between, rows);
-            div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
-        };
-
-        div()
-            .id("releases-page")
-            .key_context("Code")
-            .track_focus(&self.focus)
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(color(p.bg_default))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
-                this.ask(0, cx);
-                cx.notify();
-            }))
-            .child(releases_or_tags(self.account, &self.repo, false, window))
+            .child(releases_or_tags(self.account, &self.repo, true, new, window))
             .child(body)
     }
 }

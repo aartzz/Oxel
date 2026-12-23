@@ -7,7 +7,7 @@ use gpui_kit::{prelude::*, *};
 use store::{OutboxEntry, OutboxState};
 use sync::{
     Action,
-    projects::{NewValue, ProjectChange},
+    projects::{NewValue, ProjectChange, ViewChange},
 };
 use ui::{
     ActiveLook, ButtonVariant, Input, InputEvent, InputState, Octicon, Palette, PopupMenu, Small, WindowExt, color,
@@ -421,6 +421,9 @@ impl ProjectPage {
         if item.kind == "REDACTED" {
             return;
         }
+        // From a menu it opens where the menu was asked for: at the item.
+        self.picker_at = self.menu_at.take().filter(|_| cell_width.is_none());
+        let Some(item) = self.item_by_id(&item_id) else { return };
         let p = cx.palette();
         let initial = initial_picker_ids(item, &field);
         let multi = field.data_type == "MULTI_SELECT";
@@ -822,6 +825,7 @@ impl ProjectPage {
         if !self.can_update() || is_pending(item_id) {
             return;
         }
+        self.picker_at = self.menu_at.take();
         let mut repos = self.project_repos();
         let mut seen: HashSet<String> = repos.iter().map(|r| r.to_ascii_lowercase()).collect();
         if let Some(mine) = hub(cx).read(cx).my_repos(self.account) {
@@ -924,6 +928,13 @@ impl ProjectPage {
                     | ProjectChange::Delete { item } => format!("Couldn't change {}", self.item_title(item)),
                     ProjectChange::AddDraft { title, .. } => format!("Couldn't add {title}"),
                     ProjectChange::Add { repo, item_number, .. } => format!("Couldn't add {repo}#{item_number}"),
+                    ProjectChange::View(ViewChange::New { name, .. }) => format!("Couldn't add the view {name}"),
+                    ProjectChange::View(ViewChange::Edit { view, .. }) => {
+                        let name = self.github_views.iter().find(|v| v.id == *view).map_or("", |v| v.name.as_str());
+                        format!("Couldn't change the view {name}")
+                    }
+                    ProjectChange::View(ViewChange::Delete { name, .. }) => format!("Couldn't delete the view {name}"),
+                    ProjectChange::Field(change) => super::fields::refused_label(change),
                     ProjectChange::Close { closed: true } => "Couldn't close project".into(),
                     ProjectChange::Close { closed: false } => "Couldn't reopen project".into(),
                 };

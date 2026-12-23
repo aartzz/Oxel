@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{DemoState, create_pull, data, edit_assignees, edit_reviewers};
+use super::{DemoState, automations, create_pull, data, edit_assignees, edit_reviewers, spaces};
 use crate::Recorded;
 
 /// The user's plan, which decides what GitHub lets Oxel do.
@@ -62,6 +62,8 @@ struct Task {
     branch: String,
     pull: Option<String>,
     trouble: Option<&'static str>,
+    /// What started it, if nobody did.
+    automation: Option<String>,
 }
 
 pub struct DemoAgents {
@@ -69,6 +71,8 @@ pub struct DemoAgents {
     tasks: Vec<Task>,
     /// What Copilot may do on the pull requests that it watches, and who turned that on.
     watched: HashMap<(String, u64), (Value, u64)>,
+    pub(super) automations: automations::DemoAutomations,
+    pub(super) spaces: spaces::DemoSpaces,
 }
 
 const REPO: &str = "acme/rocket";
@@ -93,6 +97,7 @@ pub fn build_agents() -> DemoAgents {
         branch: format!("copilot/task-{n}"),
         pull: None,
         trouble: None,
+        automation: None,
     };
     let tasks = vec![
         Task {
@@ -135,10 +140,20 @@ pub fn build_agents() -> DemoAgents {
         },
         // GitHub may invent states.
         task(5, REPO, "Rename the telemetry channel", "Rename `tlm` to `telemetry` everywhere.", 52, "held_for_policy"),
+        Task {
+            automation: Some("a017e-11aa".into()),
+            ..task(7, REPO, "Issue triage", "Read the new issue.", 60, "completed")
+        },
         task(6, "acme/website", "", "Translate the landing page into German.\nKeep the slogan.", 80, "timed_out"),
     ];
     let watched = HashMap::from([(("acme/website".into(), 7), (json!(["fix_ci"]), 2))]);
-    DemoAgents { copilot: Copilot::default(), tasks, watched }
+    DemoAgents {
+        copilot: Copilot::default(),
+        tasks,
+        watched,
+        automations: automations::build(),
+        spaces: spaces::build(),
+    }
 }
 
 impl Task {
@@ -277,10 +292,25 @@ fn start(st: &mut DemoState, repo: &str, prompt: &str, ask: &Value) -> Value {
         branch: format!("copilot/task-{id}"),
         pull: None,
         trouble: None,
+        automation: None,
     };
     let shown = task.show(true);
     st.agents.tasks.insert(0, task);
     shown
+}
+
+/// The tasks of an automation.
+pub(super) fn started_by(st: &DemoState, automation: &str) -> Vec<Value> {
+    let ours = st.agents.tasks.iter().filter(|t| t.automation.as_deref() == Some(automation));
+    ours.map(|t| t.show(false)).collect()
+}
+
+/// Starts a task for an automation, and gives its number.
+pub(super) fn start_for(st: &mut DemoState, repo: &str, name: &str, prompt: &str, automation: &str) -> Value {
+    let task = start(st, repo, prompt, &json!({}));
+    st.agents.tasks[0].name = name.into();
+    st.agents.tasks[0].automation = Some(automation.into());
+    task["id"].clone()
 }
 
 pub(super) fn handle(
@@ -313,6 +343,13 @@ pub(super) fn handle(
     let one = |st: &DemoState, id: &str| Some((200, st.agents.tasks.iter().find(|t| t.id == id)?.show(true)));
     match (rec.method.as_str(), segs) {
         (_, ["agents", ..]) if plan == Plan::None => refused("Copilot is not enabled for this account."),
+        (method, ["agents", "repos", owner, name, "automations", rest @ ..]) => {
+            automations::handle(st, method, &format!("{owner}/{name}"), rest, &body, who)
+        }
+        (method, [kind @ ("users" | "orgs"), login, "copilot-spaces", rest @ ..]) => {
+            spaces::handle(st, method, (kind, login), rest, &body, who)
+        }
+        ("GET", ["repositories", id]) => spaces::repository(st, id),
         ("GET", ["agents", "tasks"]) => all(st, None),
         ("GET", ["agents", "tasks", id]) => one(st, id),
         ("GET", ["agents", "repos", owner, name, "tasks"]) => all(st, Some(&format!("{owner}/{name}"))),
@@ -348,6 +385,14 @@ pub(super) fn handle(
                 }
                 _ => missing,
             }
+        }
+        ("GET", ["user", id]) => {
+            let (login, name) = match id.parse::<u64>().ok()? {
+                1 => ("mona-dev", "Mona Dev"),
+                2 => ("sam-work", "Sam Work"),
+                _ => return Some((404, json!({"message": "Not Found"}))),
+            };
+            Some((200, data::user(id.parse().ok()?, login, name, "User")))
         }
         // Not GitHub's: `fake_gh.sh` prints this.
         ("GET", ["agent-log", session]) if through_gh => {

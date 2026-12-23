@@ -10,6 +10,7 @@ publish.workspace = true
 base64 = "0.22"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde_json.workspace = true
+sha2 = "0.11"
 similar = "2.7"
 
 [dev-dependencies]

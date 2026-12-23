@@ -1,6 +1,6 @@
 //! Precomputed table layout, inline cell editing, and rendering for a project view.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use github::projects::{Field, Item, Project, View};
 use gpui_kit::{prelude::*, *};
@@ -12,6 +12,7 @@ use super::{
     cells::{draw_cell, option_ring},
     model::{self, Cell, ItemKind, format_number},
     ops::is_pending,
+    rows::DraggedRow,
 };
 use crate::{
     Route,
@@ -53,6 +54,8 @@ pub(super) struct TableData {
     pub columns: Vec<Field>,
     pub rows: Vec<TableRow>,
     pub item_count: usize,
+    /// Chosen on this Mac, by field.
+    pub widths: HashMap<String, f32>,
 }
 
 impl TableData {
@@ -115,7 +118,7 @@ impl TableData {
             }
         }
 
-        Self { columns, rows, item_count: items.len() }
+        Self { columns, rows, item_count: items.len(), widths: HashMap::new() }
     }
 
     pub fn row_index_of(&self, item_id: &str) -> Option<usize> {
@@ -134,15 +137,17 @@ impl TableData {
         let mut widths: Vec<f32> = self
             .columns
             .iter()
-            .map(|f| match f.data_type.as_str() {
-                "TITLE" => TITLE_COL_WIDTH,
-                "LABELS" => LABELS_COL_WIDTH,
+            .map(|f| match (self.widths.get(&f.id), f.data_type.as_str()) {
+                (Some(width), _) => *width,
+                (None, "TITLE") => TITLE_COL_WIDTH,
+                (None, "LABELS") => LABELS_COL_WIDTH,
                 _ => DEFAULT_COL_WIDTH,
             })
             .collect();
         let base_total = NUM_COL_WIDTH + widths.iter().sum::<f32>();
         if viewport > base_total
-            && let Some(title_col) = self.columns.iter().position(|f| f.data_type == "TITLE")
+            && let Some(title_col) =
+                self.columns.iter().position(|f| f.data_type == "TITLE" && !self.widths.contains_key(&f.id))
         {
             widths[title_col] += viewport - base_total;
         }
@@ -222,7 +227,9 @@ impl ProjectPage {
                 let w = col_widths[i];
                 let last = i + 1 == table.columns.len();
                 let is_num = col.data_type == "NUMBER";
+                let id = col.id.clone();
                 div()
+                    .relative()
                     .w(px(w))
                     .h_full()
                     .flex_none()
@@ -232,6 +239,23 @@ impl ProjectPage {
                     .when(is_num, |d| d.justify_end())
                     .when(!last, |d| d.border_r_1().border_color(color(p.border_muted)))
                     .child(div().min_w_0().truncate().child(col.name.clone()))
+                    .child(
+                        div()
+                            .id(("col-width", i))
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(6.))
+                            .cursor_col_resize()
+                            .hover(|s| s.bg(color(p.border_accent_muted)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                                    this.col_drag = Some((id.clone(), e.position.x, w));
+                                }),
+                            ),
+                    )
             }));
 
         let view = cx.entity();
@@ -266,6 +290,13 @@ impl ProjectPage {
             .flex_1()
             .min_h_0()
             .w_full()
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.pull_column(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_column(cx)))
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DraggedRow>, _, cx| {
+                let id = e.drag(cx).item_id.clone();
+                this.drag_moved(id, e.event.position.x, e.bounds, cx);
+                this.drag_list = Some((this.list.clone(), e.event.position.y, e.bounds));
+            }))
             .child(horizontal)
             .child(Scrollbar::vertical(&self.list))
             .child(Scrollbar::horizontal(&self.h_scroll))
@@ -290,7 +321,7 @@ impl ProjectPage {
                 let label = format!("{} group {name}", if *collapsed { "Expand" } else { "Collapse" });
                 let ring = opt_color.as_deref().map(|c| option_ring(c, p));
                 let shift_x = (-self.h_scroll.offset().x).max(px(0.));
-                div()
+                let head = div()
                     .id(("group", index))
                     .w(px(total_width))
                     .h(px(GROUP_HEIGHT))
@@ -326,8 +357,8 @@ impl ProjectPage {
                                     .text_color(color(p.fg_muted))
                                     .child(format!("{fname}: {val}"))
                             })),
-                    )
-                    .into_any_element()
+                    );
+                self.row_drop(index, head, cx).into_any_element()
             }
             TableRow::AddItem { group_key } => {
                 let is_grouped = self.active_view().is_some_and(|v| !v.group_by.is_empty());
@@ -347,7 +378,7 @@ impl ProjectPage {
                         .into_any_element();
                 }
                 let gkey = group_key.clone();
-                div()
+                let add = div()
                     .id(("tbl-add", index))
                     .role(Role::Button)
                     .aria_label("Add item")
@@ -370,11 +401,12 @@ impl ProjectPage {
                             .pl(px(16.) + shift_x)
                             .child(octicon(Octicon::Plus, p.fg_muted).size(px(14.)))
                             .child("Add item"),
-                    )
-                    .into_any_element()
+                    );
+                self.row_drop(index, add, cx).into_any_element()
             }
             TableRow::Item { item_id, row_num, cells, is_draft, redacted, .. } => {
                 let pending = is_pending(item_id);
+                let drag = self.row_drag(index, cx);
                 let row_selected = self.selected.as_deref() == Some(item_id.as_str());
                 let selected_col = row_selected.then_some(self.selected_col);
                 let account = self.account;
@@ -403,6 +435,10 @@ impl ProjectPage {
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .child(
                         div()
+                            .id(("row-number", index))
+                            .when_some(drag, |d, drag| {
+                                d.cursor_grab().on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+                            })
                             .w(px(NUM_COL_WIDTH))
                             .h_full()
                             .flex_none()
@@ -518,6 +554,7 @@ impl ProjectPage {
                             .into_any_element()
                     }));
 
+                let row_div = self.row_drop(index, row_div, cx);
                 if pending {
                     row_div.into_any_element()
                 } else {

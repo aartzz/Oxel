@@ -59,7 +59,7 @@ pub fn play_button() -> Div {
 
 /// Plays a video over the page. `shape` is its width and height.
 pub fn open_video(url: String, shape: (f32, f32), window: &mut Window, cx: &mut App) {
-    let Some(video) = Video::play(&url, window) else { return cx.open_url(&url) };
+    let Some(video) = Video::play(&url, window) else { return crate::leave(&url, crate::Gap::FileType, cx) };
     let size = window.viewport_size();
     let room = (f32::from(size.width) - 128., f32::from(size.height) - 200.);
     let zoom = (room.0 / shape.0).min(room.1 / shape.1);

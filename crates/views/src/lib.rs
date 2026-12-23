@@ -10,9 +10,11 @@ mod document;
 mod editor;
 mod embed;
 mod files;
+mod gists;
 mod home;
 mod hub;
 mod inbox;
+mod leave;
 mod local;
 mod nav;
 mod page;
@@ -22,6 +24,7 @@ mod profile;
 mod project;
 mod query;
 mod refused;
+pub mod releases;
 mod repo_list;
 pub mod repos;
 mod route;
@@ -35,23 +38,27 @@ mod thread;
 pub mod updates;
 
 pub use actions::{ActionsPage, RunPage};
-pub use agents::{AgentsPage, TaskPage};
-pub use code::{
-    BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, ReleasesPage, TagsPage,
+pub use agents::{
+    AgentsPage, AutomationPage, AutomationsPage, NewAutomationPage, NewSpacePage, SpacePage, SpacesPage, TaskPage,
 };
+pub use code::{BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, TagsPage};
 pub use create::{NewIssuePage, NewPullPage};
 pub use files::{DeletePage, EditPage, UploadPage};
+pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};
 pub use home::{HomePage, Search as SearchFromHome};
 pub use hub::{CloneInfo, ClonesChanged, How, Hub, Open, SettingsChanged, avatar, hub, open_link, picture};
 pub use inbox::InboxView;
+pub use leave::{Gap, leave, outside};
 pub use local::{ClonesPage, LocalPage};
 pub use nav::page_nav;
 pub use page::{AnyPage, Page};
 pub use profile::ProfilePage;
-pub use project::{ProjectList, ProjectPage};
+pub use project::{ProjectFieldsPage, ProjectList, ProjectPage};
+pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
-pub use route::{MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section};
+pub use route::{GistTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section};
+
 pub use search::SearchView;
 pub use settings_page::SettingsPage;
 pub use sign_in::{SignInAgain, SignInView, SignedIn};
@@ -75,4 +82,5 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     picker::bind_keys(cx);
     repos::bind_keys(cx);
     files::bind_keys(cx);
+    gists::bind_keys(cx);
 }

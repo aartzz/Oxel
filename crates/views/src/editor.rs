@@ -1,11 +1,17 @@
 //! Markdown text editor with formatting toolbar, shortcuts, suggestions, and @/#/emoji completions.
 
 mod files;
+mod lines;
+mod preview;
+pub mod simple;
+mod slash;
 
 use std::ops::Range;
 
-use github::models::User;
+use github::{editing::RepoTemplatesAnswer, models::User};
 use gpui_kit::{prelude::*, *};
+use store::Change;
+use sync::{Priority, editing, replies};
 use ui::{ActiveLook, InputEvent, Octicon, Textarea, TextareaState, color, octicon};
 
 use crate::{
@@ -13,17 +19,26 @@ use crate::{
     bits::{hstack, vstack},
     hub,
 };
+use slash::{Choice, Command};
 
-gpui_kit::actions!(editor, [Bold, Italic, Code, Link, Quote]);
+gpui_kit::actions!(editor, [Bold, Italic, Code, Link, Quote, GoOn, LevelIn, LevelOut, PastePlain, CloseMenu]);
 
 pub fn bind_keys(cx: &mut App) {
-    let ctx = Some("MarkdownEditor && Input");
+    let ctx = Some("MarkdownEditor > Input");
     cx.bind_keys([
         KeyBinding::new("cmd-b", Bold, ctx),
         KeyBinding::new("cmd-i", Italic, ctx),
         KeyBinding::new("cmd-e", Code, ctx),
         KeyBinding::new("cmd-k", Link, ctx),
         KeyBinding::new("cmd-shift-.", Quote, ctx),
+    ]);
+    // They pass on to the field where they mean nothing special.
+    cx.bind_keys([
+        KeyBinding::new("enter", GoOn, ctx),
+        KeyBinding::new("escape", CloseMenu, ctx),
+        KeyBinding::new("tab", LevelIn, ctx),
+        KeyBinding::new("shift-tab", LevelOut, ctx),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-v" } else { "ctrl-shift-v" }, PastePlain, ctx),
     ]);
 }
 
@@ -54,6 +69,7 @@ pub enum TriggerKind {
     Mention,
     Issue,
     Emoji,
+    Slash,
 }
 
 /// An active completion trigger at the cursor.
@@ -528,6 +544,9 @@ pub const EMOJIS: &[(&str, &str)] = &[
     ("zzz", "💤"),
 ];
 
+/// How long the menu of slash commands gets. Typing makes it shorter.
+const MOST_CHOICES: usize = 9;
+
 #[derive(Debug, Clone)]
 struct Candidate {
     label: String,
@@ -535,6 +554,21 @@ struct Candidate {
     insert: String,
     avatar_url: Option<String>,
     prefix: Option<String>,
+    then: Then,
+}
+
+/// What happens after something was chosen.
+#[derive(Debug, Clone, Default)]
+enum Then {
+    /// The cursor comes after it.
+    #[default]
+    Done,
+    /// A part of it is selected, to type over.
+    Select(Range<usize>),
+    /// The menu asks the next question.
+    Ask,
+    /// Nothing is written, and this opens in the browser.
+    Leave(&'static str),
 }
 
 struct Completion {
@@ -558,6 +592,10 @@ pub struct MarkdownEditor {
     suggestion: Option<String>,
     completion: Option<Completion>,
     files: files::Files,
+    /// The text as it will look, while the Preview tab is open.
+    preview: Option<preview::Preview>,
+    /// What saved replies can name.
+    about: slash::About,
 }
 
 impl MarkdownEditor {
@@ -589,11 +627,43 @@ impl MarkdownEditor {
             _ => {}
         })
         .detach();
-        Self { textarea, account, repo, people: vec![], suggestion: None, completion: None, files: Default::default() }
+        // Saved replies and templates may arrive while their menu is open.
+        cx.subscribe_in(&hub(cx).clone(), window, |this, _, change: &Change, window, cx| {
+            if matches!(change, Change::Page(..)) && this.completing(TriggerKind::Slash) {
+                let at = this.completion.as_ref().map_or(0, |c| c.cursor);
+                this.update_completion(window, cx);
+                if let Some(comp) = &mut this.completion {
+                    comp.cursor = at.min(comp.items.len() - 1);
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+        let about = slash::About { repo: repo.clone(), ..Default::default() };
+        Self {
+            textarea,
+            account,
+            repo,
+            people: vec![],
+            suggestion: None,
+            completion: None,
+            files: Default::default(),
+            preview: None,
+            about,
+        }
     }
 
     pub fn set_people(&mut self, people: Vec<User>) {
         self.people = people;
+    }
+
+    /// The issue or pull request that this is about.
+    pub fn set_about(&mut self, author: Option<String>, number: u64) {
+        (self.about.author, self.about.number) = (author, Some(number));
+    }
+
+    fn completing(&self, kind: TriggerKind) -> bool {
+        self.completion.as_ref().is_some_and(|c| c.trigger.kind == kind)
     }
 
     pub fn set_suggestion(&mut self, suggestion: Option<String>) {
@@ -609,16 +679,21 @@ impl MarkdownEditor {
         self.files_left(&text);
         self.textarea.update(cx, |t, cx| t.set_value(text, window, cx));
         self.completion = None;
+        // What it showed is gone.
+        self.preview = None;
         self.show_files(window, cx);
         cx.notify();
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(preview) = self.preview_focus() {
+            return preview.focus(window, cx);
+        }
         self.textarea.update(cx, |t, cx| t.focus(window, cx));
     }
 
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.textarea.focus_handle(cx).is_focused(window)
+        self.focus_handle(cx).is_focused(window)
     }
 
     fn current_selection(&self, window: &mut Window, cx: &mut Context<Self>) -> (String, Range<usize>) {
@@ -676,7 +751,14 @@ impl MarkdownEditor {
             self.completion = None;
             return;
         }
-        let Some(trigger) = detect_trigger(&text, range.end) else {
+        let slash = slash::detect(&text, range.end);
+        let found = match &slash {
+            Some(slash) => {
+                Some(Trigger { kind: TriggerKind::Slash, range: slash.range.clone(), query: slash.query.clone() })
+            }
+            None => detect_trigger(&text, range.end),
+        };
+        let Some(trigger) = found else {
             self.completion = None;
             return;
         };
@@ -697,6 +779,7 @@ impl MarkdownEditor {
                     insert: format!("@{} ", u.login),
                     avatar_url: Some(u.avatar_url.clone()),
                     prefix: None,
+                    then: Then::Done,
                 })
                 .collect(),
             TriggerKind::Issue => {
@@ -720,6 +803,7 @@ impl MarkdownEditor {
                             insert,
                             avatar_url: None,
                             prefix: None,
+                            then: Then::Done,
                         }
                     })
                     .collect()
@@ -734,8 +818,10 @@ impl MarkdownEditor {
                     insert: format!(":{name}: "),
                     avatar_url: None,
                     prefix: Some((*glyph).into()),
+                    then: Then::Done,
                 })
                 .collect(),
+            TriggerKind::Slash => self.slash_items(slash.and_then(|slash| slash.command), &q, cx),
         };
         if items.is_empty() {
             self.completion = None;
@@ -748,14 +834,160 @@ impl MarkdownEditor {
         let Some(comp) = self.completion.take() else { return };
         let Some(item) = comp.items.get(index) else { return };
         let (text, _) = self.current_selection(window, cx);
-        let res = apply_completion(&text, comp.trigger.range, &item.insert);
+        if let Then::Leave(url) = item.then {
+            crate::leave(url, crate::Gap::SavedReplies, cx);
+            return cx.notify();
+        }
+        let from = comp.trigger.range.start;
+        let mut res = apply_completion(&text, comp.trigger.range, &item.insert);
+        if let Then::Select(range) = &item.then {
+            res.selection = from + range.start..from + range.end;
+        }
         self.apply_result(res, window, cx);
+        if matches!(item.then, Then::Ask) {
+            self.update_completion(window, cx);
+        }
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// What the menu of slash commands shows.
+    fn slash_items(&self, command: Option<Command>, query: &str, cx: &App) -> Vec<Candidate> {
+        let hub = hub(cx).read(cx);
+        let choices = match command {
+            None => slash::commands(query),
+            // They ask nothing.
+            Some(Command::Details | Command::TaskList) => vec![],
+            Some(Command::Table) => slash::tables(query),
+            Some(Command::Code) => slash::code(query),
+            Some(Command::Alert) => slash::alerts(query),
+            Some(Command::Reply) => {
+                let want = replies::saved_replies();
+                hub.engine.want(self.account, want.clone(), Priority::Now, 3600);
+                let saved = hub.saved::<serde_json::Value>(self.account, &want);
+                let github = saved.map(|answer| replies::read(&answer)).unwrap_or_default();
+                let own: Vec<_> = hub.settings.replies.clone().into_iter().collect();
+                slash::replies(query, &github, &own, &self.about)
+            }
+            Some(Command::Template) => {
+                let want = editing::templates(&self.repo);
+                hub.engine.want(self.account, want.clone(), Priority::Now, 3600);
+                let saved = hub.saved::<RepoTemplatesAnswer>(self.account, &want);
+                let templates = saved.as_ref().and_then(|answer| answer.repository.as_ref());
+                let choice = |label: &str, detail: &str, insert: Option<&String>| Choice {
+                    label: label.into(),
+                    detail: detail.into(),
+                    insert: insert.cloned().unwrap_or_default(),
+                    select: None,
+                };
+                let issues = templates.into_iter().flat_map(|t| &t.issue_templates);
+                let issues = issues.map(|t| choice(&t.name, "Issue", t.body.as_ref()));
+                let pulls = templates.into_iter().flat_map(|t| &t.pull_request_templates);
+                let pulls = pulls.map(|t| choice(&t.filename, "Pull request", t.body.as_ref()));
+                let all = issues.chain(pulls).filter(|c| !c.insert.is_empty());
+                all.filter(|c| c.label.to_lowercase().contains(query)).collect()
+            }
+            Some(Command::Duplicate) => {
+                let found = hub.store.find_items(self.account, query.trim_start_matches('#'), 40).unwrap_or_default();
+                let (here, there): (Vec<_>, Vec<_>) = found.into_iter().partition(|i| i.repo == self.repo);
+                let own = |i: &store::Item| i.repo == self.repo && Some(i.number) == self.about.number;
+                let items = here.into_iter().chain(there).filter(|i| !own(i)).take(8);
+                items
+                    .map(|i| {
+                        let (repo, detail) = if i.repo == self.repo { ("", "") } else { (&*i.repo, &*i.repo) };
+                        Choice {
+                            label: format!("#{} {}", i.number, i.title),
+                            detail: detail.into(),
+                            insert: format!("Duplicate of {repo}#{}\n", i.number),
+                            select: None,
+                        }
+                    })
+                    .collect()
+            }
+        };
+        let mut items: Vec<_> = choices
+            .into_iter()
+            .take(MOST_CHOICES)
+            .map(|choice| Candidate {
+                then: match &choice.select {
+                    _ if slash::goes_on(&choice) => Then::Ask,
+                    Some(range) => Then::Select(range.clone()),
+                    None => Then::Done,
+                },
+                label: choice.label,
+                detail: Some(choice.detail).filter(|d| !d.is_empty()),
+                insert: choice.insert,
+                avatar_url: None,
+                prefix: None,
+            })
+            .collect();
+        if command == Some(Command::Reply) {
+            items.push(Candidate {
+                label: "Manage saved replies".into(),
+                detail: Some("Opens github.com".into()),
+                insert: String::new(),
+                avatar_url: None,
+                prefix: None,
+                then: Then::Leave(replies::MANAGE),
+            });
+        }
+        items
+    }
+
+    /// Types a slash command, on a line of its own, and opens its menu.
+    fn ask_slash(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, range) = self.current_selection(window, cx);
+        let at = clamp_range(&text, range).end;
+        let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+        let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let gap = if text[line..end].trim().is_empty() { "" } else { "\n" };
+        self.apply_result(apply_completion(&text, end..end, &format!("{gap}{command}")), window, cx);
+        self.update_completion(window, cx);
+        cx.notify();
+    }
+
+    /// Puts a change of [`lines`] into the text. Without one, the key does what it always does.
+    fn change_lines(
+        &mut self,
+        change: impl FnOnce(&str, Range<usize>) -> Option<EditResult>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.completion.is_some() {
+            let at = self.completion.as_ref().map_or(0, |c| c.cursor);
+            return self.accept_completion(at, window, cx);
+        }
+        let (text, range) = self.current_selection(window, cx);
+        match change(&text, range) {
+            Some(result) => self.apply_result(result, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    /// Pastes what is more than its text: files, a link on words, cells. `false` leaves it to the field.
+    fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.paste_files(item, window, cx) {
+            return true;
+        }
+        let Some(clip) = item.text() else { return false };
+        let (text, range) = self.current_selection(window, cx);
+        let result = lines::paste(&text, range, &clip);
+        let special = result.is_some();
+        if let Some(result) = result {
+            self.apply_result(result, window, cx);
+        }
+        special
+    }
+
+    fn paste_plain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(clip) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        let (text, range) = self.current_selection(window, cx);
+        self.apply_result(apply_completion(&text, range, &clip.replace("\r\n", "\n")), window, cx);
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let files = self.file_button(cx);
-        let btn = |id: &'static str, icon: Octicon, tip: &'static str, format: Format| {
+        let tabs = self.tabs(cx);
+        let plain = |id: &'static str, icon: Octicon, tip: &'static str| {
             div()
                 .id(id)
                 .role(Role::Button)
@@ -768,8 +1000,13 @@ impl MarkdownEditor {
                 .cursor_pointer()
                 .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                 .tooltip(move |window, cx| ui::Tooltip::new(tip).build(window, cx))
-                .on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
                 .child(octicon(icon, p.fg_muted).size(px(14.)))
+        };
+        let btn = |id: &'static str, icon: Octicon, tip: &'static str, format: Format| {
+            plain(id, icon, tip).on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
+        };
+        let ask = |id: &'static str, icon: Octicon, tip: &'static str, command: &'static str| {
+            plain(id, icon, tip).on_click(cx.listener(move |this, _, window, cx| this.ask_slash(command, window, cx)))
         };
         let sep = || div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(color(p.border_muted));
         let suggest = self.suggestion.is_some().then(|| {
@@ -790,14 +1027,20 @@ impl MarkdownEditor {
                 .child("Suggest")
         });
 
-        hstack(2.)
+        let row = hstack(2.)
             .w_full()
+            .flex_wrap()
             .px(px(6.))
             .py(px(4.))
             .bg(color(p.bg_muted))
             .border_b_1()
             .border_color(color(p.border_muted))
-            .child(btn("fmt-heading", Octicon::Heading, "Add heading text", Format::Heading))
+            .child(tabs)
+            .child(div().flex_1());
+        if self.preview.is_some() {
+            return row;
+        }
+        row.child(btn("fmt-heading", Octicon::Heading, "Add heading text", Format::Heading))
             .child(btn("fmt-bold", Octicon::Bold, "Add bold text (⌘B)", Format::Bold))
             .child(btn("fmt-italic", Octicon::Italic, "Add italic text (⌘I)", Format::Italic))
             .child(sep())
@@ -809,6 +1052,9 @@ impl MarkdownEditor {
             .child(btn("fmt-bullet", Octicon::ListUnordered, "Add a bulleted list", Format::BulletList))
             .child(btn("fmt-numbered", Octicon::ListOrdered, "Add a numbered list", Format::NumberedList))
             .child(btn("fmt-task", Octicon::Tasklist, "Add a task list", Format::TaskList))
+            .child(sep())
+            .child(ask("ask-reply", Octicon::Reply, "Saved replies", "/reply "))
+            .child(ask("ask-slash", Octicon::CommandPalette, "Slash commands", "/"))
             .when_some(suggest, |d, s| d.child(sep()).child(s))
     }
 
@@ -857,9 +1103,12 @@ impl MarkdownEditor {
                 .occlude()
                 .absolute()
                 .left_0()
-                .bottom(px(-4.))
+                // What is typed after a command stays in sight.
+                .map(|d| match comp.trigger.kind {
+                    TriggerKind::Slash => d.bottom(relative(1.)).mb(px(4.)).max_h(px(360.)),
+                    _ => d.bottom(px(-4.)).max_h(px(240.)),
+                })
                 .w(px(320.))
-                .max_h(px(240.))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color(p.overlay_border))
@@ -875,13 +1124,14 @@ impl MarkdownEditor {
 
 impl Focusable for MarkdownEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.textarea.focus_handle(cx)
+        self.preview_focus().unwrap_or_else(|| self.textarea.focus_handle(cx))
     }
 }
 
 impl Render for MarkdownEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
+        let preview = self.preview_body(window, cx);
         let popup = self.completion.as_ref().map(|c| self.completion_popup(c, cx));
         let files = self.file_rows(cx);
         let this = cx.weak_entity();
@@ -899,6 +1149,19 @@ impl Render for MarkdownEditor {
             .on_action(cx.listener(|this, _: &Code, window, cx| this.format(Format::Code, window, cx)))
             .on_action(cx.listener(|this, _: &Link, window, cx| this.format(Format::Link, window, cx)))
             .on_action(cx.listener(|this, _: &Quote, window, cx| this.format(Format::Quote, window, cx)))
+            .on_action(cx.listener(|this, _: &GoOn, window, cx| this.change_lines(lines::next_line, window, cx)))
+            .on_action(cx.listener(|this, _: &LevelIn, window, cx| {
+                this.change_lines(|text, range| lines::shift(text, range, false), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LevelOut, window, cx| {
+                this.change_lines(|text, range| lines::shift(text, range, true), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseMenu, _, cx| match this.completion.take() {
+                Some(_) => cx.notify(),
+                // The page has its own Escape.
+                None => cx.propagate(),
+            }))
+            .on_action(cx.listener(|this, _: &PastePlain, window, cx| this.paste_plain(window, cx)))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(color(p.border_accent_emphasis)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_files(paths, window, cx)))
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -928,9 +1191,12 @@ impl Render for MarkdownEditor {
                 }
             }))
             .child(self.toolbar(cx))
-            .child(Textarea::new(&self.textarea).bordered(false).on_paste(move |item, window, cx| {
-                this.update(cx, |this, cx| this.paste_files(item, window, cx)).unwrap_or(false)
-            }))
+            .map(|d| match preview {
+                Some(preview) => d.child(preview),
+                None => d.child(Textarea::new(&self.textarea).bordered(false).on_paste(move |item, window, cx| {
+                    this.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false)
+                })),
+            })
             .children(files)
             .children(popup)
     }
@@ -1055,5 +1321,58 @@ mod tests {
         let r = apply_completion("hi @ali", 3..7, "@alice ");
         assert_eq!(r.text, "hi @alice ");
         assert_eq!(r.selection, 10..10);
+    }
+
+    fn typed(keys: &str, text: &str, window: WindowHandle<MarkdownEditor>, cx: &mut TestAppContext) -> String {
+        window
+            .update(cx, |editor, window, cx| {
+                editor.set_value(text.to_string(), window, cx);
+                let end = utf8_to_utf16(text, text.len());
+                editor.textarea.update(cx, |t, cx| t.set_selected_text_range(end..end, window, cx));
+                editor.focus(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), keys);
+        cx.run_until_parked();
+        window.update(cx, |editor, _, cx| editor.value(cx).to_string()).unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn keys_go_on_with_lists_and_answer_the_menu(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = files::tests::editor(dir.path(), cx);
+        cx.update(bind_keys);
+        cx.executor().allow_parking();
+        assert_eq!(typed("enter b", "- a", window, cx), "- a\n- b");
+        assert_eq!(typed("enter enter", "- a", window, cx), "- a\n");
+        assert_eq!(typed("enter b", "a", window, cx), "a\nb");
+        assert_eq!(typed("tab", "- a\n- b", window, cx), "- a\n  - b");
+        assert_eq!(typed("shift-tab", "- a\n  - b", window, cx), "- a\n- b");
+        // Return picks what the menu shows, and the list doesn't go on.
+        assert_eq!(typed(": r o c k e enter", "- a ", window, cx), "- a :rocket: ");
+        // `/table`, then the first size.
+        let table = typed("/ t a b enter enter", "", window, cx);
+        assert!(table.starts_with("| Column 1 | Column 2 |\n| --- | --- |\n"), "{table}");
+        assert_eq!(typed("/ c o d e space r u s enter x", "", window, cx), "```rust\nx\n```\n");
+        assert_eq!(typed("escape enter b", "/tas", window, cx), "/tas\nb");
+        // Escape closes the menu and stays in the field.
+        window.update(cx, |editor, window, cx| assert!(editor.is_focused(window, cx))).unwrap();
+        assert_eq!(typed("cmd-b b", "a ", window, cx), "a **b**");
+    }
+
+    #[gpui_kit::test]
+    fn pasting_makes_links_and_tables_unless_it_should_be_plain(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = files::tests::editor(dir.path(), cx);
+        cx.update(bind_keys);
+        cx.executor().allow_parking();
+        let clip = |text: &str, cx: &mut TestAppContext| cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        clip("https://example.com", cx);
+        assert_eq!(typed("secondary-a secondary-v", "docs", window, cx), "[docs](https://example.com)");
+        assert_eq!(typed("secondary-a secondary-shift-v", "docs", window, cx), "https://example.com");
+        clip("a\tb\n1\t2\n", cx);
+        assert_eq!(typed("secondary-v", "", window, cx), "| a | b |\n| --- | --- |\n| 1 | 2 |\n");
+        assert_eq!(typed("secondary-shift-v", "", window, cx), "a\tb\n1\t2\n");
     }
 }

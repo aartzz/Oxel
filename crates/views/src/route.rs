@@ -95,6 +95,15 @@ pub enum Route {
     Branches(String),
     Tags(String),
     Releases(String),
+    Release {
+        repo: String,
+        tag: String,
+    },
+    /// The form for a release. Without a tag it makes a new one.
+    EditRelease {
+        repo: String,
+        tag: Option<String>,
+    },
     Compare {
         repo: String,
         range: String,
@@ -136,13 +145,50 @@ pub enum Route {
         number: u64,
         view: Option<u64>,
     },
+    /// Where a project's fields are added and changed.
+    ProjectFields {
+        owner: String,
+        org: bool,
+        number: u64,
+    },
     /// Tasks of Copilot's agent, the user's or those in a repository.
     Agents {
         repo: Option<String>,
     },
+    /// What starts Copilot by itself in a repository.
+    Automations(String),
+    NewAutomation(String),
+    Automation {
+        repo: String,
+        id: String,
+    },
+    /// What Copilot answers from, the user's and those of their organizations.
+    Spaces,
+    NewSpace,
+    Space {
+        owner: String,
+        number: u64,
+    },
     AgentTask {
         /// Empty if nothing said which one.
         repo: String,
+        id: String,
+    },
+    /// The gists of someone, or of the user if `login` is empty.
+    Gists {
+        login: String,
+        tab: GistTab,
+    },
+    Gist {
+        /// Empty if nothing said whose it is.
+        owner: String,
+        id: String,
+        /// An earlier revision. `None` is the last one.
+        sha: Option<String>,
+    },
+    NewGist,
+    EditGist {
+        owner: String,
         id: String,
     },
     Clones,
@@ -183,6 +229,16 @@ impl ProfileTab {
         let all = [Self::Repositories, Self::Projects, Self::Stars, Self::Followers, Self::Following, Self::People];
         all.into_iter().find(|t| t.name() == name).unwrap_or_default()
     }
+}
+
+/// The lists of gists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum GistTab {
+    #[default]
+    All,
+    Starred,
+    /// Everybody's.
+    Public,
 }
 
 /// The parts of a pull request's page.
@@ -370,6 +426,8 @@ fn list_url(query: &str, page: &str, kind: &str) -> String {
     }
 }
 
+const GIST: &str = "https://gist.github.com";
+
 impl Route {
     pub fn url(&self) -> String {
         let at = "https://github.com";
@@ -422,6 +480,11 @@ impl Route {
             Self::Branches(repo) => format!("{at}/{repo}/branches"),
             Self::Tags(repo) => format!("{at}/{repo}/tags"),
             Self::Releases(repo) => format!("{at}/{repo}/releases"),
+            Self::Release { repo, tag } => format!("{at}/{repo}/releases/tag/{}", encode_path(tag)),
+            Self::EditRelease { repo, tag: None } => format!("{at}/{repo}/releases/new"),
+            Self::EditRelease { repo, tag: Some(tag) } => {
+                format!("{at}/{repo}/releases/edit/{}", encode_path(tag))
+            }
             Self::Compare { repo, range } => {
                 if range.is_empty() {
                     format!("{at}/{repo}/compare")
@@ -462,10 +525,31 @@ impl Route {
                     None => format!("{at}/{kind}/{owner}/projects/{number}"),
                 }
             }
+            Self::ProjectFields { owner, org, number } => {
+                let kind = if *org { "orgs" } else { "users" };
+                format!("{at}/{kind}/{owner}/projects/{number}/settings/fields")
+            }
             Self::Agents { repo: None } => format!("{at}/copilot/agents"),
             Self::Agents { repo: Some(repo) } => format!("{at}/{repo}/agents"),
             Self::AgentTask { repo, id } if repo.is_empty() => format!("{at}/copilot/tasks/{id}"),
             Self::AgentTask { repo, id } => format!("{at}/{repo}/copilot/tasks/{id}"),
+            Self::Automations(repo) => format!("{at}/{repo}/agents/automations"),
+            Self::NewAutomation(repo) => format!("{at}/{repo}/agents/automations/new"),
+            Self::Automation { repo, id } => format!("{at}/{repo}/agents/automations/{id}"),
+            Self::Spaces => format!("{at}/copilot/spaces"),
+            Self::NewSpace => format!("{at}/copilot/spaces/new"),
+            Self::Space { owner, number } => format!("{at}/copilot/spaces/{owner}/{number}"),
+            Self::Gists { tab: GistTab::Starred, .. } => format!("{GIST}/starred"),
+            Self::Gists { tab: GistTab::Public, .. } => format!("{GIST}/discover"),
+            Self::Gists { login, .. } if login.is_empty() => format!("{GIST}/mine"),
+            Self::Gists { login, .. } => format!("{GIST}/{login}"),
+            Self::Gist { owner, id, sha } => {
+                let parts = [owner, id, sha.as_ref().unwrap_or(owner)];
+                let parts = &parts[usize::from(owner.is_empty())..if sha.is_some() { 3 } else { 2 }];
+                parts.iter().fold(GIST.to_string(), |url, part| format!("{url}/{part}"))
+            }
+            Self::NewGist => format!("{GIST}/"),
+            Self::EditGist { owner, id } => format!("{GIST}/{owner}/{id}/edit"),
             Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
@@ -482,9 +566,13 @@ impl Route {
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
+            Self::Automations(repo) | Self::NewAutomation(repo) | Self::Automation { repo, .. } => {
+                (repo.clone(), Section::Agents)
+            }
             Self::Repo(repo) | Self::Forks(repo) | Self::Branches(repo) | Self::Tags(repo) | Self::Releases(repo) => {
                 (repo.clone(), Section::Code)
             }
+            Self::Release { repo, .. } | Self::EditRelease { repo, .. } => (repo.clone(), Section::Code),
             Self::Code { repo, .. }
             | Self::Lines { repo, .. }
             | Self::Blame { repo, .. }
@@ -535,9 +623,43 @@ impl Route {
         Self::Profile { login: login.into(), tab: ProfileTab::Overview }
     }
 
+    /// The page for what comes after `gist.github.com`.
+    fn from_gist_path(path: &str) -> Option<Self> {
+        // Another host, such as `gist.github.com.example.org`.
+        if !path.is_empty() && !path.starts_with(['/', '?', '#']) {
+            return None;
+        }
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let parts: Vec<_> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let is_hash = |text: &str| text.len() >= 20 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        // Old gists have a number.
+        let is_id = |text: &str| is_hash(text) || (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
+        let gist = |owner: &str, id: &str, sha: Option<&str>| {
+            Some(Self::Gist { owner: owner.into(), id: id.into(), sha: sha.map(Into::into) })
+        };
+        match parts[..] {
+            [] => Some(Self::NewGist),
+            ["mine"] => Some(Self::Gists { login: String::new(), tab: GistTab::All }),
+            ["starred"] => Some(Self::Gists { login: String::new(), tab: GistTab::Starred }),
+            ["discover"] => Some(Self::Gists { login: String::new(), tab: GistTab::Public }),
+            ["forked" | "search" | "login" | "join" | "auth" | "stars"] => None,
+            [id] if is_id(id) => gist("", id, None),
+            [login] if !login.contains('.') => Some(Self::Gists { login: login.into(), tab: GistTab::All }),
+            [id, sha] if is_id(id) && is_hash(sha) => gist("", id, Some(sha)),
+            [owner, id] if is_id(id) => gist(owner, id, None),
+            [owner, id, "edit"] if is_id(id) => Some(Self::EditGist { owner: owner.into(), id: id.into() }),
+            [owner, id, "revisions" | "forks" | "stargazers"] if is_id(id) => gist(owner, id, None),
+            [owner, id, sha] if is_id(id) && is_hash(sha) => gist(owner, id, Some(sha)),
+            _ => None,
+        }
+    }
+
     /// The page for a github.com address, if Oxel can show it.
     pub fn from_url(url: &str) -> Option<Self> {
         let rest = url.trim().strip_prefix("https://").or(url.trim().strip_prefix("http://")).unwrap_or(url.trim());
+        if let Some(rest) = rest.strip_prefix("gist.github.com") {
+            return Self::from_gist_path(rest);
+        }
         let rest = rest.strip_prefix("www.").unwrap_or(rest).strip_prefix("github.com")?;
         let (rest, fragment) = rest.split_once('#').unwrap_or((rest, ""));
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -556,6 +678,9 @@ impl Route {
             ["orgs", login, tab @ ("repositories" | "people" | "projects")] => {
                 Some(Self::Profile { login: login.into(), tab: ProfileTab::from_name(tab) })
             }
+            [kind @ ("orgs" | "users"), owner, "projects", number, "settings", "fields", ..] => {
+                Some(Self::ProjectFields { owner: owner.into(), org: kind == "orgs", number: number.parse().ok()? })
+            }
             [kind @ ("orgs" | "users"), owner, "projects", number, ref rest @ ..] => {
                 let view = match rest {
                     ["views", v, ..] => v.parse().ok(),
@@ -569,6 +694,11 @@ impl Route {
                 Some(Self::CodeSearch { repo: None, query: q.unwrap_or_default() })
             }
             ["copilot", "agents"] => Some(Self::Agents { repo: None }),
+            ["copilot", "spaces"] => Some(Self::Spaces),
+            ["copilot", "spaces", "new"] => Some(Self::NewSpace),
+            ["copilot", "spaces", owner, number] => {
+                Some(Self::Space { owner: (*owner).into(), number: number.parse().ok()? })
+            }
             ["copilot", "tasks", id] => Some(Self::AgentTask { repo: String::new(), id: decode_name(id) }),
             ["new"] => {
                 let template = param("template_owner").zip(param("template_name"));
@@ -663,6 +793,11 @@ impl Route {
                 Some(Self::Run { repo: format!("{owner}/{repo}"), id: id.parse().ok()?, attempt, job })
             }
             [owner, repo, "agents"] => Some(Self::Agents { repo: Some(format!("{owner}/{repo}")) }),
+            [owner, repo, "agents", "automations"] => Some(Self::Automations(format!("{owner}/{repo}"))),
+            [owner, repo, "agents", "automations", "new"] => Some(Self::NewAutomation(format!("{owner}/{repo}"))),
+            [owner, repo, "agents", "automations", id] => {
+                Some(Self::Automation { repo: format!("{owner}/{repo}"), id: decode_name(id) })
+            }
             [owner, repo, "copilot", "tasks", id] => {
                 Some(Self::AgentTask { repo: format!("{owner}/{repo}"), id: decode_name(id) })
             }
@@ -672,6 +807,13 @@ impl Route {
             }
             [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
             [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
+            [owner, repo, "releases", "new"] => Some(Self::EditRelease { repo: format!("{owner}/{repo}"), tag: None }),
+            [owner, repo, "releases", "tag", ref rest @ ..] if !rest.is_empty() => {
+                Some(Self::Release { repo: format!("{owner}/{repo}"), tag: decode_name(&rest.join("/")) })
+            }
+            [owner, repo, "releases", "edit", ref rest @ ..] if !rest.is_empty() => {
+                Some(Self::EditRelease { repo: format!("{owner}/{repo}"), tag: Some(decode_name(&rest.join("/"))) })
+            }
             [owner, repo, "releases", ..] => Some(Self::Releases(format!("{owner}/{repo}"))),
             [owner, repo, "compare"] if expand => {
                 Some(Self::NewPull { repo: format!("{owner}/{repo}"), range: String::new() })
@@ -706,13 +848,16 @@ impl Route {
             Self::DeleteFile { .. } => Octicon::Trash,
             Self::Commits { .. } | Self::Commit { .. } => Octicon::GitCommit,
             Self::Branches(_) => Octicon::GitBranch,
-            Self::Tags(_) | Self::Releases(_) => Octicon::Tag,
+            Self::Tags(_) | Self::Releases(_) | Self::Release { .. } | Self::EditRelease { .. } => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
             Self::CodeSearch { .. } => Octicon::Search,
             Self::Actions { .. } | Self::Run { .. } => Octicon::Play,
             Self::Projects { .. } => Octicon::Table,
-            Self::Project { .. } => Octicon::Project,
+            Self::Project { .. } | Self::ProjectFields { .. } => Octicon::Project,
             Self::Agents { .. } | Self::AgentTask { .. } => Octicon::Agent,
+            Self::Automations(_) | Self::NewAutomation(_) | Self::Automation { .. } => Octicon::Zap,
+            Self::Spaces | Self::NewSpace | Self::Space { .. } => Octicon::Stack,
+            Self::Gists { .. } | Self::Gist { .. } | Self::NewGist | Self::EditGist { .. } => Octicon::CodeSquare,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings => Octicon::Gear,
@@ -773,6 +918,9 @@ impl Route {
             Self::Branches(repo) => format!("Branches · {}", short_repo(repo)),
             Self::Tags(repo) => format!("Tags · {}", short_repo(repo)),
             Self::Releases(repo) => format!("Releases · {}", short_repo(repo)),
+            Self::Release { repo, tag } => format!("{tag} · {}", short_repo(repo)),
+            Self::EditRelease { repo, tag: None } => format!("New release · {}", short_repo(repo)),
+            Self::EditRelease { repo, tag: Some(tag) } => format!("Edit {tag} · {}", short_repo(repo)),
             Self::Compare { repo, .. } => format!("Compare · {}", short_repo(repo)),
             Self::CodeSearch { query, .. } => {
                 if query.is_empty() {
@@ -785,10 +933,23 @@ impl Route {
             Self::Run { repo, id, .. } => format!("Run {id} · {}", short_repo(repo)),
             Self::Projects { repo, .. } => format!("Projects · {}", short_repo(repo)),
             Self::Project { owner, number, .. } => format!("{owner}/#{number}"),
+            Self::ProjectFields { owner, number, .. } => format!("Fields · {owner}/#{number}"),
             Self::Agents { repo: None } => "Agents".into(),
             Self::Agents { repo: Some(repo) } => format!("Agents · {}", short_repo(repo)),
             Self::AgentTask { repo, .. } if repo.is_empty() => "Task".into(),
             Self::AgentTask { repo, .. } => format!("Task · {}", short_repo(repo)),
+            Self::Automations(repo) => format!("Automations · {}", short_repo(repo)),
+            Self::NewAutomation(repo) => format!("New automation · {}", short_repo(repo)),
+            Self::Automation { repo, .. } => format!("Automation · {}", short_repo(repo)),
+            Self::Spaces => "Spaces".into(),
+            Self::NewSpace => "New space".into(),
+            Self::Space { owner, .. } => format!("Space · {owner}"),
+            Self::Gists { login, .. } if login.is_empty() => "Gists".into(),
+            Self::Gists { login, .. } => format!("Gists · {login}"),
+            Self::Gist { owner, .. } if owner.is_empty() => "Gist".into(),
+            Self::Gist { owner, .. } => format!("Gist · {owner}"),
+            Self::NewGist => "New gist".into(),
+            Self::EditGist { .. } => "Edit gist".into(),
             Self::Clones => "Local repositories".into(),
             Self::Local { path } => path
                 .file_name()
@@ -851,6 +1012,10 @@ mod tests {
             Route::Branches(repo()),
             Route::Tags(repo()),
             Route::Releases(repo()),
+            Route::Release { repo: repo(), tag: "v1.0.0".into() },
+            Route::Release { repo: repo(), tag: "cli/v1.0 50%".into() },
+            Route::EditRelease { repo: repo(), tag: None },
+            Route::EditRelease { repo: repo(), tag: Some("cli/v1".into()) },
             Route::Compare { repo: repo(), range: "main...feat/x".into() },
             Route::Actions { repo: repo(), workflow: String::new(), query: String::new() },
             Route::Actions { repo: repo(), workflow: "ci.yml".into(), query: "branch:feat/x is:failure".into() },
@@ -865,15 +1030,46 @@ mod tests {
             Route::Projects { repo: repo(), closed: false, words: "roadmap".into() },
             Route::Project { owner: "acme".into(), org: true, number: 1, view: None },
             Route::Project { owner: "acme".into(), org: true, number: 1, view: Some(3) },
+            Route::ProjectFields { owner: "acme".into(), org: true, number: 1 },
+            Route::ProjectFields { owner: "mona-dev".into(), org: false, number: 2 },
             Route::Project { owner: "mona-dev".into(), org: false, number: 2, view: None },
             Route::Project { owner: "mona-dev".into(), org: false, number: 2, view: Some(5) },
             Route::Agents { repo: None },
             Route::Agents { repo: Some(repo()) },
             Route::AgentTask { repo: repo(), id: "5f0c-41d2".into() },
             Route::AgentTask { repo: String::new(), id: "5f0c-41d2".into() },
+            Route::Spaces,
+            Route::NewSpace,
+            Route::Space { owner: "acme".into(), number: 3 },
+            Route::Automations(repo()),
+            Route::NewAutomation(repo()),
+            Route::Automation { repo: repo(), id: "a017e-11aa".into() },
+            Route::Gists { login: String::new(), tab: GistTab::All },
+            Route::Gists { login: String::new(), tab: GistTab::Starred },
+            Route::Gists { login: String::new(), tab: GistTab::Public },
+            Route::Gists { login: "mona-dev".into(), tab: GistTab::All },
+            Route::Gist { owner: "mona-dev".into(), id: "aa5a315d61ae9438b18d".into(), sha: None },
+            Route::Gist { owner: String::new(), id: "aa5a315d61ae9438b18d".into(), sha: None },
+            Route::Gist {
+                owner: "mona-dev".into(),
+                id: "aa5a315d61ae9438b18d".into(),
+                sha: Some("57a7f021a713b1c5a6a199b54cc514735d2d462f".into()),
+            },
+            Route::NewGist,
+            Route::EditGist { owner: "mona-dev".into(), id: "aa5a315d61ae9438b18d".into() },
         ] {
             assert_eq!(Route::from_url(&route.url()), Some(route));
         }
+    }
+
+    #[test]
+    fn only_gists_live_on_the_gist_host() {
+        let id = "aa5a315d61ae9438b18d";
+        let gist = |owner: &str| Some(Route::Gist { owner: owner.into(), id: id.into(), sha: None });
+        assert_eq!(Route::from_url(&format!("https://gist.github.com/ana/{id}#file-a-rs-L3")), gist("ana"));
+        assert_eq!(Route::from_url(&format!("https://gist.github.com/ana/{id}/revisions")), gist("ana"));
+        assert_eq!(Route::from_url(&format!("https://gist.github.com/{id}.git")), None);
+        assert_eq!(Route::from_url("https://gist.github.com.example.org/ana"), None);
     }
 
     #[test]
@@ -891,6 +1087,7 @@ mod tests {
         assert_eq!(at(Route::Issues(MY_ISSUES.into())), None);
         assert_eq!(at(Route::Agents { repo: Some(rocket()) }), Some((rocket(), Section::Agents)));
         assert_eq!(at(Route::Agents { repo: None }), None);
+        assert_eq!(at(Route::NewAutomation(rocket())), Some((rocket(), Section::Agents)));
         assert_eq!(at(Route::Issues("repo:a/b repo:c/d".into())), None);
         assert_eq!(at(Route::profile("acme")), None);
     }
@@ -993,7 +1190,7 @@ mod tests {
             "https://github.com/organizations/new",
             "https://github.com/users/mona",
             "https://github.com/codespaces/new",
-            "https://github.com/copilot/spaces",
+            "https://github.com/copilot/spaces/acme/launch",
             "https://github.com/apps/dependabot",
             "https://github.com/search/advanced",
             "https://github.com/enterprise/startups",

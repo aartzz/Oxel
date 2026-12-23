@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::data::{ago, days_ago, now_iso};
 use super::{DemoState, IssueData};
 
+mod setup;
+
 const DAY: u64 = 86_400;
 
 pub struct DemoProjects {
@@ -629,6 +631,9 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
         let proj = st.projects.projects.iter().find(|p| p.owner.eq_ignore_ascii_case(owner) && p.number == number);
         return Some((200, json!({ "data": { "repositoryOwner": { "projectV2": proj.map(project_json) } } })));
     }
+    if query.contains("ProjectFieldNow") {
+        return Some(setup::field_now(&st.projects, vars["id"].as_str().unwrap_or("")));
+    }
     if query.contains("ProjectItems") {
         let owner = vars["owner"].as_str().unwrap_or("");
         let number = vars["number"].as_u64().unwrap_or(0);
@@ -667,6 +672,9 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
 }
 
 fn handle_mutation(st: &mut DemoState, query: &str, input: &Value, viewer: &str) -> Option<(u16, Value)> {
+    if let Some(reply) = setup::handle(&mut st.projects, query, input) {
+        return Some(reply);
+    }
     let pid = input["projectId"].as_str().unwrap_or("");
     if query.contains("updateProjectV2ItemFieldValue") {
         let item_id = input["itemId"].as_str().unwrap_or("");
@@ -964,6 +972,13 @@ fn project_json(p: &DemoProject) -> Value {
                 "__typename": "ProjectV2SingleSelectField",
                 "id": f.id, "name": f.name, "dataType": f.data_type, "isIssueField": f.id == "F_SEVERITY",
                 "options": f.options.iter().map(|o| json!({
+                    "id": o.id, "name": o.name, "color": o.color, "description": o.description
+                })).collect::<Vec<_>>(),
+            }),
+            "MULTI_SELECT" => json!({
+                "__typename": "ProjectV2MultiSelectField",
+                "id": f.id, "name": f.name, "dataType": f.data_type, "isIssueField": false,
+                "multiSelectOptions": f.options.iter().map(|o| json!({
                     "id": o.id, "name": o.name, "color": o.color, "description": o.description
                 })).collect::<Vec<_>>(),
             }),

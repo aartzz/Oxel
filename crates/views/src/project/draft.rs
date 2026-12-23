@@ -334,29 +334,12 @@ impl DraftPanel {
     }
 }
 
-/// Lightweight local markdown-to-HTML for previewing unsaved draft edits without network calls.
+/// A draft that isn't saved yet, without asking GitHub.
 fn markdown_preview_html(md: &str) -> String {
-    if md.trim().is_empty() {
-        return "<p><em>Nothing to preview.</em></p>".into();
+    match md.trim().is_empty() {
+        true => "<p><em>Nothing to preview.</em></p>".into(),
+        false => crate::editor::simple::html(md),
     }
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let mut out = String::new();
-    for para in md.split("\n\n") {
-        let p = para.trim();
-        if p.is_empty() {
-            continue;
-        }
-        if let Some(rest) = p.strip_prefix("### ") {
-            out.push_str(&format!("<h3>{}</h3>", esc(rest)));
-        } else if let Some(rest) = p.strip_prefix("## ") {
-            out.push_str(&format!("<h2>{}</h2>", esc(rest)));
-        } else if let Some(rest) = p.strip_prefix("# ") {
-            out.push_str(&format!("<h1>{}</h1>", esc(rest)));
-        } else {
-            out.push_str(&format!("<p>{}</p>", esc(p).replace('\n', "<br/>")));
-        }
-    }
-    out
 }
 
 impl Focusable for DraftPanel {

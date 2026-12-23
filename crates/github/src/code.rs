@@ -167,6 +167,12 @@ pub struct ReleaseAsset {
     pub browser_download_url: String,
     #[serde(deserialize_with = "null_default")]
     pub content_type: String,
+    pub label: Option<String>,
+    /// `sha256:` and the checksum. Files from before June 2025 have none.
+    pub digest: Option<String>,
+    /// `uploaded`, or `starter` for one that never arrived in full.
+    #[serde(deserialize_with = "null_default")]
+    pub state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -191,6 +197,15 @@ pub struct Release {
     pub author: Option<User>,
     #[serde(deserialize_with = "null_default")]
     pub assets: Vec<ReleaseAsset>,
+    #[serde(deserialize_with = "null_default")]
+    pub target_commitish: String,
+    /// Where its files go.
+    #[serde(deserialize_with = "null_default")]
+    pub upload_url: String,
+    /// Locked: nobody can change it, its tag or its files.
+    #[serde(deserialize_with = "null_default")]
+    pub immutable: bool,
+    pub discussion_url: Option<String>,
 }
 
 /// Language name to bytes of code.

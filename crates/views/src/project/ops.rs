@@ -1,8 +1,9 @@
 //! Pure helpers for project edits: number parsing, add-item parsing, and board drop decisions.
 
-use github::projects::{Field, Item};
+use github::projects::{Field, Item, Iteration, Value as FieldVal};
 use sync::projects::{NewValue, ProjectChange};
 
+use super::dates::{format_iso_day, parse_day};
 use crate::Route;
 
 /// True when an item is an optimistic pending addition not yet confirmed by GitHub.
@@ -195,6 +196,86 @@ pub fn move_to_end(item_id: &str, project_order: &[String], top: bool) -> Option
         let last = *known.last()?;
         Some(ProjectChange::Move { item: item_id.into(), after: Some(last.into()) })
     }
+}
+
+/// Which part of a bar in the roadmap is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarPart {
+    Start,
+    End,
+    Whole,
+}
+
+/// Where a bar is after `by` days. An end never passes the other one.
+pub fn moved_bar((start, end): (i64, i64), part: BarPart, by: i64) -> (i64, i64) {
+    match part {
+        BarPart::Start => ((start + by).min(end), end),
+        BarPart::End => (start, (end + by).max(start)),
+        BarPart::Whole => (start + by, end + by),
+    }
+}
+
+/// Whether a bar can be pulled at its start or end: only a date can be any day.
+pub fn can_pull(field: Option<&Field>) -> bool {
+    field.is_some_and(|f| f.editable() && f.data_type == "DATE")
+}
+
+/// Whether the bar as a whole can be moved: every field it comes from can be written.
+pub fn can_move_bar(start: Option<&Field>, target: Option<&Field>) -> bool {
+    let fields = [start, target];
+    let mut fields = fields.iter().flatten().peekable();
+    fields.peek().is_some() && fields.all(|f| f.editable())
+}
+
+/// What to change when a bar in the roadmap was moved. A single day gets longer by getting the
+/// other date too. An iteration snaps to the one that lies where the bar was dropped.
+pub fn bar_changes(
+    item: &Item,
+    start: Option<&Field>,
+    target: Option<&Field>,
+    dates: (i64, i64),
+    part: BarPart,
+    by: i64,
+) -> Vec<ProjectChange> {
+    let (from, to) = moved_bar(dates, part, by);
+    if (from, to) == dates {
+        return vec![];
+    }
+    let mut out: Vec<ProjectChange> = vec![];
+    for (field, day, held) in [(start, from, BarPart::Start), (target, to, BarPart::End)] {
+        let Some(field) = field.filter(|f| f.editable()) else { continue };
+        let old = item.value(&field.id);
+        let value = match (field.data_type.as_str(), old) {
+            ("DATE", old) => {
+                // Moving the whole bar doesn't invent a date that was never set.
+                if old.is_none() && part != held {
+                    continue;
+                }
+                let new = format_iso_day(day);
+                if matches!(old, Some(FieldVal::Date(old)) if old.get(..10) == Some(new.as_str())) {
+                    continue;
+                }
+                NewValue::Date(new)
+            }
+            ("ITERATION", Some(FieldVal::Iteration { id, .. })) if part == BarPart::Whole => {
+                let middle = from + (to - from) / 2;
+                let lies = |i: &&Iteration| {
+                    parse_day(&i.start_date)
+                        .is_some_and(|start| (start..start + i64::from(i.duration.max(1))).contains(&middle))
+                };
+                match field.iterations.iter().chain(&field.completed).find(lies) {
+                    Some(new) if new.id != id => NewValue::Iteration(new.id.clone()),
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        let change = ProjectChange::Set { item: item.id.clone(), field: field.id.clone(), value };
+        if !out.contains(&change) {
+            out.push(change);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -517,5 +598,68 @@ mod tests {
         assert_eq!(move_to_end("A", &only_pending, true), None);
         assert_eq!(move_to_end("pending:New", &only_pending, true), None);
         assert_eq!(move_to_end("pending:New", &only_pending, false), None);
+    }
+
+    fn dated(id: &str, values: &[(&str, serde_json::Value)]) -> Item {
+        let nodes: Vec<_> = values
+            .iter()
+            .map(|(field, value)| {
+                let mut value = value.clone();
+                value["field"] = serde_json::json!({ "id": field });
+                value
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({ "id": id, "type": "ISSUE", "fieldValues": { "nodes": nodes } }))
+            .unwrap()
+    }
+
+    #[test]
+    fn bars_move_as_a_whole_and_at_both_ends() {
+        let field = |id: &str, kind: &str| Field { id: id.into(), data_type: kind.into(), ..Default::default() };
+        let date = |day: &str| serde_json::json!({ "__typename": "ProjectV2ItemFieldDateValue", "date": day });
+        let (start, target) = (field("S", "DATE"), field("T", "DATE"));
+        let day = |text: &str| parse_day(text).unwrap();
+        let set = |field: &str, day: &str| ProjectChange::Set {
+            item: "A".into(),
+            field: field.into(),
+            value: NewValue::Date(day.into()),
+        };
+        let both = dated("A", &[("S", date("2026-03-02")), ("T", date("2026-03-06"))]);
+        let dates = (day("2026-03-02"), day("2026-03-06"));
+        let go = |item: &Item, dates, part, by| bar_changes(item, Some(&start), Some(&target), dates, part, by);
+        assert_eq!(go(&both, dates, BarPart::Whole, 3), [set("S", "2026-03-05"), set("T", "2026-03-09")]);
+        assert_eq!(go(&both, dates, BarPart::End, 1), [set("T", "2026-03-07")]);
+        assert_eq!(go(&both, dates, BarPart::Start, -1), [set("S", "2026-03-01")]);
+        assert_eq!(go(&both, dates, BarPart::Start, 30), [set("S", "2026-03-06")], "the start stops at the end");
+        assert!(go(&both, dates, BarPart::Whole, 0).is_empty());
+
+        let one = dated("A", &[("T", date("2026-03-06"))]);
+        let dates = (day("2026-03-06"), day("2026-03-06"));
+        assert_eq!(go(&one, dates, BarPart::Whole, 1), [set("T", "2026-03-07")], "no start is made up");
+        assert_eq!(go(&one, dates, BarPart::Start, -2), [set("S", "2026-03-04")]);
+
+        let sprints = Field {
+            iterations: [("1", "2026-03-02"), ("2", "2026-03-16")]
+                .map(|(id, from)| Iteration {
+                    id: id.into(),
+                    start_date: from.into(),
+                    duration: 7,
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..field("I", "ITERATION")
+        };
+        let value = serde_json::json!({
+            "__typename": "ProjectV2ItemFieldIterationValue", "iterationId": "1", "title": "One",
+            "startDate": "2026-03-02", "duration": 7,
+        });
+        let item = dated("A", &[("I", value)]);
+        let dates = (day("2026-03-02"), day("2026-03-08"));
+        let go = |by| bar_changes(&item, Some(&sprints), Some(&sprints), dates, BarPart::Whole, by);
+        let second = NewValue::Iteration("2".into());
+        assert_eq!(go(12), [ProjectChange::Set { item: "A".into(), field: "I".into(), value: second }], "sent once");
+        assert!(go(7).is_empty(), "a break is no iteration");
+        assert!(!can_pull(Some(&sprints)) && can_pull(Some(&start)));
+        assert!(can_move_bar(Some(&start), None) && !can_move_bar(None, None));
     }
 }
