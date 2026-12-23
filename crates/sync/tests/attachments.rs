@@ -209,6 +209,7 @@ fn new_issues_pull_requests_and_descriptions_take_files() {
         assignees: vec!["mona-dev".into()],
         milestone: None,
         kind: None,
+        projects: vec![],
     });
     assert!(!issue.is_pr);
     let saved = world.issue(issue.number);
@@ -225,6 +226,7 @@ fn new_issues_pull_requests_and_descriptions_take_files() {
         body: world.text("See"),
         draft: true,
         reviewers: vec![],
+        projects: vec![],
     });
     assert!(pull.is_pr);
     assert!(world.issue(pull.number).body.unwrap().contains("/assets/2/image.png)"));

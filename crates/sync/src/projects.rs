@@ -14,8 +14,10 @@ use store::{KeyedPage, Store};
 use crate::{Want, action::resolve_node_id, patch::Pages, wants};
 
 mod setup;
+mod thread;
 
 pub use setup::{FieldChange, PENDING, Values, ViewChange};
+pub use thread::thread_projects;
 
 const ITEMS: &str = include_str!("projects.graphql");
 
@@ -189,6 +191,14 @@ pub enum ProjectChange {
     Field(FieldChange),
 }
 
+/// A project that a new issue or pull request goes into.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InTo {
+    pub id: String,
+    pub owner: String,
+    pub number: u64,
+}
+
 impl ProjectChange {
     pub(crate) fn repeatable(&self) -> bool {
         match self {
@@ -216,18 +226,23 @@ impl ProjectChange {
             Self::Field(change) => change.apply(pages, owner, number),
             Self::Set { item, field, value } => {
                 let meta = saved_project(pages.account, pages.store, owner, number);
-                let fv = field_value_json(meta.as_ref(), field, value);
+                let mut fv = field_value_json(meta.as_ref(), field, value);
                 pages.patch_under(&prefix, |_key, doc| {
                     if let Some(node) = find_item_mut(doc, item) {
                         set_field_value(node, field, fv.clone());
                     }
-                })
+                })?;
+                name_field(meta.as_ref(), &mut fv);
+                thread::patch_item(pages, item, |node| set_field_value(node, field, fv.clone()))
             }
-            Self::Clear { item, field } => pages.patch_under(&prefix, |_key, doc| {
-                if let Some(node) = find_item_mut(doc, item) {
-                    clear_field_value(node, field);
-                }
-            }),
+            Self::Clear { item, field } => {
+                pages.patch_under(&prefix, |_key, doc| {
+                    if let Some(node) = find_item_mut(doc, item) {
+                        clear_field_value(node, field);
+                    }
+                })?;
+                thread::patch_item(pages, item, |node| clear_field_value(node, field))
+            }
             Self::Move { item, after } => apply_move(pages, &prefix, item, after.as_deref()),
             Self::AddDraft { title, set } => {
                 let meta = saved_project(pages.account, pages.store, owner, number);
@@ -251,8 +266,10 @@ impl ProjectChange {
             Self::Add { repo, item_number, set } => {
                 let meta = saved_project(pages.account, pages.store, owner, number);
                 let id = format!("pending:{repo}#{item_number}");
-                let fvs: Vec<Value> =
+                let mut fvs: Vec<Value> =
                     set.iter().map(|(field, val)| field_value_json(meta.as_ref(), field, val)).collect();
+                fvs.iter_mut().for_each(|fv| name_field(meta.as_ref(), fv));
+                thread::add_item(pages, (owner, number), (repo, *item_number), &fvs)?;
                 let (kind, content) = pending_content(pages.account, pages.store, repo, *item_number);
                 let pending = json!({
                     "id": id,
@@ -289,16 +306,19 @@ impl ProjectChange {
                     }
                 }
             }),
-            Self::Archive { item } | Self::Delete { item } => pages.patch_under(&prefix, |_key, doc| {
-                let Some(items) = items_obj_mut(doc) else { return };
-                let Some(nodes) = items.get_mut("nodes").and_then(Value::as_array_mut) else { return };
-                let before = nodes.len();
-                nodes.retain(|n| n["id"].as_str() != Some(item.as_str()));
-                if nodes.len() < before {
-                    let total = items["totalCount"].as_u64().unwrap_or(0).saturating_sub(1);
-                    items["totalCount"] = json!(total);
-                }
-            }),
+            Self::Archive { item } | Self::Delete { item } => {
+                pages.patch_under(&prefix, |_key, doc| {
+                    let Some(items) = items_obj_mut(doc) else { return };
+                    let Some(nodes) = items.get_mut("nodes").and_then(Value::as_array_mut) else { return };
+                    let before = nodes.len();
+                    nodes.retain(|n| n["id"].as_str() != Some(item.as_str()));
+                    if nodes.len() < before {
+                        let total = items["totalCount"].as_u64().unwrap_or(0).saturating_sub(1);
+                        items["totalCount"] = json!(total);
+                    }
+                })?;
+                thread::remove_item(pages, item)
+            }
             Self::Close { closed } => pages.patch(&project(owner, number), |doc| {
                 if let Some(p) = doc.pointer_mut("/repositoryOwner/projectV2").and_then(Value::as_object_mut) {
                     p.insert("closed".into(), json!(closed));
@@ -396,6 +416,13 @@ impl ProjectChange {
         }
         if let Self::EditDraft { draft: draft_id, .. } = self {
             out.push(draft(draft_id));
+        }
+        match self {
+            Self::Set { item, .. } | Self::Clear { item, .. } | Self::Archive { item } | Self::Delete { item } => {
+                out.extend(thread::holding(account, store, item));
+            }
+            Self::Add { repo, item_number, .. } => out.push(thread_projects(repo, *item_number)),
+            _ => {}
         }
         let prefix = items_prefix(owner, number);
         let Ok(saved) = store.pages_under(account, &prefix) else { return out };
@@ -503,6 +530,14 @@ fn field_value_json(meta: Option<&Project>, field_id: &str, value: &NewValue) ->
                 "duration": it.map_or(0, |i| i.duration),
             })
         }
+    }
+}
+
+/// A thread's sidebar finds the status by the name of its field.
+fn name_field(meta: Option<&Project>, value: &mut Value) {
+    let field = meta.and_then(|p| p.fields.iter().find(|f| value["field"]["id"] == f.id.as_str()));
+    if let Some(field) = field {
+        value["field"]["name"] = json!(field.name);
     }
 }
 

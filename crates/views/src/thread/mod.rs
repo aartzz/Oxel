@@ -7,6 +7,7 @@ mod draw;
 mod files;
 mod merge;
 mod model;
+mod projects;
 pub(crate) mod side;
 mod top;
 
@@ -158,6 +159,9 @@ pub struct ThreadPage {
     reacted: Option<(Vec<(String, Reactions)>, usize)>,
     rows: Vec<Row>,
     list: ListState,
+    /// Projects whose other fields are shown, by the item's id.
+    unfolded_projects: HashSet<String>,
+    field_edit: Option<projects::FieldEdit>,
     side_scroll: ScrollHandle,
     /// Of the tabs that aren't lists.
     scroll: ScrollHandle,
@@ -275,6 +279,8 @@ impl ThreadPage {
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             side_scroll: ScrollHandle::new(),
+            unfolded_projects: HashSet::new(),
+            field_edit: None,
             scroll: ScrollHandle::new(),
             top: top::USUAL,
             tab: tab.unwrap_or_default(),
@@ -354,6 +360,7 @@ impl ThreadPage {
             self.want(editing::parent_issue(&repo, number), max_age, cx);
             self.want(editing::sub_issues(&repo, number), max_age, cx);
         }
+        self.ask_projects(max_age, cx);
         self.want(wants::timeline(&repo, number), max_age, cx);
         if is_pull {
             self.want(wants::pull(&repo, number), max_age, cx);
@@ -421,6 +428,7 @@ impl ThreadPage {
         }
         self.model = Arc::new(model);
         self.ask_reactions(None, cx);
+        self.ask_fields(cx);
         if self.model.watched.is_none() {
             self.ask_watched(FRESH, cx);
         }
@@ -753,6 +761,7 @@ impl ThreadPage {
                     assignees: vec![],
                     milestone: None,
                     kind: None,
+                    projects: vec![],
                 };
                 if let Ok(id) = hub(cx).read(cx).engine.create(self.subject.account, action) {
                     self.creating_sub_issue = Some(id);

@@ -22,6 +22,9 @@ pub type OnFold = Rc<dyn Fn(Fold, &mut Window, &mut App)>;
 /// place of another box.
 pub type OnTick = Rc<dyn Fn(usize, Option<usize>, &mut App)>;
 
+/// Goes to a place in the same document, by its name.
+pub type OnJump = Rc<dyn Fn(&str, &mut App)>;
+
 /// An item of a task list on its way to another place in the same list.
 #[derive(Clone)]
 struct DraggedTask {
@@ -67,6 +70,7 @@ pub struct Draw<'a> {
     /// What a click on a box of a task list does, and how many boxes came before the next one.
     tick: Option<OnTick>,
     boxes: usize,
+    jump: Option<OnJump>,
     /// Collects the text with its place in the reading order, when it is wanted for copying.
     read: Option<Vec<(u64, SharedString)>>,
 }
@@ -123,6 +127,7 @@ impl<'a> Draw<'a> {
             next: 0,
             tick: None,
             boxes: 0,
+            jump: None,
             read: None,
         }
     }
@@ -136,6 +141,12 @@ impl<'a> Draw<'a> {
     /// Boxes of task lists can be clicked. `before` is how many there are above this block.
     pub fn tickable(mut self, before: usize, on_tick: OnTick) -> Self {
         (self.boxes, self.tick) = (before, Some(on_tick));
+        self
+    }
+
+    /// Links within the document, such as footnotes, call this with the name of the place.
+    pub fn jumps(mut self, on_jump: OnJump) -> Self {
+        self.jump = Some(on_jump);
         self
     }
 
@@ -241,6 +252,7 @@ impl<'a> Draw<'a> {
         if let Some(read) = &mut self.read {
             read.push((order, text.clone()));
         }
+        let jump = self.jump.clone();
         RichText {
             id: ("text", id).into(),
             order,
@@ -248,7 +260,10 @@ impl<'a> Draw<'a> {
             text,
             code,
             links: links.into(),
-            on_link: Rc::new(move |url, background, _, cx| open_link(account, url, background, cx)),
+            on_link: Rc::new(move |url, background, _, cx| match (url.strip_prefix('#'), &jump) {
+                (Some(place), Some(jump)) => jump(place, cx),
+                _ => open_link(account, url, background, cx),
+            }),
         }
     }
 
@@ -360,7 +375,17 @@ impl<'a> Draw<'a> {
                     frame.role(Role::Button).aria_label(label).cursor_pointer()
                 };
                 return match kind {
-                    "stl" => frame.role(Role::Image).aria_label("3D model").child(picture),
+                    "stl" => frame
+                        .role(Role::Image)
+                        .aria_label("3D model")
+                        .flex_col()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(picture)
+                        .children(
+                            embed::size_of_model(&source)
+                                .map(|size| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(size)),
+                        ),
                     "video" => opens(frame, "Play video")
                         .on_click(move |_, window, cx| embed::open_video(source.clone(), (width, height), window, cx))
                         .child(

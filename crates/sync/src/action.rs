@@ -29,7 +29,7 @@ use crate::{
     gists::GistChange,
     patch::Pages,
     profile,
-    projects::ProjectChange,
+    projects::{InTo, ProjectChange},
     releases::ReleaseChange,
     repos,
     repos::{NewFork, NewRepo},
@@ -116,6 +116,9 @@ pub enum Action {
         assignees: Vec<String>,
         milestone: Option<u64>,
         kind: Option<String>,
+        /// Added to these once GitHub made it.
+        #[serde(default)]
+        projects: Vec<InTo>,
     },
     CreatePull {
         repo: String,
@@ -125,6 +128,8 @@ pub enum Action {
         body: String,
         draft: bool,
         reviewers: Vec<String>,
+        #[serde(default)]
+        projects: Vec<InTo>,
     },
     /// A branch on GitHub. `base` is the default one.
     Branch {
@@ -961,7 +966,7 @@ impl Action {
             Self::Fork(new) => new.send(client),
             Self::SyncFork { repo, branch, .. } => repos::sync_fork(client, repo, branch).map(|()| None),
             Self::Release { repo, change } => change.send(repo, client),
-            Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind } => {
+            Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind, .. } => {
                 let mut payload = json!({ "title": title, "body": body });
                 if !labels.is_empty() {
                     payload["labels"] = json!(labels);
@@ -979,7 +984,7 @@ impl Action {
                 let issue: Issue = serde_json::from_str(&raw)?;
                 Ok(Some(Created { number: issue.number, repo: repo.clone(), is_pr: false }))
             }
-            Self::CreatePull { repo, head, base, title, body, draft, reviewers } => {
+            Self::CreatePull { repo, head, base, title, body, draft, reviewers, .. } => {
                 let payload = json!({
                     "title": title,
                     "body": body,
@@ -1355,6 +1360,7 @@ impl Inner {
                             );
                         }
                         self.send_files_of(account, &action, &created);
+                        self.put_in_projects(account, &action, &created);
                         let _ = self.store.set_setting(&format!("created:{id}"), &created);
                         let _ = self.store.unqueue(account, id);
                         return PAUSE;
@@ -1393,6 +1399,7 @@ impl Inner {
                 }
             }
             self.send_files_of(account, action, &created);
+            self.put_in_projects(account, action, &created);
             let _ = self.store.set_setting(&format!("created:{id}"), &created);
         }
         // Fetch the new state before forgetting the change, or it would flicker.
@@ -1404,6 +1411,16 @@ impl Inner {
         let _ = self.store.unqueue(account, id);
         if files {
             self.sweep_attachments();
+        }
+    }
+
+    /// The projects chosen for something new. GitHub takes them only after it exists.
+    fn put_in_projects(&self, account: u64, action: &Action, created: &Created) {
+        let (Action::CreateIssue { projects, .. } | Action::CreatePull { projects, .. }) = action else { return };
+        for InTo { id, owner, number } in projects {
+            let change = ProjectChange::Add { repo: created.repo.clone(), item_number: created.number, set: vec![] };
+            let add = Action::Project { project: id.clone(), owner: owner.clone(), number: *number, change };
+            let _ = self.queue(account, &add);
         }
     }
 

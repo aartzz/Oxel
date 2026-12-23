@@ -190,3 +190,8 @@ A page that needs the hub can be tested in a window: `Hub::install` with a store
 address leads nowhere. `editor/files.rs` does this, and pastes through `cx.write_to_clipboard` without touching the user's.
 
 `Textarea::on_paste` sees everything that is pasted. `true` keeps the text field from pasting too.
+
+Two runs of `tools/shot.sh` at once replace each other's app. Build once, then start `target/debug/Oxel.app/Contents/MacOS/oxel`
+twice, each with its own `OXEL_HOME`. `icon_button` isn't found by label either.
+
+A saved answer's key must not contain `#`: it marks further pages, and changes are announced without what follows it.

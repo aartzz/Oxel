@@ -23,7 +23,7 @@ use crate::{
         PAGE, check_mark, diff_colors, face, gutter, hstack, icon_button, label_chip, leads_to, login, page_column,
         page_room, page_row, person, shown_text, strong, tag, vstack,
     },
-    content::{Draw, OnFold, OnTick, PART},
+    content::{Draw, OnFold, OnJump, OnTick, PART},
     hub, open_link,
 };
 
@@ -329,6 +329,20 @@ impl ThreadPage {
         texts.filter(|(order, _)| from < *order && *order < to).map(|(_, text)| text).collect()
     }
 
+    /// Footnotes and headings of a comment. The place ends up below the bar that stays.
+    fn on_jump(&self, at: At, cx: &mut Context<Self>) -> OnJump {
+        let view = cx.weak_entity();
+        Rc::new(move |place, cx| {
+            let _ = view.update(cx, |this, cx| {
+                let Some(block) = render::html::place_of(&this.post(at).blocks, place) else { return };
+                let Some(row) = this.rows.iter().position(|row| *row == Row::Block(at, block)) else { return };
+                this.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+                this.list.scroll_by(-(this.picker_top() + px(8.)));
+                cx.notify();
+            });
+        })
+    }
+
     pub(super) fn block(
         &self,
         index: usize,
@@ -351,7 +365,8 @@ impl ThreadPage {
             });
         });
         let mut draw = Draw::new(self.subject.account, post.key, &self.folds, on_fold, room)
-            .at(block, index as u64 | NEW_SIDE >> PART);
+            .at(block, index as u64 | NEW_SIDE >> PART)
+            .jumps(self.on_jump(at, cx));
         if post.tickable
             && let Some(on) = post.on
             && (post.user.id == self.subject.account || self.can_write())
@@ -1174,7 +1189,10 @@ impl Render for ThreadPage {
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(false, window, cx)))
             .on_action(cx.listener(|this, _: &super::NextFile, _, cx| this.step_file(true, cx)))
             .on_action(cx.listener(|this, _: &super::PreviousFile, _, cx| this.step_file(false, cx)))
-            .on_action(cx.listener(|this, _: &super::Leave, window, cx| this.focus.clone().focus(window, cx)))
+            .on_action(cx.listener(|this, _: &super::Leave, window, cx| {
+                this.field_edit = None;
+                this.focus.clone().focus(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &super::ToggleViewed, _, cx| this.view_current(cx)))
             .on_action(cx.listener(|this, _: &super::Comment, window, cx| this.quote("", window, cx)))
             .on_action(cx.listener(|this, _: &PickLabels, window, cx| this.open_picker(PickerKind::Labels, window, cx)))

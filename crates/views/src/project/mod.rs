@@ -2,15 +2,16 @@
 
 mod actions;
 mod board;
-mod cells;
+pub(crate) mod cells;
 pub(crate) mod dates;
 mod draft;
+pub(crate) mod edit;
 mod fields;
 mod iterations;
 mod list;
 mod local;
 mod model;
-mod ops;
+pub(crate) mod ops;
 mod roadmap;
 mod rows;
 mod table;

@@ -377,13 +377,13 @@ mod tests {
         };
         let fv_date = |fid: &str, d: &str| FieldValue {
             kind: "ProjectV2ItemFieldDateValue".into(),
-            field: Some(FieldRef { id: fid.into() }),
+            field: Some(FieldRef { id: fid.into(), ..Default::default() }),
             date: Some(d.into()),
             ..Default::default()
         };
         let fv_iter = |fid: &str, start: &str, dur: u32| FieldValue {
             kind: "ProjectV2ItemFieldIterationValue".into(),
-            field: Some(FieldRef { id: fid.into() }),
+            field: Some(FieldRef { id: fid.into(), ..Default::default() }),
             iteration_id: Some("IT1".into()),
             title: Some("Sprint 1".into()),
             start_date: Some(start.into()),

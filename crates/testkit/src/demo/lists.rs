@@ -107,7 +107,7 @@ fn made_up(i: usize, pull: bool) -> Value {
 }
 
 /// An item with a page of its own, in GraphQL's words.
-fn real(number: u64, d: &super::IssueData, repo: &str) -> Value {
+fn real(number: u64, d: &super::IssueData, repo: &str, projects: Vec<String>) -> Value {
     let i = &d.issue;
     let of = |list: &Value, make: fn(&Value) -> Value| list.as_array().map(|l| l.iter().map(make).collect::<Vec<_>>());
     let open = i["state"] == "open";
@@ -152,12 +152,14 @@ fn real(number: u64, d: &super::IssueData, repo: &str) -> Value {
         "commits": {"nodes": [{"commit": {"statusCheckRollup": if d.pr.is_some() { rollup } else { Value::Null }}}]},
         "pinned": i["pinned"] == true,
         "repo": repo,
+        "projects": projects,
     })
 }
 
 fn everything(st: &DemoState, repo: &str) -> Vec<Value> {
     let own = st.issues.iter().filter(|((r, _), _)| r.eq_ignore_ascii_case(repo));
-    let mut all: Vec<_> = own.map(|((r, number), d)| real(*number, d, r)).collect();
+    let mut all: Vec<_> =
+        own.map(|((r, number), d)| real(*number, d, r, st.projects.projects_of(r, *number))).collect();
     if repo.eq_ignore_ascii_case("acme/rocket") {
         all.extend((0..42).flat_map(|i| [made_up(i, true), made_up(i, false)]));
     }
@@ -196,6 +198,10 @@ fn matches(item: &Value, term: &str) -> bool {
         Some(("no", "label")) => item["labels"]["nodes"].as_array().is_none_or(Vec::is_empty),
         Some(("no", "assignee")) => item["assignees"]["nodes"].as_array().is_none_or(Vec::is_empty),
         Some(("no", "milestone")) => item["milestone"].is_null(),
+        Some(("no", "project")) => item["projects"].as_array().is_none_or(Vec::is_empty),
+        Some(("project", id)) => item["projects"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|p| p.as_str().is_some_and(|s| s.eq_ignore_ascii_case(id)))),
         Some(("milestone", title)) => item["milestone"]["title"] == title,
         Some(("type", name)) => item["issueType"]["name"] == name,
         Some(("review", "none")) => item["reviewDecision"].is_null(),
@@ -250,4 +256,23 @@ pub fn handle_graphql(st: &DemoState, query: &str, vars: &Value) -> Option<Value
         });
     }
     Some(json!({ "data": data }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbers(st: &DemoState, text: &str) -> Vec<u64> {
+        let mut nums: Vec<u64> = find(st, text).iter().filter_map(|v| v["number"].as_u64()).collect();
+        nums.sort_unstable();
+        nums
+    }
+
+    #[test]
+    fn filters_by_project_and_no_project() {
+        let st = super::super::data::build_state();
+        assert_eq!(numbers(&st, "repo:acme/website project:acme/2"), vec![7, 10]);
+        assert_eq!(numbers(&st, "repo:acme/website project:ACME/1"), vec![3, 7]);
+        assert_eq!(numbers(&st, "repo:acme/website no:project"), vec![9]);
+    }
 }

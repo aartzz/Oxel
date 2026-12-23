@@ -490,26 +490,50 @@ pub fn build_projects() -> DemoProjects {
         updated_at: days_ago(2),
         status: Some("AT_RISK".into()),
         linked_repos: vec!["acme/website".into()],
-        fields: vec![plain_field("F2_TITLE", "Title", "TITLE")],
+        fields: vec![
+            plain_field("F2_TITLE", "Title", "TITLE"),
+            DemoField {
+                id: "F2_STATUS".into(),
+                name: "Status".into(),
+                data_type: "SINGLE_SELECT".into(),
+                options: vec![
+                    opt("OPT2_TODO", "Todo", "GRAY", None),
+                    opt("OPT2_IN_PROGRESS", "In progress", "YELLOW", None),
+                    opt("OPT2_DONE", "Done", "GREEN", None),
+                ],
+                iterations: vec![],
+                completed: vec![],
+            },
+        ],
         views: vec![DemoView {
             id: "PVV2_TABLE".into(),
             number: 1,
             name: "All items".into(),
             layout: "TABLE_LAYOUT".into(),
             filter: None,
-            fields: vec!["F2_TITLE".into()],
+            fields: vec!["F2_TITLE".into(), "F2_STATUS".into()],
             group_by: vec![],
             columns_by: vec![],
             sort_by: vec![],
         }],
-        items: vec![DemoItem {
-            id: "PVTI_W_1".into(),
-            kind: "PULL_REQUEST".into(),
-            is_archived: false,
-            updated_at: days_ago(1),
-            content: Some(DemoContent::Ref { repo: "acme/website".into(), number: 7 }),
-            values: HashMap::new(),
-        }],
+        items: vec![
+            DemoItem {
+                id: "PVTI_W_1".into(),
+                kind: "PULL_REQUEST".into(),
+                is_archived: false,
+                updated_at: days_ago(1),
+                content: Some(DemoContent::Ref { repo: "acme/website".into(), number: 7 }),
+                values: HashMap::new(),
+            },
+            DemoItem {
+                id: "PVTI_W_2".into(),
+                kind: "ISSUE".into(),
+                is_archived: false,
+                updated_at: days_ago(1),
+                content: Some(DemoContent::Ref { repo: "acme/website".into(), number: 10 }),
+                values: HashMap::from([("F2_STATUS".into(), DemoValue::SingleSelect("OPT2_IN_PROGRESS".into()))]),
+            },
+        ],
     };
 
     let p3 = DemoProject {
@@ -586,7 +610,8 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
     let query = req.get("query")?.as_str()?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
-    let is_project_op = query.contains("RepoProjects")
+    let is_project_op = query.contains("query ThreadProjects(")
+        || query.contains("RepoProjects")
         || query.contains("OwnerProjects")
         || query.contains("query Project(")
         || query.contains("ProjectItems")
@@ -600,6 +625,28 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
     }
 
     let viewer = me["login"].as_str().unwrap_or("mona-dev");
+
+    if query.contains("query ThreadProjects(") {
+        let owner = vars["owner"].as_str().unwrap_or("");
+        let name = vars["name"].as_str().unwrap_or("");
+        let number = vars["number"].as_u64().unwrap_or(0);
+        let repo = format!("{owner}/{name}");
+        let nodes: Vec<Value> = st
+            .projects
+            .projects
+            .iter()
+            .filter_map(|p| {
+                let it = p.items.iter().find(|it| {
+                    !it.is_archived && item_ref(it).is_some_and(|(r, n)| r.eq_ignore_ascii_case(&repo) && n == number)
+                })?;
+                Some(thread_item_json(p, it))
+            })
+            .collect();
+        let exists = st.issues.keys().any(|(r, n)| r.eq_ignore_ascii_case(&repo) && *n == number);
+        let subject =
+            if !exists && nodes.is_empty() { Value::Null } else { json!({ "projectItems": { "nodes": nodes } }) };
+        return Some((200, json!({ "data": { "repository": { "issueOrPullRequest": subject } } })));
+    }
 
     if query.contains("RepoProjects") {
         let owner = vars["owner"].as_str().unwrap_or("");
@@ -945,6 +992,40 @@ fn list_projects(
     })
 }
 
+impl DemoProjects {
+    /// Projects (`owner/number`) that hold an unarchived item for this issue or pull request.
+    pub(crate) fn projects_of(&self, repo: &str, number: u64) -> Vec<String> {
+        self.projects
+            .iter()
+            .filter(|p| {
+                p.items.iter().any(|it| {
+                    !it.is_archived && item_ref(it).is_some_and(|(r, n)| r.eq_ignore_ascii_case(repo) && n == number)
+                })
+            })
+            .map(|p| format!("{}/{}", p.owner, p.number))
+            .collect()
+    }
+}
+
+fn item_ref(item: &DemoItem) -> Option<(&str, u64)> {
+    match &item.content {
+        Some(DemoContent::Ref { repo, number } | DemoContent::ExtraIssue { repo, number, .. }) => {
+            Some((repo.as_str(), *number))
+        }
+        _ => None,
+    }
+}
+
+fn project_owner_json(p: &DemoProject) -> Value {
+    json!({ "__typename": p.owner_kind, "login": p.owner })
+}
+
+fn project_url(p: &DemoProject) -> String {
+    let url_owner =
+        if p.owner_kind == "Organization" { format!("orgs/{}", p.owner) } else { format!("users/{}", p.owner) };
+    format!("https://github.com/{url_owner}/projects/{}", p.number)
+}
+
 fn card_json(p: &DemoProject) -> Value {
     let status_nodes = match &p.status {
         Some(s) => json!([{ "status": s }]),
@@ -958,7 +1039,7 @@ fn card_json(p: &DemoProject) -> Value {
         "closed": p.closed,
         "public": p.public,
         "updatedAt": p.updated_at,
-        "owner": { "__typename": p.owner_kind, "login": p.owner },
+        "owner": project_owner_json(p),
         "statusUpdates": { "nodes": status_nodes },
     })
 }
@@ -1019,8 +1100,6 @@ fn project_json(p: &DemoProject) -> Value {
             })
         })
         .collect();
-    let url_owner =
-        if p.owner_kind == "Organization" { format!("orgs/{}", p.owner) } else { format!("users/{}", p.owner) };
     json!({
         "id": p.id,
         "number": p.number,
@@ -1030,7 +1109,7 @@ fn project_json(p: &DemoProject) -> Value {
         "closed": p.closed,
         "public": p.public,
         "viewerCanUpdate": true,
-        "url": format!("https://github.com/{url_owner}/projects/{}", p.number),
+        "url": project_url(p),
         "updatedAt": p.updated_at,
         "fields": { "nodes": fields },
         "views": { "nodes": views },
@@ -1268,18 +1347,52 @@ fn item_json(proj: &DemoProject, item: &DemoItem, issues: &HashMap<(String, u64)
         Some(DemoContent::Ref { repo, number }) => ref_content_json(repo, *number, issues),
     };
 
+    json!({
+        "id": item.id,
+        "type": item.kind,
+        "isArchived": item.is_archived,
+        "updatedAt": item.updated_at,
+        "content": content,
+        "fieldValues": { "nodes": field_values_json(proj, item, false) },
+    })
+}
+
+fn thread_item_json(proj: &DemoProject, item: &DemoItem) -> Value {
+    json!({
+        "id": item.id,
+        "type": item.kind,
+        "isArchived": item.is_archived,
+        "project": {
+            "id": proj.id,
+            "number": proj.number,
+            "title": proj.title,
+            "url": project_url(proj),
+            "closed": proj.closed,
+            "viewerCanUpdate": true,
+            "owner": project_owner_json(proj),
+        },
+        "fieldValues": { "nodes": field_values_json(proj, item, true) },
+    })
+}
+
+fn field_values_json(proj: &DemoProject, item: &DemoItem, with_name: bool) -> Vec<Value> {
     let mut fvs = Vec::new();
     for (fid, val) in &item.values {
         let field = proj.fields.iter().find(|f| f.id == *fid);
+        let fref = if with_name {
+            json!({ "id": fid, "name": field.map_or("", |f| f.name.as_str()) })
+        } else {
+            json!({ "id": fid })
+        };
         let fv = match val {
             DemoValue::Text(t) => {
-                json!({ "__typename": "ProjectV2ItemFieldTextValue", "field": { "id": fid }, "text": t })
+                json!({ "__typename": "ProjectV2ItemFieldTextValue", "field": fref, "text": t })
             }
             DemoValue::Number(n) => {
-                json!({ "__typename": "ProjectV2ItemFieldNumberValue", "field": { "id": fid }, "number": n })
+                json!({ "__typename": "ProjectV2ItemFieldNumberValue", "field": fref, "number": n })
             }
             DemoValue::Date(d) => {
-                json!({ "__typename": "ProjectV2ItemFieldDateValue", "field": { "id": fid }, "date": d })
+                json!({ "__typename": "ProjectV2ItemFieldDateValue", "field": fref, "date": d })
             }
             DemoValue::SingleSelect(oid) => {
                 let opt = field.and_then(|f| f.options.iter().find(|o| o.id == *oid));
@@ -1287,7 +1400,7 @@ fn item_json(proj: &DemoProject, item: &DemoItem, issues: &HashMap<(String, u64)
                 if fid == "F_SEVERITY" {
                     json!({
                         "__typename": "ProjectV2ItemIssueFieldValue",
-                        "field": { "id": fid },
+                        "field": fref,
                         "issueFieldValue": {
                             "__typename": "IssueFieldSingleSelectValue",
                             "optionId": oid, "name": name, "color": color,
@@ -1296,7 +1409,7 @@ fn item_json(proj: &DemoProject, item: &DemoItem, issues: &HashMap<(String, u64)
                 } else {
                     json!({
                         "__typename": "ProjectV2ItemFieldSingleSelectValue",
-                        "field": { "id": fid },
+                        "field": fref,
                         "optionId": oid, "name": name, "color": color,
                     })
                 }
@@ -1309,13 +1422,13 @@ fn item_json(proj: &DemoProject, item: &DemoItem, issues: &HashMap<(String, u64)
                         json!({ "id": oid, "name": opt.map_or("", |o| o.name.as_str()), "color": opt.map_or("", |o| o.color.as_str()) })
                     })
                     .collect();
-                json!({ "__typename": "ProjectV2ItemFieldMultiSelectValue", "field": { "id": fid }, "options": opts })
+                json!({ "__typename": "ProjectV2ItemFieldMultiSelectValue", "field": fref, "options": opts })
             }
             DemoValue::Iteration(iid) => {
                 let it = field.and_then(|f| f.iterations.iter().chain(&f.completed).find(|i| i.id == *iid));
                 json!({
                     "__typename": "ProjectV2ItemFieldIterationValue",
-                    "field": { "id": fid },
+                    "field": fref,
                     "iterationId": iid,
                     "title": it.map_or("", |i| i.title.as_str()),
                     "startDate": it.map_or("", |i| i.start_date.as_str()),
@@ -1325,15 +1438,7 @@ fn item_json(proj: &DemoProject, item: &DemoItem, issues: &HashMap<(String, u64)
         };
         fvs.push(fv);
     }
-
-    json!({
-        "id": item.id,
-        "type": item.kind,
-        "isArchived": item.is_archived,
-        "updatedAt": item.updated_at,
-        "content": content,
-        "fieldValues": { "nodes": fvs },
-    })
+    fvs
 }
 
 fn ref_content_json(repo: &str, number: u64, issues: &HashMap<(String, u64), IssueData>) -> Value {
@@ -1419,5 +1524,50 @@ fn ref_content_json(repo: &str, number: u64, issues: &HashMap<(String, u64), Iss
             "closedByPullRequestsReferences": { "nodes": [] },
             "comments": { "totalCount": d.issue["comments"] },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask_thread(owner: &str, name: &str, number: u64) -> Value {
+        let mut st = super::super::data::build_state();
+        let me = json!({ "login": "mona-dev" });
+        let body = json!({
+            "query": "query ThreadProjects($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { projectItems { nodes { id } } } } }",
+            "variables": { "owner": owner, "name": name, "number": number },
+        })
+        .to_string();
+        let (status, reply) = handle_graphql(&mut st, &body, &me).unwrap();
+        assert_eq!(status, 200);
+        reply
+    }
+
+    #[test]
+    fn thread_projects_returns_projects_and_named_fields() {
+        let reply = ask_thread("Acme", "Website", 10);
+        let nodes = reply["data"]["repository"]["issueOrPullRequest"]["projectItems"]["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0]["id"], "PVTI_W_2");
+        assert_eq!(nodes[0]["project"]["id"], "PVT_acme_2");
+        assert_eq!(nodes[0]["project"]["number"], 2);
+        assert_eq!(nodes[0]["project"]["url"], "https://github.com/orgs/acme/projects/2");
+        assert_eq!(nodes[0]["project"]["viewerCanUpdate"], true);
+        assert_eq!(nodes[0]["project"]["owner"], json!({ "__typename": "Organization", "login": "acme" }));
+        let fvs = nodes[0]["fieldValues"]["nodes"].as_array().unwrap();
+        assert_eq!(fvs.len(), 1);
+        assert_eq!(fvs[0]["field"], json!({ "id": "F2_STATUS", "name": "Status" }));
+        assert_eq!(fvs[0]["name"], "In progress");
+    }
+
+    #[test]
+    fn thread_projects_empty_and_missing_issue() {
+        let empty = ask_thread("acme", "website", 9);
+        let nodes = empty["data"]["repository"]["issueOrPullRequest"]["projectItems"]["nodes"].as_array().unwrap();
+        assert!(nodes.is_empty());
+
+        let missing = ask_thread("acme", "website", 999);
+        assert!(missing["data"]["repository"]["issueOrPullRequest"].is_null());
     }
 }

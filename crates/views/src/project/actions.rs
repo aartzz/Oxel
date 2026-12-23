@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
-use github::projects::{Field, Item, Value as FieldVal};
+use github::projects::{Field, Item};
 use gpui_kit::{prelude::*, *};
 use store::{OutboxEntry, OutboxState};
 use sync::{
@@ -10,19 +10,15 @@ use sync::{
     projects::{NewValue, ProjectChange, ViewChange},
 };
 use ui::{
-    ActiveLook, ButtonVariant, Input, InputEvent, InputState, Octicon, Palette, PopupMenu, Small, WindowExt, color,
-    menu_item,
+    ActiveLook, ButtonVariant, Input, InputEvent, InputState, Octicon, PopupMenu, Small, WindowExt, color, menu_item,
 };
 
 use super::{
     Layout, ProjectPage,
-    cells::{format_date, option_colors},
-    dates::{format_iso_day, parse_day, parse_user_date, today_day},
     draft::{DraftInit, DraftPanel, DraftPanelEvent},
+    edit::{chosen_change, chosen_ids, field_choices, parse_typed, typed_text},
     model::{self, Cell, ItemKind},
-    ops::{
-        AddTarget, field_new_value, is_pending, move_to_end, parse_add_input, parse_number_input, single_project_repo,
-    },
+    ops::{AddTarget, field_new_value, is_pending, move_to_end, parse_add_input, single_project_repo},
 };
 use crate::{
     bits::vstack,
@@ -58,49 +54,6 @@ pub(super) enum CellEdit {
         /// `Some(width)` when anchored inside a table cell; `None` when opened from a menu.
         cell_width: Option<Pixels>,
     },
-}
-
-fn option_rgb(color_name: &str, p: &Palette) -> u32 {
-    let (_, _, fg) = option_colors(color_name, p);
-    let rgba: Rgba = fg.into();
-    let r = (rgba.r.clamp(0.0, 1.0) * 255.0) as u32;
-    let g = (rgba.g.clamp(0.0, 1.0) * 255.0) as u32;
-    let b = (rgba.b.clamp(0.0, 1.0) * 255.0) as u32;
-    (r << 16) | (g << 8) | b
-}
-
-fn iteration_range_label(start_date: &str, duration: u32) -> String {
-    let start_label = format_date(start_date);
-    if let Some(s) = parse_day(start_date) {
-        let end = s + i64::from(duration.max(1)) - 1;
-        let end_label = format_date(&format_iso_day(end));
-        format!("{start_label} – {end_label}")
-    } else {
-        start_label
-    }
-}
-
-fn initial_text_value(item: &Item, field: &Field) -> String {
-    match model::cell(item, field) {
-        Cell::Text(s) => s,
-        Cell::Number(n) => model::format_number(n),
-        Cell::Date(d) => d.get(0..10).unwrap_or(&d).to_string(),
-        _ => String::new(),
-    }
-}
-
-fn initial_picker_ids(item: &Item, field: &Field) -> Vec<String> {
-    match item.value(&field.id) {
-        Some(FieldVal::Choice { id, .. }) | Some(FieldVal::Iteration { id, .. }) => vec![id],
-        Some(FieldVal::Choices(list)) => list.into_iter().map(|c| c.id).collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn same_id_set(a: &[String], b: &[String]) -> bool {
-    let sa: HashSet<&str> = a.iter().map(String::as_str).collect();
-    let sb: HashSet<&str> = b.iter().map(String::as_str).collect();
-    sa == sb
 }
 
 impl ProjectPage {
@@ -289,7 +242,7 @@ impl ProjectPage {
                 self.open_field_picker(item_id, field, Some(px(col_width)), window, cx);
             }
             "TEXT" | "NUMBER" | "DATE" => {
-                let original = initial_text_value(&item, &field);
+                let original = typed_text(item.value(&field.id));
                 let placeholder = if field.data_type == "DATE" { "2026-12-31 or +7" } else { "" };
                 let init_val = original.clone();
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(init_val));
@@ -346,28 +299,15 @@ impl ProjectPage {
             return;
         }
 
-        let new_value = match field.data_type.as_str() {
-            "NUMBER" => match parse_number_input(&typed) {
-                Some(n) => NewValue::Number(n),
-                None => {
-                    if let Some(CellEdit::Text { error, .. }) = &mut self.cell_edit {
-                        *error = Some("Not a number");
-                    }
-                    cx.notify();
-                    return;
+        let new_value = match parse_typed(&field, &typed) {
+            Ok(value) => value,
+            Err(why) => {
+                if let Some(CellEdit::Text { error, .. }) = &mut self.cell_edit {
+                    *error = Some(why);
                 }
-            },
-            "DATE" => match parse_user_date(&typed, today_day()) {
-                Some(iso) => NewValue::Date(iso),
-                None => {
-                    if let Some(CellEdit::Text { error, .. }) = &mut self.cell_edit {
-                        *error = Some("Not a date");
-                    }
-                    cx.notify();
-                    return;
-                }
-            },
-            _ => NewValue::Text(typed),
+                cx.notify();
+                return;
+            }
         };
 
         self.cell_edit = None;
@@ -425,37 +365,12 @@ impl ProjectPage {
         self.picker_at = self.menu_at.take().filter(|_| cell_width.is_none());
         let Some(item) = self.item_by_id(&item_id) else { return };
         let p = cx.palette();
-        let initial = initial_picker_ids(item, &field);
+        let initial = chosen_ids(item.value(&field.id));
         let multi = field.data_type == "MULTI_SELECT";
-        let items: Vec<PickerItem> = match field.data_type.as_str() {
-            "SINGLE_SELECT" | "MULTI_SELECT" => field
-                .options
-                .iter()
-                .map(|opt| PickerItem {
-                    id: opt.id.clone(),
-                    title: opt.name.clone(),
-                    detail: opt.description.clone().filter(|d| !d.is_empty()),
-                    visual: PickerVisual::Color(option_rgb(&opt.color, p)),
-                })
-                .collect(),
-            "ITERATION" => {
-                let mut active = field.iterations.clone();
-                active.sort_by(|a, b| a.start_date.cmp(&b.start_date));
-                let mut completed = field.completed.clone();
-                completed.sort_by(|a, b| a.start_date.cmp(&b.start_date));
-                active
-                    .into_iter()
-                    .chain(completed)
-                    .map(|it| PickerItem {
-                        id: it.id,
-                        title: it.title,
-                        detail: Some(iteration_range_label(&it.start_date, it.duration)),
-                        visual: PickerVisual::Icon(Octicon::Iterations),
-                    })
-                    .collect()
-            }
-            _ => return,
-        };
+        let items = field_choices(&field, p);
+        if items.is_empty() {
+            return;
+        }
         let footer = (!initial.is_empty()).then(|| PickerFooter { label: "Clear".into(), icon: Some(Octicon::X) });
         let init_sel = initial.clone();
         let title = field.name.clone();
@@ -473,23 +388,8 @@ impl ProjectPage {
                     this.act(ProjectChange::Clear { item: target_item.clone(), field: fid.clone() }, cx);
                 }
                 PickerEvent::Close(chosen) => {
-                    if !same_id_set(&initial, chosen) {
-                        if chosen.is_empty() {
-                            this.act(ProjectChange::Clear { item: target_item.clone(), field: fid.clone() }, cx);
-                        } else {
-                            let val = match ftype.as_str() {
-                                "SINGLE_SELECT" => chosen.first().cloned().map(NewValue::Choice),
-                                "MULTI_SELECT" => Some(NewValue::Choices(chosen.clone())),
-                                "ITERATION" => chosen.first().cloned().map(NewValue::Iteration),
-                                _ => None,
-                            };
-                            if let Some(value) = val {
-                                this.act(
-                                    ProjectChange::Set { item: target_item.clone(), field: fid.clone(), value },
-                                    cx,
-                                );
-                            }
-                        }
+                    if let Some(change) = chosen_change(&target_item, &fid, &ftype, &initial, chosen) {
+                        this.act(change, cx);
                     }
                 }
             }

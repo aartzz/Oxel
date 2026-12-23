@@ -70,6 +70,27 @@ impl<'a> Pages<'a> {
         Ok(())
     }
 
+    /// Changes the saved answers below `prefix` that mention `id`. The others aren't even read.
+    pub fn patch_only(&mut self, prefix: &str, id: &str, mut edit: impl FnMut(&mut Value)) -> store::Result<()> {
+        if self.arriving.is_some() {
+            return self.patch_under(prefix, |_, doc| edit(doc));
+        }
+        for saved in self.store.pages_under(self.account, prefix)? {
+            if !saved.page.body.contains(id) {
+                continue;
+            }
+            let Ok(mut doc) = serde_json::from_str::<Value>(&saved.page.body) else { continue };
+            edit(&mut doc);
+            self.store.save_page(self.account, &saved.key, &doc.to_string(), None, saved.page.next.as_deref())?;
+        }
+        Ok(())
+    }
+
+    /// Whether [`Self::patch`] could find the answer to `want`.
+    pub fn may_patch(&self, want: &Want) -> bool {
+        self.arriving.as_ref().is_none_or(|page| page.key == want.key())
+    }
+
     /// Whether these pages represent a single arriving answer rather than the saved store.
     pub fn is_arriving(&self) -> bool {
         self.arriving.is_some()

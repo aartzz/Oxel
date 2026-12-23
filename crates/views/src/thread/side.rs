@@ -8,16 +8,16 @@ use github::{
     models::{Label, Milestone, Team, User},
 };
 use gpui_kit::{prelude::*, *};
-use sync::{Action, Edit, agents, editing};
+use sync::{Action, Edit, agents, editing, projects};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Tooltip, color, octicon, time,
 };
 
-use super::{Subject, ThreadPage};
+use super::{Subject, ThreadPage, projects::project_id};
 use crate::{
     avatar,
     bits::{code_title, hstack, icon_button, label_chip, page_column, person, strong, tag, vstack},
-    hub, open_link,
+    create, hub, open_link,
     picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual},
 };
 
@@ -38,6 +38,7 @@ pub(super) enum PickerKind {
     Labels,
     Type,
     Milestone,
+    Projects,
     BaseBranch,
 }
 
@@ -125,6 +126,10 @@ impl ThreadPage {
             PickerKind::Labels => self.want(editing::labels(&repo), FRESH_META, cx),
             PickerKind::Type => self.want(editing::issue_types(&org), FRESH_META, cx),
             PickerKind::Milestone => self.want(editing::milestones(&repo), FRESH_META, cx),
+            PickerKind::Projects => {
+                self.want(projects::of_repo(&repo, false, "", None), FRESH_META, cx);
+                self.want(projects::of_owner(&org, false, "", None), FRESH_META, cx);
+            }
             PickerKind::BaseBranch => self.want(editing::branches(&repo), FRESH_META, cx),
         }
 
@@ -160,6 +165,10 @@ impl ThreadPage {
                 let footer =
                     (!cur.is_empty()).then(|| PickerFooter { label: "Clear milestone".into(), icon: Some(Octicon::X) });
                 ("Set milestone", "Filter milestones", false, cur, footer)
+            }
+            PickerKind::Projects => {
+                let cur = self.in_projects(cx).iter().map(|item| project_id(&item.project)).collect();
+                ("Projects", "Filter projects", true, cur, None)
             }
             PickerKind::BaseBranch => {
                 let cur: Vec<String> = self.model.pull.as_ref().map(|p| p.base.name.clone()).into_iter().collect();
@@ -376,6 +385,26 @@ impl ThreadPage {
                     .collect();
                 (items, is_loading(&key))
             }
+            PickerKind::Projects => {
+                let owner = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
+                let keys =
+                    [projects::of_repo(repo, false, "", None).key(), projects::of_owner(owner, false, "", None).key()];
+                let cards = create::load_projects(account, repo, cx);
+                let mut items: Vec<_> = cards.iter().map(create::project_item).collect();
+                // One from elsewhere is ticked too, so that it can be taken out.
+                for item in self.in_projects(cx) {
+                    let id = project_id(&item.project);
+                    if !item.project.closed && !items.iter().any(|i| i.id == id) {
+                        items.push(PickerItem {
+                            title: item.project.title.clone(),
+                            detail: Some(id.clone()),
+                            id,
+                            visual: PickerVisual::Icon(Octicon::Table),
+                        });
+                    }
+                }
+                (items, keys.iter().any(|key| is_loading(key)))
+            }
             PickerKind::BaseBranch => {
                 let key = editing::branches(repo).key();
                 let list: Vec<Branch> = store.list(account, &key).ok().flatten().unwrap_or_default();
@@ -455,6 +484,7 @@ impl ThreadPage {
                 let number = chosen.first().and_then(|s| s.parse::<u64>().ok());
                 self.act(Edit::Milestone { number }, cx);
             }
+            PickerKind::Projects => self.change_projects(&initial, &chosen, cx),
             PickerKind::BaseBranch => {
                 if let Some(branch) = chosen.into_iter().next() {
                     self.act(Edit::ChangeBase { branch }, cx);
@@ -862,6 +892,7 @@ impl ThreadPage {
             .child(section("Assignees", Some(PickerKind::Assignees), "No one assigned", assignees, cx))
             .child(section("Labels", Some(PickerKind::Labels), "None yet", labels, cx))
             .when(show_type, |d| d.child(section("Type", Some(PickerKind::Type), "No type", issue_type_rows, cx)))
+            .children(self.projects_section(cx))
             .child(section("Milestone", Some(PickerKind::Milestone), "No milestone", milestone, cx))
             .when(self.subject.is_pull, |d| d.child(section("Development", None, "None yet", development, cx)))
             .child(section("Notifications", None, "", notifications, cx))
