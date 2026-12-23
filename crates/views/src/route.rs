@@ -147,6 +147,13 @@ pub enum Route {
         repo: String,
         id: String,
     },
+    /// What Copilot answers from, the user's and those of their organizations.
+    Spaces,
+    NewSpace,
+    Space {
+        owner: String,
+        number: u64,
+    },
     AgentTask {
         /// Empty if nothing said which one.
         repo: String,
@@ -476,6 +483,9 @@ impl Route {
             Self::Automations(repo) => format!("{at}/{repo}/agents/automations"),
             Self::NewAutomation(repo) => format!("{at}/{repo}/agents/automations/new"),
             Self::Automation { repo, id } => format!("{at}/{repo}/agents/automations/{id}"),
+            Self::Spaces => format!("{at}/copilot/spaces"),
+            Self::NewSpace => format!("{at}/copilot/spaces/new"),
+            Self::Space { owner, number } => format!("{at}/copilot/spaces/{owner}/{number}"),
             Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
             Self::Settings => format!("{at}/settings"),
         }
@@ -582,6 +592,11 @@ impl Route {
                 Some(Self::CodeSearch { repo: None, query: q.unwrap_or_default() })
             }
             ["copilot", "agents"] => Some(Self::Agents { repo: None }),
+            ["copilot", "spaces"] => Some(Self::Spaces),
+            ["copilot", "spaces", "new"] => Some(Self::NewSpace),
+            ["copilot", "spaces", owner, number] => {
+                Some(Self::Space { owner: (*owner).into(), number: number.parse().ok()? })
+            }
             ["copilot", "tasks", id] => Some(Self::AgentTask { repo: String::new(), id: decode_name(id) }),
             ["new"] => {
                 let template = param("template_owner").zip(param("template_name"));
@@ -732,6 +747,7 @@ impl Route {
             Self::Project { .. } => Octicon::Project,
             Self::Agents { .. } | Self::AgentTask { .. } => Octicon::Agent,
             Self::Automations(_) | Self::NewAutomation(_) | Self::Automation { .. } => Octicon::Zap,
+            Self::Spaces | Self::NewSpace | Self::Space { .. } => Octicon::Stack,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings => Octicon::Gear,
@@ -811,6 +827,9 @@ impl Route {
             Self::Automations(repo) => format!("Automations · {}", short_repo(repo)),
             Self::NewAutomation(repo) => format!("New automation · {}", short_repo(repo)),
             Self::Automation { repo, .. } => format!("Automation · {}", short_repo(repo)),
+            Self::Spaces => "Spaces".into(),
+            Self::NewSpace => "New space".into(),
+            Self::Space { owner, .. } => format!("Space · {owner}"),
             Self::Clones => "Local repositories".into(),
             Self::Local { path } => path
                 .file_name()
@@ -893,6 +912,9 @@ mod tests {
             Route::Agents { repo: Some(repo()) },
             Route::AgentTask { repo: repo(), id: "5f0c-41d2".into() },
             Route::AgentTask { repo: String::new(), id: "5f0c-41d2".into() },
+            Route::Spaces,
+            Route::NewSpace,
+            Route::Space { owner: "acme".into(), number: 3 },
             Route::Automations(repo()),
             Route::NewAutomation(repo()),
             Route::Automation { repo: repo(), id: "a017e-11aa".into() },
@@ -1019,7 +1041,7 @@ mod tests {
             "https://github.com/organizations/new",
             "https://github.com/users/mona",
             "https://github.com/codespaces/new",
-            "https://github.com/copilot/spaces",
+            "https://github.com/copilot/spaces/acme/launch",
             "https://github.com/apps/dependabot",
             "https://github.com/search/advanced",
             "https://github.com/enterprise/startups",

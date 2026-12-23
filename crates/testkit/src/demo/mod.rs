@@ -8,6 +8,7 @@ mod lists;
 mod profile;
 mod projects;
 mod repos;
+mod spaces;
 mod walled;
 
 pub use data::now_iso;

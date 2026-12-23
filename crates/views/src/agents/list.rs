@@ -750,17 +750,17 @@ impl Render for AgentsPage {
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .child(hstack(8.).flex_none().child(heading("Agents")).child(div().flex_1()).children(
-                    self.repo.clone().map(|repo| {
-                        let (account, to) = (self.account, Route::Automations(repo));
-                        Button::new("to-automations").icon(Octicon::Zap).label("Automations").on_click(
-                            move |_, _, cx| {
-                                let to = to.clone();
-                                hub(cx).clone().update(cx, |h, cx| h.open(account, to, false, cx));
-                            },
-                        )
-                    }),
-                ))
+                .child(hstack(8.).flex_none().child(heading("Agents")).child(div().flex_1()).child({
+                    let (icon, name, to) = match self.repo.clone() {
+                        Some(repo) => (Octicon::Zap, "Automations", Route::Automations(repo)),
+                        None => (Octicon::Stack, "Spaces", Route::Spaces),
+                    };
+                    let account = self.account;
+                    Button::new("to-more").icon(icon).label(name).on_click(move |_, _, cx| {
+                        let to = to.clone();
+                        hub(cx).clone().update(cx, |h, cx| h.open(account, to, false, cx));
+                    })
+                }))
                 .child(self.form(cx))
                 .children(refused::banners(&self.refused, cx))
                 .child(list_box(HEAD_HEIGHT + height, p).child(self.filters(cx)).child(body))
