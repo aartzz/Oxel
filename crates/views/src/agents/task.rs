@@ -173,8 +173,19 @@ impl TaskPage {
                 let done = matches!(news, LogNews::End(_));
                 let told = this.update(cx, |this, cx| {
                     match news {
-                        LogNews::Lines(more) => this.lines.extend(more),
-                        LogNews::End(Ok(())) => this.reading = Reading::Done,
+                        LogNews::Lines(more) => {
+                            this.lines.extend(more);
+                            // The log knows sooner than the timer that Copilot began, or is done.
+                            if this.task.as_ref().is_some_and(|t| t.state == "queued") {
+                                this.ask(5, cx);
+                            }
+                        }
+                        LogNews::End(Ok(())) => {
+                            this.reading = Reading::Done;
+                            if this.task.as_ref().is_some_and(Work::is_busy) {
+                                this.ask(0, cx);
+                            }
+                        }
                         LogNews::End(Err(why)) => this.reading = Reading::Failed(why),
                     }
                     this.show_log(cx);

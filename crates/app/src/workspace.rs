@@ -4,6 +4,7 @@ mod first;
 mod header;
 mod menu;
 mod tabs;
+mod terminal;
 
 use std::{
     rc::Rc,
@@ -50,6 +51,7 @@ gpui_kit::actions!(
         OpenInBrowser,
         OpenSettings,
         TogglePalette,
+        AskInTerminal,
         AddAccount
     ]
 );
@@ -852,6 +854,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, ask: &SignInAgain, window, cx| this.sign_in_again(ask, window, cx)))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &AskInTerminal, window, cx| this.ask_in_terminal(window, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
                 let url = route_url(&this.tabs[this.active].place.route, cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(url));

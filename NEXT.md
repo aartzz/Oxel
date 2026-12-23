@@ -71,6 +71,9 @@ Each track writes only under its own name, so that the branches merge without tr
   changes. Settings shows which gh is used and where. Extra permissions can be asked for and given up one at a time.
 - **Images in comments (02).** Pictures and videos can be pasted, dropped or picked in comments, descriptions, new issues and
   new pull requests. They wait on this Mac until `gh` has uploaded them. Try one upload on the real GitHub.
+- **Copilot's agent (04), not finished.** Tasks can be started and watched with their log. Copilot can be assigned, asked for a
+  review, and told to watch a pull request. The palette opens it in the terminal, in the clone's folder. Automations and spaces
+  are missing. Nothing of it was tried with the real account.
 
 **Track B:** nothing yet.
 

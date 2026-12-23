@@ -25,6 +25,7 @@ pub mod rules;
 mod search;
 mod settings_page;
 mod sign_in;
+pub mod terminal;
 mod terms;
 mod thread;
 pub mod updates;

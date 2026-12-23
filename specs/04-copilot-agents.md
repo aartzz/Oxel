@@ -1,6 +1,6 @@
 # 04 Copilot agents
 
-**Status:** first half (tasks) built, 23 December 2026; automations and the rest are next · **Track:** A · **Size:** two sessions, tasks first · **Needs:** 01 for starting without Copilot Business
+**Status:** tasks (1 to 5), agent merge (7) and the terminal entry (9) built, 23 December 2026, only tried on the demo GitHub; automations (6) and spaces (8) are next · **Track:** A · **Size:** two sessions, tasks first · **Needs:** 01 for starting without Copilot Business
 
 ## Goal
 
@@ -50,6 +50,13 @@ Tried on 23 December 2026: `GET /agents/tasks` answers an ordinary OAuth login w
    may do.
 8. Spaces: list, one space with its instructions and resources, create, edit, add an issue or a file from its own menu.
 9. "Ask Copilot in the terminal" in the palette: opens `gh copilot` in the user's terminal, in the clone's folder.
+
+## Decided while building
+
+- GitHub calls agent merge "Watch and fix", and so does the button. Copilot fixes failed checks and conflicts, but never merges.
+  Forks don't get it, and only the one who turned it on may change what Copilot may do. Everyone with write access may stop it.
+- "Ask Copilot in the terminal" needs a clone, because Copilot works in a folder. Without one it says so. It opens the
+  program that macOS uses for `.command` files, which is Terminal unless the user chose another.
 
 ## Edge cases
 

@@ -61,6 +61,7 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ),
         ("Issues assigned to me", Octicon::IssueOpened, Pick::Go(Route::Issues(views::MY_ISSUES.into()))),
         ("Agents", Octicon::Agent, Pick::Go(Route::Agents { repo: None })),
+        ("Ask Copilot in the terminal", Octicon::Terminal, Pick::Run(Box::new(AskInTerminal))),
         ("Local repositories", Octicon::DeviceDesktop, Pick::Go(Route::Clones)),
         ("Settings", Octicon::Gear, Pick::Go(Route::Settings)),
         ("Copy link to this page", Octicon::Link, Pick::Run(Box::new(CopyLink))),
