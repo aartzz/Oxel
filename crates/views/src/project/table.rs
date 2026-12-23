@@ -14,7 +14,6 @@ use super::{
 use crate::{
     Route,
     bits::{counter, grouped, hstack, icon_button},
-    hub,
 };
 
 pub(super) const HEADER_HEIGHT: f32 = 34.;
@@ -164,10 +163,10 @@ fn make_item_row(item: &Item, row_num: usize, columns: &[Field]) -> TableRow {
 }
 
 impl ProjectPage {
-    pub(super) fn render_table(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_table(&self, table: &TableData, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let viewport = f32::from(window.viewport_size().width);
-        let (col_widths, total_width) = self.table.column_widths(viewport);
+        let (col_widths, total_width) = table.column_widths(viewport);
 
         let header = div()
             .flex_none()
@@ -193,9 +192,9 @@ impl ProjectPage {
                     .border_color(color(p.border_muted))
                     .child("#"),
             )
-            .children(self.table.columns.iter().enumerate().map(|(i, col)| {
+            .children(table.columns.iter().enumerate().map(|(i, col)| {
                 let w = col_widths[i];
-                let last = i + 1 == self.table.columns.len();
+                let last = i + 1 == table.columns.len();
                 let is_num = col.data_type == "NUMBER";
                 div()
                     .w(px(w))
@@ -253,49 +252,57 @@ impl ProjectPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = cx.palette();
-        let Some(row) = self.table.rows.get(index) else { return Empty.into_any_element() };
+        let super::Layout::Table(table) = &self.layout else { return Empty.into_any_element() };
+        let Some(row) = table.rows.get(index) else { return Empty.into_any_element() };
         match row {
             TableRow::Group { key, name, color: opt_color, count, sums, collapsed } => {
                 let chevron = if *collapsed { Octicon::ChevronRight } else { Octicon::ChevronDown };
                 let toggle_key = key.clone();
                 let label = format!("{} group {name}", if *collapsed { "Expand" } else { "Collapse" });
                 let ring = opt_color.as_deref().map(|c| option_ring(c, p));
-                hstack(8.)
+                let shift_x = (-self.h_scroll.offset().x).max(px(0.));
+                div()
                     .id(("group", index))
                     .w(px(total_width))
                     .h(px(GROUP_HEIGHT))
-                    .px(px(12.))
+                    .flex()
+                    .items_center()
                     .bg(color(p.bg_muted))
                     .border_b_1()
                     .border_color(color(p.border_muted))
-                    .child(icon_button(("fold", index), chevron, "Toggle group", p).aria_label(label).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.toggle_group(toggle_key.clone(), cx);
-                        }),
-                    ))
-                    .children(ring)
                     .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(16.))
-                            .line_height(px(24.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.clone()),
+                        hstack(8.)
+                            .pl(px(12.) + shift_x)
+                            .pr(px(12.))
+                            .child(icon_button(("fold", index), chevron, "Toggle group", p).aria_label(label).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.toggle_group(toggle_key.clone(), cx);
+                                }),
+                            ))
+                            .children(ring)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(16.))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name.clone()),
+                            )
+                            .child(counter(grouped(*count as u64), p))
+                            .children(sums.iter().map(|(fname, val)| {
+                                div()
+                                    .pl(px(8.))
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(color(p.fg_muted))
+                                    .child(format!("{fname}: {val}"))
+                            })),
                     )
-                    .child(counter(grouped(*count as u64), p))
-                    .children(sums.iter().map(|(fname, val)| {
-                        div()
-                            .pl(px(8.))
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(color(p.fg_muted))
-                            .child(format!("{fname}: {val}"))
-                    }))
                     .into_any_element()
             }
             TableRow::Item { item_id, row_num, cells, .. } => {
-                let row_selected = self.selected.as_ref().is_some_and(|(id, _)| id == item_id);
-                let selected_col = self.selected.as_ref().and_then(|(id, c)| (id == item_id).then_some(*c));
+                let row_selected = self.selected.as_deref() == Some(item_id.as_str());
+                let selected_col = row_selected.then_some(self.selected_col);
                 let account = self.account;
                 div()
                     .id(("row", index))
@@ -341,7 +348,8 @@ impl ProjectPage {
                             .when(!last, |d| d.border_r_1().border_color(color(p.border_muted)))
                             .when(cell_selected, |d| d.border_1().border_color(color(p.border_accent_emphasis)))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.selected = Some((click_id.clone(), col));
+                                this.selected = Some(click_id.clone());
+                                this.selected_col = col;
                                 this.focus.clone().focus(window, cx);
                                 cx.notify();
                             }))
@@ -352,43 +360,37 @@ impl ProjectPage {
         }
     }
 
-    pub(super) fn step_row(&mut self, by: isize, cx: &mut Context<Self>) {
-        let item_rows: Vec<(usize, &str)> = self
-            .table
+    pub(super) fn step_table_row(&mut self, by: isize, cx: &mut Context<Self>) {
+        let super::Layout::Table(table) = &self.layout else { return };
+        let item_rows: Vec<(usize, String)> = table
             .rows
             .iter()
             .enumerate()
             .filter_map(|(i, r)| match r {
-                TableRow::Item { item_id, .. } => Some((i, item_id.as_str())),
+                TableRow::Item { item_id, .. } => Some((i, item_id.clone())),
                 TableRow::Group { .. } => None,
             })
             .collect();
         let Some(last) = item_rows.len().checked_sub(1) else { return };
-        let current_pos =
-            self.selected.as_ref().and_then(|(id, _)| item_rows.iter().position(|(_, rid)| *rid == id.as_str()));
+        let current_pos = self.selected.as_deref().and_then(|id| item_rows.iter().position(|(_, rid)| rid == id));
         let next_pos = current_pos.map_or(0, |pos| pos.saturating_add_signed(by).min(last));
-        let col = self.selected.as_ref().map_or(0, |(_, c)| (*c).min(self.table.columns.len().saturating_sub(1)));
-        let (row_idx, next_id) = item_rows[next_pos];
-        self.selected = Some((next_id.to_string(), col));
+        let max_col = table.columns.len().saturating_sub(1);
+        let (row_idx, next_id) = item_rows[next_pos].clone();
+        self.selected = Some(next_id);
+        self.selected_col = self.selected_col.min(max_col);
         self.list.scroll_to_reveal_item(row_idx);
         cx.notify();
     }
 
-    pub(super) fn step_col(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(last_col) = self.table.columns.len().checked_sub(1) else { return };
-        if let Some((_, col)) = &mut self.selected {
-            *col = col.saturating_add_signed(by).min(last_col);
+    pub(super) fn step_table_col(&mut self, by: isize, cx: &mut Context<Self>) {
+        let super::Layout::Table(table) = &self.layout else { return };
+        let Some(last_col) = table.columns.len().checked_sub(1) else { return };
+        if self.selected.is_some() {
+            self.selected_col = self.selected_col.saturating_add_signed(by).min(last_col);
             cx.notify();
         } else {
-            self.step_row(0, cx);
+            self.step_table_row(0, cx);
         }
-    }
-
-    pub(super) fn open_selected(&mut self, background: bool, cx: &mut Context<Self>) {
-        let Some((id, _)) = &self.selected else { return };
-        let Some(route) = self.table.item_route(id) else { return };
-        let account = self.account;
-        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
     }
 }
 

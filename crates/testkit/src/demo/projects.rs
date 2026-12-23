@@ -549,7 +549,8 @@ pub fn build_projects() -> DemoProjects {
 }
 
 fn missing_project_scope() -> bool {
-    let Ok(scopes) = std::env::var("OXEL_FAKE_SCOPES") else { return false };
+    let scopes = std::env::var("DEMO_SCOPES").or_else(|_| std::env::var("OXEL_FAKE_SCOPES"));
+    let Ok(scopes) = scopes else { return false };
     !scopes.split([',', ' ']).any(|s| s == "project")
 }
 

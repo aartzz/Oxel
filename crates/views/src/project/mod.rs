@@ -1,8 +1,11 @@
-//! GitHub Projects (v2): project lists and the project page with its table view.
+//! GitHub Projects (v2): project lists and the project page (table, board, roadmap).
 
+mod board;
 mod cells;
+mod dates;
 mod list;
 mod model;
+mod roadmap;
 mod table;
 
 use std::{
@@ -25,11 +28,16 @@ use crate::{
     sign_in::SignInAgain,
     terms,
 };
+use board::{BoardData, INITIAL_SWIMLANE_CARDS, SWIMLANE_MORE_STEP};
+use roadmap::{RoadmapData, Zoom};
 use table::{TableData, layout_icon};
 
 pub use list::ProjectList;
 
-gpui_kit::actions!(project, [Next, Previous, Left, Right, Open, OpenBackground, FocusFilter, LeaveFilter, Refresh]);
+gpui_kit::actions!(
+    project,
+    [Next, Previous, Left, Right, Open, OpenBackground, FocusFilter, LeaveFilter, Refresh, GoToday]
+);
 
 pub fn bind_keys(cx: &mut App) {
     let nav = Some("Project && !Input");
@@ -45,6 +53,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("l", Right, nav),
         KeyBinding::new("enter", Open, nav),
         KeyBinding::new("cmd-enter", OpenBackground, nav),
+        KeyBinding::new("t", GoToday, nav),
         KeyBinding::new("cmd-f", FocusFilter, page),
         KeyBinding::new("/", FocusFilter, nav),
         KeyBinding::new("escape", LeaveFilter, Some("Project > Input")),
@@ -95,6 +104,56 @@ pub(super) fn permission_box(github_url: String, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+enum Layout {
+    Table(TableData),
+    Board(BoardData),
+    Roadmap(RoadmapData),
+}
+
+impl Layout {
+    fn item_count(&self) -> usize {
+        match self {
+            Self::Table(t) => t.item_count,
+            Self::Board(b) => b.item_count,
+            Self::Roadmap(r) => r.item_count,
+        }
+    }
+
+    fn main_list_len(&self) -> usize {
+        match self {
+            Self::Table(t) => t.rows.len(),
+            Self::Board(b) => b.lanes.as_ref().map_or(0, Vec::len),
+            Self::Roadmap(r) => r.rows.len(),
+        }
+    }
+
+    fn has_item(&self, item_id: &str) -> bool {
+        match self {
+            Self::Table(t) => t.row_index_of(item_id).is_some(),
+            Self::Board(b) => b.has_item(item_id),
+            Self::Roadmap(r) => r.row_index_of(item_id).is_some(),
+        }
+    }
+
+    fn item_route(&self, item_id: &str) -> Option<Route> {
+        match self {
+            Self::Table(t) => t.item_route(item_id),
+            Self::Board(b) => b.item_route(item_id),
+            Self::Roadmap(r) => r.item_route(item_id),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct ViewScroll {
+    list: ListOffset,
+    h_x: Pixels,
+    col_lists: Vec<ListOffset>,
+    roadmap_day: Option<f64>,
+}
+
+type CellLimits = HashMap<(Option<String>, Option<String>), usize>;
+
 pub struct ProjectPage {
     account: u64,
     owner: String,
@@ -113,12 +172,20 @@ pub struct ProjectPage {
     filter_overrides: HashMap<u64, String>,
     filter_input: Entity<InputState>,
     folded: HashMap<u64, HashSet<Option<String>>>,
-    scrolls: HashMap<u64, ListOffset>,
+    cell_limits: HashMap<u64, CellLimits>,
+    scrolls: HashMap<u64, ViewScroll>,
     h_scroll: ScrollHandle,
     tab_scroll: ScrollHandle,
     list: ListState,
-    table: TableData,
-    selected: Option<(String, usize)>,
+    column_lists: Vec<ListState>,
+    layout: Layout,
+    /// Selected item id across all layouts; `selected_col` is the focused column in table view.
+    selected: Option<String>,
+    selected_col: usize,
+    roadmap_zoom: Zoom,
+    /// Days from today at the left edge of the roadmap timeline. `None` puts today at 1/3 width.
+    roadmap_day: Option<f64>,
+    roadmap_drag: Option<(Pixels, f64)>,
     focus: FocusHandle,
     seen: Instant,
     stale: bool,
@@ -157,6 +224,9 @@ impl ProjectPage {
         .detach();
         cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| {
             this.list.remeasure();
+            for ls in &this.column_lists {
+                ls.remeasure();
+            }
             cx.notify();
         })
         .detach();
@@ -177,12 +247,18 @@ impl ProjectPage {
             filter_overrides: HashMap::new(),
             filter_input,
             folded: HashMap::new(),
+            cell_limits: HashMap::new(),
             scrolls: HashMap::new(),
             h_scroll: ScrollHandle::new(),
             tab_scroll: ScrollHandle::new(),
             list: ListState::new(0, ListAlignment::Top, px(600.)),
-            table: TableData::default(),
+            column_lists: vec![],
+            layout: Layout::Table(TableData::default()),
             selected: None,
+            selected_col: 0,
+            roadmap_zoom: Zoom::Month,
+            roadmap_day: None,
+            roadmap_drag: None,
             focus: cx.focus_handle(),
             seen: Instant::now(),
             stale: false,
@@ -205,7 +281,7 @@ impl ProjectPage {
         self.view_number.and_then(|n| project.views.iter().find(|v| v.number == n)).or_else(|| project.views.first())
     }
 
-    fn active_view_number(&self) -> u64 {
+    pub(super) fn active_view_number(&self) -> u64 {
         self.active_view().map_or(self.view_number.unwrap_or(0), |v| v.number)
     }
 
@@ -239,12 +315,13 @@ impl ProjectPage {
         if let Some(answer) = hub(cx).read(cx).saved::<ProjectAnswer>(self.account, &pwant) {
             self.project = answer.project().cloned();
         }
-        if !had_project
-            && self.project.is_some()
-            && let Some(window) = window
-        {
-            let filter = self.active_filter();
-            self.filter_input.update(cx, |input, cx| input.set_value(filter, window, cx));
+        if !had_project && self.project.is_some() {
+            let vn = self.active_view_number();
+            self.load_roadmap_prefs(vn, cx);
+            if let Some(window) = window {
+                let filter = self.active_filter();
+                self.filter_input.update(cx, |input, cx| input.set_value(filter, window, cx));
+            }
         }
 
         let filter = self.active_filter();
@@ -274,38 +351,76 @@ impl ProjectPage {
             }
         }
         self.items = items;
-        self.rebuild_table(cx);
+        self.rebuild_layout(cx);
     }
 
-    fn rebuild_table(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn rebuild_layout(&mut self, cx: &mut Context<Self>) {
         let Some(project) = &self.project else {
-            self.table = TableData::default();
+            self.layout = Layout::Table(TableData::default());
             self.list.reset(0);
+            self.column_lists.clear();
             cx.notify();
             return;
         };
         let vn = self.active_view_number();
-        let empty = HashSet::new();
-        let folded = self.folded.get(&vn).unwrap_or(&empty);
+        let empty_folded = HashSet::new();
+        let folded = self.folded.get(&vn).unwrap_or(&empty_folded);
         let view = self.active_view();
-        let next = TableData::build(project, view, &self.items, folded);
+        let kind = view.map_or("TABLE_LAYOUT", |v| v.layout.as_str());
 
-        // Update list item count without resetting scroll position so rows don't jump as pages arrive.
-        let old_len = self.table.rows.len();
-        let new_len = next.rows.len();
-        self.table = next;
+        let old_len = self.layout.main_list_len();
+        let next = match kind {
+            "BOARD_LAYOUT" => {
+                let empty_limits = HashMap::new();
+                let limits = self.cell_limits.get(&vn).unwrap_or(&empty_limits);
+                Layout::Board(BoardData::build(project, view, &self.items, folded, limits))
+            }
+            "ROADMAP_LAYOUT" => {
+                let saved = self.saved_roadmap_dates(vn, cx);
+                Layout::Roadmap(RoadmapData::build(project, view, &self.items, folded, saved.as_ref()))
+            }
+            _ => Layout::Table(TableData::build(project, view, &self.items, folded)),
+        };
+
+        let new_len = next.main_list_len();
+        self.layout = next;
+
         if old_len != new_len {
             let keep = old_len.min(new_len);
             self.list.splice(keep..old_len, new_len - keep);
         }
-        // Groups and items differ in height, and a row may have changed from one to the other.
+        // Groups, swimlanes and items differ in height, and a row may have changed kind.
         self.list.remeasure();
-        if let Some((id, col)) = &self.selected {
-            if self.table.row_index_of(id).is_none() {
-                self.selected = None;
-            } else if *col >= self.table.columns.len() {
-                self.selected = Some((id.clone(), self.table.columns.len().saturating_sub(1)));
+
+        if let Layout::Board(board) = &self.layout
+            && board.lanes.is_none()
+        {
+            let col_count = board.columns.len();
+            if self.column_lists.len() != col_count {
+                self.column_lists =
+                    board.columns.iter().map(|c| ListState::new(c.cards.len(), ListAlignment::Top, px(600.))).collect();
+            } else {
+                for (ls, col) in self.column_lists.iter().zip(&board.columns) {
+                    let prev = ls.item_count();
+                    let now = col.cards.len();
+                    if prev != now {
+                        let keep = prev.min(now);
+                        ls.splice(keep..prev, now - keep);
+                    }
+                    ls.remeasure();
+                }
             }
+        } else {
+            self.column_lists.clear();
+        }
+
+        if let Some(id) = &self.selected
+            && !self.layout.has_item(id)
+        {
+            self.selected = None;
+        }
+        if let Layout::Table(table) = &self.layout {
+            self.selected_col = self.selected_col.min(table.columns.len().saturating_sub(1));
         }
         cx.notify();
     }
@@ -317,13 +432,29 @@ impl ProjectPage {
         if current == next {
             return;
         }
-        self.scrolls.insert(current, self.list.logical_scroll_top());
+        self.scrolls.insert(
+            current,
+            ViewScroll {
+                list: self.list.logical_scroll_top(),
+                h_x: self.h_scroll.offset().x,
+                col_lists: self.column_lists.iter().map(ListState::logical_scroll_top).collect(),
+                roadmap_day: self.roadmap_day,
+            },
+        );
         self.selected = None;
+        self.selected_col = 0;
+        self.roadmap_drag = None;
+        self.load_roadmap_prefs(next, cx);
+        let saved_scroll = self.scrolls.get(&next).cloned().unwrap_or_default();
+        self.roadmap_day = saved_scroll.roadmap_day;
         let filter = self.active_filter();
         self.filter_input.update(cx, |input, cx| input.set_value(filter, window, cx));
         self.reload(None, None, cx);
-        let offset = self.scrolls.get(&next).copied().unwrap_or_default();
-        self.list.scroll_to(offset);
+        self.list.scroll_to(saved_scroll.list);
+        self.h_scroll.set_offset(point(saved_scroll.h_x, px(0.)));
+        for (ls, off) in self.column_lists.iter().zip(saved_scroll.col_lists) {
+            ls.scroll_to(off);
+        }
         cx.notify();
     }
 
@@ -352,7 +483,46 @@ impl ProjectPage {
         if !set.remove(&key) {
             set.insert(key);
         }
-        self.rebuild_table(cx);
+        self.rebuild_layout(cx);
+    }
+
+    pub(super) fn show_more_in_cell(
+        &mut self,
+        lane_key: Option<String>,
+        col_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let vn = self.active_view_number();
+        let map = self.cell_limits.entry(vn).or_default();
+        let entry = map.entry((lane_key, col_key)).or_insert(INITIAL_SWIMLANE_CARDS);
+        *entry += SWIMLANE_MORE_STEP;
+        self.rebuild_layout(cx);
+    }
+
+    fn step_vertical(&mut self, by: isize, cx: &mut Context<Self>) {
+        match &self.layout {
+            Layout::Table(_) => self.step_table_row(by, cx),
+            Layout::Board(_) => self.step_board_vertical(by, cx),
+            Layout::Roadmap(_) => self.step_roadmap_row(by, cx),
+        }
+    }
+
+    fn step_horizontal(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
+        match &self.layout {
+            Layout::Table(_) => self.step_table_col(by, cx),
+            Layout::Board(_) => self.step_board_horizontal(by, cx),
+            Layout::Roadmap(_) => {
+                let w = self.timeline_width(window);
+                self.roadmap_pan_days(by as f64 * 7.0, w, cx);
+            }
+        }
+    }
+
+    fn open_selected(&mut self, background: bool, cx: &mut Context<Self>) {
+        let Some(id) = &self.selected else { return };
+        let Some(route) = self.layout.item_route(id) else { return };
+        let account = self.account;
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
     }
 
     // Drawing
@@ -451,7 +621,7 @@ impl ProjectPage {
         let side = gutter(window);
         let text = self.filter_input.read(cx).value();
         let focused = self.filter_input.focus_handle(cx).is_focused(window);
-        let count_badge = counter(grouped(self.table.item_count as u64), p);
+        let count_badge = counter(grouped(self.layout.item_count() as u64), p);
 
         let field: AnyElement = if text.is_empty() || focused {
             Input::new(&self.filter_input)
@@ -580,11 +750,10 @@ impl ProjectPage {
             return center(div().text_color(color(p.fg_muted)).child(msg).into_any_element());
         }
 
-        let layout = self.active_view().map_or("TABLE_LAYOUT", |v| v.layout.as_str());
-        match layout {
-            "BOARD_LAYOUT" => self.render_table(window, cx),
-            "ROADMAP_LAYOUT" => self.render_table(window, cx),
-            _ => self.render_table(window, cx),
+        match &self.layout {
+            Layout::Table(table) => self.render_table(table, window, cx),
+            Layout::Board(board) => self.render_board(board, window, cx),
+            Layout::Roadmap(roadmap) => self.render_roadmap(roadmap, window, cx),
         }
     }
 }
@@ -645,12 +814,18 @@ impl Render for ProjectPage {
             .flex()
             .flex_col()
             .bg(color(p.bg_default))
-            .on_action(cx.listener(|this, _: &Next, _, cx| this.step_row(1, cx)))
-            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step_row(-1, cx)))
-            .on_action(cx.listener(|this, _: &Left, _, cx| this.step_col(-1, cx)))
-            .on_action(cx.listener(|this, _: &Right, _, cx| this.step_col(1, cx)))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step_vertical(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step_vertical(-1, cx)))
+            .on_action(cx.listener(|this, _: &Left, window, cx| this.step_horizontal(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &Right, window, cx| this.step_horizontal(1, window, cx)))
             .on_action(cx.listener(|this, _: &Open, _, cx| this.open_selected(false, cx)))
             .on_action(cx.listener(|this, _: &OpenBackground, _, cx| this.open_selected(true, cx)))
+            .on_action(cx.listener(|this, _: &GoToday, window, cx| {
+                if matches!(this.layout, Layout::Roadmap(_)) {
+                    let w = this.timeline_width(window);
+                    this.roadmap_go_today(w, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
                 this.filter_input.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
