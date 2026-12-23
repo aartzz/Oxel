@@ -65,6 +65,7 @@ repository. Their ideas live on in `crates/ui` and `crates/render`.
   something it is drawing right now.
 - Global `cx.on_action` handlers run only when no window handled the action. Never dispatch
   the same action to the window from there: that goes round forever. See `in_workspace`.
+- A dialog is drawn outside of `Workspace`. An action from a button in a dialog only reaches it through such a global handler.
 - `!Input` looks at the whole focus stack, but `A && B` must match one element. Write
   `"Thread > Input"`.
 - A page's own key bindings win over `capture_key_down`. Give a popover its own

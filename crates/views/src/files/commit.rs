@@ -313,12 +313,14 @@ impl Render for CommitForm {
         let many = self.plan.files.len();
         let sign_in = self.needs_sign_in(cx).then(|| {
             let text = "Files in .github/workflows need a permission that you haven't given Oxel yet. Sign in again to \
-                        give it. What you wrote is kept.";
-            vstack(8.).child(trouble(text, cx)).child(
-                Button::new("sign-in-again")
-                    .label("Sign in again")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain::default()), cx)),
-            )
+                        give it. Your changes are kept.";
+            vstack(8.).child(trouble(text, cx)).child(Button::new("sign-in-again").label("Sign in again").on_click(
+                |_, window, cx| {
+                    // The sign-in shows in place of the page, below this box.
+                    window.close_dialog(cx);
+                    window.dispatch_action(Box::new(SignInAgain::default()), cx);
+                },
+            ))
         });
         let waiting = busy.then(|| match self.asked.as_ref().is_some_and(|(_, l)| l.repo != self.plan.repo) {
             true => "Working on it. GitHub may take a minute to copy the repository.",

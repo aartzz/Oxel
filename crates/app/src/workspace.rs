@@ -78,6 +78,11 @@ pub fn handle_actions(cx: &mut App) {
     });
     cx.on_action(|_: &NewTab, cx| in_workspace(cx, |this, window, cx| this.new_tab(window, cx)));
     cx.on_action(|_: &TogglePalette, cx| in_workspace(cx, |this, window, cx| this.toggle_palette(window, cx)));
+    // A dialog is drawn outside of the workspace, so a button in one ends up here.
+    cx.on_action(|ask: &SignInAgain, cx| {
+        let ask = ask.clone();
+        in_workspace(cx, move |this, window, cx| this.sign_in_again(&ask, window, cx))
+    });
 }
 
 /// The workspace of the window, for actions from outside of it.
