@@ -127,6 +127,24 @@ impl ThreadPage {
         })
     }
 
+    /// The red mark of an issue that waits for another one.
+    fn blocked_pill(&self, cx: &App) -> Option<Div> {
+        let p = cx.palette();
+        self.is_blocked().then(|| {
+            hstack(4.)
+                .flex_none()
+                .h(px(32.))
+                .px(px(12.))
+                .rounded_full()
+                .border_1()
+                .border_color(color(p.fg_danger))
+                .text_color(color(p.fg_danger))
+                .font_weight(FontWeight::MEDIUM)
+                .child(octicon(Octicon::Blocked, p.fg_danger))
+                .child("Blocked")
+        })
+    }
+
     /// A branch, which leads to its files.
     fn branch(&self, id: &'static str, name: String, branch: &BranchRef, cx: &App) -> AnyElement {
         let p = cx.palette();
@@ -379,7 +397,11 @@ impl ThreadPage {
     ) -> impl IntoElement + use<> {
         let p = cx.palette();
         let is_pull = self.subject.is_pull;
-        let story = hstack(8.).min_h(px(32.)).children(self.pill(cx)).child(self.story(false, window, cx));
+        let story = hstack(8.)
+            .min_h(px(32.))
+            .children(self.pill(cx))
+            .children(self.blocked_pill(cx))
+            .child(self.story(false, window, cx));
         let line = div().mt(px(8.)).h(px(1.)).bg(color(p.border_default));
         let content = vstack(8.)
             .pt(px(24.))

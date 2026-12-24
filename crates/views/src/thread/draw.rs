@@ -13,6 +13,7 @@ use ui::{
 use super::{
     At, CheckoutPull, Entry, NEW_SIDE, NextTab, PickAssignees, PickLabels, PickMilestone, PickReviewers, PreviousTab,
     Refresh, Row, Send, SubIssueMode, Tab, Target, ThreadPage,
+    links::Relation,
     model::{Note, Piece, Post, REACTIONS, Tone, short},
     side::{PickerKind, SIDE_GAP, SIDEBAR, has_sidebar},
     top::SLIM,
@@ -989,7 +990,7 @@ impl ThreadPage {
             .map(|(i, sub)| {
                 let state = if sub.is_open() {
                     ItemState::Open
-                } else if sub.state_reason.as_deref() == Some("not_planned") {
+                } else if matches!(sub.state_reason.as_deref(), Some("not_planned" | "duplicate")) {
                     ItemState::NotPlanned
                 } else {
                     ItemState::Closed
@@ -1091,7 +1092,8 @@ impl ThreadPage {
         let state = self.model.state();
         let empty = self.composer.read(cx).value(cx).trim().is_empty();
         let is_pull = self.subject.is_pull;
-        let can_close = self.can_change(cx) && state != ItemState::Merged;
+        let may_close = self.model.links.as_ref().is_some_and(|links| links.viewer_can_close);
+        let can_close = (may_close || self.can_change(cx)) && state != ItemState::Merged;
         let open = matches!(state, ItemState::Open | ItemState::Draft);
         let label = match (open, is_pull, empty) {
             (false, _, true) => "Reopen",
@@ -1110,7 +1112,13 @@ impl ThreadPage {
                 this.comment(Some(edit), window, cx);
             }))
         });
-        let buttons = hstack(8.).justify_end().when(can_close, |d| d.children(not_planned).child(close)).child(
+        let duplicate = (open && !is_pull).then(|| {
+            Button::new("duplicate").label("Close as duplicate…").on_click(cx.listener(|this, _, window, cx| {
+                this.open_picker(PickerKind::Tie(Relation::CloseAsDuplicate), window, cx);
+            }))
+        });
+        let closing = |d: Div| d.children(duplicate).children(not_planned).child(close);
+        let buttons = hstack(8.).flex_wrap().justify_end().when(can_close, closing).child(
             Button::new("comment")
                 .primary()
                 .label("Comment")

@@ -10,7 +10,7 @@ use std::{
 use github::{
     agents::AgentMerge,
     editing::{Branch, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
-    graph::{IssueExtra, IssueExtraAnswer, PullExtraAnswer, PullExtraRepo, Reacted},
+    graph::{IssueExtra, IssueExtraAnswer, LinkedIssue, PullExtraAnswer, PullExtraRepo, Reacted},
     lists::CheckState,
     models::{
         CheckRuns, CombinedStatus, Issue, Label, Milestone, PullRequest, Reactions, ReviewComment, TimelineEvent, User,
@@ -752,6 +752,39 @@ fn posts(model: &mut Model) -> impl Iterator<Item = &mut Post> {
     entries.chain(model.threads.iter_mut().flat_map(|t| t.posts.iter_mut()))
 }
 
+impl Loader<'_> {
+    /// The timeline says that this is a duplicate, but not of what.
+    fn name_original(&mut self, subject: &Subject) {
+        let Some(original) = self.model.links.as_ref().and_then(|links| links.duplicate_of.as_ref()) else { return };
+        let repo = &original.repository.name_with_owner;
+        let place = if *repo == subject.repo { "" } else { repo.as_str() };
+        let link = Piece::Link {
+            text: format!("{} {place}#{}", original.title, original.number),
+            url: format!("https://github.com/{repo}/issues/{}", original.number),
+        };
+        let marked = self.model.entries.iter_mut().rev().find_map(|entry| match entry {
+            Entry::Note(note) if note.event == "marked_as_duplicate" => Some(note),
+            _ => None,
+        });
+        if let Some(note) = marked {
+            note.text = vec![text("marked this issue as a duplicate of"), link];
+        }
+    }
+}
+
+/// An issue of GraphQL's as the REST API writes it, as far as the page needs it.
+fn as_issue(linked: &LinkedIssue) -> Issue {
+    Issue {
+        node_id: linked.id.clone(),
+        number: linked.number,
+        title: linked.title.clone(),
+        state: linked.state.to_lowercase(),
+        state_reason: linked.state_reason.as_ref().map(|reason| reason.to_lowercase()),
+        repository_url: format!("https://api.github.com/repos/{}", linked.repository.name_with_owner),
+        ..Default::default()
+    }
+}
+
 type Count = fn(&Reactions) -> u64;
 
 /// GitHub's name for each reaction, what it looks like, and how to count it.
@@ -949,7 +982,13 @@ impl Model {
                 store.page_as(account, &editing::parent_issue(repo, number).key()).ok().flatten();
             let links: Option<IssueExtraAnswer> =
                 store.page_as(account, &wants::issue_extra(repo, number).key()).ok().flatten();
-            loader.model.links = links.and_then(|a| a.repository).and_then(|r| r.issue);
+            let repository = links.and_then(|a| a.repository).unwrap_or_default();
+            loader.model.extra.viewer_permission = repository.viewer_permission;
+            loader.model.links = repository.issue;
+            // The newer of the two answers, with what the user just chose.
+            if let Some(links) = &loader.model.links {
+                loader.model.parent_issue = links.parent.as_ref().map(as_issue);
+            }
             loader.model.sub_issues =
                 store.list(account, &editing::sub_issues(repo, number).key()).ok().flatten().unwrap_or_default();
         }
@@ -958,6 +997,7 @@ impl Model {
         }
         let events = store.list(account, &wants::timeline(repo, number).key()).ok().flatten();
         loader.timeline(events.unwrap_or_default(), subject);
+        loader.name_original(subject);
         loader.model.reacted = posts(&mut loader.model)
             .filter(|p| !p.node.is_empty() && p.reactions.total_count > 0)
             .map(|p| (p.node.clone(), p.reactions.clone()))
@@ -1131,7 +1171,7 @@ impl Model {
         }
         match &self.issue {
             Some(i) if i.is_open() => ItemState::Open,
-            Some(i) if i.state_reason.as_deref() == Some("not_planned") => ItemState::NotPlanned,
+            Some(i) if matches!(i.state_reason.as_deref(), Some("not_planned" | "duplicate")) => ItemState::NotPlanned,
             Some(_) => ItemState::Closed,
             None => ItemState::Unknown,
         }
@@ -1210,6 +1250,32 @@ mod tests {
         let mut none = model("<p>Text</p>", "Text");
         find_tickable(&mut none);
         assert!(!posts(&mut none).next().unwrap().tickable);
+    }
+
+    #[test]
+    fn the_timeline_names_what_this_is_a_duplicate_of() {
+        let note = |event: &str| {
+            Entry::Note(Note {
+                icon: Octicon::Duplicate,
+                tone: Tone::Plain,
+                user: None,
+                text: vec![],
+                when: String::new(),
+                event: event.into(),
+                verdict: None,
+            })
+        };
+        let original = LinkedIssue { number: 9, title: "Launch plan".into(), ..Default::default() };
+        let links = IssueExtra { duplicate_of: Some(original), ..Default::default() };
+        let entries = vec![note("marked_as_duplicate"), note("marked_as_duplicate"), note("closed")];
+        let mut loader = Loader { old: None, model: Model { links: Some(links), entries, ..Default::default() } };
+        loader.name_original(&Subject { account: 1, repo: "o/r".into(), number: 7, is_pull: false });
+        let named = loader.model.entries.iter().map(|entry| match entry {
+            Entry::Note(note) => note.text.iter().any(|p| matches!(p, Piece::Link { text, .. } if text.contains("#9"))),
+            _ => false,
+        });
+        // Only the last mark is about the original that counts now.
+        assert_eq!(named.collect::<Vec<_>>(), [false, true, false]);
     }
 
     #[test]

@@ -561,3 +561,37 @@ fn subscribe_on_issue_updates_issue_extra_at_once_and_after_sending() {
         assert_eq!(world.extra().viewer_subscription.as_deref(), Some(expected));
     }
 }
+
+#[test]
+fn a_parent_shows_at_once_is_sent_to_the_parent_and_goes_when_refused() {
+    let world = World::new();
+    world.load(&wants::issue_extra(REPO, NUMBER));
+    world.load(&wants::issue(REPO, NUMBER));
+    let id = world.issue().id;
+    let change = |on| Edit::Link(LinkChange::Parent { id, parent: issue_website_9(), on });
+    let writes = |method: &str| {
+        let sent = world.github.requests().into_iter().filter(|r| r.method == method && r.path.contains("/sub_issue"));
+        sent.map(|r| (r.path, serde_json::from_str::<Value>(&r.body).unwrap())).collect::<Vec<_>>()
+    };
+    let parent = || world.extra().parent.map(|parent| parent.number);
+    for (on, method, path, body) in [
+        (true, "POST", "sub_issues", json!({ "sub_issue_id": id, "replace_parent": true })),
+        (false, "DELETE", "sub_issue", json!({ "sub_issue_id": id })),
+    ] {
+        let held = world.github.hold();
+        world.act(change(on));
+        assert_eq!(parent(), on.then_some(9));
+        assert!(writes(method).is_empty());
+        drop(held);
+        until("sent", || world.store.outbox(None).unwrap().is_empty());
+        assert_eq!(writes(method), [(format!("/repos/acme/website/issues/9/{path}"), body)]);
+        world.load(&wants::issue_extra(REPO, NUMBER));
+        until("GitHub says the same", || parent() == on.then_some(9));
+    }
+
+    let why = json!({ "message": "Parent issue has too many sub-issues" });
+    world.github.fail_next("POST", "/repos/acme/website/issues/9/sub_issues", 422, &[], why);
+    world.act(change(true));
+    until("refused", || world.store.outbox(None).unwrap().iter().any(|e| e.state == OutboxState::Failed));
+    until("taken back", || parent().is_none());
+}
