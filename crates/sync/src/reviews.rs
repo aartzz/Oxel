@@ -27,7 +27,10 @@ pub enum PendingOn {
     Lines(LineComment),
     File(String),
     /// A thread, by its id and its first comment.
-    Thread { id: String, root: u64 },
+    Thread {
+        id: String,
+        root: u64,
+    },
 }
 
 /// A change to the review that isn't submitted yet.
@@ -36,12 +39,30 @@ pub enum PendingOn {
 pub enum PendingChange {
     /// Starts the review if there is none. `key` stands for the comment until GitHub names it, and
     /// `review` is the one that the page knew.
-    Add { key: String, review: String, commit: String, on: PendingOn, body: String },
-    Change { id: String, body: String },
-    Remove { id: String },
+    Add {
+        key: String,
+        review: String,
+        commit: String,
+        on: PendingOn,
+        body: String,
+    },
+    Change {
+        id: String,
+        body: String,
+    },
+    Remove {
+        id: String,
+    },
     /// `count` is how many comments the page showed. With more, somebody would lose or publish them unseen.
-    Cancel { count: u64 },
-    Submit { verdict: Verdict, body: String, commit: String, count: u64 },
+    Cancel {
+        count: u64,
+    },
+    Submit {
+        verdict: Verdict,
+        body: String,
+        commit: String,
+        count: u64,
+    },
 }
 
 fn names_key(repo: &str, number: u64) -> String {

@@ -57,7 +57,8 @@ impl World {
         let pull = wants::pull(REPO, 43);
         world.engine.want(1, pull.clone(), Priority::Now, 0);
         until("the pull request", || world.store.page(1, &pull.key()).unwrap().is_some());
-        world.head = world.store.page_as::<Value>(1, &pull.key()).unwrap().unwrap()["head"]["sha"].as_str().unwrap().into();
+        world.head =
+            world.store.page_as::<Value>(1, &pull.key()).unwrap().unwrap()["head"]["sha"].as_str().unwrap().into();
         world.look();
         world
     }
@@ -114,7 +115,11 @@ impl World {
     fn elsewhere(&self, query: &str, input: Value) {
         let body = json!({ "query": format!("mutation {{ {query} }}"), "variables": { "input": input } }).to_string();
         let agent = ureq::Agent::new_with_defaults();
-        agent.post(format!("{}/graphql", self.github.url())).header("Authorization", "Bearer demo-1").send(body).unwrap();
+        agent
+            .post(format!("{}/graphql", self.github.url()))
+            .header("Authorization", "Bearer demo-1")
+            .send(body)
+            .unwrap();
     }
 }
 
@@ -187,9 +192,11 @@ fn a_push_in_between_keeps_the_text() {
     world.github.set_offline(false);
     let agent = ureq::Agent::new_with_defaults();
     // Whichever comes first, the comment is never put on a line of another commit.
-    agent.post(format!("{}/demo/push/{REPO}/43", world.github.url()))
+    agent
+        .post(format!("{}/demo/push/{REPO}/43", world.github.url()))
         .header("Authorization", "Bearer demo-1")
-        .send_empty().unwrap();
+        .send_empty()
+        .unwrap();
     world.sent();
     world.add("2", 3);
     world.sent();
