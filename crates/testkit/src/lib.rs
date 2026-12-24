@@ -17,7 +17,7 @@ type Headers = Vec<(String, String)>;
 type Query = Vec<(String, String)>;
 type Pattern = (String, Option<Query>);
 type Reply = (u16, Headers, String);
-type AnyHook = Arc<dyn Fn(&Recorded) -> Option<(u16, Value)> + Send + Sync>;
+type AnyHook = Arc<dyn Fn(&Recorded) -> Option<(u16, Headers, Value)> + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct Recorded {
@@ -118,6 +118,12 @@ impl FakeGitHub {
     pub fn on_any<F>(&self, f: F)
     where
         F: Fn(&Recorded) -> Option<(u16, Value)> + Send + Sync + 'static,
+    {
+        self.on_any_with_headers(move |rec| f(rec).map(|(status, val)| (status, Vec::new(), val)));
+    }
+    pub(crate) fn on_any_with_headers<F>(&self, f: F)
+    where
+        F: Fn(&Recorded) -> Option<(u16, Headers, Value)> + Send + Sync + 'static,
     {
         self.state.lock().unwrap().on_any = Some(Arc::new(f));
     }
@@ -416,13 +422,16 @@ fn answer(request: Request, state: &Mutex<State>) -> Reply {
     let raw_accept = is_file || accept.as_deref().is_some_and(|a| a.contains(".html+json") || a.contains(".raw+json"));
     let mut st = state.lock().unwrap();
     let (status, hdrs, resp_body) = match hook_reply {
-        Some((200, Value::String(raw))) if method == "GET" && raw_accept => etag_reply(raw, Vec::new(), inm.as_deref()),
+        Some((200, hdrs, Value::String(raw))) if method == "GET" && raw_accept => etag_reply(raw, hdrs, inm.as_deref()),
         // The one write that is answered with a text.
-        Some((200, Value::String(raw))) if path == "/markdown" => (200, Vec::new(), raw),
-        Some((200, val)) if method == "GET" => etag_reply(val.to_string(), Vec::new(), inm.as_deref()),
-        Some((204, _)) => (204, Vec::new(), String::new()),
-        Some((302, Value::String(to))) => (302, to_hdrs(&[("Location", &to)]), String::new()),
-        Some((status, val)) => reply(status, val),
+        Some((200, hdrs, Value::String(raw))) if path == "/markdown" => (200, hdrs, raw),
+        Some((200, hdrs, val)) if method == "GET" => etag_reply(val.to_string(), hdrs, inm.as_deref()),
+        Some((204, hdrs, _)) => (204, hdrs, String::new()),
+        Some((302, mut hdrs, Value::String(to))) => {
+            hdrs.push(("Location".into(), to));
+            (302, hdrs, String::new())
+        }
+        Some((status, hdrs, val)) => (status, hdrs, val.to_string()),
         None => route(&mut st, &method, &path, inm.as_deref(), auth.as_deref(), &body),
     };
     finalize(&mut st, method, path, inm, auth, accept, body, status, hdrs, resp_body)

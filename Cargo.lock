@@ -7902,6 +7902,7 @@ dependencies = [
  "ratex-types",
  "roxmltree",
  "serde_json",
+ "similar",
 ]
 
 [[package]]
