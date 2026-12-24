@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 use store::Store;
 use sync::{
     Config, Engine, Priority,
-    automation::{self, Hidden, Kind, Place, Saved, User as For},
+    automation::{self, Change, Hidden, Kind, Place, Saved, User as For},
+    hooks::{HookChange, Secret, Setup},
 };
 use testkit::FakeGitHub;
 
@@ -151,4 +152,43 @@ fn read_only_sends_no_secret() {
     assert!(saved.done.is_empty() && saved.failed[0].1.contains("read-only"));
     assert!(w.github.requests().iter().all(|r| r.method == "GET"));
     w.leaves_nothing();
+}
+
+#[test]
+fn the_secret_of_a_webhook_leaves_nothing_behind() {
+    let world = World::new(None, false);
+    let hook = |id: u64| -> Value {
+        let path = format!("/repos/{REPO}/hooks/{id}");
+        let client = ureq::get(format!("{}{path}", world.github.url())).header("Authorization", "Bearer demo-1");
+        serde_json::from_str(&client.call().unwrap().body_mut().read_to_string().unwrap()).unwrap()
+    };
+    let save = |id, before: Option<&Setup>, setup: &Setup, secret| {
+        let change = HookChange::Save { id, before: before.cloned(), setup: setup.clone(), secret };
+        world.engine.automate(1, Change::Hook { repo: REPO.into(), change }).recv_blocking().unwrap()
+    };
+    let hash: String = Sha256::digest(VALUE).iter().map(|b| format!("{b:02x}")).collect();
+    let set = || Secret::Set(Hidden::new(VALUE));
+    let first = Setup { url: "https://new.example.com/a".into(), ..Default::default() };
+    let id = save(None, None, &first, set()).unwrap().unwrap();
+    assert_eq!(hook(id)["config"]["demo_hash"], hash.as_str());
+
+    // Another address and other events leave the secret alone. Only "Remove" takes it away.
+    let events = vec!["push".into(), "release".into()];
+    let second = Setup { url: "https://new.example.com/b".into(), events, ..first.clone() };
+    save(Some(id), Some(&first), &second, Secret::Keep).unwrap();
+    let now = hook(id);
+    assert_eq!((&now["config"]["url"], now["events"].as_array().unwrap().len()), (&second.url.as_str().into(), 2));
+    assert_eq!(now["config"]["demo_hash"], hash.as_str());
+    let old = save(Some(id), Some(&first), &first, set()).unwrap_err();
+    assert!(old.contains("meanwhile") && !old.contains(VALUE));
+    save(Some(id), Some(&second), &second, Secret::Remove).unwrap();
+    assert!(hook(id)["config"]["secret"].is_null());
+
+    // Here the value goes to GitHub as it is, over https. So only the disk is searched.
+    world.engine.want(1, sync::hooks::hooks(REPO), Priority::Now, 0);
+    thread::sleep(Duration::from_millis(300));
+    assert!(world.store.outbox(None).unwrap().is_empty());
+    let World { engine, github, store, dir } = world;
+    drop((engine, github, store));
+    assert!(search(dir.path()) > 0);
 }
