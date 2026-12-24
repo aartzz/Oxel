@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     ops::Range,
+    rc::Rc,
 };
 
 use github::{
@@ -45,7 +46,11 @@ fn package_url(pkg: &SbomPackage) -> Option<String> {
     match pkg.ecosystem() {
         "cargo" => Some(format!("https://crates.io/crates/{}", pkg.name)),
         "npm" => Some(format!("https://www.npmjs.com/package/{}", pkg.name)),
-        "actions" => Some(format!("https://github.com/{}", pkg.name)),
+        "actions" => {
+            // `github/codeql-action/init` is a folder in the repository.
+            let repo: Vec<_> = pkg.name.splitn(3, '/').take(2).collect();
+            Some(format!("https://github.com/{}", repo.join("/")))
+        }
         "pypi" => Some(format!("https://pypi.org/project/{}/", pkg.name)),
         "gem" | "rubygems" => Some(format!("https://rubygems.org/gems/{}", pkg.name)),
         _ => None,
@@ -91,14 +96,32 @@ fn ecosystem_counts(deps: &[Dependency]) -> Vec<(String, usize)> {
     list
 }
 
-/// Maps lowercased package name to its highest-severity open Dependabot alert.
-fn alert_map(alerts: &[DependabotAlert]) -> HashMap<String, AlertMark> {
-    let mut map: HashMap<String, AlertMark> = HashMap::new();
+/// An ecosystem and a lowercased name. Alerts call some ecosystems otherwise than packages do.
+type PackageKey = (String, String);
+
+fn package_key(ecosystem: &str, name: &str) -> PackageKey {
+    let ecosystem = ecosystem.to_ascii_lowercase();
+    let ecosystem = match ecosystem.as_str() {
+        "pip" => "pypi",
+        "rust" => "cargo",
+        "rubygems" => "gem",
+        "go" => "golang",
+        "erlang" => "hex",
+        "github_actions" | "github-actions" => "actions",
+        other => other,
+    };
+    (ecosystem.to_string(), name.to_ascii_lowercase())
+}
+
+/// The worst open Dependabot alert of each package.
+fn alert_map(alerts: &[DependabotAlert]) -> HashMap<PackageKey, AlertMark> {
+    let mut map: HashMap<PackageKey, AlertMark> = HashMap::new();
     for alert in alerts {
-        let name = alert.dependency.package.name.to_ascii_lowercase();
-        if name.is_empty() {
+        let package = &alert.dependency.package;
+        if package.name.is_empty() {
             continue;
         }
+        let name = package_key(&package.ecosystem, &package.name);
         let severity = if !alert.security_advisory.severity.is_empty() {
             alert.security_advisory.severity.clone()
         } else {
@@ -119,9 +142,13 @@ pub struct Dependencies {
     sbom_want: Option<Want>,
     /// Tracks which saved SBOM answer was last parsed so we never re-parse on unrelated updates.
     sbom_fetched: Option<(String, u64)>,
+    reading: Option<Task<()>>,
+    save_error: Option<String>,
     deps: Option<Vec<Dependency>>,
     ecosystems: Vec<(String, usize)>,
-    alerts: HashMap<String, AlertMark>,
+    alerts: HashMap<PackageKey, AlertMark>,
+    /// Places in `deps` that the filters let through. There can be thousands, so not in `render`.
+    shown: Rc<Vec<usize>>,
     filter: Entity<InputState>,
     ecosystem: Option<String>,
     direct_only: bool,
@@ -131,9 +158,9 @@ pub struct Dependencies {
 impl Dependencies {
     pub fn new(account: u64, repo: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter dependencies…"));
-        cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.notify();
+                this.choose(cx);
             }
         })
         .detach();
@@ -143,9 +170,12 @@ impl Dependencies {
             tries: Tries::new(),
             sbom_want: None,
             sbom_fetched: None,
+            reading: None,
+            save_error: None,
             deps: None,
             ecosystems: vec![],
             alerts: HashMap::new(),
+            shown: Rc::default(),
             filter,
             ecosystem: None,
             direct_only: false,
@@ -155,17 +185,52 @@ impl Dependencies {
         this
     }
 
-    fn export_spdx(&self, cx: &mut Context<Self>) {
+    /// Applies the filters.
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        let query = self.filter.read(cx).value().to_string();
+        let deps = self.deps.as_deref().unwrap_or_default();
+        self.shown = Rc::new(filter_deps(deps, &query, self.ecosystem.as_deref(), self.direct_only));
+        cx.notify();
+    }
+
+    /// Reads the saved list away from the window: a large one has several MB.
+    fn read_list(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.sbom_want.as_ref().map(Want::key) else { return };
+        let (store, account, known) = (hub(cx).read(cx).store.clone(), self.account, self.sbom_fetched.clone());
+        let work = cx.background_executor().spawn(async move {
+            let page = store.page(account, &key).ok().flatten()?;
+            let stamp = (key, page.fetched_at);
+            let is_new = known.as_ref() != Some(&stamp);
+            is_new.then(|| (stamp, Sbom::parse(&page.body).map(|sbom| sbom.dependencies())))
+        });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let Some((stamp, deps)) = work.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.sbom_fetched = Some(stamp);
+                if let Some(deps) = deps {
+                    this.ecosystems = ecosystem_counts(&deps);
+                    this.deps = Some(deps);
+                }
+                this.choose(cx);
+            });
+        }));
+    }
+
+    fn export_spdx(&mut self, cx: &mut Context<Self>) {
         let Some(want) = &self.sbom_want else { return };
         let Ok(Some(page)) = hub(cx).read(cx).store.page(self.account, &want.key()) else { return };
         let downloads = std::env::home_dir().unwrap_or_default().join("Downloads");
         let name = format!("{}.spdx.json", self.repo.replace('/', "-"));
         let chosen = cx.prompt_for_new_path(&downloads, Some(&name));
         let body = page.body;
-        cx.spawn(async move |_, _| {
-            if let Ok(Ok(Some(to))) = chosen.await {
-                let _ = std::fs::write(to, body);
-            }
+        self.save_error = None;
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(to))) = chosen.await else { return };
+            let saved = cx.background_executor().spawn(async move { std::fs::write(to, body) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.save_error = saved.err().map(|e| format!("Couldn't save the file: {e}"));
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -211,7 +276,7 @@ impl Dependencies {
             "Through others"
         });
 
-        let alert_el = self.alerts.get(&pkg.name.to_ascii_lowercase()).map(|mark| {
+        let alert_el = self.alerts.get(&package_key(pkg.ecosystem(), &pkg.name)).map(|mark| {
             let high = severity_rank(&mark.severity) >= 3;
             let (fg, border) =
                 if high { (p.fg_danger, p.border_danger_muted) } else { (p.fg_attention, p.border_attention_muted) };
@@ -264,24 +329,11 @@ impl Part for Dependencies {
         if let Some(report) = hub.saved::<SbomReport>(self.account, &wants::sbom_report(&self.repo)) {
             self.sbom_want = wants::sbom(&self.repo, &report.sbom_url);
         }
-        if let Some(want) = &self.sbom_want {
-            let key = want.key();
-            if let Ok(Some(page)) = hub.store.page(self.account, &key) {
-                let stamp = (key, page.fetched_at);
-                if self.sbom_fetched.as_ref() != Some(&stamp) {
-                    if let Some(sbom) = Sbom::parse(&page.body) {
-                        let deps = sbom.dependencies();
-                        self.ecosystems = ecosystem_counts(&deps);
-                        self.deps = Some(deps);
-                    }
-                    self.sbom_fetched = Some(stamp);
-                }
-            }
-        }
         let alerts_want = security::alerts(&self.repo, AlertKind::Dependabot, true);
         if let Some(list) = hub.saved::<Vec<DependabotAlert>>(self.account, &alerts_want) {
             self.alerts = alert_map(&list);
         }
+        self.read_list(cx);
     }
 
     fn tries(&mut self) -> &mut Tries {
@@ -296,8 +348,7 @@ impl Render for Dependencies {
             return missing(self, &want, "No dependencies found.", cx);
         };
         let p = cx.palette();
-        let query = self.filter.read(cx).value().to_string();
-        let shown = filter_deps(deps, &query, self.ecosystem.as_deref(), self.direct_only);
+        let shown = self.shown.clone();
 
         let pill = |id: ElementId, label: String, count: Option<usize>, active: bool| {
             hstack(6.)
@@ -321,14 +372,14 @@ impl Render for Dependencies {
         let all_btn = pill("dep-all".into(), "All".into(), Some(deps.len()), !self.direct_only).on_click(cx.listener(
             |this, _, _, cx| {
                 this.direct_only = false;
-                cx.notify();
+                this.choose(cx);
             },
         ));
         let direct_count = deps.iter().filter(|d| d.direct).count();
         let direct_btn = pill("dep-direct".into(), "Direct".into(), Some(direct_count), self.direct_only).on_click(
             cx.listener(|this, _, _, cx| {
                 this.direct_only = true;
-                cx.notify();
+                this.choose(cx);
             }),
         );
 
@@ -339,7 +390,7 @@ impl Render for Dependencies {
                 move |this, _, _, cx| {
                     this.ecosystem =
                         if this.ecosystem.as_deref() == Some(name.as_str()) { None } else { Some(name.clone()) };
-                    cx.notify();
+                    this.choose(cx);
                 },
             ))
         });
@@ -356,6 +407,11 @@ impl Render for Dependencies {
                 Input::new(&self.filter).aria_label("Filter dependencies").prefix(octicon(Octicon::Search, p.fg_muted)),
             ))
             .child(export);
+
+        let save_error = self
+            .save_error
+            .clone()
+            .map(|e| div().flex_none().text_size(px(12.)).text_color(color(p.fg_danger)).child(e));
 
         let filters = div()
             .flex()
@@ -390,7 +446,15 @@ impl Render for Dependencies {
                 .child(Scrollbar::vertical(&self.scroll))
         };
 
-        vstack(12.).size_full().min_h_0().pb(px(24.)).child(search_row).child(filters).child(list).into_any_element()
+        vstack(12.)
+            .size_full()
+            .min_h_0()
+            .pb(px(24.))
+            .child(search_row)
+            .children(save_error)
+            .child(filters)
+            .child(list)
+            .into_any_element()
     }
 }
 
@@ -422,10 +486,30 @@ mod tests {
             url("actions/checkout", "pkg:githubactions/actions/checkout@4").as_deref(),
             Some("https://github.com/actions/checkout")
         );
+        assert_eq!(
+            url("github/codeql-action/init", "pkg:githubactions/github/codeql-action/init@3").as_deref(),
+            Some("https://github.com/github/codeql-action")
+        );
         assert_eq!(url("requests", "pkg:pypi/requests@2.31.0").as_deref(), Some("https://pypi.org/project/requests/"));
         assert_eq!(url("rails", "pkg:gem/rails@7.1.0").as_deref(), Some("https://rubygems.org/gems/rails"));
         assert_eq!(url("unknown", "pkg:golang/example.com/x@1.0"), None);
         assert_eq!(url("", "pkg:cargo/tokio@1.8.0"), None);
+    }
+
+    #[test]
+    fn alerts_belong_to_the_package_of_their_ecosystem() {
+        let alert = |number, ecosystem: &str, severity: &str| {
+            let mut alert = DependabotAlert { number, ..Default::default() };
+            alert.dependency.package.name = "Requests".into();
+            alert.dependency.package.ecosystem = ecosystem.into();
+            alert.security_advisory.severity = severity.into();
+            alert
+        };
+        let map = alert_map(&[alert(1, "pip", "low"), alert(2, "pip", "high"), alert(3, "npm", "critical")]);
+        let of = |purl: &str| map.get(&package_key(dep("", "", purl, "", true).package.ecosystem(), "requests"));
+        assert_eq!(of("pkg:pypi/requests@2").map(|m| m.number), Some(2));
+        assert_eq!(of("pkg:npm/requests@1").map(|m| m.number), Some(3));
+        assert!(of("pkg:cargo/requests@1").is_none());
     }
 
     #[test]
