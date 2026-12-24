@@ -18,6 +18,7 @@ use crate::{
     bits::{hstack, vstack},
     hub,
     insights::{Part, Tries, card, missing, scrolled, start},
+    repos::small_note,
 };
 
 const ROLES: [(&str, &str); 5] =
@@ -81,6 +82,16 @@ impl Access {
         let typed = self.who.read(cx).value().trim().trim_start_matches('@').to_lowercase();
         let typed = typed.rsplit('/').next().unwrap_or_default();
         name.to_lowercase().contains(typed)
+    }
+
+    /// Said when a list has nothing to show, because of what is typed or by itself.
+    fn nothing(&self, shown: usize, none: &'static str, cx: &App) -> Option<Div> {
+        let typed = self.who.read(cx).value();
+        let words = match typed.trim() {
+            "" => none.to_string(),
+            typed => format!("Nothing here matches “{typed}”."),
+        };
+        (shown == 0).then(|| small_note(words, cx).pt(px(12.)))
     }
 
     /// A person, team or invitation, with a role to choose and a way to take it away.
@@ -243,7 +254,11 @@ impl Render for Access {
                 )
             });
             let rows: Vec<_> = rows.collect();
-            all = all.child(card("Teams", "Everybody in a team has its role.", cx).children(rows));
+            all = all.child(
+                card("Teams", "Everybody in a team has its role.", cx)
+                    .children(self.nothing(rows.len(), "", cx))
+                    .children(rows),
+            );
         }
         all = match there {
             Some(there) => {
@@ -256,7 +271,9 @@ impl Render for Access {
                 });
                 let rows: Vec<_> = rows.collect();
                 all.child(
-                    card("People", "Those with a role of their own, without members of teams.", cx).children(rows),
+                    card("People", "Those with a role of their own, without members of teams.", cx)
+                        .children(self.nothing(rows.len(), "Nobody has a role of their own.", cx))
+                        .children(rows),
                 )
             }
             None => all.child(missing(self, &people(&repo), "Nobody has a role of their own.", cx)),

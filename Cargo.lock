@@ -6740,6 +6740,7 @@ dependencies = [
  "settings",
  "store",
  "sync",
+ "tempfile",
  "ui",
  "views",
 ]

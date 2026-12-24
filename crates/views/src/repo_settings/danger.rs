@@ -381,7 +381,11 @@ impl Render for Decide {
             let words = hstack(4.).flex_wrap().child("Type").child(strong(self.repo.clone())).child("to confirm");
             vstack(6.).child(words).child(Input::new(typed).aria_label("Name of the repository").disabled(busy))
         });
-        let why = if let Step::Refused(why) = &self.step { Some(trouble(refused::why(why), cx)) } else { None };
+        let why = if let Step::Refused(why) = &self.step {
+            Some(trouble(refused::sentence(&refused::why(why)), cx))
+        } else {
+            None
+        };
         let yes = Button::new("fate-do")
             .label(self.ask.button())
             .loading(busy)
@@ -436,6 +440,46 @@ mod tests {
         assert_eq!(moved("https://github.com/Acme/Rocket").as_deref(), Some("https://github.com/acme/ship"));
         assert_eq!(moved("https://github.com/acme/rocket-2.git"), None);
         assert_eq!(moved("https://github.com/big-acme/rocket.git"), None);
+    }
+
+    #[test]
+    fn only_remotes_of_the_moved_repository_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, remotes: &[(&str, &str)]| {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            let repo = git::Repo::init(&path).unwrap();
+            remotes.iter().for_each(|(name, url)| repo.add_remote(name, url).unwrap());
+            path
+        };
+        let urls = |path: &PathBuf| {
+            let mut all: Vec<_> =
+                git::Repo::open(path).unwrap().remotes().unwrap().into_iter().map(|r| (r.name, r.url)).collect();
+            all.sort();
+            all
+        };
+        let own = make(
+            "own",
+            &[
+                ("fork", "https://github.com/mona/rocket.git"),
+                ("mirror", "https://example.com/acme/rocket.git"),
+                ("origin", "git@github.com:Acme/Rocket.git"),
+                ("second", "https://github.com/acme/rocket-2"),
+            ],
+        );
+        let not_asked = make("not-asked", &[("origin", "https://github.com/acme/rocket.git")]);
+        let before = urls(&not_asked);
+
+        change_remotes(std::slice::from_ref(&own), "acme/rocket", "moon/ship").unwrap();
+        let now = [
+            ("fork", "https://github.com/mona/rocket.git"),
+            ("mirror", "https://example.com/acme/rocket.git"),
+            ("origin", "git@github.com:moon/ship.git"),
+            ("second", "https://github.com/acme/rocket-2"),
+        ];
+        assert_eq!(urls(&own), now.map(|(name, url)| (name.to_string(), url.to_string())));
+        assert_eq!(urls(&not_asked), before);
+        assert!(change_remotes(&[dir.path().join("gone")], "acme/rocket", "moon/ship").is_err());
     }
 
     #[test]

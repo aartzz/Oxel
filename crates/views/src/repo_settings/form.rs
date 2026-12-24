@@ -1,6 +1,7 @@
 //! The one kind of form for all settings: each row sends its own change at once, and says beside
 //! itself how that went. There is no save button, as on github.com.
 
+use github::ApiError;
 use gpui_kit::{prelude::*, *};
 use store::{Change, OutboxEntry, OutboxState};
 use sync::{Action, repo_settings::SettingChange};
@@ -97,10 +98,21 @@ impl Form {
     }
 }
 
+/// What GitHub said, as a sentence. That an address wasn't found says little about a person.
+fn reason(error: &str, change: &SettingChange) -> String {
+    match change {
+        _ if error != ApiError::NotFound.to_string() => refused::sentence(&refused::why(error)),
+        SettingChange::Person { login, .. } => format!("GitHub knows nobody called {login}, or you may not do this."),
+        SettingChange::Team { slug, .. } => format!("There is no team called {slug}, or you may not do this."),
+        _ => refused::sentence(error),
+    }
+}
+
 /// GitHub's reason, with ways on.
 pub(super) fn refusal(form: &Entity<Form>, old: &(OutboxEntry, SettingChange), cx: &App) -> Div {
     let (entry, change) = old.clone();
     let error = entry.error.clone().unwrap_or_else(|| "GitHub refused, without saying why".into());
+    let why = reason(&error, &change);
     let (id, away, form) = (entry.id as u64, entry.clone(), form.clone());
     let again = Button::new(("setting-again", id)).small().label("Try again").on_click(move |_, _, cx| {
         form.update(cx, |form, cx| form.send(change.clone(), cx));
@@ -111,7 +123,7 @@ pub(super) fn refusal(form: &Entity<Form>, old: &(OutboxEntry, SettingChange), c
     let through_gh = refused::use_gh(entry.account, &error, Some(&entry), cx);
     vstack(8.)
         .pt(px(4.))
-        .child(trouble(refused::why(&error), cx))
+        .child(trouble(why, cx))
         .child(hstack(8.).flex_wrap().children(through_gh).child(again).child(dismiss))
 }
 
@@ -224,4 +236,50 @@ pub(super) fn pick(
             }
             menu
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    fn person(login: &str, role: &str) -> SettingChange {
+        SettingChange::Person { login: login.into(), role: Some(role.into()) }
+    }
+
+    fn entry(id: i64, state: OutboxState, error: Option<&str>) -> OutboxEntry {
+        OutboxEntry { id, account: 1, action: String::new(), state, error: error.map(Into::into), created_at: 0 }
+    }
+
+    #[test]
+    fn a_row_tells_how_its_own_last_change_went() {
+        let mut form = Form { account: 1, repo: "acme/rocket".into(), waiting: vec![], sent: vec![] };
+        let (mona, ada) = (person("mona", "read"), person("ada", "read"));
+        assert_eq!(form.status(&mona), Status::Idle);
+
+        form.sent.push(person("mona", "write"));
+        assert_eq!((form.status(&mona), form.status(&ada)), (Status::Saved, Status::Idle));
+
+        // As long as something is on its way, nothing is saved.
+        form.waiting.push((entry(1, OutboxState::Sending, None), person("mona", "write")));
+        assert_eq!(form.status(&mona), Status::Saving);
+        form.waiting.push((entry(2, OutboxState::Waiting, None), person("Mona", "admin")));
+        assert_eq!(form.status(&mona), Status::Waiting);
+
+        // The latest change counts, and only a refusal by the organization locks the row.
+        form.waiting.push((entry(3, OutboxState::Failed, Some("no")), mona.clone()));
+        let refused = form.status(&mona);
+        assert!(matches!(&refused, Status::Refused(old) if old.0.id == 3) && !refused.locked());
+        form.waiting.push((entry(4, OutboxState::Failed, Some("Enforced by the organization")), mona.clone()));
+        assert!(form.status(&mona).locked());
+        assert_eq!((form.refused().count(), form.status(&ada)), (2, Status::Idle));
+    }
+
+    #[test]
+    fn a_person_nobody_knows_is_named() {
+        let none = ApiError::NotFound.to_string();
+        assert!(reason(&none, &person("nobody", "read")).contains("nobody called nobody"));
+        assert_eq!(reason("no luck", &person("mona", "read")), "No luck.");
+    }
 }
