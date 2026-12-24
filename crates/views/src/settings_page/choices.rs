@@ -16,6 +16,7 @@ use super::{
 use crate::{
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
+    profile::graph,
 };
 
 /// A setting that opens a menu.
@@ -170,6 +171,38 @@ impl SettingsPage {
             false => "Also on unread dots, selection and the focus ring.",
         };
         toggle_row("Accent on links too", help, &["theme", "accent_links"], theme.accent_links && !none, none, cx)
+    }
+
+    /// The styles of the contribution graph, each with its squares.
+    pub(super) fn graph_row(&self, theme: &Theme, cx: &App) -> Div {
+        let p = cx.palette();
+        let accent = cx.look().accent;
+        let styles = graph::STYLES.iter().map(|style| {
+            let on = style.id == theme.graph;
+            let shades = (style.shades)(p, accent);
+            div()
+                .id(style.key)
+                .role(Role::Button)
+                .aria_label(format!("{} style", style.name))
+                .aria_selected(on)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(if on { p.border_accent_emphasis } else { p.border_default }))
+                .bg(color(if on { p.bg_accent_muted } else { p.bg_default }))
+                .cursor_pointer()
+                .when(!on, |d| d.hover(|s| s.bg(color(p.control_transparent_bg_hover))))
+                .on_click(|_, _, cx| set(&["theme", "graph"], style.key, cx))
+                .child(hstack(style.gap).children(shades.map(|shade| graph::square(style, shade, 11., p.dark))))
+                .child(style.name)
+        });
+        hstack(16.)
+            .child(label("Contribution graph", "How it looks on profiles.", false, cx).flex_1().min_w_0())
+            .child(hstack(8.).flex_none().children(styles))
     }
 
     pub(super) fn theme_row(&self, dark: bool, chosen: &str, cx: &mut Context<Self>) -> Div {

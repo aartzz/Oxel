@@ -9,13 +9,14 @@ use super::SettingsPage;
 use crate::{
     bits::{hstack, vstack},
     hub,
+    profile::graph,
 };
 
 pub const WIDTH: f32 = 400.;
 // Both are fixed, so the settings stay where they are while a size changes. What gets too big is
 // cut off at the bottom, as in a window.
 const TALL: f32 = 500.;
-const FLAT: f32 = 268.;
+const FLAT: f32 = 288.;
 
 /// How the preview is laid out: a column next to the settings, or a band above them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,12 +58,15 @@ impl Trying {
         cx.notify();
     }
 
+    fn accent(&self, settings: &settings::Theme) -> Accent {
+        self.accent.or(Accent::parse(&settings.accent)).unwrap_or_default()
+    }
+
     /// The theme on show, with its accent.
     pub fn palette(&self, settings: &settings::Theme, cx: &App) -> Palette {
         let dark = self.side.unwrap_or(cx.palette().dark);
         let chosen = theme::choose(if dark { &settings.dark } else { &settings.light }, dark);
-        let accent = self.accent.or(Accent::parse(&settings.accent)).unwrap_or_default();
-        accent.applied(self.theme.unwrap_or(chosen), settings.accent_links)
+        self.accent(settings).applied(self.theme.unwrap_or(chosen), settings.accent_links)
     }
 }
 
@@ -100,13 +104,13 @@ impl SettingsPage {
             .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_muted)).child(shown.name))
             .child(side("Light", false))
             .child(side("Dark", true));
-        vstack(8.).child(bar).child(oxel(&shown, settings, shape, cx))
+        vstack(8.).child(bar).child(oxel(&shown, self.trying.accent(&settings.theme), settings, shape, cx))
     }
 }
 
 /// Tabs and header, a list with an unread and a merged pull request, the main button, the
 /// contribution graph and a diff, in a theme that needn't be the one in use.
-fn oxel(p: &Palette, settings: &Settings, shape: Shape, cx: &App) -> impl IntoElement + use<> {
+fn oxel(p: &Palette, accent: Accent, settings: &Settings, shape: Shape, cx: &App) -> impl IntoElement + use<> {
     let (fg, muted) = (color(p.fg_default), color(p.fg_muted));
     // A bit smaller than in the app, but every step shows.
     let text = settings.font.size * 12. / 14.;
@@ -116,6 +120,8 @@ fn oxel(p: &Palette, settings: &Settings, shape: Shape, cx: &App) -> impl IntoEl
         Shape::Tall => div().flex().flex_col().gap(px(12.)),
         Shape::Flat => div().flex().gap(px(16.)),
     };
+    let inside = WIDTH - 2. * 13.;
+    let room = if shape == Shape::Tall { inside } else { 355. };
     let half = || vstack(12.).when(shape == Shape::Flat, |d| d.flex_1().min_w_0());
     div()
         .id("preview")
@@ -130,11 +136,14 @@ fn oxel(p: &Palette, settings: &Settings, shape: Shape, cx: &App) -> impl IntoEl
         .bg(color(p.bg_default))
         .text_color(fg)
         .child(top(p, text.min(14.)))
-        .child(
-            body.p(px(12.))
-                .child(half().child(title(p, text)).child(pulls(p, text, compact)))
-                .child(half().child(graph(p)).child(diff(p, code, cx.look().code_font.clone(), muted))),
-        )
+        .child(body.p(px(12.)).child(half().child(title(p, text)).child(pulls(p, text, compact))).child(
+            half().child(graph::sample(graph::style(settings.theme.graph), p, accent, room)).child(diff(
+                p,
+                code,
+                cx.look().code_font.clone(),
+                muted,
+            )),
+        ))
 }
 
 fn top(p: &Palette, text: f32) -> Div {
@@ -252,19 +261,6 @@ fn pulls(p: &Palette, text: f32, compact: bool) -> Div {
         .line_height(px((text * 1.45).round()))
         .child(pull(Octicon::GitPullRequest, p.fg_open, "Refuel in orbit", "#42 by ada, fixes\u{a0}", "#40", true))
         .child(pull(Octicon::GitMerge, p.fg_done, "Count down from ten", "#41 by grace, fixes\u{a0}", "#38", false))
-}
-
-fn graph(p: &Palette) -> Div {
-    let steps = [
-        p.contribution_default_bg_0,
-        p.contribution_default_bg_1,
-        p.contribution_default_bg_2,
-        p.contribution_default_bg_3,
-        p.contribution_default_bg_4,
-    ];
-    // Any order that looks like someone's weeks.
-    let days = [0, 1, 0, 2, 3, 1, 0, 0, 2, 4, 3, 1, 2, 0, 1, 3, 4, 2, 1, 0, 2, 3, 1, 4, 2, 0, 1, 2];
-    hstack(3.).children(days.map(|day| div().size(px(10.)).rounded(px(2.)).bg(color(steps[day]))))
 }
 
 fn diff(p: &Palette, text: f32, font: SharedString, muted: Hsla) -> Div {

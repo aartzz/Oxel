@@ -421,7 +421,8 @@ impl Render for SettingsPage {
                 "Density",
                 "Adjust spacing in lists and toolbars.",
                 segmented(&["density"], s.density, DENSITIES, cx),
-            ));
+            ))
+            .child(self.graph_row(&s.theme, cx));
 
         let text = section("Text", cx)
             .child(item(

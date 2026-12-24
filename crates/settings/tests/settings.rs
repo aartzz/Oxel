@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use settings::{
-    Density, GroupBy, Mode, Rule, Settings, SettingsError, SettingsFile, Start, Subject, TEMPLATE, Then, When,
+    Density, Graph, GroupBy, Mode, Rule, Settings, SettingsError, SettingsFile, Start, Subject, TEMPLATE, Then, When,
 };
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -51,6 +51,29 @@ fn links_take_the_accent_only_when_asked() {
 }
 
 #[test]
+fn contribution_graph_style_is_parsed_validated_and_edited() {
+    let (s, probs) = Settings::parse("[theme]\ngraph = \"gitlab\"");
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(s.theme.graph, Graph::Gitlab);
+
+    let (wrong, probs) = Settings::parse("[theme]\ngraph = \"bitbucket\"");
+    assert_eq!(wrong.theme.graph, Graph::Github);
+    assert_eq!(probs.len(), 1);
+    assert_eq!(probs[0].line, 2);
+    assert_eq!(probs[0].message, "theme.graph is \"bitbucket\". Use \"github\" or \"gitlab\".");
+
+    let tmp = TempDir::new("graph");
+    let path = tmp.path().join("settings.toml");
+    let file = SettingsFile::open(path.clone());
+    file.edit(&["theme", "graph"], "gitlab").unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let (reloaded, probs) = Settings::parse(&text);
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(reloaded.theme.graph, Graph::Gitlab);
+    assert_eq!(file.current().0.theme.graph, Graph::Gitlab);
+}
+
+#[test]
 fn gh_is_used_unless_told_otherwise() {
     assert!(Settings::default().gh.enabled);
     assert!(!Settings::default().gh.events, "it makes a subscription on GitHub");
@@ -72,6 +95,7 @@ fn defaults_and_missing_file_not_created() {
     assert_eq!(s.theme.dark, "dark");
     assert_eq!(s.theme.accent, "default");
     assert!(!s.theme.accent_links);
+    assert_eq!(s.theme.graph, Graph::Github);
     assert_eq!((s.tabs.first, s.tabs.new), (Start::Inbox, Start::Home));
     assert_eq!(s.font.ui, None);
     assert_eq!(s.font.code, None);
