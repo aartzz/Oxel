@@ -10,6 +10,8 @@ publish.workspace = true
 gpui-kit = { workspace = true, features = ["tree-sitter-languages"] }
 lsp-types = "0.97"
 serde_json.workspace = true
+# The version that gpui-kit has, for its grammars.
+tree-sitter = "0.27"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

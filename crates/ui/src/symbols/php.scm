@@ -1,0 +1,9 @@
+; After tree-sitter-php's tags.scm (MIT).
+(namespace_definition name: (namespace_name) @name) @definition.module
+(interface_declaration name: (name) @name) @definition.interface
+(trait_declaration name: (name) @name) @definition.interface
+(class_declaration name: (name) @name) @definition.class
+(enum_declaration name: (name) @name) @definition.enum
+(method_declaration name: (name) @name) @definition.method
+(function_definition name: (name) @name) @definition.function
+(const_declaration (const_element (name) @name) @definition.constant)

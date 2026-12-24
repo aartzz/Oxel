@@ -9860,6 +9860,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "serde_json",
+ "tree-sitter",
 ]
 
 [[package]]

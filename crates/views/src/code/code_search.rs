@@ -8,10 +8,15 @@ use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{ActiveLook, Button, Disableable, Input, InputEvent, InputState, Octicon, Scrollbar, color, octicon};
 
-use super::{FRESH, Leave, Next, Open, Previous, Refresh, state_box};
+use super::{
+    FRESH, Leave, Next, Open, Previous, Refresh,
+    clone_search::Running,
+    mac_results::{MacResults, Options},
+    state_box,
+};
 use crate::{
-    Page, Route,
-    bits::{hstack, page_row, strong, vstack},
+    ClonesChanged, Page, Route,
+    bits::{hstack, page_row, vstack},
     hub,
 };
 
@@ -27,17 +32,26 @@ fn bytes(text: &str, from: usize, to: usize) -> Option<Range<usize>> {
 }
 
 pub struct CodeSearchPage {
-    account: u64,
-    repo: Option<String>,
-    query: String,
+    pub(super) account: u64,
+    pub(super) repo: Option<String>,
+    pub(super) query: String,
     page: u64,
     keys: HashSet<String>,
-    input: Entity<InputState>,
+    pub(super) input: Entity<InputState>,
     items: Vec<CodeSearchItem>,
-    total_count: Option<u64>,
-    selected: Option<usize>,
-    list: ListState,
+    pub(super) total_count: Option<u64>,
+    pub(super) selected: Option<usize>,
+    pub(super) list: ListState,
     focus: FocusHandle,
+    /// Searches the clones on this Mac instead of GitHub.
+    pub(super) on_mac: bool,
+    pub(super) options: Options,
+    pub(super) mac: MacResults,
+    /// The search that goes on right now.
+    pub(super) running: Option<Running>,
+    pub(super) mac_news: Option<Task<()>>,
+    /// Waits until the user stops typing.
+    pub(super) typing: Option<Task<()>>,
 }
 
 impl CodeSearchPage {
@@ -48,15 +62,18 @@ impl CodeSearchPage {
             None => "Search code…".into(),
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(initial));
-        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
                 let next = this.input.read(cx).value().trim().to_string();
                 this.run_query(next, window, cx);
             }
+            InputEvent::Change if this.on_mac => this.search_soon(cx),
+            _ => {}
         })
         .detach();
 
         let hub = hub(cx).clone();
+        cx.subscribe(&hub, |this, _, _: &ClonesChanged, cx| this.clones_came(cx)).detach();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => this.reload(cx),
             _ => {}
@@ -75,7 +92,14 @@ impl CodeSearchPage {
             selected: None,
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             focus: cx.focus_handle(),
+            on_mac: false,
+            options: Options::default(),
+            mac: MacResults::default(),
+            running: None,
+            mac_news: None,
+            typing: None,
         };
+        this.start_on_mac(cx);
         this.reload(cx);
         if !this.query.is_empty() {
             this.ask(FRESH, cx);
@@ -89,13 +113,13 @@ impl CodeSearchPage {
     }
 
     fn ask(&mut self, max_age: u64, cx: &App) {
-        if self.query.trim().is_empty() {
+        if self.on_mac || self.query.trim().is_empty() {
             return;
         }
         self.want(wants::code_search(self.repo.as_deref(), &self.query, self.page), max_age, cx);
     }
 
-    fn run_query(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_query(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
         self.query = query;
         self.page = 1;
         self.items.clear();
@@ -104,11 +128,12 @@ impl CodeSearchPage {
         self.list.reset(0);
         self.reload(cx);
         self.ask(FRESH, cx);
+        self.search_mac(cx);
         self.focus.clone().focus(window, cx);
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.query.trim().is_empty() {
+        if self.on_mac || self.query.trim().is_empty() {
             return;
         }
         let store = hub(cx).read(cx).store.clone();
@@ -155,6 +180,9 @@ impl CodeSearchPage {
     }
 
     fn open_item(&self, index: usize, background: bool, cx: &mut App) {
+        if self.on_mac {
+            return self.open_found(index, background, cx);
+        }
         let Some(item) = self.items.get(index) else { return };
         let repo = if !item.repository.full_name.is_empty() {
             item.repository.full_name.clone()
@@ -170,11 +198,12 @@ impl CodeSearchPage {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        if self.items.is_empty() {
+        let count = if self.on_mac { self.mac.files.len() } else { self.items.len() };
+        if count == 0 {
             return;
         }
         let next = match self.selected {
-            Some(i) => i.saturating_add_signed(by).min(self.items.len() - 1),
+            Some(i) => i.saturating_add_signed(by).min(count - 1),
             None => 0,
         };
         self.selected = Some(next);
@@ -307,7 +336,9 @@ impl Render for CodeSearchPage {
                 .justify_center()
                 .child(div().text_color(color(p.fg_muted)).child("Type a query and press Enter to search code."))
                 .into_any_element()
-        } else if self.items.is_empty() {
+        } else if self.on_mac && self.mac.files.is_empty() {
+            self.nothing_on_mac(cx)
+        } else if !self.on_mac && self.items.is_empty() {
             let key = wants::code_search(self.repo.as_deref(), &self.query, self.page).key();
             let state = hub(cx).read(cx).engine.page_state(self.account, &key);
             let view = cx.weak_entity();
@@ -325,9 +356,13 @@ impl Render for CodeSearchPage {
             )
         } else {
             let view = cx.entity();
-            let rows =
-                list(self.list.clone(), move |i, window, cx| view.update(cx, |this, cx| this.row(i, window, cx)))
-                    .size_full();
+            let rows = list(self.list.clone(), move |i, window, cx| {
+                view.update(
+                    cx,
+                    |this, cx| if this.on_mac { this.found_row(i, window, cx) } else { this.row(i, window, cx) },
+                )
+            })
+            .size_full();
             div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
         };
 
@@ -349,6 +384,7 @@ impl Render for CodeSearchPage {
             .on_action(cx.listener(|this, _: &Leave, window, cx| this.focus.clone().focus(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.ask(0, cx);
+                this.search_mac(cx);
                 cx.notify();
             }))
             .child(
@@ -374,15 +410,7 @@ impl Render for CodeSearchPage {
                                     },
                                 ))),
                         )
-                        .child(
-                            hstack(8.)
-                                .text_size(px(12.))
-                                .text_color(color(p.fg_muted))
-                                .when_some(self.total_count, |d, n| {
-                                    d.child(strong(if n == 1 { "1 result".into() } else { format!("{n} results") }))
-                                })
-                                .child("GitHub's code search API searches default branches only."),
-                        ),
+                        .child(self.below_field(cx)),
                 )
                 .flex_none(),
             )
