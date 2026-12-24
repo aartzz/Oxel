@@ -5,6 +5,8 @@
 
 mod access;
 mod danger;
+mod direct;
+mod environments;
 mod form;
 mod general;
 mod limits;
@@ -76,6 +78,11 @@ const PAGES: &[Entrance] = &[
         icon: Octicon::KeyAsterisk,
         make: |account, repo, _, cx| made(cx.new(|cx| secrets::Secrets::new(account, repo, cx))),
     },
+    Entrance {
+        tab: SettingsTab::Environments,
+        icon: Octicon::Server,
+        make: |account, repo, window, cx| made(cx.new(|cx| environments::Environments::new(account, repo, window, cx))),
+    },
 ];
 
 /// Asks for what a part shows since it shows something else.
@@ -95,8 +102,8 @@ pub struct RepoSettingsPage {
     account: u64,
     repo: String,
     tab: SettingsTab,
-    /// The ruleset that is open. `None` inside is a new one.
-    ruleset: Option<Option<u64>>,
+    /// The page of one thing below the tab, such as a ruleset.
+    one: Option<Route>,
     part: AnyView,
     refresh: Refresher,
     focus: FocusHandle,
@@ -112,14 +119,22 @@ impl RepoSettingsPage {
     /// One ruleset, or a new one.
     pub fn ruleset(account: u64, repo: String, id: Option<u64>, cx: &mut Context<Self>) -> Self {
         let made = made(cx.new(|cx| ruleset::Ruleset::new(account, repo.clone(), id, cx)));
-        Self::with(account, repo, SettingsTab::Rules, Some(id), made, cx)
+        let one = Route::Ruleset { repo: repo.clone(), id };
+        Self::with(account, repo, SettingsTab::Rules, Some(one), made, cx)
+    }
+
+    /// One environment.
+    pub fn environment(account: u64, repo: String, id: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let made = made(cx.new(|cx| environments::Environment::new(account, repo.clone(), id, window, cx)));
+        let one = Route::Environment { repo: repo.clone(), id };
+        Self::with(account, repo, SettingsTab::Environments, Some(one), made, cx)
     }
 
     fn with(
         account: u64,
         repo: String,
         tab: SettingsTab,
-        ruleset: Option<Option<u64>>,
+        one: Option<Route>,
         (part, refresh): Made,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -132,14 +147,12 @@ impl RepoSettingsPage {
         })
         .detach();
         hub(cx).read(cx).engine.want(account, code::repository(&repo), Priority::Now, FRESH);
-        Self { account, repo, tab, ruleset, part, refresh, focus: cx.focus_handle() }
+        Self { account, repo, tab, one, part, refresh, focus: cx.focus_handle() }
     }
 
     fn place(&self) -> Route {
-        match self.ruleset {
-            Some(id) => Route::Ruleset { repo: self.repo.clone(), id },
-            None => Route::RepoSettings { repo: self.repo.clone(), page: self.tab },
-        }
+        let tab = || Route::RepoSettings { repo: self.repo.clone(), page: self.tab };
+        self.one.clone().unwrap_or_else(tab)
     }
 }
 
@@ -178,7 +191,7 @@ impl Render for RepoSettingsPage {
         });
         let entries = entries.collect();
         // Rules concern everyone who pushes, so everyone may read them. A new one is for admins.
-        let readable = self.tab == SettingsTab::Rules && self.ruleset != Some(None);
+        let readable = self.tab == SettingsTab::Rules && !matches!(self.one, Some(Route::Ruleset { id: None, .. }));
         let reader = meta(self.account, &self.repo, cx).is_some_and(|meta| !meta.permissions.admin);
         let refused = !readable && reader;
         let body = if refused {
@@ -191,7 +204,7 @@ impl Render for RepoSettingsPage {
         let more = outside("more-settings", "Other settings", Gap::RepoSettings, url).small();
         let more = hstack(8.)
             .flex_none()
-            .child(small_note("Environments, webhooks and Pages are on github.com.", cx))
+            .child(small_note("Webhooks, deploy keys and Pages are on github.com.", cx))
             .child(more);
         let page = div()
             .id("repo-settings-page")

@@ -133,6 +133,12 @@ impl Values {
         Self::new(account, repo, place, user.has_variables(), workflows, above)
     }
 
+    /// Those that only jobs for one environment get.
+    pub fn of_environment(account: u64, repo: &str, name: &str) -> Self {
+        let above = Some((Place::repo(repo, automation::User::Actions), false, "the repository"));
+        Self::new(account, repo, Place::environment(repo, name), true, true, above)
+    }
+
     fn new(
         account: u64,
         repo: &str,
