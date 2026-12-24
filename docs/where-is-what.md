@@ -77,6 +77,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Pulls`, `Issues` | `RepoList` if the search names one repository | `repo_list/mod.rs` |
 | | `SearchView` otherwise | `search.rs` |
 | `Pull`, `Issue` | `ThreadPage` | `thread/mod.rs` |
+| `IssueDocument` | `IssueDocumentPage` | `issue_document.rs` |
 | `NewIssue`, `NewPull` | `NewIssuePage`, `NewPullPage` | `create.rs` |
 | `Repo`, `Code`, `Lines` | `CodePage` | `code/mod.rs` |
 | `Blame` | `BlamePage` | `code/blame.rs` |

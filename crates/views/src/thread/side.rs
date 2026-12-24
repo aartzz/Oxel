@@ -964,6 +964,38 @@ impl ThreadPage {
             .when(self.subject.is_pull, |d| d.child(section("Development", None, "None yet", development, cx)))
             .children(self.relationships(cx))
             .children(self.issue_development(cx))
+            .when(!self.model.documents.is_empty(), |d| {
+                let rows = self
+                    .model
+                    .documents
+                    .iter()
+                    .map(|doc| {
+                        let repo = self.subject.repo.clone();
+                        let number = self.subject.number;
+                        let row = hstack(8.)
+                            .id(("issue-document", doc.number))
+                            .role(Role::Link)
+                            .aria_label(doc.name.clone())
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(color(p.fg_link)))
+                            .child(octicon(Octicon::File, p.fg_muted))
+                            .child(div().flex_1().min_w_0().truncate().child(doc.name.clone()));
+                        if matches!(doc.kind.as_str(), "plan" | "generic") {
+                            crate::bits::leads_to(
+                                row,
+                                self.subject.account,
+                                crate::Route::IssueDocument { repo, number, document: doc.number },
+                            )
+                        } else {
+                            let url = document_url(doc.html_url.as_deref(), &repo, number);
+                            row.child(octicon(Octicon::LinkExternal, p.fg_muted))
+                                .on_click(move |_, _, cx| crate::leave(&url, crate::Gap::FileType, cx))
+                        }
+                        .into_any_element()
+                    })
+                    .collect();
+                d.child(section("Documents", None, "", rows, cx))
+            })
             .child(section("Notifications", None, "", notifications, cx))
             .when(!participants.is_empty(), |d| {
                 d.child(
@@ -996,5 +1028,23 @@ impl ThreadPage {
         // A refused choice leaves things as they were.
         let refused = |id| self.model.refused.iter().any(|entry| entry.id == id);
         self.subscribed.is_some_and(|(id, on)| on != refused(id))
+    }
+}
+
+fn document_url(url: Option<&str>, repo: &str, number: u64) -> String {
+    url.filter(|url| crate::leave::is_web(url))
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::Route::Issue { repo: repo.into(), number }.url())
+}
+
+#[cfg(test)]
+mod document_tests {
+    #[test]
+    fn unsafe_documents_open_the_issue() {
+        for url in [None, Some("file:///etc/passwd"), Some("javascript:alert(1)")] {
+            assert_eq!(super::document_url(url, "acme/rocket", 38), "https://github.com/acme/rocket/issues/38");
+        }
+        let url = "https://example.org/plan";
+        assert_eq!(super::document_url(Some(url), "acme/rocket", 38), url);
     }
 }

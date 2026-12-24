@@ -14,6 +14,7 @@ mod model;
 mod pending;
 mod projects;
 pub(crate) mod side;
+mod suggestions;
 mod top;
 mod verdict;
 #[cfg(test)]
@@ -130,6 +131,7 @@ enum Row {
     /// The review being written, to finish or cancel.
     Review,
     Merge,
+    Suggestions,
     Composer,
 }
 
@@ -390,6 +392,8 @@ impl ThreadPage {
             self.want(editing::parent_issue(&repo, number), max_age, cx);
             self.want(editing::sub_issues(&repo, number), max_age, cx);
             self.want(wants::issue_extra(&repo, number), max_age, cx);
+            self.want(wants::issue_suggestions(&repo, number), max_age, cx);
+            self.want(wants::issue_documents(&repo, number), max_age, cx);
             self.want(wants::issue_fields(&repo, number), max_age, cx);
         }
         self.ask_projects(max_age, cx);
@@ -530,6 +534,9 @@ impl ThreadPage {
             rows.extend(self.model.reviewing.then_some(Row::Review));
             if self.subject.is_pull && self.model.pull.is_some() {
                 rows.push(Row::Merge);
+            }
+            if self.can_write() && !self.model.suggestions.is_empty() {
+                rows.push(Row::Suggestions);
             }
             rows.push(Row::Composer);
         }

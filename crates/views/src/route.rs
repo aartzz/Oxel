@@ -36,6 +36,11 @@ pub enum Route {
         repo: String,
         number: u64,
     },
+    IssueDocument {
+        repo: String,
+        number: u64,
+        document: u64,
+    },
     NewIssue(String),
     NewPull {
         repo: String,
@@ -858,6 +863,9 @@ impl Route {
             Self::Issues(q) => list_url(q, "issues", "is:issue"),
             Self::Pull { repo, number, tab } => format!("{at}/{repo}/pull/{number}{}", tab.path()),
             Self::Issue { repo, number } => format!("{at}/{repo}/issues/{number}"),
+            Self::IssueDocument { repo, number, document } => {
+                format!("{at}/{repo}/issues/{number}/artifacts/{document}")
+            }
             Self::NewIssue(repo) => format!("{at}/{repo}/issues/new"),
             Self::NewPull { repo, range } => {
                 if range.is_empty() {
@@ -1043,6 +1051,7 @@ impl Route {
     pub fn section(&self) -> Option<(String, Section)> {
         let (repo, section) = match self {
             Self::Pull { repo, .. } | Self::NewPull { repo, .. } => (repo.clone(), Section::Pulls),
+            Self::IssueDocument { repo, .. } => (repo.clone(), Section::Issues),
             Self::Issue { repo, .. } | Self::NewIssue(repo) => (repo.clone(), Section::Issues),
             Self::Pulls(query) => (single_repo(query)?, Section::Pulls),
             Self::Issues(query) => (single_repo(query)?, Section::Issues),
@@ -1279,6 +1288,11 @@ impl Route {
                 repo: format!("{owner}/{repo}"),
                 number: number.parse().ok()?,
                 tab: rest.first().map_or(PullTab::Conversation, |name| PullTab::from_path(name)),
+            }),
+            [owner, repo, "issues", number, "artifacts", document] => Some(Self::IssueDocument {
+                repo: format!("{owner}/{repo}"),
+                number: number.parse().ok()?,
+                document: document.parse().ok()?,
             }),
             [owner, repo, "issues", "new"] => Some(Self::NewIssue(format!("{owner}/{repo}"))),
             [owner, repo, "issues", number] => {
@@ -1542,6 +1556,7 @@ impl Route {
             Self::Profile { .. } => Octicon::Person,
             Self::Inbox => Octicon::Inbox,
             Self::Pulls(_) | Self::Pull { .. } | Self::NewPull { .. } => Octicon::GitPullRequest,
+            Self::IssueDocument { .. } => Octicon::File,
             Self::Issues(_) | Self::Issue { .. } | Self::NewIssue(_) => Octicon::IssueOpened,
             Self::Repo(_) | Self::NewRepo { .. } | Self::Import | Self::Publish { .. } => Octicon::Repo,
             Self::Forks(_) => Octicon::RepoForked,
@@ -1608,6 +1623,9 @@ impl Route {
             Self::Settings(_) => "Settings".into(),
             Self::Pull { repo, number, .. } | Self::Issue { repo, number } => {
                 format!("{} #{number}", short_repo(repo))
+            }
+            Self::IssueDocument { repo, number, document } => {
+                format!("Document {document} · {} #{number}", short_repo(repo))
             }
             Self::NewIssue(repo) => format!("New issue · {}", short_repo(repo)),
             Self::NewPull { repo, .. } => format!("New pull request · {}", short_repo(repo)),
@@ -1851,6 +1869,7 @@ mod tests {
             Route::Pulls("repo:rust-lang/rust".into()),
             Route::Issues("repo:rust-lang/rust state:closed label:\"good first\" sort:updated-desc".into()),
             Route::Issue { repo: repo(), number: 6 },
+            Route::IssueDocument { repo: repo(), number: 38, document: 2 },
             Route::NewIssue(repo()),
             Route::NewPull { repo: repo(), range: String::new() },
             Route::NewPull { repo: repo(), range: "main...feat/x".into() },
