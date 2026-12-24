@@ -151,6 +151,49 @@ enum FileRow {
     Cut,
 }
 
+/// Where the row at the top of the window goes when the rows of `replaced` change, or the next one that stays. With
+/// comments that come or go above and below, the list itself would jump to the first of them. `now` is what a row
+/// is called among the new ones.
+fn still_at(
+    old: &[FileRow],
+    new: &[FileRow],
+    replaced: Range<usize>,
+    top: usize,
+    now: impl Fn(&FileRow) -> Option<FileRow>,
+) -> Option<(usize, bool)> {
+    if !replaced.contains(&top) {
+        return None;
+    }
+    let after = old.iter().enumerate().skip(top).take(200);
+    after.into_iter().find_map(|(i, row)| {
+        let row = now(row)?;
+        Some((new.iter().position(|r| *r == row)?, i == top))
+    })
+}
+
+/// A row after the threads were counted anew. Pending comments have no lasting place, so they have none here.
+fn recount(row: &FileRow, thread: impl Fn(usize) -> Option<usize>) -> Option<FileRow> {
+    let at = |at: &At| match at {
+        At::Reply(t, n) => Some(At::Reply(thread(*t)?, *n)),
+        _ => None,
+    };
+    let row = match row {
+        FileRow::Thread(row) => row,
+        FileRow::Draft(_) | FileRow::Write => return None,
+        row => return Some(*row),
+    };
+    Some(FileRow::Thread(match row {
+        Row::Head(a) => Row::Head(at(a)?),
+        Row::Block(a, n) => Row::Block(at(a)?, *n),
+        Row::Editor(a) => Row::Editor(at(a)?),
+        Row::Foot(a) => Row::Foot(at(a)?),
+        Row::ThreadHead(t) => Row::ThreadHead(thread(*t)?),
+        Row::Hunk(t) => Row::Hunk(thread(*t)?),
+        Row::ThreadFoot(t) => Row::ThreadFoot(thread(*t)?),
+        _ => return None,
+    }))
+}
+
 /// What people wrote about a file: threads, drafts, and pending comments.
 type OnFile = (Vec<usize>, Vec<usize>, Vec<usize>);
 
@@ -169,6 +212,8 @@ pub(super) struct Files {
     files: Vec<File>,
     loaded: bool,
     rows: Vec<FileRow>,
+    /// The first comments of the threads that `rows` counts.
+    roots: Vec<u64>,
     list: ListState,
     tree: Rc<Vec<Branch>>,
     split: bool,
@@ -238,6 +283,7 @@ impl Files {
             files: vec![],
             loaded: false,
             rows: vec![],
+            roots: vec![],
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             tree: Rc::default(),
             split: false,
@@ -546,7 +592,17 @@ impl ThreadPage {
         let same = state.rows.iter().zip(&rows).take_while(|(a, b)| a == b).count();
         let max = state.rows.len().min(rows.len()) - same;
         let tail = state.rows.iter().rev().zip(rows.iter().rev()).take(max).take_while(|(a, b)| a == b).count();
+        let top = state.list.logical_scroll_top();
+        let roots: Vec<u64> = self.model.threads.iter().map(|t| t.root).collect();
+        let before = std::mem::replace(&mut state.roots, roots);
+        let thread = |t: usize| state.roots.iter().position(|root| before.get(t) == Some(root));
+        let changed = same..state.rows.len() - tail;
+        let kept = still_at(&state.rows, &rows, changed, top.item_ix, |row| recount(row, thread));
         state.list.splice(same..state.rows.len() - tail, rows.len() - tail - same);
+        if let Some((item_ix, exact)) = kept {
+            let offset_in_item = if exact { top.offset_in_item } else { px(0.) };
+            state.list.scroll_to(ListOffset { item_ix, offset_in_item });
+        }
         state.list.remeasure();
         (state.rows, state.comments, state.places) = (rows, comments, places);
         cx.notify();

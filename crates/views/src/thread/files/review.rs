@@ -112,7 +112,7 @@ impl ThreadPage {
         let Some(form) = state.review.take() else { return };
         let comments = std::mem::take(&mut state.drafts);
         let body = form.text.read(cx).value().trim().to_string();
-        let edits = match self.model.reviewing {
+        let edits = match self.has_review(cx) {
             true => self.submittings(form.verdict, body, &head, comments, cx),
             false => sendings(form.verdict, body, &head, comments),
         };

@@ -703,7 +703,7 @@ impl ThreadPage {
         if send && !body.is_empty() {
             match writing.on {
                 // While a review is being written, GitHub takes comments on code only as part of it.
-                Target::Reply(to) if self.model.reviewing => self.reply_in_review(to, body, cx),
+                Target::Reply(to) if self.has_review(cx) => self.reply_in_review(to, body, cx),
                 Target::Reply(to) => self.act(Edit::Reply { to, body }, cx),
                 Target::Edit(on) => self.act(Edit::ChangeComment { on, body }, cx),
                 Target::Pending(key) => self.change_pending(key, body, cx),

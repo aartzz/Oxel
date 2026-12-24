@@ -84,7 +84,7 @@ pub fn restarted(store: &Store, repo: &str, number: u64) -> bool {
 }
 
 fn refuse(message: impl Into<String>) -> ApiError {
-    ApiError::Status { status: 409, message: message.into() }
+    ApiError::Status { status: 0, message: message.into() }
 }
 
 /// Nothing is written by then that a second try would write again, so a broken connection only means waiting.
@@ -99,6 +99,32 @@ impl PendingChange {
 
     pub(crate) fn fine_if_gone(&self) -> bool {
         matches!(self, Self::Remove { .. } | Self::Cancel { .. })
+    }
+
+    /// Changes or takes back a comment that GitHub doesn't have, where it waits. Otherwise a refused comment would
+    /// keep its old text, with the new one apart from it. Returns the comment's place in the outbox.
+    pub(crate) fn settle_unsent(&self, account: u64, store: &Store) -> Option<i64> {
+        let (Self::Change { id, .. } | Self::Remove { id }) = self else { return None };
+        if !id.starts_with("local:") {
+            return None;
+        }
+        store.outbox(Some(account)).ok()?.into_iter().find_map(|entry| {
+            let mut action: Action = serde_json::from_str(&entry.action).ok()?;
+            let Action::Edit { edit: Edit::Pending(Self::Add { key, body, .. }), .. } = &mut action else {
+                return None;
+            };
+            if key != id {
+                return None;
+            }
+            let new = match self {
+                Self::Change { body: new, .. } => {
+                    *body = new.clone();
+                    Some(serde_json::to_string(&action).ok()?)
+                }
+                _ => None,
+            };
+            store.replace_unsent(&entry, new.as_deref()).ok()?.then_some(entry.id)
+        })
     }
 
     pub(crate) fn apply(&self, pages: &mut Pages, repo: &str, number: u64) -> store::Result<()> {
@@ -183,6 +209,12 @@ impl PendingChange {
             None => Some(id.clone()),
         };
         match self {
+            // The comment was on its way when the user changed it, and GitHub refused it.
+            Self::Change { id, .. } | Self::Remove { id }
+                if id_of(id).is_none() && self.settle_unsent(account, store).is_some() =>
+            {
+                return Ok(());
+            }
             Self::Change { id, body } => {
                 let id = id_of(id).ok_or_else(|| refuse("the comment itself wasn't sent"))?;
                 let input = json!({ "pullRequestReviewCommentId": id, "body": body });

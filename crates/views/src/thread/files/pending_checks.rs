@@ -6,14 +6,17 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 use store::Store;
 use sync::{
-    Action, Edit, Verdict,
+    Action, Edit, LineComment, Verdict,
     reviews::{MOVED, PendingChange, PendingOn},
     wants,
 };
 
 use super::{
     FileRow, Row, Target, ThreadPage,
-    checks::{ACCOUNT, HEAD, NUMBER, REPO, open_page},
+    checks::{ACCOUNT, C1, HEAD, NUMBER, REPO, open_page},
+    recount,
+    review::Draft,
+    still_at,
 };
 use crate::thread::At;
 
@@ -224,4 +227,140 @@ fn a_refused_comment_keeps_its_text_and_can_go_on_the_file(cx: &mut TestAppConte
             assert_eq!((path.as_str(), body.as_str()), ("src/engine.rs", "Why 250?"));
         })
         .unwrap();
+}
+
+fn on_25(commit: &str, body: &str) -> Draft {
+    let at = LineComment {
+        path: "src/engine.rs".into(),
+        line: 25,
+        side: "RIGHT".into(),
+        start_line: None,
+        start_side: None,
+        body: body.into(),
+    };
+    Draft { commit: commit.into(), at }
+}
+
+#[gpui_kit::test]
+fn canceling_says_how_many_comments_showed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    answer(window, &json!([comment("PRRC_7", 7, "One"), comment("PRRC_8", 8, "Two")]), cx);
+    window
+        .update(cx, |page, _, cx| {
+            let count = page.count_pending(cx);
+            page.cancel_review(count, cx);
+            assert_eq!(sent(page, cx), [Edit::Pending(PendingChange::Cancel { count: 2 })]);
+            assert!(!page.has_saved_review(cx));
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn comments_kept_here_join_the_review_when_it_is_submitted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    answer(window, &json!([comment("PRRC_7", 7, "Theirs")]), cx);
+    window
+        .update(cx, |page, window, cx| {
+            crate::hub(cx).clone().update(cx, |hub, _| hub.settings.reviews.keep_drafts_local = true);
+            write_there(page, "Mine", false, window, cx);
+            assert_eq!(sent(page, cx), []);
+            assert_eq!(page.files.as_ref().unwrap().drafts, [on_25(HEAD, "Mine")]);
+            page.toggle_review(window, cx);
+            page.submit_review(window, cx);
+            let sent = sent(page, cx);
+            let [Edit::Pending(PendingChange::Add { body, .. }), Edit::Pending(PendingChange::Submit { count, .. })] =
+                &sent[..]
+            else {
+                panic!("the comment, then the review: {sent:?}")
+            };
+            assert_eq!((body.as_str(), *count), ("Mine", 2));
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_review_takes_an_open_edit_and_drafts_along(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    answer(window, &json!([comment("PRRC_7", 7, "Old")]), cx);
+    window
+        .update(cx, |page, window, cx| {
+            let key = page.model.pending[0].post.key;
+            page.write(Target::Pending(key), "Old", window, cx);
+            type_text(page, "New", window, cx);
+            page.files.as_mut().unwrap().drafts = vec![on_25(C1, "Older"), on_25(HEAD, "Now")];
+            page.toggle_review(window, cx);
+            page.submit_review(window, cx);
+            let sent = sent(page, cx);
+            let [
+                Edit::Pending(PendingChange::Change { id, body }),
+                Edit::Pending(PendingChange::Add { body: now, .. }),
+                Edit::Pending(PendingChange::Submit { count, .. }),
+                Edit::Review { commit, comments, .. },
+            ] = &sent[..]
+            else {
+                panic!("the edit, the draft, the review, and the one of the older commit: {sent:?}")
+            };
+            assert_eq!((id.as_str(), body.as_str(), now.as_str(), *count), ("PRRC_7", "New", "Now", 2));
+            assert_eq!((commit.as_str(), comments.len(), comments[0].body.as_str()), (C1, 1, "Older"));
+            assert!(page.writing.is_none() && page.files.as_ref().unwrap().drafts.is_empty());
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_page_says_when_a_review_was_started_anew(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    let store = window.update(cx, |page, _, cx| store(page, cx)).unwrap();
+    store.set_setting(&format!("pending_restarted:{REPO}#{NUMBER}"), &true).unwrap();
+    answer(window, &json!([comment("PRRC_7", 7, "Mine")]), cx);
+    window.update(cx, |page, _, _| assert!(page.model.restarted && page.rows.contains(&Row::Review))).unwrap();
+    store.set_setting(&format!("pending_restarted:{REPO}#{NUMBER}"), &false).unwrap();
+    answer(window, &json!([comment("PRRC_7", 7, "Mine"), comment("PRRC_8", 8, "More")]), cx);
+    window.update(cx, |page, _, _| assert!(!page.model.restarted)).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_comment_right_after_the_first_one_joins_its_review(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    let store = window.update(cx, |page, _, cx| store(page, cx)).unwrap();
+    let body = json!({ "repository": { "pullRequest": { "id": "PR_1", "pending": { "nodes": [] } } } }).to_string();
+    store.save_page(ACCOUNT, &wants::pull_extra(REPO, NUMBER).key(), &body, None, None).unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |page, window, cx| {
+            write_there(page, "First", false, window, cx);
+            // The page itself doesn't know of the review yet.
+            assert!(!page.model.reviewing);
+            write_there(page, "Second", true, window, cx);
+            let sent = sent(page, cx);
+            assert!(
+                matches!(
+                    &sent[..],
+                    [Edit::Pending(PendingChange::Add { .. }), Edit::Pending(PendingChange::Add { .. })]
+                ),
+                "{sent:?}"
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn comments_above_and_below_leave_the_window_where_it_is() {
+    let line = |n| FileRow::Line(0, n);
+    let thread = |t| FileRow::Thread(Row::ThreadHead(t));
+    let pending = |n| FileRow::Thread(Row::Head(At::Pending(n)));
+    // Two pending comments become threads. The one that was the first is the second now.
+    let old = [line(0), pending(0), line(1), thread(0), line(2), pending(1), line(3)];
+    let new = [line(0), thread(0), line(1), thread(1), line(2), thread(2), line(3)];
+    let at = |top| still_at(&old, &new, 1..6, top, |row| recount(row, |t| (t == 0).then_some(1)));
+    assert_eq!((at(2), at(3), at(4)), (Some((2, true)), Some((3, true)), Some((4, true))));
+    // Pending ones are gone, so the next row takes the place.
+    assert_eq!((at(1), at(5)), (Some((2, false)), Some((6, false))));
+    // The list knows by itself about rows that didn't change.
+    assert_eq!((at(0), at(6)), (None, None));
 }

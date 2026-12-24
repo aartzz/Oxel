@@ -1334,6 +1334,11 @@ impl Inner {
         let id = {
             let _still = self.hold_pages();
             action.apply(account, &self.store)?;
+            if let Action::Edit { edit: Edit::Pending(change), .. } = action
+                && let Some(id) = change.settle_unsent(account, &self.store)
+            {
+                return Ok(id as u64);
+            }
             self.store.queue(account, &serde_json::to_string(action)?)?
         };
         self.outbox_changed();
@@ -1429,8 +1434,13 @@ impl Inner {
             return Duration::ZERO;
         };
         // Written down first: if Oxel stops now, it must not send this again by itself.
-        if !action.repeatable() && self.store.set_outbox_state(account, id, OutboxState::Sending).is_err() {
-            return PAUSE;
+        if !action.repeatable() {
+            match self.store.claim(entry) {
+                Ok(true) => {}
+                // It was changed or taken back a moment ago.
+                Ok(false) => return Duration::ZERO,
+                Err(_) => return PAUSE,
+            }
         }
         let wait = |pause| {
             if !action.repeatable() {

@@ -233,15 +233,28 @@ impl ThreadPage {
         self.keep_draft(cx);
     }
 
-    /// How many comments the review has now, with what was added a moment ago.
-    pub(super) fn count_pending(&self, cx: &App) -> u64 {
+    /// How many comments the saved review has, if there is one. The page may be a moment behind it.
+    fn saved_review(&self, cx: &App) -> Option<u64> {
         let Subject { account, repo, number, .. } = &self.subject;
         let store = &hub(cx).read(cx).store;
         let answer: Option<PullExtraAnswer> =
             store.page_as(*account, &wants::pull_extra(repo, *number).key()).ok().flatten();
-        let pull = answer.and_then(|a| a.repository).and_then(|r| r.pull_request);
-        let saved = pull.and_then(|p| p.pending.iter().next().map(|r| r.comments.total_count));
-        saved.unwrap_or_default().max(self.model.pending_count)
+        let pull = answer?.repository?.pull_request?;
+        pull.pending.iter().next().map(|r| r.comments.total_count)
+    }
+
+    /// How many comments the review has now, with what was added a moment ago.
+    pub(super) fn count_pending(&self, cx: &App) -> u64 {
+        self.saved_review(cx).unwrap_or_default().max(self.model.pending_count)
+    }
+
+    pub(super) fn has_saved_review(&self, cx: &App) -> bool {
+        self.saved_review(cx).is_some()
+    }
+
+    /// Whether a review is being written, also one that was started a moment ago.
+    pub(super) fn has_review(&self, cx: &App) -> bool {
+        self.model.reviewing || self.has_saved_review(cx)
     }
 
     /// A field stays open while its comment goes on elsewhere: submitted on github.com, or deleted there.

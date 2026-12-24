@@ -115,7 +115,7 @@ impl ThreadPage {
         if body.is_empty() {
             return;
         }
-        let (reviewing, local) = (self.model.reviewing, self.keeps_drafts_local(cx));
+        let (reviewing, local) = (self.has_review(cx), self.keeps_drafts_local(cx));
         let commit = self.shown_commit();
         // While a review is pending, GitHub refuses comments on code that aren't part of it.
         let now = now && !reviewing;

@@ -64,6 +64,32 @@ impl Store {
         self.edit_outbox(account, "DELETE FROM outbox WHERE id = ?1 AND ?2 IS NULL", id, None)
     }
 
+    /// Changes what a waiting or failed entry says, or takes it out with `None`. Not while it is on its way: then
+    /// the answer is `false`, as it is if somebody else changed it first.
+    pub fn replace_unsent(&self, entry: &OutboxEntry, action: Option<&str>) -> Result<bool> {
+        let changed = match action {
+            Some(new) => self
+                .writer()
+                .prepare_cached("UPDATE outbox SET action = ?3 WHERE id = ?1 AND action = ?2 AND state != 'sending'")?
+                .execute(params![entry.id, entry.action, new])?,
+            None => self
+                .writer()
+                .prepare_cached("DELETE FROM outbox WHERE id = ?1 AND action = ?2 AND state != 'sending'")?
+                .execute(params![entry.id, entry.action])?,
+        };
+        self.announce(Change::Outbox(entry.account));
+        Ok(changed > 0)
+    }
+
+    /// Marks a waiting entry as on its way, unless it says something else by now.
+    pub fn claim(&self, entry: &OutboxEntry) -> Result<bool> {
+        let sql =
+            "UPDATE outbox SET state = 'sending', error = NULL WHERE id = ?1 AND action = ?2 AND state = 'waiting'";
+        let claimed = self.writer().prepare_cached(sql)?.execute(params![entry.id, entry.action])?;
+        self.announce(Change::Outbox(entry.account));
+        Ok(claimed > 0)
+    }
+
     pub fn fail(&self, account: u64, id: i64, error: &str) -> Result<()> {
         self.edit_outbox(account, "UPDATE outbox SET state = 'failed', error = ?2 WHERE id = ?1", id, Some(error))
     }
@@ -100,6 +126,23 @@ mod tests {
         store.set_outbox_state(1, id, OutboxState::Waiting).unwrap();
         assert_eq!(store.outbox(None).unwrap()[0].state, OutboxState::Waiting);
         store.unqueue(1, id).unwrap();
+        assert!(store.outbox(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_is_on_its_way_stays_as_it_is() {
+        let (_dir, store) = open();
+        store.queue(1, "old").unwrap();
+        let read = store.outbox(None).unwrap().remove(0);
+        assert!(store.replace_unsent(&read, Some("new")).unwrap());
+        // Whoever read the old text neither sends it nor changes it again.
+        assert!(!store.claim(&read).unwrap() && !store.replace_unsent(&read, None).unwrap());
+        let read = store.outbox(None).unwrap().remove(0);
+        assert_eq!((read.action.as_str(), read.state), ("new", OutboxState::Waiting));
+        assert!(store.claim(&read).unwrap());
+        assert!(!store.replace_unsent(&read, None).unwrap());
+        store.fail(1, read.id, "refused").unwrap();
+        assert!(store.replace_unsent(&read, None).unwrap());
         assert!(store.outbox(None).unwrap().is_empty());
     }
 }
