@@ -16,9 +16,13 @@ fn main() {
     let gh = testkit::demo::start_with(port, testkit::demo::Copilot::from_env());
     println!("demo on http://127.0.0.1:{port}");
     let _ = io::stdout().flush();
-    let log = std::env::var_os("DEMO_LOG").is_some();
+    if std::env::var_os("DEMO_LOG").is_none() {
+        loop {
+            thread::park();
+        }
+    }
     let mut seen = 0;
-    while log {
+    loop {
         let all = gh.requests();
         for r in &all[seen..] {
             let reads = r.method == "GET" || r.path.ends_with("/graphql") && !r.body.contains("\"query\":\"mutation");
@@ -29,8 +33,5 @@ fn main() {
         seen = all.len();
         let _ = io::stdout().flush();
         thread::sleep(Duration::from_millis(100));
-    }
-    loop {
-        thread::park();
     }
 }
