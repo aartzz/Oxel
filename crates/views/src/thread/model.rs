@@ -714,6 +714,7 @@ impl Loader<'_> {
             Edit::SuggestAll { items, .. } => model.committing.extend(items.iter().map(|item| item.comment)),
             // The saved pages already have these.
             Edit::Labels { .. }
+            | Edit::Relabel { .. }
             | Edit::Assignees { .. }
             | Edit::Milestone { .. }
             | Edit::Pending(_)

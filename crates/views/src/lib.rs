@@ -24,6 +24,7 @@ mod labels;
 mod leave;
 pub use labels::LabelsPage;
 mod local;
+mod many;
 mod nav;
 pub mod pace;
 mod packages;
