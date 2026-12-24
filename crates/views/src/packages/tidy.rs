@@ -9,7 +9,7 @@ use sync::{
     package_tidy::{End, Tidying, untagged},
     packages::PackageAt,
 };
-use ui::{ActiveLook, Button, ButtonVariants, Disableable, Input, InputState, WindowExt, color, time};
+use ui::{ActiveLook, Button, ButtonVariants, Disableable, Input, InputState, Selectable, WindowExt, color, time};
 
 use super::fate::{close, field, permission, points};
 use crate::{
@@ -194,7 +194,7 @@ impl Render for Tidy {
         ]));
         let ages = AGES.into_iter().map(|(weeks, label)| {
             let button = Button::new(("tidy-age", weeks as usize)).label(label).small();
-            let button = if weeks == self.weeks { button.primary() } else { button };
+            let button = button.selected(weeks == self.weeks);
             button.on_click(cx.listener(move |this, _, _, cx| {
                 this.choose(weeks);
                 cx.notify();
@@ -214,10 +214,12 @@ impl Render for Tidy {
             .disabled(!ready)
             .on_click(cx.listener(|this, _, _, cx| this.go(cx)));
         let busy = "Oxel is tidying up another package of this account. Wait until that has ended.";
-        body.child(vstack(6.).child(strong(format!("{} go", versions(self.chosen.len())))).child(self.list(cx)))
-            .child(vstack(6.).child(confirm).child(Input::new(&self.typed).aria_label("Name of the package")))
-            .children(self.refused.then(|| trouble(busy, cx)))
-            .child(buttons.child(close("Cancel")).child(yes))
+        body.child(
+            vstack(6.).child(strong(format!("{} will be deleted", versions(self.chosen.len())))).child(self.list(cx)),
+        )
+        .child(vstack(6.).child(confirm).child(Input::new(&self.typed).aria_label("Name of the package")))
+        .children(self.refused.then(|| trouble(busy, cx)))
+        .child(buttons.child(close("Cancel")).child(yes))
     }
 }
 

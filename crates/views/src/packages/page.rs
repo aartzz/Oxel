@@ -163,7 +163,7 @@ impl PackagePage {
             .child(subheading("Details"))
             .child(format!("Updated {}", time::ago(&p.updated_at, time::now())))
             .child(format!("Versions · {}", p.version_count))
-            .child(format!("Visibility · {}", p.visibility))
+            .child(format!("Visibility · {}", visibility_name(&p.visibility)))
             .children(repository(self.account, p, cx));
         if p.html_url.starts_with("https://github.com/") {
             details = details.child(outside(
@@ -200,7 +200,7 @@ impl PackagePage {
         let mut head = vstack(14.)
             .py(px(20.))
             .child(hstack(8.).flex_wrap().child(heading(p.name.clone())).child(p.package_type.name()).child(tag(
-                p.visibility.clone(),
+                visibility_name(&p.visibility),
                 colors.fg_muted,
                 colors.border_default,
             )))
@@ -291,9 +291,7 @@ impl PackagePage {
             row = row.child(tag(t.clone(), p.fg_link, p.border_default))
         }
         if let Some(hash) = v.name.strip_prefix("sha256:") {
-            row = row
-                .child(format!("sha256:{}…", hash.chars().take(12).collect::<String>()))
-                .child(refused::copy_command(("digest", v.id), v.name.clone()).label("Copy digest"));
+            row = row.child(format!("sha256:{}…", hash.chars().take(12).collect::<String>())).child(copy_digest(v));
         } else {
             row = row.child(v.name.clone())
         }
@@ -302,7 +300,7 @@ impl PackagePage {
             Some(when) if deleted => format!("deleted {}", time::ago(when, time::now())),
             _ => time::ago(&v.created_at, time::now()),
         };
-        let row = row.child(div().text_color(color(p.fg_muted)).text_size(px(12.)).child(when)).child(div().flex_1());
+        let row = row.child(div().flex_1()).child(div().text_color(color(p.fg_muted)).text_size(px(12.)).child(when));
         if !self.may_change() {
             return row;
         }
@@ -327,10 +325,10 @@ impl PackagePage {
     fn row(&self, i: usize, width: f32, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(p) = &self.package else { return div() };
         if i == 0 {
-            return self.head(p, cx);
+            return self.head(p, cx).w(px(width));
         }
         if let Some(index) = self.shown.get(i - 1) {
-            return self.version(&self.listed()[*index], cx);
+            return self.version(&self.listed()[*index], cx).w(px(width));
         }
         let i = i - 1 - self.shown.len();
         if i == 0 {
@@ -354,14 +352,31 @@ impl PackagePage {
     }
 }
 
+fn copy_digest(v: &PackageVersion) -> Button {
+    let digest = v.name.clone();
+    let button = Button::new(("digest", v.id)).icon(Octicon::Copy).small().ghost();
+    button.accessibility_label("Copy digest").on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(digest.clone()));
+    })
+}
+
+fn visibility_name(visibility: &str) -> &str {
+    match visibility {
+        "public" => "Public",
+        "private" => "Private",
+        "internal" => "Internal",
+        other => other,
+    }
+}
+
 /// What the dialog calls a version: its tags, its number, or the start of its digest.
 fn called(v: &PackageVersion) -> String {
     match v.tags() {
-        Some(tags) if !tags.is_empty() => format!("The version tagged {}", tags.join(", ")),
+        Some(tags) if !tags.is_empty() => format!("the version tagged {}", tags.join(", ")),
         _ if v.name.starts_with("sha256:") => {
-            format!("The untagged version {}…", v.name.chars().take(19).collect::<String>())
+            format!("the untagged version {}…", v.name.chars().take(19).collect::<String>())
         }
-        _ => format!("Version {}", v.name),
+        _ => format!("version {}", v.name),
     }
 }
 

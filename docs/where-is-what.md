@@ -124,7 +124,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Spaces`, `NewSpace` | `SpacesPage`, `NewSpacePage` | `agents/spaces.rs` |
 | `Space` | `SpacePage` | `agents/space.rs` |
 | `RepoPackages`, profile Packages tab | `PackageList` | `packages/list.rs` |
-| `Package` | `PackagePage` | `packages/page.rs`, `packages/install.rs` |
+| `Package` | `PackagePage` | `packages/page.rs`, `packages/install.rs`, dialogs in `packages/fate.rs` and `packages/tidy.rs` |
 | `Gists` | `GistsPage` | `gists/list.rs` |
 | `Gist` | `GistPage` | `gists/gist.rs` |
 | `NewGist`, `EditGist` | `GistForm` | `gists/form.rs` |
@@ -157,7 +157,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Projects | `projects.rs` | `projects.rs`, `projects/` | `project/`, `thread/projects.rs` | `projects.rs`, `projects/` | `projects.rs`, `project_setup.rs`, `thread_projects.rs` |
 | Discussions | `discussions.rs` | `discussions.rs`, `discussions/change.rs` | `discussions/` | `discussions.rs` | `discussions.rs` |
 | Wikis | | `wiki/` | `wiki/` | `wiki.rs` | `wiki.rs`, `wiki_write.rs` |
-| Packages | `packages.rs` | `packages.rs` | `packages/` | `packages.rs` | `packages.rs` |
+| Packages | `packages.rs` | `packages.rs`, `package_fate.rs`, `package_tidy.rs` | `packages/` | `packages.rs` | `packages.rs`, `package_fate.rs` |
 | Gists | `gists.rs` | `gists.rs` | `gists/` | `gists.rs` | `gists.rs` |
 | Insights | `insights.rs` | `insights.rs` | `insights/` | `insights.rs` | `insights.rs` |
 | Security | `security.rs` | `security.rs`, `advisories.rs` | `security/` | `security.rs` | `security.rs` |
@@ -343,6 +343,7 @@ Unsent text. A new kind that should show on the Drafts page has to be added to `
 | `draft:<account>:<repo>#<number>` | A comment. With `:reply:…`, `:edit:…`, `:lines:…` a reply, an edit, a comment on lines |
 | `new-issue:<account>:<repo>`, `new-pull:<account>:<repo>:<head>` | The forms |
 | `discussion-comment:<account>:<repo>#<number>`, `new-discussion:<account>:<repo>:<category>` | Discussions |
+| `deleted-packages:<account>` | Packages that Oxel deleted, for restoring. GitHub has no list of them | `crates/sync/src/package_fate.rs` |
 | `gist-draft:<account>:<id>`, `gist-comment:<account>:<id>` | Gists |
 | `commit-comment:<account>:<repo>@<sha>`, `wiki-draft:<account>:<repo>:<page>` | Commits, wikis |
 | `file-draft:<account>:<repo>:<branch>:<path>`, `review:<account>:<repo>#<number>`, `agent-draft:<account>` and others | Kept, but not on the Drafts page |

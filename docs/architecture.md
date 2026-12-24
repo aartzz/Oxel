@@ -149,6 +149,8 @@ change must not happen hours later when the Mac is online again:
 | `permits.rs` | What workflows may do, and runners |
 | `site.rs` | GitHub Pages and autolinks |
 | `repo_fate.rs` | Renaming, transferring, archiving and deleting a repository |
+| `package_fate.rs` | Deleting and restoring packages and their versions |
+| `package_tidy.rs` | Deleting untagged container versions, one per second, only while Oxel runs. Asks GitHub about the tags right before each |
 
 `issue_fate.rs` (deleting or transferring an issue) has an entry in the outbox, but it's sent once and never repeated.
 

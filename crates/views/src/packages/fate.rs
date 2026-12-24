@@ -123,7 +123,7 @@ impl Decide {
         match &self.fate {
             PackageFate::Delete { version: Some(_) } => vec![
                 format!(
-                    "{} of {} goes. Whoever asks for exactly this version gets an error.",
+                    "This deletes {} of {}. Whoever asks for exactly this version gets an error.",
                     self.version, self.at.name
                 ),
                 days,
@@ -133,7 +133,7 @@ impl Decide {
                 format!("{days} That only works as long as nobody uses the name for a new package."),
             ],
             PackageFate::Restore { version: Some(_) } => {
-                vec![format!("{} of {} can be downloaded again.", self.version, self.at.name)]
+                vec![format!("After this, {} of {} can be downloaded again.", self.version, self.at.name)]
             }
             PackageFate::Restore { version: None } => {
                 vec![format!("{} comes back with the versions it had when it was deleted.", self.at.name)]
