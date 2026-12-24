@@ -174,6 +174,7 @@ pub fn build_state() -> DemoState {
         new_releases: super::releases::DemoReleases::default(),
         insights: super::insights::DemoInsights::default(),
         security: super::security::build_security(),
+        settings: super::settings::DemoSettings::default(),
         next_id: 10_000,
         next_number,
         users,

@@ -22,6 +22,7 @@ mod rich;
 pub mod rich_changes;
 mod samples;
 mod security;
+mod settings;
 mod spaces;
 mod starters;
 mod walled;
@@ -65,6 +66,7 @@ pub struct DemoState {
     pub(crate) new_releases: releases::DemoReleases,
     pub(crate) insights: insights::DemoInsights,
     pub(crate) security: security::DemoSecurity,
+    pub(crate) settings: settings::DemoSettings,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
     pub(crate) starred: HashSet<String>,
@@ -158,6 +160,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     gh.add_user_with_token(2, "sam-work", "fake-gh-sam-work");
     let mut state = data::build_state();
     repos::add_repos(&mut state);
+    settings::fill_all(&mut state);
     files::add_files(&mut state.code.files);
     rich::attach_media(gh, &mut state);
     state.new_releases.base = gh.url();
@@ -224,6 +227,9 @@ fn handle_request(
     if let Some(answer) = activity::handle(&mut st, &mut act, request, &user) {
         return Some(answer);
     }
+    if let Some(answer) = settings::handle(&mut st, request, &user) {
+        return Some(answer);
+    }
     if let Some(answer) = security::handle(&mut st, request, &user) {
         return Some(answer);
     }
@@ -249,7 +255,10 @@ fn handle_request(
         return Some(answer);
     }
     if let ("GET", ["repos", owner, name]) = (rec.method.as_str(), segs.as_slice()) {
-        return security::get_repo(&st, &format!("{owner}/{name}"));
+        return security::get_repo(&st, &format!("{owner}/{name}")).map(|(s, mut v)| {
+            settings::fill_defaults(&mut v);
+            (s, v)
+        });
     }
     match (rec.method.as_str(), segs.as_slice()) {
         ("GET", ["user"]) => Some((200, user)),
@@ -541,6 +550,9 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(answer) = settings::handle_graphql(st, query, &vars) {
+        return Some((200, answer));
+    }
     if let Some(answer) = lists::handle_graphql(st, query, &vars) {
         return Some((200, answer));
     }
@@ -650,7 +662,10 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
         let owner = vars["owner"].as_str().unwrap_or("");
         let name = vars["name"].as_str().unwrap_or("");
         let repo = format!("{owner}/{name}");
-        let body = st.templates.get(&repo).cloned().unwrap_or(Value::Null);
+        let mut body = st.templates.get(&repo).cloned().unwrap_or(Value::Null);
+        if let (Some(obj), Some(r)) = (body.as_object_mut(), st.repos.get(&repo)) {
+            obj.insert("hasIssuesEnabled".into(), json!(r["has_issues"].as_bool().unwrap_or(true)));
+        }
         return Some((200, json!({"data": {"repository": body}})));
     }
     if query.contains("updateSubscription") {
