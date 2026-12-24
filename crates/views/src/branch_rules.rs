@@ -3,7 +3,7 @@
 use github::models::Repository;
 use gpui_kit::{prelude::*, *};
 use serde_json::Value;
-use sync::{Want, code, rulesets as rs};
+use sync::{Priority, Want, code, rulesets as rs};
 use ui::{ActiveLook, Button, Octicon, WindowExt, color, octicon};
 
 use crate::{
@@ -30,6 +30,11 @@ pub(crate) fn open(account: u64, repo: &str, branch: &str, why: Why, window: &mu
         let (repo, branch) = (repo.to_string(), branch.to_string());
         let mut this = BranchRules { account, repo, branch, why, tries: Tries::default() };
         start(&mut this, cx);
+        // Someone may have changed the rules a minute ago, which is why this is asked.
+        let engine = &hub(cx).read(cx).engine;
+        for want in [rs::branch_rules(&this.repo, &this.branch), rs::update_rule(&this.repo, &this.branch)] {
+            engine.want(account, want, Priority::Now, 30);
+        }
         this
     });
     let title = format!("Rules of {branch}");
