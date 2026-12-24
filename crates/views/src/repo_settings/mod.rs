@@ -5,8 +5,10 @@
 
 mod access;
 mod danger;
+mod delivery;
 mod direct;
 mod environments;
+mod events;
 mod form;
 mod general;
 mod keys;
@@ -16,6 +18,7 @@ mod rules;
 mod ruleset;
 mod secrets;
 mod values;
+mod webhooks;
 
 pub(crate) use rules::in_words;
 
@@ -85,6 +88,11 @@ const PAGES: &[Entrance] = &[
         make: |account, repo, window, cx| made(cx.new(|cx| environments::Environments::new(account, repo, window, cx))),
     },
     Entrance {
+        tab: SettingsTab::Webhooks,
+        icon: Octicon::Webhook,
+        make: |account, repo, _, cx| made(cx.new(|cx| webhooks::Webhooks::new(account, repo, cx))),
+    },
+    Entrance {
         tab: SettingsTab::Keys,
         icon: Octicon::Key,
         make: |account, repo, window, cx| made(cx.new(|cx| keys::Keys::new(account, repo, window, cx))),
@@ -134,6 +142,13 @@ impl RepoSettingsPage {
         let made = made(cx.new(|cx| environments::Environment::new(account, repo.clone(), id, window, cx)));
         let one = Route::Environment { repo: repo.clone(), id };
         Self::with(account, repo, SettingsTab::Environments, Some(one), made, cx)
+    }
+
+    /// One webhook, or a new one.
+    pub fn webhook(account: u64, repo: String, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let made = made(cx.new(|cx| webhooks::Webhook::new(account, repo.clone(), id, window, cx)));
+        let one = Route::Webhook { repo: repo.clone(), id };
+        Self::with(account, repo, SettingsTab::Webhooks, Some(one), made, cx)
     }
 
     fn with(
@@ -209,7 +224,7 @@ impl Render for RepoSettingsPage {
         let url = format!("https://github.com/{}/settings", self.repo);
         let more = outside("more-settings", "Other settings", Gap::RepoSettings, url).small();
         let more =
-            hstack(8.).flex_none().child(small_note("Webhooks, runners and Pages are on github.com.", cx)).child(more);
+            hstack(8.).flex_none().child(small_note("Actions, runners and Pages are on github.com.", cx)).child(more);
         let page = div()
             .id("repo-settings-page")
             .key_context("Code")

@@ -86,6 +86,11 @@ pub enum Route {
         repo: String,
         id: u64,
     },
+    /// One webhook, or with no id a new one.
+    Webhook {
+        repo: String,
+        id: Option<u64>,
+    },
     Alert {
         repo: String,
         kind: AlertKind,
@@ -423,11 +428,12 @@ pub enum SettingsTab {
     Branches,
     Secrets,
     Environments,
+    Webhooks,
     Keys,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Access,
         Self::Limits,
@@ -435,6 +441,7 @@ impl SettingsTab {
         Self::Branches,
         Self::Secrets,
         Self::Environments,
+        Self::Webhooks,
         Self::Keys,
     ];
 
@@ -447,6 +454,7 @@ impl SettingsTab {
             Self::Branches => "/branches",
             Self::Secrets => "/secrets/actions",
             Self::Environments => "/environments",
+            Self::Webhooks => "/hooks",
             Self::Keys => "/keys",
         }
     }
@@ -460,6 +468,7 @@ impl SettingsTab {
             Self::Branches => "Branch protection",
             Self::Secrets => "Secrets and variables",
             Self::Environments => "Environments",
+            Self::Webhooks => "Webhooks",
             Self::Keys => "Deploy keys",
         }
     }
@@ -818,6 +827,8 @@ impl Route {
             Self::Ruleset { repo, id: Some(id) } => format!("{at}/{repo}/rules/{id}"),
             Self::Ruleset { repo, id: None } => format!("{at}/{repo}/settings/rules/new"),
             Self::Environment { repo, id } => format!("{at}/{repo}/settings/environments/{id}/edit"),
+            Self::Webhook { repo, id: Some(id) } => format!("{at}/{repo}/settings/hooks/{id}"),
+            Self::Webhook { repo, id: None } => format!("{at}/{repo}/settings/hooks/new"),
             Self::RepoSettings { repo, page } => format!("{at}/{repo}/settings{}", page.path()),
             Self::Alert { repo, kind, number } => format!("{at}/{repo}/security/{}/{number}", kind.path()),
             Self::Advisory { repo, ghsa } => format!("{at}/{repo}/security/advisories/{ghsa}"),
@@ -988,9 +999,10 @@ impl Route {
             | Self::Alert { repo, .. }
             | Self::Advisory { repo, .. }
             | Self::NewAdvisory { repo } => (repo.clone(), Section::Security),
-            Self::RepoSettings { repo, .. } | Self::Ruleset { repo, .. } | Self::Environment { repo, .. } => {
-                (repo.clone(), Section::Settings)
-            }
+            Self::RepoSettings { repo, .. }
+            | Self::Ruleset { repo, .. }
+            | Self::Environment { repo, .. }
+            | Self::Webhook { repo, .. } => (repo.clone(), Section::Settings),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
             Self::Automations(repo) | Self::NewAutomation(repo) | Self::Automation { repo, .. } => {
@@ -1355,6 +1367,12 @@ impl Route {
             [owner, repo, "settings", "environments", id] | [owner, repo, "settings", "environments", id, "edit"] => {
                 Some(Self::Environment { repo: format!("{owner}/{repo}"), id: id.parse().ok()? })
             }
+            [owner, repo, "settings", "hooks", "new"] => {
+                Some(Self::Webhook { repo: format!("{owner}/{repo}"), id: None })
+            }
+            [owner, repo, "settings", "hooks", id] => {
+                Some(Self::Webhook { repo: format!("{owner}/{repo}"), id: Some(id.parse().ok()?) })
+            }
             // Settings that Oxel doesn't have stay with the browser.
             [owner, repo, "settings", ref rest @ ..] if rest.len() < 2 => {
                 let path = rest.first().map(|p| format!("/{p}")).unwrap_or_default();
@@ -1466,6 +1484,7 @@ impl Route {
             Self::RepoSettings { .. } => Octicon::Gear,
             Self::Ruleset { .. } => Octicon::Law,
             Self::Environment { .. } => Octicon::Server,
+            Self::Webhook { .. } => Octicon::Webhook,
             Self::Deployments { .. } => Octicon::Rocket,
             Self::Discussions { .. } | Self::Discussion { .. } | Self::NewDiscussion { .. } => {
                 Octicon::CommentDiscussion
@@ -1536,6 +1555,8 @@ impl Route {
             Self::Ruleset { repo, id: None } => format!("New ruleset · {}", short_repo(repo)),
             Self::Ruleset { repo, .. } => format!("Ruleset · {}", short_repo(repo)),
             Self::Environment { repo, .. } => format!("Environment · {}", short_repo(repo)),
+            Self::Webhook { repo, id: None } => format!("New webhook · {}", short_repo(repo)),
+            Self::Webhook { repo, .. } => format!("Webhook · {}", short_repo(repo)),
             Self::RepoSettings { repo, page } => format!("{} · {}", page.name(), short_repo(repo)),
             Self::Alert { repo, kind, number } => {
                 format!("{} alert {number} · {}", SecurityTab::of(*kind).name(), short_repo(repo))
@@ -1655,8 +1676,8 @@ mod tests {
 
     #[test]
     fn settings_that_oxel_lacks_open_in_the_browser() {
-        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/hooks"), None);
-        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/hooks/3"), None);
+        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/pages"), None);
+        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/pages/3"), None);
     }
 
     #[test]
@@ -1685,10 +1706,13 @@ mod tests {
             Route::RepoSettings { repo: repo(), page: SettingsTab::Branches },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Secrets },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Environments },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Webhooks },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Keys },
             Route::Ruleset { repo: repo(), id: Some(7) },
             Route::Ruleset { repo: repo(), id: None },
             Route::Environment { repo: repo(), id: 42 },
+            Route::Webhook { repo: repo(), id: Some(7) },
+            Route::Webhook { repo: repo(), id: None },
             Route::Alert { repo: repo(), kind: AlertKind::Secret, number: 3 },
             Route::Advisory { repo: repo(), ghsa: "GHSA-35jh-r3h4-6jhm".into() },
             Route::NewAdvisory { repo: repo() },
@@ -1952,6 +1976,10 @@ mod tests {
         assert_eq!(
             Route::from_url("https://github.com/o/r/settings/environments/42"),
             Some(Route::Environment { repo: "o/r".into(), id: 42 })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/o/r/settings/hooks/7?tab=deliveries"),
+            Some(Route::Webhook { repo: "o/r".into(), id: Some(7) })
         );
         for url in [
             "https://github.com/o/r/wiki/images/a.png",
