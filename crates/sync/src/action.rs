@@ -38,6 +38,7 @@ use crate::{
     spaces::{self, SpaceChange},
     tasks::Tick,
     wants,
+    wiki::WikiChange,
 };
 
 /// GitHub asks for at least a second between changes.
@@ -89,6 +90,11 @@ pub enum Action {
     },
     Gist {
         change: GistChange,
+    },
+    /// Something in a repository's wiki.
+    Wiki {
+        repo: String,
+        change: WikiChange,
     },
     /// Something in GitHub Projects (v2).
     Project {
@@ -906,6 +912,7 @@ impl Action {
             | Self::MarkDone { .. }
             | Self::Unsubscribe { .. }
             | Self::Agent { .. }
+            | Self::Wiki { .. }
             | Self::CreateIssue { .. }
             | Self::CreatePull { .. } => Ok(()),
         }
@@ -921,6 +928,7 @@ impl Action {
             | Self::Agent { .. }
             | Self::Space { .. }
             | Self::Gist { .. }
+            | Self::Wiki { .. }
             | Self::Branch { .. }
             | Self::About { .. }
             | Self::CommitTalk { .. }
@@ -957,6 +965,8 @@ impl Action {
             Self::Agent { repo, change: AgentChange::Automation(change) } => change.send(repo, client).map(|()| None),
             Self::Space { owner, change } => change.send(owner, client).map(|()| None),
             Self::Gist { change } => change.send(client),
+            // `write_wiki` does this.
+            Self::Wiki { .. } => Ok(None),
             Self::Branch { repo, change, .. } => change.send(repo, client).map(|()| None),
             Self::About { repo, change } => change.send(repo, client).map(|()| None),
             Self::CommitTalk { repo, sha, change } => change.send(client, repo, sha).map(|()| None),
@@ -1060,6 +1070,7 @@ impl Action {
             Self::Agent { repo, change: AgentChange::Automation(change) } => change.touches(repo),
             Self::Space { owner, change } => change.touches(owner),
             Self::Gist { change } => change.touches(),
+            Self::Wiki { repo, change } => change.touches(repo),
             Self::Branch { repo, base, change } => change.touches(repo, base),
             Self::About { repo, .. } => vec![crate::code::repository(repo)],
             Self::CommitTalk { repo, sha, .. } => vec![crate::commit_talk::comments(repo, sha)],
@@ -1364,6 +1375,8 @@ impl Inner {
         let files = action.files();
         let result = if action.is_for_copilot() && !client.is_read_only() {
             self.send_to_copilot(account, &action, &client).map(|()| None)
+        } else if let (Action::Wiki { repo, change }, false) = (&action, client.is_read_only()) {
+            self.write_wiki(account, repo, change).map(|()| None)
         } else if files.is_empty() || client.is_read_only() {
             action.send(account, &self.store, &client)
         } else {

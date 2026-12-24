@@ -34,7 +34,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-const PREFIXES: [&str; 8] = [
+const PREFIXES: [&str; 9] = [
     "draft:",
     "new-issue:",
     "new-pull:",
@@ -43,6 +43,7 @@ const PREFIXES: [&str; 8] = [
     "discussion-comment:",
     "new-discussion:",
     "commit-comment:",
+    "wiki-draft:",
 ];
 const ROW_HEIGHT: f32 = 64.;
 const COMPACT_ROW: f32 = 54.;
@@ -62,6 +63,7 @@ pub(crate) enum Kind {
     DiscussionComment,
     NewDiscussion { category: String },
     CommitComment { sha: String },
+    Wiki { page: String },
 }
 
 impl Kind {
@@ -78,6 +80,7 @@ impl Kind {
             Self::DiscussionComment => "Comment on a discussion",
             Self::NewDiscussion { .. } => "New discussion",
             Self::CommitComment { .. } => "Comment on a commit",
+            Self::Wiki { .. } => "Wiki page",
         }
     }
 
@@ -91,6 +94,7 @@ impl Kind {
             Self::NewPull { .. } => Octicon::GitPullRequest,
             Self::Gist { .. } => Octicon::CodeSquare,
             Self::CommitComment { .. } => Octicon::GitCommit,
+            Self::Wiki { .. } => Octicon::Book,
         }
     }
 }
@@ -164,6 +168,25 @@ fn gist_text(value: &Value) -> Option<String> {
         (true, false) => Some(file.into()),
         (false, false) => Some(format!("{desc}\n{file}")),
     }
+}
+
+fn wiki_text(value: &Value, page: &str) -> Option<String> {
+    let title = value.get("title").and_then(Value::as_str).unwrap_or_default().trim();
+    let text = value.get("text").and_then(Value::as_str).unwrap_or_default().trim();
+    let message = value.get("message").and_then(Value::as_str).unwrap_or_default().trim();
+    let has_pictures = value.get("pictures").and_then(Value::as_array).is_some_and(|p| !p.is_empty());
+    if title.is_empty() && text.is_empty() && message.is_empty() && !has_pictures {
+        return None;
+    }
+    let heading = if !title.is_empty() {
+        title
+    } else if !page.is_empty() {
+        page
+    } else {
+        "New wiki page"
+    };
+    let body = if !text.is_empty() { text } else { message };
+    if body.is_empty() { Some(heading.into()) } else { Some(format!("{heading}\n{body}")) }
 }
 
 /// Parses one store setting into a draft, or `None` if it is empty, null, or unrecognized.
@@ -309,6 +332,23 @@ fn read(key: &str, json: &str) -> Option<Written> {
             text,
         });
     }
+    if let Some(rest) = key.strip_prefix("wiki-draft:") {
+        let (account, rest) = rest.split_once(':')?;
+        let account: u64 = account.parse().ok()?;
+        let (repo, page) = rest.split_once(':')?;
+        if !is_repo(repo) {
+            return None;
+        }
+        let text = wiki_text(&value, page)?;
+        return Some(Written {
+            key: key.into(),
+            account,
+            kind: Kind::Wiki { page: page.into() },
+            repo: repo.into(),
+            number: None,
+            text,
+        });
+    }
     None
 }
 
@@ -414,7 +454,8 @@ impl DraftsPage {
                 | Kind::NewDiscussion { .. }
                 | Kind::CommitComment { .. }
                 | Kind::Gist { .. }
-                | Kind::GistComment { .. } => {}
+                | Kind::GistComment { .. }
+                | Kind::Wiki { .. } => {}
             }
         }
         let changed = items != self.items;
@@ -478,6 +519,7 @@ impl DraftsPage {
                 Route::NewDiscussion { repo: item.repo.clone(), category: category.clone() }
             }
             Kind::CommitComment { sha } => Route::Commit { repo: item.repo.clone(), sha: sha.clone() },
+            Kind::Wiki { page } => Route::WikiEdit { repo: item.repo.clone(), page: page.clone() },
         }
     }
 
@@ -779,6 +821,44 @@ mod tests {
         assert_eq!(commit.number, None);
         assert_eq!(commit.place(), "acme/oxel@abcdef1");
         assert_eq!(commit.text, "check this line");
+
+        let new_wiki = read(
+            "wiki-draft:1:acme/oxel:",
+            r#"{"title":"Setup","text":"Run cargo test","message":"","pictures":[],"base":""}"#,
+        )
+        .unwrap();
+        assert_eq!(new_wiki.kind, Kind::Wiki { page: String::new() });
+        assert_eq!(new_wiki.kind.label(), "Wiki page");
+        assert_eq!(new_wiki.number, None);
+        assert_eq!(new_wiki.place(), "acme/oxel");
+        assert_eq!(new_wiki.text, "Setup\nRun cargo test");
+
+        let untitled_new_wiki = read(
+            "wiki-draft:1:acme/oxel:",
+            r#"{"title":"","text":"Draft notes","message":"","pictures":[],"base":""}"#,
+        )
+        .unwrap();
+        assert_eq!(untitled_new_wiki.kind, Kind::Wiki { page: String::new() });
+        assert_eq!(untitled_new_wiki.text, "New wiki page\nDraft notes");
+
+        let edit_wiki = read(
+            "wiki-draft:1:acme/oxel:Home",
+            r#"{"title":"","text":"Updated intro","message":"","pictures":[],"base":"abc123"}"#,
+        )
+        .unwrap();
+        assert_eq!(edit_wiki.kind, Kind::Wiki { page: "Home".into() });
+        assert_eq!(edit_wiki.kind.label(), "Wiki page");
+        assert_eq!(edit_wiki.place(), "acme/oxel");
+        assert_eq!(edit_wiki.text, "Home\nUpdated intro");
+
+        let colon_wiki = read(
+            "wiki-draft:1:acme/oxel:Guide:Auth:OAuth",
+            r#"{"title":"","text":"Use tokens","message":"","pictures":[],"base":"def456"}"#,
+        )
+        .unwrap();
+        assert_eq!(colon_wiki.kind, Kind::Wiki { page: "Guide:Auth:OAuth".into() });
+        assert_eq!(colon_wiki.repo, "acme/oxel");
+        assert_eq!(colon_wiki.text, "Guide:Auth:OAuth\nUse tokens");
     }
 
     #[test]
@@ -807,6 +887,11 @@ mod tests {
             ("commit-comment:1:acme/oxel@abcdef1234", "\"  \""),
             ("commit-comment:1:acme/oxel@", "\"hi\""),
             ("commit-comment:1:norepo@abcdef1234", "\"hi\""),
+            ("wiki-draft:1:acme/oxel:", "null"),
+            ("wiki-draft:1:acme/oxel:", r#"{"title":"","text":"  ","message":"","pictures":[],"base":""}"#),
+            ("wiki-draft:1:acme/oxel:Home", r#"{"title":"","text":"","message":"","pictures":[],"base":"abc"}"#),
+            ("wiki-draft:1:norepo:Home", r#"{"title":"Hi","text":"Body"}"#),
+            ("wiki-draft:1:acme/oxel", r#"{"title":"Hi","text":"Body"}"#),
             ("tabs", r#"{"places":[]}"#),
             ("draft:1:acme/oxel#12", "not valid json"),
         ] {
@@ -826,6 +911,9 @@ mod tests {
         store.set_setting("discussion-comment:1:acme/oxel#7", &"note").unwrap();
         store.set_setting("new-discussion:1:acme/oxel:q-a", &serde_json::json!({"title": "Ask", "body": ""})).unwrap();
         store.set_setting("commit-comment:1:acme/oxel@abcdef1234", &"nit").unwrap();
+        store
+            .set_setting("wiki-draft:1:acme/oxel:Home", &serde_json::json!({"title": "Home", "text": "Edited"}))
+            .unwrap();
         store.set_setting("other-setting", &"ignored").unwrap();
 
         let accounts = store.accounts().unwrap();
@@ -839,6 +927,7 @@ mod tests {
                 "discussion-comment:1:acme/oxel#7",
                 "new-discussion:1:acme/oxel:q-a",
                 "commit-comment:1:acme/oxel@abcdef1234",
+                "wiki-draft:1:acme/oxel:Home",
             ]
         );
     }

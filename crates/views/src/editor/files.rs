@@ -9,6 +9,7 @@ use sync::{
     Priority,
     attachments::{Attachment, CanAttach, FileFacts, MOST_FILES, SCHEME, Shelf, attachments, reference},
     code,
+    wiki::Picture,
 };
 use ui::{ActiveLook, Button, Input, InputEvent, InputState, Octicon, Palette, color, octicon};
 
@@ -23,6 +24,8 @@ use crate::{
 /// Whether files can go where a text goes.
 enum Place {
     Takes,
+    /// Pictures become files of the repository's wiki.
+    Wiki,
     /// GitHub's `gh` has no command for it. `url` is where it can be done.
     Refuses {
         what: &'static str,
@@ -48,12 +51,14 @@ pub(super) struct Files {
     note: Option<String>,
     /// Files that are being copied.
     arriving: usize,
+    /// The pictures that wait in the wiki's clone.
+    kept: Vec<Picture>,
 }
 
 impl Default for Files {
     fn default() -> Self {
         let place = Place::Refuses { what: "here", url: String::new() };
-        Self { place, shelf: None, rows: vec![], trouble: None, note: None, arriving: 0 }
+        Self { place, shelf: None, rows: vec![], trouble: None, note: None, arriving: 0, kept: vec![] }
     }
 }
 
@@ -170,10 +175,72 @@ impl MarkdownEditor {
         changed
     }
 
+    /// Pictures go into the wiki of the repository, together with the page this is the text of.
+    pub fn take_wiki_pictures(&mut self, kept: Vec<Picture>) {
+        self.files.place = Place::Wiki;
+        self.files.kept = kept;
+    }
+
+    /// The pictures added here that the text still shows.
+    pub fn wiki_pictures(&self, cx: &App) -> Vec<Picture> {
+        let text = self.value(cx);
+        self.files.kept.iter().filter(|kept| text.contains(&kept.path)).cloned().collect()
+    }
+
+    fn add_wiki_pictures(&mut self, new: Vec<New>, window: &mut Window, cx: &mut Context<Self>) {
+        let count = new.len();
+        self.files.arriving += count;
+        let (engine, account, repo) = (hub(cx).read(cx).engine.clone(), self.account, self.repo.clone());
+        let kept = cx.background_spawn(async move {
+            let keep = |new: New| {
+                let (name, bytes) = match new {
+                    New::File(path) => {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let size = path.metadata().map_err(|e| format!("Could not read {name}: {e}"))?.len();
+                        if size > sync::wiki::LARGEST_PICTURE as u64 {
+                            return Err(format!("{name} is larger than 10 MB."));
+                        }
+                        let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {name}: {e}"))?;
+                        (name, bytes)
+                    }
+                    New::Picture { kind, bytes } => (format!("image.{kind}"), bytes),
+                };
+                let kept = engine.keep_wiki_picture(account, &repo, &name, &bytes);
+                let alt = name.rsplit_once('.').map_or(&*name, |(stem, _)| stem).replace(['-', '_', '.'], " ");
+                kept.map(|picture| (alt, picture)).map_err(|e| format!("Could not add {name}: {e}"))
+            };
+            new.into_iter().map(keep).collect::<Vec<Result<_, String>>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let kept = kept.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.files.arriving -= count;
+                let (mut files, mut problems) = (vec![], vec![]);
+                for result in kept {
+                    match result {
+                        Ok((alt, picture)) => {
+                            files.push((reference(&alt, &picture.path), false));
+                            this.files.kept.push(picture);
+                        }
+                        Err(why) => problems.push(why),
+                    }
+                }
+                this.files.note = (!problems.is_empty()).then(|| problems.join(" "));
+                if !files.is_empty() {
+                    let (text, range) = this.current_selection(window, cx);
+                    this.apply_result(insert_files(&text, range, &files), window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Why files can't be added now.
     fn no_files(&self) -> Option<String> {
         match &self.files.place {
             Place::Takes => self.files.trouble.clone(),
+            Place::Wiki => None,
             Place::Refuses { what, .. } => Some(format!("GitHub only lets you add files {what} on its website")),
         }
     }
@@ -237,6 +304,9 @@ impl MarkdownEditor {
         cx.notify();
         if self.files.note.is_some() {
             return;
+        }
+        if matches!(self.files.place, Place::Wiki) {
+            return self.add_wiki_pictures(new, window, cx);
         }
         let shelf = self.files.shelf.get_or_insert_with(|| hub(cx).read(cx).engine.shelf().into()).clone();
         let count = new.len();
@@ -366,6 +436,7 @@ impl MarkdownEditor {
         let refused = self.no_files();
         let tip: SharedString = match &refused {
             Some(why) => format!("{}.", first_upper(why)).into(),
+            None if matches!(self.files.place, Place::Wiki) => "Add pictures, or paste them".into(),
             None => "Add pictures or videos, or paste them".into(),
         };
         let icon = octicon(Octicon::Paperclip, if refused.is_some() { p.fg_disabled } else { p.fg_muted });

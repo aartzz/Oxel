@@ -7,13 +7,14 @@ use std::{
 
 use github::models::{PullFile, User};
 use gpui_kit::{prelude::*, *};
-use store::Change;
+use store::{Change, OutboxState};
 use sync::{
-    Priority, Want,
-    wiki::{self as wants, Index, Version},
+    Action, Priority, Want,
+    wiki::{self as wants, Index, Version, WikiChange},
 };
 use ui::{
-    ActiveLook, Button, ButtonVariants, Checkbox, Disableable, Octicon, Scrollbar, Spinner, color, octicon, time,
+    ActiveLook, Button, ButtonVariants, Checkbox, Disableable, Octicon, Scrollbar, Spinner, WindowExt, color, octicon,
+    time,
 };
 
 use super::{FRESH, OLD};
@@ -278,6 +279,9 @@ pub struct WikiHistoryPage {
     additions: u64,
     deletions: u64,
     patches: Entity<PatchList>,
+    /// The revert GitHub hasn't answered yet.
+    asked: Option<u64>,
+    error: Option<String>,
     list: ListState,
     seen: Instant,
     focus: FocusHandle,
@@ -298,6 +302,7 @@ impl WikiHistoryPage {
         cx.subscribe(&hub_ent, |this, _, change: &Change, cx| match change {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => this.load(None, cx),
             Change::Image(_) => cx.notify(),
+            Change::Outbox(acc) if *acc == this.account => this.look(cx),
             _ => {}
         })
         .detach();
@@ -319,6 +324,8 @@ impl WikiHistoryPage {
             additions: 0,
             deletions: 0,
             patches,
+            asked: None,
+            error: None,
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             seen: Instant::now(),
             focus: cx.focus_handle(),
@@ -395,6 +402,73 @@ impl WikiHistoryPage {
             }
         }
         cx.notify();
+    }
+
+    /// Whether there is something to go back to.
+    fn can_revert(&self) -> bool {
+        let (from, to) = parse_compare(&self.compare);
+        let before = || self.versions.as_ref()?.iter().skip_while(|v| v.sha != to).nth(1);
+        self.file_count > 0 && (from.is_some() || before().is_some())
+    }
+
+    fn ask_to_revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .title("Revert these changes?")
+                .description("This makes a new version of the wiki without them. The history keeps both.")
+                .show_cancel(true)
+                .ok_text("Revert")
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.revert(cx));
+                    true
+                })
+        });
+    }
+
+    fn revert(&mut self, cx: &mut Context<Self>) {
+        if self.asked.is_some() {
+            return;
+        }
+        let (from, to) = parse_compare(&self.compare);
+        let path = self.path.clone().flatten();
+        let range =
+            from.map_or_else(|| short_sha(to).into(), |from| format!("{}...{}", short_sha(from), short_sha(to)));
+        let message = match &path {
+            Some(path) => format!("Revert {range} on {}", wants::title(path)),
+            None => format!("Revert {range}"),
+        };
+        let change = WikiChange::Revert { from: from.map(Into::into), to: to.into(), path, message };
+        match hub(cx).read(cx).engine.create(self.account, Action::Wiki { repo: self.repo.clone(), change }) {
+            Ok(id) => (self.asked, self.error) = (Some(id), None),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    /// What became of the revert.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.asked else { return };
+        let hub_now = hub(cx).read(cx);
+        let entries = hub_now.store.outbox(Some(self.account)).unwrap_or_default();
+        match entries.into_iter().find(|entry| entry.id as u64 == id) {
+            Some(entry) if entry.state == OutboxState::Failed => {
+                let _ = hub_now.engine.take_back(&entry);
+                let why = entry.error.unwrap_or_else(|| "GitHub refused, without saying why".into());
+                self.error = Some(crate::refused::why(&why));
+                self.asked = None;
+                cx.notify();
+            }
+            Some(_) => {}
+            None => {
+                self.asked = None;
+                let route =
+                    Route::WikiHistory { repo: self.repo.clone(), page: self.page.clone(), compare: String::new() };
+                let account = self.account;
+                hub(cx).clone().update(cx, |hub, cx| hub.open_as(crate::hub::How::Replace, account, route, cx));
+            }
+        }
     }
 
     fn toggle_pick(&mut self, sha: String, cx: &mut Context<Self>) {
@@ -664,6 +738,14 @@ impl WikiHistoryPage {
             },
         };
 
+        let revert = self.can_revert().then(|| {
+            Button::new("revert-wiki")
+                .small()
+                .label("Revert these changes")
+                .loading(self.asked.is_some())
+                .disabled(self.asked.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.ask_to_revert(window, cx)))
+        });
         let card = vstack(8.)
             .flex_none()
             .mx(gutter(window))
@@ -673,8 +755,9 @@ impl WikiHistoryPage {
             .border_1()
             .border_color(color(p.border_default))
             .bg(color(p.bg_muted))
-            .child(hstack(8.).child(heading("Changes")).child(div().flex_1()).child(back))
+            .child(hstack(12.).child(heading("Changes")).child(div().flex_1()).child(back).children(revert))
             .child(detail)
+            .children(self.error.clone().map(|text| crate::repos::trouble(text, cx)))
             .when(self.diff.is_some(), |d| {
                 let words = format!(
                     "Showing {} changed {}",
