@@ -158,20 +158,20 @@ fn open_page(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<Thr
     save(wants::annotations(REPO, 7), mark.to_string());
     save(code::blob_raw(REPO, HEAD, "src/engine.rs"), engine_head_text());
 
-    let mut config = sync::Config::new(dir.into());
-    (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
-    config.gh = Some("/nowhere/gh".into());
-    let vault = Arc::new(github::vault::MemoryVault::default());
-    let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
-        crate::Hub::install(store, engine, settings::SettingsFile::open(dir.join("settings.toml")), cx);
-    });
+    crate::code::testing::start(store, dir, cx);
     let window =
         cx.add_window(|window, cx| ThreadPage::new(ACCOUNT, REPO.into(), NUMBER, Some(Tab::Files), window, cx));
     cx.run_until_parked();
     window
+}
+
+#[gpui_kit::test]
+fn engine_may_wake_page_from_its_threads(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    let store = window.update(cx, |_, _, cx| crate::hub(cx).read(cx).store.clone()).unwrap();
+    std::thread::spawn(move || store.announce(store::Change::Status(ACCOUNT))).join().unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]

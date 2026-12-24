@@ -34,7 +34,7 @@ mod refs;
 mod save;
 mod symbol_search;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod title;
 mod uses;
 

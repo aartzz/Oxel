@@ -593,17 +593,7 @@ pub(super) mod tests {
     /// An editor in a window, with a cache and an engine that reach nothing.
     pub(in crate::editor) fn editor(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<MarkdownEditor> {
         let store = Arc::new(store::Store::open(&dir.join("oxel.db")).unwrap());
-        let mut config = sync::Config::new(dir.into());
-        (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
-        // Never started here: only its answer about files counts.
-        config.gh = Some("/nowhere/gh".into());
-        let vault = Arc::new(github::vault::MemoryVault::default());
-        let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
-            crate::Hub::install(store, engine, settings::SettingsFile::open(dir.join("settings.toml")), cx);
-        });
+        crate::code::testing::start(store, dir, cx);
         cx.add_window(|window, cx| {
             let mut editor = MarkdownEditor::new(1, "acme/rocket".into(), "", "", (3, 9), window, cx);
             editor.files.place = Place::Takes;
