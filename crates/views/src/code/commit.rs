@@ -12,7 +12,7 @@ use store::Change;
 use sync::{Priority, Want, code as wants};
 use ui::{ActiveLook, Button, Octicon, color, time};
 
-use super::{FRESH, Next, Previous, Refresh, commit_marks, max_age_for, short_sha, state_box};
+use super::{FRESH, Next, Previous, Refresh, commit_marks, commit_talk::Talking, max_age_for, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
     bits::{author, gutter, heading, hstack, line_counts, vstack},
@@ -21,21 +21,22 @@ use crate::{
 };
 
 pub struct CommitPage {
-    account: u64,
-    repo: String,
+    pub(super) account: u64,
+    pub(super) repo: String,
     sha: String,
-    keys: HashSet<String>,
-    repo_info: Option<Repository>,
-    commit: Option<CommitFull>,
+    pub(super) keys: HashSet<String>,
+    pub(super) repo_info: Option<Repository>,
+    pub(super) commit: Option<CommitFull>,
     checks: Option<CommitChecks>,
     verification: Option<CommitVerification>,
     open_sig: bool,
-    patches: Entity<PatchList>,
+    pub(super) patches: Entity<PatchList>,
+    pub(super) talk: Talking,
     focus: FocusHandle,
 }
 
 impl CommitPage {
-    pub fn new(account: u64, repo: String, sha: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(account: u64, repo: String, sha: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let open_repo = repo.clone();
         let open_sha = sha.clone();
         let on_open = Rc::new(move |path: &str, bg: bool, cx: &mut App| {
@@ -47,11 +48,13 @@ impl CommitPage {
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => this.reload(cx),
+            Change::Outbox(acc) if *acc == this.account => this.look_at_outbox(cx),
             Change::Image(_) => cx.notify(),
             _ => {}
         })
         .detach();
 
+        let repo_name = repo.clone();
         let mut this = Self {
             account,
             repo,
@@ -63,14 +66,16 @@ impl CommitPage {
             verification: None,
             open_sig: false,
             patches,
+            talk: Talking::new(account, &repo_name, window, cx),
             focus: cx.focus_handle(),
         };
+        this.connect_talk(cx);
         this.reload(cx);
         this.ask(max_age_for(&this.sha), cx);
         this
     }
 
-    fn want(&mut self, want: Want, max_age: u64, cx: &App) {
+    pub(super) fn want(&mut self, want: Want, max_age: u64, cx: &App) {
         self.keys.insert(want.key());
         hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
     }
@@ -82,6 +87,7 @@ impl CommitPage {
         if wants::is_full_sha(full_sha) {
             self.want(wants::commit_checks(&self.repo, &[full_sha.to_string()]), max_age.min(FRESH), cx);
         }
+        self.ask_talk(max_age.min(FRESH), cx);
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -121,6 +127,7 @@ impl CommitPage {
                 self.want(want, FRESH, cx);
             }
         }
+        self.reload_talk(cx);
         cx.notify();
     }
 
@@ -190,12 +197,15 @@ impl CommitPage {
             .border_1()
             .border_color(color(p.border_default))
             .bg(color(p.bg_muted))
-            .child(hstack(8.).child(heading(commit.title().to_string()).flex_1().min_w_0()).child(
-                Button::new("browse-files").small().label("Browse files").on_click(move |e, _, cx| {
-                    let r = browse_route.clone();
-                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
-                }),
-            ))
+            .child(
+                hstack(8.)
+                    .child(heading(commit.title().to_string()).flex_1().min_w_0())
+                    .children(self.clone_menu(cx))
+                    .child(Button::new("browse-files").small().label("Browse files").on_click(move |e, _, cx| {
+                        let r = browse_route.clone();
+                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                    })),
+            )
             .when_some(commit.description(), |d, body| {
                 d.child(
                     div()
@@ -237,6 +247,7 @@ impl CommitPage {
                             .child(short_sha(&commit.sha).to_string()),
                     ),
             )
+            .children(self.whereabouts(cx))
             .child(
                 hstack(8.)
                     .pt(px(12.))
@@ -289,6 +300,7 @@ impl Render for CommitPage {
                 .flex()
                 .flex_col()
                 .child(self.summary_card(commit, window, cx))
+                .children(self.trouble(window, cx))
                 .child(div().flex_1().min_h_0().child(self.patches.clone()))
                 .into_any_element(),
             None => {
@@ -324,6 +336,7 @@ impl Render for CommitPage {
             .on_action(cx.listener(|this, _: &Previous, _, cx| {
                 this.patches.update(cx, |p, cx| p.step_file(false, cx));
             }))
+            .on_action(cx.listener(|this, _: &super::SendComment, window, cx| this.send_focused(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.ask(0, cx);
                 cx.notify();

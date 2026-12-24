@@ -46,7 +46,8 @@ pub use agents::{
     AgentsPage, AutomationPage, AutomationsPage, NewAutomationPage, NewSpacePage, SpacePage, SpacesPage, TaskPage,
 };
 pub use code::{
-    BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, PeoplePage, TagsPage,
+    ActivityPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
+    DeploymentsPage, PeoplePage, TagsPage,
 };
 pub use create::{NewIssuePage, NewPullPage};
 pub use drafts_page::DraftsPage;

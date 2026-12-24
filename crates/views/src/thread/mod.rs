@@ -334,6 +334,7 @@ impl ThreadPage {
             self.want(editing::branches(&repo), 120, cx);
             self.want(wants::review_comments(&repo, number), max_age, cx);
             self.want(wants::pull_extra(&repo, number), max_age, cx);
+            self.want(sync::activity::pull_deployments(&repo, number), max_age, cx);
             self.want(agents::copilot(&repo), 24 * 3600, cx);
             self.ask_watched(max_age, cx);
         } else {

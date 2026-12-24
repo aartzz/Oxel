@@ -117,7 +117,14 @@ impl ThreadPage {
             Row::Hunk(t) => self.hunk(t, cx),
             Row::ThreadFoot(t) => self.thread_foot(t, cx),
             Row::SubIssues => self.sub_issues_box(cx),
-            Row::Merge => div().pl(px(GUTTER)).pt(px(24.)).child(self.merge_box(cx)).into_any_element(),
+            Row::Merge => {
+                let deployed = self.model.deployed.as_ref();
+                let deployed = deployed.and_then(|answer| {
+                    crate::code::deployed_line(self.subject.account, &self.subject.repo, answer, cx)
+                });
+                let deployed = deployed.map(|line| div().pb(px(16.)).child(line));
+                div().pl(px(GUTTER)).pt(px(24.)).children(deployed).child(self.merge_box(cx)).into_any_element()
+            }
             Row::Composer => self.comment_box(cx),
         };
         // The line that ties the timeline together, behind everything.

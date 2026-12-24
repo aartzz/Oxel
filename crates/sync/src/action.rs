@@ -25,6 +25,7 @@ use crate::{
     attachments::{Attachment, SCHEME, attachments},
     branches::{self, BranchChange},
     commit::Commit,
+    commit_talk::CommitTalk,
     editing,
     gists::GistChange,
     patch::Pages,
@@ -141,6 +142,12 @@ pub enum Action {
     About {
         repo: String,
         change: AboutChange,
+    },
+    /// A comment on a commit.
+    CommitTalk {
+        repo: String,
+        sha: String,
+        change: CommitTalk,
     },
     /// Changes files on a branch, without a clone.
     Commit(Box<Commit>),
@@ -856,6 +863,7 @@ impl Action {
             Self::Gist { change } => change.apply(pages),
             Self::Branch { repo, base, change } => change.apply(pages, repo, base),
             Self::About { repo, change } => change.apply(pages, repo),
+            Self::CommitTalk { repo, sha, change } => change.apply(pages, repo, sha),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
@@ -907,6 +915,7 @@ impl Action {
             | Self::Gist { .. }
             | Self::Branch { .. }
             | Self::About { .. }
+            | Self::CommitTalk { .. }
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
@@ -941,6 +950,7 @@ impl Action {
             Self::Gist { change } => change.send(client),
             Self::Branch { repo, change, .. } => change.send(repo, client).map(|()| None),
             Self::About { repo, change } => change.send(repo, client).map(|()| None),
+            Self::CommitTalk { repo, sha, change } => change.send(client, repo, sha).map(|()| None),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
@@ -1042,6 +1052,7 @@ impl Action {
             Self::Gist { change } => change.touches(),
             Self::Branch { repo, base, change } => change.touches(repo, base),
             Self::About { repo, .. } => vec![crate::code::repository(repo)],
+            Self::CommitTalk { repo, sha, .. } => vec![crate::commit_talk::comments(repo, sha)],
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
@@ -1118,6 +1129,9 @@ impl Action {
         if let Self::Gist { change } = self {
             return change.repeatable();
         }
+        if let Self::CommitTalk { change, .. } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1148,6 +1162,9 @@ impl Action {
             return change.fine_if_gone();
         }
         if let Self::Gist { change } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::CommitTalk { change, .. } = self {
             return change.fine_if_gone();
         }
         matches!(
@@ -1490,6 +1507,9 @@ impl Inner {
                 Some(Created { number: found.number, repo: repo.clone(), is_pr: true })
             }
             Action::Gist { change } => change.recover(client, &login, since),
+            Action::CommitTalk { repo, sha, change } => change
+                .arrived(client, repo, sha, &login, since)
+                .then(|| Created { number: 0, repo: repo.clone(), is_pr: false }),
             Action::Commit(commit) => commit.recover(client, since),
             Action::CreateRepo(new) => new.recover(client, since),
             Action::Fork(new) => new.recover(client, since),

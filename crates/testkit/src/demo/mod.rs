@@ -1,4 +1,5 @@
 mod actions;
+mod activity;
 mod agents;
 pub(crate) mod artifacts;
 mod automations;
@@ -154,10 +155,15 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     code_pages::add_files(&mut state.code.files);
     state.agents.copilot = copilot;
     let state = Arc::new(Mutex::new(state));
-    gh.on_any(move |rec| handle_request(&state, rec));
+    let act = Arc::new(Mutex::new(activity::build_activity()));
+    gh.on_any(move |rec| handle_request(&state, &act, rec));
 }
 
-fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Value)> {
+fn handle_request(
+    state: &Mutex<DemoState>,
+    act: &Mutex<activity::DemoActivity>,
+    rec: &Recorded,
+) -> Option<(u16, Value)> {
     // Check special body triggers before acquiring the state lock so "slow" doesn't block other requests.
     if (rec.method == "POST" || rec.method == "PATCH")
         && let Ok(v) = serde_json::from_str::<Value>(&rec.body)
@@ -172,6 +178,7 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
     }
 
     let mut st = state.lock().unwrap();
+    let mut act = act.lock().unwrap();
     let user = st.user_for(rec.authorization.as_deref())?;
     let (base, query) = rec.path.split_once('?').unwrap_or((&rec.path, ""));
     let segs: Vec<&str> = base.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
@@ -195,6 +202,9 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         return Some(answer);
     }
     let request = (rec.method.as_str(), segs.as_slice(), query, rec.body.as_str());
+    if let Some(answer) = activity::handle(&mut st, &mut act, request, &user) {
+        return Some(answer);
+    }
     if let Some(answer) = code_pages::handle(&mut st, request) {
         return Some(answer);
     }
@@ -238,6 +248,7 @@ fn handle_request(state: &Mutex<DemoState>, rec: &Recorded) -> Option<(u16, Valu
         ("POST", ["graphql"]) => projects::handle_graphql(&mut st, &rec.body, &user)
             .or_else(|| profile::handle_graphql(&st, &rec.body, &user))
             .or_else(|| files::handle_graphql(&mut st, &rec.body, &user))
+            .or_else(|| activity::handle_graphql(&st, &act, &rec.body))
             .or_else(|| handle_graphql(&mut st, &rec.body)),
         ("GET", ["orgs", org, "issue-types"]) => st.issue_types.get(*org).cloned().map(|v| (200, Value::Array(v))),
         ("GET", ["orgs", org, "teams"]) => completions::teams(org),

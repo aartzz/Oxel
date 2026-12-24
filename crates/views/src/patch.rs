@@ -10,7 +10,7 @@ use std::{
 use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
-use ui::{ActiveLook, Octicon, Palette, RichText, Scrollbar, TextBetween, color, keep_selection};
+use ui::{ActiveLook, Octicon, Palette, RichText, Scrollbar, TextBetween, color, keep_selection, octicon};
 
 use crate::bits::{diff_colors, gutter, hstack, icon_button, line_counts, shown_text, tag};
 
@@ -31,8 +31,29 @@ struct PatchFile {
 enum PatchRow {
     Head(usize),
     Line(usize, usize),
+    /// What was said about the line above.
+    Note(usize, usize),
     Message(usize),
     End(usize),
+    /// Below all files.
+    Foot,
+}
+
+/// Each row's texts get this many bits of the order in a selection, because comments have several.
+const PART: u64 = 16;
+
+/// A line as GitHub counts it for comments: 1 is the first one below the first `@@`.
+pub type Place = (String, u32);
+
+type DrawBelow = Rc<dyn Fn(Option<&Place>, u64, &mut Window, &mut App) -> AnyElement>;
+type AddAt = Rc<dyn Fn(Place, &mut Window, &mut App)>;
+
+/// Lets a page put comments below lines, and something below all files.
+pub struct Talk {
+    /// Draws what is below a line, or below everything for `None`. The number is its place in a selection.
+    pub draw: DrawBelow,
+    /// The "+" beside a line.
+    pub add: AddAt,
 }
 
 /// Callback invoked when the user clicks a filename in a diff header.
@@ -47,6 +68,8 @@ pub struct PatchList {
     working: usize,
     theme: &'static str,
     on_open_file: Option<OnOpenFile>,
+    talk: Option<Talk>,
+    noted: HashSet<Place>,
 }
 
 fn after_tabs(line: &str, at: usize) -> usize {
@@ -86,7 +109,24 @@ impl PatchList {
             working: 0,
             theme: "",
             on_open_file,
+            talk: None,
+            noted: HashSet::new(),
         }
+    }
+
+    pub fn set_talk(&mut self, talk: Talk) {
+        self.talk = Some(talk);
+    }
+
+    /// The lines that have something below them. Call it again when what is there changes.
+    pub fn set_noted(&mut self, noted: HashSet<Place>, cx: &mut Context<Self>) {
+        self.noted = noted;
+        self.arrange(cx);
+    }
+
+    fn place(&self, file: usize, row: usize) -> Option<Place> {
+        // The first row is the first `@@`, and all lines after it count, other `@@` too.
+        (row > 0).then(|| (self.files[file].info.filename.clone(), row as u32))
     }
 
     pub fn set_files(&mut self, files: Vec<PullFile>, cx: &mut Context<Self>) {
@@ -130,7 +170,12 @@ impl PatchList {
     fn file_at(&self, row: usize) -> Option<usize> {
         let end = row.min(self.rows.len().checked_sub(1)?);
         self.rows[..=end].last().map(|r| match r {
-            PatchRow::Head(f) | PatchRow::Line(f, _) | PatchRow::Message(f) | PatchRow::End(f) => *f,
+            PatchRow::Head(f)
+            | PatchRow::Line(f, _)
+            | PatchRow::Note(f, _)
+            | PatchRow::Message(f)
+            | PatchRow::End(f) => *f,
+            PatchRow::Foot => self.files.len().saturating_sub(1),
         })
     }
 
@@ -156,9 +201,15 @@ impl PatchList {
             } else {
                 for r in 0..file.diff.rows.len() {
                     rows.push(PatchRow::Line(f, r));
+                    if !self.noted.is_empty() && self.place(f, r).is_some_and(|at| self.noted.contains(&at)) {
+                        rows.push(PatchRow::Note(f, r));
+                    }
                 }
             }
             rows.push(PatchRow::End(f));
+        }
+        if self.talk.is_some() {
+            rows.push(PatchRow::Foot);
         }
         let same = self.rows.iter().zip(&rows).take_while(|(a, b)| a == b).count();
         let max = self.rows.len().min(rows.len()) - same;
@@ -302,7 +353,7 @@ impl PatchList {
             .child(line_counts(info.additions, info.deletions, p))
     }
 
-    fn row(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(index).copied() else { return div().into_any_element() };
         if let PatchRow::Line(f, _) = row {
             self.want_colors(f, cx);
@@ -331,8 +382,31 @@ impl PatchList {
                     _ => "",
                 };
                 let hunk = line.kind == RowKind::Hunk;
-                let order = index as u64;
+                let order = (index as u64) << PART;
+                let add = self.talk.as_ref().filter(|_| !hunk).zip(self.place(f, r)).map(|(talk, place)| {
+                    let add = talk.add.clone();
+                    div()
+                        .id("comment-here")
+                        .role(Role::Button)
+                        .aria_label("Comment on this line")
+                        .absolute()
+                        .left(px(-11.))
+                        .top_0()
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .bg(color(p.bg_accent_emphasis))
+                        .invisible()
+                        .group_hover("patch-line", |s| s.visible())
+                        .on_click(move |_, window, cx| add(place.clone(), window, cx))
+                        .child(octicon(Octicon::Plus, p.fg_on_emphasis))
+                });
                 sides(div().w_full())
+                    .relative()
+                    .group("patch-line")
                     .flex()
                     .bg(color(bg))
                     .font_family(look.code_font.clone())
@@ -349,7 +423,23 @@ impl PatchList {
                             .when(hunk, |d| d.text_color(color(p.diff_blob_hunk_line_fg)))
                             .child(self.code(f, r, order, cx)),
                     )
+                    .children(add)
                     .into_any_element()
+            }
+            PatchRow::Note(f, r) => {
+                let (Some(talk), Some(place)) = (&self.talk, self.place(f, r)) else { return div().into_any_element() };
+                let below = (talk.draw)(Some(&place), (index as u64) << PART, window, cx);
+                sides(div().w_full())
+                    .border_t_1()
+                    .border_b_1()
+                    .bg(color(p.bg_muted))
+                    .p(px(12.))
+                    .child(below)
+                    .into_any_element()
+            }
+            PatchRow::Foot => {
+                let Some(talk) = &self.talk else { return div().into_any_element() };
+                (talk.draw)(None, (index as u64) << PART, window, cx)
             }
             PatchRow::Message(f) => {
                 let info = &self.files[f].info;
@@ -405,7 +495,7 @@ impl Render for PatchList {
         let view = cx.entity();
         let between: TextBetween = Rc::new(move |from, to, cx| {
             let this = view.read(cx);
-            let rows = this.rows.get(from as usize + 1..to as usize).unwrap_or_default();
+            let rows = this.rows.get((from >> PART) as usize + 1..(to >> PART) as usize).unwrap_or_default();
             let line = |row: &PatchRow| match row {
                 PatchRow::Line(f, r) => Some(shown_text(&this.files[*f].diff, *r).into()),
                 _ => None,

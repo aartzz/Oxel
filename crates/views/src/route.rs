@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use sync::{code::encode_path, wants::encode};
+use sync::{activity::ActivityFilter, code::encode_path, wants::encode};
 use ui::Octicon;
 
 use crate::terms;
@@ -46,6 +46,17 @@ pub enum Route {
     Publish {
         path: PathBuf,
         repo: Option<String>,
+    },
+    /// What happened to a repository's branches.
+    Activity {
+        repo: String,
+        filter: ActivityFilter,
+    },
+    /// Where a repository was deployed.
+    Deployments {
+        repo: String,
+        /// The name of one environment.
+        environment: Option<String>,
     },
     /// Who forked a repository.
     Forks(String),
@@ -480,6 +491,14 @@ impl Route {
             Self::Import => format!("{at}/new/import"),
             Self::Forks(repo) => format!("{at}/{repo}/forks"),
             Self::Stargazers(repo) => format!("{at}/{repo}/stargazers"),
+            Self::Activity { repo, filter } => match filter.query() {
+                query if query.is_empty() => format!("{at}/{repo}/activity"),
+                query => format!("{at}/{repo}/activity?{query}"),
+            },
+            Self::Deployments { repo, environment: None } => format!("{at}/{repo}/deployments"),
+            Self::Deployments { repo, environment: Some(name) } => {
+                format!("{at}/{repo}/deployments/{}", encode(name).replace('+', "%20"))
+            }
             Self::Watchers(repo) => format!("{at}/{repo}/watchers"),
             Self::Repo(repo) => format!("{at}/{repo}"),
             Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
@@ -607,6 +626,7 @@ impl Route {
             }
             Self::Release { repo, .. } | Self::EditRelease { repo, .. } => (repo.clone(), Section::Code),
             Self::Stargazers(repo) | Self::Watchers(repo) => (repo.clone(), Section::Code),
+            Self::Activity { repo, .. } | Self::Deployments { repo, .. } => (repo.clone(), Section::Code),
             Self::Code { repo, .. }
             | Self::Lines { repo, .. }
             | Self::Blame { repo, .. }
@@ -847,6 +867,22 @@ impl Route {
                 Some(Self::AgentTask { repo: format!("{owner}/{repo}"), id: decode_name(id) })
             }
             [owner, repo, "generate"] => Some(Self::NewRepo { template: Some(format!("{owner}/{repo}")) }),
+            [owner, repo, "activity"] => Some(Self::Activity {
+                repo: format!("{owner}/{repo}"),
+                filter: ActivityFilter {
+                    branch: param("ref").map(|r| r.trim_start_matches("refs/heads/").into()).unwrap_or_default(),
+                    actor: param("actor").unwrap_or_default(),
+                    kind: param("activity_type").unwrap_or_default(),
+                    period: param("time_period").unwrap_or_default(),
+                },
+            }),
+            [owner, repo, "deployments", ref rest @ ..] => Some(Self::Deployments {
+                repo: format!("{owner}/{repo}"),
+                environment: match rest {
+                    [] | ["activity_log"] => param("environments_filter"),
+                    _ => Some(decode_name(&rest.join("/"))),
+                },
+            }),
             [owner, repo, "stargazers"] => Some(Self::Stargazers(format!("{owner}/{repo}"))),
             [owner, repo, "watchers"] => Some(Self::Watchers(format!("{owner}/{repo}"))),
             [owner, repo, "forks"] | [owner, repo, "network", "members"] => {
@@ -887,6 +923,8 @@ impl Route {
             Self::Issues(_) | Self::Issue { .. } | Self::NewIssue(_) => Octicon::IssueOpened,
             Self::Repo(_) | Self::NewRepo { .. } | Self::Import | Self::Publish { .. } => Octicon::Repo,
             Self::Forks(_) => Octicon::RepoForked,
+            Self::Activity { .. } => Octicon::Pulse,
+            Self::Deployments { .. } => Octicon::Rocket,
             Self::Stargazers(_) => Octicon::Star,
             Self::Watchers(_) => Octicon::Eye,
             Self::Code { .. } | Self::Lines { .. } => Octicon::Code,
@@ -944,6 +982,9 @@ impl Route {
                 format!("Publish {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
             }
             Self::Forks(repo) => format!("Forks · {}", short_repo(repo)),
+            Self::Activity { repo, .. } => format!("Activity · {}", short_repo(repo)),
+            Self::Deployments { repo, environment: None } => format!("Deployments · {}", short_repo(repo)),
+            Self::Deployments { repo, environment: Some(name) } => format!("{name} · {}", short_repo(repo)),
             Self::Stargazers(repo) => format!("Stargazers · {}", short_repo(repo)),
             Self::Watchers(repo) => format!("Watchers · {}", short_repo(repo)),
             Self::Repo(repo) => repo.clone(),
@@ -1039,6 +1080,18 @@ mod tests {
             Route::NewRepo { template: Some("acme/starter.kit".into()) },
             Route::Import,
             Route::Forks(repo()),
+            Route::Activity { repo: repo(), filter: Default::default() },
+            Route::Activity {
+                repo: repo(),
+                filter: ActivityFilter {
+                    branch: "feat/a b".into(),
+                    actor: "mona-dev".into(),
+                    kind: "force_push".into(),
+                    period: "week".into(),
+                },
+            },
+            Route::Deployments { repo: repo(), environment: None },
+            Route::Deployments { repo: repo(), environment: Some("Preview / web".into()) },
             Route::Stargazers(repo()),
             Route::Watchers(repo()),
             Route::Pulls("is:open label:\"good first\" ä".into()),
