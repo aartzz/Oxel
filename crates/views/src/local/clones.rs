@@ -2,11 +2,11 @@
 
 use std::{ops::Range, path::PathBuf};
 
-use git::{Progress, Repo};
+use git::{CloneOptions, Progress, Repo};
 use gpui_kit::{prelude::*, *};
 use ui::{
-    ActiveLook, Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Scrollbar, Spinner, color,
-    octicon,
+    ActiveLook, Button, ButtonVariants, Checkbox, Disableable, Input, InputEvent, InputState, Octicon, Scrollbar,
+    Spinner, color, octicon,
 };
 
 use crate::{
@@ -29,6 +29,10 @@ pub struct ClonesPage {
     filtered: Vec<CloneInfo>,
     scroll: UniformListScrollHandle,
     clone_open: bool,
+    no_history: bool,
+    no_contents: bool,
+    folders: Entity<InputState>,
+    pub(super) show_hidden: bool,
     url_input: Entity<InputState>,
     dir_input: Entity<InputState>,
     cloning: bool,
@@ -75,8 +79,24 @@ impl ClonesPage {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&h, |_, _, _: &SettingsChanged, cx| {
-            hub(cx).clone().update(cx, |hub, cx| hub.refresh_clones(cx));
+        let mut folders = h.read(cx).settings.git.folders.clone();
+        let mut hidden = h.read(cx).settings.git.hidden.clone();
+        cx.subscribe(&h, move |_, h, _: &SettingsChanged, cx| {
+            h.update(cx, |hub, cx| {
+                let git = &hub.settings.git;
+                if folders != git.folders {
+                    folders = git.folders.clone();
+                    hidden = git.hidden.clone();
+                    hub.refresh_clones(cx);
+                } else if hidden != git.hidden {
+                    let old = std::mem::replace(&mut hidden, git.hidden.clone());
+                    hub.clones.retain(|c| !hidden.iter().any(|p| std::path::Path::new(p) == c.path));
+                    for path in old.into_iter().filter(|p| !hidden.contains(p)) {
+                        hub.register_clone(path.into(), cx);
+                    }
+                    cx.emit(ClonesChanged);
+                }
+            });
         })
         .detach();
 
@@ -98,6 +118,11 @@ impl ClonesPage {
             filtered: vec![],
             scroll: UniformListScrollHandle::new(),
             clone_open,
+            no_history: false,
+            no_contents: false,
+            folders: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Only these folders, with commas between them")),
+            show_hidden: false,
             url_input,
             dir_input,
             cloning: false,
@@ -107,6 +132,12 @@ impl ClonesPage {
         };
         this.refilter(cx);
         this
+    }
+
+    pub(super) fn clone_error(&mut self, err: git::GitError, cx: &mut Context<Self>) {
+        let (summary, details) = describe_git_error(&err);
+        self.error = Some(CloneError { summary, details, show_details: false });
+        cx.notify();
     }
 
     fn refilter(&mut self, cx: &App) {
@@ -187,13 +218,26 @@ impl ClonesPage {
 
         let (tx, rx) = async_channel::bounded::<Progress>(32);
         let target_bg = target.clone();
+        let options = CloneOptions {
+            no_history: self.no_history,
+            no_contents: self.no_contents,
+            folders: self
+                .folders
+                .read(cx)
+                .value()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        };
         let work = cx.background_spawn(async move {
             if let Some(p) = target_bg.parent()
                 && let Err(e) = std::fs::create_dir_all(p)
             {
                 return Err(git::GitError::Io(e));
             }
-            Repo::clone(&url, &target_bg, &mut |p| {
+            Repo::clone_with(&url, &target_bg, &options, &mut |p| {
                 let _ = tx.try_send(p);
             })
             .map(|_| target_bg)
@@ -228,8 +272,7 @@ impl ClonesPage {
                         });
                     }
                     Err(err) => {
-                        let (summary, details) = describe_git_error(&err);
-                        this.error = Some(CloneError { summary, details, show_details: false });
+                        this.clone_error(err, cx);
                     }
                 }
                 cx.notify();
@@ -318,6 +361,11 @@ impl ClonesPage {
                         ))
                     }),
             )
+            .child(div().id(("clone-actions", ix)).on_click(|_, _, cx| cx.stop_propagation()).child(self.clone_menu(
+                ix,
+                info.path.clone(),
+                cx,
+            )))
             .into_any_element()
     }
 }
@@ -445,6 +493,26 @@ impl Render for ClonesPage {
                         .child(div().w(px(72.)).text_size(px(12.)).text_color(color(p.fg_muted)).child("Repository"))
                         .child(div().flex_1().child(Input::new(&self.url_input))),
                 )
+                .child(strong("Leave out"))
+                .child(
+                    Checkbox::new("no-history")
+                        .label("History (only the newest commit of each branch)")
+                        .checked(self.no_history)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.no_history = *on;
+                            cx.notify()
+                        })),
+                )
+                .child(
+                    Checkbox::new("no-contents")
+                        .label("Contents of files until something needs them")
+                        .checked(self.no_contents)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.no_contents = *on;
+                            cx.notify()
+                        })),
+                )
+                .child(Input::new(&self.folders))
                 .child(
                     hstack(8.)
                         .child(div().w(px(72.)).text_size(px(12.)).text_color(color(p.fg_muted)).child("Folder"))
@@ -565,6 +633,15 @@ impl Render for ClonesPage {
                                 cx.notify();
                             })),
                     ),
+            )
+            .child(
+                hstack(12.)
+                    .child(
+                        Button::new("init")
+                            .label("Make a repository of a folder…")
+                            .on_click(cx.listener(|this, _, window, cx| this.choose_repository(window, cx))),
+                    )
+                    .children(self.hidden_line(cx)),
             )
             .children(error_bar)
             .children(clone_panel)

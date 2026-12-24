@@ -46,6 +46,7 @@ pub const TEMPLATE: &str = "\
 # check = true
 # [git]
 # folders = []
+# hidden = [] # clones left out of the list
 # editor = \"\"
 # pull = \"merge\" # \"merge\", \"rebase\" or \"ff\"
 # fetch_every = 10 # minutes between two fetches of open clones, 0 for never
@@ -129,7 +130,7 @@ cfg_struct! {
     }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
-    #[derive(Eq)] Git { folders: Vec<String>, editor: String, pull: PullMode, fetch_every: u32 }
+    #[derive(Eq)] Git { folders: Vec<String>, hidden: Vec<String>, editor: String, pull: PullMode, fetch_every: u32 }
     #[derive(Eq)] Gh { enabled: bool, events: bool, path: String }
     #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String>, label: Vec<String>, checks: Vec<String> }
 }
@@ -141,7 +142,7 @@ defaults!(
     Reviews => Self { keep_drafts_local: false },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
     Updates => Self { check: true },
-    Git => Self { folders: vec![], editor: String::new(), pull: PullMode::Merge, fetch_every: 10 },
+    Git => Self { folders: vec![], hidden: vec![], editor: String::new(), pull: PullMode::Merge, fetch_every: 10 },
     Gh => Self { enabled: true, events: false, path: String::new() },
     When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![], label: vec![], checks: vec![] },
 );
@@ -323,6 +324,7 @@ impl Settings {
                 "updates" => walk!(c, "updates", item, sp, |c, k, v, sp|
                     "check" => c.bool(&mut s.updates.check, "updates.check", v, sp)),
                 "git" => walk!(c, "git", item, sp, |c, k, v, sp|
+                    "hidden" => c.list(&mut s.git.hidden, "git.hidden", v, sp),
                     "folders" => c.list(&mut s.git.folders, "git.folders", v, sp),
                     "editor" => c.set(&mut s.git.editor, v, sp, v.as_str().map(Into::into), "git.editor must be a string."),
                     "pull" => c.en(&mut s.git.pull, "git.pull", v, sp, "\"merge\", \"rebase\" or \"ff\"", PULLS),

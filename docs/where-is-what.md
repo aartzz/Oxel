@@ -238,6 +238,8 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
 - **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
   `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts.
 - **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push,
+  `away.rs` making, hiding and moving clones to the Trash, `clean.rs` untracked files and ignore rules.
+  `here.rs` the This Mac tab with identity, pull, hooks and ignored files, `extent.rs` history and folders.
   `background.rs` fetching open clones by itself (`git.fetch_every`).
   `remotes.rs` and `worktrees.rs` are lists beside the branches, `gone.rs` the banner that brings one back.
 - **`settings_page/`**: a file per section: `general.rs`, `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,

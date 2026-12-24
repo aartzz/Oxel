@@ -666,7 +666,7 @@ impl LocalPage {
                 }))
         });
 
-        hstack(6.)
+        let row = hstack(6.)
             .id(("chg-row", ix))
             .group(SharedString::from(format!("chg-g-{ix}")))
             .role(Role::ListItem)
@@ -706,8 +706,12 @@ impl LocalPage {
                             }),
                         )),
                 )
-            })
-            .into_any_element()
+            });
+        if entry.kind == Kind::Untracked {
+            self.ignore_menu(row, entry.path.clone(), cx)
+        } else {
+            row.into_any_element()
+        }
     }
 
     fn render_diff_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -929,6 +933,15 @@ impl LocalPage {
                 .border_color(color(p.border_muted))
                 .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Changes"))
                 .child(counter(grouped.unstaged.len(), p))
+                .when(grouped.unstaged.iter().any(|f| f.kind == Kind::Untracked), |d| {
+                    d.child(
+                        Button::new("clean")
+                            .xsmall()
+                            .label("Clean…")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_clean(window, cx))),
+                    )
+                })
                 .when(!grouped.unstaged.is_empty(), |d| {
                     d.child(Button::new("stage-all").xsmall().ghost().label("Stage all").disabled(busy).on_click(
                         cx.listener(|this, _, _, cx| {

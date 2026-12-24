@@ -91,6 +91,10 @@ pub struct Open {
     pub how: How,
 }
 
+/// A clone on this Mac is gone.
+#[derive(Debug, Clone)]
+pub struct CloneGone(pub PathBuf);
+
 /// A repository has another name or owner, or without `to` is gone.
 #[derive(Debug, Clone)]
 pub struct RepoMoved {
@@ -115,6 +119,7 @@ impl EventEmitter<SettingsChanged> for Hub {}
 impl EventEmitter<ClonesChanged> for Hub {}
 impl EventEmitter<Change> for Hub {}
 impl EventEmitter<Open> for Hub {}
+impl EventEmitter<CloneGone> for Hub {}
 impl EventEmitter<RepoMoved> for Hub {}
 impl EventEmitter<IssueMoved> for Hub {}
 
@@ -323,7 +328,7 @@ impl Hub {
         self.scan_clones = Some(cx.spawn(async move |this, cx| {
             let infos = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.clones = infos;
+                this.clones = infos.into_iter().filter(|info| !this.hidden(&info.path)).collect();
                 this.clones_scanning = false;
                 this.scan_clones = None;
                 cx.emit(ClonesChanged);
@@ -343,7 +348,14 @@ impl Hub {
         .detach();
     }
 
+    fn hidden(&self, path: &Path) -> bool {
+        self.settings.git.hidden.iter().any(|name| Path::new(name) == path)
+    }
+
     pub fn put_clone(&mut self, info: CloneInfo, cx: &mut Context<Self>) {
+        if self.hidden(&info.path) {
+            return;
+        }
         match self.clones.iter_mut().find(|c| c.path == info.path) {
             Some(known) if *known == info => return,
             Some(known) => *known = info,

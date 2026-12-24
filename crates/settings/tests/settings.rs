@@ -550,3 +550,11 @@ fn reviews_keep_drafts_local_is_parsed_validated_and_edited() {
     assert!(reloaded.reviews.keep_drafts_local);
     assert!(file.current().0.reviews.keep_drafts_local);
 }
+
+#[test]
+fn hidden_clones_are_separate_from_scan_folders() {
+    let (s, problems) = Settings::parse("[git]\nfolders = ['/code']\nhidden = ['/code/old']");
+    assert!(problems.is_empty());
+    assert_eq!(s.git.hidden, ["/code/old"]);
+    assert_eq!(s.git.folders, ["/code"]);
+}

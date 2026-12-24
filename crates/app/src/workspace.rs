@@ -19,15 +19,15 @@ use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, ActivityPage, AdvisoryDatabasePage, AdvisoryFormPage, AdvisoryPage, AgentsPage, AlertPage, AnyPage,
-    AppSettings, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, ClonesPage,
-    CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage, DeploymentsPage,
-    DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage,
-    HomePage, How, ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, MyAlertsPage,
-    NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage,
-    Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved,
-    RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SettingsChanged, SettingsPage,
-    SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage,
-    WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
+    AppSettings, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, CloneGone,
+    ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage,
+    DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm,
+    GistPage, GistsPage, HomePage, How, ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage,
+    MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open,
+    Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage,
+    RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SettingsChanged,
+    SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage,
+    ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -295,6 +295,10 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&hub, window, |this, _, moved: &RepoMoved, window, cx| this.repo_moved(moved, window, cx))
             .detach();
+        cx.subscribe_in(&hub, window, |this, _, clone: &CloneGone, window, cx| {
+            this.forget(|place| matches!(&place.route, Route::Local { path } if *path == clone.0), window, cx)
+        })
+        .detach();
         cx.subscribe_in(&hub, window, |this, _, moved: &IssueMoved, window, cx| this.issue_moved(moved, window, cx))
             .detach();
         cx.subscribe_in(&hub, window, |this, hub, _: &SettingsChanged, window, cx| {
@@ -876,6 +880,31 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What was about something that is gone goes from the tabs and from the way back.
+    fn forget(&mut self, gone: impl Fn(&Place) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.closed.retain(|place| !gone(place));
+        let here = self.tabs[self.active].id;
+        for tab in &mut self.tabs {
+            tab.back.retain(|visit| !gone(&visit.place));
+            tab.forward.retain(|visit| !gone(&visit.place));
+            if gone(&tab.place) {
+                tab.place.route = Route::Home;
+                (tab.page, tab._observe) = (None, None);
+            }
+        }
+        // One page that says "Home" is enough.
+        let mut index = 0;
+        self.tabs.retain(|tab| {
+            index += 1;
+            index == 1 || tab.id == here || tab.page.is_some() || tab.place.route != Route::Home
+        });
+        if gone(&self.first) {
+            self.first.route = Route::Home;
+        }
+        let active = self.tabs.iter().position(|tab| tab.id == here).unwrap_or(0);
+        self.show(active, window, cx);
+    }
+
     /// Tabs and the way back follow a repository to its new name. What was about one that is gone goes too.
     fn repo_moved(&mut self, moved: &RepoMoved, window: &mut Window, cx: &mut Context<Self>) {
         let hub = hub(cx).clone();
@@ -885,30 +914,10 @@ impl Workspace {
         let Some(to) = &moved.to else {
             let gone =
                 |place: &Place| place.route.section().is_some_and(|(repo, _)| repo.eq_ignore_ascii_case(&moved.from));
-            self.closed.retain(|place| !gone(place));
-            let here = self.tabs[self.active].id;
-            for tab in &mut self.tabs {
-                tab.back.retain(|visit| !gone(&visit.place));
-                tab.forward.retain(|visit| !gone(&visit.place));
-                if gone(&tab.place) {
-                    tab.place.route = Route::Home;
-                    (tab.page, tab._observe) = (None, None);
-                }
-            }
-            // One page that says "Home" is enough.
-            let mut index = 0;
-            self.tabs.retain(|tab| {
-                index += 1;
-                index == 1 || tab.id == here || tab.page.is_some() || tab.place.route != Route::Home
-            });
-            if gone(&self.first) {
-                self.first.route = Route::Home;
-            }
             if named {
                 hub.update(cx, |hub, cx| hub.set(&["tabs", "first"], "home", cx));
             }
-            let active = self.tabs.iter().position(|tab| tab.id == here).unwrap_or(0);
-            return self.show(active, window, cx);
+            return self.forget(gone, window, cx);
         };
         let follow = |place: &mut Place| match place.route.moved(&moved.from, to) {
             Some(route) => {
