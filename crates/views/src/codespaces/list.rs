@@ -110,6 +110,26 @@ impl CodespacesPage {
         }
     }
 
+    fn content(&self, page: Div, cx: &App) -> Div {
+        let account = self.account;
+        let engine = &hub(cx).read(cx).engine;
+        let state = engine.page_state(account, &codespaces::list().key());
+        let page = page.children(self.asked.iter().map(|one| create::unclear(account, one, cx)));
+        if self.groups.is_empty() {
+            let words = "You have no codespaces. The \"Code\" menu of a repository or a pull request makes one.";
+            let nothing = state_box(account, &state, words, Rc::new(move |cx| ask(account, 0, cx)), cx);
+            return page.child(nothing).children(self.secrets.clone());
+        }
+        let trouble = if engine.status(account).health == Health::Offline {
+            Some("You're offline. Showing what's saved.".into())
+        } else {
+            state.error
+        };
+        page.children(trouble)
+            .children(self.groups.iter().map(|(repo, spaces)| self.group(repo, spaces, cx)))
+            .children(self.secrets.clone())
+    }
+
     fn group(&self, repo: &str, rows: &[Codespace], cx: &App) -> Div {
         let p = cx.palette();
         let link = leads_to(div().id(SharedString::from(repo.to_owned())), self.account, Route::Repo(repo.into()))
@@ -169,6 +189,7 @@ impl CodespacesPage {
             );
         let work = c.unsaved();
         let mut details = hstack(12.)
+            .gap_y(px(4.))
             .flex_wrap()
             .children(c.machine.as_ref().map(|m| m.words()))
             .child(region(&c.location).to_owned())
@@ -215,36 +236,9 @@ impl Page for CodespacesPage {
 impl Render for CodespacesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let account = self.account;
-        let root = page_column(window)
-            .track_focus(&self.focus)
-            .h_full()
-            .flex()
-            .flex_col()
-            .py(px(24.))
-            .gap(px(16.))
-            .child(heading("Your codespaces"));
-        if denied(account, cx) {
-            return root.child(permission(account, cx));
-        }
-        let engine = &hub(cx).read(cx).engine;
-        let state = engine.page_state(account, &codespaces::list().key());
-        let unclear = self.asked.iter().map(|one| create::unclear(account, one, cx));
-        let root = root.children(unclear.collect::<Vec<_>>());
-        if self.groups.is_empty() {
-            let words = "You have no codespaces. The \"Code\" menu of a repository or a pull request makes one.";
-            let nothing = state_box(account, &state, words, Rc::new(move |cx| ask(account, 0, cx)), cx);
-            return root.child(nothing).children(self.secrets.clone());
-        }
-        let mut rows = vstack(16.).id("codespaces").flex_1().min_h_0().overflow_y_scroll();
-        if engine.status(account).health == Health::Offline {
-            rows = rows.child("You're offline. Showing what's saved.");
-        } else if let Some(error) = state.error {
-            rows = rows.child(error);
-        }
-        root.child(
-            rows.children(self.groups.iter().map(|(repo, spaces)| self.group(repo, spaces, cx)))
-                .children(self.secrets.clone()),
-        )
+        let page = page_column(window).flex().flex_col().py(px(24.)).gap(px(16.)).child(heading("Your codespaces"));
+        let page = if denied(account, cx) { page.child(permission(account, cx)) } else { self.content(page, cx) };
+        div().id("codespaces").track_focus(&self.focus).size_full().overflow_y_scroll().child(page)
     }
 }
 

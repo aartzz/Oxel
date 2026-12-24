@@ -12,7 +12,7 @@ use sync::{
     codespace_work::{Outcome, Work},
     codespaces::SCOPE,
 };
-use ui::{Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Selectable, WindowExt};
+use ui::{Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Radio, WindowExt};
 
 use crate::{
     Gap,
@@ -103,6 +103,38 @@ pub(super) fn minutes(count: u32) -> String {
         n if n > 60 && n % 60 == 0 => format!("{} hours", n / 60),
         n => format!("{n} minutes"),
     }
+}
+
+/// The machines to choose from. Each is its own line, and the chosen one is marked.
+pub(super) fn machine_list<V: 'static>(
+    prefix: &str,
+    all: &[Machine],
+    chosen: Option<&String>,
+    busy: bool,
+    pick: fn(&mut V, String),
+    cx: &Context<V>,
+) -> Div {
+    vstack(2.).children(all.iter().map(|machine| {
+        let (name, words) = (machine.name.clone(), machine.words());
+        let set = {
+            let view = cx.weak_entity();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    pick(this, name.clone());
+                    cx.notify();
+                });
+            }
+        };
+        let also = set.clone();
+        let id = SharedString::from(format!("{prefix}-{}", machine.name));
+        let radio = Radio::new(id.clone()).accessibility_label(words.clone()).disabled(busy);
+        hstack(8.)
+            .id(SharedString::from(format!("{id}-row")))
+            .py(px(4.))
+            .when(!busy, |row| row.cursor_pointer().on_click(move |_, _, cx| also(cx)))
+            .child(radio.checked(chosen == Some(&machine.name)).on_change(move |_, _, cx| set(cx)))
+            .child(words)
+    }))
 }
 
 /// What it costs to have a machine on, as GitHub counts it.
@@ -274,6 +306,10 @@ impl Act {
         self.name.as_ref().map(|name| name.read(cx).value().trim().to_string()).unwrap_or_default()
     }
 
+    fn choose(&mut self, machine: String) {
+        self.chosen = Some(machine);
+    }
+
     fn ready(&self, cx: &App) -> bool {
         matches!(self.step, Step::Ask | Step::Refused(_))
             && match self.task {
@@ -364,7 +400,10 @@ impl Act {
         let about = hstack(4.).flex_wrap().child(strong(self.one.title().to_string())).child("in");
         let about = about.child(strong(self.one.repository.full_name.clone()));
         match self.task {
-            Task::Start | Task::Open(_) => body.child(about).child(stays_on(&self.one)),
+            Task::Open(_) => {
+                body.child(about).child(format!("It's stopped, and opening it starts it. {}", stays_on(&self.one)))
+            }
+            Task::Start => body.child(about).child(stays_on(&self.one)),
             Task::Rename => {
                 let name = self.name.as_ref().map(|name| Input::new(name).aria_label("Name").disabled(busy));
                 body.child(vstack(6.).child(field_label("Name", true, cx)).children(name))
@@ -375,20 +414,9 @@ impl Act {
                     let waits = matches!(self.step, Step::Ask);
                     return body.children(waits.then_some("Asking GitHub which machines there are…"));
                 };
-                let rows = machines.iter().map(|machine| {
-                    let name = machine.name.clone();
-                    Button::new(SharedString::from(format!("machine-{name}")))
-                        .label(machine.words())
-                        .small()
-                        .selected(self.chosen.as_ref() == Some(&name))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.chosen = Some(name.clone());
-                            cx.notify();
-                        }))
-                });
+                let rows = machine_list("machine", machines, self.chosen.as_ref(), busy, Self::choose, cx);
                 let chosen = machines.iter().find(|machine| Some(&machine.name) == self.chosen.as_ref());
-                body.child(vstack(8.).items_start().children(rows))
+                body.child(rows)
                     .children(chosen.map(cost))
                     .child(small_note("A codespace that is on changes at its next start.", cx))
             }
@@ -454,7 +482,38 @@ impl Render for Act {
 
 #[cfg(test)]
 mod tests {
-    use super::{joined, minutes};
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::code::testing::{demo, until};
+
+    #[gpui_kit::test]
+    fn a_double_click_starts_once(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let github = demo(dir.path(), cx);
+        let one = Codespace { name: "quiet-moon".into(), ..Default::default() };
+        let mut act = None;
+        // Closing the dialog needs a root that knows of it.
+        let window = cx.add_window(|window, cx| {
+            let view = act.insert(cx.new(|cx| Act::new(1, one, Task::Start, window, cx))).clone();
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        let view = act.unwrap();
+        let starts = || github.requests().iter().filter(|r| r.method == "POST" && r.path.ends_with("/start")).count();
+        cx.run_until_parked();
+        assert_eq!(starts(), 0);
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    this.go(window, cx);
+                    this.go(window, cx);
+                });
+            })
+            .unwrap();
+        until(cx, "the start", |_| starts() > 0);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(starts(), 1);
+    }
 
     #[test]
     fn lists_and_times_read_like_a_sentence() {

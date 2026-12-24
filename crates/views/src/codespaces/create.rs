@@ -5,11 +5,10 @@ use github::codespaces::{Codespace, region};
 use gpui_kit::{prelude::*, *};
 use sync::codespace_work::{Asked, Choices, Making, NewCodespace, asked};
 use ui::{
-    Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, PopupMenuItem, Selectable,
-    WindowExt, time,
+    Button, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState, PopupMenuItem, WindowExt, time,
 };
 
-use super::work::{PERMISSION, WEB, close, cost, minutes, permission};
+use super::work::{PERMISSION, WEB, close, cost, machine_list, minutes, permission};
 use crate::{
     Gap, Route,
     bits::{hstack, strong, vstack},
@@ -62,6 +61,7 @@ pub fn new_codespace(account: u64, repo: String, pull: Option<u64>, branch: Stri
 /// What was asked for without a clear answer, with a way to say that it isn't there.
 pub(super) fn unclear(account: u64, one: &Asked, cx: &App) -> Div {
     let when = time::ago_unix(one.when as i64, time::now());
+    let when = if when == "now" { "just now".into() } else { when };
     let words = format!(
         "A codespace for {} was asked for {when}, and no clear answer came. If it was made, it runs and costs money. \
          Oxel won't ask for another one there until you have looked.",
@@ -161,6 +161,10 @@ impl Create {
         .detach();
     }
 
+    fn choose(&mut self, machine: String) {
+        self.machine = Some(machine);
+    }
+
     fn waits(&self, cx: &App) -> Option<Asked> {
         let all = asked(&hub(cx).read(cx).store, self.account);
         all.into_iter().find(|one| one.repo.eq_ignore_ascii_case(&self.repo))
@@ -238,20 +242,8 @@ impl Create {
 
     fn fields(&self, choices: &Choices, cx: &mut Context<Self>) -> Div {
         let busy = matches!(self.step, Step::Busy);
-        let machines = choices.machines.iter().map(|machine| {
-            let name = machine.name.clone();
-            Button::new(SharedString::from(format!("new-machine-{name}")))
-                .label(machine.words())
-                .small()
-                .selected(self.machine.as_ref() == Some(&name))
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.machine = Some(name.clone());
-                    cx.notify();
-                }))
-        });
-        let machine =
-            vstack(6.).child(field_label("Machine", true, cx)).child(vstack(8.).items_start().children(machines));
+        let machines = machine_list("new-machine", &choices.machines, self.machine.as_ref(), busy, Self::choose, cx);
+        let machine = vstack(6.).child(field_label("Machine", true, cx)).child(machines);
         let mut regions = vec![(None, "The nearest".to_string())];
         regions.extend(REGIONS.map(|name| (Some(name.to_string()), region(name).to_string())));
         let region = self.choice("new-region", &self.location, regions, |this, to| this.location = to, cx);
@@ -362,5 +354,54 @@ impl Render for Create {
             .disabled(!self.ready(cx))
             .on_click(cx.listener(|this, _, window, cx| this.go(window, cx)));
         body.children(why).child(buttons.child(close("Cancel").disabled(busy)).child(yes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::code::testing::{demo, until};
+
+    fn posts(github: &testkit::FakeGitHub) -> usize {
+        let is = |path: &str| path == "/repos/acme/rocket/codespaces";
+        github.requests().iter().filter(|r| r.method == "POST" && is(&r.path)).count()
+    }
+
+    fn opened(cx: &mut TestAppContext) -> WindowHandle<Create> {
+        let view = cx.add_window(|window, cx| Create::new(1, "acme/rocket".into(), None, "main".into(), window, cx));
+        until(cx, "the machines", |cx| view.update(cx, |this, _, cx| this.ready(cx)).unwrap());
+        view
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_makes_one(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let github = demo(dir.path(), cx);
+        let view = opened(cx);
+        view.update(cx, |this, window, cx| {
+            this.go(window, cx);
+            assert!(!this.ready(cx));
+            this.go(window, cx);
+        })
+        .unwrap();
+        until(cx, "the codespace", |cx| view.update(cx, |this, _, _| matches!(this.step, Step::Made(_))).unwrap());
+        // A click that comes after the answer.
+        view.update(cx, |this, window, cx| this.go(window, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(posts(&github), 1);
+    }
+
+    #[gpui_kit::test]
+    fn cancel_makes_none(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let github = demo(dir.path(), cx);
+        let view = opened(cx);
+        view.update(cx, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(posts(&github), 0);
+        assert!(cx.update(|cx| asked(&hub(cx).read(cx).store, 1).is_empty()));
     }
 }
