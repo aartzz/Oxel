@@ -1,4 +1,4 @@
-//! Reading discussions from the demo GitHub.
+//! Reading and changing discussions on the demo GitHub.
 
 use std::{
     sync::Arc,
@@ -13,10 +13,10 @@ use github::{
     vault::{MemoryVault, Vault},
 };
 use serde_json::Value;
-use store::Store;
+use store::{OutboxState, Store};
 use sync::{
-    Config, Engine, Priority, Want,
-    discussions::{Filter, Part, Sort, about, comments, discussion, list},
+    Action, Config, Created, Engine, Priority, Want,
+    discussions::{DiscussionChange, Filter, PENDING, Part, Sort, about, comments, discussion, list},
 };
 use testkit::FakeGitHub;
 
@@ -25,7 +25,7 @@ const REPO: &str = "acme/rocket";
 struct World {
     /// First, so it is dropped before the server it still asks things.
     engine: Engine,
-    _github: FakeGitHub,
+    github: FakeGitHub,
     store: Arc<Store>,
     _dir: tempfile::TempDir,
 }
@@ -45,7 +45,7 @@ impl World {
         config.web = github.url();
         config.api = github.url();
         let engine = Engine::start(store.clone(), vault, config);
-        Self { _github: github, store, engine, _dir: dir }
+        Self { github, store, engine, _dir: dir }
     }
 
     fn load(&self, want: Want) {
@@ -133,4 +133,218 @@ fn an_unknown_number_says_so() {
     let want = discussion(REPO, 4040);
     world.engine.want(1, want.clone(), Priority::Now, 0);
     until("an error", || world.engine.page_state(1, &want.key()).error.is_some());
+}
+
+/// What a reader sees of a discussion: neither times nor GitHub's HTML, which only come with its answer.
+fn seen(comment: &github::discussions::Comment) -> String {
+    let c = comment;
+    let author = c.author.as_ref().map(|a| a.login.as_str());
+    let reactions: Vec<_> = c
+        .reaction_groups
+        .iter()
+        .filter(|g| g.reactors.total_count > 0)
+        .map(|g| (&g.content, g.reactors.total_count, g.viewer_has_reacted))
+        .collect();
+    let replies: Vec<_> = c.replies.nodes.iter().flatten().map(seen).collect();
+    format!(
+        "{author:?} {:?} gone {} hidden {:?} answer {} votes {} {} {reactions:?} {replies:?}",
+        c.body,
+        c.deleted_at.is_some(),
+        c.is_minimized.then_some(&c.minimized_reason),
+        c.is_answer,
+        c.upvote_count,
+        c.viewer_has_upvoted,
+    )
+}
+
+impl World {
+    fn one(&self, number: u64) -> Discussion {
+        let page = self.store.page_as::<Value>(1, &discussion(REPO, number).key()).unwrap().unwrap();
+        Discussion::read(&page).unwrap()
+    }
+
+    fn seen(&self, number: u64) -> Vec<String> {
+        let d = self.one(number);
+        let labels: Vec<_> = d.labels.iter().map(|l| l.name.clone()).collect();
+        let mut all = vec![format!(
+            "{} {:?} {} closed {} {:?} locked {} votes {} {} {} answered {:?} {labels:?} {} comments",
+            d.title,
+            d.body,
+            d.category.slug,
+            d.closed,
+            d.state_reason.filter(|_| d.closed),
+            d.locked,
+            d.upvote_count,
+            d.viewer_has_upvoted,
+            d.viewer_subscription,
+            d.is_answered,
+            d.comments.total_count,
+        )];
+        all.extend(d.answer.iter().map(|a| format!("{} {}", a.id, a.is_answer)));
+        all.extend(d.poll.iter().flat_map(|p| {
+            p.options.iter().map(|o| {
+                format!("{} {} {} of {}", o.option, o.total_vote_count, o.viewer_has_voted, p.total_vote_count)
+            })
+        }));
+        all.extend(d.comments.nodes.iter().flatten().map(seen));
+        all
+    }
+
+    fn change(&self, number: u64, change: DiscussionChange) {
+        self.engine.create(1, Action::Discussion { repo: REPO.into(), number, change }).unwrap();
+    }
+
+    fn sent(&self) {
+        until("the change to be sent", || self.store.outbox(Some(1)).unwrap().is_empty());
+    }
+
+    /// The change shows before GitHub hears of it, and GitHub's own answer says the same afterwards.
+    #[track_caller]
+    fn agrees(&self, number: u64, change: DiscussionChange) {
+        self.load(discussion(REPO, number));
+        let before = self.seen(number);
+        let held = self.github.hold();
+        let what = format!("{change:?}");
+        self.change(number, change);
+        let shown = self.seen(number);
+        assert_ne!(before, shown, "{what} shows at once");
+        drop(held);
+        self.sent();
+        assert_eq!(shown, self.seen(number), "{what} looks the same on GitHub");
+    }
+}
+
+#[test]
+fn changes_show_at_once_and_agree_with_github() {
+    use DiscussionChange::*;
+    let world = World::new();
+    world.load(about(REPO));
+    let id = |s: &str| s.to_string();
+    let label = |name: &str| serde_json::json!({ "id": format!("L_{name}"), "name": name, "color": "ededed" });
+
+    world.agrees(82, Comment { discussion: id("D_82"), reply_to: None, body: id("Thanks!") });
+    world.agrees(82, Comment { discussion: id("D_82"), reply_to: Some(id("DC_82_1")), body: id("1.4") });
+    world.agrees(82, ChangeComment { comment: id("DC_82_3"), body: id("That fixed it.") });
+    world.agrees(82, DeleteComment { comment: id("DC_82_4") });
+    world.agrees(82, Upvote { on: id("DC_82_3"), up: true });
+    world.agrees(82, Upvote { on: id("DC_82_3"), up: false });
+    world.agrees(82, React { on: id("DC_82_2"), content: id("ROCKET"), add: true });
+    world.agrees(82, React { on: id("DC_82_2"), content: id("ROCKET"), add: false });
+    world.agrees(82, Hide { comment: id("DC_82_1"), reason: Some(id("OUTDATED")) });
+    world.agrees(82, Hide { comment: id("DC_82_1"), reason: None });
+    world.agrees(82, Answer { comment: id("DC_82_2"), on: false });
+    world.agrees(82, Answer { comment: id("DC_82_1"), on: true });
+    // One with a reply stays as a gap, one without goes.
+    world.agrees(82, DeleteComment { comment: id("DC_82_2") });
+    world.agrees(92, Answer { comment: id("DC_92_1"), on: true });
+    world.agrees(92, DeleteComment { comment: id("DC_92_1") });
+
+    let option = world_option(&world);
+    world.agrees(83, Vote { option });
+    assert!(!world.one(83).poll.unwrap().viewer_can_vote);
+
+    world.agrees(91, Upvote { on: id("D_91"), up: false });
+    let edit = |title: Option<&str>, body: Option<&str>, category: Option<&str>| Edit {
+        discussion: id("D_91"),
+        title: title.map(id),
+        body: body.map(id),
+        category: category.map(id),
+    };
+    world.agrees(91, edit(Some("Ideas for 1.5"), Some("One for each"), None));
+    world.agrees(91, edit(None, None, Some("DIC_general")));
+    world.agrees(91, Close { discussion: id("D_91"), reason: id("OUTDATED") });
+    world.agrees(91, Reopen { discussion: id("D_91") });
+    world.agrees(91, Lock { discussion: id("D_91"), on: true });
+    world.agrees(91, Lock { discussion: id("D_91"), on: false });
+    world.agrees(91, Subscribe { discussion: id("D_91"), state: id("IGNORED") });
+    let added = vec![id("L_bug")];
+    world.agrees(
+        91,
+        Labels { discussion: id("D_91"), labels: vec![label("bug")], added: added.clone(), removed: vec![] },
+    );
+    world.agrees(91, Labels { discussion: id("D_91"), labels: vec![], added: vec![], removed: added });
+}
+
+fn world_option(world: &World) -> String {
+    world.load(discussion(REPO, 83));
+    world.one(83).poll.unwrap().options.iter().nth(1).unwrap().id.clone()
+}
+
+#[test]
+fn a_comment_joins_the_end_of_a_long_discussion() {
+    let world = World::new();
+    world.load(discussion(REPO, 86));
+    world.load(comments(REPO, 86, &Part::Last));
+    let last = || {
+        let page = world.store.page_as::<Value>(1, &comments(REPO, 86, &Part::Last).key()).unwrap().unwrap();
+        Comments::read(&page).unwrap()
+    };
+    let held = world.github.hold();
+    let body = "Mine was yesterday.".to_string();
+    world.change(86, DiscussionChange::Comment { discussion: "D_86".into(), reply_to: None, body: body.clone() });
+    assert!(last().nodes.last().unwrap().as_ref().unwrap().id.starts_with(PENDING));
+    assert_eq!((last().total_count, world.one(86).comments.total_count), (121, 121));
+    // The first part doesn't reach the end.
+    assert!(world.one(86).comments.nodes.iter().flatten().all(|c| c.body != body));
+    drop(held);
+    world.sent();
+    let newest = last().nodes.last().unwrap().clone().unwrap();
+    assert_eq!((newest.id.as_str(), newest.body, last().total_count), ("DC_86_121", body, 121));
+}
+
+#[test]
+fn an_upvote_reaches_every_list() {
+    let world = World::new();
+    let newest = Filter { sort: Sort::Newest, ..Default::default() };
+    let votes = |filter: &Filter| {
+        let page = world.store.page_as::<Value>(1, &list(REPO, filter, None).key()).unwrap().unwrap();
+        List::read(&page).unwrap().rows.into_iter().find(|r| r.number == 86).unwrap().upvote_count
+    };
+    for filter in [&Filter::default(), &newest] {
+        world.load(list(REPO, filter, None));
+    }
+    let old = votes(&newest);
+    let held = world.github.hold();
+    world.change(86, DiscussionChange::Upvote { on: "D_86".into(), up: true });
+    assert_eq!((votes(&newest), votes(&Filter::default())), (old + 1, old + 1));
+    drop(held);
+    world.sent();
+    assert_eq!((votes(&newest), votes(&Filter::default())), (old + 1, old + 1));
+}
+
+#[test]
+fn a_new_discussion_tells_its_number_and_a_deleted_one_leaves_the_list() {
+    let world = World::new();
+    let numbers = || {
+        let page = world.store.page_as::<Value>(1, &list(REPO, &Filter::default(), None).key()).unwrap().unwrap();
+        List::read(&page).unwrap().rows.iter().map(|r| r.number).collect::<Vec<_>>()
+    };
+    world.load(list(REPO, &Filter::default(), None));
+    let change = DiscussionChange::New {
+        repository: "R_rocket".into(),
+        category: "DIC_ideas".into(),
+        title: "A quieter pump".into(),
+        body: "It wakes the cat.".into(),
+    };
+    let id = world.engine.create(1, Action::Discussion { repo: REPO.into(), number: 0, change }).unwrap();
+    world.sent();
+    let made = world.store.setting::<Created>(&format!("created:{id}")).unwrap().unwrap();
+    assert_eq!((made.number, numbers()[0]), (93, 93));
+
+    let held = world.github.hold();
+    world.change(93, DiscussionChange::Delete { discussion: "D_93".into() });
+    assert!(!numbers().contains(&93));
+    drop(held);
+    world.sent();
+    assert!(!numbers().contains(&93));
+}
+
+#[test]
+fn a_refused_comment_is_taken_back() {
+    let world = World::new();
+    world.load(discussion(REPO, 90));
+    let before = world.seen(90);
+    world.change(90, DiscussionChange::Comment { discussion: "D_90".into(), reply_to: None, body: "fail422".into() });
+    until("a refusal", || world.store.outbox(Some(1)).unwrap().iter().any(|e| e.state == OutboxState::Failed));
+    until("GitHub's state", || world.seen(90) == before);
 }

@@ -220,8 +220,21 @@ pub(crate) fn build() -> DemoDiscussions {
             vec![comment("DC_90_1", "mona-dev", "A dim one for the control room.", 151, vec![])],
         ),
         discussion(91, "ideas", "mona-dev", "Ideas for the next release", "- Faster start\n- Smaller logs", vec![]),
-        discussion(92, "q-a", "ada", "What does error 0x1F mean?", "It shows up right after ignition.", vec![]),
+        discussion(
+            92,
+            "q-a",
+            "ada",
+            "What does error 0x1F mean?",
+            "It shows up right after ignition.",
+            vec![comment("DC_92_1", "linus-k", "A lost connection to the igniter. Check the plug.", 154, vec![])],
+        ),
     ];
+    let mut all = all;
+    for d in &mut all {
+        if d["category"]["isAnswerable"] == true && d["isAnswered"] == false {
+            set_answer_flags(d, None);
+        }
+    }
     DemoDiscussions { all }
 }
 
@@ -291,8 +304,466 @@ fn sorted(mut rows: Vec<Value>, by: &str) -> Vec<Value> {
     rows
 }
 
-pub(crate) fn handle_graphql(st: &DemoState, query: &str, vars: &Value) -> Option<Value> {
-    let name = query.trim_start().strip_prefix("query ")?.split('(').next()?;
+fn is_ours(id: &str) -> bool {
+    id.starts_with("D_") || id.starts_with("DC_") || id.starts_with("PO_")
+}
+
+fn error(name: &str, kind: &str, message: impl Into<String>) -> Value {
+    json!({
+        "data": { name: Value::Null },
+        "errors": [{ "type": kind, "path": [name], "message": message.into() }],
+    })
+}
+
+fn not_found(name: &str, id: &str) -> Value {
+    error(name, "NOT_FOUND", format!("Could not resolve to a node with the global id of '{id}'"))
+}
+
+fn bad_body(input: &Value) -> bool {
+    input["body"].as_str().is_some_and(|b| b.contains("fail422"))
+}
+
+fn set_flag(flag: &mut Value, count: &mut Value, on: bool) {
+    if flag.as_bool() == Some(on) {
+        return;
+    }
+    *flag = json!(on);
+    let n = count.as_u64().unwrap_or(0);
+    *count = json!(if on { n + 1 } else { n.saturating_sub(1) });
+}
+
+fn set_answer_flags(d: &mut Value, answer_id: Option<&str>) {
+    let answerable = d["category"]["isAnswerable"] == true;
+    if let Some(nodes) = d["comments"]["nodes"].as_array_mut() {
+        for c in nodes {
+            let is_this = answer_id.is_some_and(|id| c["id"] == id);
+            c["isAnswer"] = json!(is_this);
+            c["viewerCanMarkAsAnswer"] = json!(answerable && answer_id.is_none() && c["deletedAt"].is_null());
+            c["viewerCanUnmarkAsAnswer"] = json!(is_this);
+        }
+    }
+}
+
+fn clear_answer(d: &mut Value) {
+    let answerable = d["category"]["isAnswerable"] == true;
+    d["isAnswered"] = if answerable { json!(false) } else { Value::Null };
+    d["answer"] = Value::Null;
+    d["answerChosenAt"] = Value::Null;
+    d["answerChosenBy"] = Value::Null;
+    set_answer_flags(d, None);
+}
+
+/// Keep `discussion["answer"]` identical to its top-level comment.
+fn sync_answer(d: &mut Value) {
+    let Some(ans_id) = d["answer"]["id"].as_str().map(str::to_string) else { return };
+    let found = d["comments"]["nodes"].as_array().and_then(|all| all.iter().find(|c| c["id"] == ans_id)).cloned();
+    d["answer"] = found.unwrap_or(Value::Null);
+}
+
+fn find_subject<'a>(all: &'a mut [Value], id: &str) -> Option<&'a mut Value> {
+    for d in all {
+        if d["id"] == id {
+            return Some(d);
+        }
+        if let Some(comments) = d["comments"]["nodes"].as_array_mut() {
+            for c in comments {
+                if c["id"] == id {
+                    return Some(c);
+                }
+                if let Some(replies) = c["replies"]["nodes"].as_array_mut()
+                    && let Some(r) = replies.iter_mut().find(|r| r["id"] == id)
+                {
+                    return Some(r);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn category_slug(id: &str) -> Option<&str> {
+    id.strip_prefix("DIC_").filter(|slug| CATEGORIES.iter().any(|c| c.0 == *slug))
+}
+
+fn next_comment_id(d: &Value) -> String {
+    let number = d["number"].as_u64().unwrap_or(0);
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("DC_{number}_{n}");
+        let used = d["comments"]["nodes"].as_array().is_some_and(|cs| {
+            cs.iter().any(|c| {
+                c["id"] == candidate
+                    || c["replies"]["nodes"].as_array().is_some_and(|rs| rs.iter().any(|r| r["id"] == candidate))
+            })
+        });
+        if !used {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn handle_mutation(st: &mut DemoState, query: &str, vars: &Value) -> Option<Value> {
+    let name = query.split_once('{')?.1.split_once('(')?.0.trim();
+    let input = &vars["input"];
+    match name {
+        "createDiscussion" => {
+            if bad_body(input) {
+                return Some(error(name, "UNPROCESSABLE", "Body is invalid"));
+            }
+            let cid = input["categoryId"].as_str()?;
+            let Some(slug) = category_slug(cid) else {
+                return Some(not_found(name, cid));
+            };
+            let number = st.discussions.all.iter().filter_map(|d| d["number"].as_u64()).max().unwrap_or(0) + 1;
+            let now = super::now_iso();
+            let title = input["title"].as_str().unwrap_or_default();
+            let body = input["body"].as_str().unwrap_or_default();
+            let mut d = discussion(number, slug, "mona-dev", title, body, vec![]);
+            (d["createdAt"], d["updatedAt"]) = (json!(now), json!(now));
+            (d["upvoteCount"], d["viewerHasUpvoted"], d["reactionGroups"]) = (json!(0), json!(false), reactions(0));
+            st.discussions.all.push(d);
+            return Some(json!({ "data": { "createDiscussion": { "discussion": { "number": number } } } }));
+        }
+        "updateDiscussion" => {
+            let id = input["discussionId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            if bad_body(input) {
+                return Some(error(name, "UNPROCESSABLE", "Body is invalid"));
+            }
+            let slug = match input["categoryId"].as_str() {
+                Some(cid) => match category_slug(cid) {
+                    Some(s) => Some(s),
+                    None => return Some(not_found(name, cid)),
+                },
+                None => None,
+            };
+            let Some(d) = st.discussions.all.iter_mut().find(|d| d["id"] == id) else {
+                return Some(not_found(name, id));
+            };
+            let now = super::now_iso();
+            if let Some(title) = input["title"].as_str() {
+                d["title"] = json!(title);
+            }
+            if let Some(body) = input["body"].as_str() {
+                d["body"] = json!(body);
+                d["bodyHTML"] = json!(markdown(body));
+            }
+            d["lastEditedAt"] = json!(now);
+            d["updatedAt"] = json!(now);
+            if let Some(slug) = slug {
+                d["category"] = category(slug);
+                clear_answer(d);
+            }
+        }
+        "deleteDiscussion" => {
+            let id = input["id"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let Some(pos) = st.discussions.all.iter().position(|d| d["id"] == id) else {
+                return Some(not_found(name, id));
+            };
+            st.discussions.all.remove(pos);
+        }
+        "closeDiscussion" | "reopenDiscussion" => {
+            let id = input["discussionId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let Some(d) = st.discussions.all.iter_mut().find(|d| d["id"] == id) else {
+                return Some(not_found(name, id));
+            };
+            let now = super::now_iso();
+            if name == "closeDiscussion" {
+                let reason = input["reason"].as_str().unwrap_or("RESOLVED");
+                (d["closed"], d["stateReason"], d["closedAt"]) = (json!(true), json!(reason), json!(now));
+            } else {
+                (d["closed"], d["stateReason"], d["closedAt"]) = (json!(false), Value::Null, Value::Null);
+            }
+            d["updatedAt"] = json!(now);
+        }
+        "addDiscussionComment" => {
+            let id = input["discussionId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            if bad_body(input) {
+                return Some(error(name, "UNPROCESSABLE", "Body is invalid"));
+            }
+            let db_id = st.next_id();
+            let Some(d) = st.discussions.all.iter_mut().find(|d| d["id"] == id) else {
+                return Some(not_found(name, id));
+            };
+            let now = super::now_iso();
+            let cid = next_comment_id(d);
+            let body = input["body"].as_str().unwrap_or_default();
+            let mut c = comment(&cid, "mona-dev", body, 0, vec![]);
+            (c["databaseId"], c["createdAt"]) = (json!(db_id), json!(now));
+            if let Some(reply_to) = input["replyToId"].as_str() {
+                let Some(parent) =
+                    d["comments"]["nodes"].as_array_mut().and_then(|all| all.iter_mut().find(|c| c["id"] == reply_to))
+                else {
+                    return Some(not_found(name, reply_to));
+                };
+                c["replyTo"] = json!({ "id": reply_to });
+                if let Some(nodes) = parent["replies"]["nodes"].as_array_mut() {
+                    nodes.push(c);
+                    parent["replies"]["totalCount"] = json!(nodes.len());
+                }
+            } else {
+                c["viewerCanMarkAsAnswer"] = json!(d["category"]["isAnswerable"] == true && d["isAnswered"] != true);
+                if let Some(nodes) = d["comments"]["nodes"].as_array_mut() {
+                    nodes.push(c);
+                    d["comments"]["totalCount"] = json!(nodes.len());
+                }
+            }
+            d["updatedAt"] = json!(now);
+        }
+        "updateDiscussionComment" => {
+            let id = input["commentId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            if bad_body(input) {
+                return Some(error(name, "UNPROCESSABLE", "Body is invalid"));
+            }
+            let Some(c) = find_subject(&mut st.discussions.all, id) else {
+                return Some(not_found(name, id));
+            };
+            let body = input["body"].as_str().unwrap_or_default();
+            (c["body"], c["bodyHTML"], c["lastEditedAt"]) =
+                (json!(body), json!(markdown(body)), json!(super::now_iso()));
+        }
+        "deleteDiscussionComment" => {
+            let id = input["id"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let mut found = false;
+            for d in &mut st.discussions.all {
+                if let Some(nodes) = d["comments"]["nodes"].as_array_mut() {
+                    if let Some(pos) = nodes.iter().position(|c| c["id"] == id) {
+                        found = true;
+                        let has_replies = nodes[pos]["replies"]["nodes"].as_array().is_some_and(|r| !r.is_empty());
+                        if has_replies {
+                            let c = &mut nodes[pos];
+                            (c["deletedAt"], c["author"], c["body"], c["bodyHTML"]) =
+                                (json!(super::now_iso()), Value::Null, json!(""), json!(""));
+                        } else {
+                            nodes.remove(pos);
+                            d["comments"]["totalCount"] = json!(nodes.len());
+                            if d["answer"]["id"] == id {
+                                clear_answer(d);
+                            }
+                        }
+                        break;
+                    }
+                    for c in nodes {
+                        if let Some(replies) = c["replies"]["nodes"].as_array_mut()
+                            && let Some(pos) = replies.iter().position(|r| r["id"] == id)
+                        {
+                            replies.remove(pos);
+                            c["replies"]["totalCount"] = json!(replies.len());
+                            found = true;
+                            break;
+                        }
+                    }
+                    if found {
+                        break;
+                    }
+                }
+            }
+            if !found {
+                return Some(not_found(name, id));
+            }
+        }
+        "markDiscussionCommentAsAnswer" | "unmarkDiscussionCommentAsAnswer" => {
+            let id = input["id"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let Some(d) = st
+                .discussions
+                .all
+                .iter_mut()
+                .find(|d| d["comments"]["nodes"].as_array().is_some_and(|all| all.iter().any(|c| c["id"] == id)))
+            else {
+                return Some(not_found(name, id));
+            };
+            if name == "markDiscussionCommentAsAnswer" {
+                set_answer_flags(d, Some(id));
+                d["isAnswered"] = json!(true);
+                d["answerChosenAt"] = json!(super::now_iso());
+                d["answerChosenBy"] = person("mona-dev");
+                d["answer"] = d["comments"]["nodes"]
+                    .as_array()
+                    .and_then(|all| all.iter().find(|c| c["id"] == id))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+            } else {
+                clear_answer(d);
+            }
+        }
+        "addDiscussionPollVote" => {
+            let id = input["pollOptionId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let Some(d) = st.discussions.all.iter_mut().find(|d| {
+                d["poll"]["options"]["nodes"].as_array().is_some_and(|all| all.iter().any(|o| o["id"] == id))
+            }) else {
+                return Some(not_found(name, id));
+            };
+            if d["poll"]["viewerHasVoted"] == true {
+                return Some(error(name, "UNPROCESSABLE", "You have already voted in this poll."));
+            }
+            if let Some(opt) =
+                d["poll"]["options"]["nodes"].as_array_mut().and_then(|all| all.iter_mut().find(|o| o["id"] == id))
+            {
+                opt["totalVoteCount"] = json!(opt["totalVoteCount"].as_u64().unwrap_or(0) + 1);
+                opt["viewerHasVoted"] = json!(true);
+            }
+            d["poll"]["totalVoteCount"] = json!(d["poll"]["totalVoteCount"].as_u64().unwrap_or(0) + 1);
+            d["poll"]["viewerHasVoted"] = json!(true);
+            d["poll"]["viewerCanVote"] = json!(false);
+        }
+        "addUpvote" | "removeUpvote" => {
+            let id = input["subjectId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let Some(s) = find_subject(&mut st.discussions.all, id) else {
+                return Some(not_found(name, id));
+            };
+            let mut flag = s["viewerHasUpvoted"].take();
+            let mut count = s["upvoteCount"].take();
+            set_flag(&mut flag, &mut count, name == "addUpvote");
+            (s["viewerHasUpvoted"], s["upvoteCount"]) = (flag, count);
+        }
+        "addReaction" | "removeReaction" => {
+            let id = input["subjectId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let Some(s) = find_subject(&mut st.discussions.all, id) else {
+                return Some(not_found(name, id));
+            };
+            let content = input["content"].as_str().unwrap_or_default();
+            if let Some(groups) = s["reactionGroups"].as_array_mut() {
+                let pos = groups.iter().position(|g| g["content"] == content).unwrap_or_else(|| {
+                    groups.push(json!({
+                        "content": content, "viewerHasReacted": false, "reactors": { "totalCount": 0 },
+                    }));
+                    groups.len() - 1
+                });
+                let g = &mut groups[pos];
+                let mut flag = g["viewerHasReacted"].take();
+                let mut count = g["reactors"]["totalCount"].take();
+                set_flag(&mut flag, &mut count, name == "addReaction");
+                (g["viewerHasReacted"], g["reactors"]["totalCount"]) = (flag, count);
+            }
+        }
+        "lockLockable" | "unlockLockable" => {
+            let id = input["lockableId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let Some(d) = st.discussions.all.iter_mut().find(|d| d["id"] == id) else {
+                return Some(not_found(name, id));
+            };
+            let lock = name == "lockLockable";
+            d["locked"] = json!(lock);
+            d["activeLockReason"] =
+                if lock { input.get("lockReason").cloned().unwrap_or(Value::Null) } else { Value::Null };
+        }
+        "minimizeComment" | "unminimizeComment" => {
+            let id = input["subjectId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let Some(c) = find_subject(&mut st.discussions.all, id) else {
+                return Some(not_found(name, id));
+            };
+            let min = name == "minimizeComment";
+            c["isMinimized"] = json!(min);
+            c["minimizedReason"] = if min {
+                input["classifier"].as_str().map(|s| json!(s.to_ascii_lowercase())).unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+        }
+        "addLabelsToLabelable" | "removeLabelsFromLabelable" => {
+            let id = input["labelableId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let ids: Vec<&str> =
+                input["labelIds"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            let Some(d) = st.discussions.all.iter_mut().find(|d| d["id"] == id) else {
+                return Some(not_found(name, id));
+            };
+            if let Some(nodes) = d["labels"]["nodes"].as_array_mut() {
+                if name == "addLabelsToLabelable" {
+                    let repo_labels = st.labels.get(REPO);
+                    for lid in ids {
+                        if nodes.iter().any(|n| n["id"] == lid) {
+                            continue;
+                        }
+                        let obj = repo_labels
+                            .and_then(|all| {
+                                all.iter().find(|l| {
+                                    l["node_id"].as_str() == Some(lid) || lid.strip_prefix("L_") == l["name"].as_str()
+                                })
+                            })
+                            .map_or_else(
+                                || {
+                                    json!({
+                                        "id": lid, "name": lid.strip_prefix("L_").unwrap_or(lid),
+                                        "color": "ededed", "description": null,
+                                    })
+                                },
+                                |l| {
+                                    json!({
+                                        "id": lid, "name": l["name"], "color": l["color"], "description": l["description"],
+                                    })
+                                },
+                            );
+                        nodes.push(obj);
+                    }
+                } else {
+                    nodes.retain(|n| !ids.iter().any(|lid| n["id"] == *lid));
+                }
+            }
+        }
+        "updateSubscription" => {
+            let id = input["subscribableId"].as_str()?;
+            if !is_ours(id) {
+                return None;
+            }
+            let Some(d) = st.discussions.all.iter_mut().find(|d| d["id"] == id) else {
+                return Some(not_found(name, id));
+            };
+            if let Some(state) = input["state"].as_str() {
+                d["viewerSubscription"] = json!(state);
+            }
+        }
+        _ => return None,
+    }
+    for d in &mut st.discussions.all {
+        sync_answer(d);
+    }
+    Some(json!({ "data": { name: { "clientMutationId": null } } }))
+}
+
+pub(crate) fn handle_graphql(st: &mut DemoState, query: &str, vars: &Value) -> Option<Value> {
+    let trimmed = query.trim_start();
+    if trimmed.starts_with("mutation") {
+        return handle_mutation(st, trimmed, vars);
+    }
+    let name = trimmed.strip_prefix("query ")?.split('(').next()?;
     let all = &st.discussions.all;
     let here = format!("{}/{}", vars["owner"].as_str().unwrap_or_default(), vars["name"].as_str().unwrap_or_default());
     let here = here == REPO;

@@ -26,6 +26,7 @@ use crate::{
     branches::{self, BranchChange},
     commit::Commit,
     commit_talk::CommitTalk,
+    discussions::DiscussionChange,
     editing,
     gists::GistChange,
     patch::Pages,
@@ -148,6 +149,12 @@ pub enum Action {
         repo: String,
         sha: String,
         change: CommitTalk,
+    },
+    /// Something in a repository's discussions.
+    Discussion {
+        repo: String,
+        number: u64,
+        change: DiscussionChange,
     },
     /// Changes files on a branch, without a clone.
     Commit(Box<Commit>),
@@ -864,6 +871,7 @@ impl Action {
             Self::Branch { repo, base, change } => change.apply(pages, repo, base),
             Self::About { repo, change } => change.apply(pages, repo),
             Self::CommitTalk { repo, sha, change } => change.apply(pages, repo, sha),
+            Self::Discussion { repo, number, change } => change.apply(pages, repo, *number),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
@@ -916,6 +924,7 @@ impl Action {
             | Self::Branch { .. }
             | Self::About { .. }
             | Self::CommitTalk { .. }
+            | Self::Discussion { .. }
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
@@ -951,6 +960,7 @@ impl Action {
             Self::Branch { repo, change, .. } => change.send(repo, client).map(|()| None),
             Self::About { repo, change } => change.send(repo, client).map(|()| None),
             Self::CommitTalk { repo, sha, change } => change.send(client, repo, sha).map(|()| None),
+            Self::Discussion { repo, change, .. } => change.send(client, repo),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
@@ -1075,6 +1085,7 @@ impl Action {
                 lists.sort_by_key(|l| std::cmp::Reverse(l.page.fetched_at));
                 lists.into_iter().take(3).map(|l| Want::One(l.key)).collect()
             }
+            Self::Discussion { repo, number, change } => change.touches(account, store, repo, *number),
             _ => self.touches(),
         }
     }
@@ -1096,6 +1107,7 @@ impl Action {
             | Self::CreateIssue { body, .. }
             | Self::CreatePull { body, .. } => body,
             Self::Edit { edit: Edit::Reply { body, .. }, .. } => body,
+            Self::Discussion { change, .. } => change.text().unwrap_or_default(),
             Self::Edit { edit: Edit::Review { body, comments, .. }, .. } => {
                 let all = std::iter::once(body).chain(comments.iter().map(|c| &c.body));
                 return all.flat_map(|text| attachments(text)).collect();
@@ -1132,6 +1144,9 @@ impl Action {
         if let Self::CommitTalk { change, .. } = self {
             return change.repeatable();
         }
+        if let Self::Discussion { change, .. } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1165,6 +1180,9 @@ impl Action {
             return change.fine_if_gone();
         }
         if let Self::CommitTalk { change, .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Discussion { change, .. } = self {
             return change.fine_if_gone();
         }
         matches!(
@@ -1510,6 +1528,7 @@ impl Inner {
             Action::CommitTalk { repo, sha, change } => change
                 .arrived(client, repo, sha, &login, since)
                 .then(|| Created { number: 0, repo: repo.clone(), is_pr: false }),
+            Action::Discussion { repo, number, change } => change.recover(client, repo, *number, &login, since),
             Action::Commit(commit) => commit.recover(client, since),
             Action::CreateRepo(new) => new.recover(client, since),
             Action::Fork(new) => new.recover(client, since),
