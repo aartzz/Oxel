@@ -292,6 +292,9 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `remote.rs` | Fetch, pull, push, checking out a pull request, reading GitHub addresses |
 | `remotes.rs` | Adding, changing, removing and pruning remotes, and bringing them back. Fetching in the background, without ever asking |
 | `worktrees.rs` | Worktrees from a branch or a pull request, what would be lost with one, removing and bringing back |
+| `extent.rs` | Clones without history, contents or some folders, and getting the rest later |
+| `here.rs` | What is set for one clone: who commits, pull, hooks, ignoring |
+| `tidy.rs` | Untracked files and whole clones to the Trash, what exists only here, a folder into a repository |
 | `rebase.rs` | Merge, rebase, cherry-pick, revert, conflicts, reset |
 | `undo.rs` | What can be undone, snapshots |
 | `clones.rs` | Cloning, finding and watching clones |

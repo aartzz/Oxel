@@ -118,9 +118,7 @@ impl Repo {
     /// What would be lost if this worktree's folder went away.
     pub fn unsaved(&self) -> Result<Unsaved> {
         let files = self.status()?.files.into_iter().map(|f| f.path).collect();
-        let args = ["status", "--porcelain", "-z", "--ignored=traditional", "--untracked-files=normal"];
-        let listed = self.git_read(args)?.stdout_string();
-        let ignored = listed.split('\0').filter_map(|e| e.strip_prefix("!! ")).map(str::to_owned).collect();
+        let ignored = self.ignored_files()?;
         let head = self.head()?;
         let commits = match (&head.branch, &head.oid) {
             (None, Some(oid)) => {

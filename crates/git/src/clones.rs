@@ -1,8 +1,7 @@
 use crate::remote::{Progress, Remote};
-use crate::run::{run_git, run_git_progress, validate_name};
-use crate::{GitError, Repo, Result};
+use crate::run::run_git;
+use crate::{CloneOptions, GitError, Repo, Result};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as NotifyWatcher};
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
@@ -27,18 +26,7 @@ impl Drop for Watcher {
 impl Repo {
     /// Clones `url` into `dir` with progress reporting.
     pub fn clone(url: &str, dir: impl AsRef<Path>, progress: &mut dyn FnMut(Progress)) -> Result<Self> {
-        validate_name(url, "clone url")?;
-        let target = dir.as_ref();
-        let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-        let args: Vec<OsString> = vec![
-            "clone".into(),
-            "--progress".into(),
-            "--".into(),
-            OsString::from(url),
-            target.as_os_str().to_os_string(),
-        ];
-        run_git_progress(parent, args, progress)?;
-        Self::open(target)
+        Self::clone_with(url, dir, &CloneOptions::default(), progress)
     }
 
     /// Calls back after changes in the working tree or `.git`, at most every 200 ms. Says nothing
