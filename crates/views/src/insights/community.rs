@@ -28,14 +28,28 @@ struct CheckItem {
     add_folder: Option<&'static str>,
 }
 
-/// Finds a security policy file in the repository's git tree, if present.
-fn security_policy_path(tree: &GitTree) -> Option<&str> {
-    SECURITY_PATHS.iter().find_map(|wanted| {
-        tree.tree
-            .iter()
-            .find(|e| (e.kind.is_empty() || e.kind == "blob") && e.path.eq_ignore_ascii_case(wanted))
-            .map(|e| e.path.as_str())
-    })
+/// What the repository's files say that GitHub's answer doesn't.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Found {
+    policy: Option<String>,
+    /// GitHub's answer only knows the old single file, not a folder of templates.
+    issue_templates: bool,
+    /// GitHub cut the list of files, so what wasn't found can still be there.
+    cut: bool,
+}
+
+fn look_through(tree: &GitTree) -> Found {
+    let files = || tree.tree.iter().filter(|e| e.kind.is_empty() || e.kind == "blob").map(|e| e.path.as_str());
+    let policy = SECURITY_PATHS.iter().find_map(|wanted| files().find(|path| path.eq_ignore_ascii_case(wanted)));
+    let template = |path: &str| {
+        let path = path.to_ascii_lowercase();
+        path.strip_prefix(".github/issue_template/").is_some_and(|name| {
+            let ending = name.rsplit('.').next().unwrap_or("");
+            matches!(ending, "md" | "yml" | "yaml") && !matches!(name, "config.yml" | "config.yaml")
+        })
+    };
+    let mut in_github = files().filter(|path| path.as_bytes().first() == Some(&b'.'));
+    Found { policy: policy.map(Into::into), issue_templates: in_github.any(template), cut: tree.truncated }
 }
 
 fn file_item(
@@ -59,7 +73,7 @@ fn file_item(
     }
 }
 
-fn checklist(profile: &Community, tree: Option<&GitTree>, repo: &str, branch: &str) -> Vec<CheckItem> {
+fn checklist(profile: &Community, found: Option<&Found>, repo: &str, branch: &str) -> Vec<CheckItem> {
     let f = &profile.files;
     let mut items = vec![
         CheckItem {
@@ -76,8 +90,13 @@ fn checklist(profile: &Community, tree: Option<&GitTree>, repo: &str, branch: &s
         file_item("Issue templates", f.issue_template.as_ref(), ".github/ISSUE_TEMPLATE", false),
         file_item("Pull request template", f.pull_request_template.as_ref(), ".github", false),
     ];
-    if let Some(tree) = tree {
-        let found = security_policy_path(tree);
+    if let Some(item) = items.iter_mut().find(|i| i.name == "Issue templates")
+        && found.is_some_and(|f| f.issue_templates)
+    {
+        item.present = true;
+    }
+    if let Some(found) = found.filter(|f| f.policy.is_some() || !f.cut) {
+        let found = found.policy.as_deref();
         let rev = if branch.is_empty() { "HEAD" } else { branch };
         items.push(CheckItem {
             name: "Security policy",
@@ -94,7 +113,7 @@ pub struct CommunityPart {
     account: u64,
     repo: String,
     profile: Option<Community>,
-    tree: Option<GitTree>,
+    found: Option<Found>,
     can_push: bool,
     default_branch: String,
     tries: Tries,
@@ -106,7 +125,7 @@ impl CommunityPart {
             account,
             repo,
             profile: None,
-            tree: None,
+            found: None,
             can_push: false,
             default_branch: String::new(),
             tries: Tries::new(),
@@ -128,7 +147,7 @@ impl Part for CommunityPart {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let hub = hub(cx).read(cx);
         self.profile = hub.saved::<Community>(self.account, &wants::community(&self.repo)).map(|c| (*c).clone());
-        self.tree = hub.saved::<GitTree>(self.account, &code::tree(&self.repo, "", true)).map(|t| (*t).clone());
+        self.found = hub.saved::<GitTree>(self.account, &code::tree(&self.repo, "", true)).map(|t| look_through(&t));
         if let Some(meta) = hub.saved::<Repository>(self.account, &code::repository(&self.repo)) {
             self.can_push = meta.permissions.push;
             self.default_branch = meta.default_branch.clone();
@@ -162,7 +181,7 @@ impl Render for CommunityPart {
             ))
             .child(progress);
 
-        let items = checklist(profile, self.tree.as_ref(), &self.repo, &self.default_branch);
+        let items = checklist(profile, self.found.as_ref(), &self.repo, &self.default_branch);
         let account = self.account;
         let repo = self.repo.clone();
         let branch = self.default_branch.clone();
@@ -250,7 +269,9 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(security_policy_path(&tree), Some(".github/SECURITY.md"));
+        let found = look_through(&tree);
+        assert_eq!(found.policy.as_deref(), Some(".github/SECURITY.md"));
+        assert!(!found.issue_templates);
 
         let profile = Community {
             health_percentage: 71,
@@ -276,10 +297,22 @@ mod tests {
         assert!(!without_tree[2].present);
         assert_eq!(without_tree[4].added_label, "MIT License");
 
-        let with_tree = checklist(&profile, Some(&tree), "acme/rocket", "main");
+        let with_tree = checklist(&profile, Some(&found), "acme/rocket", "main");
         assert_eq!(with_tree.len(), 8);
         assert_eq!(with_tree[7].name, "Security policy");
         assert!(with_tree[7].present);
         assert_eq!(with_tree[7].url.as_deref(), Some("https://github.com/acme/rocket/blob/main/.github/SECURITY.md"));
+    }
+    #[test]
+    fn a_cut_list_of_files_says_nothing_is_missing() {
+        let file = |path: &str| TreeEntry { path: path.into(), kind: "blob".into(), ..Default::default() };
+        let forms = [file(".github/ISSUE_TEMPLATE/config.yml"), file(".github/ISSUE_TEMPLATE/bug.yml")];
+        let list = |tree: &GitTree| checklist(&Community::default(), Some(&look_through(tree)), "acme/rocket", "main");
+        let only_config = list(&GitTree { tree: forms[..1].to_vec(), truncated: true, ..Default::default() });
+        assert!(!only_config[5].present);
+        assert!(only_config.iter().all(|item| item.name != "Security policy"));
+        let both = list(&GitTree { tree: forms.to_vec(), ..Default::default() });
+        assert!(both[5].present);
+        assert_eq!((both[7].name, both[7].present), ("Security policy", false));
     }
 }
