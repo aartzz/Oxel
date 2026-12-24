@@ -5,7 +5,7 @@ use std::{ops::Range, sync::Arc};
 use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, Input, InputEvent, InputState, Octicon, Scrollbar, Small, Symbol, SymbolKind, color, octicon};
 
-use super::file::FileView;
+use super::{file::FileView, uses::Uses};
 use crate::{
     bits::{hstack, icon_button, row_height, vstack},
     hub,
@@ -14,6 +14,8 @@ use crate::{
 /// Whether the panel shows, for all files.
 const PANEL: &str = "symbols_panel";
 const WIDTH: f32 = 280.;
+/// Lines of code need more room than names.
+const USES_WIDTH: f32 = 340.;
 /// In a narrower window the panel lies over the code, and only once the user opens it.
 const NARROW: f32 = 1_000.;
 /// So many names stay at the top at most.
@@ -25,14 +27,16 @@ pub(super) struct Outline {
     shown: Vec<usize>,
     pub input: Entity<InputState>,
     open: bool,
-    /// Opened in a narrow window, for this page only.
-    over: bool,
+    /// Opened in a narrow window or by a click on a name, for this page only.
+    pub over: bool,
     scroll: UniformListScrollHandle,
     /// A symbol the user went to, with the first line on screen after that. Near the end of a file it can't get to
     /// the top, and is still the current one.
     picked: Option<(usize, Option<usize>)>,
     /// The current symbol when the list was last drawn, which the list follows.
     current: Option<usize>,
+    /// Where a name is defined and used, instead of the list.
+    pub uses: Option<Uses>,
     finding: Option<Task<()>>,
 }
 
@@ -62,6 +66,7 @@ impl Outline {
             scroll: UniformListScrollHandle::new(),
             picked: None,
             current: None,
+            uses: None,
             finding: None,
         }
     }
@@ -70,7 +75,7 @@ impl Outline {
     pub fn clear(&mut self) {
         self.symbols = Arc::default();
         self.shown.clear();
-        (self.picked, self.current, self.finding) = (None, None, None);
+        (self.picked, self.current, self.finding, self.uses) = (None, None, None, None);
     }
 
     fn arrange(&mut self, cx: &App) {
@@ -129,8 +134,11 @@ fn is_narrow(window: &Window) -> bool {
 impl FileView {
     pub(super) fn find_symbols(&mut self, cx: &mut Context<Self>) {
         self.outline.clear();
+        self.has_names = false;
         let Some(lang) = ui::language(&self.path).filter(|lang| ui::has_symbols(lang)) else { return };
         let Some(raw) = self.raw.clone() else { return };
+        // Prose has words, not names.
+        self.has_names = lang != "markdown";
         let work = cx.background_spawn(async move { ui::symbols(lang, &raw) });
         // Another file ends this one's work.
         self.outline.finding = Some(cx.spawn(async move |this, cx| {
@@ -148,17 +156,19 @@ impl FileView {
     }
 
     pub(super) fn has_panel(&self) -> bool {
-        self.shows_code() && !self.outline.symbols.is_empty()
+        self.shows_code() && (!self.outline.symbols.is_empty() || self.outline.uses.is_some())
     }
 
     pub(super) fn panel_open(&self, window: &Window) -> bool {
-        self.has_panel() && if is_narrow(window) { self.outline.over } else { self.outline.open }
+        self.has_panel() && (self.outline.over || self.outline.open && !is_narrow(window))
     }
 
     pub(super) fn set_panel(&mut self, open: bool, window: &Window, cx: &mut Context<Self>) {
-        if is_narrow(window) {
-            self.outline.over = open;
-        } else if self.outline.open != open {
+        self.outline.over = open && is_narrow(window);
+        if !open {
+            self.outline.uses = None;
+        }
+        if !is_narrow(window) && self.outline.open != open {
             self.outline.open = open;
             let _ = hub(cx).read(cx).store.set_setting(PANEL, &open);
         }
@@ -250,11 +260,14 @@ impl FileView {
         }
         let p = cx.palette();
         let narrow = is_narrow(window);
-        let inside = self.symbol_list(cx);
+        let inside = match self.outline.uses.is_some() {
+            true => self.uses_list(cx),
+            false => self.symbol_list(cx),
+        };
         Some(
             vstack(0.)
                 .id("symbols-panel")
-                .w(px(WIDTH))
+                .w(px(if self.outline.uses.is_some() { USES_WIDTH } else { WIDTH }))
                 .flex_none()
                 .h_full()
                 .bg(color(p.bg_default))

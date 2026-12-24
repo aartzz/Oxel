@@ -283,14 +283,18 @@ impl FileView {
         };
         let (text, marks) = self.colored(row);
         let hits = self.hits(&text, cx);
+        let links = self.links_in(&text, &marks, p);
+        let view = cx.weak_entity();
         let rich = RichText {
             id: ("file-line", index as u64).into(),
             order: index as u64,
             styled: StyledText::new(text.clone()).with_highlights(combine_highlights(marks, hits)),
             text,
             code: vec![],
-            links: [].into(),
-            on_link: Rc::new(|_, _, _, _| {}),
+            links,
+            on_link: Rc::new(move |name, _, _, cx| {
+                let _ = view.update(cx, |this, cx| this.find_uses(name, cx));
+            }),
         };
         let more = (row.hidden > 0).then(|| {
             div()

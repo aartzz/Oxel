@@ -169,6 +169,8 @@ pub struct FileView {
     pub(super) sheet: Sheet,
     /// Syntax highlights computed off the main thread.
     pub(super) colors: Option<Arc<Highlighted>>,
+    /// Whether names in the code can be looked up.
+    pub(super) has_names: bool,
     /// Functions, types and headings, with their panel.
     pub(super) outline: Outline,
     theme: &'static str,
@@ -246,6 +248,7 @@ impl FileView {
             lines: Arc::default(),
             sheet: Sheet::new(cx),
             colors: None,
+            has_names: false,
             outline: Outline::new(window, cx),
             theme: "",
             highlighting: false,
@@ -329,11 +332,12 @@ impl FileView {
         cx.notify();
     }
 
-    /// Closes the fields for finding and for jumping. False when none was open.
+    /// Closes the fields for finding and for jumping, and the uses of a name. False when none was open.
     pub fn close_find(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.find_open || self.jump.is_some() {
+        if self.find_open || self.jump.is_some() || self.outline.uses.is_some() {
             self.find_open = false;
             self.jump = None;
+            self.outline.uses = None;
             cx.notify();
             true
         } else {

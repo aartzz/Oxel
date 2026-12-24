@@ -35,6 +35,7 @@ mod save;
 #[cfg(test)]
 mod testing;
 mod title;
+mod uses;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
