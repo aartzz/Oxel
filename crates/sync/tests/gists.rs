@@ -1,7 +1,7 @@
 //! Tests for gists, on the demo GitHub: each change shows at once, is sent once, and goes away if refused.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, mpsc::Sender},
     thread,
     time::{Duration, Instant},
 };
@@ -74,6 +74,14 @@ impl World {
 
     fn act(&self, change: GistChange) -> u64 {
         self.engine.create(1, Action::Gist { change }).unwrap()
+    }
+
+    /// Like `act`, but GitHub answers only when the guard is dropped: for looking at what shows until then.
+    #[must_use]
+    fn act_held(&self, change: GistChange) -> Sender<()> {
+        let held = self.github.hold();
+        self.act(change);
+        held
     }
 
     fn sent(&self) {
@@ -153,8 +161,9 @@ fn a_refused_edit_is_taken_back() {
     let world = World::new();
     let gist = world.find(gists::mine(), RETRY);
     let blank = FileChange { name: "notes.md".into(), new_name: None, content: Some(" ".into()), delete: false };
-    world.act(GistChange::Edit { id: gist.id.clone(), description: "No".into(), files: vec![blank] });
+    let held = world.act_held(GistChange::Edit { id: gist.id.clone(), description: "No".into(), files: vec![blank] });
     assert_eq!(world.gist(&gist.id).description, "No");
+    drop(held);
     world.refused();
     until("the old gist", || world.gist(&gist.id) == gist);
     until("the old list", || world.list(&gists::mine()).iter().any(|g| g.title() == RETRY));
@@ -167,8 +176,9 @@ fn a_deleted_gist_leaves_the_list_and_comes_back_if_refused() {
     let path = format!("/gists/{}", gist.id);
     let there = || world.list(&gists::mine()).iter().any(|g| g.id == gist.id);
     world.github.fail_next("DELETE", &path, 403, &[], json!({ "message": "Forbidden" }));
-    world.act(GistChange::Delete { id: gist.id.clone() });
+    let held = world.act_held(GistChange::Delete { id: gist.id.clone() });
     assert!(!there());
+    drop(held);
     world.refused();
     until("the gist to come back", there);
 
