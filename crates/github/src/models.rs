@@ -703,6 +703,8 @@ pub struct App {
 pub struct CheckOutput {
     pub title: Option<String>,
     pub summary: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub annotations_count: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

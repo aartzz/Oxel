@@ -125,3 +125,34 @@ pub fn encode(text: &str) -> String {
 pub fn repository(repo: &str) -> Want {
     Want::rest(format!("/repos/{repo}"))
 }
+
+pub fn annotations(repo: &str, check_run: u64) -> Want {
+    Want::rest(format!("/repos/{repo}/check-runs/{check_run}/annotations?per_page=100"))
+}
+
+pub fn dependency_changes(repo: &str, base: &str, head: &str) -> Want {
+    Want::rest(format!("/repos/{repo}/dependency-graph/compare/{base}...{head}"))
+}
+
+pub fn codeowners_errors(repo: &str, rev: &str) -> Want {
+    let rev = encode(rev);
+    Want::One(format!("/repos/{repo}/codeowners/errors?ref={rev}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn change_addresses() {
+        assert_eq!(annotations("acme/oxel", 42), Want::rest("/repos/acme/oxel/check-runs/42/annotations?per_page=100"),);
+        assert_eq!(
+            dependency_changes("acme/oxel", "abc123", "def456"),
+            Want::rest("/repos/acme/oxel/dependency-graph/compare/abc123...def456"),
+        );
+        assert_eq!(
+            codeowners_errors("acme/oxel", "feat/check+1"),
+            Want::One("/repos/acme/oxel/codeowners/errors?ref=feat%2Fcheck%2B1".into()),
+        );
+    }
+}

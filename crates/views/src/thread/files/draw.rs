@@ -28,6 +28,8 @@ impl ThreadPage {
         let picked = picked.is_some_and(|l| {
             l.file == f && l.old_side == old_side && (l.from.min(l.to)..=l.from.max(l.to)).contains(&row)
         });
+        let is_moved = state.files[f].moved.get(row) == Some(&true);
+        let (background, gutter) = if is_moved { (p.bg_done_muted, p.bg_done_muted) } else { (background, gutter) };
         let (background, gutter) =
             if picked { (p.bg_attention_muted, p.bg_attention_muted) } else { (background, gutter) };
         let number = |n: Option<u32>| {
@@ -278,7 +280,11 @@ impl ThreadPage {
         };
         let content = match row {
             FileRow::Top => return div().w_full().h(self.room()).into_any_element(),
-            FileRow::Head(f) => div().pt(px(16.)).child(self.file_head(f, false, cx)).into_any_element(),
+            FileRow::Head(f) => div()
+                .pt(px(16.))
+                .child(self.file_head(f, false, cx))
+                .children(self.what_it_is(f, cx))
+                .into_any_element(),
             FileRow::Line(f, row) => {
                 let old_side = self.files.as_ref().is_some_and(|s| s.files[f].diff.rows[row].kind == RowKind::Removed);
                 code(div()).child(self.half(index, f, row, old_side, true, cx).w_full()).into_any_element()
@@ -352,6 +358,11 @@ impl ThreadPage {
                 let text = match file.map(|f| &f.info) {
                     _ if quiet => "Only whitespace changed.",
                     Some(i) if i.status == "renamed" && i.changes == 0 => "Renamed without changes.",
+                    // GitHub doesn't say more than that.
+                    Some(i) if i.changes == 0 && i.status == "modified" => {
+                        "No text changed: the file isn't text, or only its mode is different."
+                    }
+                    Some(i) if i.status == "changed" => "Only the mode of this file changed.",
                     Some(i) if i.changes == 0 => "This file has no text changes to show.",
                     _ => "This diff is too large for GitHub to send. Open the pull request in the browser to see it.",
                 };
@@ -379,6 +390,8 @@ impl ThreadPage {
                     .child(content)
                     .into_any_element()
             }
+            FileRow::Note(f, n) => self.check_mark(f, n, cx),
+            FileRow::Packages(f) => self.packages(f, cx),
             FileRow::Draft(d) => self.draft(d, cx),
             FileRow::Write => self.line_editor(cx),
             FileRow::End(f) => {

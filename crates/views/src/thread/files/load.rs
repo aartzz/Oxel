@@ -6,11 +6,14 @@ use std::{
     sync::Arc,
 };
 
-use github::models::{CommitItem, PullFile};
+use github::{
+    changes::{Annotation, CodeownersError, CodeownersErrors, Dependency, dependencies},
+    models::{CheckRuns, CommitItem, PullFile},
+};
 use gpui_kit::*;
 use render::{
     diff::FileDiff,
-    paths::{Attributes, Owners, dull},
+    paths::{Attributes, Dull, Owners, dull},
 };
 use serde::Deserialize;
 use store::Store;
@@ -56,6 +59,10 @@ struct Job {
     owners: Vec<String>,
     attributes: String,
     teams: String,
+    checks: String,
+    notes: Vec<String>,
+    dependencies: String,
+    owner_errors: String,
     /// Files that may still be the same.
     known: HashMap<String, File>,
 }
@@ -65,6 +72,11 @@ struct Loaded {
     commits: Vec<CommitItem>,
     kinds: Vec<(String, usize)>,
     has_owners: bool,
+    owner_errors: Vec<CodeownersError>,
+    notes: HashMap<String, Vec<Annotation>>,
+    /// Check runs that marked lines.
+    marked_by: Vec<u64>,
+    has_lock: bool,
 }
 
 /// GitHub's diff as it shows: without whitespace changes, and with the lines around it that were asked for.
@@ -80,7 +92,20 @@ impl Job {
     fn files(&self, key: &str, span: &Span) -> Option<Vec<PullFile>> {
         match span {
             Span::All => self.store.list(self.account, key).ok().flatten(),
-            Span::Some { .. } => self.store.page_as::<Changed>(self.account, key).ok().flatten().map(|c| c.files),
+            Span::Some { .. } => {
+                let mut page = self.store.page(self.account, key).ok().flatten()?;
+                let mut files = serde_json::from_str::<Changed>(&page.body).ok()?.files;
+                for n in 2.. {
+                    if page.next.is_none() {
+                        break;
+                    }
+                    // Later pages may still be loading.
+                    let Some(more) = self.store.page(self.account, &format!("{key}#{n}")).ok().flatten() else { break };
+                    files.extend(serde_json::from_str::<Changed>(&more.body).unwrap_or_default().files);
+                    page = more;
+                }
+                Some(files)
+            }
         }
     }
 
@@ -108,6 +133,22 @@ impl Job {
             .map(|f| (f.filename, FileDiff::parse(f.patch.unwrap_or_default().into()).limits()))
             .collect();
 
+        let runs: CheckRuns = self.store.page_as(self.account, &self.checks).ok().flatten().unwrap_or_default();
+        let marked_by = runs.check_runs.iter().filter(|r| r.output.annotations_count > 0).map(|r| r.id).collect();
+        let mut notes = HashMap::<String, Vec<Annotation>>::new();
+        // They are about the newest commit.
+        for key in self.notes.iter().filter(|_| self.span.end(&self.head) == self.head) {
+            for note in self.store.list::<Annotation>(self.account, key).ok().flatten().unwrap_or_default() {
+                notes.entry(note.path.clone()).or_default().push(note);
+            }
+        }
+        let changes = self.store.list(self.account, &self.dependencies).ok().flatten().unwrap_or_default();
+        let mut packages = HashMap::<String, Vec<Dependency>>::new();
+        for package in dependencies(changes).into_iter().filter(|_| self.span == Span::All) {
+            packages.entry(package.manifest.clone()).or_default().push(package);
+        }
+        let errors: Option<CodeownersErrors> = self.store.page_as(self.account, &self.owner_errors).ok().flatten();
+
         let mut kinds = BTreeMap::<String, usize>::new();
         let mut files = Vec::with_capacity(sent.len());
         for mut info in sent {
@@ -123,10 +164,21 @@ impl Job {
             file.dull = dull(&info.filename, &attributes);
             file.owners = owners.as_ref().map(|o| o.of(&info.filename).to_vec()).unwrap_or_default();
             file.mine = file.owners.iter().any(|o| names.contains(&o.to_lowercase()));
+            file.packages = packages.remove(&info.filename).unwrap_or_default().into();
             file.info = info;
             files.push(file);
         }
-        Some(Loaded { files, commits, kinds: kinds.into_iter().collect(), has_owners: owners.is_some() })
+        let has_lock = files.iter().any(|f| f.dull == Some(Dull::Lock));
+        Some(Loaded {
+            files,
+            commits,
+            kinds: kinds.into_iter().collect(),
+            has_owners: owners.is_some(),
+            owner_errors: errors.unwrap_or_default().errors,
+            notes,
+            marked_by,
+            has_lock,
+        })
     }
 }
 
@@ -136,6 +188,16 @@ impl ThreadPage {
         let base = self.model.pull.as_ref().map(|p| p.base.name.clone()).unwrap_or_default();
         let raw = |path: &str| code::blob_raw(repo, &base, path);
         (OWNERS.map(raw).into(), raw(".gitattributes"), wants::my_teams())
+    }
+
+    fn dependency_changes(&self) -> Want {
+        let base = self.model.pull.as_ref().map(|p| p.base.sha.clone()).unwrap_or_default();
+        wants::dependency_changes(&self.subject.repo, &base, self.model.sha())
+    }
+
+    fn owners_check(&self) -> Want {
+        let base = self.model.pull.as_ref().map(|p| p.base.name.clone()).unwrap_or_default();
+        wants::codeowners_errors(&self.subject.repo, &base)
     }
 
     /// Asks for what isn't the list of files. Most repositories don't have all of it, which is no error.
@@ -186,11 +248,16 @@ impl ThreadPage {
             owners: owners.iter().map(Want::key).collect(),
             attributes: attributes.key(),
             teams: teams.key(),
+            checks: wants::check_runs(&self.subject.repo, self.model.sha()).key(),
+            notes: state.marked_by.iter().map(|id| wants::annotations(&self.subject.repo, *id).key()).collect(),
+            dependencies: self.dependency_changes().key(),
+            owner_errors: self.owners_check().key(),
             known: match as_now {
                 true => state.files.iter().map(|f| (f.info.filename.clone(), f.clone())).collect(),
                 false => HashMap::new(),
             },
         };
+        let (changes, errors) = (self.dependency_changes(), self.owners_check());
         let made_for = (job.span.clone(), job.quiet);
         let load = cx.background_spawn(async move { job.run() });
         cx.spawn(async move |this, cx| {
@@ -219,7 +286,25 @@ impl ThreadPage {
                 (state.files, state.loaded, state.made_for) = (files, true, made_for);
                 (state.commits, state.kinds) = (loaded.commits.into(), loaded.kinds.into());
                 state.has_owners = loaded.has_owners;
+                (state.notes, state.owner_errors) = (loaded.notes, loaded.owner_errors);
                 state.order = None;
+                let new_marks = state.marked_by != loaded.marked_by;
+                state.marked_by = loaded.marked_by.clone();
+                if new_marks {
+                    for id in loaded.marked_by {
+                        this.want_aside(wants::annotations(&this.subject.repo, id), RULES_AGE, cx);
+                    }
+                    // Those of another commit may be saved already.
+                    this.load_files(cx);
+                }
+                // Each is asked for once, and only where it says something.
+                for want in
+                    [loaded.has_lock.then_some(changes), loaded.has_owners.then_some(errors)].into_iter().flatten()
+                {
+                    if this.files.as_ref().is_some_and(|s| !s.aside.contains(&want.key())) {
+                        this.want_aside(want, RULES_AGE, cx);
+                    }
+                }
                 this.arrange_files(cx);
             });
         })

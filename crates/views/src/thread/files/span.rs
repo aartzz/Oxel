@@ -31,7 +31,10 @@ impl Span {
     pub fn want(&self, subject: &Subject) -> Want {
         match self {
             Self::All => wants::files(&subject.repo, subject.number),
-            Self::Some { first, last, .. } if first == last => code::commit(&subject.repo, last),
+            // In pages, unlike the page of a commit, which needs only the first.
+            Self::Some { first, last, .. } if first == last => {
+                Want::rest(format!("{}?per_page=100", code::commit(&subject.repo, last).key()))
+            }
             Self::Some { base, last, .. } => code::compare(&subject.repo, &format!("{base}...{last}")),
         }
     }

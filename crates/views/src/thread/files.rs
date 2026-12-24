@@ -7,6 +7,7 @@ mod color;
 mod draw;
 mod filter;
 mod load;
+mod notes;
 mod pick;
 mod review;
 mod span;
@@ -20,9 +21,13 @@ use std::{
     sync::Arc,
 };
 
-use github::models::{CommitItem, PullFile};
+use github::{
+    changes::{Annotation, CodeownersError, Dependency},
+    models::{CommitItem, PullFile},
+};
 use gpui_kit::{prelude::*, *};
 use render::{
+    compare::moved,
     diff::{FileDiff, RowKind},
     paths::Dull,
     reshape::Limits,
@@ -58,6 +63,10 @@ struct File {
     whole: bool,
     /// Lines that can take comments.
     limits: Arc<Limits>,
+    /// Rows that only stand somewhere else now.
+    moved: Arc<Vec<bool>>,
+    /// What a lock file changes.
+    packages: Arc<[Dependency]>,
     /// Syntax colors and changed words, once worked out.
     colors: Option<Arc<(Colors, Words)>>,
     asked: bool,
@@ -80,6 +89,8 @@ impl File {
         Self {
             info: PullFile::default(),
             pairs: Arc::new(diff.split()),
+            moved: Arc::new(moved(&diff)),
+            packages: [].into(),
             whole: sent.is_whole(),
             sent,
             diff,
@@ -98,7 +109,7 @@ impl File {
 
     /// Takes over how a file shows, from the same diff.
     fn keep(&mut self, now: Self) {
-        (self.diff, self.pairs, self.colors) = (now.diff, now.pairs, now.colors);
+        (self.diff, self.pairs, self.colors, self.moved) = (now.diff, now.pairs, now.colors, now.moved);
         (self.shown, self.text, self.length, self.stuck) = (now.shown, now.text, now.length, now.stuck);
     }
 }
@@ -112,6 +123,9 @@ enum FileRow {
     Pair(usize, usize),
     /// The end of the file, with lines below that don't show.
     More(usize),
+    /// What a check says about the line above: the file and the number of the note.
+    Note(usize, usize),
+    Packages(usize),
     /// Why there is nothing to see.
     Message(usize),
     /// A file that nobody writes by hand, not opened yet.
@@ -170,6 +184,11 @@ pub(super) struct Files {
     /// Types of files, and how many there are.
     kinds: Rc<[(String, usize)]>,
     has_owners: bool,
+    owner_errors: Vec<CodeownersError>,
+    /// What checks say about lines, for each file, and the check runs it comes from.
+    notes: HashMap<String, Vec<Annotation>>,
+    marked_by: Vec<u64>,
+    show_notes: bool,
     /// Files that pass the filter. `None` when the tree has to be made anew.
     order: Option<Vec<usize>>,
     /// How many files are viewed, and how many comments each has.
@@ -211,6 +230,10 @@ impl Files {
             name,
             kinds: [].into(),
             has_owners: false,
+            owner_errors: vec![],
+            notes: HashMap::new(),
+            marked_by: vec![],
+            show_notes: true,
             order: None,
             viewed: 0,
             comments: vec![],
@@ -235,6 +258,8 @@ impl Files {
             | FileRow::End(f)
             | FileRow::More(f)
             | FileRow::Closed(f)
+            | FileRow::Note(f, _)
+            | FileRow::Packages(f)
             | FileRow::Message(f) => Some(*f),
             _ => None,
         })
@@ -259,6 +284,7 @@ impl ThreadPage {
         files.drafts = store.setting(&review_key(&self.subject)).ok().flatten().unwrap_or_default();
         files.split = store.setting("split_diff").ok().flatten().unwrap_or(false);
         files.quiet = store.setting("diff_without_whitespace").ok().flatten().unwrap_or(false);
+        files.show_notes = store.setting("diff_marks").ok().flatten().unwrap_or(true);
         self.files = Some(files);
         self.load_files(cx);
     }
@@ -332,6 +358,9 @@ impl ThreadPage {
                 rows.push(FileRow::End(f));
                 continue;
             }
+            if !file.packages.is_empty() {
+                rows.push(FileRow::Packages(f));
+            }
             if file.dull.is_some() && !file.diff.rows.is_empty() && !state.opened.contains(path) {
                 rows.extend([FileRow::Closed(f), FileRow::End(f)]);
                 continue;
@@ -339,6 +368,7 @@ impl ThreadPage {
             if file.diff.rows.is_empty() {
                 rows.push(FileRow::Message(f));
             }
+            let notes = state.notes.get(path).filter(|_| state.show_notes).map_or(&[][..], |n| n);
             let mut left_over = threads.clone();
             // What hangs under a row of the diff.
             let mut below = |rows: &mut Vec<FileRow>, row: usize| {
@@ -358,6 +388,11 @@ impl ThreadPage {
                     }
                     !found
                 });
+                for (n, note) in notes.iter().enumerate() {
+                    if here(false, note.end_line as u32) {
+                        rows.push(FileRow::Note(f, n));
+                    }
+                }
                 for &d in &drafts {
                     if here(state.drafts[d].side == "LEFT", state.drafts[d].line) {
                         rows.push(FileRow::Draft(d));
