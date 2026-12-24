@@ -5,6 +5,7 @@ mod checks;
 mod commits;
 mod drafts;
 mod draw;
+mod fate;
 mod files;
 mod links;
 mod live;
@@ -202,6 +203,8 @@ pub struct ThreadPage {
     finder: links::Finder,
     /// What to do once GitHub has made a branch, by the change's place in the outbox.
     after_branch: Option<(u64, branch::After)>,
+    /// Set once the issue was deleted or is somewhere else.
+    left: Option<sync::issue_fate::Left>,
     /// What was last chosen for an issue, and its place in the outbox. GitHub's answer about an
     /// issue doesn't say whether the user is subscribed.
     subscribed: Option<(i64, bool)>,
@@ -315,6 +318,7 @@ impl ThreadPage {
             subscribed: None,
             finder: links::Finder::default(),
             after_branch: None,
+            left: None,
             sub_issue_mode: None,
             pending_sub_issue: None,
             creating_sub_issue: None,
@@ -452,6 +456,7 @@ impl ThreadPage {
         }
         let old = std::mem::replace(&mut self.model, Arc::new(model));
         self.follow_pending(&old, cx);
+        self.check_left(cx);
         self.note_news(&old, cx);
         self.listen(cx);
         self.ask_reactions(None, cx);

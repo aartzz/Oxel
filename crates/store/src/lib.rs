@@ -300,6 +300,24 @@ impl Store {
         Ok(())
     }
 
+    /// Drops the saved answers about an issue that is gone, and `others` by their whole key.
+    pub fn forget_issue(&self, repo: &str, number: u64, others: &[String]) -> Result<()> {
+        {
+            let conn = self.writer();
+            let at = format!("/repos/{repo}/issues/{number}");
+            let sql = "DELETE FROM page WHERE key = ?1 OR instr(key, ?1 || '/') OR instr(key, ?1 || '?')";
+            conn.execute(sql, [at])?;
+            for key in others {
+                conn.execute("DELETE FROM page WHERE key = ?1", [key])?;
+            }
+            conn.execute("DELETE FROM item WHERE repo = ?1 AND number = ?2", params![repo, number as i64])?;
+        }
+        for account in self.accounts()? {
+            self.announce(Change::Items(account.id));
+        }
+        Ok(())
+    }
+
     /// GitHub said the saved answer is still right.
     pub fn touch_page(&self, account: u64, key: &str) -> Result<()> {
         self.writer()

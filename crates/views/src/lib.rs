@@ -61,7 +61,9 @@ pub use drafts_page::DraftsPage;
 pub use files::{DeletePage, EditPage, UploadPage};
 pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};
 pub use home::{HomePage, Search as SearchFromHome};
-pub use hub::{CloneInfo, ClonesChanged, How, Hub, Open, RepoMoved, SettingsChanged, avatar, hub, open_link, picture};
+pub use hub::{
+    CloneInfo, ClonesChanged, How, Hub, IssueMoved, Open, RepoMoved, SettingsChanged, avatar, hub, open_link, picture,
+};
 pub use inbox::InboxView;
 pub use insights::InsightsPage;
 pub use leave::{Gap, leave, outside};

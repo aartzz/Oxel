@@ -144,6 +144,52 @@ pub fn handle(st: &mut DemoState, query: &str, vars: &Value) -> Option<(u16, Val
         st.issue_links.statuses.insert(issue_id.into(), status.into());
         return ok("setIssueStatus");
     }
+    if query.contains("deleteIssue(") || query.contains("transferIssue(") {
+        let at = st.issues.iter().find(|(_, d)| d.issue["node_id"] == input["issueId"]).map(|(key, _)| key.clone());
+        let Some(at) = at else { return refused("Could not resolve to a node with the given issue id") };
+        if st.repos.get(&at.0).is_none_or(|repo| repo["permissions"]["push"] != true) {
+            return refused("You don't have permission to do this on this issue");
+        }
+        let to = match query.contains("transferIssue(") {
+            true => {
+                let Some(to) = repo_for_id(st, input["repositoryId"].as_str()?) else {
+                    return refused("Could not resolve to a node with the given repository id");
+                };
+                if to.split('/').next() != at.0.split('/').next() {
+                    return refused("Issues can only be transferred to a repository of the same owner");
+                }
+                // One that always says no, to look at.
+                if to == "moonbase/cli" {
+                    return refused("You can't transfer issues to this repository");
+                }
+                Some(to)
+            }
+            false => None,
+        };
+        let mut moved = st.issues.remove(&at)?;
+        let kids = st.sub_issues.remove(&at);
+        st.inbox_items.remove(&at);
+        let Some(to) = to else { return ok("deleteIssue") };
+        let next = st
+            .issues
+            .keys()
+            .chain(st.inbox_items.keys())
+            .filter(|(repo, _)| *repo == to)
+            .map(|(_, n)| n + 1)
+            .max()
+            .unwrap_or(1);
+        let number = next.max(st.next_number.get(&to).copied().unwrap_or(1));
+        st.next_number.insert(to.clone(), number + 1);
+        moved.issue["number"] = json!(number);
+        moved.issue["node_id"] = json!(format!("I_{}_{number}", to.replace('/', "_")));
+        moved.issue["html_url"] = json!(format!("https://github.com/{to}/issues/{number}"));
+        moved.issue["repository_url"] = json!(format!("https://api.github.com/repos/{to}"));
+        moved.issue["milestone"] = Value::Null;
+        st.sub_issues.extend(kids.map(|kids| ((to.clone(), number), kids)));
+        st.issues.insert((to.clone(), number), moved);
+        let issue = json!({ "number": number, "repository": { "nameWithOwner": to } });
+        return done("transferIssue", json!({ "issue": issue }));
+    }
     if query.contains("reprioritizeSubIssue") {
         let number_of = |id: &Value| {
             let issue = st.issues.values().find(|d| d.issue["node_id"] == *id)?;
@@ -532,7 +578,8 @@ fn issue_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
         json!({
             "id": node_id,
             "viewerSubscription": subscription,
-            "viewerCanDelete": is_admin,
+            // Only admins may on GitHub. The demo needs an issue to try it with.
+            "viewerCanDelete": is_admin || is_push,
             "viewerCanUpdate": can_write,
             "viewerCanClose": can_write,
             "stateReason": state_reason,

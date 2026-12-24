@@ -71,6 +71,8 @@ pub struct Model {
     /// That review ended on github.com, and waiting comments started another.
     pub restarted: bool,
     pub merging: bool,
+    /// It is being deleted or moved.
+    pub leaving: Option<sync::issue_fate::IssueFate>,
     /// Whether Copilot watches this. The outer one is `None` where it can't, or while nobody knows.
     pub watched: Option<Option<AgentMerge>>,
     /// Comments whose suggestion is on its way to GitHub.
@@ -628,6 +630,7 @@ impl Loader<'_> {
                 model.entries.push(Entry::Post(Post::waiting(&entry, &body, me).into()));
             }
             _ if failed => model.refused.push(entry),
+            Edit::Fate(fate) => model.leaving = Some(fate),
             Edit::ChangeComment { on, body } => {
                 for post in posts(model).filter(|p| p.on == Some(on)) {
                     post.blocks = Arc::new(plain(&body));

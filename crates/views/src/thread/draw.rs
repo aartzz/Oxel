@@ -580,6 +580,9 @@ impl ThreadPage {
 
     /// An edit that didn't go through, with a way out.
     fn refusal(&self, what: &'static str, entry: &OutboxEntry, cx: &mut Context<Self>) -> Div {
+        if let Some(fate) = self.fate_refused(entry, cx) {
+            return fate;
+        }
         let p = cx.palette();
         let why = crate::refused::why(entry.error.as_deref().unwrap_or_default());
         let (again, away) = (entry.clone(), entry.clone());
@@ -1273,6 +1276,9 @@ impl ThreadPage {
 
 impl Render for ThreadPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(gone) = self.gone(cx) {
+            return gone;
+        }
         self.house(window, cx);
         let news = self.news_below(cx);
         let p = cx.palette();
@@ -1327,5 +1333,6 @@ impl Render for ThreadPage {
             .child(self.whole_top(refused, window, cx))
             .child(self.slim_top(window, cx))
             .children(self.picker_overlay(window))
+            .into_any_element()
     }
 }

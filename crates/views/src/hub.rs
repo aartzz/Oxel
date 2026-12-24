@@ -97,6 +97,13 @@ pub struct RepoMoved {
     pub to: Option<String>,
 }
 
+/// An issue is in another repository now, with another number.
+#[derive(Debug, Clone)]
+pub struct IssueMoved {
+    pub from: (String, u64),
+    pub to: (String, u64),
+}
+
 /// The settings file changed, here or in an editor.
 pub struct SettingsChanged;
 
@@ -108,6 +115,7 @@ impl EventEmitter<ClonesChanged> for Hub {}
 impl EventEmitter<Change> for Hub {}
 impl EventEmitter<Open> for Hub {}
 impl EventEmitter<RepoMoved> for Hub {}
+impl EventEmitter<IssueMoved> for Hub {}
 
 struct Shared(Entity<Hub>);
 impl Global for Shared {}

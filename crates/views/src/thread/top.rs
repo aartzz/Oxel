@@ -281,7 +281,8 @@ impl ThreadPage {
                     let route = Route::NewIssue(repo.clone());
                     hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
                 }))
-            });
+            })
+            .children(self.issue_menu(cx));
         div().flex().gap(px(16.)).child(title).child(buttons)
     }
 
@@ -409,6 +410,7 @@ impl ThreadPage {
             .child(self.title_row(window, cx))
             .child(story)
             .children(self.checkout_failed(cx))
+            .children(self.leaving(cx))
             .map(|d| if is_pull { d.child(self.tabs(window, cx).mt(px(8.))) } else { d.child(line) });
         let top = div().w_full().bg(color(p.bg_default)).child(self.column(window).child(content)).children(notices);
         let view = cx.entity();

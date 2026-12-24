@@ -22,7 +22,7 @@ use views::{
     ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, ClonesPage, CodePage,
     CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage, DeploymentsPage, DiscussionPage,
     DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How,
-    ImportPage, InboxView, InsightsPage, KnownAdvisoryPage, LocalPage, MyAlertsPage, NewAutomationPage,
+    ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, MyAlertsPage, NewAutomationPage,
     NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place,
     ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved,
     RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SettingsChanged, SettingsPage,
@@ -290,6 +290,8 @@ impl Workspace {
         })
         .detach();
         cx.subscribe_in(&hub, window, |this, _, moved: &RepoMoved, window, cx| this.repo_moved(moved, window, cx))
+            .detach();
+        cx.subscribe_in(&hub, window, |this, _, moved: &IssueMoved, window, cx| this.issue_moved(moved, window, cx))
             .detach();
         cx.subscribe_in(&hub, window, |this, hub, _: &SettingsChanged, window, cx| {
             let settings = hub.read(cx).settings.clone();
@@ -878,6 +880,38 @@ impl Workspace {
         self.show(self.active, window, cx);
     }
 
+    /// Tabs and the way back follow an issue to its new repository.
+    fn issue_moved(&mut self, moved: &IssueMoved, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, to) = (&moved.from, &moved.to);
+        let follow = |place: &mut Place| {
+            let here = matches!(&place.route,
+                Route::Issue { repo, number } if *number == from.1 && repo.eq_ignore_ascii_case(&from.0));
+            if here {
+                place.route = Route::Issue { repo: to.0.clone(), number: to.1 };
+            }
+            here
+        };
+        follow(&mut self.first);
+        for place in &mut self.closed {
+            follow(place);
+        }
+        let mut any = false;
+        for tab in &mut self.tabs {
+            for visit in tab.back.iter_mut().chain(&mut tab.forward) {
+                if follow(&mut visit.place) {
+                    visit.page = None;
+                }
+            }
+            if follow(&mut tab.place) {
+                (tab.page, tab._observe) = (None, None);
+                any = true;
+            }
+        }
+        if any {
+            self.show(self.active, window, cx);
+        }
+    }
+
     fn insert(&mut self, at: usize, place: Place) {
         self.tabs.insert(at, Tab::new(place));
         self.active += usize::from(self.active >= at);
@@ -1241,6 +1275,19 @@ mod tests {
         assert!(first.contains("moon/ship"), "{first}");
         let closed = window.update(cx, |this, _, _| this.closed[0].route.clone()).unwrap();
         assert_eq!(closed, Route::pull("moon/ship", 9));
+    }
+
+    #[gpui_kit::test]
+    fn tabs_follow_an_issue_that_moves(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let issue = |repo: &str, number| Route::Issue { repo: repo.into(), number };
+        let window = with_tabs(cx, dir.path(), &[issue("acme/rocket", 7), issue("acme/rocket", 8)]);
+        let moved = IssueMoved { from: ("Acme/Rocket".into(), 7), to: ("acme/api".into(), 3) };
+        window.update(cx, |this, window, cx| this.issue_moved(&moved, window, cx)).unwrap();
+        cx.run_until_parked();
+        let routes: Vec<Route> =
+            window.update(cx, |this, _, _| this.tabs.iter().map(|tab| tab.place.route.clone()).collect()).unwrap();
+        assert_eq!(routes[1..], [issue("acme/api", 3), issue("acme/rocket", 8)]);
     }
 
     #[gpui_kit::test]

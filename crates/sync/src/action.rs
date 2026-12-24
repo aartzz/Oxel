@@ -30,6 +30,7 @@ use crate::{
     discussions::DiscussionChange,
     editing,
     gists::GistChange,
+    issue_fate::{self, IssueFate},
     patch::Pages,
     profile,
     projects::{InTo, ProjectChange},
@@ -45,7 +46,7 @@ use crate::{
 };
 
 /// GitHub asks for at least a second between changes.
-const PAUSE: Duration = Duration::from_secs(1);
+pub(crate) const PAUSE: Duration = Duration::from_secs(1);
 
 const UNSURE: &str = "The connection broke while sending, so this may already be on GitHub. Check before trying again";
 
@@ -376,6 +377,8 @@ pub enum Edit {
     },
     /// Changes what an issue is tied to.
     Link(crate::issue_links::LinkChange),
+    /// Deletes an issue or moves it. Goes through [`Engine::decide_issue`], and never out twice.
+    Fate(IssueFate),
 }
 
 /// Something with text and reactions.
@@ -656,6 +659,8 @@ impl Edit {
                 })?;
             }
             Self::Link(change) => change.apply(pages, repo, number)?,
+            // Shows only once GitHub said yes.
+            Self::Fate(_) => {}
             Self::Pin { pinned } => {
                 pages.patch(&issue, |doc| doc["pinned"] = json!(pinned))?;
             }
@@ -868,6 +873,8 @@ impl Edit {
                 json!({ "ref": format!("refs/heads/{name}"), "sha": sha }),
             ),
             Self::Link(change) => change.send(account, store, repo, number, client),
+            // `send_fate` does this.
+            Self::Fate(_) => Err(ApiError::NotFound),
             Self::Pin { pinned } => {
                 let id = resolve_node_id(account, store, repo, number, client)?;
                 let input = json!({ "issueId": id });
@@ -904,6 +911,7 @@ impl Edit {
             Self::Review { .. } | Self::FileComment { .. } | Self::Pending(_) => vec![lines, extra, pull, timeline],
             Self::Resolve { .. } | Self::Viewed { .. } => vec![extra],
             Self::Link(change) => change.touches(repo, number),
+            Self::Fate(_) => vec![issue, wants::issue_extra(repo, number)],
             Self::State { .. }
             | Self::Title { .. }
             | Self::Merge { .. }
@@ -1271,7 +1279,8 @@ impl Action {
                     | Edit::FileComment { .. }
                     | Edit::Suggest(_)
                     | Edit::SuggestAll { .. }
-                    | Edit::AskCopilot { .. },
+                    | Edit::AskCopilot { .. }
+                    | Edit::Fate(_),
                 ..
             } | Self::Agent { .. }
                 | Self::CreateIssue { .. }
@@ -1355,6 +1364,10 @@ impl Engine {
     }
 
     pub fn retry(&self, entry: &OutboxEntry) -> store::Result<()> {
+        // The person is asked again instead.
+        if issue_fate::of(entry).is_some() {
+            return Ok(());
+        }
         let still = self.inner.hold_pages();
         if let Ok(action) = serde_json::from_str::<Action>(&entry.action) {
             action.apply(entry.account, &self.inner.store)?;
@@ -1440,6 +1453,10 @@ impl Inner {
     pub(crate) fn send_outbox(self: &Arc<Self>) {
         // Oxel stopped in the middle of these.
         for entry in self.store.outbox(None).unwrap_or_default() {
+            if let Some(words) = issue_fate::found_at_start(&entry) {
+                let _ = self.store.fail(entry.account, entry.id, words);
+                continue;
+            }
             if entry.state == OutboxState::Sending && !self.arrived_before(&entry) {
                 let _ = self.store.fail(entry.account, entry.id, UNSURE);
             }
@@ -1486,6 +1503,9 @@ impl Inner {
                 Ok(false) => return Duration::ZERO,
                 Err(_) => return PAUSE,
             }
+        }
+        if let Action::Edit { repo, number, edit: Edit::Fate(fate) } = &action {
+            return self.send_fate(&client, entry, (repo, *number), fate);
         }
         let wait = |pause| {
             if !action.repeatable() {

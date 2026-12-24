@@ -27,6 +27,7 @@ pub mod hooks;
 mod images;
 mod inbox;
 pub mod insights;
+pub mod issue_fate;
 pub mod issue_links;
 pub mod lists;
 mod live;
