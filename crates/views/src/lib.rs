@@ -39,6 +39,7 @@ pub mod terminal;
 mod terms;
 mod thread;
 pub mod updates;
+mod wiki;
 
 pub use actions::{
     ActionsPage, ArtifactPage, CachesPage, CompareRunsPage, RunPage, StartersPage, WatchedRun, watch_run, watched_runs,
@@ -68,6 +69,7 @@ pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
 pub use route::{GistTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section};
+pub use wiki::{WikiEditPage, WikiHistoryPage, WikiPage};
 
 pub use search::SearchView;
 pub use settings_page::SettingsPage;

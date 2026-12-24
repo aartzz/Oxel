@@ -38,6 +38,7 @@ pub mod tasks;
 pub mod transfers;
 mod video;
 pub mod wants;
+pub mod wiki;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -205,6 +206,7 @@ struct Inner {
     pages: Mutex<()>,
     wake: Condvar,
     drawings: drawings::Drawings,
+    wikis: wiki::Clones,
 }
 
 pub struct Engine {
@@ -229,6 +231,7 @@ impl Engine {
             pages: Mutex::default(),
             wake: Condvar::new(),
             drawings: drawings::Drawings::default(),
+            wikis: wiki::Clones::default(),
         });
         inner.forget_drawings();
         let engine = Self { inner, threads: Mutex::default() };
@@ -308,6 +311,7 @@ impl Engine {
             let result = inner.vault.delete(account).map_err(|e| e.to_string());
             let result = result.and_then(|()| inner.store.remove_account(account).map_err(|e| e.to_string()));
             inner.forget_images(account);
+            inner.forget_wikis(account);
             inner.desk.forget(account);
             let _ = inner.store.forget_setting(&extra_scopes_key(account));
             match result {

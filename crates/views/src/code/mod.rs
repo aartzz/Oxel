@@ -19,7 +19,7 @@ mod compare;
 mod contributors;
 mod default_branch;
 mod deployments;
-mod documents;
+pub(crate) mod documents;
 pub(crate) mod file;
 mod folder;
 mod fork_bar;

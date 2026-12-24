@@ -217,7 +217,7 @@ pub(crate) fn parse_progress_line(line: &str) -> Option<Progress> {
     if percent.is_some() || rest.contains("done") { Some(Progress { phase: phase.to_owned(), percent }) } else { None }
 }
 
-fn map_spawn_error(err: std::io::Error) -> GitError {
+pub(crate) fn map_spawn_error(err: std::io::Error) -> GitError {
     if err.kind() == std::io::ErrorKind::NotFound { GitError::NoGit } else { GitError::Io(err) }
 }
 

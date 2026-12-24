@@ -503,22 +503,71 @@ fn change_meanwhile(st: &mut DemoState, repo: &str, branch: &str) {
     st.code.restore_branch(repo, branch.into(), sha);
 }
 
-/// Just enough of Markdown for a preview: headings, lists and paragraphs.
+/// Renders Markdown as GitHub-style HTML with tables, strikethrough, task lists, and heading anchors.
 pub(crate) fn markdown(text: &str) -> String {
-    let mut html = String::new();
-    for part in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
-        let level = part.chars().take_while(|c| *c == '#').count();
-        let safe = super::escape_html(part);
-        if (1..=6).contains(&level) {
-            html += &format!("<h{level}>{}</h{level}>\n", safe.trim_start_matches('#').trim());
-        } else if part.starts_with("- ") || part.starts_with("1. ") {
-            let tag = if part.starts_with('-') { "ul" } else { "ol" };
-            let items = safe.lines().map(|l| l.split_once(' ').map_or(l, |(_, rest)| rest));
-            let items: String = items.map(|l| format!("<li>{l}</li>")).collect();
-            html += &format!("<{tag}>{items}</{tag}>\n");
-        } else {
-            html += &format!("<p>{safe}</p>\n");
+    use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
+    use std::collections::HashMap;
+
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_GFM;
+    let raw: Vec<Event<'_>> = Parser::new_ext(text, options).collect();
+    let mut events: Vec<Event<'_>> = Vec::with_capacity(raw.len());
+    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
+    let mut i = 0;
+    while i < raw.len() {
+        if let Event::Start(Tag::Heading { level, .. }) = raw[i] {
+            let start = i + 1;
+            let mut end = start;
+            while end < raw.len() && !matches!(raw[end], Event::End(TagEnd::Heading(_))) {
+                end += 1;
+            }
+            let slice = &raw[start..end];
+            let mut plain = String::new();
+            for ev in slice {
+                if let Event::Text(s) | Event::Code(s) = ev {
+                    plain.push_str(s);
+                }
+            }
+            let mut inner = String::new();
+            html::push_html(&mut inner, slice.iter().cloned());
+            let base = heading_slug(&plain);
+            let count = seen_slugs.entry(base.clone()).or_insert(0);
+            let slug = if *count == 0 { base } else { format!("{base}-{}", *count) };
+            *count += 1;
+            let n = match level {
+                HeadingLevel::H1 => 1,
+                HeadingLevel::H2 => 2,
+                HeadingLevel::H3 => 3,
+                HeadingLevel::H4 => 4,
+                HeadingLevel::H5 => 5,
+                HeadingLevel::H6 => 6,
+            };
+            let block = format!(
+                "<div class=\"markdown-heading\"><h{n}>{inner}</h{n}>\
+                 <a id=\"user-content-{slug}\" class=\"anchor\" href=\"#{slug}\"></a></div>\n"
+            );
+            events.push(Event::Html(block.into()));
+            i = (end + 1).min(raw.len());
+            continue;
         }
+        events.push(raw[i].clone());
+        i += 1;
     }
-    html
+    let mut out = String::with_capacity(text.len() * 3 / 2);
+    html::push_html(&mut out, events.into_iter());
+    out
+}
+
+fn heading_slug(text: &str) -> String {
+    text.trim()
+        .chars()
+        .filter_map(|c| match c {
+            c if c.is_alphanumeric() => Some(c.to_ascii_lowercase()),
+            ' ' | '-' | '_' => Some('-'),
+            _ => None,
+        })
+        .collect()
 }

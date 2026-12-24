@@ -82,6 +82,10 @@ fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
         let projects = Route::Projects { repo: repo.into(), closed: false, words: String::new() };
         items.push(item(Octicon::Table, "Projects", None, Section::Projects, projects));
     }
+    if at == Section::Wiki || head.as_ref().is_none_or(|h| h.has_wiki_enabled) {
+        let wiki = Route::Wiki { repo: repo.into(), page: String::new(), rev: None };
+        items.push(item(Octicon::Book, "Wiki", None, Section::Wiki, wiki));
+    }
     // Asked for beside the rest, because it may not be there.
     let copilot = hub(cx).read(cx).saved::<serde_json::Value>(account, &sync::agents::copilot(repo));
     if at == Section::Agents || copilot.is_some_and(|answer| sync::agents::has_copilot(&answer)) {
@@ -92,16 +96,12 @@ fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
 }
 
 /// The parts of a repository that Oxel has no page for yet.
-fn elsewhere(account: u64, repo: &str, cx: &App) -> AnyElement {
-    let head = hub(cx).read(cx).repo_head(account, repo);
-    let has = |on: fn(&github::profile::RepoHead) -> bool| head.as_ref().is_none_or(on);
-    let mut links = vec![];
-    if has(|h| h.has_wiki_enabled) {
-        links.push((Octicon::Book, "Wiki", "wiki", Gap::Wiki));
-    }
-    links.push((Octicon::Shield, "Security", "security", Gap::Security));
-    links.push((Octicon::Graph, "Insights", "pulse", Gap::Insights));
-    links.push((Octicon::Gear, "Settings", "settings", Gap::RepoSettings));
+fn elsewhere(repo: &str) -> AnyElement {
+    let links = [
+        (Octicon::Shield, "Security", "security", Gap::Security),
+        (Octicon::Graph, "Insights", "pulse", Gap::Insights),
+        (Octicon::Gear, "Settings", "settings", Gap::RepoSettings),
+    ];
     let base = format!("https://github.com/{repo}");
     Button::new("elsewhere")
         .ghost()
@@ -150,9 +150,7 @@ fn profile_items(account: u64, login: &str, at: ProfileTab, cx: &App) -> Vec<Ite
 pub fn page_nav(place: &Place, cx: &App) -> Option<AnyElement> {
     let (items, more) = match (&place.route, place.route.section()) {
         (Route::Profile { login, tab }, _) => (profile_items(place.account, login, *tab, cx), None),
-        (_, Some((repo, section))) => {
-            (repo_items(place.account, &repo, section, cx), Some(elsewhere(place.account, &repo, cx)))
-        }
+        (_, Some((repo, section))) => (repo_items(place.account, &repo, section, cx), Some(elsewhere(&repo))),
         _ => return None,
     };
     let row = hstack(8.).id("page-nav").role(Role::TabList).h(px(44.)).flex_none().px(px(16.));

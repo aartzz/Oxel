@@ -25,7 +25,8 @@ use views::{
     NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage,
     Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route,
     RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
-    SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, hub, new_gist_with, page_nav,
+    SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
+    new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -691,6 +692,18 @@ impl Workspace {
             Route::NewDiscussion { repo, category } => {
                 let (repo, category) = (repo.clone(), category.clone());
                 wrap(cx.new(|cx| NewDiscussionPage::new(place.account, repo, category, window, cx)), cx)
+            }
+            Route::Wiki { repo, page, rev } => {
+                let (repo, page, rev) = (repo.clone(), page.clone(), rev.clone());
+                wrap(cx.new(|cx| WikiPage::new(place.account, repo, page, rev, window, cx)), cx)
+            }
+            Route::WikiHistory { repo, page, compare } => {
+                let (repo, page, compare) = (repo.clone(), page.clone(), compare.clone());
+                wrap(cx.new(|cx| WikiHistoryPage::new(place.account, repo, page, compare, window, cx)), cx)
+            }
+            Route::WikiEdit { repo, page } => {
+                let (repo, page) = (repo.clone(), page.clone());
+                wrap(cx.new(|cx| WikiEditPage::new(place.account, repo, page, window, cx)), cx)
             }
             Route::Stargazers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), false, cx)), cx),
             Route::Watchers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), true, cx)), cx),
