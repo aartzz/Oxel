@@ -16,6 +16,7 @@ use crate::{
     bits::{EMPTY_LIST, icon_button, list_box},
     hub,
     query::Query,
+    route::SecurityTab,
     rules::{self, Effect},
 };
 
@@ -199,7 +200,7 @@ fn target(t: &Thread) -> Result<Route, (String, Gap)> {
         }
         ("RepositoryInvitation", _) => Err((format!("https://github.com/{repo}/invitations"), Gap::Invitations)),
         (kind, _) if kind.contains("Vulnerability") || kind.contains("Dependabot") => {
-            Err((format!("https://github.com/{repo}/security/dependabot"), Gap::Security))
+            Ok(Route::security(repo, SecurityTab::Dependabot))
         }
         _ => Err((format!("https://github.com/{repo}"), Gap::Notification)),
     }

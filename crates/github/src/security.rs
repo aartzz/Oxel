@@ -117,6 +117,16 @@ pub struct SecurityAdvisory {
     pub references: Vec<AdvisoryReference>,
 }
 
+impl SecurityAdvisory {
+    /// How bad it is from 0 to 10, by the newest version of CVSS that has a score. An advisory
+    /// without one can say 0, which isn't "harmless".
+    pub fn score(&self) -> Option<f64> {
+        let CvssSeverities { cvss_v4, cvss_v3 } = &self.cvss_severities;
+        let scores = [cvss_v4.as_ref(), cvss_v3.as_ref(), Some(&self.cvss)];
+        scores.into_iter().flatten().filter_map(|cvss| cvss.score).find(|score| *score > 0.)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct PatchedVersion {

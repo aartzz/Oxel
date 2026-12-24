@@ -35,10 +35,10 @@ const NARROW_AT: f32 = 900.;
 const AGAIN: [u64; 3] = [3, 10, 30];
 
 /// How often each answer was asked for again.
-pub(super) type Tries = HashMap<String, usize>;
+pub(crate) type Tries = HashMap<String, usize>;
 
 /// One of the pages of this tab.
-pub(super) trait Part: Render + Sized {
+pub(crate) trait Part: Render + Sized {
     fn account(&self) -> u64;
     /// Everything it shows, the most important answer first. Called again after each answer, so
     /// one answer can lead to the next.
@@ -56,7 +56,7 @@ fn ask<P: Part>(part: &P, max_age: u64, cx: &App) {
 }
 
 /// Fills a new part, and keeps it up to date.
-pub(super) fn start<P: Part>(part: &mut P, cx: &mut Context<P>) {
+pub(crate) fn start<P: Part>(part: &mut P, cx: &mut Context<P>) {
     cx.subscribe(&hub(cx).clone(), |this, _, change: &Change, cx| {
         let Change::Page(account, key) = change else { return };
         if *account != this.account() {
@@ -102,7 +102,7 @@ fn again<P: Part>(part: &mut P, want: Want, cx: &mut Context<P>) {
 
 /// What a part shows in place of an answer that isn't there: that it loads or is being counted, or
 /// what went wrong.
-pub(super) fn missing<P: Part>(part: &P, want: &Want, empty: &'static str, cx: &Context<P>) -> AnyElement {
+pub(crate) fn missing<P: Part>(part: &P, want: &Want, empty: &'static str, cx: &Context<P>) -> AnyElement {
     let (account, key) = (part.account(), want.key());
     let mut state = hub(cx).read(cx).engine.page_state(account, &key);
     if is_counting(&state) {
@@ -122,27 +122,27 @@ pub(super) fn missing<P: Part>(part: &P, want: &Want, empty: &'static str, cx: &
 }
 
 /// Whether GitHub still counts after the last try.
-pub(super) fn takes_longer<P: Part>(part: &mut P, want: &Want) -> bool {
+pub(crate) fn takes_longer<P: Part>(part: &mut P, want: &Want) -> bool {
     part.tries().get(&want.key()).is_some_and(|n| *n >= AGAIN.len())
 }
 
 /// Whether days so far apart need their year.
-pub(super) fn over_a_year(from: i64, to: i64) -> bool {
+pub(crate) fn over_a_year(from: i64, to: i64) -> bool {
     to - from > 365 * 86_400
 }
 
 /// "Dec 3", or "Dec 3, 2024" in a chart of several years.
-pub(super) fn day_label(ts: i64, with_year: bool) -> SharedString {
+pub(crate) fn day_label(ts: i64, with_year: bool) -> SharedString {
     let full = || time::day(&format!("{}T00:00:00Z", time::iso_day(ts)));
     with_year.then(full).flatten().unwrap_or_else(|| time::short_day(ts)).into()
 }
 
-pub(super) fn boxed(cx: &App) -> Div {
+pub(crate) fn boxed(cx: &App) -> Div {
     vstack(0.).rounded(px(6.)).border_1().border_color(color(cx.palette().border_default)).overflow_hidden()
 }
 
 /// A box with a title and what is in it, as most charts have.
-pub(super) fn card(title: impl Into<SharedString>, about: impl Into<SharedString>, cx: &App) -> Div {
+pub(crate) fn card(title: impl Into<SharedString>, about: impl Into<SharedString>, cx: &App) -> Div {
     let p = cx.palette();
     let about = div().text_size(px(12.)).text_color(color(p.fg_muted)).child(about.into());
     let head = vstack(2.).child(strong(title)).child(about);
@@ -150,7 +150,7 @@ pub(super) fn card(title: impl Into<SharedString>, about: impl Into<SharedString
 }
 
 /// A part that scrolls as a whole.
-pub(super) fn scrolled(id: &'static str, content: impl IntoElement) -> AnyElement {
+pub(crate) fn scrolled(id: &'static str, content: impl IntoElement) -> AnyElement {
     div().id(id).size_full().overflow_y_scroll().child(vstack(16.).pb(px(24.)).child(content)).into_any_element()
 }
 
@@ -193,7 +193,7 @@ pub(crate) fn beside(account: u64, entries: Vec<Entry>, body: AnyElement, window
 }
 
 /// Asks GitHub again for everything a part shows.
-type Refresher = Rc<dyn Fn(&mut App)>;
+pub(crate) type Refresher = Rc<dyn Fn(&mut App)>;
 
 pub struct InsightsPage {
     account: u64,
@@ -205,7 +205,7 @@ pub struct InsightsPage {
     focus: FocusHandle,
 }
 
-fn made<P: Part>(part: Entity<P>) -> (AnyView, Refresher) {
+pub(crate) fn made<P: Part>(part: Entity<P>) -> (AnyView, Refresher) {
     let view = part.clone().into();
     let refresh = move |cx: &mut App| {
         part.update(cx, |part, cx| {

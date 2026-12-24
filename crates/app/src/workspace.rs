@@ -18,8 +18,8 @@ use store::Change;
 use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, ActivityPage, AgentsPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage, BlamePage,
-    BranchesPage, CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
+    ActionsPage, ActivityPage, AgentsPage, AlertPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage,
+    BlamePage, BranchesPage, CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
     CompareRunsPage, DeletePage, DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage,
     EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How, ImportPage, InboxView, InsightsPage,
     LocalPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page,
@@ -686,8 +686,12 @@ impl Workspace {
             Route::CommitsBy { repo, author } => {
                 wrap(cx.new(|cx| CommitsPage::by(place.account, repo.clone(), author.clone(), cx)), cx)
             }
-            Route::Security { .. } | Route::Alert { .. } => {
-                wrap(cx.new(|cx| SecurityPage::new(place.route.clone(), cx)), cx)
+            Route::Security { repo, page, query } => {
+                let (repo, query) = (repo.clone(), query.clone());
+                wrap(cx.new(|cx| SecurityPage::new(place.account, repo, *page, query, window, cx)), cx)
+            }
+            Route::Alert { repo, kind, number } => {
+                wrap(cx.new(|cx| AlertPage::new(place.account, repo.clone(), *kind, *number, cx)), cx)
             }
             Route::Deployments { repo, environment } => {
                 wrap(cx.new(|cx| DeploymentsPage::new(place.account, repo.clone(), environment.clone(), cx)), cx)
