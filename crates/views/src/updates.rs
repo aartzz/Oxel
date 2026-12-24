@@ -35,8 +35,10 @@ fn parse(version: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(numbers)
 }
 
+/// Whether a release is newer than this version. A preview such as `0.1.0-dev1` comes before `0.1.0`.
 fn newer(tag: &str, than: &str) -> bool {
-    parse(tag).zip(parse(than)).is_some_and(|(tag, than)| tag > than)
+    let (than, preview) = than.split_once('-').map_or((than, false), |(than, _)| (than, true));
+    parse(tag).zip(parse(than)).is_some_and(|(tag, than)| tag > than || preview && tag == than)
 }
 
 impl Hub {
@@ -92,7 +94,15 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_hears_about_its_release() {
+        assert!(newer("v0.1.0", "0.1.0-dev1"));
+        assert!(newer("v0.1.1", "0.1.0-dev1"));
+        assert!(!newer("v0.0.9", "0.1.0-dev1"));
+        assert!(!newer("v0.1.0-dev2", "0.1.0-dev1"));
+    }
+
+    #[test]
     fn this_version_can_be_compared() {
-        assert!(parse(VERSION).is_some());
+        assert!(newer("999", VERSION));
     }
 }
