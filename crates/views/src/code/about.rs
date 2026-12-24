@@ -5,7 +5,7 @@ use ui::{ActiveLook, Octicon, Tooltip, color, octicon, time};
 
 use super::{CodePage, about_form, contributors, format_count, language_color};
 use crate::{
-    Route,
+    Route, autolink,
     bits::{counter, hstack, icon_button, leads_to, one_line, strong, subheading, tag, vstack},
     hub, terms,
 };
@@ -103,7 +103,7 @@ impl CodePage {
         section
             .child(hstack(8.).child(subheading("About").flex_1()).children(edit))
             .child(match self.description() {
-                Some(about) => text.child(about),
+                Some(about) => text.child(autolink::plain("about", about, account, &self.repo, cx)),
                 None => text.text_color(color(p.fg_muted)).child("No description provided."),
             })
             .children(homepage)

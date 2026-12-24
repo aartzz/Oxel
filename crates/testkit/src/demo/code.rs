@@ -271,7 +271,7 @@ pub fn build_code() -> DemoCode {
 
     let c1 = mk_commit(
         SHA_HEAD,
-        "Tighten PID derivative guard and refresh docs\n\nAvoid division by zero when dt is 0 during dry-run replay.\nAlso document the 200 Hz gimbal loop in docs/architecture.md.",
+        "Tighten PID derivative guard and refresh docs\n\nAvoid division by zero when dt is 0 during dry-run replay.\nAlso document the 200 Hz gimbal loop in docs/architecture.md, see TICKET-12.",
         &mona,
         mins_ago(25),
         Some(SHA_PREV),

@@ -36,6 +36,7 @@ mod patch;
 pub mod permits;
 pub mod profile;
 pub mod projects;
+pub mod properties;
 pub mod releases;
 pub mod replies;
 pub mod repo_fate;

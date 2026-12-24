@@ -420,6 +420,7 @@ impl ThreadPage {
             });
         });
         let mut draw = Draw::new(self.subject.account, post.key, &self.folds, on_fold, room)
+            .autolinks(crate::autolink::of(self.subject.account, &self.subject.repo, cx))
             .at(block, index as u64 | NEW_SIDE >> PART)
             .jumps(self.on_jump(at, cx));
         if post.tickable

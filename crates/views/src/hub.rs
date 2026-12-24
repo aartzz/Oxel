@@ -177,6 +177,9 @@ impl Hub {
                                 Change::Accounts => hub.reload_accounts(),
                                 Change::Page(account, key) => {
                                     hub.parsed.get_mut().remove(&(*account, key.clone()));
+                                    if let Some(repo) = crate::autolink::repo_of_key(key) {
+                                        crate::autolink::ask(hub, *account, repo);
+                                    }
                                 }
                                 _ => {}
                             }
@@ -295,6 +298,7 @@ impl Hub {
             // Says whether there is a tab "Settings".
             self.engine.want(place.account, sync::code::repository(&repo), Priority::Now, 10 * 60);
             self.engine.want(place.account, sync::agents::copilot(&repo), Priority::Now, 24 * 3600);
+            crate::autolink::ask(self, place.account, &repo);
         }
         if let Route::Profile { login, .. } = &place.route {
             self.engine.want(place.account, wants::profile(login), Priority::Now, 60);

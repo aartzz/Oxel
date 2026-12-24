@@ -124,8 +124,9 @@ pub fn build_state() -> DemoState {
     let r_rocket = repo_json(101, "acme", 1000, "rocket", "Rust", "High-thrust propulsion control");
     let r_web = repo_json(102, "acme", 1000, "website", "TypeScript", "Acme public site and docs");
     let r_api = repo_json(103, "moonbase", 1001, "api", "Rust", "Moonbase telemetry API");
-    let r_cli = repo_json(104, "moonbase", 1001, "cli", "Rust", "Command-line tools for Moonbase");
+    let mut r_cli = repo_json(104, "moonbase", 1001, "cli", "Rust", "Command-line tools for Moonbase");
 
+    r_cli["permissions"]["admin"] = json!(true);
     let mut repos = HashMap::new();
     repos.insert("acme/rocket".into(), r_rocket.clone());
     repos.insert("acme/website".into(), r_web.clone());
@@ -196,6 +197,7 @@ pub fn build_state() -> DemoState {
         actions: super::actions::build_actions(),
         automation: super::automation::DemoAutomation::default(),
         hooks: super::hooks::DemoHooks::default(),
+        properties: Default::default(),
         sites: Default::default(),
         agents: super::agents::build_agents(),
         gists: super::gists::build_gists(),

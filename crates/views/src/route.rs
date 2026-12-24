@@ -435,10 +435,11 @@ pub enum SettingsTab {
     Runners,
     Pages,
     Autolinks,
+    Properties,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::General,
         Self::Access,
         Self::Limits,
@@ -452,6 +453,7 @@ impl SettingsTab {
         Self::Runners,
         Self::Pages,
         Self::Autolinks,
+        Self::Properties,
     ];
 
     fn path(self) -> &'static str {
@@ -469,6 +471,7 @@ impl SettingsTab {
             Self::Runners => "/actions/runners",
             Self::Pages => "/pages",
             Self::Autolinks => "/key_links",
+            Self::Properties => "/custom-properties",
         }
     }
 
@@ -487,6 +490,7 @@ impl SettingsTab {
             Self::Runners => "Runners",
             Self::Pages => "Pages",
             Self::Autolinks => "Autolinks",
+            Self::Properties => "Custom properties",
         }
     }
 }
@@ -1778,6 +1782,7 @@ mod tests {
             Route::RepoSettings { repo: repo(), page: SettingsTab::Runners },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Pages },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Autolinks },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Properties },
             Route::Ruleset { repo: repo(), id: Some(7) },
             Route::Ruleset { repo: repo(), id: None },
             Route::Environment { repo: repo(), id: 42 },

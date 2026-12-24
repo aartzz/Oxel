@@ -19,6 +19,7 @@ mod issue_links;
 mod lists;
 mod profile;
 mod projects;
+mod properties;
 mod releases;
 mod repos;
 mod reviews;
@@ -68,6 +69,7 @@ pub struct DemoState {
     pub(crate) actions: actions::DemoActions,
     pub(crate) automation: automation::DemoAutomation,
     pub(crate) hooks: hooks::DemoHooks,
+    pub(crate) properties: HashMap<String, Value>,
     pub(crate) sites: site::DemoSites,
     pub(crate) projects: projects::DemoProjects,
     pub(crate) agents: agents::DemoAgents,
@@ -239,6 +241,9 @@ fn handle_request(
         return Some(answer);
     }
     if let Some(answer) = hooks::handle(&mut st, request) {
+        return Some(answer);
+    }
+    if let Some(answer) = properties::handle(&mut st, request) {
         return Some(answer);
     }
     if let Some(answer) = site::handle(&mut st, request) {

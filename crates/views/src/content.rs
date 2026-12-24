@@ -10,7 +10,11 @@ use render::{
 use sync::{Drawing, Picture};
 use ui::{ActiveLook, Octicon, Palette, RichText, color, octicon};
 
-use crate::{bits::diff_colors, embed, hub, open_link};
+use crate::{
+    autolink::{self, Autolinks},
+    bits::diff_colors,
+    embed, hub, open_link,
+};
 
 /// A foldable section: the document, its top-level block, and its number inside that block.
 pub type Fold = (u64, usize, u32);
@@ -75,6 +79,8 @@ pub struct Draw<'a> {
     convert: Option<OnConvert>,
     boxes: usize,
     jump: Option<OnJump>,
+    /// The repository's own, for what people write in it. Files don't get them on GitHub either.
+    autolinks: Autolinks,
     /// Collects the text with its place in the reading order, when it is wanted for copying.
     read: Option<Vec<(u64, SharedString)>>,
 }
@@ -133,6 +139,7 @@ impl<'a> Draw<'a> {
             convert: None,
             boxes: 0,
             jump: None,
+            autolinks: None,
             read: None,
         }
     }
@@ -158,6 +165,11 @@ impl<'a> Draw<'a> {
     /// Links within the document, such as footnotes, call this with the name of the place.
     pub fn jumps(mut self, on_jump: OnJump) -> Self {
         self.jump = Some(on_jump);
+        self
+    }
+
+    pub fn autolinks(mut self, links: Autolinks) -> Self {
+        self.autolinks = links;
         self
     }
 
@@ -209,6 +221,12 @@ impl<'a> Draw<'a> {
         let (mut text, mut marks, mut fonts, mut code, mut links) = (String::new(), vec![], vec![], vec![], vec![]);
         for Span { text: part, style } in spans {
             let range = text.len()..text.len() + part.len();
+            let own = match &self.autolinks {
+                Some(own) if !mono && !style.code && !style.kbd && !style.math && style.link.is_none() => {
+                    autolink::find(part, text.chars().last(), own)
+                }
+                _ => vec![],
+            };
             text.push_str(part);
             let hex = match style {
                 Style { mention: true, .. } => Some(p.fg_default),
@@ -223,18 +241,25 @@ impl<'a> Draw<'a> {
                 _ => None,
             };
             let bold = style.bold || style.mention;
-            marks.push((
-                range.clone(),
-                HighlightStyle {
-                    color: hex.map(color),
-                    background_color: background.map(color),
-                    font_weight: bold.then_some(FontWeight::SEMIBOLD),
-                    font_style: style.italic.then_some(FontStyle::Italic),
-                    strikethrough: style.strike.then(|| StrikethroughStyle { thickness: px(1.), color: None }),
-                    underline: style.underline.then(|| UnderlineStyle { thickness: px(1.), ..Default::default() }),
-                    ..Default::default()
-                },
-            ));
+            let mark = HighlightStyle {
+                color: hex.map(color),
+                background_color: background.map(color),
+                font_weight: bold.then_some(FontWeight::SEMIBOLD),
+                font_style: style.italic.then_some(FontStyle::Italic),
+                strikethrough: style.strike.then(|| StrikethroughStyle { thickness: px(1.), color: None }),
+                underline: style.underline.then(|| UnderlineStyle { thickness: px(1.), ..Default::default() }),
+                ..Default::default()
+            };
+            // Marks may not overlap, so autolinks cut the span in pieces.
+            let mut from = range.start;
+            for (at, url) in own {
+                let at = range.start + at.start..range.start + at.end;
+                marks.push((from..at.start, mark));
+                marks.push((at.clone(), HighlightStyle { color: Some(color(p.fg_link)), ..mark }));
+                from = at.end;
+                links.push((at, url.into()));
+            }
+            marks.push((from..range.end, mark));
             // A code span that is a color shows it. As a letter, the dot wraps with the text.
             let range = match render::swatch::color(part).filter(|_| style.code && !mono) {
                 Some(rgb) => {
@@ -257,6 +282,7 @@ impl<'a> Draw<'a> {
                 links.push((range, link.clone().into()));
             }
         }
+        marks.retain(|(at, _): &(std::ops::Range<usize>, _)| !at.is_empty());
         let text = SharedString::from(text);
         let (id, account) = (self.id(), self.account);
         let order = self.order << PART | u64::from(id);
@@ -918,6 +944,35 @@ mod tests {
             // From the first item of the list to the first cell of the table, without both.
             let between = text_between(all[1].0, all[4].0, cx, at);
             assert_eq!(between, ["three", "four"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn autolinks_are_in_text_and_not_in_code(cx: &mut TestAppContext) {
+        let link = github::site::Autolink {
+            id: 1,
+            key_prefix: "T-".into(),
+            url_template: "https://a.b/<num>".into(),
+            is_alphanumeric: false,
+        };
+        let own = Some(Rc::new(vec![link]));
+        let html = "<p>T-1, <b>éT-2 T-3</b> <code>T-4</code> <a href=\"https://c.d\">T-5</a> x<i>T-6</i></p>";
+        let blocks = render::html::parse(html);
+        let Block::Para { text, .. } = &blocks[0] else { panic!("not a paragraph") };
+        let spans: Vec<&Span> =
+            text.iter().filter_map(|i| if let Inline::Text(s) = i { Some(s) } else { None }).collect();
+        let folds = HashSet::new();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
+            let draw = || Draw::new(1, 1, &folds, Rc::new(|_, _, _| {}), 0.).autolinks(own.clone());
+            let shown = |text: &RichText| -> Vec<(String, String)> {
+                text.links.iter().map(|(at, url)| (text.text[at.clone()].to_string(), url.to_string())).collect()
+            };
+            let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+            let expected = [pair("T-1", "https://a.b/1"), pair("T-3", "https://a.b/3"), pair("T-5", "https://c.d")];
+            assert_eq!(shown(&draw().text(&spans, false, cx)), expected);
+            assert_eq!(shown(&draw().text(&spans, true, cx)), [pair("T-5", "https://c.d")], "in a block of code");
         });
     }
 }

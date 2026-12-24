@@ -62,7 +62,7 @@ use ui::{
 };
 
 use crate::{
-    Page, Route, avatar,
+    Page, Route, autolink, avatar,
     bits::{
         author, folder_tint, gutter, hstack, leads_to, page_column, page_room, page_row, row_height, strong, vstack,
     },
@@ -1422,7 +1422,13 @@ impl CodePage {
                 div()
                     .w_full()
                     .child(repo_title(account, &self.repo, cx))
-                    .children(about.map(|text| div().pt(px(16.)).text_size(px(16.)).line_height(px(24.)).child(text)))
+                    .children(about.map(|text| {
+                        div()
+                            .pt(px(16.))
+                            .text_size(px(16.))
+                            .line_height(px(24.))
+                            .child(autolink::plain("about", text, account, &self.repo, cx))
+                    }))
                     .into_any_element()
             }
             BrowseRow::Making => match &self.making {
