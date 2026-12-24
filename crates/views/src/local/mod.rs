@@ -16,8 +16,8 @@ mod worktrees;
 use std::{collections::HashSet, ops::Range, path::PathBuf, sync::Arc};
 
 use git::{
-    Branch, GitError, Operation, Progress, PushOptions, RebaseAction, Remote, Repo, Snapshot, Stash, Status, Tag,
-    UndoEntry, Watcher, Worktree,
+    Branch, GitError, Operation, Progress, PullWay, PushOptions, RebaseAction, Remote, Repo, Snapshot, Stash, Status,
+    Tag, UndoEntry, Watcher, Worktree,
 };
 use gpui_kit::{prelude::*, *};
 use settings::PullMode;
@@ -538,10 +538,11 @@ impl LocalPage {
         self.run_progress_mutation(
             BusyOp::Pull,
             true,
-            move |repo, p| match mode {
-                PullMode::Merge => repo.pull(false, p),
-                PullMode::Rebase => repo.pull(true, p),
-                PullMode::Ff => repo.pull_ff_only(p),
+            // What is set for this clone goes before what is set for all.
+            move |repo, p| match (repo.pull_way()?, mode) {
+                (Some(PullWay::Rebase), _) | (None, PullMode::Rebase) => repo.pull(true, p),
+                (Some(PullWay::FastForward), _) | (None, PullMode::Ff) => repo.pull_ff_only(p),
+                (Some(PullWay::Merge), _) | (None, PullMode::Merge) => repo.pull(false, p),
             },
             cx,
         );

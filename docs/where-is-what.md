@@ -59,6 +59,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | An option in the settings file | `crates/settings/src/lib.rs`, its row in a section of `crates/views/src/settings_page/` |
 | Permissions that a sign-in asks for | `SCOPES` in `crates/github/src/auth.rs`, their words in `scopes.rs` |
 | The database | `crates/store/src/schema.rs`. Never edit a step that has shipped |
+| Moving something to the Trash | `move_to_trash` in `crates/ui/src/trash.rs` |
 | What a git command does | `crates/git/src/`, how it's started in `run.rs` |
 | Dates such as "2 hours ago" | `crates/ui/src/time.rs` |
 | The demo's content | `crates/testkit/src/demo/`, one file per area |
