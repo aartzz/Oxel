@@ -40,6 +40,10 @@ pub(crate) type Tries = HashMap<String, usize>;
 /// One of the pages of this tab.
 pub(crate) trait Part: Render + Sized {
     fn account(&self) -> u64;
+    /// How old an answer may be, in seconds, before opening the page asks again.
+    fn fresh(&self) -> u64 {
+        FRESH
+    }
     /// Everything it shows, the most important answer first. Called again after each answer, so
     /// one answer can lead to the next.
     fn wants(&self, cx: &App) -> Vec<Want>;
@@ -70,7 +74,7 @@ pub(crate) fn start<P: Part>(part: &mut P, cx: &mut Context<P>) {
     })
     .detach();
     part.reload(cx);
-    ask(part, FRESH, cx);
+    ask(part, part.fresh(), cx);
 }
 
 /// Asks for what an answer led to. What already failed isn't asked for in circles.
@@ -78,7 +82,7 @@ fn ask_new<P: Part>(part: &P, cx: &App) {
     let engine = &hub(cx).read(cx).engine;
     for want in part.wants(cx) {
         if engine.page_state(part.account(), &want.key()).error.is_none() {
-            engine.want(part.account(), want, Priority::Now, FRESH);
+            engine.want(part.account(), want, Priority::Now, part.fresh());
         }
     }
 }

@@ -146,6 +146,10 @@ impl Part for Environments {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, _: &App) -> Vec<Want> {
         vec![automation::environments(&self.repo)]
     }
@@ -528,6 +532,10 @@ impl Sends for Environment {
 impl Part for Environment {
     fn account(&self) -> u64 {
         self.account
+    }
+
+    fn fresh(&self) -> u64 {
+        super::FRESH
     }
 
     fn wants(&self, cx: &App) -> Vec<Want> {

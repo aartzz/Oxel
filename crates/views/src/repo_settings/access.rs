@@ -188,6 +188,10 @@ impl Part for Access {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, cx: &App) -> Vec<Want> {
         let mut all = vec![code::repository(&self.repo), people(&self.repo), invitations(&self.repo)];
         all.extend(self.is_org(cx).then(|| editing::teams(&self.repo)));

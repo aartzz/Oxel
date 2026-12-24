@@ -168,6 +168,10 @@ impl Part for Webhooks {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, _: &App) -> Vec<Want> {
         vec![hooks::hooks(&self.repo)]
     }
@@ -683,6 +687,10 @@ impl Sends for Webhook {
 impl Part for Webhook {
     fn account(&self) -> u64 {
         self.account
+    }
+
+    fn fresh(&self) -> u64 {
+        super::FRESH
     }
 
     fn wants(&self, _: &App) -> Vec<Want> {

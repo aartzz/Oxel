@@ -232,6 +232,10 @@ impl Part for Runners {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, _: &App) -> Vec<Want> {
         vec![permits::runners(&self.repo), permits::downloads(&self.repo)]
     }

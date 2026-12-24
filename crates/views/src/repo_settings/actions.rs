@@ -693,6 +693,10 @@ impl Part for Actions {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, cx: &App) -> Vec<Want> {
         use permits::Part::{Access, Allowed, Days, Outsiders, Picked, Token};
         let mut parts = vec![Allowed, Token, Days];
