@@ -1,6 +1,7 @@
 //! A fake GitHub server for tests.
 
 pub mod demo;
+pub mod wiki;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -53,6 +54,7 @@ struct State {
     stash: Vec<Vec<u8>>,
     on_upload: Option<Arc<dyn Fn() + Send + Sync>>,
     recorded: Vec<Recorded>,
+    wikis: Arc<wiki::Wikis>,
 }
 
 impl State {
@@ -192,6 +194,9 @@ impl FakeGitHub {
     pub fn clear_requests(&self) {
         self.state.lock().unwrap().recorded.clear();
     }
+    pub fn wikis(&self) -> Arc<wiki::Wikis> {
+        Arc::clone(&self.state.lock().unwrap().wikis)
+    }
 }
 
 impl Drop for FakeGitHub {
@@ -266,6 +271,9 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     let mut request = read_request(&stream);
     if let Some(at) = request.as_ref().and_then(|r| r.path.strip_prefix("/stash/")) {
         return send_file(&mut stream, at, state);
+    }
+    if let Some(req) = request.as_ref().filter(|r| wiki::is_wiki_path(&r.path)) {
+        return wiki::serve(&mut stream, req, state);
     }
     if let Some(request) = request.as_mut().filter(|r| r.path.starts_with("/uploads/")) {
         keep_file(request, state);

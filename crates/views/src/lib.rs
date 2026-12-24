@@ -41,6 +41,7 @@ pub mod terminal;
 mod terms;
 mod thread;
 pub mod updates;
+mod wiki;
 
 pub use actions::{
     ActionsPage, ArtifactPage, CachesPage, CompareRunsPage, RunPage, StartersPage, WatchedRun, watch_run, watched_runs,
@@ -53,7 +54,7 @@ pub use code::{
     DeploymentsPage, NamedSymbol, PeoplePage, TagsPage, best_symbols, symbols_in_clone, symbols_in_file,
 };
 pub use create::{NewIssuePage, NewPullPage};
-pub use discussions::{DiscussionPage, DiscussionsPage};
+pub use discussions::{DiscussionPage, DiscussionsPage, NewDiscussionPage};
 pub use drafts_page::DraftsPage;
 pub use files::{DeletePage, EditPage, UploadPage};
 pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};
@@ -71,6 +72,7 @@ pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
 pub use route::{GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section, SecurityTab};
+pub use wiki::{WikiEditPage, WikiHistoryPage, WikiPage};
 
 pub use search::SearchView;
 pub use security::SecurityPage;

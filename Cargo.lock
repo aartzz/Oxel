@@ -2428,6 +2428,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "testkit",
  "thiserror 2.0.21",
 ]
 
@@ -8881,6 +8882,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "gh",
+ "git",
  "github",
  "image",
  "imagesize",

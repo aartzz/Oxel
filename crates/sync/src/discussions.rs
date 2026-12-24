@@ -1,9 +1,12 @@
-//! Discussions of a repository. Changes are still to come.
+//! Discussions of a repository.
+
+mod change;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Want;
+pub use change::{DiscussionChange, PENDING};
 
 const ABOUT: &str = include_str!("discussions_about.graphql");
 const LIST: &str = include_str!("discussions.graphql");

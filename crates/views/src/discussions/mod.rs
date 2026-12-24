@@ -1,13 +1,16 @@
 //! A repository's discussions: the list and the page of one.
 
 mod list;
+mod new;
 mod page;
+mod talk;
 
 use gpui_kit::{prelude::*, *};
 use sync::discussions::{Filter, Sort};
 use ui::{Palette, color};
 
 pub use list::DiscussionsPage;
+pub use new::NewDiscussionPage;
 pub use page::DiscussionPage;
 
 use crate::terms;

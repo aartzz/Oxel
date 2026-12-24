@@ -11,6 +11,7 @@ mod search;
 mod stash;
 mod status;
 mod undo;
+mod wiki;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,6 +29,7 @@ pub use search::{FoundLine, FoundLines, Search, StopSearch};
 pub use stash::Stash;
 pub use status::{FileStatus, Head, Kind, Operation, Status};
 pub use undo::{Snapshot, UndoEntry};
+pub use wiki::{Author, Login, Wiki, WikiCommit, WikiFile};
 
 #[derive(Debug, Error)]
 pub enum GitError {

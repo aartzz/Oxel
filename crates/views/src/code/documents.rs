@@ -64,7 +64,7 @@ fn words(text: &[Inline]) -> String {
 }
 
 /// The headings of a document: which block, how deep, and what it says.
-fn outline(blocks: &[Block]) -> Vec<(usize, u8, String)> {
+pub(crate) fn outline(blocks: &[Block]) -> Vec<(usize, u8, String)> {
     let headings = blocks.iter().enumerate().filter_map(|(i, block)| match block {
         Block::Heading { level, text, .. } => Some((i, *level, words(text).trim().to_string())),
         _ => None,

@@ -3,7 +3,12 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use sync::{activity::ActivityFilter, code::encode_path, security::AlertKind, wants::encode};
+use sync::{
+    activity::ActivityFilter,
+    code::{encode_path, is_full_sha},
+    security::AlertKind,
+    wants::encode,
+};
 use ui::Octicon;
 
 use crate::terms;
@@ -87,6 +92,27 @@ pub enum Route {
     Discussion {
         repo: String,
         number: u64,
+    },
+    NewDiscussion {
+        repo: String,
+        category: String,
+    },
+    /// A page of a repository's wiki (`page == ""` means Home).
+    Wiki {
+        repo: String,
+        page: String,
+        rev: Option<String>,
+    },
+    /// Revisions of a wiki page (or the whole wiki if `page` is empty), or a diff between two.
+    WikiHistory {
+        repo: String,
+        page: String,
+        compare: String,
+    },
+    /// Creating (`page == ""`) or editing a wiki page.
+    WikiEdit {
+        repo: String,
+        page: String,
     },
     /// Who forked a repository.
     Forks(String),
@@ -352,6 +378,7 @@ pub enum Section {
     Projects,
     Security,
     Insights,
+    Wiki,
     Agents,
 }
 
@@ -571,6 +598,33 @@ fn decode_name(text: &str) -> String {
     decode(&text.replace('+', "%2B"))
 }
 
+/// Percent-encodes one path segment, including `/`, `:`, spaces, and non-ASCII bytes.
+fn encode_name(text: &str) -> String {
+    encode(text).replace('+', "%20")
+}
+
+fn is_wiki_page(raw: &str) -> bool {
+    let name = decode_name(raw);
+    if name.is_empty() || matches!(raw, "_pages" | "_history" | "_compare" | "_new" | "_edit") {
+        return false;
+    }
+    let picture = name.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "bmp" | "avif"
+        )
+    });
+    !picture
+}
+
+fn is_wiki_compare(text: &str) -> bool {
+    let is_sha = |s: &str| (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    match text.split_once("...") {
+        Some((a, b)) => is_sha(a) && is_sha(b),
+        None => is_sha(text),
+    }
+}
+
 fn decode_path(parts: &[&str]) -> String {
     parts.iter().map(|s| decode_name(s)).collect::<Vec<_>>().join("/")
 }
@@ -688,6 +742,28 @@ impl Route {
                 format!("{at}/{repo}/discussions{place}{filter}")
             }
             Self::Discussion { repo, number } => format!("{at}/{repo}/discussions/{number}"),
+            Self::NewDiscussion { repo, category } if category.is_empty() => {
+                format!("{at}/{repo}/discussions/new/choose")
+            }
+            Self::NewDiscussion { repo, category } => {
+                format!("{at}/{repo}/discussions/new?category={}", encode(category))
+            }
+            Self::Wiki { repo, page, rev: None } if page.is_empty() => format!("{at}/{repo}/wiki"),
+            Self::Wiki { repo, page, rev: None } => format!("{at}/{repo}/wiki/{}", encode_name(page)),
+            Self::Wiki { repo, page, rev: Some(sha) } => {
+                let page = if page.is_empty() { "Home" } else { page };
+                format!("{at}/{repo}/wiki/{}/{sha}", encode_name(page))
+            }
+            Self::WikiHistory { repo, page, compare } => {
+                let who = if page.is_empty() { String::new() } else { format!("/{}", encode_name(page)) };
+                if compare.is_empty() {
+                    format!("{at}/{repo}/wiki{who}/_history")
+                } else {
+                    format!("{at}/{repo}/wiki{who}/_compare/{compare}")
+                }
+            }
+            Self::WikiEdit { repo, page } if page.is_empty() => format!("{at}/{repo}/wiki/_new"),
+            Self::WikiEdit { repo, page } => format!("{at}/{repo}/wiki/{}/_edit", encode_name(page)),
             Self::Watchers(repo) => format!("{at}/{repo}/watchers"),
             Self::Repo(repo) => format!("{at}/{repo}"),
             Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
@@ -805,7 +881,12 @@ impl Route {
             | Self::NewWorkflow(repo)
             | Self::CompareRuns { repo, .. }
             | Self::Artifact { repo, .. } => (repo.clone(), Section::Actions),
-            Self::Discussions { repo, .. } | Self::Discussion { repo, .. } => (repo.clone(), Section::Discussions),
+            Self::Discussions { repo, .. } | Self::Discussion { repo, .. } | Self::NewDiscussion { repo, .. } => {
+                (repo.clone(), Section::Discussions)
+            }
+            Self::Wiki { repo, .. } | Self::WikiHistory { repo, .. } | Self::WikiEdit { repo, .. } => {
+                (repo.clone(), Section::Wiki)
+            }
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Insights { repo, .. } => (repo.clone(), Section::Insights),
             Self::Security { repo, .. } | Self::Alert { repo, .. } => (repo.clone(), Section::Security),
@@ -1107,6 +1188,12 @@ impl Route {
                     _ => Some(decode_name(&rest.join("/"))),
                 },
             }),
+            [owner, repo, "discussions", "new"] | [owner, repo, "discussions", "new", "choose"] => {
+                Some(Self::NewDiscussion {
+                    repo: format!("{owner}/{repo}"),
+                    category: param("category").unwrap_or_default(),
+                })
+            }
             [owner, repo, "discussions", number] if number.bytes().all(|b| b.is_ascii_digit()) => {
                 Some(Self::Discussion { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
             }
@@ -1115,6 +1202,41 @@ impl Route {
                 category: parts.get(4).map(|slug| decode_name(slug)).unwrap_or_default(),
                 query: param("discussions_q").unwrap_or(OPEN_DISCUSSIONS.into()),
             }),
+            [owner, repo, "wiki"] | [owner, repo, "wiki", "_pages"] => {
+                Some(Self::Wiki { repo: format!("{owner}/{repo}"), page: String::new(), rev: None })
+            }
+            [owner, repo, "wiki", "_history"] => {
+                Some(Self::WikiHistory { repo: format!("{owner}/{repo}"), page: String::new(), compare: String::new() })
+            }
+            [owner, repo, "wiki", "_compare", compare] if is_wiki_compare(compare) => Some(Self::WikiHistory {
+                repo: format!("{owner}/{repo}"),
+                page: String::new(),
+                compare: (*compare).into(),
+            }),
+            [owner, repo, "wiki", "_new"] => {
+                Some(Self::WikiEdit { repo: format!("{owner}/{repo}"), page: String::new() })
+            }
+            [owner, repo, "wiki", page, "_history"] if is_wiki_page(page) => Some(Self::WikiHistory {
+                repo: format!("{owner}/{repo}"),
+                page: decode_name(page),
+                compare: String::new(),
+            }),
+            [owner, repo, "wiki", page, "_compare", compare] if is_wiki_page(page) && is_wiki_compare(compare) => {
+                Some(Self::WikiHistory {
+                    repo: format!("{owner}/{repo}"),
+                    page: decode_name(page),
+                    compare: (*compare).into(),
+                })
+            }
+            [owner, repo, "wiki", page, "_edit"] if is_wiki_page(page) => {
+                Some(Self::WikiEdit { repo: format!("{owner}/{repo}"), page: decode_name(page) })
+            }
+            [owner, repo, "wiki", page, sha] if is_wiki_page(page) && is_full_sha(sha) => {
+                Some(Self::Wiki { repo: format!("{owner}/{repo}"), page: decode_name(page), rev: Some((*sha).into()) })
+            }
+            [owner, repo, "wiki", page] if is_wiki_page(page) => {
+                Some(Self::Wiki { repo: format!("{owner}/{repo}"), page: decode_name(page), rev: None })
+            }
             [owner, repo, "stargazers"] => Some(Self::Stargazers(format!("{owner}/{repo}"))),
             [owner, repo, "watchers"] => Some(Self::Watchers(format!("{owner}/{repo}"))),
             [owner, repo, "forks"] | [owner, repo, "network", "members"] => {
@@ -1159,7 +1281,10 @@ impl Route {
             Self::Insights { .. } => Octicon::Graph,
             Self::Security { .. } | Self::Alert { .. } => Octicon::Shield,
             Self::Deployments { .. } => Octicon::Rocket,
-            Self::Discussions { .. } | Self::Discussion { .. } => Octicon::CommentDiscussion,
+            Self::Discussions { .. } | Self::Discussion { .. } | Self::NewDiscussion { .. } => {
+                Octicon::CommentDiscussion
+            }
+            Self::Wiki { .. } | Self::WikiHistory { .. } | Self::WikiEdit { .. } => Octicon::Book,
             Self::Stargazers(_) => Octicon::Star,
             Self::Watchers(_) => Octicon::Eye,
             Self::Code { .. } | Self::Lines { .. } => Octicon::Code,
@@ -1228,6 +1353,17 @@ impl Route {
             Self::Deployments { repo, environment: Some(name) } => format!("{name} · {}", short_repo(repo)),
             Self::Discussions { repo, .. } => format!("Discussions · {}", short_repo(repo)),
             Self::Discussion { repo, number } => format!("{} #{number}", short_repo(repo)),
+            Self::NewDiscussion { repo, .. } => format!("New discussion · {}", short_repo(repo)),
+            Self::Wiki { repo, page, .. } if page.is_empty() => format!("Wiki · {}", short_repo(repo)),
+            Self::Wiki { repo, page, .. } => format!("{} · {}", page.replace('-', " "), short_repo(repo)),
+            Self::WikiHistory { repo, page, .. } if page.is_empty() => {
+                format!("History of Wiki · {}", short_repo(repo))
+            }
+            Self::WikiHistory { repo, page, .. } => {
+                format!("History of {} · {}", page.replace('-', " "), short_repo(repo))
+            }
+            Self::WikiEdit { repo, page } if page.is_empty() => format!("New page · {}", short_repo(repo)),
+            Self::WikiEdit { repo, page } => format!("Edit {} · {}", page.replace('-', " "), short_repo(repo)),
             Self::Stargazers(repo) => format!("Stargazers · {}", short_repo(repo)),
             Self::Watchers(repo) => format!("Watchers · {}", short_repo(repo)),
             Self::Repo(repo) => repo.clone(),
@@ -1345,6 +1481,30 @@ mod tests {
             Route::Discussions { repo: repo(), category: "q-a".into(), query: "is:answered sort:top a b".into() },
             Route::Discussions { repo: repo(), category: String::new(), query: String::new() },
             Route::Discussion { repo: repo(), number: 86 },
+            Route::NewDiscussion { repo: repo(), category: String::new() },
+            Route::NewDiscussion { repo: repo(), category: "q-a".into() },
+            Route::Wiki { repo: repo(), page: String::new(), rev: None },
+            Route::Wiki { repo: repo(), page: "Getting-started".into(), rev: None },
+            Route::Wiki { repo: repo(), page: "API: v2 / Übersicht".into(), rev: None },
+            Route::Wiki {
+                repo: repo(),
+                page: "Home".into(),
+                rev: Some("57a7f021a713b1c5a6a199b54cc514735d2d462f".into()),
+            },
+            Route::WikiHistory { repo: repo(), page: String::new(), compare: String::new() },
+            Route::WikiHistory { repo: repo(), page: "Getting-started".into(), compare: String::new() },
+            Route::WikiHistory {
+                repo: repo(),
+                page: String::new(),
+                compare: "57a7f021a713b1c5a6a199b54cc514735d2d462f".into(),
+            },
+            Route::WikiHistory {
+                repo: repo(),
+                page: "API: v2 / Übersicht".into(),
+                compare: "57a7f021a713b1c5a6a199b54cc514735d2d462f...aa5a315d61ae9438b18d1234567890abcdef1234".into(),
+            },
+            Route::WikiEdit { repo: repo(), page: String::new() },
+            Route::WikiEdit { repo: repo(), page: "Getting-started".into() },
             Route::Stargazers(repo()),
             Route::Watchers(repo()),
             Route::Pulls("is:open label:\"good first\" ä".into()),
@@ -1456,6 +1616,7 @@ mod tests {
             at(Route::Projects { repo: rocket(), closed: false, words: String::new() }),
             Some((rocket(), Section::Projects))
         );
+        assert_eq!(at(Route::Wiki { repo: rocket(), page: "Home".into(), rev: None }), Some((rocket(), Section::Wiki)));
         assert_eq!(at(Route::Project { owner: "acme".into(), org: true, number: 1, view: None }), None);
         assert_eq!(at(Route::Issues(MY_ISSUES.into())), None);
         assert_eq!(at(Route::Agents { repo: Some(rocket()) }), Some((rocket(), Section::Agents)));
@@ -1542,7 +1703,20 @@ mod tests {
             Route::from_url("https://github.com/o/r/projects?query=is%3Aclosed+launch"),
             Some(Route::Projects { repo: "o/r".into(), closed: true, words: "launch".into() })
         );
+        assert_eq!(
+            Route::from_url("https://github.com/o/r/wiki/_pages"),
+            Some(Route::Wiki { repo: "o/r".into(), page: String::new(), rev: None })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/o/r/wiki/Getting-started#install"),
+            Some(Route::Wiki { repo: "o/r".into(), page: "Getting-started".into(), rev: None })
+        );
         for url in [
+            "https://github.com/o/r/wiki/images/a.png",
+            "https://github.com/o/r/wiki/diagram.png",
+            "https://github.com/o/r/wiki/nested/page",
+            "https://github.com/o/r/wiki/Home/notasha",
+            "https://github.com/o/r/wiki/_compare",
             "https://example.com/o/r/pull/5",
             "https://github.com.evil.io/o/r/pull/5",
             "github.com/o/r/pull/x",

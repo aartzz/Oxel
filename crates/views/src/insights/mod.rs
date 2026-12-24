@@ -181,18 +181,20 @@ pub(crate) fn beside(account: u64, entries: Vec<Entry>, body: AnyElement, window
     }
 }
 
+/// Asks GitHub again for everything a part shows.
+type Refresher = Rc<dyn Fn(&mut App)>;
+
 pub struct InsightsPage {
     account: u64,
     repo: String,
     tab: InsightsTab,
     period: String,
     part: AnyView,
-    refresh: Rc<dyn Fn(&mut App)>,
+    refresh: Refresher,
     focus: FocusHandle,
 }
 
-/// A part, and how to ask GitHub again for what is in it.
-fn made<P: Part>(part: Entity<P>) -> (AnyView, Rc<dyn Fn(&mut App)>) {
+fn made<P: Part>(part: Entity<P>) -> (AnyView, Refresher) {
     let view = part.clone().into();
     let refresh = move |cx: &mut App| {
         part.update(cx, |part, cx| {

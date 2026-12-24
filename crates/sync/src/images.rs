@@ -227,11 +227,13 @@ impl Inner {
             let job = self.wait(None, |s| if s.stop { Some(None) } else { s.images.queue.pop_front().map(Some) });
             let Some(Some((account, url))) = job else { return };
             let file = self.image_file(account, &url);
-            let saved = agent
-                .get(&url)
-                .call()
-                .and_then(|mut r| r.body_mut().with_config().limit(MAX_BYTES).read_to_vec())
-                .ok()
+            let load = || {
+                let mut answer = agent.get(&url).call().ok()?;
+                answer.body_mut().with_config().limit(MAX_BYTES).read_to_vec().ok()
+            };
+            let saved = self
+                .wiki_picture(account, &url)
+                .or_else(load)
                 .and_then(|bytes| {
                     if is_picture(&bytes) {
                         save(&file, &bytes).ok()

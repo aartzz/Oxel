@@ -551,22 +551,23 @@ pub fn handle_graphql(st: &DemoState, body: &str) -> Option<(u16, Value)> {
             }
         }
     }
-    if repo == "acme/rocket" && merged.is_empty() {
-        if let Some((_, d)) = repo_items.iter().find(|(_, d)| d.pr.is_some())
-            && let Some(pr) = &d.pr
-        {
-            let mut node = pulse_node("PullRequest", pr);
-            node["mergedAt"] = json!(data::days_ago(4));
-            node["closedAt"] = json!(data::days_ago(4));
-            merged.push(node);
-        }
+    if repo == "acme/rocket"
+        && merged.is_empty()
+        && let Some((_, d)) = repo_items.iter().find(|(_, d)| d.pr.is_some())
+        && let Some(pr) = &d.pr
+    {
+        let mut node = pulse_node("PullRequest", pr);
+        node["mergedAt"] = json!(data::days_ago(4));
+        node["closedAt"] = json!(data::days_ago(4));
+        merged.push(node);
     }
-    if repo == "acme/rocket" && closed.is_empty() {
-        if let Some((_, d)) = repo_items.iter().find(|(_, d)| d.pr.is_none()) {
-            let mut node = pulse_node("Issue", &d.issue);
-            node["closedAt"] = json!(data::days_ago(2));
-            closed.push(node);
-        }
+    if repo == "acme/rocket"
+        && closed.is_empty()
+        && let Some((_, d)) = repo_items.iter().find(|(_, d)| d.pr.is_none())
+    {
+        let mut node = pulse_node("Issue", &d.issue);
+        node["closedAt"] = json!(data::days_ago(2));
+        closed.push(node);
     }
 
     let search = |nodes: Vec<Value>| json!({ "issueCount": nodes.len(), "nodes": nodes });

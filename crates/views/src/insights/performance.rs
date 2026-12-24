@@ -238,6 +238,7 @@ fn find_flaky_jobs(runs: &[WorkflowRun], jobs_by_run: &HashMap<u64, Vec<Job>>) -
     for (&run_id, jobs) in jobs_by_run {
         let workflow = run_wf.get(&run_id).cloned().unwrap_or_default();
         // job_name -> (earliest_failed_attempt, latest_passed_attempt, job_id_of_latest_pass)
+        #[expect(clippy::type_complexity)]
         let mut by_name: HashMap<&str, (Option<u64>, Option<(u64, u64)>)> = HashMap::new();
         for job in jobs {
             let entry = by_name.entry(job.name.as_str()).or_default();
@@ -574,6 +575,7 @@ mod tests {
 
     use super::*;
 
+    #[expect(clippy::too_many_arguments)]
     fn run(
         id: u64,
         name: &str,

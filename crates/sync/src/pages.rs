@@ -12,7 +12,7 @@ use github::{
 use serde::{Deserialize, Serialize};
 use store::now;
 
-use crate::{Engine, Health, Inner, inbox::local, wants};
+use crate::{Engine, Health, Inner, inbox::local, wants, wiki};
 
 /// How many pages of a long list to load: 3,000 rows, which is also where GitHub stops
 /// listing a pull request's files.
@@ -33,6 +33,8 @@ pub enum Want {
     Graph { name: String, query: String, variables: String },
     /// Text that nobody saved yet, as GitHub would show it in a file of `repo`.
     Markdown { repo: String, text: String },
+    /// Something from a wiki, which git answers.
+    Wiki { repo: String, ask: wiki::Ask },
 }
 
 impl Want {
@@ -51,6 +53,7 @@ impl Want {
                 text.hash(&mut hash);
                 format!("markdown:{repo}:{:x}", hash.finish())
             }
+            Self::Wiki { repo, ask } => ask.key(repo),
         }
     }
 }
@@ -211,6 +214,7 @@ impl Inner {
                 let html = client.markdown(text, repo)?;
                 self.store.save_page(job.account, &key, &html, None, None).map_err(local)
             }
+            Want::Wiki { repo, ask } => self.fetch_wiki(client, job.account, repo, ask, job.sent),
             Want::Tail { path, keep } => {
                 let (mut text, cut) = client.tail(path, *keep)?;
                 // Nothing at all is how it says that the list isn't made yet.

@@ -8,6 +8,9 @@ pub mod junit;
 pub mod map;
 pub mod math;
 pub mod mermaid;
+mod preview;
 pub mod stl;
 pub mod swatch;
 pub mod tasks;
+
+pub use preview::preview;

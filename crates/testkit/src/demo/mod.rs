@@ -23,6 +23,7 @@ mod security;
 mod spaces;
 mod starters;
 mod walled;
+mod wiki;
 
 pub use data::now_iso;
 
@@ -161,6 +162,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     code_pages::add_files(&mut state.code.files);
     security::add_files(&mut state.code.files);
     state.agents.copilot = copilot;
+    wiki::install(gh, &mut state);
     let state = Arc::new(Mutex::new(state));
     let act = Arc::new(Mutex::new(activity::build_activity()));
     gh.on_any(move |rec| handle_request(&state, &act, rec));
