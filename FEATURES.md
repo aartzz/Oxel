@@ -7,7 +7,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | Area | What works |
 |---|---|
 | **Inbox** | Notifications of all accounts in one list, rules, search, saved filters, snoozing, mark as read or done, unsubscribe, Mac alerts |
-| **Pull requests** | Lists with GitHub's search and filter menus, creating, conversation, commits, checks, changed files side by side or unified, viewed marks, comments on lines, suggestions, reviews, reviewers, drafts, live updates through the gh command (off until switched on in the settings), changing the base, updating the branch |
+| **Pull requests** | Lists with GitHub's search and filter menus, creating, conversation, commits, checks, changed files side by side or unified, of all commits, some, or those since your review, filters by name, type and owner, more lines around changes, hiding whitespace, code owners, viewed marks, comments on lines, suggestions, reviews, reviewers, drafts, live updates through the gh command (off until switched on in the settings), changing the base, updating the branch |
 | **Merging** | Merge, squash, rebase, auto-merge, merge queue, deleting and restoring the branch |
 | **Issues** | Lists, creating from templates, comments, pictures and videos pasted or dropped into them, reactions, labels, assignees, milestones, types, sub-issues, closing with a reason, locking, pinning |
 | **In comments and READMEs** | Task lists to tick and reorder (in comments), math, the usual Mermaid diagrams, maps, 3D models, videos, color dots, footnotes that jump, pictures opened large |
@@ -36,7 +36,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | Area | What's coming |
 |---|---|
 | **Writing** | More kinds of Mermaid diagrams, side-by-side preview, spelling |
-| **Pull requests** | Stacks, a review shared with github.com, code owners, hiding whitespace, image and rich diffs, very large pull requests |
+| **Pull requests** | Stacks, a review shared with github.com, image and rich diffs, very large pull requests |
 | **Issues** | Blocked by and blocking, duplicates, linked branches, issue fields, transferring, deleting, changing many at once, pages for labels and milestones |
 | **Comments** | Hiding, pinning, edit history, blocking people |
 | **Projects** | Creating and copying projects, project settings, status updates, archive page, workflows, charts |
