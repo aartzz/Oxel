@@ -3,7 +3,7 @@
 use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, Octicon, color};
 
-use crate::{Page, Route};
+use crate::{Page, Route, bits::vstack};
 
 pub struct WikiEditPage {
     repo: String,
@@ -49,12 +49,15 @@ impl Page for WikiEditPage {
 
 impl Render for WikiEditPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let url = Route::WikiEdit { repo: self.repo.clone(), page: self.page.clone() }.url();
+        let words = div().text_color(color(p.fg_muted)).child("Oxel can read wikis, but not change them yet.");
+        let way_out = crate::outside("write-in-browser", "Write on github.com", crate::Gap::Wiki, url);
         div()
             .id("wiki-edit-page")
             .track_focus(&self.focus)
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(color(cx.palette().bg_default))
+            .bg(color(p.bg_default))
+            .child(vstack(12.).items_center().py(px(80.)).child(words).child(way_out))
     }
 }

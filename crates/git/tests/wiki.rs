@@ -224,3 +224,21 @@ fn commit_push_race_refusal_and_token_secrecy() {
         assert!(!bytes.windows(token.len()).any(|w| w == token.as_bytes()), "token leaked into {}", file.display());
     }
 }
+
+/// Reads a public wiki without a login. Needs the network, so it only runs when asked for:
+/// `cargo test -p git --test wiki -- --ignored`.
+#[test]
+#[ignore]
+fn a_real_wiki() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = "https://github.com/gollum/gollum.wiki.git";
+    let wiki = git::Wiki::new(dir.path().join("wiki"), url, None);
+    let start = std::time::Instant::now();
+    wiki.fetch().unwrap();
+    let head = wiki.head().unwrap().unwrap();
+    let files = wiki.files(&head).unwrap();
+    println!("cloned in {:?}: {} files", start.elapsed(), files.len());
+    let home = files.iter().find(|f| f.path.starts_with("Home.")).unwrap();
+    assert!(!wiki.read(&home.blob).unwrap().is_empty());
+    assert!(!wiki.log(&head, Some(&home.path), 5).unwrap().is_empty());
+}

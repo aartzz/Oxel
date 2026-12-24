@@ -298,13 +298,9 @@ impl WikiPage {
             .min_w_0()
             .child(title)
             .child(div().min_h(px(20.)).text_color(color(p.fg_muted)).children(last));
+        // Oxel can't write wikis yet.
         let go = |id: &'static str, label: &'static str, route: Route| {
-            let account = self.account;
-            Button::new(id).small().label(label).on_click(move |event, _, cx| {
-                let route = route.clone();
-                let background = event.modifiers().platform;
-                hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
-            })
+            crate::outside(id, label, crate::Gap::Wiki, route.url()).small()
         };
         let edit = Route::WikiEdit { repo: self.repo.clone(), page: self.name() };
         let markdown = self.path.as_deref().and_then(wants::format) == Some(Format::Markdown);
