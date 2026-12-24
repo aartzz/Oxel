@@ -102,7 +102,20 @@ struct CommitHistory {
 struct PulseCommit {
     additions: u64,
     deletions: u64,
+    parents: Count,
     author: Option<CommitAuthor>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Count {
+    total_count: u64,
+}
+
+impl PulseCommit {
+    fn is_merge(&self) -> bool {
+        self.parents.total_count > 1
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -116,10 +129,20 @@ fn period_info(name: &str) -> (&'static str, i64, &'static str) {
     PERIODS.iter().copied().find(|(n, _, _)| *n == name).unwrap_or(("weekly", 7, "1 week"))
 }
 
-/// Author commit counts from the fetched commit nodes, busiest first.
+/// Where a period begins: a day, or for "24 hours" a moment. Whole hours, so that opening the page
+/// again soon finds the saved answer.
+fn since(days: i64, now: i64) -> String {
+    let from = now - days * 86_400;
+    if days > 1 {
+        return time::iso_day(from);
+    }
+    format!("{}T{:02}:00:00Z", time::iso_day(from), from.rem_euclid(86_400) / 3600)
+}
+
+/// Who made the fetched commits and how many, busiest first. Without merges.
 fn commits_by_author(commits: &[PulseCommit]) -> Vec<(String, u64)> {
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    for commit in commits {
+    for commit in commits.iter().filter(|c| !c.is_merge()) {
         let who = commit
             .author
             .as_ref()
@@ -138,15 +161,16 @@ fn commits_by_author(commits: &[PulseCommit]) -> Vec<(String, u64)> {
     ranked
 }
 
-/// Releases published on or after `day` (`YYYY-MM-DD`).
-fn period_releases<'a>(releases: &'a [PulseRelease], day: &str) -> Vec<&'a PulseRelease> {
-    releases.iter().filter(|r| r.published_at.as_deref().is_some_and(|at| at >= day)).collect()
+/// Releases published since `day`, a day or a moment.
+fn period_releases<'a>(releases: &'a [Option<PulseRelease>], day: &str) -> Vec<&'a PulseRelease> {
+    releases.iter().flatten().filter(|r| r.published_at.as_deref().is_some_and(|at| at >= day)).collect()
 }
 
 /// Builds the summary sentence and bold byte ranges for `StyledText`.
+/// GitHub only hands out the latest commits. What needs all of them is left out if some are missing.
 fn commit_sentence(branch: &str, total: u64, commits: &[PulseCommit]) -> (String, Vec<std::ops::Range<usize>>) {
     let authors = commits_by_author(commits).len() as u64;
-    let mut text = String::from("Excluding merges, ");
+    let mut text = String::new();
     let mut bold = vec![];
     let mut push_bold = |text: &mut String, part: String| {
         let start = text.len();
@@ -155,12 +179,22 @@ fn commit_sentence(branch: &str, total: u64, commits: &[PulseCommit]) -> (String
     };
     let author_word = if authors == 1 { "author" } else { "authors" };
     let verb = if authors == 1 { "has" } else { "have" };
-    let commit_word = if total == 1 { "commit" } else { "commits" };
+    let commit_word = |n: u64| if n == 1 { "commit" } else { "commits" };
+    if total > commits.len() as u64 {
+        push_bold(&mut text, format!("{} {}", grouped(total), commit_word(total)));
+        text.push_str(&format!(" have been pushed to {branch}. The latest {} are from ", commits.len()));
+        push_bold(&mut text, format!("{} {author_word}", grouped(authors)));
+        text.push('.');
+        return (text, bold);
+    }
+    let commits: Vec<&PulseCommit> = commits.iter().filter(|c| !c.is_merge()).collect();
+    let count = commits.len() as u64;
+    text.push_str("Excluding merges, ");
     push_bold(&mut text, format!("{} {author_word}", grouped(authors)));
     text.push_str(&format!(" {verb} pushed "));
-    push_bold(&mut text, format!("{} {commit_word}", grouped(total)));
+    push_bold(&mut text, format!("{} {}", grouped(count), commit_word(count)));
     text.push_str(&format!(" to {branch}."));
-    if (total as usize) <= commits.len() {
+    if count > 0 {
         let additions: u64 = commits.iter().map(|c| c.additions).sum();
         let deletions: u64 = commits.iter().map(|c| c.deletions).sum();
         let add_word = if additions == 1 { "addition" } else { "additions" };
@@ -185,16 +219,19 @@ fn author_chart_data(commits: &[PulseCommit]) -> Data {
     }
 }
 
-fn people_count(items: &[PulseItem]) -> usize {
+fn people_count(items: &[&PulseItem]) -> usize {
     let unique: HashSet<&str> =
         items.iter().filter_map(|i| i.author.as_ref().map(|a| a.login.as_str()).filter(|s| !s.is_empty())).collect();
     unique.len().max(usize::from(!items.is_empty()))
 }
 
-fn group_heading(count: u64, singular: &str, plural: &str, verb: &str, people: usize) -> String {
+/// `people` wrote them, which isn't who merged or closed them. `None` if not all of them are known.
+fn group_heading(count: u64, singular: &str, plural: &str, verb: &str, people: Option<usize>) -> String {
     let what = if count == 1 { singular } else { plural };
+    let Some(people) = people else { return format!("{} {what} {verb}", grouped(count)) };
+    let by = if matches!(verb, "merged" | "closed") { "from" } else { "by" };
     let who = if people == 1 { "person" } else { "people" };
-    format!("{} {what} {verb} by {} {who}", grouped(count), grouped(people as u64))
+    format!("{} {what} {verb} {by} {} {who}", grouped(count), grouped(people as u64))
 }
 
 fn bar(left: u64, right: u64, left_color: u32, right_color: u32, p: &Palette) -> Div {
@@ -226,7 +263,7 @@ impl Pulse {
     pub fn new(account: u64, repo: String, period: String, cx: &mut Context<Self>) -> Self {
         let (period, days, words) = period_info(&period);
         let now = time::now();
-        let day = time::iso_day(now - days * 86_400);
+        let day = since(days, now);
         let today = time::iso_day(now);
         let commits_chart = cx.new(|cx| Chart::new(Data::default(), cx).height(180.));
         let mut this =
@@ -242,7 +279,7 @@ impl Pulse {
     fn header(&self, cx: &App) -> Div {
         let p = cx.palette();
         let format_day = |iso: &str| time::day(&format!("{iso}T00:00:00Z")).unwrap_or_else(|| iso.to_string());
-        let range = format!("{} – {}", format_day(&self.day), format_day(&self.today));
+        let range = format!("{} – {}", format_day(self.day.get(..10).unwrap_or(&self.day)), format_day(&self.today));
         let (account, repo, current) = (self.account, self.repo.clone(), self.period);
         let picker = Button::new("pulse-period")
             .small()
@@ -353,8 +390,7 @@ impl Pulse {
     }
 
     fn releases_section(&self, answer: &PulseAnswer, now: i64, cx: &App) -> Option<Div> {
-        let raw: Vec<PulseRelease> = answer.repository.as_ref()?.releases.nodes.iter().flatten().cloned().collect();
-        let releases = period_releases(&raw, &self.day);
+        let releases = period_releases(&answer.repository.as_ref()?.releases.nodes, &self.day);
         if releases.is_empty() {
             return None;
         }
@@ -425,13 +461,14 @@ impl Pulse {
         now: i64,
         cx: &App,
     ) -> Option<Div> {
-        let items: Vec<PulseItem> = group.nodes.iter().flatten().cloned().collect();
+        let items: Vec<&PulseItem> = group.nodes.iter().flatten().collect();
         if items.is_empty() && group.issue_count == 0 {
             return None;
         }
         let p = cx.palette();
         let total = group.issue_count.max(items.len() as u64);
-        let heading = group_heading(total, singular, plural, verb, people_count(&items));
+        let heading =
+            group_heading(total, singular, plural, verb, (total == items.len() as u64).then(|| people_count(&items)));
         let shown = items.len().min(MAX_SHOWN);
         let rows = items.iter().take(MAX_SHOWN).enumerate().map(|(i, item)| {
             let route = if is_pr {
@@ -629,6 +666,7 @@ mod tests {
             additions,
             deletions,
             author: Some(CommitAuthor { name: None, user: Some(PulseActor { login: login.into() }) }),
+            ..Default::default()
         }
     }
 
@@ -646,7 +684,32 @@ mod tests {
         assert_eq!(bold, ["2 authors", "3 commits", "175 additions", "35 deletions"]);
 
         let (partial, _) = commit_sentence("main", 37, &commits);
-        assert_eq!(partial, "Excluding merges, 2 authors have pushed 37 commits to main.");
+        assert_eq!(partial, "37 commits have been pushed to main. The latest 3 are from 2 authors.");
+    }
+
+    #[test]
+    fn merges_arent_counted_as_work() {
+        let merge = PulseCommit { parents: Count { total_count: 2 }, ..commit("mona", 900, 900) };
+        let (text, _) = commit_sentence("main", 2, &[commit("ada", 1, 0), merge.clone()]);
+        assert_eq!(
+            text,
+            "Excluding merges, 1 author has pushed 1 commit to main. There have been 1 addition and 0 deletions."
+        );
+        let (only, _) = commit_sentence("main", 1, &[merge]);
+        assert_eq!(only, "Excluding merges, 0 authors have pushed 0 commits to main.");
+    }
+
+    #[test]
+    fn a_day_is_24_hours_long() {
+        let now = time::parse("2026-12-24T01:20:00Z").unwrap();
+        assert_eq!(since(1, now), "2026-12-23T01:00:00Z");
+        assert_eq!(since(7, now), "2026-12-17");
+    }
+
+    #[test]
+    fn people_are_only_counted_when_all_are_known() {
+        assert_eq!(group_heading(3, "Issue", "Issues", "closed", Some(2)), "3 Issues closed from 2 people");
+        assert_eq!(group_heading(80, "New issue", "New issues", "opened", None), "80 New issues opened");
     }
 
     #[test]
@@ -658,9 +721,10 @@ mod tests {
             author: None,
         };
         let all = vec![
-            rel("v2.0", Some("2026-12-20T10:00:00Z")),
-            rel("v1.9", Some("2026-12-10T10:00:00Z")),
-            rel("draft", None),
+            Some(rel("v2.0", Some("2026-12-20T10:00:00Z"))),
+            Some(rel("v1.9", Some("2026-12-10T10:00:00Z"))),
+            Some(rel("draft", None)),
+            None,
         ];
         let tags: Vec<&str> = period_releases(&all, "2026-12-17").into_iter().map(|r| r.tag_name.as_str()).collect();
         assert_eq!(tags, ["v2.0"]);

@@ -663,6 +663,7 @@ fn pulse_history(repo: &str) -> Value {
                 "committedDate": data::days_ago((i as u64) * 2 + 1),
                 "additions": additions,
                 "deletions": deletions,
+                "parents": { "totalCount": 1 },
                 "author": {
                     "name": full_name,
                     "user": { "login": login, "avatarUrl": "" },

@@ -101,7 +101,7 @@ query Pulse($owner: String!, $name: String!, $merged: String!, $proposed: String
     }
     defaultBranchRef { name target { ... on Commit { history(first: 100, since: $since) {
       totalCount
-      nodes { committedDate additions deletions author { name user { login avatarUrl } } }
+      nodes { committedDate additions deletions parents(first: 1) { totalCount } author { name user { login avatarUrl } } }
     } } } }
   }
 }
@@ -115,11 +115,12 @@ fragment S on SearchResultItemConnection {
 }
 ";
 
-/// What happened since `day`, such as `2026-12-17`.
+/// What happened since `day`, such as `2026-12-17`, or since a moment, `2026-12-17T09:00:00Z`.
 pub fn pulse(repo: &str, day: &str) -> Want {
+    let since = if day.contains('T') { day.to_string() } else { format!("{day}T00:00:00Z") };
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     let variables = json!({
-        "owner": owner, "name": name, "since": format!("{day}T00:00:00Z"),
+        "owner": owner, "name": name, "since": since,
         "merged": format!("repo:{repo} is:pr merged:>={day}"),
         "proposed": format!("repo:{repo} is:pr is:open created:>={day}"),
         "closed": format!("repo:{repo} is:issue closed:>={day}"),
