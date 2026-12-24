@@ -1,5 +1,11 @@
 //! Changes that a review comment suggests, in a block of code marked `suggestion`.
 
+use base64::{Engine as _, prelude::BASE64_STANDARD};
+use github::http::{ApiError, Client};
+use serde_json::{Value, json};
+
+use crate::Suggestion;
+
 /// The text of each suggestion in a comment, in order. None is `None` if the lines should go.
 pub fn suggestions(comment: &str) -> Vec<Option<String>> {
     let mut found = vec![];
@@ -44,9 +50,96 @@ pub fn replace_lines(file: &str, from: u32, to: u32, new: Option<&str>) -> Optio
     Some(out)
 }
 
+/// The commit that makes all these changes. Refuses if one of them is about something else by now.
+pub(crate) fn commit_input(client: &Client, items: &[Suggestion], head: &str) -> Result<Value, ApiError> {
+    let first = items.first().ok_or_else(|| refuse("there is nothing to commit"))?;
+    let mut paths: Vec<&str> = items.iter().map(|item| item.path.as_str()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let mut additions = vec![];
+    for path in paths {
+        let address = format!("/repos/{}/contents/{}", first.repo, crate::code::encode_path(path));
+        let read = |commit: &str| client.get::<Value>(&format!("{address}?ref={commit}"));
+        let file = read(head)?;
+        let here: Vec<&Suggestion> = items.iter().filter(|item| item.path == path).collect();
+        let mut commits: Vec<&str> = here.iter().map(|item| item.commit.as_str()).filter(|c| *c != head).collect();
+        commits.sort_unstable();
+        commits.dedup();
+        for commit in commits {
+            if read(commit)?["sha"] != file["sha"] {
+                return Err(refuse(&format!("{path} changed since these suggestions were made")));
+            }
+        }
+        let text = text_of(&file).ok_or_else(|| refuse("this file can't be edited here"))?;
+        let new = replace_all(&text, &here).map_err(refuse)?;
+        additions.push(json!({ "path": path, "contents": BASE64_STANDARD.encode(new) }));
+    }
+    // Everybody who suggested something gets the credit.
+    let mut credits: Vec<&str> = items
+        .iter()
+        .flat_map(|item| item.message.lines().filter(|line| line.starts_with("Co-authored-by: ")))
+        .collect();
+    credits.sort_unstable();
+    credits.dedup();
+    let (headline, body) = match items {
+        [one] => one.message.split_once("\n\n").unwrap_or((&one.message, "")),
+        _ => ("Apply suggestions from code review", &*credits.join("\n")),
+    };
+    Ok(json!({
+        "branch": { "repositoryNameWithOwner": first.repo, "branchName": first.branch },
+        "message": { "headline": headline, "body": body },
+        "expectedHeadOid": head,
+        "fileChanges": { "additions": additions },
+    }))
+}
+
+pub(crate) fn refuse(message: &str) -> ApiError {
+    ApiError::Status { status: 409, message: message.into() }
+}
+
+/// The text in GitHub's answer about a file.
+pub(crate) fn text_of(file: &Value) -> Option<String> {
+    let content = file["content"].as_str().filter(|_| file["encoding"] == "base64")?;
+    String::from_utf8(BASE64_STANDARD.decode(content.replace(['\n', '\r'], "")).ok()?).ok()
+}
+
+fn replace_all(text: &str, items: &[&Suggestion]) -> Result<String, &'static str> {
+    let mut items = items.to_vec();
+    // From the end, so that the numbers of the lines before stay right.
+    items.sort_by_key(|item| std::cmp::Reverse(item.from));
+    if items.windows(2).any(|pair| pair[1].to >= pair[0].from) {
+        return Err("two of these suggestions change the same lines");
+    }
+    items.iter().try_fold(text.to_string(), |text, item| {
+        replace_lines(&text, item.from, item.to, item.text.as_deref()).ok_or("the lines of this suggestion are gone")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_suggestions_change_their_own_lines() {
+        let item = |from, to, text: Option<&str>| Suggestion {
+            comment: 1,
+            thread: None,
+            repo: "o/r".into(),
+            branch: "b".into(),
+            path: "a".into(),
+            commit: "c".into(),
+            from,
+            to,
+            text: text.map(String::from),
+            message: String::new(),
+        };
+        // The first one makes more lines, and the second one takes some away.
+        let (first, second) = (item(1, 1, Some("A\nB")), item(3, 4, None));
+        assert_eq!(replace_all("a\nb\nc\nd\ne\n", &[&first, &second]).unwrap(), "A\nB\nb\ne\n");
+        assert_eq!(replace_all("a\nb\nc\nd\ne\n", &[&second, &first]).unwrap(), "A\nB\nb\ne\n");
+        assert!(replace_all("a\nb\nc\nd\n", &[&second, &item(4, 4, Some("x"))]).is_err());
+        assert!(replace_all("a\n", &[&second]).is_err());
+    }
 
     #[test]
     fn finds_suggestions_only_in_their_own_blocks() {

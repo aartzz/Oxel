@@ -183,7 +183,7 @@ impl ThreadPage {
             .child(match (post.when.as_str(), post.on) {
                 ("", _) => String::new(),
                 // The line above says what kind of review this was, and when.
-                (_, None) => "left a comment".into(),
+                (_, None | Some(Remark::Review(_))) => "left a comment".into(),
                 (when, _) if entry => format!("commented {}", time::ago(when, time::now())),
                 (when, _) => time::ago(when, time::now()),
             });
@@ -301,14 +301,16 @@ impl ThreadPage {
                 let menu = menu.separator().item(PopupMenuItem::new("Edit").on_click(move |_, window, cx| {
                     let _ = edit.update(cx, |this, cx| this.write(Target::Edit(on), &source, window, cx));
                 }));
-                if on == Remark::Description {
+                if matches!(on, Remark::Description | Remark::Review(_)) {
                     return menu;
                 }
                 menu.item(PopupMenuItem::new("Delete").danger().on_click(move |_, window, cx| {
                     let _ = delete.update(cx, |this, cx| this.confirm_delete(on, window, cx));
                 }))
             });
-        hstack(0.).flex_none().text_color(color(p.fg_muted)).child(react).child(more).into_any_element()
+        // Reactions to a review aren't read yet.
+        let react = (!matches!(on, Remark::Review(_))).then_some(react);
+        hstack(0.).flex_none().text_color(color(p.fg_muted)).children(react).child(more).into_any_element()
     }
 
     /// The sides of a comment's box.
@@ -467,6 +469,7 @@ impl ThreadPage {
         let post = self.post(at);
         let suggestion = self.model.suggestion(post, block)?;
         let busy = self.model.committing.contains(&suggestion.comment);
+        let suggestion_too = suggestion.clone();
         let button = Button::new(("commit-suggestion", block))
             .small()
             .label(if busy { "Committing…" } else { "Commit suggestion" })
@@ -474,7 +477,8 @@ impl ThreadPage {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.confirm_suggestion(suggestion.clone(), window, cx);
             }));
-        Some(hstack(8.).pt(px(8.)).justify_end().child(button).into_any_element())
+        let batch = (!busy).then(|| self.batch_buttons(suggestion_too, block, cx));
+        Some(hstack(8.).pt(px(8.)).justify_end().flex_wrap().children(batch).child(button).into_any_element())
     }
 
     /// Reactions, and what became of a comment that isn't on GitHub yet.
@@ -609,7 +613,7 @@ impl ThreadPage {
     }
 
     fn note(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Entry::Note(Note { icon, tone, user, text, when, .. }) = &self.model.entries[index] else {
+        let Entry::Note(Note { icon, tone, user, text, when, verdict, .. }) = &self.model.entries[index] else {
             return div().into_any_element();
         };
         let p = cx.palette();
@@ -635,6 +639,7 @@ impl ThreadPage {
                     .children(self.pieces(text, cx))
                     .child(div().text_color(color(p.fg_muted)).child(time::ago(when, time::now()))),
             )
+            .children(verdict.filter(|_| self.can_dismiss()).map(|review| self.verdict_menu(review, cx)))
             .into_any_element()
     }
 

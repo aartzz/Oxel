@@ -71,6 +71,8 @@ pub struct Model {
     pub watched: Option<Option<AgentMerge>>,
     /// Comments whose suggestion is on its way to GitHub.
     pub committing: HashSet<u64>,
+    /// Who wrote each submitted review, by its id.
+    pub reviewers: HashMap<u64, String>,
     /// The user's id.
     pub me: u64,
     /// The commit that the user reviewed last.
@@ -103,7 +105,7 @@ pub enum Entry {
 pub struct Post {
     /// Stays the same while the page changes around it.
     pub key: u64,
-    /// `None` for the text of a review, which has no reactions and can't be deleted.
+    /// `None` for what isn't on GitHub yet.
     pub on: Option<Remark>,
     pub user: User,
     /// Such as `MEMBER`. Empty for people without a role.
@@ -144,6 +146,8 @@ pub struct Note {
     pub text: Vec<Piece>,
     pub when: String,
     event: String,
+    /// A review whose verdict still counts, by its id.
+    pub verdict: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +208,15 @@ pub enum Outcome {
     Neutral,
     Skipped,
     Passed,
+}
+
+fn dismissal(who: Option<&String>, why: Option<&str>) -> Vec<Piece> {
+    let mut pieces = match who {
+        Some(who) => vec![text("dismissed the review by"), strong(who)],
+        None => vec![text("dismissed a review")],
+    };
+    pieces.extend(why.filter(|why| !why.trim().is_empty()).map(|why| text(format!("because: {why}"))));
+    pieces
 }
 
 fn text(s: impl Into<String>) -> Piece {
@@ -481,6 +494,8 @@ impl Loader<'_> {
     }
 
     fn timeline(&mut self, events: Vec<TimelineEvent>, subject: &Subject) {
+        let reviews = events.iter().filter(|event| event.event == "reviewed");
+        self.model.reviewers = reviews.filter_map(|e| Some((e.id?, e.user.as_ref()?.login.clone()))).collect();
         for event in &events {
             match event.event.as_str() {
                 "commented" => {
@@ -521,7 +536,11 @@ impl Loader<'_> {
                 }
                 _ => {
                     let entries = &mut self.model.entries;
-                    let Some(note) = note(event, subject) else { continue };
+                    let Some(mut note) = note(event, subject) else { continue };
+                    if let Some(gone) = &event.dismissed_review {
+                        let who = self.model.reviewers.get(&gone.review_id);
+                        note.text = dismissal(who, gone.dismissal_message.as_deref());
+                    }
                     // Several labels in one go read better as one line.
                     if let Some(Entry::Note(last)) = entries.last_mut()
                         && matches!(note.event.as_str(), "labeled" | "unlabeled")
@@ -564,9 +583,10 @@ impl Loader<'_> {
             text: vec![text(what)],
             when: event.when().into(),
             event: "reviewed".into(),
+            verdict: matches!(state.as_str(), "approved" | "changes_requested").then_some(id),
         }));
         if !empty {
-            let post = self.event_post(event, 3 << 60 | id, None);
+            let post = self.event_post(event, 3 << 60 | id, Some(Remark::Review(id)));
             self.model.entries.push(Entry::Post(post.into()));
         }
         self.model.entries.extend(threads.into_iter().map(Entry::Thread));
@@ -678,12 +698,14 @@ impl Loader<'_> {
                 }
             }
             Edit::Suggest(suggestion) => drop(model.committing.insert(suggestion.comment)),
+            Edit::SuggestAll { items, .. } => model.committing.extend(items.iter().map(|item| item.comment)),
             // The saved pages already have these.
             Edit::Labels { .. }
             | Edit::Assignees { .. }
             | Edit::Milestone { .. }
             | Edit::Pending(_)
             | Edit::Reviewers { .. }
+            | Edit::Dismiss { .. }
             | Edit::AskCopilot { .. }
             | Edit::AgentMerge { .. }
             | Edit::Type { .. }
@@ -712,7 +734,7 @@ impl Model {
 
 /// A text whose files are still on their way goes to GitHub in another way, so it has to wait.
 fn find_tickable(model: &mut Model) {
-    for post in posts(model).filter(|p| p.on.is_some() && p.waiting.is_none()) {
+    for post in posts(model).filter(|p| !matches!(p.on, None | Some(Remark::Review(_))) && p.waiting.is_none()) {
         let drawn = tasks::drawn(&post.blocks);
         post.tickable =
             !drawn.is_empty() && attachments(&post.source).is_empty() && drawn == tasks::ticked(&post.source);
@@ -869,7 +891,15 @@ fn note(event: &TimelineEvent, subject: &Subject) -> Option<Note> {
         "disconnected" => (O::Link, Plain, vec![text("removed a link from this")]),
         other => (O::DotFill, Plain, vec![text(other.replace('_', " "))]),
     };
-    Some(Note { icon, tone, user: actor, text: pieces, when: event.when().into(), event: event.event.clone() })
+    Some(Note {
+        icon,
+        tone,
+        user: actor,
+        text: pieces,
+        when: event.when().into(),
+        event: event.event.clone(),
+        verdict: None,
+    })
 }
 
 impl Model {

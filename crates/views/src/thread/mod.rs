@@ -12,6 +12,7 @@ mod pending;
 mod projects;
 pub(crate) mod side;
 mod top;
+mod verdict;
 
 pub(crate) use draw::role_name;
 pub(crate) use model::REACTIONS;
@@ -21,7 +22,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use github::models::{Issue, Reactions, User};
 use gpui_kit::{prelude::*, *};
 use store::{Change, ItemState, OutboxEntry};
-use sync::{Action, Created, Edit, Priority, Remark, Want, agents, editing, tasks::Tick, wants};
+use sync::{Action, Created, Edit, Priority, Remark, Suggestion, Want, agents, editing, tasks::Tick, wants};
 use ui::{ActiveLook, InputEvent, InputState, Octicon, TextareaState, WindowExt};
 
 use crate::{
@@ -184,6 +185,8 @@ pub struct ThreadPage {
     checks_shown: bool,
     composer: Entity<MarkdownEditor>,
     writing: Option<Writing>,
+    /// Suggestions that go into one commit.
+    batch: Vec<Suggestion>,
     /// What was typed about a comment that is gone, until it goes into the comment field.
     homeless: Option<String>,
     new_title: Option<Entity<InputState>>,
@@ -291,6 +294,7 @@ impl ThreadPage {
             opened_commits: HashSet::new(),
             folds: HashSet::new(),
             unfolded: HashSet::new(),
+            batch: vec![],
             checks_shown: false,
             composer,
             writing: None,
@@ -623,6 +627,7 @@ impl ThreadPage {
     fn write(&mut self, on: Target, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let hint = match on {
             Target::Reply(_) => "Reply",
+            Target::Edit(Remark::Review(_)) => "Edit review",
             Target::Edit(_) | Target::Pending(_) => "Edit comment",
             Target::Lines(lines) if lines.whole => "Comment on this file",
             Target::Lines(_) => "Comment on this code",

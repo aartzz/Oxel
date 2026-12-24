@@ -6,7 +6,10 @@ query PullExtra($owner: String!, $name: String!, $number: Int!) {
       viewerCanUpdate viewerDidAuthor viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerSubscription viewerCanReact viewerCanApplySuggestion
       viewerCanMergeAsAdmin isMergeQueueEnabled mergeQueueEntry { position estimatedTimeToMerge }
       autoMergeRequest { mergeMethod enabledBy { login } }
-      latestReviews(first: 50) { nodes { state author { login avatarUrl } } }
+      latestReviews(first: 50) { nodes { databaseId state author { login avatarUrl } } }
+      latestOpinionatedReviews(first: 50) { nodes { databaseId state author { login avatarUrl } } }
+      reviewRequests(first: 50) { nodes { asCodeOwner requestedReviewer { __typename ... on User { login } ... on Team { slug } } } }
+      suggestedReviewers { isAuthor isCommenter reviewer { login avatarUrl } }
       reviewThreads(first: 100) {
         nodes { id isResolved isOutdated diffSide viewerCanResolve viewerCanUnresolve viewerCanReply comments(first: 1) { nodes { databaseId } } }
       }
