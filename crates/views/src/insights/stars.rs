@@ -69,6 +69,22 @@ fn build_points(total_stars: u64, pages: &[(u64, Vec<StarEntry>)], now: i64) -> 
     points
 }
 
+/// How many points the line has.
+const POINTS: i64 = 60;
+
+/// The same line with points at equal distances in time, as the chart draws them.
+fn spread(points: &[(i64, u64)]) -> Vec<(i64, u64)> {
+    let (Some(&(from, _)), Some(&(to, _))) = (points.first(), points.last()) else { return vec![] };
+    let count = ((to - from) / 86_400).clamp(1, POINTS);
+    let at = |ts: i64| {
+        let next = points.partition_point(|(t, _)| *t <= ts).min(points.len() - 1);
+        let ((t0, n0), (t1, n1)) = (points[next.saturating_sub(1)], points[next]);
+        let part = if t1 > t0 { ((ts - t0) as f64 / (t1 - t0) as f64).clamp(0., 1.) } else { 1. };
+        (n0 as f64 + (n1 as f64 - n0 as f64) * part).round() as u64
+    };
+    (0..=count).map(|i| from + (to - from) * i / count).map(|ts| (ts, at(ts))).collect()
+}
+
 fn label_ts(ts: i64, multi_year: bool) -> SharedString {
     if multi_year {
         time::day(&format!("{}T00:00:00Z", time::iso_day(ts))).unwrap_or_else(|| time::short_day(ts)).into()
@@ -136,7 +152,7 @@ impl Part for Stars {
         }
         let points = build_points(total, &samples, time::now());
         self.has_points = !points.is_empty();
-        let data = stars_chart(&points);
+        let data = stars_chart(&spread(&points));
         self.chart.update(cx, |chart, cx| chart.set(data, cx));
     }
 
@@ -201,6 +217,17 @@ mod tests {
 
     fn entry(ts: &str) -> StarEntry {
         StarEntry { starred_at: ts.into() }
+    }
+
+    #[test]
+    fn points_are_spread_over_time() {
+        let day = 86_400;
+        let even = spread(&[(0, 1), (10 * day, 101), (100 * day, 191)]);
+        assert_eq!((even.len(), even[0], even[60]), (61, (0, 1), (100 * day, 191)));
+        assert_eq!(even[6], (10 * day, 101));
+        assert_eq!(even[33].1, 146);
+        assert_eq!(spread(&[(0, 5), (0, 5)]), [(0, 5), (0, 5)]);
+        assert!(spread(&[]).is_empty());
     }
 
     #[test]
@@ -297,7 +324,9 @@ mod tests {
             assert_eq!(stars.total, Some(250));
             assert!(stars.has_points);
             let data = stars.chart.read(cx).data();
-            assert_eq!(data.series[0].values, vec![1., 201., 202., 250.]);
+            let values = &data.series[0].values;
+            assert_eq!((values.first(), values.last()), (Some(&1.), Some(&250.)));
+            assert!(values.is_sorted());
         })
         .unwrap();
     }

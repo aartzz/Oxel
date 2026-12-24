@@ -273,6 +273,13 @@ fn find_flaky_jobs(runs: &[WorkflowRun], jobs_by_run: &HashMap<u64, Vec<Job>>) -
     list
 }
 
+/// Every week of the last 28 days, also those without a run: a gap says something too.
+fn every_week(weeks: &[WeekStats], now: i64) -> Vec<WeekStats> {
+    let known = |start: i64| weeks.iter().find(|w| w.start == start).cloned();
+    let starts = (0..5).rev().map(|n| week_start(now) - n * 7 * 86_400);
+    starts.map(|start| known(start).unwrap_or(WeekStats { start, passed: 0, failed: 0, avg_secs: 0. })).collect()
+}
+
 fn failures_chart(weeks: &[WeekStats]) -> Data {
     Data {
         kind: Kind::Bars,
@@ -288,7 +295,7 @@ fn failures_chart(weeks: &[WeekStats]) -> Data {
 
 fn duration_chart(weeks: &[WeekStats]) -> Data {
     Data {
-        kind: Kind::Lines,
+        kind: Kind::Bars,
         name: "Average time by week".into(),
         axis: "Week of".into(),
         labels: weeks.iter().map(|w| time::short_day(w.start).into()).collect(),
@@ -390,8 +397,9 @@ impl Part for Performance {
             }
         }
         self.flaky_jobs = find_flaky_jobs(&all_runs, &jobs_by_run);
-        let fail_data = failures_chart(&summary.weeks);
-        let dur_data = duration_chart(&summary.weeks);
+        let weeks = every_week(&summary.weeks, time::now());
+        let fail_data = failures_chart(&weeks);
+        let dur_data = duration_chart(&weeks);
         self.failures.update(cx, |chart, cx| chart.set(fail_data, cx));
         self.durations.update(cx, |chart, cx| chart.set(dur_data, cx));
         self.runs = Some(all_runs);
@@ -574,6 +582,15 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn weeks_without_runs_are_there_too() {
+        let now = time::parse("2026-12-24T10:00:00Z").unwrap();
+        let this = week_start(now);
+        let weeks = every_week(&[WeekStats { start: this, passed: 2, failed: 1, avg_secs: 9. }], now);
+        assert_eq!(weeks.iter().map(|w| w.passed).collect::<Vec<_>>(), [0, 0, 0, 0, 2]);
+        assert_eq!(weeks[0].start, this - 28 * 86_400);
+    }
 
     #[expect(clippy::too_many_arguments)]
     fn run(

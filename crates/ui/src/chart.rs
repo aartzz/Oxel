@@ -127,9 +127,9 @@ fn steps((low, high): (f64, f64)) -> Vec<f64> {
     let span = (high - low).max(1.);
     let rough = span / 4.;
     let size = 10f64.powf(rough.log10().floor());
-    let step = [1., 2., 2.5, 5., 10.].map(|n| n * size).into_iter().find(|s| *s >= rough).unwrap_or(size * 10.);
     // Half a commit is none.
-    let step = if span >= 4. { step } else { step.max(1.) };
+    let whole = |s: &f64| *s >= rough && s.fract() == 0.;
+    let step = [1., 2., 2.5, 5., 10.].map(|n| n * size).into_iter().find(whole).unwrap_or(1.);
     let (first, last) = ((low / step).floor() as i64, ((high / step).ceil() as i64).max(1));
     (first..=last).map(|n| n as f64 * step).collect()
 }
@@ -398,6 +398,7 @@ impl Chart {
             .w(px(AXIS))
             .pr(px(8.))
             .text_right()
+            .whitespace_nowrap()
             .text_size(px(12.))
             .text_color(color(p.fg_muted))
             .child(text)
@@ -630,6 +631,7 @@ mod tests {
     fn steps_are_round_and_hold_everything() {
         assert_eq!(steps((0., 0.)), [0., 1.]);
         assert_eq!(steps((0., 3.)), [0., 1., 2., 3.]);
+        assert_eq!(steps((0., 10.)), [0., 5., 10.]);
         assert_eq!(steps((0., 37.)), [0., 10., 20., 30., 40.]);
         assert_eq!(steps((-410., 960.)), [-500., 0., 500., 1000.]);
         for high in [1., 7., 99., 101., 12_345.] {
