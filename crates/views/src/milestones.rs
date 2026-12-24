@@ -159,10 +159,10 @@ impl MilestonesPage {
     fn delete(&self, m: &Milestone, window: &mut Window, cx: &mut Context<Self>) {
         let (name, number, closed) = (m.title.clone(), m.number, !m.is_open());
         let n = m.open_issues + m.closed_issues;
-        let text = if n == 1 {
-            "Its issue or pull request stays, without a milestone. This can't be undone.".into()
-        } else {
-            format!("Its {n} issues and pull requests stay, without a milestone. This can't be undone.")
+        let text = match n {
+            0 => "This can't be undone.".into(),
+            1 => "Its issue or pull request stays, without a milestone. This can't be undone.".into(),
+            _ => format!("Its {n} issues and pull requests stay, without a milestone. This can't be undone."),
         };
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, _| {
