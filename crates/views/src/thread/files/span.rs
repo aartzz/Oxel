@@ -117,7 +117,7 @@ impl ThreadPage {
         self.shown_commit() == self.model.sha()
     }
 
-    fn show_span(&mut self, span: Span, cx: &mut Context<Self>) {
+    pub(super) fn show_span(&mut self, span: Span, cx: &mut Context<Self>) {
         let Some(state) = self.files.as_mut().filter(|s| s.span != span) else { return };
         state.span = span;
         state.loaded = false;

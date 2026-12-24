@@ -483,28 +483,6 @@ fn pr_catalog(repo: &Value) -> IssueData {
         "<p>Updates 3,100 star entries across 30 sectors and adds the merged <code>catalog/all.csv</code>.</p>";
 
     let mut files = Vec::with_capacity(3101);
-    for i in 1..=3100usize {
-        let sector = (i - 1) * 30 / 3100;
-        let folder = format!("{}{}", (b'a' + (sector / 26) as u8) as char, (b'a' + (sector % 26) as u8) as char);
-        let filename = format!("catalog/{folder}/star-{i:04}.txt");
-        let patch = format!(
-            "@@ -1,3 +1,3 @@\n id={i:04}\n-mag={:.2}\n+mag={:.2}\n sector={folder}",
-            4.0 + (i % 50) as f64 * 0.05,
-            3.9 + (i % 50) as f64 * 0.05,
-        );
-        files.push(json!({
-            "sha": format!("57a100000000000000000000000000000000{i:04}"),
-            "filename": filename,
-            "previous_filename": Value::Null,
-            "status": "modified",
-            "additions": 1,
-            "deletions": 1,
-            "changes": 2,
-            "patch": patch,
-            "blob_url": format!("https://github.com/{REPO}/blob/{CATALOG_C1}/{filename}"),
-        }));
-    }
-
     let mut csv_patch = String::with_capacity(1_550_000);
     csv_patch.push_str("@@ -0,0 +1,50000 @@\n+id,ra,dec,mag\n");
     for i in 1..50_000u32 {
@@ -528,6 +506,28 @@ fn pr_catalog(repo: &Value) -> IssueData {
         "patch": csv_patch,
         "blob_url": format!("https://github.com/{REPO}/blob/{CATALOG_C1}/catalog/all.csv"),
     }));
+
+    for i in 1..=3100usize {
+        let sector = (i - 1) * 30 / 3100;
+        let folder = format!("{}{}", (b'a' + (sector / 26) as u8) as char, (b'a' + (sector % 26) as u8) as char);
+        let filename = format!("catalog/{folder}/star-{i:04}.txt");
+        let patch = format!(
+            "@@ -1,3 +1,3 @@\n id={i:04}\n-mag={:.2}\n+mag={:.2}\n sector={folder}",
+            4.0 + (i % 50) as f64 * 0.05,
+            3.9 + (i % 50) as f64 * 0.05,
+        );
+        files.push(json!({
+            "sha": format!("57a100000000000000000000000000000000{i:04}"),
+            "filename": filename,
+            "previous_filename": Value::Null,
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "changes": 2,
+            "patch": patch,
+            "blob_url": format!("https://github.com/{REPO}/blob/{CATALOG_C1}/{filename}"),
+        }));
+    }
 
     let commit = commit_obj(
         CATALOG_C1,
@@ -1368,6 +1368,8 @@ mod tests {
             get_json(&a, &format!("{base_url}/repos/{REPO}/pulls/{PR_CATALOG}/files?per_page=100&page=1"));
         assert_eq!(s1, 200);
         assert_eq!(page1.as_array().unwrap().len(), 100);
+        assert_eq!(page1[0]["filename"], "catalog/all.csv");
+        assert_eq!(page1[0]["additions"], 50_000);
         let link1 = link1.expect("Link header on page 1");
         assert!(link1.contains("rel=\"next\""));
         assert!(link1.contains("page=2"));
@@ -1383,8 +1385,7 @@ mod tests {
             get_json(&a, &format!("{base_url}/repos/{REPO}/pulls/{PR_CATALOG}/files?per_page=100&page=32"));
         assert_eq!(s_last, 200);
         assert_eq!(last_page.as_array().unwrap().len(), 1);
-        assert_eq!(last_page[0]["filename"], "catalog/all.csv");
-        assert_eq!(last_page[0]["additions"], 50_000);
+        assert_eq!(last_page[0]["filename"], "catalog/bd/star-3100.txt");
         assert!(link_last.is_none());
     }
 }

@@ -28,7 +28,7 @@ impl ThreadPage {
         self.show_lines(f, 1..ALL, cx);
     }
 
-    fn show_lines(&mut self, f: usize, lines: Range<u32>, cx: &mut Context<Self>) {
+    pub(super) fn show_lines(&mut self, f: usize, lines: Range<u32>, cx: &mut Context<Self>) {
         let Some(file) = self.files.as_mut().and_then(|s| s.files.get_mut(f)) else { return };
         file.shown.push(lines);
         if file.text.is_some() {

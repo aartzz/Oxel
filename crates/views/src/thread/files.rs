@@ -1,6 +1,8 @@
 //! The Files changed tab: diffs, comments on lines, and reviewing.
 
 mod bar;
+#[cfg(test)]
+mod checks;
 mod color;
 mod draw;
 mod filter;
