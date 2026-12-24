@@ -504,7 +504,14 @@ impl Workspace {
             // The new sign-in may see more of a profile. Other pages can hold unsent words, so
             // they stay, and ask GitHub again the next time they look.
             let rebuild = |t: &&mut Tab| {
-                matches!(t.place.route, Route::Profile { .. } | Route::Projects { .. } | Route::Project { .. })
+                matches!(
+                    t.place.route,
+                    Route::Profile { .. }
+                        | Route::Projects { .. }
+                        | Route::Project { .. }
+                        | Route::Package { .. }
+                        | Route::RepoPackages { .. }
+                )
             };
             for tab in this.tabs.iter_mut().filter(rebuild).filter(|t| t.place.account == account) {
                 (tab.page, tab._observe) = (None, None);
@@ -651,6 +658,19 @@ impl Workspace {
             Route::Artifact { repo, run, id } => {
                 wrap(cx.new(|cx| ArtifactPage::new(place.account, repo.clone(), *run, *id, cx)), cx)
             }
+            Route::RepoPackages { repo } => {
+                let owner = repo.split('/').next().unwrap_or_default().to_owned();
+                wrap(
+                    cx.new(|cx| views::PackageList::new(place.account, owner, Some(repo.clone()), None, window, cx)),
+                    cx,
+                )
+            }
+            Route::Package { owner, repo, kind, name } => wrap(
+                cx.new(|cx| {
+                    views::PackagePage::new(place.account, owner.clone(), repo.clone(), *kind, name.clone(), cx)
+                }),
+                cx,
+            ),
             Route::Projects { repo, closed, words } => {
                 let (repo, closed, words) = (repo.clone(), *closed, words.clone());
                 wrap(cx.new(|cx| ProjectList::new_repo(place.account, repo, closed, words, window, cx)), cx)

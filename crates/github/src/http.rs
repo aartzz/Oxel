@@ -728,6 +728,14 @@ fn classify(reply: &Answer) -> ApiError {
             ApiError::NeedsSso { url: header("x-github-sso").and_then(|v| v.split("url=").nth(1)).map(str::to_string) }
         }
         403 if message.contains(BLOCKED) => ApiError::AppBlocked(message),
+        403 if matches!(
+            header("x-accepted-oauth-scopes"),
+            Some("read:packages" | "write:packages" | "delete:packages")
+        ) && header("x-oauth-scopes").is_some()
+            && message.contains("scope") =>
+        {
+            ApiError::NeedsScope(message)
+        }
         404 | 410 => ApiError::NotFound,
         status => ApiError::Status { status, message },
     }
@@ -749,6 +757,20 @@ fn next_link(header: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_scope_refusals_offer_sign_in() {
+        let mut reply = Answer {
+            status: 403,
+            body: serde_json::json!({"message":"You need at least read:packages scope to list packages."}).to_string(),
+            ..Default::default()
+        };
+        reply.headers.insert("x-oauth-scopes", "repo".parse().unwrap());
+        reply.headers.insert("x-accepted-oauth-scopes", "read:packages".parse().unwrap());
+        assert!(matches!(classify(&reply), ApiError::NeedsScope(_)));
+        reply.body = r#"{"message":"Access denied"}"#.into();
+        assert!(matches!(classify(&reply), ApiError::Status { .. }));
+    }
 
     #[test]
     fn finds_the_next_page() {

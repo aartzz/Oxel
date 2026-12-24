@@ -118,6 +118,7 @@ fn profile_items(account: u64, login: &str, at: ProfileTab, cx: &App) -> Vec<Ite
         item(Octicon::Book, "Overview", None, ProfileTab::Overview),
         item(Octicon::Repo, "Repositories", repos, ProfileTab::Repositories),
         item(Octicon::Table, "Projects", None, ProfileTab::Projects),
+        item(Octicon::Package, "Packages", None, ProfileTab::Packages),
     ];
     if profile.is_some_and(|p| p.is_org()) {
         let people = profile.map(|p| p.members_with_role.total_count);

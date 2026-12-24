@@ -201,6 +201,7 @@ pub fn build_state() -> DemoState {
         sites: Default::default(),
         agents: super::agents::build_agents(),
         gists: super::gists::build_gists(),
+        packages: super::packages::build(),
         discussions: super::discussions::build(),
         projects: super::projects::build_projects(),
         my_reactions: [("IC_808".into(), "+1".into()), ("PR_acme_rocket_42".into(), "rocket".into())].into(),

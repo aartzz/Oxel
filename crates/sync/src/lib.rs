@@ -32,6 +32,9 @@ pub mod issue_links;
 pub mod labels;
 pub mod lists;
 mod live;
+pub mod package_fate;
+pub mod package_tidy;
+pub mod packages;
 mod pages;
 mod patch;
 pub mod permits;
@@ -209,6 +212,8 @@ struct State {
     /// Folders of files that an open text field may still need.
     held: Vec<String>,
     live: live::Watches,
+    /// Versions of containers that are being deleted, by account.
+    tidying: HashMap<u64, package_tidy::Tidying>,
     stop: bool,
 }
 
