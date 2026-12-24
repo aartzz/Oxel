@@ -155,6 +155,10 @@ impl Part for Limits {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, _: &App) -> Vec<Want> {
         vec![code::repository(&self.repo), interaction_limit(&self.repo), pull_cap(&self.repo)]
     }

@@ -164,6 +164,10 @@ impl Part for Rules {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, cx: &App) -> Vec<Want> {
         let mut all = vec![code::repository(&self.repo), rs::rulesets(&self.repo)];
         all.extend(self.admin(cx).then(|| rs::suites(&self.repo)));

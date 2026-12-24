@@ -89,6 +89,10 @@ impl Part for Secrets {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, _: &App) -> Vec<Want> {
         self.values.wants()
     }

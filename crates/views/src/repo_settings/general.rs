@@ -314,6 +314,10 @@ impl Part for General {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, _: &App) -> Vec<Want> {
         vec![code::repository(&self.repo), editing::branches(&self.repo), immutable_releases(&self.repo)]
     }

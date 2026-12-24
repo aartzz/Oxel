@@ -785,6 +785,10 @@ impl Part for Ruleset {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, cx: &App) -> Vec<Want> {
         let mut all = vec![code::repository(&self.repo)];
         all.extend(self.id.map(|id| rs::ruleset(&self.repo, id)));

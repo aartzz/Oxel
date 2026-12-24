@@ -4,6 +4,7 @@
 //! them save, wait and fail in the same way. What can't be taken back is in `danger`.
 
 mod access;
+mod actions;
 mod danger;
 mod delivery;
 mod direct;
@@ -97,6 +98,11 @@ const PAGES: &[Entrance] = &[
         tab: SettingsTab::Keys,
         icon: Octicon::Key,
         make: |account, repo, window, cx| made(cx.new(|cx| keys::Keys::new(account, repo, window, cx))),
+    },
+    Entrance {
+        tab: SettingsTab::Actions,
+        icon: Octicon::Play,
+        make: |account, repo, window, cx| made(cx.new(|cx| actions::Actions::new(account, repo, window, cx))),
     },
     Entrance {
         tab: SettingsTab::Runners,
@@ -229,10 +235,7 @@ impl Render for RepoSettingsPage {
         };
         let url = format!("https://github.com/{}/settings", self.repo);
         let more = outside("more-settings", "Other settings", Gap::RepoSettings, url).small();
-        let more = hstack(8.)
-            .flex_none()
-            .child(small_note("What Actions may do and Pages are on github.com.", cx))
-            .child(more);
+        let more = hstack(8.).flex_none().child(small_note("Pages and autolinks are on github.com.", cx)).child(more);
         let page = div()
             .id("repo-settings-page")
             .key_context("Code")

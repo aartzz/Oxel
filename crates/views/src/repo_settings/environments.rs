@@ -146,6 +146,10 @@ impl Part for Environments {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, _: &App) -> Vec<Want> {
         vec![automation::environments(&self.repo)]
     }
@@ -224,6 +228,8 @@ pub(super) struct Environment {
     /// Names of reviewers, by kind and id.
     names: HashMap<(String, u64), String>,
     wait: Entity<InputState>,
+    /// The minutes were taken from GitHub and aren't in their field yet.
+    unshown: bool,
     pattern: Entity<InputState>,
     tag: bool,
     values: Option<Values>,
@@ -253,6 +259,7 @@ impl Environment {
             draft: Rules::default(),
             names: HashMap::new(),
             wait,
+            unshown: false,
             pattern,
             tag: false,
             values: None,
@@ -274,6 +281,7 @@ impl Environment {
     fn take(&mut self, rules: Rules, cx: &mut Context<Self>) {
         self.before = Some(rules.clone());
         self.draft = rules;
+        self.unshown = true;
         cx.notify();
     }
 
@@ -416,10 +424,7 @@ impl Environment {
         let conflict = !self.sent.busy() && !changes.is_empty() && self.before.as_ref() != Some(&theirs);
         let conflict = conflict.then(|| {
             let take = Button::new("environment-theirs").label("Drop my changes");
-            let take = take.on_click(cx.listener(move |this, _, window, cx| {
-                this.take(theirs.clone(), cx);
-                this.show_wait(window, cx);
-            }));
+            let take = take.on_click(cx.listener(move |this, _, _, cx| this.take(theirs.clone(), cx)));
             let words = "Somebody else changed these rules in the meantime, so yours can't be saved over them.";
             vstack(8.).child(trouble(words, cx)).child(hstack(0.).child(take))
         });
@@ -429,10 +434,9 @@ impl Environment {
         let name = env.name.clone();
         let save = save.on_click(cx.listener(move |this, _, window, cx| this.ask_save(name.clone(), window, cx)));
         let undo = (!changes.is_empty() && conflict.is_none()).then(|| {
-            Button::new("environment-undo").label("Undo all").on_click(cx.listener(|this, _, window, cx| {
+            Button::new("environment-undo").label("Undo all").on_click(cx.listener(|this, _, _, cx| {
                 if let Some(before) = this.before.clone() {
                     this.take(before, cx);
-                    this.show_wait(window, cx);
                 }
             }))
         });
@@ -530,6 +534,10 @@ impl Part for Environment {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, cx: &App) -> Vec<Want> {
         let mut all = vec![automation::environments(&self.repo), editing::collaborators(&self.repo)];
         all.extend(self.is_org(cx).then(|| editing::teams(&self.repo)));
@@ -585,8 +593,8 @@ impl Render for Environment {
             }
             return missing(self, &want, "There are no environments here.", cx);
         };
-        // The minutes come from GitHub after the field was made, or from a newer answer.
-        if minutes(&self.wait.read(cx).value()).is_some_and(|typed| typed != self.draft.wait) {
+        // Only once they were taken: what is typed can be drawn before the field says that it changed.
+        if std::mem::take(&mut self.unshown) && minutes(&self.wait.read(cx).value()) != Some(self.draft.wait) {
             self.show_wait(window, cx);
         }
         let about = ["For jobs that deploy here, as secrets.NAME.", "For jobs that deploy here, as vars.NAME."];
@@ -633,5 +641,62 @@ mod tests {
     fn minutes_are_whole_and_not_too_many() {
         assert_eq!((minutes(""), minutes(" 30 "), minutes("43200")), (Some(0), Some(30), Some(43_200)));
         assert_eq!((minutes("43201"), minutes("-1"), minutes("1.5"), minutes("a")), (None, None, None, None));
+    }
+
+    /// The field is filled from GitHub's answer, which must not undo what is typed after it.
+    #[gpui_kit::test]
+    fn typed_minutes_stay(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        let ana = github::models::User { id: 1, login: "ana".into(), ..Default::default() };
+        store.save_account(&ana).unwrap();
+        let save = |wait: u64| {
+            let rule = serde_json::json!({ "type": "wait_timer", "wait_timer": wait });
+            let env = serde_json::json!({ "id": 7, "name": "production", "protection_rules": [rule] });
+            let body = serde_json::json!({ "total_count": 1, "environments": [env] }).to_string();
+            store.save_page(1, &automation::environments("acme/rocket").key(), &body, None, None).unwrap();
+        };
+        save(10);
+        crate::code::testing::start(store.clone(), dir.path(), cx);
+        let mut page = None;
+        let window = cx.add_window(|window, cx| {
+            let made = cx.new(|cx| Environment::new(1, "acme/rocket".into(), 7, window, cx));
+            page = Some(made.clone());
+            gpui_kit::component::Root::new(made, window, cx)
+        });
+        let page = page.unwrap();
+        cx.run_until_parked();
+        let now = |cx: &mut TestAppContext| {
+            cx.read(|cx| (page.read(cx).wait.read(cx).value().to_string(), page.read(cx).draft.wait))
+        };
+        assert_eq!(now(cx), ("10".into(), 10));
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |this, cx| this.wait.update(cx, |wait, cx| wait.focus(window, cx)))
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "cmd-a");
+        for (typed, field, wait) in [("4", "4", 4), ("5", "45", 45), ("x", "45x", 45)] {
+            cx.simulate_input(window.into(), typed);
+            assert_eq!(now(cx), (field.into(), wait), "after typing {typed}");
+        }
+        cx.simulate_keystrokes(window.into(), "backspace");
+        // The app can draw before the field says that it changed.
+        cx.simulate_keystrokes(window.into(), "cmd-a");
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                page.update(cx, |this, cx| {
+                    this.wait.update(cx, |wait, cx| wait.replace_text_in_range(None, "30", window, cx))
+                });
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(now(cx), ("30".into(), 30));
+        // A newer answer doesn't take it away either.
+        save(20);
+        cx.update(|cx| page.update(cx, |this, cx| this.reload(cx)));
+        cx.run_until_parked();
+        assert_eq!(now(cx), ("30".into(), 30));
     }
 }

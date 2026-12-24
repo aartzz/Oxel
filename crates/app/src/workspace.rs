@@ -1198,6 +1198,8 @@ mod tests {
 
     /// A window with these tabs after the first one, which is `acme/rocket` by the settings.
     fn with_tabs(cx: &mut TestAppContext, dir: &std::path::Path, tabs: &[Route]) -> WindowHandle<Workspace> {
+        // The engine wakes the window from its own threads, as in `testing::start` of `views`.
+        cx.executor().allow_parking();
         let store = Arc::new(store::Store::open(&dir.join("oxel.db")).unwrap());
         let user = serde_json::json!({ "id": 1, "login": "mona", "avatar_url": "" });
         store.save_account(&serde_json::from_value(user).unwrap()).unwrap();
@@ -1206,6 +1208,7 @@ mod tests {
         std::fs::write(dir.join("settings.toml"), "[tabs]\nfirst = \"acme/rocket\"\n").unwrap();
         let mut config = sync::Config::new(dir.into());
         (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
+        config.gh = Some("/nowhere/gh".into());
         let vault = Arc::new(github::vault::MemoryVault::default());
         let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
         cx.update(|cx| {

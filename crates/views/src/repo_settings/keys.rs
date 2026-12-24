@@ -134,6 +134,10 @@ impl Part for Keys {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, _: &App) -> Vec<Want> {
         vec![hooks::keys(&self.repo)]
     }

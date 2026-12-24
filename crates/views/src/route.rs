@@ -430,11 +430,12 @@ pub enum SettingsTab {
     Environments,
     Webhooks,
     Keys,
+    Actions,
     Runners,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::General,
         Self::Access,
         Self::Limits,
@@ -444,6 +445,7 @@ impl SettingsTab {
         Self::Environments,
         Self::Webhooks,
         Self::Keys,
+        Self::Actions,
         Self::Runners,
     ];
 
@@ -458,6 +460,7 @@ impl SettingsTab {
             Self::Environments => "/environments",
             Self::Webhooks => "/hooks",
             Self::Keys => "/keys",
+            Self::Actions => "/actions",
             Self::Runners => "/actions/runners",
         }
     }
@@ -473,6 +476,7 @@ impl SettingsTab {
             Self::Environments => "Environments",
             Self::Webhooks => "Webhooks",
             Self::Keys => "Deploy keys",
+            Self::Actions => "Actions",
             Self::Runners => "Runners",
         }
     }
@@ -1716,6 +1720,7 @@ mod tests {
             Route::RepoSettings { repo: repo(), page: SettingsTab::Environments },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Webhooks },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Keys },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Actions },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Runners },
             Route::Ruleset { repo: repo(), id: Some(7) },
             Route::Ruleset { repo: repo(), id: None },

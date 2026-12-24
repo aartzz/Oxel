@@ -173,6 +173,10 @@ impl Part for Older {
         self.account
     }
 
+    fn fresh(&self) -> u64 {
+        super::FRESH
+    }
+
     fn wants(&self, _: &App) -> Vec<Want> {
         vec![code::repository(&self.repo), rs::protections(&self.repo)]
     }
