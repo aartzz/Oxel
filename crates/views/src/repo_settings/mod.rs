@@ -22,7 +22,7 @@ use ui::{ActiveLook, Octicon, color};
 
 use crate::{
     Gap, Page, Route,
-    bits::{hstack, vstack},
+    bits::{hstack, page_column, vstack},
     code::{Refresh, page_heading},
     hub,
     insights::{Entry, Refresher, beside, made},
@@ -164,7 +164,8 @@ impl Render for RepoSettingsPage {
         let entries = entries.collect();
         // Rules concern everyone who pushes, so everyone may read them. A new one is for admins.
         let readable = self.tab == SettingsTab::Rules && self.ruleset != Some(None);
-        let refused = !readable && meta(self.account, &self.repo, cx).is_some_and(|meta| !meta.permissions.admin);
+        let reader = meta(self.account, &self.repo, cx).is_some_and(|meta| !meta.permissions.admin);
+        let refused = !readable && reader;
         let body = if refused {
             let words = "Only people who administer this repository can change its settings.";
             vstack(0.).child(small_note(words, cx)).into_any_element()
@@ -174,7 +175,7 @@ impl Render for RepoSettingsPage {
         let url = format!("https://github.com/{}/settings", self.repo);
         let more = outside("more-settings", "Other settings", Gap::RepoSettings, url).small();
         let more = hstack(8.).flex_none().child(small_note("Secrets and webhooks are on github.com.", cx)).child(more);
-        div()
+        let page = div()
             .id("repo-settings-page")
             .key_context("Code")
             .track_focus(&self.focus)
@@ -182,8 +183,13 @@ impl Render for RepoSettingsPage {
             .flex()
             .flex_col()
             .bg(color(cx.palette().bg_default))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh.clone()(cx)))
-            .child(page_heading("Settings", self.tab.name(), window, cx))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh.clone()(cx)));
+        if readable && reader {
+            // The other pages are nothing for them.
+            let body = page_column(window).flex_1().min_h_0().child(body);
+            return page.child(page_heading("Rules", "", window, cx)).child(body);
+        }
+        page.child(page_heading("Settings", self.tab.name(), window, cx))
             .child(crate::bits::page_row(window, more).flex_none().pb(px(12.)))
             .child(beside(self.account, entries, body, window, cx))
     }

@@ -416,6 +416,19 @@ pub fn rule_words(rule: &Value) -> (String, Vec<String>) {
     (kind.says.into(), details.collect())
 }
 
+/// Without the rules that several rulesets of the same place repeat word by word.
+pub fn without_repeats(rules: &[Value]) -> Vec<&Value> {
+    let mut kept: Vec<&Value> = vec![];
+    for rule in rules {
+        let same =
+            |other: &&Value| ["type", "parameters", "ruleset_source"].iter().all(|key| other.get(key) == rule.get(key));
+        if !kept.iter().any(same) {
+            kept.push(rule);
+        }
+    }
+    kept
+}
+
 /// The older rules of a branch, in the words of the rulesets: the kind of rule, a sentence, its details.
 pub fn update_rule_words(rule: &Value) -> Vec<(&'static str, String, Vec<String>)> {
     if !rule.is_object() {
@@ -1085,6 +1098,28 @@ mod tests {
             json!({ "name": "a", "target": "branch", "enforcement": "disabled",
             "rules": [{ "type": "odd", "x": 1 }] })
         );
+    }
+
+    #[test]
+    fn a_rule_that_two_rulesets_repeat_shows_once() {
+        // As rust-lang/rust has it.
+        let rule = |kind: &str, id: u64, from: &str| json!({ "type": kind, "ruleset_id": id, "ruleset_source": from });
+        let mut stricter = rule("deletion", 4, "a/b");
+        stricter["parameters"] = json!({ "x": 1 });
+        let all = [rule("deletion", 1, "a/b"), rule("deletion", 2, "a/b"), rule("deletion", 3, "a"), stricter];
+        assert_eq!(without_repeats(&all), [&all[0], &all[2], &all[3]]);
+    }
+
+    #[test]
+    fn an_exported_file_comes_back_as_it_was() {
+        let kept = json!({ "name": "Main", "target": "branch", "enforcement": "active",
+            "conditions": { "ref_name": { "include": ["~ALL"], "exclude": [] } }, "bypass_actors": [],
+            "rules": [{ "type": "deletion" }, { "type": "launch_window", "parameters": { "opens": "06:00" } }] });
+        let mut known = kept.clone();
+        known["id"] = json!(4);
+        known["updated_at"] = json!("2026-12-24T08:00:00Z");
+        let file = serde_json::to_string_pretty(&sendable(&known)).unwrap();
+        assert_eq!(sendable(&imported(&file).unwrap()), kept);
     }
 
     #[test]

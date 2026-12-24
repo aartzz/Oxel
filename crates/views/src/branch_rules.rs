@@ -130,7 +130,7 @@ impl Render for BranchRules {
                     vstack(10.).child(strong("Branch protection")).children(rows)
                 });
                 let sets = (!rules.is_empty())
-                    .then(|| vstack(10.).child(strong("Rulesets")).child(in_words(rules.iter(), cx)));
+                    .then(|| vstack(10.).child(strong("Rulesets")).child(in_words(rs::without_repeats(&rules), cx)));
                 vstack(16.).children(says).children(sets).children(older).into_any_element()
             }
         };
