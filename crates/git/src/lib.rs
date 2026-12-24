@@ -1,9 +1,11 @@
 mod branches;
+mod checks;
 mod clones;
 mod extent;
 mod graph;
 mod here;
 mod history;
+mod message;
 mod patch;
 mod protection;
 mod publish;
@@ -24,11 +26,13 @@ use std::sync::Arc;
 use thiserror::Error;
 
 pub use branches::{Branch, Tag};
+pub use checks::{Check, Finding, Findings};
 pub use clones::{Watcher, find_clones};
 pub use extent::{CloneOptions, Extent};
 pub use graph::{GraphRow, Line, graph};
 pub use here::{HOOKS, Hook, HookState, Hooks, Identity, Ignore, IgnoreFor, PullWay};
 pub use history::{BlameLine, Commit, CommitOptions, LogOptions, TreeEntry, TreeEntryKind};
+pub use message::{CommitAs, Counts, Person, Template, email_counts, issue_in_branch, with_trailers};
 pub use patch::FileChange;
 pub use protection::{BlockedSecret, RefusedPush, blocked_secrets, refused_push};
 pub use publish::{BIG, FirstCommit, is_server_address, look_at_folder, looks_secret, without_passwords};
