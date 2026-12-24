@@ -63,7 +63,11 @@ pub enum PickerEvent {
     Footer,
 }
 
+/// What was typed, from a picker whose items are looked up elsewhere.
+pub struct Typed(pub String);
+
 impl EventEmitter<PickerEvent> for Picker {}
+impl EventEmitter<Typed> for Picker {}
 
 pub struct Picker {
     title: SharedString,
@@ -73,6 +77,8 @@ pub struct Picker {
     selected: Vec<String>,
     cursor: usize,
     loading: bool,
+    /// The text that the items answer, if they are looked up elsewhere.
+    looked_up: Option<String>,
     footer: Option<PickerFooter>,
     input: Entity<InputState>,
     scroll: UniformListScrollHandle,
@@ -93,6 +99,12 @@ impl Picker {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
+                let typed = this.input.read(cx).value().trim().to_string();
+                if this.looked_up.as_ref().is_some_and(|answered| *answered != typed) {
+                    this.cursor = 0;
+                    this.loading = true;
+                    cx.emit(Typed(typed));
+                }
                 this.refilter(cx);
                 cx.notify();
             }
@@ -113,6 +125,7 @@ impl Picker {
             selected,
             cursor: 0,
             loading: false,
+            looked_up: None,
             footer: None,
             input,
             scroll: UniformListScrollHandle::new(),
@@ -130,6 +143,19 @@ impl Picker {
         self
     }
 
+    /// Whoever opened this finds the items for what is typed, told by [`Typed`].
+    pub fn looked_up(mut self) -> Self {
+        self.looked_up = Some(String::new());
+        self
+    }
+
+    /// Items that answer `typed`. Meanwhile something else may stand in the field.
+    pub fn set_found(&mut self, items: Vec<PickerItem>, loading: bool, typed: String, cx: &mut Context<Self>) {
+        let late = self.input.read(cx).value().trim() != typed;
+        self.looked_up = Some(typed);
+        self.set_items(items, loading || late, cx);
+    }
+
     pub fn set_items(&mut self, items: Vec<PickerItem>, loading: bool, cx: &mut Context<Self>) {
         self.items = items;
         self.loading = loading;
@@ -143,13 +169,15 @@ impl Picker {
 
     fn refilter(&mut self, cx: &App) {
         let q = self.input.read(cx).value().to_lowercase();
+        // Until the answer is there, those that fit already.
+        let answered = self.looked_up.as_deref() == Some(self.input.read(cx).value().trim());
         let words: Vec<&str> = q.split_whitespace().collect();
         self.filtered = self
             .items
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                if words.is_empty() {
+                if answered || words.is_empty() {
                     return true;
                 }
                 let title = item.title.to_lowercase();

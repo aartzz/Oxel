@@ -1,10 +1,12 @@
 //! A pull request or an issue.
 
+mod branch;
 mod checks;
 mod commits;
 mod drafts;
 mod draw;
 mod files;
+mod links;
 mod live;
 mod merge;
 mod model;
@@ -196,6 +198,10 @@ pub struct ThreadPage {
     /// Chosen in the menu next to the merge button.
     merge_method: Option<String>,
     picker: Option<ActivePicker>,
+    /// Issues found for the picker.
+    finder: links::Finder,
+    /// What to do once GitHub has made a branch, by the change's place in the outbox.
+    after_branch: Option<(u64, branch::After)>,
     /// What was last chosen for an issue, and its place in the outbox. GitHub's answer about an
     /// issue doesn't say whether the user is subscribed.
     subscribed: Option<(i64, bool)>,
@@ -249,6 +255,7 @@ impl ThreadPage {
             }
             Change::Outbox(account) if *account == this.subject.account => {
                 this.check_created_sub_issue(cx);
+                this.check_new_branch(cx);
                 this.reload(cx);
             }
             Change::Image(_) => {
@@ -306,6 +313,8 @@ impl ThreadPage {
             merge_method: None,
             picker: None,
             subscribed: None,
+            finder: links::Finder::default(),
+            after_branch: None,
             sub_issue_mode: None,
             pending_sub_issue: None,
             creating_sub_issue: None,

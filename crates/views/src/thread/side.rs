@@ -13,12 +13,12 @@ use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Tooltip, color, octicon, time,
 };
 
-use super::{Subject, ThreadPage, projects::project_id};
+use super::{Subject, ThreadPage, links::Relation, projects::project_id};
 use crate::{
     avatar,
     bits::{code_title, hstack, icon_button, label_chip, page_column, person, strong, tag, vstack},
     create, hub, open_link,
-    picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual},
+    picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual, Typed},
 };
 
 pub(super) const SIDEBAR: f32 = 320.;
@@ -40,6 +40,8 @@ pub(super) enum PickerKind {
     Milestone,
     Projects,
     BaseBranch,
+    /// What the issue is tied to.
+    Tie(Relation),
 }
 
 pub(super) struct ActivePicker {
@@ -105,13 +107,13 @@ impl ThreadPage {
         if let Some(active) = self.picker.take() {
             if active.kind == kind {
                 let chosen = active.picker.read(cx).selected().to_vec();
-                self.apply_picker(active.kind, active.initial, chosen, cx);
+                self.apply_picker(active.kind, active.initial, chosen, window, cx);
                 self.focus.clone().focus(window, cx);
                 cx.notify();
                 return;
             }
             let chosen = active.picker.read(cx).selected().to_vec();
-            self.apply_picker(active.kind, active.initial, chosen, cx);
+            self.apply_picker(active.kind, active.initial, chosen, window, cx);
         }
 
         let repo = self.subject.repo.clone();
@@ -131,6 +133,7 @@ impl ThreadPage {
                 self.want(projects::of_owner(&org, false, "", None), FRESH_META, cx);
             }
             PickerKind::BaseBranch => self.want(editing::branches(&repo), FRESH_META, cx),
+            PickerKind::Tie(_) => {}
         }
 
         let (title, placeholder, multi, initial, footer) = match kind {
@@ -174,19 +177,24 @@ impl ThreadPage {
                 let cur: Vec<String> = self.model.pull.as_ref().map(|p| p.base.name.clone()).into_iter().collect();
                 ("Change base branch", "Filter branches", false, cur, None)
             }
+            PickerKind::Tie(relation) => {
+                let cur = self.start_finding(relation, cx);
+                (relation.title(), "Words, a number or a link", relation.multi(), cur, self.tie_footer(relation))
+            }
         };
 
         let (items, loading) = self.picker_items(kind, cx);
         let init_clone = initial.clone();
         let picker = cx.new(|cx| {
-            Picker::new(title, placeholder, multi, items, init_clone, window, cx)
+            let picker = Picker::new(title, placeholder, multi, items, init_clone, window, cx)
                 .with_footer(footer)
-                .with_loading(loading)
+                .with_loading(loading);
+            if matches!(kind, PickerKind::Tie(_)) { picker.looked_up() } else { picker }
         });
         cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| match event {
             PickerEvent::Close(chosen) => {
                 if let Some(active) = this.picker.take() {
-                    this.apply_picker(active.kind, active.initial, chosen.clone(), cx);
+                    this.apply_picker(active.kind, active.initial, chosen.clone(), window, cx);
                 }
                 this.focus.clone().focus(window, cx);
                 cx.notify();
@@ -202,6 +210,7 @@ impl ThreadPage {
                     }
                     PickerKind::Type => this.act(Edit::Type { name: None }, cx),
                     PickerKind::Milestone => this.act(Edit::Milestone { number: None }, cx),
+                    PickerKind::Tie(relation) => this.untie(relation, cx),
                     _ => {}
                 }
                 this.focus.clone().focus(window, cx);
@@ -209,6 +218,7 @@ impl ThreadPage {
             }
         })
         .detach();
+        cx.subscribe(&picker, |this, _, typed: &Typed, cx| this.typed_in_picker(typed.0.clone(), cx)).detach();
         self.picker = Some(ActivePicker { kind, initial, picker });
         cx.notify();
     }
@@ -216,8 +226,15 @@ impl ThreadPage {
     pub(super) fn refresh_picker(&mut self, cx: &mut Context<Self>) {
         let Some(kind) = self.picker.as_ref().map(|p| p.kind) else { return };
         let (items, loading) = self.picker_items(kind, cx);
+        let typed = self.finder_typed();
+        if let PickerKind::Tie(relation) = kind {
+            self.note_found(relation, cx);
+        }
         if let Some(active) = &self.picker {
-            active.picker.update(cx, |p, cx| p.set_items(items, loading, cx));
+            active.picker.update(cx, |p, cx| match kind {
+                PickerKind::Tie(_) => p.set_found(items, loading, typed, cx),
+                _ => p.set_items(items, loading, cx),
+            });
         }
     }
 
@@ -438,10 +455,18 @@ impl ThreadPage {
                     .collect();
                 (items, is_loading(&key))
             }
+            PickerKind::Tie(relation) => self.found_items(relation, cx),
         }
     }
 
-    fn apply_picker(&mut self, kind: PickerKind, initial: Vec<String>, chosen: Vec<String>, cx: &mut Context<Self>) {
+    fn apply_picker(
+        &mut self,
+        kind: PickerKind,
+        initial: Vec<String>,
+        chosen: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if same_set(&initial, &chosen) {
             return;
         }
@@ -509,6 +534,7 @@ impl ThreadPage {
                     self.act(Edit::ChangeBase { branch }, cx);
                 }
             }
+            PickerKind::Tie(relation) => self.apply_ties(relation, &initial, &chosen, window, cx),
         }
     }
 
@@ -935,6 +961,8 @@ impl ThreadPage {
             .children(self.projects_section(cx))
             .child(section("Milestone", Some(PickerKind::Milestone), "No milestone", milestone, cx))
             .when(self.subject.is_pull, |d| d.child(section("Development", None, "None yet", development, cx)))
+            .children(self.relationships(cx))
+            .children(self.issue_development(cx))
             .child(section("Notifications", None, "", notifications, cx))
             .when(!participants.is_empty(), |d| {
                 d.child(

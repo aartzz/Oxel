@@ -167,7 +167,7 @@ pub fn item_icon(issue: &Issue, pulls: bool, p: &Palette) -> (Octicon, u32) {
         }
     } else if issue.is_open() {
         (Octicon::IssueOpened, p.fg_open)
-    } else if issue.state_reason.as_deref() == Some("not_planned") {
+    } else if matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate")) {
         (Octicon::Skip, p.fg_muted)
     } else {
         (Octicon::IssueClosed, p.fg_done)
