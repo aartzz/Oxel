@@ -114,6 +114,9 @@ fn format_rate(failed: usize, total: usize) -> String {
     if pct == 0.0 || pct == 100.0 || (pct.fract().abs() < 0.05) { format!("{pct:.0}%") } else { format!("{pct:.1}%") }
 }
 
+/// Name, file, runs, failed ones, seconds of all, how many have a time, seconds of the slowest.
+type WorkflowSums = (String, String, usize, usize, i64, i64, i64);
+
 fn summarize(runs: &[WorkflowRun]) -> Summary {
     let finished: Vec<&WorkflowRun> = runs.iter().filter(|r| is_counted(r)).collect();
     let total = finished.len();
@@ -124,8 +127,7 @@ fn summarize(runs: &[WorkflowRun]) -> Summary {
 
     // Week -> (passed, failed, sum_secs, dur_count)
     let mut by_week: BTreeMap<i64, (usize, usize, i64, i64)> = BTreeMap::new();
-    // Workflow -> (name, file, runs, failed, sum_secs, dur_count, max_secs)
-    let mut by_wf: HashMap<String, (String, String, usize, usize, i64, i64, i64)> = HashMap::new();
+    let mut by_wf: HashMap<String, WorkflowSums> = HashMap::new();
     // (workflow, head_sha) -> (earliest_fail_ts, latest_pass_ts)
     let mut sha_events: HashMap<(String, String), (Option<i64>, Option<i64>)> = HashMap::new();
 
