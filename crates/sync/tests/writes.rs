@@ -360,6 +360,23 @@ fn retry_sends_failed_comment_again_and_discard_removes_without_sending() {
 }
 
 #[test]
+fn a_comment_on_a_file_is_sent_once_without_lines() {
+    let world = World::signed_in();
+    world.github.on_write("POST", "/repos/o/r/pulls/7/comments", 201, json!({ "id": 1 }));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    let edit = Edit::FileComment { path: "src/lib.rs".into(), commit: "abc123".into(), body: "all of it".into() };
+    engine.act(1, Action::edit("o/r", 7, edit)).unwrap();
+    until("comment leaves outbox", || store.outbox(None).unwrap().is_empty());
+    let sent = world.github.requests();
+    let sent: Vec<_> = sent.iter().filter(|r| r.method == "POST" && r.path.ends_with("/pulls/7/comments")).collect();
+    assert_eq!(sent.len(), 1);
+    let body: Value = serde_json::from_str(&sent[0].body).unwrap();
+    let want = json!({ "path": "src/lib.rs", "commit_id": "abc123", "subject_type": "file", "body": "all of it" });
+    assert_eq!(body, want);
+}
+
+#[test]
 fn review_posts_event_commit_and_line_comments_omitting_unset_start_fields() {
     let world = World::signed_in();
     world.github.on_write("POST", "/repos/o/r/pulls/7/reviews", 200, json!({ "id": 1 }));

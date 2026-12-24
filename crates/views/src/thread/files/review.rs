@@ -1,15 +1,44 @@
 //! Writing and submitting a pull request review.
 
 use gpui_kit::{prelude::*, *};
-use sync::{Edit, Verdict};
+use serde::{Deserialize, Serialize};
+use sync::{Edit, LineComment, Verdict};
 use ui::{ActiveLook, Button, ButtonVariants, Disableable, Textarea, TextareaState, color};
 
 use super::bar::BAR;
 use crate::{
     bits::{hstack, tag, vstack},
     hub,
-    thread::{Subject, ThreadPage},
+    thread::{Subject, ThreadPage, model::short},
 };
+
+/// A comment on lines that waits for its review. It stays with the commit whose lines the user saw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Draft {
+    #[serde(default)]
+    pub commit: String,
+    #[serde(flatten)]
+    pub at: LineComment,
+}
+
+/// What to send for a review: comments on older commits go before it, because GitHub takes one commit each.
+fn sendings(verdict: Verdict, body: String, head: &str, drafts: Vec<Draft>) -> Vec<Edit> {
+    let mut groups: Vec<(String, Vec<LineComment>)> = vec![];
+    for Draft { commit, at } in drafts {
+        match groups.iter_mut().find(|(c, _)| *c == commit) {
+            Some((_, comments)) => comments.push(at),
+            None => groups.push((commit, vec![at])),
+        }
+    }
+    let now = groups.iter().position(|(c, _)| c == head).map(|i| groups.remove(i).1).unwrap_or_default();
+    let review = |verdict, body, commit, comments| Edit::Review { verdict, body, commit, comments };
+    let mut all: Vec<Edit> =
+        groups.into_iter().map(|(commit, at)| review(Verdict::Comment, String::new(), commit, at)).collect();
+    if verdict != Verdict::Comment || !body.is_empty() || !now.is_empty() {
+        all.push(review(verdict, body, head.into(), now));
+    }
+    all
+}
 
 pub(super) struct ReviewForm {
     text: Entity<TextareaState>,
@@ -51,12 +80,20 @@ impl ThreadPage {
     /// GitHub wants a reason, except for an approval.
     fn can_submit(&self, form: &ReviewForm, cx: &App) -> bool {
         let said = !form.text.read(cx).value().trim().is_empty();
-        said || form.verdict == Verdict::Approve || self.files.as_ref().is_some_and(|s| !s.drafts.is_empty())
+        let head = self.shown_head();
+        let drafts = self.files.as_ref().map_or(&[][..], |s| &s.drafts);
+        said || match form.verdict {
+            Verdict::Approve => true,
+            Verdict::Comment => !drafts.is_empty(),
+            // Comments on older commits go out as reviews of their own.
+            Verdict::RequestChanges => drafts.iter().any(|d| d.commit == head),
+        }
     }
 
     pub(in crate::thread) fn submit_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.clone().focus(window, cx);
-        let commit = self.model.sha().to_string();
+        // Not of something newer that the user hasn't seen.
+        let head = self.shown_head().to_string();
         if !self.files.as_ref().and_then(|s| s.review.as_ref()).is_some_and(|form| self.can_submit(form, cx)) {
             return;
         }
@@ -64,7 +101,9 @@ impl ThreadPage {
         let Some(form) = state.review.take() else { return };
         let comments = std::mem::take(&mut state.drafts);
         let body = form.text.read(cx).value().trim().to_string();
-        self.act(Edit::Review { verdict: form.verdict, body, commit, comments }, cx);
+        for edit in sendings(form.verdict, body, &head, comments) {
+            self.act(edit, cx);
+        }
         self.keep_review(cx);
         self.arrange(cx);
     }
@@ -83,7 +122,16 @@ impl ThreadPage {
                 this.arrange(cx);
             },
         ));
-        let head = hstack(8.).child(tag("Pending", p.fg_attention, p.border_attention_muted)).child(div().flex_1());
+        let name = draft.at.path.rsplit('/').next().unwrap_or_default();
+        let mut place = format!("{name}:{}", draft.at.line);
+        if draft.commit != self.shown_commit() {
+            place += &format!(" in {}", short(&draft.commit));
+        }
+        let place = div().text_size(px(12.)).text_color(color(p.fg_muted)).child(place);
+        let head = hstack(8.)
+            .child(tag("Pending", p.fg_attention, p.border_attention_muted))
+            .child(place)
+            .child(div().flex_1());
         let card = vstack(4.)
             .max_w(px(760.))
             .p(px(12.))
@@ -92,7 +140,7 @@ impl ThreadPage {
             .border_color(color(p.border_attention_muted))
             .bg(color(p.bg_default))
             .child(head.child(remove))
-            .child(div().child(draft.body.clone()));
+            .child(div().child(draft.at.body.clone()));
         self.hanging(cx).child(card).into_any_element()
     }
 
@@ -174,5 +222,47 @@ impl ThreadPage {
                             .on_click(cx.listener(|this, _, window, cx| this.submit_review(window, cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    fn draft(commit: &str, body: &str) -> Draft {
+        let at = serde_json::json!({ "path": "a.rs", "line": 3, "side": "RIGHT", "body": body });
+        Draft { commit: commit.into(), at: serde_json::from_value(at).unwrap() }
+    }
+
+    fn sent(edits: Vec<Edit>) -> Vec<(Verdict, String, Vec<String>)> {
+        let one = |edit| match edit {
+            Edit::Review { verdict, commit, comments, .. } => {
+                (verdict, commit, comments.into_iter().map(|c| c.body).collect())
+            }
+            _ => panic!("only reviews"),
+        };
+        edits.into_iter().map(one).collect()
+    }
+
+    #[test]
+    fn comments_go_out_with_the_commit_they_were_written_on() {
+        let drafts = vec![draft("old", "1"), draft("new", "2"), draft("old", "3")];
+        let got = sent(sendings(Verdict::Approve, String::new(), "new", drafts));
+        let old = (Verdict::Comment, "old".to_string(), vec!["1".to_string(), "3".into()]);
+        assert_eq!(got, [old, (Verdict::Approve, "new".into(), vec!["2".into()])]);
+        // GitHub refuses an empty review.
+        let got = sent(sendings(Verdict::Comment, String::new(), "new", vec![draft("old", "1")]));
+        assert_eq!(got, [(Verdict::Comment, "old".into(), vec!["1".into()])]);
+    }
+
+    #[test]
+    fn drafts_of_older_versions_are_read() {
+        let saved = r#"[{"path":"a.rs","line":3,"side":"RIGHT","body":"x"}]"#;
+        let read: Vec<Draft> = serde_json::from_str(saved).unwrap();
+        assert_eq!(read, [draft("", "x")]);
+        let again: Vec<Draft> = serde_json::from_str(&serde_json::to_string(&[draft("c", "x")]).unwrap()).unwrap();
+        assert_eq!(again, [draft("c", "x")]);
     }
 }

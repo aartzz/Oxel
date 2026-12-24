@@ -530,6 +530,10 @@ impl Loader<'_> {
                     None => model.entries.push(Entry::Post(post.into())),
                 }
             }
+            Edit::FileComment { path, body, .. } => {
+                let all = format!("Comment on `{path}`\n\n{body}");
+                model.entries.push(Entry::Post(Post::waiting(&entry, &all, me).into()));
+            }
             Edit::Review { verdict, body, comments, .. } => {
                 let what = match verdict {
                     Verdict::Approve => "Approval",

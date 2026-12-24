@@ -211,7 +211,7 @@ fn read(key: &str, json: &str) -> Option<Written> {
                 || place.strip_prefix("edit-review:").is_some_and(|s| !s.is_empty())
             {
                 Kind::Edit
-            } else if place.strip_prefix("lines:").is_some_and(|s| !s.is_empty()) {
+            } else if ["lines:", "file:"].iter().any(|p| place.strip_prefix(p).is_some_and(|s| !s.is_empty())) {
                 Kind::CodeComment
             } else {
                 return None;

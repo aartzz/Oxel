@@ -82,6 +82,8 @@ struct Loaded {
     marked_by: Vec<u64>,
     has_lock: bool,
     from: Option<String>,
+    /// The commit the files are of, if they say so.
+    of: Option<String>,
 }
 
 /// GitHub sends no more commits of a pull request than this.
@@ -91,6 +93,13 @@ const MOST_COMMITS: usize = 250;
 fn start_of(commits: &[CommitItem]) -> Option<String> {
     let straight = commits.len() < MOST_COMMITS && commits.iter().all(|c| c.parents.len() == 1);
     commits.first().filter(|_| straight).map(|c| c.parents[0].sha.clone())
+}
+
+/// The commit that files are of: their address has it. A removed file's address has the commit before.
+fn commit_of(files: &[PullFile]) -> Option<String> {
+    let file = files.iter().find(|f| f.status != "removed" && f.blob_url.contains("/blob/"))?;
+    let sha = file.blob_url.split("/blob/").nth(1)?.split('/').next()?;
+    (sha.len() >= 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.into())
 }
 
 /// GitHub's diff as it shows: without whitespace changes, and with the lines around it that were asked for.
@@ -149,6 +158,7 @@ impl Job {
 
     fn run(mut self) -> Option<Loaded> {
         let sent = self.files(&self.key, &self.span)?;
+        let of = commit_of(&sent).filter(|_| self.span == Span::All);
         let owners = self.owners.iter().find_map(|key| self.text(key)).map(|text| Owners::parse(&text));
         let attributes = self.text(&self.attributes).map(|text| Attributes::parse(&text)).unwrap_or_default();
         let names = self.names();
@@ -156,6 +166,8 @@ impl Job {
         let from = self.from(&commits);
         let at_head = matches!(&self.span, Span::Some { last, .. } if *last == self.head);
         let whole = at_head.then(|| self.files(&self.whole, &Span::All)).flatten().unwrap_or_default();
+        // Lines of another push don't count.
+        let whole = if commit_of(&whole).is_some_and(|of| of != self.head) { vec![] } else { whole };
         let whole: HashMap<_, _> = whole
             .into_iter()
             .map(|f| (f.filename, FileDiff::parse(f.patch.unwrap_or_default().into()).limits()))
@@ -207,6 +219,7 @@ impl Job {
             marked_by,
             has_lock,
             from,
+            of,
         })
     }
 }
@@ -262,7 +275,8 @@ impl ThreadPage {
         }
         let me = hub(cx).read(cx).account(self.subject.account).map(|a| a.login.clone()).unwrap_or_default();
         let (owners, attributes, teams) = self.rules();
-        let Some(state) = &self.files else { return };
+        // What is saved now may be newer than what shows.
+        let Some(state) = self.files.as_ref().filter(|s| !s.news) else { return };
         let as_now = state.made_for == (state.span.clone(), state.quiet);
         let job = Job {
             store: hub(cx).read(cx).store.clone(),
@@ -289,7 +303,6 @@ impl ThreadPage {
         };
         let (changes, errors) = (self.dependency_changes(), self.owners_check());
         let made_for = (job.span.clone(), job.quiet);
-        let end = self.shown_commit();
         let load = cx.background_spawn(async move { job.run() });
         cx.spawn(async move |this, cx| {
             let Some(loaded) = load.await else { return };
@@ -299,6 +312,11 @@ impl ThreadPage {
                 if made_for != (state.span.clone(), state.quiet) {
                     return;
                 }
+                if !this.takes_files(&loaded.files, loaded.of.as_deref(), cx) {
+                    cx.notify();
+                    return;
+                }
+                let Some(state) = &mut this.files else { return };
                 let mut files = loaded.files;
                 if state.made_for == made_for {
                     let mut current: HashMap<String, File> =
@@ -317,10 +335,12 @@ impl ThreadPage {
                 (state.files, state.loaded, state.made_for) = (files, true, made_for);
                 (state.commits, state.kinds) = (loaded.commits.into(), loaded.kinds.into());
                 state.has_owners = loaded.has_owners;
-                state.from = loaded.from;
-                state.forget_rich(&end, false);
+                (state.from, state.of) = (loaded.from, loaded.of);
                 (state.notes, state.owner_errors) = (loaded.notes, loaded.owner_errors);
                 state.order = None;
+                let end = this.shown_commit();
+                let Some(state) = &mut this.files else { return };
+                state.forget_rich(&end, false);
                 let new_marks = state.marked_by != loaded.marked_by;
                 state.marked_by = loaded.marked_by.clone();
                 if new_marks {
@@ -342,5 +362,25 @@ impl ThreadPage {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn files_say_which_commit_they_are_of() {
+        let sha = "6dcb09b5b57875f334f61aebed695e2e4193db5e";
+        let file = |status: &str, url: String| PullFile { status: status.into(), blob_url: url, ..Default::default() };
+        let at = |rev: &str| format!("https://github.com/o/r/blob/{rev}/a%2Fblob%2Fb.rs");
+        // GitHub names another commit for a removed file.
+        let files = [file("removed", at(&"0".repeat(40))), file("modified", at(sha))];
+        assert_eq!(commit_of(&files).as_deref(), Some(sha));
+        assert_eq!(commit_of(&files[..1]), None);
+        assert_eq!(commit_of(&[file("added", at("main"))]), None);
+        assert_eq!(commit_of(&[file("added", String::new())]), None);
     }
 }

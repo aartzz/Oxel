@@ -3,13 +3,13 @@
 use gpui_kit::{prelude::*, *};
 use sync::{Edit, LineComment, Verdict};
 
-use super::{FileRow, Lines};
+use super::{FileRow, Lines, review::Draft};
 use crate::thread::{Target, ThreadPage, Writing};
 
 impl ThreadPage {
     pub(super) fn pick_lines(&mut self, file: usize, row: usize, old_side: bool, cx: &mut Context<Self>) {
         if let Some(state) = &mut self.files {
-            state.picking = Some(Lines { file, old_side, from: row, to: row });
+            state.picking = Some(Lines { file, old_side, from: row, to: row, whole: false });
             cx.notify();
         }
     }
@@ -26,15 +26,27 @@ impl ThreadPage {
 
     pub(super) fn finish_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(lines) = self.files.as_mut().and_then(|s| s.picking.take()) {
-            self.write(Target::Lines(lines), "", window, cx);
-            // A field outside the visible part can't take the focus.
-            self.reveal_field();
-            // Its height is known after the first frame.
-            cx.on_next_frame(window, |this, _, cx| {
-                this.reveal_field();
-                cx.notify();
-            });
+            self.write_in_diff(lines, window, cx);
         }
+    }
+
+    pub(super) fn comment_on_file(&mut self, file: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_in_diff(Lines { file, old_side: false, from: 0, to: 0, whole: true }, window, cx);
+    }
+
+    fn write_in_diff(&mut self, lines: Lines, window: &mut Window, cx: &mut Context<Self>) {
+        self.write(Target::Lines(lines), "", window, cx);
+        // A field outside the visible part can't take the focus.
+        self.reveal_field();
+        // Its height is known after the first frame.
+        cx.on_next_frame(window, |this, _, cx| {
+            this.reveal_field();
+            cx.notify();
+        });
+    }
+
+    pub(in crate::thread) fn path_of(&self, lines: Lines) -> Option<String> {
+        Some(self.files.as_ref()?.files.get(lines.file)?.info.filename.clone())
     }
 
     fn reveal_field(&self) {
@@ -47,6 +59,9 @@ impl ThreadPage {
 
     /// The first and the last picked line that can take a comment.
     fn commented(&self, lines: Lines) -> Option<(u32, u32)> {
+        if lines.whole {
+            return None;
+        }
         let file = self.files.as_ref()?.files.get(lines.file)?;
         let around = |row: usize| {
             let row = file.diff.rows.get(row)?;
@@ -93,20 +108,29 @@ impl ThreadPage {
     pub(in crate::thread) fn finish_line_comment(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Writing { on: on @ Target::Lines(lines), editor, .. }) = &self.writing else { return };
         let body = editor.read(cx).value(cx).trim().to_string();
-        let on = *on;
+        let (on, lines) = (*on, *lines);
+        if lines.whole {
+            let Some(path) = self.path_of(lines).filter(|_| !body.is_empty()) else { return };
+            self.forget_writing(on, cx);
+            self.writing = None;
+            self.focus.clone().focus(window, cx);
+            self.act(Edit::FileComment { path, commit: self.shown_commit(), body }, cx);
+            self.arrange(cx);
+            return;
+        }
         // Lines of an older commit can't wait for a review of the newest one.
         let now = now || !self.is_at_head();
-        let Some(comment) = self.line_comment(*lines, body).filter(|c| !c.body.is_empty()) else { return };
+        let Some(comment) = self.line_comment(lines, body).filter(|c| !c.body.is_empty()) else { return };
         self.forget_writing(on, cx);
         self.writing = None;
         self.focus.clone().focus(window, cx);
+        let commit = self.shown_commit();
         if now {
-            let commit = self.shown_commit();
             let review =
                 Edit::Review { verdict: Verdict::Comment, body: String::new(), commit, comments: vec![comment] };
             self.act(review, cx);
         } else if let Some(state) = &mut self.files {
-            state.drafts.push(comment);
+            state.drafts.push(Draft { commit, at: comment });
             self.keep_review(cx);
         }
         self.arrange(cx);

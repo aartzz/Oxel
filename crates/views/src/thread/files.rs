@@ -7,8 +7,11 @@ mod color;
 mod draw;
 mod filter;
 mod load;
+mod news;
 mod notes;
 mod pick;
+#[cfg(test)]
+mod push_checks;
 mod review;
 mod rich;
 mod span;
@@ -33,7 +36,7 @@ use render::{
     paths::Dull,
     reshape::Limits,
 };
-use sync::{Edit, LineComment};
+use sync::Edit;
 use ui::{ActiveLook, InputEvent, InputState, Scrollbar, TextBetween, color, keep_selection};
 
 use super::{At, Row, Target, ThreadPage, Writing};
@@ -41,7 +44,7 @@ use crate::{bits::gutter, hub};
 use bar::BAR;
 use color::{Colors, Words};
 use filter::Filter;
-use review::{ReviewForm, review_key};
+use review::{Draft, ReviewForm, review_key};
 use rich::Rich;
 use span::Span;
 use tree::{Branch, TREE, tree};
@@ -153,6 +156,8 @@ pub(super) struct Lines {
     old_side: bool,
     from: usize,
     to: usize,
+    /// The file itself instead of its lines.
+    pub(super) whole: bool,
 }
 
 pub(super) struct Files {
@@ -171,13 +176,22 @@ pub(super) struct Files {
     /// The theme the colors are for.
     theme: &'static str,
     picking: Option<Lines>,
-    drafts: Vec<LineComment>,
+    drafts: Vec<Draft>,
     review: Option<ReviewForm>,
     span: Span,
     /// Without changes in whitespace.
     quiet: bool,
     /// The newest commit and the base branch, as they were when the files were loaded.
     pub(super) ends: Option<(String, String)>,
+    /// The commit that the shown files say they are of, where they say it.
+    of: Option<String>,
+    /// Something newer was pushed, and what shows stays until the user wants to see it.
+    news: bool,
+    /// The user asked for the newest files, and they aren't here yet.
+    refreshing: bool,
+    /// Where each thread stands in the files that show, by its first comment. GitHub only tells its place
+    /// in the newest ones.
+    places: HashMap<u64, Option<(bool, u32)>>,
     /// What `files` was made for.
     made_for: (Span, bool),
     /// The commits of the pull request, the oldest first.
@@ -233,6 +247,10 @@ impl Files {
             span: Span::All,
             quiet: false,
             ends: None,
+            of: None,
+            news: false,
+            refreshing: false,
+            places: HashMap::new(),
             made_for: Default::default(),
             commits: [].into(),
             filter: Filter::default(),
@@ -295,6 +313,10 @@ impl ThreadPage {
         let mut files = Files::new(name);
         let store = hub(cx).read(cx).store.clone();
         files.drafts = store.setting(&review_key(&self.subject)).ok().flatten().unwrap_or_default();
+        // Older versions of Oxel didn't save the commit, and sent them for the newest one.
+        for draft in files.drafts.iter_mut().filter(|d| d.commit.is_empty()) {
+            draft.commit = self.model.sha().into();
+        }
         files.split = store.setting("split_diff").ok().flatten().unwrap_or(false);
         files.quiet = store.setting("diff_without_whitespace").ok().flatten().unwrap_or(false);
         files.show_notes = store.setting("diff_marks").ok().flatten().unwrap_or(true);
@@ -335,15 +357,28 @@ impl ThreadPage {
             Some(Writing { on: Target::Lines(lines), .. }) => Some(*lines),
             _ => None,
         };
-        let (head, all) = (self.model.sha(), state.span == Span::All);
-        // A review is about the newest commit.
-        let with_drafts = state.span.end(head) == head;
+        let (head, all) = (self.shown_head(), state.span == Span::All);
+        // Between commits only what was written there shows. Otherwise all of it: nothing goes out unseen.
+        let end = state.span.end(head);
+        let with_drafts = |draft: &Draft| end == head || draft.commit == end;
+        let behind = head != self.model.sha();
+        let places: HashMap<u64, Option<(bool, u32)>> = self
+            .model
+            .threads
+            .iter()
+            .map(|t| {
+                let known = state.places.get(&t.root).copied().filter(|_| behind);
+                let first = || t.first_line.filter(|_| t.first_commit == end).map(|line| (t.old_side, line));
+                let place = if behind { known.unwrap_or_else(first) } else { state.span.place(head, t) };
+                (t.root, place)
+            })
+            .collect();
         let mut on_file: HashMap<&str, (Vec<usize>, Vec<usize>)> = HashMap::new();
         for (t, thread) in self.model.threads.iter().enumerate() {
             on_file.entry(&thread.path).or_default().0.push(t);
         }
-        for (d, draft) in state.drafts.iter().enumerate().filter(|_| with_drafts) {
-            on_file.entry(&draft.path).or_default().1.push(d);
+        for (d, draft) in state.drafts.iter().enumerate().filter(|(_, draft)| with_drafts(draft)) {
+            on_file.entry(&draft.at.path).or_default().1.push(d);
         }
         let mut comments = vec![0; state.files.len()];
         let mut rows = if state.files.is_empty() { vec![] } else { vec![FileRow::Top] };
@@ -357,7 +392,7 @@ impl ThreadPage {
             // A thread that has no place in these commits belongs to others, except where all of them show.
             let threads: Vec<_> = threads
                 .into_iter()
-                .map(|t| (t, state.span.place(head, &self.model.threads[t])))
+                .map(|t| (t, places[&self.model.threads[t].root]))
                 .filter(|(_, place)| all || place.is_some())
                 .collect();
             let posts = |t: usize| self.model.threads[t].posts.len();
@@ -367,6 +402,9 @@ impl ThreadPage {
                 continue;
             }
             rows.push(FileRow::Head(f));
+            if writing.is_some_and(|w| w.whole && w.file == f) {
+                rows.push(FileRow::Write);
+            }
             if state.is_folded(path, &self.model.viewed) {
                 rows.push(FileRow::End(f));
                 continue;
@@ -386,6 +424,7 @@ impl ThreadPage {
             }
             let notes = state.notes.get(path).filter(|_| state.show_notes).map_or(&[][..], |n| n);
             let mut left_over = threads.clone();
+            let mut drafts_left = drafts.clone();
             // What hangs under a row of the diff.
             let mut below = |rows: &mut Vec<FileRow>, row: usize| {
                 let line = &file.diff.rows[row];
@@ -394,7 +433,7 @@ impl ThreadPage {
                     let side = if old_side { line.kind != RowKind::Added } else { line.kind != RowKind::Removed };
                     number == Some(at) && side
                 };
-                if writing.is_some_and(|w| w.file == f && w.from.max(w.to) == row) {
+                if writing.is_some_and(|w| !w.whole && w.file == f && w.from.max(w.to) == row) {
                     rows.push(FileRow::Write);
                 }
                 left_over.retain(|&(t, place)| {
@@ -409,15 +448,18 @@ impl ThreadPage {
                         rows.push(FileRow::Note(f, n));
                     }
                 }
-                for &d in &drafts {
-                    if here(state.drafts[d].side == "LEFT", state.drafts[d].line) {
+                drafts_left.retain(|&d| {
+                    let Draft { commit, at } = &state.drafts[d];
+                    // The same number is another line in another commit.
+                    let found = commit == end && here(at.side == "LEFT", at.line);
+                    if found {
                         rows.push(FileRow::Draft(d));
                     }
-                }
+                    !found
+                });
             };
             if rich {
-                // Comments are about lines, which don't show.
-                rows.extend(drafts.iter().map(|&d| FileRow::Draft(d)));
+                // Comments are about lines, which don't show. They follow below.
             } else if state.split {
                 for (n, (left, right)) in file.pairs.iter().enumerate() {
                     rows.push(FileRow::Pair(f, n));
@@ -441,7 +483,17 @@ impl ThreadPage {
             for (t, _) in left_over {
                 rows.extend(self.thread_rows(t, true).into_iter().map(FileRow::Thread));
             }
+            rows.extend(drafts_left.into_iter().map(FileRow::Draft));
             rows.push(FileRow::End(f));
+        }
+        // Their files don't change any more.
+        let mut homeless: Vec<usize> = on_file.into_values().flat_map(|(_, drafts)| drafts).collect();
+        homeless.sort_unstable();
+        if state.loaded && !homeless.is_empty() {
+            if rows.is_empty() {
+                rows.push(FileRow::Top);
+            }
+            rows.extend(homeless.into_iter().map(FileRow::Draft));
         }
         if all && state.files.len() >= MOST_FILES {
             rows.push(FileRow::Cut);
@@ -452,7 +504,7 @@ impl ThreadPage {
         let tail = state.rows.iter().rev().zip(rows.iter().rev()).take(max).take_while(|(a, b)| a == b).count();
         state.list.splice(same..state.rows.len() - tail, rows.len() - tail - same);
         state.list.remeasure();
-        (state.rows, state.comments) = (rows, comments);
+        (state.rows, state.comments, state.places) = (rows, comments, places);
         cx.notify();
     }
 
@@ -631,7 +683,7 @@ impl ThreadPage {
             .child(
                 div()
                     .absolute()
-                    .top(BAR)
+                    .top(BAR + self.strip_height())
                     .bottom_0()
                     .left(px(if show_tree { TREE } else { 0. }))
                     .right_0()
@@ -643,6 +695,7 @@ impl ThreadPage {
             // These move up with the page's top, over the list, and stay at its end.
             .when(show_tree, |d| d.child(self.file_tree(tree, current, window, cx)))
             .child(self.files_bar(window, cx))
+            .children(self.push_strip(window, cx))
             .children(form)
             .into_any_element()
     }

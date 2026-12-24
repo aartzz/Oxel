@@ -500,9 +500,8 @@ impl ThreadPage {
         self.rows = rows;
         // The lines that can take comments depend on the newest commit, the owners on the base branch.
         let known = self.model.pull.as_ref().map(|p| (p.head.sha.clone(), p.base.name.clone()));
-        if let Some(files) = self.files.as_mut().filter(|f| known.is_some() && f.ends != known) {
-            files.ends = known;
-            self.load_files(cx);
+        if let Some(known) = known {
+            self.follow_ends(known, cx);
         }
         self.arrange_files(cx);
         cx.notify();
@@ -605,6 +604,7 @@ impl ThreadPage {
         let hint = match on {
             Target::Reply(_) => "Reply",
             Target::Edit(_) => "Edit comment",
+            Target::Lines(lines) if lines.whole => "Comment on this file",
             Target::Lines(_) => "Comment on this code",
         };
         let suggestion = match on {

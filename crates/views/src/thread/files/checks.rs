@@ -10,12 +10,12 @@ use sync::{code, wants};
 use super::{FileRow, Row, Target, ThreadPage, Writing};
 use crate::route::PullTab as Tab;
 
-const ACCOUNT: u64 = 1;
-const REPO: &str = "acme/rocket";
-const NUMBER: u64 = 43;
-const BASE: &str = "1900000000000000000000000000000000000000";
-const C1: &str = "1901000000000000000000000000000000000001";
-const HEAD: &str = "1902000000000000000000000000000000000002";
+pub(super) const ACCOUNT: u64 = 1;
+pub(super) const REPO: &str = "acme/rocket";
+pub(super) const NUMBER: u64 = 43;
+pub(super) const BASE: &str = "1900000000000000000000000000000000000000";
+pub(super) const C1: &str = "1901000000000000000000000000000000000001";
+pub(super) const HEAD: &str = "1902000000000000000000000000000000000002";
 
 /// 30-line file with a change near the bottom so lines above can be revealed.
 fn engine_head_text() -> String {
@@ -24,7 +24,7 @@ fn engine_head_text() -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-const ENGINE_PATCH: &str = "\
+pub(super) const ENGINE_PATCH: &str = "\
 @@ -22,7 +22,7 @@
  let line_22 = 22;
  let line_23 = 23;
@@ -57,7 +57,7 @@ const FORMAT_PATCH: &str = "\
 +    format!(\"{v}\")
  }";
 
-fn open_page(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<ThreadPage> {
+pub(super) fn open_page(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<ThreadPage> {
     let store = Arc::new(store::Store::open(&dir.join("oxel.db")).unwrap());
     let me: github::models::User =
         serde_json::from_value(json!({"id": ACCOUNT, "login": "mona-dev", "avatar_url": ""})).unwrap();
@@ -87,6 +87,7 @@ fn open_page(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<Thr
                 "additions": 1,
                 "deletions": 1,
                 "patch": ENGINE_PATCH,
+                "blob_url": format!("https://github.com/{REPO}/blob/{HEAD}/src/engine.rs"),
             },
             {
                 "filename": "Cargo.lock",
@@ -158,20 +159,20 @@ fn open_page(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<Thr
     save(wants::annotations(REPO, 7), mark.to_string());
     save(code::blob_raw(REPO, HEAD, "src/engine.rs"), engine_head_text());
 
-    let mut config = sync::Config::new(dir.into());
-    (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
-    config.gh = Some("/nowhere/gh".into());
-    let vault = Arc::new(github::vault::MemoryVault::default());
-    let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
-        crate::Hub::install(store, engine, settings::SettingsFile::open(dir.join("settings.toml")), cx);
-    });
+    crate::code::testing::start(store, dir, cx);
     let window =
         cx.add_window(|window, cx| ThreadPage::new(ACCOUNT, REPO.into(), NUMBER, Some(Tab::Files), window, cx));
     cx.run_until_parked();
     window
+}
+
+#[gpui_kit::test]
+fn engine_may_wake_page_from_its_threads(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    let store = window.update(cx, |_, _, cx| crate::hub(cx).read(cx).store.clone()).unwrap();
+    std::thread::spawn(move || store.announce(store::Change::Status(ACCOUNT))).join().unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]

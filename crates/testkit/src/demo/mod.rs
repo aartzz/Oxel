@@ -345,6 +345,10 @@ fn handle_request(
             let n: u64 = num.parse().ok()?;
             st.issues.get(&(format!("{owner}/{name}"), n)).map(|d| (200, Value::Array(d.review_comments.clone())))
         }
+        // Not GitHub's: a force push while someone reads. See `force_push`.
+        ("POST", ["demo", "push", owner, name, num]) => {
+            force_push(&mut st, &format!("{owner}/{name}"), num.parse().ok()?)
+        }
         ("GET", ["repos", owner, name, "pulls", num, "files"]) => {
             let n: u64 = num.parse().ok()?;
             st.issues.get(&(format!("{owner}/{name}"), n)).map(|d| (200, Value::Array(d.files.clone())))
@@ -902,6 +906,39 @@ fn delete_issue_comment(st: &mut DemoState, repo: &str, cid: u64) -> Option<(u16
         }
     }
     None
+}
+
+/// Gives a pull request a new head, on which everything in its first changed file stands three lines lower.
+fn force_push(st: &mut DemoState, repo: &str, num: u64) -> Option<(u16, Value)> {
+    const DOWN: u64 = 3;
+    let id = st.next_id();
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    let pr = d.pr.as_mut()?;
+    let old = pr["head"]["sha"].as_str()?.to_string();
+    let new = format!("{id:040x}");
+    pr["head"]["sha"] = json!(new);
+    for item in d.files.iter_mut().chain(d.commits.iter_mut()) {
+        *item = serde_json::from_str(&item.to_string().replace(&old, &new)).ok()?;
+    }
+    let file = d.files.iter_mut().find(|f| f["status"] == "modified" && f["patch"].is_string())?;
+    let lower = |line: &str| {
+        let moved = line.strip_prefix("@@ ").and_then(|rest| {
+            let (before, after) = rest.split_once('+')?;
+            let digits = after.find(|c: char| !c.is_ascii_digit())?;
+            let start: u64 = after[..digits].parse().ok()?;
+            Some(format!("@@ {before}+{}{}", start + DOWN, &after[digits..]))
+        });
+        moved.unwrap_or_else(|| line.to_string())
+    };
+    let patch: Vec<String> = file["patch"].as_str()?.split('\n').map(lower).collect();
+    file["patch"] = json!(patch.join("\n"));
+    let path = file["filename"].clone();
+    for comment in d.review_comments.iter_mut().filter(|c| c["path"] == path && c["side"] == "RIGHT") {
+        if let Some(line) = comment["line"].as_u64() {
+            comment["line"] = json!(line + DOWN);
+        }
+    }
+    Some((200, json!({ "before": old, "after": new })))
 }
 
 fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &str) -> Option<(u16, Value)> {
