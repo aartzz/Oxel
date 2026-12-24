@@ -3,7 +3,7 @@
 use std::{collections::HashSet, rc::Rc};
 
 use gpui_kit::{prelude::*, *};
-use render::html::Block;
+use render::{html::Block, links::FilePlace};
 use ui::{Scrollbar, TextBetween, keep_selection};
 
 pub(crate) use crate::content::{Draw, Fold, OnFold};
@@ -12,6 +12,7 @@ use crate::content::{OnJump, text_between};
 pub struct Document {
     account: u64,
     html: String,
+    place: Option<FilePlace>,
     blocks: Vec<Block>,
     list: ListState,
     folds: HashSet<Fold>,
@@ -20,15 +21,18 @@ pub struct Document {
 impl Document {
     pub fn new(account: u64) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
-        Self { account, html: String::new(), blocks: vec![], list, folds: HashSet::new() }
+        Self { account, html: String::new(), place: None, blocks: vec![], list, folds: HashSet::new() }
     }
 
-    pub fn set_html(&mut self, html: &str, cx: &mut Context<Self>) {
-        if self.html == html {
+    /// `place` says which file it is, for links to other files.
+    pub fn set_html(&mut self, html: &str, place: FilePlace, cx: &mut Context<Self>) {
+        let place = Some(place);
+        if self.html == html && self.place == place {
             return;
         }
         self.html = html.into();
-        self.blocks = render::html::parse(html);
+        self.blocks = render::html::parse_at(html, place.as_ref());
+        self.place = place;
         // Someone who writes looks at the same place again.
         let top = self.list.logical_scroll_top();
         self.list.reset(self.blocks.len());

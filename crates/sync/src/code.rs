@@ -179,7 +179,52 @@ pub struct CommitFilter {
     pub since: String,
 }
 
-/// Paged commits list with a filter. Without one it's the same as `commits`.
+const PERSON: &str = "query PersonId($login: String!) { repositoryOwner(login: $login) { id } }";
+
+const COMMITS_OF: &str = "\
+query CommitsOf($owner: String!, $name: String!, $rev: String!, $id: ID!, $path: String, $since: GitTimestamp, \
+$after: String) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $rev) {
+      ... on Commit {
+        history(first: 30, after: $after, path: $path, since: $since, author: { id: $id }) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            oid url message authoredDate committedDate
+            author { name email user { login avatarUrl } }
+            committer { name email user { login avatarUrl } }
+            signature { isValid state verifiedAt }
+          }
+        }
+      }
+    }
+  }
+}";
+
+/// The id of a person, for `commits_of`. The answer has none for bots.
+pub fn person(login: &str) -> Want {
+    let variables = serde_json::json!({ "login": login }).to_string();
+    Want::Graph { name: "PersonId".into(), query: PERSON.into(), variables }
+}
+
+/// Thirty commits of one person, after the place that `after` stands for.
+///
+/// `commits_by` with a login misses commits with GitHub's private address, `ID+login@users.noreply.github.com`.
+/// This finds all that belong to the person, whatever address they have.
+pub fn commits_of(repo: &str, rev: &str, path: &str, after: Option<&str>, id: &str, since: &str) -> Want {
+    let (owner, name) = split_repo(repo);
+    let given = |text: &str| (!text.is_empty()).then(|| text.to_string());
+    let variables = serde_json::json!({
+        "owner": owner, "name": name, "id": id, "after": after,
+        // A tag may have an object of its own, which has no history.
+        "rev": format!("{}^{{commit}}", if rev.is_empty() { "HEAD" } else { rev }),
+        "path": given(path),
+        "since": given(since).map(|day| format!("{day}T00:00:00Z")),
+    });
+    Want::Graph { name: "CommitsOf".into(), query: COMMITS_OF.into(), variables: variables.to_string() }
+}
+
+/// Paged commits list with a filter. Without one it's the same as `commits`. For a person see `commits_of`.
 pub fn commits_by(repo: &str, rev: &str, path: &str, page: u64, filter: &CommitFilter) -> Want {
     let Want::One(mut url) = commits(repo, rev, path, page) else { unreachable!("a list of commits is one page") };
     if !filter.author.is_empty() {

@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     lists::CheckState,
-    models::{CommitDetail, CommitItem, Parent, PullFile, Repository, User},
+    models::{CommitDetail, CommitItem, GitActor, Parent, PullFile, Repository, User},
 };
 
 fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -530,6 +530,63 @@ impl CommitVerificationRow {
     pub fn into_verification(self) -> Option<CommitVerification> {
         self.commit.verification
     }
+}
+
+/// One page of the commits of a person.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CommitHistory {
+    pub commits: Vec<CommitItem>,
+    pub verifications: HashMap<String, CommitVerification>,
+    /// Where the page after this one starts. `None` if this is the last one.
+    pub next: Option<String>,
+}
+
+/// Reads the answer of the `CommitsOf` GraphQL query.
+pub fn parse_commit_history(data: &serde_json::Value) -> CommitHistory {
+    let history = &data["repository"]["object"]["history"];
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let mut out = CommitHistory::default();
+    for node in history["nodes"].as_array().into_iter().flatten().filter(|node| node.is_object()) {
+        let sha = text(&node["oid"]);
+        let person = |role: &str, date: &str| {
+            let git = &node[role];
+            let user = &git["user"];
+            let user = user.is_object().then(|| User {
+                login: text(&user["login"]),
+                avatar_url: text(&user["avatarUrl"]),
+                ..User::default()
+            });
+            (user, GitActor { name: text(&git["name"]), email: text(&git["email"]), date: text(&node[date]) })
+        };
+        let (author, wrote) = person("author", "authoredDate");
+        let (committer, committed) = person("committer", "committedDate");
+        let signature = &node["signature"];
+        if signature.is_object() {
+            let verification = CommitVerification {
+                verified: signature["isValid"].as_bool().unwrap_or_default(),
+                reason: text(&signature["state"]).to_lowercase(),
+                signature: None,
+                verified_at: signature["verifiedAt"].as_str().map(str::to_string),
+            };
+            out.verifications.insert(sha.clone(), verification);
+        }
+        out.commits.push(CommitItem {
+            sha,
+            html_url: text(&node["url"]),
+            author,
+            committer,
+            commit: CommitDetail {
+                message: text(&node["message"]),
+                author: Some(wrote),
+                committer: Some(committed),
+                ..CommitDetail::default()
+            },
+            parents: vec![],
+        });
+    }
+    let page = &history["pageInfo"];
+    out.next = page["endCursor"].as_str().filter(|_| page["hasNextPage"] == true).map(str::to_string);
+    out
 }
 
 /// Summary of a commit's `statusCheckRollup` from GraphQL.

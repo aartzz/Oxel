@@ -314,8 +314,9 @@ impl Chart {
             .into_any_element()
     }
 
-    /// What is at the point, beside it: at its left once it's past the middle.
-    fn tip(&self, i: usize, p: &Palette) -> Div {
+    /// What is at the point, beside it: at its left once it's past the middle. It's drawn over everything
+    /// else, as the box around a chart would cut it off, and stays inside the window.
+    fn tip(&self, i: usize, top: f32, p: &Palette) -> Div {
         let along = self.fraction(i);
         let show = self.show;
         let lines = self.data.series.iter().filter_map(|s| {
@@ -325,8 +326,6 @@ impl Chart {
             Some(line.child(dot).child(strong(value)).child(s.name.clone()))
         });
         let tip = div()
-            .absolute()
-            .top(px(4.))
             .px(px(10.))
             .py(px(6.))
             .rounded(px(6.))
@@ -338,7 +337,9 @@ impl Chart {
             .text_size(px(12.))
             .child(div().text_color(color(p.fg_muted)).child(self.data.labels[i].clone()))
             .children(lines);
-        if along > 0.5 { tip.right(relative(1. - along)).mr(px(10.)) } else { tip.left(relative(along)).ml(px(10.)) }
+        let corner = if along > 0.5 { Anchor::TopRight } else { Anchor::TopLeft };
+        let place = anchored().anchor(corner).snap_to_window_with_margin(px(8.)).child(div().px(px(10.)).child(tip));
+        div().absolute().top(px(top)).left(relative(along)).child(deferred(place).with_priority(1))
     }
 
     fn foot(&self, room: f32) -> Div {
@@ -388,7 +389,7 @@ impl Chart {
             .left(px(AXIS))
             .right_0()
             .child(measure)
-            .children(self.at.map(|i| self.tip(i, p).top(px(self.data.series.len() as f32 * HEAT_ROW + 4.))));
+            .children(self.at.map(|i| self.tip(i, self.data.series.len() as f32 * HEAT_ROW + 4., p)));
         div().relative().children(rows).child(self.listen(over, cx)).child(div().pl(px(AXIS)).child(self.foot(room)))
     }
 
@@ -553,7 +554,7 @@ impl Chart {
             },
         )
         .size_full();
-        let plot = div().relative().size_full().child(paint).children(self.at.map(|i| self.tip(i, p)));
+        let plot = div().relative().size_full().child(paint).children(self.at.map(|i| self.tip(i, 4., p)));
         div()
             .child(
                 div()

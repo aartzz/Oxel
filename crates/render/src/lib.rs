@@ -6,6 +6,7 @@ pub mod diff;
 pub mod files;
 pub mod html;
 pub mod junit;
+pub mod links;
 pub mod map;
 pub mod math;
 pub mod mermaid;

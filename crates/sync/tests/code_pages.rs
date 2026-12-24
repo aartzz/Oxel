@@ -188,3 +188,29 @@ fn the_about_box_is_changed_or_left_as_it_was() {
     until("the old description", || about() == now);
     assert!(world.failed()[0].contains("too long"), "{:?}", world.failed());
 }
+
+#[test]
+fn commits_of_a_person_are_found_by_id() {
+    let world = World::new();
+    let id_of = |login: &str| {
+        world.load(code::person(login));
+        let answer: serde_json::Value = world.store.page_as(1, &code::person(login).key()).unwrap().unwrap();
+        answer["repositoryOwner"]["id"].as_str().map(String::from)
+    };
+    // Bots have none, so their commits are asked for by name.
+    assert_eq!(id_of("dependabot[bot]"), None);
+    let id = id_of("ada").unwrap();
+    let list = |since: &str| {
+        let want = code::commits_of(ROCKET, "", "", None, &id, since);
+        world.load(want.clone());
+        let answer: serde_json::Value = world.store.page_as(1, &want.key()).unwrap().unwrap();
+        github::code::parse_commit_history(&answer)
+    };
+    let found = list("");
+    assert!(!found.commits.is_empty() && found.next.is_none());
+    assert!(found.commits.iter().all(|c| c.author.as_ref().is_some_and(|user| user.login == "ada")));
+    assert!(
+        found.commits.iter().all(|c| !c.title().is_empty() && !c.commit.committer.as_ref().unwrap().date.is_empty())
+    );
+    assert!(list("2100-01-01").commits.is_empty());
+}

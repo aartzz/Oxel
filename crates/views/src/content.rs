@@ -855,7 +855,9 @@ fn is_picture_link(link: &str, src: &str) -> bool {
     let bare = |url: &str| url.split(['?', '#']).next().unwrap_or_default().to_string();
     let name = |url: &str| bare(url).rsplit('/').next().unwrap_or_default().to_string();
     let hosts = ["https://github.com/user-attachments/", "https://camo.githubusercontent.com/"];
-    bare(link) == bare(src) || hosts.iter().any(|host| link.starts_with(host)) && src.contains(&name(link))
+    // A picture of the repository links to its page, and shows its file.
+    let file = |url: &str| bare(url).replacen("/raw/", "/blob/", 1).replace("%2F", "/");
+    file(link) == file(src) || hosts.iter().any(|host| link.starts_with(host)) && src.contains(&name(link))
 }
 
 fn is_math(part: &Inline) -> bool {

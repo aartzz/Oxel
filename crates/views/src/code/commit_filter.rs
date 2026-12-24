@@ -23,13 +23,6 @@ fn first_day(days: i64, now: i64) -> String {
 }
 
 impl CommitsPage {
-    pub(super) fn choose(&mut self, filter: CommitFilter, cx: &mut Context<Self>) {
-        if filter != self.filter {
-            self.filter = filter;
-            self.set_page(1, cx);
-        }
-    }
-
     pub(super) fn filter_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let (view, chosen) = (cx.weak_entity(), self.filter.author.clone());
         let me = hub(cx).read(cx).accounts.iter().find(|a| a.id == self.account).map(|a| a.login.clone());
@@ -117,9 +110,23 @@ mod tests {
         };
         cx.update(|cx| {
             let store = &hub(cx).read(cx).store;
-            for (filter, login) in [(CommitFilter::default(), "mona"), (filter.clone(), "ada")] {
-                let key = sync::code::commits_by("acme/rocket", "main", "", 1, &filter).key();
-                store.save_page(1, &key, &commit(login), None, None).unwrap();
+            let all = sync::code::commits_by("acme/rocket", "main", "", 1, &CommitFilter::default());
+            let who = serde_json::json!({ "repositoryOwner": { "id": "U_ada" } });
+            let day = "2026-03-01T22:10:00Z";
+            let hers = serde_json::json!({ "repository": { "object": { "history": {
+                "pageInfo": { "hasNextPage": true, "endCursor": "b2 29" },
+                "nodes": [{
+                    "oid": "b2", "message": "Hers", "authoredDate": day, "committedDate": day,
+                    "author": { "name": "Ada", "user": { "login": "ada" } }, "committer": { "name": "Ada" },
+                    "signature": { "isValid": true, "state": "VALID" },
+                }],
+            } } } });
+            for (want, answer) in [
+                (all, commit("mona")),
+                (sync::code::person("ada"), who.to_string()),
+                (sync::code::commits_of("acme/rocket", "main", "", None, "U_ada", ""), hers.to_string()),
+            ] {
+                store.save_page(1, &want.key(), &answer, None, None).unwrap();
             }
         });
         let window = cx.add_window(|_, cx| CommitsPage::new(1, "acme/rocket".into(), "main".into(), String::new(), cx));
@@ -127,8 +134,11 @@ mod tests {
             .update(cx, |page, _, cx| {
                 assert_eq!(page.people.iter().collect::<Vec<_>>(), ["mona"]);
                 page.choose(filter, cx);
+                assert_eq!(page.titles(), ["Hers"]);
                 // Whoever was seen stays in the menu.
                 assert_eq!(page.people.iter().collect::<Vec<_>>(), ["ada", "mona"]);
+                page.choose(CommitFilter::default(), cx);
+                assert_eq!(page.titles(), ["Fix"]);
             })
             .unwrap();
     }

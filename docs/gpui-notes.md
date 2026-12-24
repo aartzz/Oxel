@@ -20,6 +20,8 @@ repository. Their ideas live on in `crates/ui` and `crates/render`.
   negative margin. Draw the line as an absolute first child instead.
 - Something that moves out of its page needs `overflow_hidden()` on the page, or it's drawn over
   the header. `deferred` children still show outside.
+- **A tip or menu inside a box with `overflow_hidden()` is cut off.** Put it in `deferred(anchored().snap_to_window_with_margin(px(8.)))`:
+  it's drawn over everything and stays inside the window. See `Chart::tip`.
 - To measure children, use `on_children_prepainted`, and change state from there in `cx.defer`.
 
 ## Text

@@ -10,6 +10,7 @@ use std::{
 
 use github::code::{ContentEntry, GitTree};
 use gpui_kit::{prelude::*, *};
+use render::links::FilePlace;
 use store::Change;
 use sync::{Priority, Want, code as wants, transfers::Wanted};
 use ui::{
@@ -444,7 +445,8 @@ impl FileView {
         if is_rendered(&self.path) {
             let html_key = wants::blob_html(&self.repo, &self.rev, &self.path).key();
             if let Ok(Some(saved)) = store.page(self.account, &html_key) {
-                self.preview.update(cx, |preview, cx| preview.set_html(&saved.body, cx));
+                let place = FilePlace::new(&self.repo, &self.rev, &self.path);
+                self.preview.update(cx, |preview, cx| preview.set_html(&saved.body, place, cx));
             }
         }
         cx.notify();

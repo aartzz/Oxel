@@ -148,6 +148,8 @@ pub struct Files<'a> {
 impl Files<'_> {
     fn row(&self, wanted: Wanted, shown: String, transfers: &[Transfer], key: usize, cx: &App) -> (Div, Div) {
         let p = cx.palette();
+        // GitHub's archives of the code have no size.
+        let icon = if wanted.size > 0 { Octicon::Package } else { Octicon::FileZip };
         let account = self.account;
         let mine = |t: &&Transfer| {
             t.account == account && matches!(&t.way, Direction::Down { path, .. } if *path == wanted.path)
@@ -178,6 +180,7 @@ impl Files<'_> {
             .w_full()
             .px(px(16.))
             .h(row_height(40., 32., cx))
+            .child(octicon(icon, p.fg_muted))
             .child(hstack(0.).flex_1().min_w_0().child(name))
             .children(verify)
             .children(transfer.map(|t| download_state(t, cx)))

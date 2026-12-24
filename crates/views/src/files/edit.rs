@@ -4,6 +4,7 @@ use std::{rc::Rc, time::Duration};
 
 use github::workflow_check::{self, Problem};
 use gpui_kit::{prelude::*, *};
+use render::links::FilePlace;
 use serde::{Deserialize, Serialize};
 use store::Change;
 use sync::{
@@ -555,7 +556,8 @@ impl EditPage {
         let want = self.preview_want(cx);
         let hub = hub(cx).read(cx);
         if let Ok(Some(saved)) = hub.store.page(self.desk.account, &want.key()) {
-            self.preview.update(cx, |preview, cx| preview.set_html(&saved.body, cx));
+            let place = FilePlace::new(&self.desk.repo, &self.desk.branch, &self.path(cx));
+            self.preview.update(cx, |preview, cx| preview.set_html(&saved.body, place, cx));
         }
         cx.notify();
     }

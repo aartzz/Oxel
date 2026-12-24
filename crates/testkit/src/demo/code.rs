@@ -121,7 +121,7 @@ pub fn build_code() -> DemoCode {
 
     files.insert(
         "README.md".into(),
-        "# Acme Rocket\n\nHigh-thrust propulsion control and flight telemetry written in Rust.\n\n## Modules\n\n| Module | Purpose |\n|---|---|\n| `guidance` | PID loops, gimbal actuation, Kalman filter |\n| `telemetry` | Packet framing and ring buffers |\n| `propulsion` | Valve sequencing and igniter checks |\n\n```rust\nuse rocket::guidance::PidController;\nlet mut pid = PidController::new(1.2, 0.05, 0.3);\nlet cmd = pid.step(0.0, 0.12, 0.01);\n```\n".into(),
+        "# Acme Rocket\n\nHigh-thrust propulsion control and flight telemetry written in Rust.\n\nRead the [documentation](./docs/README.md), or how we handle [security](SECURITY.md).\n\n## Modules\n\n| Module | Purpose |\n|---|---|\n| `guidance` | PID loops, gimbal actuation, Kalman filter |\n| `telemetry` | Packet framing and ring buffers |\n| `propulsion` | Valve sequencing and igniter checks |\n\n```rust\nuse rocket::guidance::PidController;\nlet mut pid = PidController::new(1.2, 0.05, 0.3);\nlet cmd = pid.step(0.0, 0.12, 0.01);\n```\n".into(),
     );
     files.insert(
         "Cargo.toml".into(),
@@ -553,7 +553,7 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
         }
         ["repos", "acme", "rocket", "readme"] => {
             if want_html {
-                let html = "<h1>Acme Rocket</h1><p>High-thrust propulsion control and flight telemetry written in Rust.</p><h2>Modules</h2><table><thead><tr><th>Module</th><th>Purpose</th></tr></thead><tbody><tr><td><code>guidance</code></td><td>PID loops, gimbal actuation, Kalman filter</td></tr><tr><td><code>telemetry</code></td><td>Packet framing and ring buffers</td></tr><tr><td><code>propulsion</code></td><td>Valve sequencing and igniter checks</td></tr></tbody></table><div class=\"highlight highlight-source-rust\"><pre><span class=\"pl-k\">use</span> rocket::guidance::PidController;\n<span class=\"pl-k\">let</span> <span class=\"pl-k\">mut</span> pid = PidController::new(<span class=\"pl-c1\">1.2</span>, <span class=\"pl-c1\">0.05</span>, <span class=\"pl-c1\">0.3</span>);\n<span class=\"pl-k\">let</span> cmd = pid.step(<span class=\"pl-c1\">0.0</span>, <span class=\"pl-c1\">0.12</span>, <span class=\"pl-c1\">0.01</span>);</pre></div>";
+                let html = "<h1>Acme Rocket</h1><p>High-thrust propulsion control and flight telemetry written in Rust.</p><p>Read the <a href=\"./docs/README.md\">documentation</a>, or how we handle <a href=\"SECURITY.md\">security</a>.</p><h2>Modules</h2><table><thead><tr><th>Module</th><th>Purpose</th></tr></thead><tbody><tr><td><code>guidance</code></td><td>PID loops, gimbal actuation, Kalman filter</td></tr><tr><td><code>telemetry</code></td><td>Packet framing and ring buffers</td></tr><tr><td><code>propulsion</code></td><td>Valve sequencing and igniter checks</td></tr></tbody></table><div class=\"highlight highlight-source-rust\"><pre><span class=\"pl-k\">use</span> rocket::guidance::PidController;\n<span class=\"pl-k\">let</span> <span class=\"pl-k\">mut</span> pid = PidController::new(<span class=\"pl-c1\">1.2</span>, <span class=\"pl-c1\">0.05</span>, <span class=\"pl-c1\">0.3</span>);\n<span class=\"pl-k\">let</span> cmd = pid.step(<span class=\"pl-c1\">0.0</span>, <span class=\"pl-c1\">0.12</span>, <span class=\"pl-c1\">0.01</span>);</pre></div>";
                 Some((200, Value::String(html.into())))
             } else {
                 Some((200, json!({"name": "README.md", "path": "README.md", "sha": SHA_HEAD, "type": "file"})))
@@ -819,6 +819,33 @@ pub fn handle_graphql(code: &DemoCode, query: &str, vars: &Value) -> Option<(u16
             repo.insert(format!("l{i}"), node);
         }
         return Some((200, json!({"data": {"repository": Value::Object(repo)}})));
+    }
+    if query.contains("CommitsOf") {
+        let since = vars["since"].as_str().unwrap_or_default();
+        let nodes: Vec<Value> = code
+            .commits
+            .iter()
+            .filter(|c| vars["id"] == format!("U_{}", c["author"]["login"].as_str().unwrap_or_default()))
+            .filter(|c| c["commit"]["committer"]["date"].as_str().unwrap_or_default() >= since)
+            .map(|c| {
+                let person = |role: &str| {
+                    let (git, user) = (&c["commit"][role], &c[role]);
+                    json!({"name": git["name"], "email": git["email"], "user": {"login": user["login"], "avatarUrl": ""}})
+                };
+                json!({
+                    "oid": c["sha"],
+                    "url": c["html_url"],
+                    "message": c["commit"]["message"],
+                    "authoredDate": c["commit"]["author"]["date"],
+                    "committedDate": c["commit"]["committer"]["date"],
+                    "author": person("author"),
+                    "committer": person("author"),
+                    "signature": null,
+                })
+            })
+            .collect();
+        let history = json!({"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": nodes});
+        return Some((200, json!({"data": {"repository": {"object": {"history": history}}}})));
     }
     if query.contains("CommitCount") {
         let count = code.commits.len();

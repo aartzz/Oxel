@@ -225,6 +225,10 @@ pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Va
             Some(owner) => json!({"repositoryOwner": owner}),
             None => json!({"repositoryOwner": null}),
         },
+        "PersonId" => {
+            let known = PEOPLE.iter().any(|p| p.0 == login) || me["login"] == login;
+            json!({"repositoryOwner": known.then(|| json!({"id": format!("U_{login}")}))})
+        }
         "Calendar" => json!({"user": {"contributionsCollection": calendar(login, vars)}}),
         "Activity" => json!({"user": {"contributionsCollection": activity(login, vars)}}),
         "OwnedRepos" if PEOPLE.iter().any(|p| p.0 == login) => {

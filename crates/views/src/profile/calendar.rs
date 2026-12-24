@@ -145,27 +145,22 @@ impl Render for CalendarView {
             let left = (middle - 130.).clamp(-DAYS_WIDTH, (shown - 260.).max(-DAYS_WIDTH));
             let (what, when) = (style.says)(found);
             let lines = if when.is_some() { 2. } else { 1. };
-            Some(
+            let tip = div().w(px(260.)).flex().justify_center().child(
                 div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(day as f32 * step - 16. - 18. * lines))
-                    .w(px(260.))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(6.))
-                            .bg(color(p.bg_emphasis))
-                            .text_color(color(p.fg_on_emphasis))
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .child(what)
-                            .children(when.map(|when| div().opacity(0.75).child(when))),
-                    ),
-            )
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(color(p.bg_emphasis))
+                    .text_color(color(p.fg_on_emphasis))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .child(what)
+                    .children(when.map(|when| div().opacity(0.75).child(when))),
+            );
+            // Over everything, or the edge of the page cuts it off.
+            let place = anchored().snap_to_window_with_margin(px(8.)).child(tip);
+            let top = day as f32 * step - 16. - 18. * lines;
+            Some(div().absolute().left(px(left)).top(px(top)).child(deferred(place).with_priority(1)))
         });
 
         let legend = shades.into_iter().enumerate().map(|(level, shade)| {

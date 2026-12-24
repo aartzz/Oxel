@@ -3,6 +3,8 @@
 use html5ever::{parse_document, tendril::TendrilSink};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
+use crate::links::FilePlace;
+
 /// Maximum DOM nesting depth before flattening subtrees to plain text.
 const MAX_DEPTH: usize = 200;
 
@@ -181,7 +183,15 @@ pub enum Syntax {
 
 /// Parse rendered GitHub HTML into a list of blocks.
 pub fn parse(html: &str) -> Vec<Block> {
+    parse_at(html, None)
+}
+
+/// The same for a file of a repository, whose links may lead to files beside it.
+pub fn parse_at(html: &str, place: Option<&FilePlace>) -> Vec<Block> {
     let dom = parse_document(RcDom::default(), Default::default()).one(html);
+    if let Some(place) = place {
+        complete_links(&dom.document, place);
+    }
     let mut out = Vec::new();
     blocks(&dom.document, &Ctx::default(), 0, &mut out);
     drop_dom_iteratively(dom.document);
@@ -222,6 +232,27 @@ fn block_has_anchor(block: &Block, anchor: &str) -> bool {
 }
 
 /// Detach all DOM children iteratively so dropping deeply nested trees cannot overflow the stack.
+/// Makes full addresses of links and pictures that are relative to the file.
+fn complete_links(root: &Handle, place: &FilePlace) {
+    let mut stack = vec![root.clone()];
+    while let Some(node) = stack.pop() {
+        if let NodeData::Element { attrs, .. } = &node.data {
+            for attr in attrs.borrow_mut().iter_mut() {
+                let full = match &*attr.name.local {
+                    "href" => place.link(&attr.value),
+                    "src" => place.picture(&attr.value),
+                    "srcset" => first_srcset_url(&attr.value).and_then(|url| place.picture(&url)),
+                    _ => None,
+                };
+                if let Some(full) = full {
+                    attr.value = full.into();
+                }
+            }
+        }
+        stack.extend(node.children.borrow().iter().cloned());
+    }
+}
+
 fn drop_dom_iteratively(root: Handle) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -1472,6 +1503,23 @@ mod tests {
                 align: Align::Left,
             }]
         );
+    }
+
+    #[test]
+    fn links_and_pictures_of_a_file_get_full_addresses() {
+        let html =
+            r##"<p><a href="docs/a.md">a</a> <a href="#b">b</a></p><p><a href="./x.png"><img src="./x.png"></a></p>"##;
+        let blocks = parse_at(html, Some(&FilePlace::new("acme/rocket", "main", "README.md")));
+        let Block::Para { text, .. } = &blocks[0] else { panic!("{blocks:?}") };
+        let links = text
+            .iter()
+            .filter_map(|part| if let Inline::Text(span) = part { span.style.link.as_deref() } else { None });
+        let links: Vec<_> = links.collect();
+        assert_eq!(links, ["https://github.com/acme/rocket/blob/main/docs/a.md", "#b"]);
+        let Block::Para { text, .. } = &blocks[1] else { panic!("{blocks:?}") };
+        let [Inline::Image(image)] = &text[..] else { panic!("{text:?}") };
+        assert_eq!(image.src, "https://github.com/acme/rocket/raw/main/x.png");
+        assert_eq!(image.link.as_deref(), Some("https://github.com/acme/rocket/blob/main/x.png"));
     }
 
     #[test]

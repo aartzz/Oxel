@@ -2,6 +2,7 @@
 
 use github::{code::GitTree, models::Repository};
 use gpui_kit::{prelude::*, *};
+use render::links::FilePlace;
 use sync::{Want, code};
 use ui::{ActiveLook, Button, color};
 
@@ -91,8 +92,9 @@ impl Part for Policy {
                 .map_or(PolicyState::Pending, |tree| find_policy(&tree));
             let body = match &state {
                 PolicyState::Found(path) => {
+                    let place = FilePlace::new(&self.repo, "", path);
                     let want = code::blob_html(&self.repo, "", path);
-                    hub.store.page(self.account, &want.key()).ok().flatten().map(|saved| saved.body)
+                    hub.store.page(self.account, &want.key()).ok().flatten().map(|saved| (saved.body, place))
                 }
                 _ => None,
             };
@@ -106,9 +108,9 @@ impl Part for Policy {
             self.can_push = can_push;
             self.default_branch = default_branch;
         }
-        if let Some(html) = body {
+        if let Some((html, place)) = body {
             self.html_loaded = true;
-            self.document.update(cx, |doc, cx| doc.set_html(&html, cx));
+            self.document.update(cx, |doc, cx| doc.set_html(&html, place, cx));
         } else {
             self.html_loaded = false;
         }

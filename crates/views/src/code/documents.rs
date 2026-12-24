@@ -1,7 +1,10 @@
 //! README, license and the like below the files, as tabs, with the contents of what is shown.
 
 use gpui_kit::{prelude::*, *};
-use render::html::{Block, Inline};
+use render::{
+    html::{Block, Inline},
+    links::FilePlace,
+};
 use sync::{Want, code as wants};
 use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, color, octicon};
 
@@ -97,7 +100,11 @@ impl CodePage {
         }
         let saved = crate::hub(cx).read(cx).store.page(self.account, &key).ok().flatten();
         self.readme_blocks = match saved {
-            Some(saved) if drawn => render::html::parse(&saved.body),
+            Some(saved) if drawn => {
+                // Until the files are known, the README's folder isn't either. It's nearly always the top.
+                let place = FilePlace::new(&self.repo, rev, &path);
+                render::html::parse_at(&saved.body, Some(&place))
+            }
             Some(saved) => render::html::parse(&plain(&saved.body)),
             None => vec![],
         };

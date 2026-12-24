@@ -48,6 +48,7 @@ pub struct Button {
     label: Option<SharedString>,
     name: Option<SharedString>,
     children: Vec<AnyElement>,
+    caret: bool,
     loading: bool,
     disabled: bool,
 }
@@ -62,6 +63,7 @@ impl Button {
             label: None,
             name: None,
             children: Vec::new(),
+            caret: false,
             loading: false,
             disabled: false,
         }
@@ -106,6 +108,7 @@ impl Button {
 
     pub fn dropdown_caret(mut self, caret: bool) -> Self {
         self.kit = self.kit.dropdown_caret(caret);
+        self.caret = caret;
         self
     }
 
@@ -171,7 +174,8 @@ impl DropdownMenu for Button {}
 
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let words = self.label.is_some() || !self.children.is_empty();
+        // An icon with a caret beside it isn't a square either.
+        let words = self.label.is_some() || !self.children.is_empty() || self.caret && self.icon.is_some();
         let bare = self.variant.is_link() || self.variant.is_text();
         // GitHub's icons are quieter than the words, unless the button has a color of its own.
         let quiet = matches!(self.variant, ButtonVariant::Default | ButtonVariant::Ghost)

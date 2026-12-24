@@ -43,6 +43,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Spacing, page width, list boxes, chips, avatars | `crates/views/src/bits.rs`, `picture` in `crates/views/src/hub.rs` |
 | An icon | `crates/ui/src/icons.rs` is generated: change `tools/primer/generate.py` |
 | How a comment or README is drawn | `crates/render/src/html.rs` reads it, `crates/views/src/content.rs` draws it |
+| Where a link in a README leads | `crates/render/src/links.rs` |
 | The text field for comments | `crates/views/src/editor.rs` and `crates/views/src/editor/` |
 | A diff in a pull request | `crates/views/src/thread/files.rs` and `thread/files/` |
 | A diff of a commit or comparison | `crates/views/src/patch.rs` |
@@ -284,7 +285,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 
 ### `render`
 
-Pure functions without GPUI: `html.rs` (GitHub's HTML to `Block` and `Inline`), `diff.rs` (diffs, changed words), `reshape.rs` (without whitespace, more
+Pure functions without GPUI: `html.rs` (GitHub's HTML to `Block` and `Inline`), `links.rs` (links to files beside a document), `diff.rs` (diffs, changed words), `reshape.rs` (without whitespace, more
 lines around), `compare.rs` (two versions of a document or table), `paths.rs` (CODEOWNERS, `.gitattributes`), `preview.rs` (Markdown before GitHub's answer),
 `tasks.rs`, `math.rs`, `mermaid.rs`, `map.rs`, `stl.rs`, `swatch.rs`, `junit.rs`, `archive.rs`, and `files/` for CSV, notebooks, archives and bytes.
 

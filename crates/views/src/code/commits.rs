@@ -6,7 +6,10 @@ use std::{
 };
 
 use github::{
-    code::{CommitChecks, CommitVerification, CommitVerificationRow, parse_commit_checks},
+    code::{
+        CommitChecks, CommitHistory, CommitVerification, CommitVerificationRow, parse_commit_checks,
+        parse_commit_history,
+    },
     lists::CheckState,
     models::{CommitItem, Repository},
 };
@@ -27,6 +30,16 @@ use crate::{
 
 const PER_PAGE: usize = 30;
 
+/// How GitHub is asked for the commits of the person in the filter.
+#[derive(Debug, Clone, PartialEq)]
+enum Whose {
+    /// Their id isn't known yet.
+    Asking,
+    Id(String),
+    /// By the filter's own text: nobody, an email address, or a bot, which has no id.
+    Text,
+}
+
 #[derive(Debug, Clone)]
 enum CommitRow {
     Day(String),
@@ -45,6 +58,11 @@ pub struct CommitsPage {
     pub(super) path: String,
     page: u64,
     pub(super) filter: CommitFilter,
+    whose: Whose,
+    /// Where each page after the first starts, as far as they are known. Only with an id.
+    starts: Vec<String>,
+    /// Whether there is a page after this one.
+    older: bool,
     /// The name of the time that was chosen.
     pub(super) period: &'static str,
     /// Everybody seen in the list so far, for the menu.
@@ -86,6 +104,9 @@ impl CommitsPage {
             path,
             page: 1,
             filter: CommitFilter::default(),
+            whose: Whose::Text,
+            starts: vec![],
+            older: false,
             period: super::commit_filter::ALWAYS,
             people: BTreeSet::new(),
             keys: HashSet::new(),
@@ -110,8 +131,49 @@ impl CommitsPage {
         hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
     }
 
+    /// What the list waits for. With a person in the filter that is first who they are.
     fn list_want(&self) -> Want {
-        wants::commits_by(&self.repo, &self.rev, &self.path, self.page, &self.filter)
+        match &self.whose {
+            Whose::Asking => wants::person(&self.filter.author),
+            Whose::Id(id) => {
+                let after = (self.page as usize).checked_sub(2).and_then(|i| self.starts.get(i));
+                let after = after.map(String::as_str);
+                wants::commits_of(&self.repo, &self.rev, &self.path, after, id, &self.filter.since)
+            }
+            Whose::Text => wants::commits_by(&self.repo, &self.rev, &self.path, self.page, &self.filter),
+        }
+    }
+
+    pub(super) fn choose(&mut self, filter: CommitFilter, cx: &mut Context<Self>) {
+        if filter == self.filter {
+            return;
+        }
+        if filter.author != self.filter.author {
+            let by_text = filter.author.is_empty() || filter.author.contains('@');
+            self.whose = if by_text { Whose::Text } else { Whose::Asking };
+        }
+        self.filter = filter;
+        self.starts.clear();
+        self.set_page(1, cx);
+    }
+
+    /// The saved answer for this page of the list.
+    fn saved(&self, store: &store::Store) -> Option<CommitHistory> {
+        let key = self.list_want().key();
+        match self.whose {
+            Whose::Asking => None,
+            Whose::Id(_) => store.page_as(self.account, &key).ok()?.map(|answer| parse_commit_history(&answer)),
+            Whose::Text => {
+                let commits: Vec<CommitItem> = store.page_as(self.account, &key).ok()??;
+                let rows: Vec<CommitVerificationRow> =
+                    store.page_as(self.account, &key).ok().flatten().unwrap_or_default();
+                let verifications = rows.into_iter().filter_map(|row| {
+                    let sha = row.sha.clone();
+                    row.into_verification().map(|v| (sha, v))
+                });
+                Some(CommitHistory { commits, verifications: verifications.collect(), next: None })
+            }
+        }
     }
 
     fn ask(&mut self, max_age: u64, cx: &App) {
@@ -128,17 +190,20 @@ impl CommitsPage {
         let repo_key = wants::repository(&self.repo).key();
         self.repo_info = store.page_as(self.account, &repo_key).ok().flatten();
 
-        let key = self.list_want().key();
-        if let Ok(Some(list)) = store.page_as::<Vec<CommitItem>>(self.account, &key) {
-            self.commits = list;
-            if let Ok(Some(rows)) = store.page_as::<Vec<CommitVerificationRow>>(self.account, &key) {
-                self.verifications = rows
-                    .into_iter()
-                    .filter_map(|row| {
-                        let sha = row.sha.clone();
-                        row.into_verification().map(|v| (sha, v))
-                    })
-                    .collect();
+        if self.whose == Whose::Asking
+            && let Ok(Some(answer)) = store.page_as::<serde_json::Value>(self.account, &self.list_want().key())
+        {
+            let id = answer["repositoryOwner"]["id"].as_str();
+            self.whose = id.map_or(Whose::Text, |id| Whose::Id(id.into()));
+            self.want(self.list_want(), max_age_for(&self.rev), cx);
+        }
+        if let Some(found) = self.saved(&store) {
+            self.commits = found.commits;
+            self.verifications = found.verifications;
+            self.older = found.next.is_some() || self.whose == Whose::Text && self.commits.len() >= PER_PAGE;
+            if let Some(next) = found.next {
+                self.starts.truncate(self.page as usize - 1);
+                self.starts.push(next);
             }
             let seen = self.commits.iter().filter_map(|c| c.author.as_ref().map(|user| user.login.clone()));
             self.people.extend(seen.filter(|login| !login.is_empty()));
@@ -178,11 +243,16 @@ impl CommitsPage {
             }
             rows.push(CommitRow::Item(i));
         }
-        if !self.commits.is_empty() && (self.page > 1 || self.commits.len() >= PER_PAGE) {
+        if !self.commits.is_empty() && (self.page > 1 || self.older) {
             rows.push(CommitRow::Pager);
         }
         self.list.reset(rows.len());
         self.rows = rows;
+    }
+
+    #[cfg(test)]
+    pub(super) fn titles(&self) -> Vec<&str> {
+        self.commits.iter().map(CommitItem::title).collect()
     }
 
     pub(super) fn set_page(&mut self, page: u64, cx: &mut Context<Self>) {
@@ -424,7 +494,7 @@ impl CommitsPage {
                     Button::new("commits-older")
                         .small()
                         .label("Older")
-                        .disabled(self.commits.len() < PER_PAGE)
+                        .disabled(!self.older)
                         .on_click(cx.listener(|this, _, _, cx| this.set_page(this.page + 1, cx))),
                 )
                 .into_any_element(),

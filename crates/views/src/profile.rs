@@ -8,7 +8,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use github::profile::{Contributions, ContributionsAnswer, InRepo, NewRepo, Person, Profile, ProfileAnswer, RepoCard};
 use gpui_kit::{prelude::*, *};
-use render::html::Block;
+use render::{html::Block, links::FilePlace};
 use store::{Change, OutboxEntry, OutboxState};
 use sync::{Action, Priority, Want, code, profile as wants};
 use ui::{
@@ -217,10 +217,15 @@ impl ProfilePage {
         }
         let hub = hub.read(cx);
         if self.tab == ProfileTab::Overview {
-            let readme =
-                if self.is_org() { wants::org_readme(&login) } else { code::readme(&format!("{login}/{login}"), "") };
+            let (readme, place) = if self.is_org() {
+                (wants::org_readme(&login), FilePlace::new(&format!("{login}/.github"), "", "profile/README.md"))
+            } else {
+                let repo = format!("{login}/{login}");
+                (code::readme(&repo, ""), FilePlace::new(&repo, "", "README.md"))
+            };
             let readme = hub.store.page(account, &readme.key()).ok().flatten();
-            self.readme = readme.map(|page| render::html::parse(&page.body)).unwrap_or_default();
+            let readme = readme.map(|page| render::html::parse_at(&page.body, Some(&place)));
+            self.readme = readme.unwrap_or_default();
             let months = (0..self.months.len()).map(|back| {
                 let (year, month) = self.month(back);
                 let answer = hub.saved::<ContributionsAnswer>(account, &wants::activity(&login, year, month))?;
