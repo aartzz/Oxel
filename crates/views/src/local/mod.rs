@@ -1,19 +1,23 @@
 //! Local git client pages: clones list and per-repository workspace.
 
+mod background;
 mod changes;
 mod clones;
 mod conflicts;
+mod gone;
 mod history;
 mod protection;
 mod rebase;
 mod refs;
+mod remotes;
 pub mod util;
+mod worktrees;
 
 use std::{collections::HashSet, ops::Range, path::PathBuf, sync::Arc};
 
 use git::{
-    Branch, GitError, Operation, Progress, PushOptions, RebaseAction, Remote, Repo, Snapshot, Stash, Status, Tag,
-    UndoEntry, Watcher, Worktree,
+    Branch, GitError, Operation, Progress, PullWay, PushOptions, RebaseAction, Remote, Repo, Snapshot, Stash, Status,
+    Tag, UndoEntry, Watcher, Worktree,
 };
 use gpui_kit::{prelude::*, *};
 use settings::PullMode;
@@ -112,6 +116,7 @@ pub(crate) enum BusyOp {
     Stash,
     Tag,
     Worktree,
+    Remote,
     Resolve,
 }
 
@@ -155,7 +160,12 @@ pub struct LocalPage {
     pub(crate) stashes: Vec<Stash>,
     pub(crate) snapshots: Vec<Snapshot>,
     pub(crate) worktrees: Vec<Worktree>,
+    pub(crate) tree_facts: Vec<worktrees::TreeFacts>,
+    reading_trees: Option<Task<()>>,
+    pub(crate) gone: gone::LastGone,
     pub(crate) busy: Option<BusyOp>,
+    /// Remotes that fetching in the background leaves alone, because they want a password.
+    pub(crate) needs_password: Vec<String>,
     pub(crate) progress: Option<Progress>,
     pub(crate) error: Option<ErrorBar>,
     pub(crate) undo_banner: Option<UndoEntry>,
@@ -202,7 +212,11 @@ impl LocalPage {
             stashes: vec![],
             snapshots: vec![],
             worktrees: vec![],
+            tree_facts: vec![],
+            reading_trees: None,
+            gone: gone::LastGone::default(),
             busy: None,
+            needs_password: vec![],
             progress: None,
             error: None,
             undo_banner: None,
@@ -222,6 +236,7 @@ impl LocalPage {
             focus: cx.focus_handle(),
         };
         this.open_repo(cx);
+        this.fetch_by_itself(cx);
         this
     }
 
@@ -317,6 +332,9 @@ impl LocalPage {
                         this.tags = snap.tags;
                         this.stashes = snap.stashes;
                         this.worktrees = snap.worktrees;
+                        if this.refs.sub == refs::RefsSubTab::Worktrees && this.tab == LocalTab::Branches {
+                            this.read_worktrees(cx);
+                        }
                         this.snapshots = snap.snapshots;
                         this.last_seen_undo = snap.last_undo;
                         if let Some(banner) = &this.undo_banner
@@ -440,7 +458,7 @@ impl LocalPage {
         }
         let Some(repo) = self.repo.clone() else { return };
         let prev_undo = self.last_seen_undo.clone();
-        self.busy = Some(op);
+        self.busy = Some(op.clone());
         self.progress = None;
         self.error = None;
         cx.notify();
@@ -476,6 +494,7 @@ impl LocalPage {
                 this.progress = None;
                 match res {
                     Ok(()) => {
+                        this.reached_server(&op, cx);
                         if may_move_branch && new_undo.is_some() && new_undo != prev_undo {
                             this.undo_banner = new_undo.clone();
                         }
@@ -519,10 +538,11 @@ impl LocalPage {
         self.run_progress_mutation(
             BusyOp::Pull,
             true,
-            move |repo, p| match mode {
-                PullMode::Merge => repo.pull(false, p),
-                PullMode::Rebase => repo.pull(true, p),
-                PullMode::Ff => repo.pull_ff_only(p),
+            // What is set for this clone goes before what is set for all.
+            move |repo, p| match (repo.pull_way()?, mode) {
+                (Some(PullWay::Rebase), _) | (None, PullMode::Rebase) => repo.pull(true, p),
+                (Some(PullWay::FastForward), _) | (None, PullMode::Ff) => repo.pull_ff_only(p),
+                (Some(PullWay::Merge), _) | (None, PullMode::Merge) => repo.pull(false, p),
             },
             cx,
         );
@@ -1272,6 +1292,7 @@ impl Render for LocalPage {
             .children(self.render_operation_banner(cx))
             .children(self.render_error_banner(cx))
             .children(self.render_undo_banner(cx))
+            .children(self.render_gone_banner(cx))
             .child(div().flex_1().min_h_0().w_full().child(body))
             .children(self.render_branch_picker(cx))
     }

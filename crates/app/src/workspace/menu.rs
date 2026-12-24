@@ -82,6 +82,7 @@ impl Render for SideMenu {
             (Octicon::Inbox, "Inbox", Route::Inbox),
             (Octicon::Search, "Search code", Route::CodeSearch { repo: None, query: String::new() }),
             (Octicon::Agent, "Agents", Route::Agents { repo: None }),
+            (Octicon::Codespaces, "Codespaces", Route::Codespaces),
             (Octicon::CodeSquare, "Gists", Route::Gists { login: String::new(), tab: GistTab::All }),
             (Octicon::Pencil, "Drafts", Route::Drafts),
             (Octicon::Shield, "Security alerts", Route::MyAlerts),

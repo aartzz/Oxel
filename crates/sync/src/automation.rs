@@ -425,7 +425,7 @@ impl Change {
 }
 
 /// Encrypts a value so that only GitHub can read it: a sealed box, as libsodium makes it.
-fn seal(value: &Hidden, key: &PublicKey) -> Result<String, ApiError> {
+pub(crate) fn seal(value: &Hidden, key: &PublicKey) -> Result<String, ApiError> {
     let bad = |message: &str| ApiError::Status { status: 0, message: message.into() };
     let bytes = STANDARD.decode(&key.key).ok().and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
     let public = crypto_box::PublicKey::from(bytes.ok_or_else(|| bad("GitHub's public key makes no sense"))?);

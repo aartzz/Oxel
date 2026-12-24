@@ -252,13 +252,15 @@ mod tests {
     }
 
     /// Files that may open the browser without counting, and why.
-    const MAY: [&str; 4] = [
+    const MAY: [&str; 5] = [
         // Here it is counted.
         "views/src/leave.rs",
         // A link that a person wrote in a comment.
         "views/src/hub.rs",
         // The website that a repository names.
         "views/src/code/about.rs",
+        // VS Code, which is no website.
+        "views/src/codespaces/work.rs",
         // Signing in happens in the browser.
         "views/src/sign_in.rs",
     ];

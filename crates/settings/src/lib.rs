@@ -48,6 +48,7 @@ pub const TEMPLATE: &str = "\
 # folders = []
 # editor = \"\"
 # pull = \"merge\" # \"merge\", \"rebase\" or \"ff\"
+# fetch_every = 10 # minutes between two fetches of open clones, 0 for never
 # [gh]
 # enabled = true # lets Oxel use GitHub's own gh command for what only that may do
 # events = false # subscribes to events of the pull request on screen through gh
@@ -128,7 +129,7 @@ cfg_struct! {
     }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
-    #[derive(Eq)] Git { folders: Vec<String>, editor: String, pull: PullMode }
+    #[derive(Eq)] Git { folders: Vec<String>, editor: String, pull: PullMode, fetch_every: u32 }
     #[derive(Eq)] Gh { enabled: bool, events: bool, path: String }
     #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String>, label: Vec<String>, checks: Vec<String> }
 }
@@ -140,7 +141,7 @@ defaults!(
     Reviews => Self { keep_drafts_local: false },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
     Updates => Self { check: true },
-    Git => Self { folders: vec![], editor: String::new(), pull: PullMode::Merge },
+    Git => Self { folders: vec![], editor: String::new(), pull: PullMode::Merge, fetch_every: 10 },
     Gh => Self { enabled: true, events: false, path: String::new() },
     When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![], label: vec![], checks: vec![] },
 );
@@ -324,7 +325,8 @@ impl Settings {
                 "git" => walk!(c, "git", item, sp, |c, k, v, sp|
                     "folders" => c.list(&mut s.git.folders, "git.folders", v, sp),
                     "editor" => c.set(&mut s.git.editor, v, sp, v.as_str().map(Into::into), "git.editor must be a string."),
-                    "pull" => c.en(&mut s.git.pull, "git.pull", v, sp, "\"merge\", \"rebase\" or \"ff\"", PULLS)),
+                    "pull" => c.en(&mut s.git.pull, "git.pull", v, sp, "\"merge\", \"rebase\" or \"ff\"", PULLS),
+                    "fetch_every" => c.set(&mut s.git.fetch_every, v, sp, v.as_integer().and_then(|n| u32::try_from(n).ok()), "git.fetch_every must be a number of minutes, or 0 for never.")),
                 "gh" => walk!(c, "gh", item, sp, |c, k, v, sp|
                     "enabled" => c.bool(&mut s.gh.enabled, "gh.enabled", v, sp),
                     "events" => c.bool(&mut s.gh.events, "gh.events", v, sp),

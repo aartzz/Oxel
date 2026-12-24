@@ -160,6 +160,20 @@ case "$1 ${2:-}" in
     echo ']}}'
     exit
     ;;
+  "codespace "*)
+    case "$*" in
+      *no-scope*)
+        fail 'error getting codespace: HTTP 403: Must have admin rights to Repository. This API operation needs the "codespace" scope. To request it, run:  gh auth refresh -h github.com -s codespace'
+        ;;
+      "codespace ports -c "*" --json "*)
+        printf '[{"browseUrl":"https://%s-3000.app.github.dev","label":"web","sourcePort":3000,"visibility":"private"},' "$4"
+        printf '{"browseUrl":"https://%s-8080.app.github.dev","label":"","sourcePort":8080,"visibility":"org"}]' "$4"
+        ;;
+      "codespace ports visibility "* | "codespace rebuild "*) ;;
+      *) fail "unknown command \"$*\" for \"gh codespace\"" ;;
+    esac
+    exit
+    ;;
   "event listen")
     case $events in
       off) fail "event subscriptions are in preview and not enabled for this account" ;;

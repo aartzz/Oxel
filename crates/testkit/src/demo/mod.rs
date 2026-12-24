@@ -8,6 +8,7 @@ mod caches;
 pub mod changes;
 mod code;
 mod code_pages;
+mod codespaces;
 mod completions;
 mod data;
 mod discussions;
@@ -79,6 +80,7 @@ pub struct DemoState {
     pub(crate) projects: projects::DemoProjects,
     pub(crate) agents: agents::DemoAgents,
     pub(crate) gists: gists::DemoGists,
+    codespaces: codespaces::Spaces,
     pub(crate) packages: Vec<packages::Entry>,
     pub(crate) discussions: discussions::DemoDiscussions,
     pub(crate) new_repos: repos::DemoRepos,
@@ -184,6 +186,9 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     let suggestions = Mutex::new(issue_suggestions::pending());
     gh.on_any_with_headers(move |rec| {
         let (state, act) = ready.wait();
+        if let Some(answer) = codespaces::handle(state, rec) {
+            return Some(answer);
+        }
         if let Some(answer) = packages::handle(state, rec) {
             return Some(answer);
         }

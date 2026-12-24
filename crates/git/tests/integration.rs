@@ -1,6 +1,6 @@
 use git::{
     Commit, CommitOptions, GitError, Kind, LogOptions, Operation, PushOptions, RebaseAction, Repo, ResetMode, Side,
-    TreeEntryKind, find_clones, graph, parse_github_url,
+    TreeEntryKind, WorktreeFrom, find_clones, graph, parse_github_url,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -591,7 +591,7 @@ fn stash_worktrees_find_clones_and_watch() {
     repo.create_branch("wt-branch", None, false).unwrap();
     let wt_parent = TempDir::new().unwrap();
     let wt_path = wt_parent.path().join("linked");
-    repo.add_worktree(&wt_path, "wt-branch").unwrap();
+    repo.add_worktree(&wt_path, &WorktreeFrom::Branch("wt-branch".into())).unwrap();
     let wts = repo.worktrees().unwrap();
     assert_eq!(wts.len(), 2);
     repo.remove_worktree(&wt_path, true).unwrap();

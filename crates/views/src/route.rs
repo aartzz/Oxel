@@ -27,6 +27,7 @@ pub enum Route {
     },
     /// What a new tab shows: repositories, and what waits for the user.
     Home,
+    Codespaces,
     Inbox,
     /// A person or an organization.
     Profile {
@@ -878,6 +879,7 @@ impl Route {
     pub fn url(&self) -> String {
         let at = "https://github.com";
         match self {
+            Self::Codespaces => format!("{at}/codespaces"),
             Self::Home => at.into(),
             Self::Inbox => format!("{at}/notifications"),
             Self::Profile { login, tab } => match tab {
@@ -1285,6 +1287,8 @@ impl Route {
         let compare_run = param("compare").and_then(|v| v.parse::<u64>().ok());
         let parts: Vec<_> = path.split('/').filter(|p| !p.is_empty()).collect();
         match parts[..] {
+            ["codespaces"] => Some(Self::Codespaces),
+            ["codespaces", ..] => None,
             [] | ["dashboard"] => Some(Self::Home),
             ["notifications"] => Some(Self::Inbox),
             ["orgs", login, "packages"] => Some(Self::Profile { login: login.into(), tab: ProfileTab::Packages }),
@@ -1625,6 +1629,7 @@ impl Route {
 
     pub fn icon(&self) -> Octicon {
         match self {
+            Self::Codespaces => Octicon::Codespaces,
             Self::Home => Octicon::Home,
             Self::Profile { .. } => Octicon::Person,
             Self::Inbox => Octicon::Inbox,
@@ -1691,6 +1696,7 @@ impl Route {
             None => what.into(),
         };
         match self {
+            Self::Codespaces => "Codespaces".into(),
             Self::Home => "Home".into(),
             Self::Profile { login, .. } => login.clone(),
             Self::Inbox => "Inbox".into(),
@@ -1867,6 +1873,7 @@ mod tests {
     fn addresses_round_trip() {
         let repo = || "rust-lang/rust".to_string();
         for route in [
+            Route::Codespaces,
             Route::Home,
             Route::profile("mona-dev"),
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Repositories },
@@ -2058,6 +2065,13 @@ mod tests {
         ] {
             assert_eq!(Route::from_url(&route.url()), Some(route));
         }
+    }
+
+    #[test]
+    fn codespaces_only_opens_the_list() {
+        assert_eq!(Route::from_url("https://github.com/codespaces/"), Some(Route::Codespaces));
+        assert_eq!(Route::from_url("https://github.com/codespaces/new"), None);
+        assert_eq!(Route::from_url("https://github.com/codespaces/one/settings"), None);
     }
 
     #[test]

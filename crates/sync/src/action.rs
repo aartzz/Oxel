@@ -1722,6 +1722,8 @@ impl Inner {
         };
         // Fetch the new state before forgetting the change, or it would flicker.
         for want in action.touches_in(account, &self.store) {
+            // One that nobody has yet may be on its way too.
+            self.outdate(account, &want);
             if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
                 self.refetch(client, account, want, Some(id));
             }

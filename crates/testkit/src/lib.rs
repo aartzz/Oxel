@@ -30,6 +30,19 @@ pub struct Recorded {
     pub status: u16,
 }
 
+/// An answer that waits until this is dropped, from `FakeGitHub::hold_answer`.
+pub struct HeldAnswer {
+    made: mpsc::Receiver<()>,
+    _held: mpsc::Sender<()>,
+}
+
+impl HeldAnswer {
+    /// Until the answer is made. What changes from here on isn't in it.
+    pub fn wait_until_made(&self) {
+        self.made.recv_timeout(std::time::Duration::from_secs(8)).expect("nobody asked");
+    }
+}
+
 #[derive(Default)]
 struct State {
     base_url: String,
@@ -151,6 +164,28 @@ impl FakeGitHub {
             before.as_ref().and_then(|answer| answer(request))
         }));
         held
+    }
+    /// Makes the answer to the next request like this at once, but sends it only when the guard is dropped. So a
+    /// test can change something while an answer from before is on its way.
+    #[must_use]
+    pub fn hold_answer(&self, method: &str, path: &str) -> HeldAnswer {
+        let ((held, dropped), (asked, made)) = (mpsc::channel(), mpsc::channel());
+        let hold = Mutex::new(Some((asked, dropped)));
+        let (method, path) = (method.to_string(), path.to_string());
+        let mut st = self.state.lock().unwrap();
+        let before = st.on_any.clone();
+        st.on_any = Some(Arc::new(move |request| {
+            let answer = before.as_ref().and_then(|answer| answer(request));
+            if request.method == method && request.path.split('?').next() == Some(path.as_str()) {
+                let first = hold.lock().unwrap().take();
+                if let Some((asked, dropped)) = first {
+                    let _ = asked.send(());
+                    let _ = dropped.recv();
+                }
+            }
+            answer
+        }));
+        HeldAnswer { made, _held: held }
     }
     /// Runs when all of a release's file has arrived, before the answer.
     pub fn on_upload(&self, f: impl Fn() + Send + Sync + 'static) {

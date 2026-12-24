@@ -3,7 +3,7 @@
 use github::profile::MyForks;
 use gpui_kit::{prelude::*, *};
 use store::Change;
-use sync::{Action, Priority, repos as wants, repos::NewFork};
+use sync::{Action, repos as wants, repos::NewFork};
 use ui::{Button, ButtonVariants, Checkbox, Disableable, Octicon, WindowExt, time};
 
 use super::{
@@ -95,7 +95,7 @@ impl ForkForm {
                 making.save(self.account, &created.repo, cx);
                 window.close_dialog(cx);
                 hub(cx).clone().update(cx, |hub, cx| {
-                    hub.engine.want(self.account, wants::my_forks(), Priority::Now, 0);
+                    hub.engine.renew(self.account, wants::my_forks());
                     hub.open(self.account, Route::Repo(created.repo), false, cx);
                 });
             }

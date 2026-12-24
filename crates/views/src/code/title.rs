@@ -23,7 +23,14 @@ fn act(account: u64, action: Action, cx: &App) {
 
 /// The green button of github.com: everything about getting the code onto this Mac.
 /// On a template it's the plain one: starting from the template comes first there.
-pub fn code_button(repo: &str, primary: bool, zip: Rc<dyn Fn(&mut App)>, cx: &App) -> impl IntoElement + use<> {
+pub fn code_button(
+    account: u64,
+    repo: &str,
+    branch: String,
+    primary: bool,
+    zip: Rc<dyn Fn(&mut App)>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let clone = hub(cx).read(cx).clone_of(repo).map(|c| c.path.clone());
     let repo = repo.to_string();
     Button::new("get-code")
@@ -57,7 +64,12 @@ pub fn code_button(repo: &str, primary: bool, zip: Rc<dyn Fn(&mut App)>, cx: &Ap
                 menu_item(name, Octicon::Copy)
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
             };
+            let (space, branch) = (repo.clone(), branch.clone());
+            let space = menu_item("New codespace…", Octicon::Codespaces).on_click(move |_, window, cx| {
+                crate::new_codespace(account, space.clone(), None, branch.clone(), window, cx);
+            });
             menu.item(first)
+                .item(space)
                 .separator()
                 .item(copy("Copy HTTPS address", https))
                 .item(copy("Copy SSH address", format!("git@github.com:{repo}.git")))

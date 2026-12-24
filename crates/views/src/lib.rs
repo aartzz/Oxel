@@ -6,6 +6,7 @@ mod autolink;
 mod bits;
 mod branch_rules;
 mod code;
+mod codespaces;
 mod content;
 mod create;
 mod discussions;
@@ -64,6 +65,7 @@ pub use code::{
     ActivityPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
     DeploymentsPage, NamedSymbol, PeoplePage, TagsPage, best_symbols, symbols_in_clone, symbols_in_file,
 };
+pub use codespaces::{CodespacesPage, new_codespace};
 pub use create::{NewIssuePage, NewPullPage};
 pub use discussions::{DiscussionPage, DiscussionsPage, NewDiscussionPage};
 pub use drafts_page::DraftsPage;

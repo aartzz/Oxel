@@ -1,20 +1,11 @@
 use crate::remote::{Progress, Remote};
-use crate::run::{run_git, run_git_progress, validate_name};
-use crate::{GitError, Repo, Result};
+use crate::run::run_git;
+use crate::{CloneOptions, GitError, Repo, Result};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as NotifyWatcher};
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Worktree {
-    pub path: PathBuf,
-    pub branch: Option<String>,
-    pub oid: Option<String>,
-    pub locked: bool,
-}
 
 /// Active filesystem watcher. Stops watching when dropped.
 pub struct Watcher {
@@ -35,41 +26,7 @@ impl Drop for Watcher {
 impl Repo {
     /// Clones `url` into `dir` with progress reporting.
     pub fn clone(url: &str, dir: impl AsRef<Path>, progress: &mut dyn FnMut(Progress)) -> Result<Self> {
-        validate_name(url, "clone url")?;
-        let target = dir.as_ref();
-        let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-        let args: Vec<OsString> = vec![
-            "clone".into(),
-            "--progress".into(),
-            "--".into(),
-            OsString::from(url),
-            target.as_os_str().to_os_string(),
-        ];
-        run_git_progress(parent, args, progress)?;
-        Self::open(target)
-    }
-
-    pub fn worktrees(&self) -> Result<Vec<Worktree>> {
-        let out = self.git_read(["worktree", "list", "--porcelain"])?;
-        Ok(parse_worktree_porcelain(&out.stdout_string()))
-    }
-
-    pub fn add_worktree(&self, path: impl AsRef<Path>, branch: &str) -> Result<()> {
-        validate_name(branch, "branch name")?;
-        let args: Vec<OsString> =
-            vec!["worktree".into(), "add".into(), path.as_ref().as_os_str().to_os_string(), OsString::from(branch)];
-        self.git_write(args)?;
-        Ok(())
-    }
-
-    pub fn remove_worktree(&self, path: impl AsRef<Path>, force: bool) -> Result<()> {
-        let mut args: Vec<OsString> = vec!["worktree".into(), "remove".into()];
-        if force {
-            args.push("--force".into());
-        }
-        args.push(path.as_ref().as_os_str().to_os_string());
-        self.git_write(args)?;
-        Ok(())
+        Self::clone_with(url, dir, &CloneOptions::default(), progress)
     }
 
     /// Calls back after changes in the working tree or `.git`, at most every 200 ms. Says nothing
@@ -208,36 +165,4 @@ fn is_ignored_watch_path(path: &Path) -> bool {
         }
     }
     false
-}
-
-fn parse_worktree_porcelain(output: &str) -> Vec<Worktree> {
-    let mut result = Vec::new();
-    let mut cur: Option<Worktree> = None;
-
-    for line in output.lines() {
-        if line.is_empty() {
-            if let Some(wt) = cur.take() {
-                result.push(wt);
-            }
-            continue;
-        }
-        if let Some(p) = line.strip_prefix("worktree ") {
-            if let Some(wt) = cur.take() {
-                result.push(wt);
-            }
-            cur = Some(Worktree { path: PathBuf::from(p), branch: None, oid: None, locked: false });
-        } else if let Some(wt) = cur.as_mut() {
-            if let Some(oid) = line.strip_prefix("HEAD ") {
-                wt.oid = Some(oid.to_owned());
-            } else if let Some(br) = line.strip_prefix("branch ") {
-                wt.branch = Some(br.strip_prefix("refs/heads/").unwrap_or(br).to_owned());
-            } else if line == "locked" || line.starts_with("locked ") {
-                wt.locked = true;
-            }
-        }
-    }
-    if let Some(wt) = cur {
-        result.push(wt);
-    }
-    result
 }

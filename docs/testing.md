@@ -79,6 +79,7 @@ The engine is the first field, so that it's dropped before the server it still a
 | `fail_next(method, path, status, headers, json)` | Refuses one request |
 | `refuse_next_change(message)` | Refuses the next GraphQL mutation |
 | `set_offline(true)`, `hold()` | No connection, or no answer until the guard is dropped |
+| `hold_answer(method, path)` | The next answer to this is made at once but sent when the guard is dropped, as if something changed while it was on its way |
 | `requests()` | What was asked so far |
 
 **A change needs a test for three things:** it shows at once, it's sent once, and it goes away when GitHub refuses it.
@@ -86,7 +87,8 @@ The engine is the first field, so that it's dropped before the server it still a
 ### A test in a window
 
 `crates/views/src/code/testing.rs` installs a hub whose engine reaches nothing. Put answers into the store, open the page and look at its fields. `crates/views/src/code/people.rs`
-is a short example. A test module there needs `use core::prelude::v1::test;`, or the compiler reports a recursion limit.
+is a short example. To see what a page sends, `testing::demo` signs it in to the demo GitHub, whose `requests()` can be counted, and `testing::until` waits
+for an answer: `crates/views/src/codespaces/create.rs`. A test module there needs `use core::prelude::v1::test;`, or the compiler reports a recursion limit.
 
 ## Look at the interface
 

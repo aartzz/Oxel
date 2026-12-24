@@ -13,13 +13,45 @@ pub fn install(dir: &std::path::Path, cx: &mut TestAppContext) {
 
 /// The same with a store that a test filled.
 pub fn start(store: Arc<store::Store>, dir: &std::path::Path, cx: &mut TestAppContext) {
+    start_at("http://127.0.0.1:1".into(), store, dir, cx);
+}
+
+/// Signed in to the demo GitHub as `mona-dev`, for tests of what a page sends.
+pub fn demo(dir: &std::path::Path, cx: &mut TestAppContext) -> testkit::FakeGitHub {
+    let github = testkit::FakeGitHub::start();
+    testkit::demo::install(&github);
+    let store = Arc::new(store::Store::open(&dir.join("oxel.db")).unwrap());
+    let mona = github::models::User { id: 1, login: "mona-dev".into(), ..Default::default() };
+    store.save_account(&mona).unwrap();
+    start_at(github.url(), store, dir, cx);
+    github
+}
+
+/// Lets the page and the engine's threads work until `done`.
+pub fn until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("waited too long for {what}");
+}
+
+fn start_at(address: String, store: Arc<store::Store>, dir: &std::path::Path, cx: &mut TestAppContext) {
     // The engine wakes the page from its own threads: when it polls the inbox, or a fetch fails. Without this
     // a test fails now and then with "Detected activity on thread".
     cx.executor().allow_parking();
     let mut config = sync::Config::new(dir.into());
-    (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
+    (config.web, config.api) = (address.clone(), address);
     config.gh = Some("/nowhere/gh".into());
     let vault = Arc::new(github::vault::MemoryVault::default());
+    let expires_at = Some(github::auth::now() + 9999);
+    let token = github::auth::Tokens { access: "demo-1".into(), refresh: None, expires_at, scopes: String::new() };
+    if store.accounts().unwrap().iter().any(|account| account.login == "mona-dev") {
+        github::vault::Vault::save(&*vault, 1, &token).unwrap();
+    }
     let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
     cx.update(|cx| {
         gpui_kit::init(cx);

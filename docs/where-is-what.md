@@ -59,6 +59,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | An option in the settings file | `crates/settings/src/lib.rs`, its row in a section of `crates/views/src/settings_page/` |
 | Permissions that a sign-in asks for | `SCOPES` in `crates/github/src/auth.rs`, their words in `scopes.rs` |
 | The database | `crates/store/src/schema.rs`. Never edit a step that has shipped |
+| Moving something to the Trash | `move_to_trash` in `crates/ui/src/trash.rs` |
 | What a git command does | `crates/git/src/`, how it's started in `run.rs` |
 | Dates such as "2 hours ago" | `crates/ui/src/time.rs` |
 | The demo's content | `crates/testkit/src/demo/`, one file per area |
@@ -126,6 +127,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Automation` | `AutomationPage` | `agents/automation.rs` |
 | `Spaces`, `NewSpace` | `SpacesPage`, `NewSpacePage` | `agents/spaces.rs` |
 | `Space` | `SpacePage` | `agents/space.rs` |
+| `Codespaces` | `CodespacesPage` | `codespaces/list.rs`, `codespaces/secrets.rs`, dialogs in `codespaces/create.rs`, `codespaces/work.rs` and `codespaces/ports.rs` |
 | `RepoPackages`, profile Packages tab | `PackageList` | `packages/list.rs` |
 | `Package` | `PackagePage` | `packages/page.rs`, `packages/install.rs`, dialogs in `packages/fate.rs` and `packages/tidy.rs` |
 | `Gists` | `GistsPage` | `gists/list.rs` |
@@ -162,6 +164,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Projects | `projects.rs` | `projects.rs`, `projects/` | `project/`, `thread/projects.rs` | `projects.rs`, `projects/` | `projects.rs`, `project_setup.rs`, `thread_projects.rs` |
 | Discussions | `discussions.rs` | `discussions.rs`, `discussions/change.rs` | `discussions/` | `discussions.rs` | `discussions.rs` |
 | Wikis | | `wiki/` | `wiki/` | `wiki.rs` | `wiki.rs`, `wiki_write.rs` |
+| Codespaces | `codespaces.rs` | `codespaces.rs`, `codespace_work.rs`, `codespace_ports.rs` (through `gh`), `codespace_secrets.rs` | `codespaces/` | `codespaces.rs` | `codespaces.rs`, `codespace_work.rs` |
 | Packages | `packages.rs` | `packages.rs`, `package_fate.rs`, `package_tidy.rs` | `packages/` | `packages.rs` | `packages.rs`, `package_fate.rs` |
 | Gists | `gists.rs` | `gists.rs` | `gists/` | `gists.rs` | `gists.rs` |
 | Insights | `insights.rs` | `insights.rs` | `insights/` | `insights.rs` | `insights.rs` |
@@ -237,7 +240,9 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
   `outline.rs` and `uses.rs` symbols, `about.rs` and `title.rs` what is around the files, `clone_search.rs` and `mac_results.rs` the search on this Mac.
 - **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
   `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts.
-- **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push.
+- **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push,
+  `background.rs` fetching open clones by itself (`git.fetch_every`).
+  `remotes.rs` and `worktrees.rs` are lists beside the branches, `gone.rs` the banner that brings one back.
 - **`settings_page/`**: a file per section: `general.rs`, `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
   `advanced.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
@@ -290,9 +295,14 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `history.rs`, `graph.rs` | Log, trees, files at a commit, blame, committing. The lines of the graph |
 | `branches.rs`, `stash.rs` | Branches and tags, stashes |
 | `remote.rs` | Fetch, pull, push, checking out a pull request, reading GitHub addresses |
+| `remotes.rs` | Adding, changing, removing and pruning remotes, and bringing them back. Fetching in the background, without ever asking |
+| `worktrees.rs` | Worktrees from a branch or a pull request, what would be lost with one, removing and bringing back |
+| `extent.rs` | Clones without history, contents or some folders, and getting the rest later |
+| `here.rs` | What is set for one clone: who commits, pull, hooks, ignoring |
+| `tidy.rs` | Untracked files and whole clones to the Trash, what exists only here, a folder into a repository |
 | `rebase.rs` | Merge, rebase, cherry-pick, revert, conflicts, reset |
 | `undo.rs` | What can be undone, snapshots |
-| `clones.rs` | Cloning, worktrees, finding and watching clones |
+| `clones.rs` | Cloning, finding and watching clones |
 | `publish.rs` | A folder's first commit and push, copying from another server |
 | `protection.rs` | What GitHub says when it stops a push |
 | `search.rs` | `git grep` |
@@ -338,6 +348,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |
 | `extra_scopes:<account>` | Permissions beyond the usual ones | `crates/sync/src/lib.rs` |
+| `asked-codespaces:<account>` | Codespaces that were asked for without a clear answer. Each holds back a second one | `crates/sync/src/codespace_work.rs` |
 | `deleted-packages:<account>` | Packages that Oxel deleted, for restoring. GitHub has no list of them | `crates/sync/src/package_fate.rs` |
 | `gh_owners:<account>` | Owners that are reached through `gh` | `crates/sync/src/gh.rs` |
 | `live_events:<account>` | Since when `gh event listen` doesn't work | `crates/sync/src/live.rs` |

@@ -9,7 +9,7 @@ use serde_json::Value;
 use store::Store;
 
 use crate::{
-    Engine, Inner, Priority,
+    Engine, Inner,
     packages::{self, Owner, PackageAt},
     patch::Pages,
 };
@@ -154,7 +154,7 @@ impl Inner {
     pub(crate) fn ask_package(&self, account: u64, at: &PackageAt) {
         let lists = [packages::package(at), packages::versions(at), packages::list(&at.owner, at.kind)];
         for want in lists.into_iter().chain(packages::deleted_versions(at)) {
-            self.want(account, want, Priority::Now, 0);
+            self.renew(account, want);
         }
     }
 }

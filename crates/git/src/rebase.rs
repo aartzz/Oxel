@@ -300,7 +300,7 @@ impl Repo {
             let Ok(oid) = ObjectId::from_hex(oid_hex.as_bytes()) else {
                 continue;
             };
-            let blob = repo.find_blob(oid).ok().map(|b| b.data.clone());
+            let blob = self.read_blob(&repo, oid).ok();
             let entry = map.entry(path.to_owned()).or_insert_with(|| Conflict {
                 path: path.to_owned(),
                 base: None,

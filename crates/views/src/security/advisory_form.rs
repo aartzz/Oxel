@@ -267,7 +267,7 @@ impl AdvisoryFormPage {
     fn finish_success(&self, cx: &mut Context<Self>) {
         let (account, repo) = (self.account, self.repo.clone());
         hub(cx).clone().update(cx, |hub, cx| {
-            hub.engine.want(account, wants::advisories(&repo), Priority::Now, 0);
+            hub.engine.renew(account, wants::advisories(&repo));
             hub.open_as(How::Replace, account, Route::security(repo, SecurityTab::Advisories), cx);
         });
     }

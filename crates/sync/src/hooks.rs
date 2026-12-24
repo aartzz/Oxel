@@ -93,6 +93,7 @@ pub enum HookChange {
     /// What workflows may do.
     Permits(Vec<permits::Step>),
     DropRunner(u64),
+    SetRunnerLabels(u64, Vec<String>),
     /// The website and the autolinks.
     Site(site::SiteChange),
     Properties(properties::PropertyChange),
@@ -163,6 +164,9 @@ impl HookChange {
             Self::Permits(steps) => return permits::save(client, repo, steps).map(|()| None),
             Self::Site(change) => return change.send(client, repo).map(|()| None),
             Self::Properties(change) => return change.send(client, repo).map(|()| None),
+            Self::SetRunnerLabels(id, labels) => {
+                (Method::PUT, format!("/repos/{repo}/actions/runners/{id}/labels"), Some(json!({"labels":labels})))
+            }
             Self::DropRunner(id) => (Method::DELETE, format!("/repos/{repo}/actions/runners/{id}"), None),
             Self::DropKey(id) => (Method::DELETE, format!("/repos/{repo}/keys/{id}"), None),
         };
@@ -177,7 +181,7 @@ impl HookChange {
             Self::Permits(steps) => steps.iter().map(|(_, after)| after.part().want(repo)).collect(),
             Self::Site(change) => change.touches(repo),
             Self::Properties(change) => change.touches(repo),
-            Self::DropRunner(_) => vec![permits::runners(repo)],
+            Self::DropRunner(_) | Self::SetRunnerLabels(..) => vec![permits::runners(repo)],
         }
     }
 }

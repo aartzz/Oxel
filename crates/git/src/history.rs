@@ -196,8 +196,7 @@ impl Repo {
             .lookup_entry_by_path(clean)
             .map_err(|e| GitError::Gix(e.to_string()))?
             .ok_or_else(|| GitError::NotFound(format!("{rev}:{clean}")))?;
-        let blob = repo.find_blob(entry.object_id()).map_err(|e| GitError::Gix(e.to_string()))?;
-        Ok(blob.data.clone())
+        self.read_blob(&repo, entry.object_id())
     }
 
     /// Line-by-line blame via `git blame --porcelain`.

@@ -1,37 +1,47 @@
 mod branches;
 mod clones;
+mod extent;
 mod graph;
+mod here;
 mod history;
 mod patch;
 mod protection;
 mod publish;
 mod rebase;
 mod remote;
+mod remotes;
 mod run;
 mod search;
 mod stash;
 mod status;
+mod tidy;
 mod undo;
 mod wiki;
+mod worktrees;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 
 pub use branches::{Branch, Tag};
-pub use clones::{Watcher, Worktree, find_clones};
+pub use clones::{Watcher, find_clones};
+pub use extent::{CloneOptions, Extent};
 pub use graph::{GraphRow, Line, graph};
+pub use here::{HOOKS, Hook, HookState, Hooks, Identity, Ignore, IgnoreFor, PullWay};
 pub use history::{BlameLine, Commit, CommitOptions, LogOptions, TreeEntry, TreeEntryKind};
 pub use patch::FileChange;
 pub use protection::{BlockedSecret, RefusedPush, blocked_secrets, refused_push};
 pub use publish::{BIG, FirstCommit, is_server_address, look_at_folder, looks_secret, without_passwords};
 pub use rebase::{Conflict, RebaseAction, RebaseStep, ResetMode, Side};
 pub use remote::{Progress, PushOptions, Remote, parse_github_url};
+pub use remotes::{QuietFetch, RemovedRemote, other_protocol};
 pub use search::{FoundLine, FoundLines, Search, StopSearch};
 pub use stash::Stash;
 pub use status::{FileStatus, Head, Kind, Operation, Status};
+pub use tidy::{Cleaned, OnlyHere, Trash, Untracked};
 pub use undo::{Snapshot, UndoEntry};
 pub use wiki::{Author, Login, Wiki, WikiCommit, WikiFile};
+pub use worktrees::{RemovedWorktree, Unsaved, Worktree, WorktreeFrom, folder_size};
 
 #[derive(Debug, Error)]
 pub enum GitError {

@@ -5,7 +5,10 @@ use std::ffi::OsString;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
+    /// Where it's fetched from. It may hold a password: show it through `without_passwords`.
     pub url: String,
+    /// Where it's pushed to, if that is another address.
+    pub push_url: Option<String>,
     pub github: Option<String>,
 }
 
@@ -72,7 +75,8 @@ impl Repo {
             let key = format!("remote.{name}.url");
             let url = config.string(&key).map(|s| s.to_string()).unwrap_or_default();
             let github = parse_github_url(&url);
-            out.push(Remote { name, url, github });
+            let push_url = config.string(&format!("remote.{name}.pushurl")).map(|s| s.to_string());
+            out.push(Remote { name, url, push_url: push_url.filter(|p| !p.is_empty()), github });
         }
         Ok(out)
     }

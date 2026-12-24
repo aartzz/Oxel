@@ -16,6 +16,7 @@ For everyone who works on the code, people and coding agents. Read what the task
 - Oxel is a native Mac app for GitHub, in Rust with GPUI. No webview, no server.
 - **Pages never touch the network.** They read a local store and ask a sync engine to fill it.
 - To read: `engine.want(account, want, priority, max_age)`, then wait for `Change::Page`.
+- After a change that didn't go through the outbox: `engine.renew(account, want)`. `want` skips a page that is on its way, whose answer may be from before the change.
 - To change: `engine.act(account, action)`. It shows at once, is sent from an outbox, and is taken back if GitHub refuses.
 - A place in the app is a `Route`, with a github.com address both ways. `Workspace::build` turns it into a page.
 - An area such as gists has the same name everywhere: types in `crates/github`, wants and changes in `crates/sync`, the page in `crates/views`, demo
