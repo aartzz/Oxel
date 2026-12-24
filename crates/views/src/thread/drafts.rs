@@ -46,6 +46,7 @@ impl ThreadPage {
             Target::Edit(Remark::Description) => "edit".into(),
             Target::Edit(Remark::Comment(id)) => format!("edit:{id}"),
             Target::Edit(Remark::ReviewComment(id)) => format!("edit-review:{id}"),
+            Target::Pending(key) => format!("pending:{key}"),
             Target::Lines(lines) if lines.whole => format!("file:{}", self.path_of(lines).unwrap_or_default()),
             // Lines have other places after a push. Rows don't do as a name: they move when more lines show.
             Target::Lines(lines) => match self.line_comment(lines, String::new()) {

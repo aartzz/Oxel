@@ -450,6 +450,14 @@ impl Render for SettingsPage {
                 false,
             ));
 
+        let reviews = section("Reviews", cx).child(tog(
+            "Keep line comments in Oxel until I send the review",
+            "Otherwise they are saved as a pending review on GitHub, which only you can see.",
+            &["reviews", "keep_drafts_local"],
+            s.reviews.keep_drafts_local,
+            false,
+        ));
+
         let alerts = section("Alerts", cx)
             .child(tog("Enable alerts", "Show macOS notifications.", &["alerts", "enabled"], s.alerts.enabled, false))
             .child(tog(
@@ -518,6 +526,7 @@ impl Render for SettingsPage {
                 .child(text)
                 .child(inbox)
                 .child(rules_section(cx))
+                .child(reviews)
                 .child(alerts)
                 .children(cfg!(target_os = "macos").then_some(shortcut))
                 .child(git_section)

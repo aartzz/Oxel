@@ -28,6 +28,8 @@ use sync::{
 };
 use ui::Octicon;
 
+use super::pending::{self, Pending};
+
 /// Which conversation, and as whom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
@@ -56,6 +58,14 @@ pub struct Model {
     pub viewed: HashSet<String>,
     /// Edits that GitHub refused and that have no place of their own in the conversation.
     pub refused: Vec<OutboxEntry>,
+    /// Comments of the review that the user is writing, and those of them that GitHub refused.
+    pub pending: Vec<Pending>,
+    /// How many comments the review has, also those that don't show.
+    pub pending_count: u64,
+    /// Whether the user has a review that isn't submitted.
+    pub reviewing: bool,
+    /// That review ended on github.com, and waiting comments started another.
+    pub restarted: bool,
     pub merging: bool,
     /// Whether Copilot watches this. The outer one is `None` where it can't, or while nobody knows.
     pub watched: Option<Option<AgentMerge>>,
@@ -259,23 +269,53 @@ impl Outcome {
 impl Post {
     fn waiting(entry: &OutboxEntry, body: &str, me: &User) -> Self {
         Self {
-            key: 1 << 60 | entry.id as u64,
-            on: None,
             user: me.clone(),
+            blocks: Arc::new(plain(body)),
+            waiting: Some(entry.clone()),
+            ..Self::own(1 << 60 | entry.id as u64, body.into())
+        }
+    }
+
+    /// Something of the user's that nobody else sees yet.
+    pub(super) fn own(key: u64, source: String) -> Self {
+        Self {
+            key,
+            on: None,
+            user: User::default(),
             role: String::new(),
             when: String::new(),
             edited: false,
-            blocks: Arc::new(plain(body)),
-            source: body.into(),
+            blocks: Arc::default(),
+            source,
             reactions: Reactions::default(),
             node: String::new(),
             mine: vec![],
             lines: None,
             tickable: false,
             url: String::new(),
-            waiting: Some(entry.clone()),
+            waiting: None,
         }
     }
+}
+
+/// A review that isn't on GitHub yet, as text.
+fn review_text<'a>(verdict: Verdict, comments: usize, bodies: impl Iterator<Item = &'a String>) -> String {
+    let what = match verdict {
+        Verdict::Approve => "Approval",
+        Verdict::RequestChanges => "Request for changes",
+        Verdict::Comment => "Review",
+    };
+    let count = match comments {
+        0 => String::new(),
+        1 => " with 1 comment on the code".into(),
+        n => format!(" with {n} comments on the code"),
+    };
+    let mut all = format!("{what}{count}");
+    for part in bodies.filter(|part| !part.trim().is_empty()) {
+        all.push_str("\n\n");
+        all.push_str(part);
+    }
+    all
 }
 
 struct Loader<'a> {
@@ -298,6 +338,17 @@ impl Loader<'_> {
         });
         self.model.parsed.insert(key, (hash, blocks.clone()));
         blocks
+    }
+
+    fn pending(&mut self, store: &Store, subject: &Subject, me: &User) {
+        let mut model = std::mem::take(&mut self.model);
+        pending::load(store, subject, &mut model, me, |model, key, html, source| {
+            std::mem::swap(&mut self.model, model);
+            let blocks = self.blocks(key, html, source);
+            std::mem::swap(&mut self.model, model);
+            blocks
+        });
+        self.model = model;
     }
 
     fn description(&mut self) -> Option<Post> {
@@ -366,7 +417,9 @@ impl Loader<'_> {
     }
 
     fn threads(&mut self, comments: Vec<ReviewComment>) {
-        for c in comments {
+        // Whether REST lists them isn't documented. They show as what they are.
+        let pending: HashSet<u64> = self.model.pending.iter().filter_map(|p| p.number).collect();
+        for c in comments.into_iter().filter(|c| !pending.contains(&c.id)) {
             let key = 2 << 60 | c.id;
             let blocks = self.blocks(key, c.body_html.as_deref(), &c.body);
             let new_side = c.side.as_deref() == Some("RIGHT") && c.start_side.as_deref().is_none_or(|s| s == "RIGHT");
@@ -459,6 +512,7 @@ impl Loader<'_> {
                         when: event.when().into(),
                     });
                 }
+                "reviewed" if event.state.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("pending")) => {}
                 "reviewed" => {
                     if event.user.as_ref().is_some_and(|u| u.id == self.model.me) && event.commit_id.is_some() {
                         self.model.reviewed.clone_from(&event.commit_id);
@@ -536,31 +590,17 @@ impl Loader<'_> {
                 model.entries.push(Entry::Post(Post::waiting(&entry, &all, me).into()));
             }
             Edit::Review { verdict, body, comments, .. } => {
-                let what = match verdict {
-                    Verdict::Approve => "Approval",
-                    Verdict::RequestChanges => "Request for changes",
-                    Verdict::Comment => "Review",
-                };
-                let count = match comments.len() {
-                    0 => String::new(),
-                    1 => " with 1 comment on the code".into(),
-                    n => format!(" with {n} comments on the code"),
-                };
-                let mut all = format!("{what}{count}");
-                for part in std::iter::once(&body).chain(comments.iter().map(|c| &c.body)) {
-                    if !part.trim().is_empty() {
-                        all.push_str("\n\n");
-                        all.push_str(part);
-                    }
-                }
+                let bodies = std::iter::once(&body).chain(comments.iter().map(|c| &c.body));
+                let all = review_text(verdict, comments.len(), bodies);
                 model.entries.push(Entry::Post(Post::waiting(&entry, &all, me).into()));
             }
             // The text must not get lost with the change.
-            Edit::Pending(
-                PendingChange::Add { body, .. }
-                | PendingChange::Change { body, .. }
-                | PendingChange::Submit { body, .. },
-            ) if failed && !body.is_empty() => {
+            Edit::Pending(PendingChange::Add { .. }) => {}
+            Edit::Pending(PendingChange::Submit { verdict, body, count, .. }) => {
+                let all = review_text(verdict, count as usize, std::iter::once(&body));
+                model.entries.push(Entry::Post(Post::waiting(&entry, &all, me).into()));
+            }
+            Edit::Pending(PendingChange::Change { body, .. }) if failed && !body.is_empty() => {
                 model.entries.push(Entry::Post(Post::waiting(&entry, &body, me).into()));
             }
             _ if failed => model.refused.push(entry),
@@ -862,6 +902,7 @@ impl Model {
                 let viewed = extra.files.iter().filter(|f| f.viewer_viewed_state == "VIEWED");
                 loader.model.viewed = viewed.map(|f| f.path.clone()).collect();
             }
+            loader.pending(store, subject, me);
             let lines = store.list(account, &wants::review_comments(repo, number).key()).ok().flatten();
             loader.threads(lines.unwrap_or_default());
             loader.model.checks = checks(store, account, repo, loader.model.sha());

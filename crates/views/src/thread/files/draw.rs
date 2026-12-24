@@ -11,7 +11,7 @@ use crate::{
     content::PART,
     hub,
     local::util::open_in_editor,
-    thread::{NEW_SIDE, Row, Target, ThreadPage, Writing},
+    thread::{At, NEW_SIDE, Row, Target, ThreadPage, Writing},
 };
 
 impl ThreadPage {
@@ -400,7 +400,10 @@ impl ThreadPage {
                     Row::ThreadFoot(t) => self.thread_foot(t, cx),
                     _ => div().into_any_element(),
                 };
-                let last = matches!(row, Row::ThreadFoot(_));
+                let last = match row {
+                    Row::Foot(At::Pending(i)) | Row::Editor(At::Pending(i)) => self.is_apart(i),
+                    row => matches!(row, Row::ThreadFoot(_)),
+                };
                 sides(div().w_full())
                     .bg(color(p.bg_inset))
                     .when(last, |d| d.pb(px(12.)))
@@ -448,10 +451,11 @@ impl ThreadPage {
         let p = cx.palette();
         let Some(writing) = &self.writing else { return div().into_any_element() };
         let empty = writing.editor.read(cx).value(cx).trim().is_empty();
-        // GitHub takes no comments on whole files in a review.
         let whole = matches!(writing.on, Target::Lines(lines) if lines.whole);
-        let at_head = self.is_at_head() && !whole;
-        let started = self.files.as_ref().is_some_and(|s| !s.drafts.is_empty());
+        let reviewing = self.model.reviewing;
+        // Drafts that only wait in Oxel are about lines.
+        let can_wait = reviewing || if whole { !self.keeps_drafts_local(cx) } else { self.is_at_head() };
+        let started = reviewing || self.files.as_ref().is_some_and(|s| !s.drafts.is_empty());
         let buttons = hstack(8.)
             .justify_end()
             .child(
@@ -459,14 +463,15 @@ impl ThreadPage {
                     .label("Cancel")
                     .on_click(cx.listener(|this, _, window, cx| this.finish_writing(false, window, cx))),
             )
-            .child(
+            // While a review is pending, GitHub refuses comments on code that aren't part of it.
+            .children((!reviewing).then(|| {
                 Button::new("comment-now")
                     .label(if whole { "Comment" } else { "Comment now" })
-                    .when(whole, |b| b.primary())
+                    .when(!can_wait, |b| b.primary())
                     .disabled(empty)
-                    .on_click(cx.listener(|this, _, window, cx| this.finish_line_comment(true, window, cx))),
-            )
-            .children(at_head.then(|| {
+                    .on_click(cx.listener(|this, _, window, cx| this.finish_line_comment(true, window, cx)))
+            }))
+            .children(can_wait.then(|| {
                 Button::new("add-to-review")
                     .primary()
                     .label(if started { "Add to review" } else { "Start a review" })

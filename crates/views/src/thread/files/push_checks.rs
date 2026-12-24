@@ -148,6 +148,8 @@ fn a_waiting_comment_shows_even_without_its_file(cx: &mut TestAppContext) {
     write_on_25(window, "Why 250?", cx);
     window
         .update(cx, |page, window, cx| {
+            let hub = crate::hub(cx).clone();
+            hub.update(cx, |hub, _| hub.settings.reviews.keep_drafts_local = true);
             page.finish_line_comment(false, window, cx);
             let files = page.files.as_ref().unwrap();
             // Right under its line, after what a check says about it.
@@ -237,7 +239,7 @@ fn a_comment_on_a_file_follows_the_file(cx: &mut TestAppContext) {
     cx.run_until_parked();
     window
         .update(cx, |page, window, cx| {
-            page.finish_line_comment(false, window, cx);
+            page.finish_line_comment(true, window, cx);
             let sent = sent(&crate::hub(cx).read(cx).store);
             let [Edit::FileComment { path, commit, body }] = &sent[..] else { panic!("one comment: {sent:?}") };
             assert_eq!((path.as_str(), commit.as_str(), body.as_str()), ("src/format.rs", PUSHED, "Split this file"));

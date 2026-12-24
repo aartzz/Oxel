@@ -35,6 +35,8 @@ pub const TEMPLATE: &str = "\
 # [inbox]
 # group_by = \"date\" # \"date\", \"repository\" or \"none\"
 # mark_read_on_open = true
+# [reviews]
+# keep_drafts_local = false
 # [alerts]
 # enabled = true
 # review_requests = true
@@ -97,11 +99,11 @@ macro_rules! cfg_enum {
     };
 }
 macro_rules! cfg_struct {
-    ($($(#[$d:meta])* $s:ident { $($f:ident: $t:ty),* $(,)? })*) => {
+    ($($(#[$d:meta])* $s:ident { $($(#[$fd:meta])* $f:ident: $t:ty),* $(,)? })*) => {
         $(#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         $(#[$d])*
         #[serde(default)]
-        pub struct $s { $(pub $f: $t),* })*
+        pub struct $s { $($(#[$fd])* pub $f: $t),* })*
     };
 }
 macro_rules! defaults {
@@ -115,11 +117,15 @@ cfg_enum! {
     PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
-    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: BTreeMap<String, String>, replies: BTreeMap<String, String> }
+    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: BTreeMap<String, String>, replies: BTreeMap<String, String> }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
     #[derive(Eq)] Tabs { first: Start, new: Start }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
+    #[derive(Eq)] Reviews {
+        /// Whether line comments wait in Oxel alone until the review is sent, instead of in a pending review on GitHub.
+        keep_drafts_local: bool,
+    }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
     #[derive(Eq)] Git { folders: Vec<String>, editor: String, pull: PullMode }
@@ -131,6 +137,7 @@ defaults!(
     Tabs => Self { first: Start::Inbox, new: Start::Home },
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0 },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
+    Reviews => Self { keep_drafts_local: false },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
     Updates => Self { check: true },
     Git => Self { folders: vec![], editor: String::new(), pull: PullMode::Merge },
@@ -305,6 +312,8 @@ impl Settings {
                 "inbox" => walk!(c, "inbox", item, sp, |c, k, v, sp|
                     "group_by" => c.en(&mut s.inbox.group_by, "inbox.group_by", v, sp, "\"date\", \"repository\" or \"none\"", GRPS),
                     "mark_read_on_open" => c.bool(&mut s.inbox.mark_read_on_open, "inbox.mark_read_on_open", v, sp)),
+                "reviews" => walk!(c, "reviews", item, sp, |c, k, v, sp|
+                    "keep_drafts_local" => c.bool(&mut s.reviews.keep_drafts_local, "reviews.keep_drafts_local", v, sp)),
                 "alerts" => walk!(c, "alerts", item, sp, |c, k, v, sp|
                     "enabled" => c.bool(&mut s.alerts.enabled, "alerts.enabled", v, sp),
                     "review_requests" => c.bool(&mut s.alerts.review_requests, "alerts.review_requests", v, sp),
