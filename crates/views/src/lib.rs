@@ -20,6 +20,8 @@ mod hub;
 mod inbox;
 mod insights;
 mod issue_document;
+mod milestones;
+pub use milestones::MilestonesPage;
 mod labels;
 mod leave;
 pub use labels::LabelsPage;
@@ -110,6 +112,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     agents::bind_keys(cx);
     editor::bind_keys(cx);
     create::bind_keys(cx);
+    milestones::bind_keys(cx);
     labels::bind_keys(cx);
     local::bind_keys(cx);
     profile::bind_keys(cx);

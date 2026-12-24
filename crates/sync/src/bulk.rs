@@ -285,7 +285,9 @@ fn in_lists(account: u64, store: &Store, repo: &str, number: u64, edit: &Edit) -
         let variables = key.split_once(":{").and_then(|(_, rest)| serde_json::from_str(&format!("{{{rest}")).ok());
         variables.is_some_and(|v: Value| {
             let is = |field: &str, wanted: &str| v[field].as_str().is_some_and(|s| s.eq_ignore_ascii_case(wanted));
-            is("owner", owner) && is("name", name)
+            (is("owner", owner) && is("name", name))
+                // The list of a milestone only has the search.
+                || v["text"].as_str().is_some_and(|text| text.starts_with(&format!("repo:{repo} ")))
         })
     };
     let milestone = match edit {
@@ -317,7 +319,7 @@ fn in_lists(account: u64, store: &Store, repo: &str, number: u64, edit: &Edit) -
         let known = pick(&labels, "name", name);
         json!({ "name": name, "color": known.map_or(json!("ededed"), |l| l["color"].clone()) })
     };
-    for prefix in ["graphql:RepoIssues:", "graphql:RepoPulls:"] {
+    for prefix in ["graphql:RepoIssues:", "graphql:RepoPulls:", "graphql:MilestoneItems:"] {
         pages.patch_about(prefix, &id, ours, |doc| {
             let nodes = doc.pointer_mut("/list/nodes").and_then(Value::as_array_mut);
             for item in nodes.into_iter().flatten().filter(|item| item["number"] == number) {

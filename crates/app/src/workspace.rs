@@ -589,6 +589,12 @@ impl Workspace {
                 cx.new(|cx| views::IssueDocumentPage::new(place.account, repo.clone(), *number, *document, cx)),
                 cx,
             ),
+            Route::Milestones { repo, closed } => {
+                wrap(cx.new(|cx| views::MilestonesPage::new(place.account, repo.clone(), *closed, None, cx)), cx)
+            }
+            Route::Milestone { repo, number } => {
+                wrap(cx.new(|cx| views::MilestonesPage::new(place.account, repo.clone(), false, Some(*number), cx)), cx)
+            }
             Route::Labels { repo } => {
                 wrap(cx.new(|cx| views::LabelsPage::new(place.account, repo.clone(), window, cx)), cx)
             }

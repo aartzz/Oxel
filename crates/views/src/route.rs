@@ -36,6 +36,14 @@ pub enum Route {
     /// GitHub search text, such as `is:open author:@me`.
     Pulls(String),
     Issues(String),
+    Milestones {
+        repo: String,
+        closed: bool,
+    },
+    Milestone {
+        repo: String,
+        number: u64,
+    },
     Labels {
         repo: String,
     },
@@ -884,6 +892,10 @@ impl Route {
             Self::IssueDocument { repo, number, document } => {
                 format!("{at}/{repo}/issues/{number}/artifacts/{document}")
             }
+            Self::Milestones { repo, closed } => {
+                format!("{at}/{repo}/milestones{}", if *closed { "?state=closed" } else { "" })
+            }
+            Self::Milestone { repo, number } => format!("{at}/{repo}/milestone/{number}"),
             Self::Labels { repo } => format!("{at}/{repo}/labels"),
             Self::NewIssue(repo) => format!("{at}/{repo}/issues/new"),
             Self::NewPull { repo, range } => {
@@ -1079,6 +1091,7 @@ impl Route {
         let (repo, section) = match self {
             Self::Pull { repo, .. } | Self::NewPull { repo, .. } => (repo.clone(), Section::Pulls),
             Self::IssueDocument { repo, .. } => (repo.clone(), Section::Issues),
+            Self::Milestones { repo, .. } | Self::Milestone { repo, .. } => (repo.clone(), Section::Issues),
             Self::Labels { repo } => (repo.clone(), Section::Issues),
             Self::Issue { repo, .. } | Self::NewIssue(repo) => (repo.clone(), Section::Issues),
             Self::Pulls(query) => (single_repo(query)?, Section::Pulls),
@@ -1357,6 +1370,13 @@ impl Route {
             [owner, repo, "pulls", author] => {
                 Some(Self::Pulls(format!("repo:{owner}/{repo} {OPEN} {}", terms::term("author", &decode_name(author)))))
             }
+            [owner, repo, "milestones"] => Some(Self::Milestones {
+                repo: format!("{owner}/{repo}"),
+                closed: param("state").as_deref() == Some("closed"),
+            }),
+            [owner, repo, "milestone", number] => {
+                Some(Self::Milestone { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
+            }
             [owner, repo, "labels"] => Some(Self::Labels { repo: format!("{owner}/{repo}") }),
             [owner, repo, "labels", label] => {
                 Some(Self::Issues(format!("repo:{owner}/{repo} {OPEN} {}", terms::term("label", &decode_name(label)))))
@@ -1628,6 +1648,7 @@ impl Route {
                 Octicon::CommentDiscussion
             }
             Self::Wiki { .. } | Self::WikiHistory { .. } | Self::WikiEdit { .. } => Octicon::Book,
+            Self::Milestones { .. } | Self::Milestone { .. } => Octicon::Milestone,
             Self::Labels { .. } => Octicon::Tag,
             Self::Stargazers(_) => Octicon::Star,
             Self::Watchers(_) => Octicon::Eye,
@@ -1682,6 +1703,8 @@ impl Route {
             Self::IssueDocument { repo, number, document } => {
                 format!("Document {document} · {} #{number}", short_repo(repo))
             }
+            Self::Milestones { repo, .. } => format!("Milestones · {}", short_repo(repo)),
+            Self::Milestone { repo, number } => format!("Milestone #{number} · {}", short_repo(repo)),
             Self::Labels { repo } => format!("Labels · {}", short_repo(repo)),
             Self::NewIssue(repo) => format!("New issue · {}", short_repo(repo)),
             Self::NewPull { repo, .. } => format!("New pull request · {}", short_repo(repo)),
@@ -1956,6 +1979,9 @@ mod tests {
             Route::Issues("repo:rust-lang/rust state:closed label:\"good first\" sort:updated-desc".into()),
             Route::Issue { repo: repo(), number: 6 },
             Route::IssueDocument { repo: repo(), number: 38, document: 2 },
+            Route::Milestones { repo: repo(), closed: false },
+            Route::Milestones { repo: repo(), closed: true },
+            Route::Milestone { repo: repo(), number: 5 },
             Route::Labels { repo: repo() },
             Route::NewIssue(repo()),
             Route::NewPull { repo: repo(), range: String::new() },

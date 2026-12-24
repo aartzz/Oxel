@@ -9,7 +9,7 @@ use ui::{
 
 use super::{RepoList, View, filters::Filter, views};
 use crate::{
-    Gap, Route, avatar,
+    Route, avatar,
     bits::{
         check_mark, code_title, counter, grouped, gutter, heading, hstack, icon_button, label_chip, page_column, tag,
         vstack,
@@ -99,7 +99,9 @@ fn open_list_page(account: u64, repo: &str, path: &str, cx: &mut App) {
     if path == "labels" {
         hub(cx).clone().update(cx, |hub, cx| hub.open(account, Route::Labels { repo: repo.into() }, false, cx));
     } else {
-        crate::leave(&format!("https://github.com/{repo}/{path}"), Gap::Milestones, cx);
+        hub(cx)
+            .clone()
+            .update(cx, |hub, cx| hub.open(account, Route::Milestones { repo: repo.into(), closed: false }, false, cx));
     }
 }
 
@@ -606,7 +608,7 @@ impl RepoList {
             .rounded_t(px(6.))
             .child(states)
             .child(div().flex_1())
-            .children(menus)
+            .when(!self.embedded, |d| d.children(menus))
             .child(self.sort_menu(cx))
             .child(self.density_switch(cx).ml(px(8.)))
     }
@@ -667,11 +669,14 @@ impl RepoList {
         }
         if let Some(milestone) = &item.milestone {
             let title = milestone.title.clone();
-            let text = link("milestone", title.clone(), format!("Filter by milestone {title}"));
-            let text = text.on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.filter_by("milestone", &title, window, cx);
-            }));
+            let text = link("milestone", title.clone(), title);
+            let text = text.when(milestone.number != 0, |d| {
+                crate::bits::leads_to(
+                    d,
+                    self.account,
+                    Route::Milestone { repo: self.repo.clone(), number: milestone.number },
+                )
+            });
             let icon = octicon(Octicon::Milestone, p.fg_muted).size(px(14.));
             parts.push(hstack(4.).child(icon).child(text).into_any_element());
         }
@@ -754,12 +759,12 @@ impl RepoList {
         let column = |width: f32| hstack(4.).w(px(width)).flex_none();
         let links = item.links();
         let first = links.nodes.iter().flatten().next();
-        let (icon, tint) = link_icon(first, self.pulls, p);
+        let (icon, tint) = link_icon(first, self.is_pull(item.number), p);
         let linked = column(40.).when(links.total_count > 0, |d| {
-            let what = if self.pulls { "issues" } else { "pull requests" };
+            let what = if self.is_pull(item.number) { "issues" } else { "pull requests" };
             let name = first.map_or(format!("{} linked {what}", links.total_count), |l| l.title.clone());
             let to = first.map(|l| {
-                let kind = if self.pulls { "issues" } else { "pull" };
+                let kind = if self.is_pull(item.number) { "issues" } else { "pull" };
                 format!("https://github.com/{}/{kind}/{}", l.repository.name_with_owner, l.number)
             });
             d.child(
@@ -887,7 +892,7 @@ impl RepoList {
         let p = cx.palette();
         let selected = self.selected == Some(index);
         let last = index + 1 == self.items.len();
-        let (icon, tint) = state_icon(item, self.pulls, p);
+        let (icon, tint) = state_icon(item, self.is_pull(item.number), p);
         let compact = self.is_compact(cx);
         let content = if compact { self.one_line(index, item, cx) } else { self.roomy(index, item, now, cx) };
         let row = div()
@@ -958,7 +963,13 @@ impl RepoList {
             let items = div()
                 .id("items")
                 .role(Role::List)
-                .aria_label(if self.pulls { "Pull requests" } else { "Issues" })
+                .aria_label(if self.embedded {
+                    "Issues and pull requests"
+                } else if self.pulls {
+                    "Pull requests"
+                } else {
+                    "Issues"
+                })
                 .relative()
                 .flex_1()
                 .min_h_0()
@@ -981,7 +992,13 @@ impl RepoList {
         } else if self.loaded == 0 || state.loading {
             Spinner::new().into_any_element()
         } else {
-            let what = if self.pulls { "pull requests" } else { "issues" };
+            let what = if self.embedded {
+                "issues or pull requests"
+            } else if self.pulls {
+                "pull requests"
+            } else {
+                "issues"
+            };
             vstack(4.)
                 .items_center()
                 .child(heading("No results"))
@@ -1008,10 +1025,10 @@ impl Render for RepoList {
             self.drafts = (found, Some(std::time::Instant::now()));
         }
         let p = cx.palette();
-        let sidebar = self.has_sidebar(window);
+        let sidebar = !self.embedded && self.has_sidebar(window);
         let room = f32::from(window.viewport_size().width - gutter(window) * 2.) - if sidebar { SIDEBAR } else { 0. };
         let tall = window.viewport_size().height >= px(700.);
-        let pinned = (!self.pulls && tall).then(|| self.pinned(time::now(), cx)).flatten();
+        let pinned = (!self.embedded && !self.pulls && tall).then(|| self.pinned(time::now(), cx)).flatten();
         let main = div()
             .flex_1()
             .min_w_0()
@@ -1025,9 +1042,9 @@ impl Render for RepoList {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .child(self.heading_row(window, cx))
+                    .when(!self.embedded, |d| d.child(self.heading_row(window, cx)))
                     .children(pinned)
-                    .child(self.search_bar(window, cx))
+                    .when(!self.embedded, |d| d.child(self.search_bar(window, cx)))
                     .child(self.box_head(room, cx)),
             )
             .child(self.body(window, cx));
