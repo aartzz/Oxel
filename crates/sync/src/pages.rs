@@ -294,7 +294,10 @@ fn empty_on_404(path: &str) -> Option<&'static str> {
     let base = path.split('?').next().unwrap_or(path);
     if base.starts_with("/orgs/") && base.ends_with("/issue-types") {
         Some("[]")
-    } else if (base.contains("/issues/") && base.ends_with("/parent")) || base.ends_with("/agent-merge") {
+    } else if (base.contains("/issues/") && base.ends_with("/parent")) || base.ends_with("/agent-merge")
+        // No website is published.
+        || (base.starts_with("/repos/") && base.ends_with("/pages") && base.split('/').count() == 5)
+    {
         Some("null")
     } else if base.ends_with("/vulnerability-alerts") {
         // On is 204, off is 404.

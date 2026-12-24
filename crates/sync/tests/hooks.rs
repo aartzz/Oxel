@@ -227,3 +227,61 @@ fn a_runner_goes_and_the_token_for_a_new_one_stays_in_memory() {
     assert!(!format!("{invitation:?}").contains("REGISTRATION"));
     assert!(!dir_contains(world.dir.path(), b"DEMO-REGISTRATION"));
 }
+
+#[test]
+fn a_site_is_published_changed_and_unpublished() {
+    use github::site::{Site, Source};
+    use sync::site::{From, Setup, SiteChange, site};
+
+    let world = World::new();
+    let pages = format!("/repos/{REPO}/pages");
+    let send = |change| world.hook(REPO, HookChange::Site(change));
+    let read = || world.store.page(1, &site(REPO).key()).unwrap().unwrap().body;
+    world.load(site(REPO));
+    assert_eq!(read(), "null", "GitHub's 404 means that there is none");
+
+    let docs = From::Branch(Source { branch: "main".into(), path: "/docs".into() });
+    send(SiteChange::Publish(docs.clone())).unwrap();
+    assert!(send(SiteChange::Publish(docs.clone())).is_err(), "it is already published");
+    let is = |text: &str| Setup::of(&serde_json::from_str::<Site>(text).unwrap());
+    world.engine.want(1, site(REPO), Priority::Now, 0);
+    until("the site", || read() != "null");
+    let first = is(&read());
+    assert_eq!(first, Setup { from: docs, domain: None, https: true });
+
+    let taken = Setup { domain: Some("taken.example.com".into()), ..first.clone() };
+    let why = send(SiteChange::Save { before: first.clone(), after: taken }).unwrap_err();
+    assert!(why.contains("already taken"), "{why}");
+    let named = Setup { domain: Some("docs.example.com".into()), ..first.clone() };
+    send(SiteChange::Save { before: first.clone(), after: named }).unwrap();
+    // The domain came meanwhile, so what is based on the time before isn't sent.
+    let puts = world.count("PUT", &pages);
+    let loose = Setup { https: false, ..first.clone() };
+    let why = send(SiteChange::Save { before: first, after: loose }).unwrap_err();
+    assert!(why.contains("nothing was saved") && world.count("PUT", &pages) == puts, "{why}");
+
+    send(SiteChange::Build).unwrap();
+    send(SiteChange::Unpublish).unwrap();
+    assert_eq!(world.count("DELETE", &pages), 1);
+    assert!(send(SiteChange::Unpublish).is_err(), "there is none any more");
+    let stranger = world.hook("acme/rocket", HookChange::Site(SiteChange::Publish(From::Workflow)));
+    assert!(stranger.unwrap_err().contains("admin"));
+}
+
+#[test]
+fn autolinks_are_listed_added_refused_and_deleted() {
+    use github::site::Autolink;
+    use sync::site::{SiteChange, autolinks};
+
+    let world = World::new();
+    let send = |change| world.hook(REPO, HookChange::Site(change));
+    let add = |url: &str| SiteChange::AddLink { prefix: "BUG-".into(), url: url.into(), letters: true };
+    assert!(send(add("https://bugs.example.com/")).is_err(), "without <num>");
+    send(add("https://bugs.example.com/<num>")).unwrap();
+    assert!(send(add("https://bugs.example.com/<num>")).is_err(), "twice");
+    world.load(autolinks(REPO));
+    let list = world.store.list::<Autolink>(1, &autolinks(REPO).key()).unwrap().unwrap();
+    assert_eq!(list.iter().map(|link| link.key_prefix.as_str()).collect::<Vec<_>>(), ["TICKET-", "BUG-"]);
+    send(SiteChange::DropLink(list[1].id)).unwrap();
+    assert!(send(SiteChange::DropLink(list[1].id)).is_err());
+}
