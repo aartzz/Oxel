@@ -448,6 +448,7 @@ pub fn handle(st: &mut DemoState, (method, segs, _, body): (&str, &[&str], &str,
         ("DELETE", ["keys", id]) => Some(delete_key(st, &repo, id)),
 
         ("GET", ["actions", "runners"]) => Some(list_runners(st, &repo)),
+        ("GET", ["actions", "runners", "downloads"]) => Some(runner_downloads(st, &repo)),
         ("DELETE", ["actions", "runners", id]) => Some(delete_runner(st, &repo, id)),
         ("POST", ["actions", "runners", "registration-token"]) => Some(registration_token(st, &repo)),
         ("POST", ["actions", "runners", id, "labels"]) => Some(add_runner_labels(st, &repo, id, body)),
@@ -882,6 +883,25 @@ fn delete_runner(st: &mut DemoState, repo: &str, id_str: &str) -> (u16, Value) {
         return not_found();
     }
     (204, Value::Null)
+}
+
+fn runner_downloads(st: &DemoState, repo: &str) -> (u16, Value) {
+    if let Err(e) = check_admin(st, repo) {
+        return e;
+    }
+    let all = [("osx", "arm64"), ("osx", "x64"), ("linux", "x64"), ("linux", "arm64"), ("win", "x64")];
+    let all = all.map(|(os, arch)| {
+        let end = if os == "win" { "zip" } else { "tar.gz" };
+        let file = format!("actions-runner-{os}-{arch}-2.330.0.{end}");
+        json!({
+            "os": os,
+            "architecture": arch,
+            "download_url": format!("https://github.com/actions/runner/releases/download/v2.330.0/{file}"),
+            "filename": file,
+            "sha256_checksum": "0".repeat(64),
+        })
+    });
+    (200, json!(all))
 }
 
 fn registration_token(st: &DemoState, repo: &str) -> (u16, Value) {
