@@ -120,6 +120,12 @@ fn first_alt(url: &str) -> String {
 }
 
 impl MarkdownEditor {
+    /// A line below the text about what didn't work.
+    pub(super) fn note(&mut self, text: String, cx: &mut Context<Self>) {
+        self.files.note = Some(text);
+        cx.notify();
+    }
+
     /// Files can be added to this text, if `gh` is there and the user may write to the repository.
     pub fn take_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.files.place = Place::Takes;
