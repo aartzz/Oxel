@@ -19,7 +19,9 @@ use sync::{
 use ui::{ActiveLook, InputEvent, InputState, Octicon};
 
 use crate::{
-    Page, Route, SettingsChanged, hub,
+    Page, Route, SettingsChanged,
+    export::Export,
+    hub,
     many::{Finished, Many, plan::Target},
     picker::Picker,
     route::{OPEN, PullTab, single_repo},
@@ -78,6 +80,7 @@ pub struct RepoList {
     open: Option<u64>,
     closed: Option<u64>,
     active: Option<u64>,
+    export: Entity<Export>,
     /// Labels, milestones and pinned issues.
     above: Option<ListRepo>,
     /// Pages wanted, and how many of them are here.
@@ -206,6 +209,7 @@ impl RepoList {
             open: None,
             closed: None,
             active: None,
+            export: cx.new(|cx| Export::new(account, cx)),
             above: None,
             pages: 1,
             loaded: 0,
@@ -276,6 +280,10 @@ impl RepoList {
         self.picker = None;
         let shown = self.shown();
         self.input.update(cx, |input, cx| input.set_value(shown, window, cx));
+        let rest = terms::guarded(&terms::without_sort(&self.query));
+        let sort = terms::values(&self.query, "sort").pop().unwrap_or("created".into());
+        let text = format!("repo:{} {} {rest}", self.repo, self.kind());
+        self.export.update(cx, |export, cx| export.about(text, sort.trim_end_matches("-desc").into(), cx));
         self.pages = 1;
         self.keys.clear();
         self.many.update(cx, |m, _| m.clear());
@@ -469,7 +477,7 @@ impl RepoList {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let typed = input.read(cx).value().trim().to_string();
                 let name = if typed.is_empty() { query.clone() } else { typed };
-                hub(cx).clone().update(cx, |hub, cx| hub.set(&["searches", &name], &*query, cx));
+                hub(cx).clone().update(cx, |hub, cx| hub.change_settings(|file| file.save_search(&name, &query), cx));
                 this.stop_typing(window, cx);
             }
         })

@@ -222,6 +222,7 @@ Shared by all pages:
 | `picker.rs` | The popover with a filter, for labels, people, branches |
 | `editor.rs`, `editor/` | The Markdown field with its toolbar, completions, files, preview and slash commands |
 | `terms.rs`, `query.rs` | GitHub's search text with brackets, `AND` and `OR`, and the inbox's. Whoever adds terms to a search uses `terms::guarded` or `terms::set` |
+| `export.rs` | The button beside a list that saves its results, up to GitHub's 1,000, as CSV or Markdown |
 | `branch_rules.rs` | "Why can't I push?" |
 | `terminal.rs`, `updates.rs` | Opens the user's terminal, looks for a newer Oxel |
 

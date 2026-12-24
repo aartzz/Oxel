@@ -14,6 +14,7 @@ use ui::{
 use crate::{
     Page, Route, SettingsChanged, avatar,
     bits::{grouped, heading, hstack, label_chip, page_column, row_height, vstack},
+    export::Export,
     hub,
     many::{Finished, Many, plan::Target},
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
@@ -187,6 +188,7 @@ pub struct SearchView {
     pub(crate) many: Entity<Many>,
     selected: Option<usize>,
     scroll: ListState,
+    export: Entity<Export>,
     repo_picker: Option<Entity<Picker>>,
     focus: FocusHandle,
 }
@@ -248,10 +250,11 @@ impl SearchView {
             selected: None,
             scroll: ListState::new(0, ListAlignment::Top, px(400.)),
             repo_picker: None,
+            export: cx.new(|cx| Export::new(account, cx)),
             focus,
             many,
         };
-        this.reset_keys();
+        this.reset_keys(cx);
         this.reload(cx);
         this.ask_page(1, FRESH, cx);
         this
@@ -261,7 +264,9 @@ impl SearchView {
         wants::search(&api_query(&self.query, self.pulls), split_sort(&self.query).1, page)
     }
 
-    fn reset_keys(&mut self) {
+    fn reset_keys(&mut self, cx: &mut Context<Self>) {
+        let (text, sort) = (api_query(&self.query, self.pulls), split_sort(&self.query).1);
+        self.export.update(cx, |export, cx| export.about(text, sort.into(), cx));
         self.keys = (1..=self.pages).map(|p| self.want_for(p).key()).collect();
     }
 
@@ -356,7 +361,7 @@ impl SearchView {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let typed = input.read(cx).value().trim().to_string();
                 let name = if typed.is_empty() { query.clone() } else { typed };
-                hub(cx).clone().update(cx, |hub, cx| hub.set(&["searches", &name], &*query, cx));
+                hub(cx).clone().update(cx, |hub, cx| hub.change_settings(|file| file.save_search(&name, &query), cx));
                 this.stop_naming(window, cx);
             }
         })
@@ -380,7 +385,7 @@ impl SearchView {
         self.exhausted = false;
         self.many.update(cx, |m, _| m.clear());
         self.selected = None;
-        self.reset_keys();
+        self.reset_keys(cx);
         self.scroll.reset(0);
         self.reload(cx);
         self.ask_page(1, FRESH, cx);
@@ -455,7 +460,7 @@ impl SearchView {
         let own = hub(cx).read(cx).settings.searches.clone();
         let mut searches: Vec<(SharedString, String)> =
             presets_for(self.pulls).iter().map(|p| (p.label.into(), p.query.into())).collect();
-        searches.extend(own.into_iter().map(|(name, query)| (name.into(), query)));
+        searches.extend(own.into_iter().map(|(name, search)| (name.into(), search.query)));
         let tabs: Vec<_> = searches
             .into_iter()
             .enumerate()
@@ -523,12 +528,18 @@ impl SearchView {
         if query.is_empty() || presets_for(self.pulls).iter().any(|p| p.query == query) {
             return None;
         }
-        let saved = hub(cx).read(cx).settings.searches.iter().find(|(_, q)| **q == query).map(|(name, _)| name.clone());
+        let saved = hub(cx)
+            .read(cx)
+            .settings
+            .searches
+            .iter()
+            .find(|(_, search)| search.query == query)
+            .map(|(name, _)| name.clone());
         let button = Button::new("keep-search").ghost();
         let button = match saved {
             Some(name) => button.icon(Octicon::BookmarkSlash).label("Remove search").on_click(move |_, _, cx| {
                 hub(cx).clone().update(cx, |hub, cx| {
-                    hub.change_settings(|file| file.remove(&["searches", &name]), cx);
+                    hub.change_settings(|file| file.remove_search(&name), cx);
                 });
             }),
             None => button.icon(Octicon::Bookmark).label("Save search").on_click(cx.listener(|this, _, window, cx| {
@@ -599,6 +610,7 @@ impl SearchView {
                 ),
             )
             .child(sort_menu)
+            .child(self.export.clone())
     }
 
     fn box_header(&self, cx: &mut Context<Self>) -> impl IntoElement {

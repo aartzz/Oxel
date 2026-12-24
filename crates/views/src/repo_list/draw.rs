@@ -26,6 +26,8 @@ const HEAD: f32 = 48.;
 const SIDEBAR: f32 = 256.;
 /// Narrower lists put some of the menus into one.
 const ALL_MENUS: f32 = 900.;
+/// The room that "Active" takes, which only issues of organizations have.
+const ACTIVE_TAB: f32 = 88.;
 /// The room that the menu for projects takes, which not everyone has.
 const PROJECTS_MENU: f32 = 96.;
 
@@ -168,8 +170,8 @@ impl RepoList {
     /// The user's own searches that are about this list.
     fn saved_searches(&self, cx: &App) -> Vec<(SharedString, String)> {
         let all = hub(cx).read(cx).settings.searches.clone().into_iter();
-        all.filter_map(|(name, text)| {
-            let query = self.query_in(&Route::list(&text, self.pulls))?;
+        all.filter_map(|(name, search)| {
+            let query = self.query_in(&Route::list(&search.query, self.pulls))?;
             Some((name.into(), query))
         })
         .collect()
@@ -207,6 +209,7 @@ impl RepoList {
             .children(menu)
             .child(div().flex_1().min_w_0().child(self.search_field(window, cx)))
             .children(self.keep_search(cx))
+            .child(self.export.clone())
     }
 
     /// The kit's field has one color for all its text, so github.com's blue values are drawn in
@@ -270,7 +273,7 @@ impl RepoList {
         }
         let known = |text: &str| self.query_in(&Route::list(text, self.pulls)).is_some_and(|q| q == self.query);
         let searches = &hub(cx).read(cx).settings.searches;
-        let saved = searches.iter().find(|(_, text)| known(text)).map(|(name, _)| name.clone());
+        let saved = searches.iter().find(|(_, search)| known(&search.query)).map(|(name, _)| name.clone());
         let button = Button::new("keep-search");
         Some(match saved {
             Some(name) => button
@@ -279,7 +282,7 @@ impl RepoList {
                 .tooltip("Remove this saved search")
                 .on_click(move |_, _, cx| {
                     hub(cx).clone().update(cx, |hub, cx| {
-                        hub.change_settings(|file| file.remove(&["searches", &name]), cx);
+                        hub.change_settings(|file| file.remove_search(&name), cx);
                     });
                 })
                 .into_any_element(),
@@ -573,6 +576,7 @@ impl RepoList {
         let organization = self.above.as_ref().is_some_and(|repo| repo.is_in_organization);
         let active =
             (!self.pulls && !self.embedded && (organization || on)).then(|| state("active", "Active", self.active, on));
+        let room = if active.is_some() { room - ACTIVE_TAB } else { room };
         let states = hstack(4.)
             .flex_none()
             .child(state("open", "Open", self.open, now == Some("open")))

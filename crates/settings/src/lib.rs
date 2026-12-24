@@ -59,6 +59,7 @@ pub const TEMPLATE: &str = "\
 # \"Bots\" = \"author:*bot* is:open\"
 # [searches] # your own searches in the pull request and issue lists
 # \"Release blockers\" = \"is:open label:blocker\"
+# \"Bugs\" = { query = \"is:open label:bug\", icon = \"bug\", color = \"red\", alert = true }
 # [replies] # your own replies for the comment field, with {author}, {number} and {repo}
 # \"Needs a test\" = \"Thanks @{author}! Could you add a test to #{number}?\"
 # [[rules]]
@@ -85,6 +86,8 @@ pub struct Problem {
 pub enum SettingsError {
     #[error("key path cannot be empty")]
     EmptyKey,
+    #[error(r#"there is already a search named "{0}""#)]
+    NameTaken(String),
     #[error("setting \"{0}\" is not a table")]
     NotATable(String),
     #[error("settings file has a syntax error on line {line}: {message}")]
@@ -118,7 +121,8 @@ cfg_enum! {
     PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
-    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: BTreeMap<String, String>, replies: BTreeMap<String, String> }
+    #[derive(Default, Eq)] SavedSearch { query: String, icon: String, color: String, alert: bool }
+    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
     #[derive(Eq)] Tabs { first: Start, new: Start }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
@@ -265,6 +269,10 @@ macro_rules! walk {
         $ctx.each($pre, $item, $sp, |$c, $k, $v, $s| match $k.replace('-', "_").as_str() { $($pat => $arm,)* _ => $c.unk($pre, $k, $s) })
     };
 }
+pub const SEARCH_ICONS: [&str; 12] =
+    ["bookmark", "bug", "flame", "star", "eye", "rocket", "zap", "clock", "shield", "tag", "people", "heart"];
+pub const SEARCH_COLORS: [&str; 7] = ["gray", "blue", "green", "yellow", "orange", "red", "purple"];
+
 impl Settings {
     pub fn parse(text: &str) -> (Self, Vec<Problem>) {
         const MODES: &[(&str, Mode)] = &[("system", Mode::System), ("light", Mode::Light), ("dark", Mode::Dark)];
@@ -333,7 +341,12 @@ impl Settings {
                     "path" => c.set(&mut s.gh.path, v, sp, v.as_str().map(Into::into), "gh.path must be a string.")),
                 "keys" => c.texts("keys", item, sp, &mut s.keys),
                 "filters" => c.texts("filters", item, sp, &mut s.filters),
-                "searches" => c.texts("searches", item, sp, &mut s.searches),
+                "searches" => c.each("searches", item, sp, |c, name, v, span| {
+                    let key = item.as_table_like().and_then(|t| t.key(name)).and_then(|k| k.span());
+                    if let Some(search) = c.search(name, v, key.or(span)) {
+                        s.searches.push((name.into(), search));
+                    }
+                }),
                 "replies" => c.texts("replies", item, sp, &mut s.replies),
                 "rules" => c.rules(item, sp, &mut s.rules),
                 _ => c.unk("", k, sp),
@@ -366,6 +379,48 @@ impl Ctx<'_> {
         for (k, v) in t.iter() {
             f(self, k, v, v.span().or_else(|| item.span()).or_else(|| sp.clone()));
         }
+    }
+    fn search(&mut self, name: &str, item: &Item, sp: Span) -> Option<SavedSearch> {
+        let mut search = SavedSearch::default();
+        let path = format!("searches.{name}");
+        if let Some(query) = item.as_str() {
+            search.query = query.into();
+            return Some(search);
+        }
+        let Some(table) = item.as_table_like() else {
+            self.push(item.span().or(sp), format!("{path} must be a string or table."));
+            return None;
+        };
+        for (k, v) in table.iter() {
+            let at = v.span().or_else(|| sp.clone());
+            match k {
+                "query" => self.set(
+                    &mut search.query,
+                    v,
+                    at,
+                    v.as_str().map(String::from),
+                    &format!("{path}.query must be a string."),
+                ),
+                "alert" => self.bool(&mut search.alert, &format!("{path}.alert"), v, at),
+                "icon" | "color" => {
+                    let (dst, choices) = if k == "icon" {
+                        (&mut search.icon, SEARCH_ICONS.as_slice())
+                    } else {
+                        (&mut search.color, SEARCH_COLORS.as_slice())
+                    };
+                    match v.as_str() {
+                        Some(s) if s.is_empty() || choices.contains(&s) => *dst = s.into(),
+                        _ => self.push(at, format!("{path}.{k} must be one of {}.", choices.join(", "))),
+                    }
+                }
+                _ => self.unk(&path, k, at),
+            }
+        }
+        if !table.contains_key("query") {
+            self.push(sp, format!("{path} needs a query."));
+        }
+        table.get("query")?.as_str()?;
+        Some(search)
     }
     fn texts(&mut self, name: &str, item: &Item, sp: Span, out: &mut BTreeMap<String, String>) {
         self.each(name, item, sp, |c, k, v, sp| match v.as_str() {
