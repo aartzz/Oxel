@@ -12,6 +12,8 @@ mod older;
 mod rules;
 mod ruleset;
 
+pub(crate) use rules::in_words;
+
 use github::models::Repository;
 use gpui_kit::{prelude::*, *};
 use store::Change;

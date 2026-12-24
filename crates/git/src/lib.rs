@@ -23,7 +23,7 @@ pub use clones::{Watcher, Worktree, find_clones};
 pub use graph::{GraphRow, Line, graph};
 pub use history::{BlameLine, Commit, CommitOptions, LogOptions, TreeEntry, TreeEntryKind};
 pub use patch::FileChange;
-pub use protection::{BlockedSecret, blocked_secrets};
+pub use protection::{BlockedSecret, RefusedPush, blocked_secrets, refused_push};
 pub use publish::{BIG, FirstCommit, is_server_address, look_at_folder, looks_secret, without_passwords};
 pub use rebase::{Conflict, RebaseAction, RebaseStep, ResetMode, Side};
 pub use remote::{Progress, PushOptions, Remote, parse_github_url};

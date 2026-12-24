@@ -16,6 +16,7 @@ use super::{FRESH, Leave, Refresh, default_branch::Renamed, page_heading, releas
 use crate::{
     Page, Route,
     bits::{counter, hstack, icon_button, page_column, row_height, tag, vstack},
+    branch_rules::{self, Why},
     hub,
     releases::{ask, can_write, new_tag},
 };
@@ -186,10 +187,17 @@ impl BranchesPage {
                             )
                             .when(is_default, |d| d.child(tag("Default", p.fg_muted, p.border_default)))
                             .when(self.protected.contains(&b.name), |d| {
+                                let (repo, name) = (self.repo.clone(), b.name.clone());
                                 d.child(
                                     div()
                                         .id(("protected", idx))
-                                        .tooltip(|w, cx| Tooltip::new("Protected by a rule").build(w, cx))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Rules of {name}"))
+                                        .cursor_pointer()
+                                        .tooltip(|w, cx| Tooltip::new("Why can't I push?").build(w, cx))
+                                        .on_click(move |_, window, cx| {
+                                            branch_rules::open(account, &repo, &name, Why::Push(vec![]), window, cx)
+                                        })
                                         .child(octicon(Octicon::ShieldLock, p.fg_muted)),
                                 )
                             }),

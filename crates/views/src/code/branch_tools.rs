@@ -14,6 +14,7 @@ use ui::{
 use super::{refs::BranchesPage, short_sha};
 use crate::{
     bits::{hstack, vstack},
+    branch_rules::{self, Why},
     hub,
 };
 
@@ -257,6 +258,9 @@ impl BranchesPage {
                         this.open_form(Making::New, name, window, cx);
                     },
                 ));
+                let menu = menu.item(item("Why can't I push?", Octicon::ShieldLock, |this, name, window, cx| {
+                    branch_rules::open(this.account, &this.repo, &name, Why::Push(vec![]), window, cx)
+                }));
                 if !can_rename {
                     return menu;
                 }

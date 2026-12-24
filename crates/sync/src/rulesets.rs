@@ -64,6 +64,22 @@ pub fn protections(repo: &str) -> Want {
     }
 }
 
+const UPDATE_RULE: &str = "query($owner: String!, $name: String!, $ref: String!) { \
+    repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { refUpdateRule { \
+    pattern viewerCanPush allowsForcePushes allowsDeletions blocksCreations \
+    requiredApprovingReviewCount requiresCodeOwnerReviews requiresConversationResolution \
+    requiresLinearHistory requiresSignatures requiredStatusCheckContexts } } } }";
+
+/// What the older kind of protection asks of a branch, as everyone may see it.
+pub fn update_rule(repo: &str, branch: &str) -> Want {
+    let (owner, name) = repo.split_once('/').unwrap_or_default();
+    Want::Graph {
+        name: "ref-update-rule".into(),
+        query: UPDATE_RULE.into(),
+        variables: json!({ "owner": owner, "name": name, "ref": format!("refs/heads/{branch}") }).to_string(),
+    }
+}
+
 // ---- The rules ----
 
 /// What a bigger value, or a switch that is on, does to a rule.
@@ -398,6 +414,54 @@ pub fn rule_words(rule: &Value) -> (String, Vec<String>) {
     };
     let details = kind.fields.iter().filter_map(|field| field.words(&rule["parameters"][field.id]));
     (kind.says.into(), details.collect())
+}
+
+/// The older rules of a branch, in the words of the rulesets: the kind of rule, a sentence, its details.
+pub fn update_rule_words(rule: &Value) -> Vec<(&'static str, String, Vec<String>)> {
+    if !rule.is_object() {
+        return vec![];
+    }
+    let mut out = vec![];
+    let mut push = |id: &'static str, parameters: Value| {
+        let (says, details) = rule_words(&json!({ "type": id, "parameters": parameters }));
+        out.push((id, says, details));
+    };
+    let approvals = rule["requiredApprovingReviewCount"].as_u64();
+    let conversations = rule["requiresConversationResolution"].as_bool() == Some(true);
+    if approvals.is_some() {
+        let parameters = json!({
+            "required_approving_review_count": approvals,
+            "require_code_owner_review": rule["requiresCodeOwnerReviews"] == true,
+            "required_review_thread_resolution": conversations,
+        });
+        push("pull_request", parameters);
+    }
+    let checks: Vec<Value> = list(rule, "requiredStatusCheckContexts")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|context| json!({ "context": context }))
+        .collect();
+    if !checks.is_empty() {
+        push("required_status_checks", json!({ "required_status_checks": checks }));
+    }
+    let plain = [
+        ("requiresLinearHistory", true, "required_linear_history"),
+        ("requiresSignatures", true, "required_signatures"),
+        ("allowsForcePushes", false, "non_fast_forward"),
+        ("allowsDeletions", false, "deletion"),
+        ("blocksCreations", true, "creation"),
+    ];
+    for (field, when, id) in plain {
+        if rule[field] == when {
+            push(id, Value::Null);
+        }
+    }
+    if approvals.is_none() && conversations {
+        // By itself it doesn't ask for a pull request.
+        let says = "Conversations of a pull request have to be resolved before it's merged.";
+        out.push(("conversations", says.into(), vec![]));
+    }
+    out
 }
 
 // ---- What a change means ----
@@ -1020,6 +1084,75 @@ mod tests {
             new,
             json!({ "name": "a", "target": "branch", "enforcement": "disabled",
             "rules": [{ "type": "odd", "x": 1 }] })
+        );
+    }
+
+    #[test]
+    fn update_rule_reads_older_protections_in_ruleset_words() {
+        assert!(update_rule_words(&Value::Null).is_empty());
+
+        let only_force = json!({ "allowsForcePushes": false });
+        assert_eq!(
+            update_rule_words(&only_force),
+            vec![("non_fast_forward", "Force pushes are refused.".into(), vec![])]
+        );
+
+        let full = json!({
+            "pattern": "main",
+            "viewerCanPush": true,
+            "allowsForcePushes": false,
+            "allowsDeletions": false,
+            "blocksCreations": true,
+            "requiredApprovingReviewCount": 2,
+            "requiresCodeOwnerReviews": true,
+            "requiresConversationResolution": true,
+            "requiresLinearHistory": true,
+            "requiresSignatures": true,
+            "requiredStatusCheckContexts": ["ci/test", "lint"],
+        });
+        assert_eq!(
+            update_rule_words(&full),
+            vec![
+                (
+                    "pull_request",
+                    "Changes get in only through a pull request.".into(),
+                    vec![
+                        "Approvals needed: 2".into(),
+                        "Code owners have to approve".into(),
+                        "All conversations have to be resolved".into(),
+                    ],
+                ),
+                (
+                    "required_status_checks",
+                    "Commits get in only after their checks passed.".into(),
+                    vec!["Checks: ci/test, lint".into()],
+                ),
+                ("required_linear_history", "Merge commits are refused.".into(), vec![]),
+                ("required_signatures", "Every commit needs a verified signature.".into(), vec![]),
+                ("non_fast_forward", "Force pushes are refused.".into(), vec![]),
+                ("deletion", "Only people who may bypass can delete it.".into(), vec![]),
+                ("creation", "Only people who may bypass can create it.".into(), vec![]),
+            ]
+        );
+
+        let zero_approvals = json!({ "requiredApprovingReviewCount": 0 });
+        assert_eq!(
+            update_rule_words(&zero_approvals),
+            vec![(
+                "pull_request",
+                "Changes get in only through a pull request.".into(),
+                vec!["Approvals needed: 0".into()]
+            )]
+        );
+
+        let conv_only = json!({ "requiredApprovingReviewCount": null, "requiresConversationResolution": true });
+        assert_eq!(
+            update_rule_words(&conv_only),
+            vec![(
+                "conversations",
+                "Conversations of a pull request have to be resolved before it's merged.".into(),
+                vec![],
+            )]
         );
     }
 }
