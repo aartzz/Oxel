@@ -20,12 +20,12 @@ use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, ActivityPage, AgentsPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage, BlamePage,
     BranchesPage, CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
-    CompareRunsPage, DeletePage, DeploymentsPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage,
-    GistForm, GistPage, GistsPage, HomePage, How, ImportPage, InboxView, LocalPage, NewAutomationPage, NewIssuePage,
-    NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList,
-    ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged,
-    SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage,
-    ThreadPage, UploadPage, hub, new_gist_with, page_nav,
+    CompareRunsPage, DeletePage, DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage,
+    EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How, ImportPage, InboxView, LocalPage,
+    NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place,
+    ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage,
+    SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
+    SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -684,10 +684,8 @@ impl Workspace {
                 let (repo, category, query) = (repo.clone(), category.clone(), query.clone());
                 wrap(cx.new(|cx| DiscussionsPage::new(place.account, repo, category, query, window, cx)), cx)
             }
-            // Its page comes next.
-            Route::Discussion { repo, .. } => {
-                let (repo, query) = (repo.clone(), "is:open".into());
-                wrap(cx.new(|cx| DiscussionsPage::new(place.account, repo, String::new(), query, window, cx)), cx)
+            Route::Discussion { repo, number } => {
+                wrap(cx.new(|cx| DiscussionPage::new(place.account, repo.clone(), *number, cx)), cx)
             }
             Route::Stargazers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), false, cx)), cx),
             Route::Watchers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), true, cx)), cx),
