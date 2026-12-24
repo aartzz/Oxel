@@ -322,7 +322,8 @@ pub enum Route {
     Local {
         path: PathBuf,
     },
-    Settings,
+    /// Oxel's own settings. Those of a repository are `RepoSettings`.
+    Settings(AppSettings),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -486,6 +487,50 @@ impl SettingsTab {
             Self::Runners => "Runners",
             Self::Pages => "Pages",
             Self::Autolinks => "Autolinks",
+        }
+    }
+}
+
+/// The sections of Oxel's own settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum AppSettings {
+    #[default]
+    General,
+    Appearance,
+    Shortcuts,
+    Inbox,
+    Alerts,
+    PullRequests,
+    Git,
+    Access,
+    Advanced,
+}
+
+impl AppSettings {
+    /// In the order of the list beside them.
+    pub const ALL: [Self; 9] = [
+        Self::General,
+        Self::Appearance,
+        Self::Shortcuts,
+        Self::Inbox,
+        Self::Alerts,
+        Self::PullRequests,
+        Self::Git,
+        Self::Access,
+        Self::Advanced,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Shortcuts => "Shortcuts",
+            Self::Inbox => "Inbox",
+            Self::Alerts => "Alerts",
+            Self::PullRequests => "Pull requests",
+            Self::Git => "Git",
+            Self::Access => "GitHub access",
+            Self::Advanced => "Advanced",
         }
     }
 }
@@ -986,7 +1031,7 @@ impl Route {
             Self::EditGist { owner, id } => format!("{GIST}/{owner}/{id}/edit"),
             Self::Drafts => at.into(),
             Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
-            Self::Settings => format!("{at}/settings"),
+            Self::Settings(_) => format!("{at}/settings"),
         }
     }
 
@@ -1125,6 +1170,7 @@ impl Route {
                 Self::Project { owner, org, number, .. },
                 Self::Project { owner: other_owner, org: other_org, number: other_number, .. },
             ) => (owner, org, number) == (other_owner, other_org, other_number),
+            (Self::Settings(_), Self::Settings(_)) => true,
             _ => self == other,
         }
     }
@@ -1536,7 +1582,7 @@ impl Route {
             Self::Drafts => Octicon::Pencil,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
-            Self::Settings => Octicon::Gear,
+            Self::Settings(_) => Octicon::Gear,
         }
     }
 
@@ -1555,7 +1601,7 @@ impl Route {
             Self::Inbox => "Inbox".into(),
             Self::Pulls(query) => list("Pull requests", query),
             Self::Issues(query) => list("Issues", query),
-            Self::Settings => "Settings".into(),
+            Self::Settings(_) => "Settings".into(),
             Self::Pull { repo, number, .. } | Self::Issue { repo, number } => {
                 format!("{} #{number}", short_repo(repo))
             }

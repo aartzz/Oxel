@@ -173,9 +173,9 @@ mod tests {
         let new = |places: &[Place]| places.iter().cloned().map(Tab::new).collect::<Vec<_>>();
         let home = at(Route::Home);
 
-        let mut tabs = new(&[inbox(), repo("a/a"), at(Route::Settings)]);
+        let mut tabs = new(&[inbox(), repo("a/a"), at(Route::Settings(views::AppSettings::General))]);
         assert_eq!(replace(&mut tabs, 2, &inbox(), &home, true), 2, "the settings stay open");
-        assert_eq!(routes(&tabs), [home.clone(), repo("a/a"), at(Route::Settings)]);
+        assert_eq!(routes(&tabs), [home.clone(), repo("a/a"), at(Route::Settings(views::AppSettings::General))]);
 
         // A tab that shows it already becomes the first.
         let mut tabs = new(&[home.clone(), inbox(), repo("a/a")]);

@@ -56,7 +56,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Whether a change is sent again | `repeatable` of that enum, and `send_one` in `crates/sync/src/action.rs` |
 | How often a page looks for news | `crates/views/src/pace.rs` |
 | How often the inbox is polled | `crates/sync/src/inbox.rs` |
-| An option in the settings file | `crates/settings/src/lib.rs`, the page in `crates/views/src/settings_page.rs` |
+| An option in the settings file | `crates/settings/src/lib.rs`, its row in a section of `crates/views/src/settings_page/` |
 | Permissions that a sign-in asks for | `SCOPES` in `crates/github/src/auth.rs`, their words in `scopes.rs` |
 | The database | `crates/store/src/schema.rs`. Never edit a step that has shipped |
 | What a git command does | `crates/git/src/`, how it's started in `run.rs` |
@@ -167,7 +167,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Profiles, home | `profile.rs` | `profile.rs` | `profile.rs`, `profile/`, `home.rs` | `profile.rs` | |
 | New repositories, forks | `code.rs`, `models.rs` | `repos.rs` | `repos/` | `repos.rs` | `repos.rs` |
 | Writing text | | `completions.rs`, `replies.rs`, `tasks.rs`, `attachments.rs` | `editor.rs`, `editor/` | `completions.rs`, `rich.rs` | `completions.rs`, `replies.rs`, `tasks.rs`, `attachments.rs` |
-| The way through `gh` | | `gh.rs`, `live.rs` | `refused.rs`, `settings_page/gh.rs` | `walled.rs` | `gh.rs`, `live.rs` |
+| The way through `gh` | | `gh.rs`, `live.rs` | `refused.rs`, `settings_page/access.rs` | `walled.rs` | `gh.rs`, `live.rs` |
 
 GraphQL queries are `.graphql` files beside the module that asks, such as `crates/sync/src/pull.graphql`. Short ones are text in the Rust file.
 
@@ -226,6 +226,8 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
 - **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
   `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts.
 - **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push.
+- **`settings_page/`**: a file per section: `general.rs`, `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
+  `advanced.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
 
 ### `sync`

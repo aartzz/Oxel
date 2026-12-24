@@ -123,8 +123,13 @@ In `crates/settings/src/lib.rs`:
 3. Reading it, in `Settings::parse`. A wrong value becomes a `Problem` and keeps the default.
 4. A commented line in `TEMPLATE`.
 
-Then a test in `crates/settings/tests/settings.rs`, and the control in `crates/views/src/settings_page.rs`, which writes with
-`hub.set(&["section", "option"], value, cx)`. Read it from `hub(cx).read(cx).settings`. Something that lives longer than a page listens to `SettingsChanged`.
+Then a test in `crates/settings/tests/settings.rs`, and a row in the section of the settings where people would look for it, in
+`crates/views/src/settings_page/`. The rows are in `rows.rs`: `toggle_row`, `segmented` for a few choices, `stepper` for a number, `menu_row` for
+a long list, and `row` for any other control. They go into a `group` with a heading, and write with `set(&["table", "option"], value, cx)`. Read it from `hub(cx).read(cx).settings`. Something that lives longer than a page listens to `SettingsChanged`.
+
+**A new section** starts with an entry in `AppSettings`, in `crates/views/src/route.rs`: the variant, its place in `ALL` and its name. The compiler then
+asks for its icon and its view in `settings_page.rs`. The view is a module in `settings_page/` that draws `rows::page`: `alerts.rs` is the shortest example.
+`Route::Settings(section)` leads there from anywhere.
 
 ## A shortcut
 

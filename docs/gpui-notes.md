@@ -191,6 +191,9 @@ A long list only knows the heights it has drawn, so one `scroll` doesn't reach t
 A page that needs the hub can be tested in a window: `Hub::install` with a store in a temporary folder and an engine whose
 address leads nowhere. `editor/files.rs` does this, and pastes through `cx.write_to_clipboard` without touching the user's.
 
+Only a window in front hears that something lost the keyboard. The driver's window isn't, so a field that saves on `InputEvent::Blur` doesn't there.
+In a test, call `window.activate_window()` first.
+
 `Textarea::on_paste` sees everything that is pasted. `true` keeps the text field from pasting too.
 
 Two runs of `tools/shot.sh` at once replace each other's app. Build once, then start `target/debug/Oxel.app/Contents/MacOS/oxel`

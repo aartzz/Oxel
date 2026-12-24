@@ -93,7 +93,7 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ("Advisory database", Octicon::Megaphone, Pick::Go(Route::Advisories { query: String::new() })),
         ("Ask Copilot in the terminal", Octicon::Terminal, Pick::Run(Box::new(AskInTerminal))),
         ("Local repositories", Octicon::DeviceDesktop, Pick::Go(Route::Clones)),
-        ("Settings", Octicon::Gear, Pick::Go(Route::Settings)),
+        ("Settings", Octicon::Gear, Pick::Run(Box::new(OpenSettings))),
         ("Copy link to this page", Octicon::Link, Pick::Run(Box::new(CopyLink))),
         ("Open this page in the browser", Octicon::LinkExternal, Pick::Run(Box::new(OpenInBrowser))),
         ("Reopen closed tab", Octicon::History, Pick::Run(Box::new(ReopenTab))),

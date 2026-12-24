@@ -1,0 +1,172 @@
+//! What tabs start with, and newer versions of Oxel.
+
+use gpui_kit::{prelude::*, *};
+use settings::Start;
+use sync::Priority;
+use ui::{ActiveLook, Button, Octicon, color, octicon};
+
+use super::rows::{HasMenus, OpenMenu, group, menu_row, page, set, toggle_row};
+use crate::{
+    Route,
+    bits::hstack,
+    hub,
+    picker::{Picker, PickerEvent, PickerItem, PickerVisual},
+    updates::{HOME, VERSION},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tab {
+    First,
+    New,
+}
+
+pub struct General {
+    menu: OpenMenu<Tab>,
+    focus: FocusHandle,
+}
+
+/// What a tab can start with, in words.
+fn place(start: &Start) -> (Octicon, SharedString) {
+    match start {
+        Start::Inbox => (Octicon::Inbox, "Inbox".into()),
+        Start::Home => (Octicon::Home, "Home".into()),
+        Start::PullRequests => (Octicon::GitPullRequest, "Pull requests".into()),
+        Start::Issues => (Octicon::IssueOpened, "Issues".into()),
+        Start::Profile => (Octicon::Person, "Your profile".into()),
+        Start::Repository(name) => (Octicon::Repo, name.clone().into()),
+    }
+}
+
+/// The places that are always there, then the chosen repository and the others, each of them once.
+fn starts(chosen: &Start, repos: impl Iterator<Item = String>) -> Vec<PickerItem> {
+    let mut starts = Start::PLACES.to_vec();
+    for start in std::iter::once(chosen.clone()).chain(repos.map(Start::Repository)) {
+        if !starts.iter().any(|s| s.id().eq_ignore_ascii_case(start.id())) {
+            starts.push(start);
+        }
+    }
+    let item = |start: Start| {
+        let (icon, title) = place(&start);
+        PickerItem { id: start.id().into(), title: title.into(), detail: None, visual: PickerVisual::Icon(icon) }
+    };
+    starts.into_iter().map(item).collect()
+}
+
+impl General {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        // The repositories to choose from, for when a menu opens.
+        let hub = hub(cx).read(cx);
+        if let Some(account) = hub.main_account() {
+            hub.engine.want(account.id, sync::profile::my_repos(), Priority::Now, 3600);
+        }
+        Self { menu: OpenMenu::none(), focus: cx.focus_handle() }
+    }
+
+    fn tab_row(&self, tab: Tab, chosen: &Start, cx: &mut Context<Self>) -> Div {
+        let (title, help) = match tab {
+            Tab::First => ("First tab", "It is always there and doesn't close."),
+            Tab::New => ("New tab", "What a new tab shows."),
+        };
+        let (icon, name) = place(chosen);
+        let button = Button::new(title)
+            .accessibility_label(format!("{title}: {name}"))
+            .child(octicon(icon, cx.palette().fg_muted))
+            .child(div().max_w(px(280.)).truncate().child(name));
+        menu_row(&self.menu, tab, title, help, button, cx)
+    }
+
+    fn updates(&self, check: bool, cx: &mut Context<Self>) -> Div {
+        let newer = hub(cx).read(cx).update();
+        let version = match &newer {
+            Some(new) => format!("This is Oxel {VERSION}. Version {new} is out."),
+            None => format!("This is Oxel {VERSION}."),
+        };
+        let releases = Button::new("releases").small().label("See releases").on_click(cx.listener(|_, _, _, cx| {
+            hub(cx).clone().update(cx, |hub, cx| {
+                if let Some(account) = hub.main_account().map(|a| a.id) {
+                    hub.open(account, Route::Releases(HOME.into()), false, cx);
+                }
+            });
+        }));
+        group("Updates", cx)
+            .child(toggle_row(
+                "Check for updates",
+                "Look on GitHub once a day for a newer version.",
+                &["updates", "check"],
+                check,
+                false,
+                cx,
+            ))
+            .child(
+                hstack(12.)
+                    .child(div().flex_1().text_color(color(cx.palette().fg_muted)).child(version))
+                    .when(newer.is_some(), |d| d.child(releases)),
+            )
+    }
+}
+
+impl HasMenus for General {
+    type Setting = Tab;
+
+    fn menu(&mut self) -> &mut OpenMenu<Tab> {
+        &mut self.menu
+    }
+
+    fn open_menu(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = hub(cx).read(cx);
+        let tabs = hub.settings.tabs.clone();
+        let (key, chosen, title) = match tab {
+            Tab::First => ("first", tabs.first, "First tab"),
+            Tab::New => ("new", tabs.new, "New tab"),
+        };
+        let account = hub.main_account().map_or(0, |a| a.id);
+        let own = hub.my_repos(account).unwrap_or_default();
+        // Those the user has, then those they have been to.
+        let known = hub.store.known_repos(account).unwrap_or_default();
+        let items = starts(&chosen, own.iter().map(|repo| repo.full_name.clone()).chain(known));
+        let selected = vec![chosen.id().to_string()];
+        let before = selected.clone();
+        let menu = cx.new(|cx| Picker::new(title, "Find a place", false, items, selected, window, cx));
+        cx.subscribe_in(&menu, window, move |this, _, event: &PickerEvent, window, cx| {
+            this.menu.close();
+            this.focus.focus(window, cx);
+            cx.notify();
+            if let PickerEvent::Close(chosen) = event
+                && *chosen != before
+                && let Some(id) = chosen.first()
+            {
+                set(&["tabs", key], id.as_str(), cx);
+            }
+        })
+        .detach();
+        self.menu.show(tab, menu.into());
+        cx.notify();
+    }
+}
+
+impl Render for General {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = hub(cx).read(cx).settings.clone();
+        let tabs = [self.tab_row(Tab::First, &s.tabs.first, cx), self.tab_row(Tab::New, &s.tabs.new, cx)];
+        let groups = [group("Tabs", cx).children(tabs), self.updates(s.updates.check, cx)];
+        page("general-settings", groups, cx).track_focus(&self.focus)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn a_repository_is_offered_once() {
+        let repos = ["acme/rocket", "Acme/Rocket", "acme/moon"].map(String::from);
+        let chosen = Start::Repository("rust-lang/rust".into());
+        let ids: Vec<_> = starts(&chosen, repos.into_iter()).into_iter().map(|item| item.id).collect();
+        let places = ["inbox", "home", "pull_requests", "issues", "profile"];
+        assert_eq!(ids[..5], places);
+        assert_eq!(ids[5..], ["rust-lang/rust", "acme/rocket", "acme/moon"]);
+        assert_eq!(starts(&Start::Home, std::iter::empty()).len(), 5);
+    }
+}

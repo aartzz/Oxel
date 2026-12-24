@@ -1,11 +1,11 @@
-//! A small piece of Oxel that always stands on the settings page and shows every choice about the
+//! A small piece of Oxel that always stands in the section Appearance and shows every choice about the
 //! look: also a theme or an accent that is only pointed at, before it is chosen.
 
 use gpui_kit::{prelude::*, *};
 use settings::{Density, Mode, Settings};
 use ui::{Accent, ActiveLook, Octicon, Palette, color, emblem_on, octicon, theme};
 
-use super::SettingsPage;
+use super::appearance::Appearance;
 use crate::{
     bits::{hstack, vstack},
     hub,
@@ -48,7 +48,7 @@ impl Trying {
         }
     }
 
-    pub fn point_accent(&mut self, accent: Accent, over: bool, cx: &mut Context<SettingsPage>) {
+    pub fn point_accent(&mut self, accent: Accent, over: bool, cx: &mut Context<Appearance>) {
         // The next circle may say that it is under the pointer before this one says that it isn't.
         if over {
             self.accent = Some(accent);
@@ -70,7 +70,7 @@ impl Trying {
     }
 }
 
-impl SettingsPage {
+impl Appearance {
     pub(super) fn preview(&self, settings: &Settings, shape: Shape, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let shown = self.trying.palette(&settings.theme, cx);

@@ -1,0 +1,201 @@
+//! Clones on this Mac: where they are, what opens their files, and how they are pulled.
+
+use gpui_kit::{prelude::*, *};
+use settings::PullMode;
+use ui::{ActiveLook, Button, Input, InputEvent, InputState, Octicon, color};
+
+use super::rows::{group, label, page, row, segmented, set};
+use crate::{
+    SettingsChanged,
+    bits::{hstack, icon_button, vstack},
+    hub,
+    local::util::EDITOR_PRESETS,
+};
+
+const PULLS: &[(&str, &str, PullMode)] = &[
+    ("Merge", "merge", PullMode::Merge),
+    ("Rebase", "rebase", PullMode::Rebase),
+    ("Fast-forward", "ff", PullMode::Ff),
+];
+
+pub struct Git {
+    editor_input: Entity<InputState>,
+}
+
+impl Git {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor = hub(cx).read(cx).settings.git.editor.clone();
+        let editor_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Default app (or e.g. zed {file}:{line})").default_value(editor)
+        });
+        cx.subscribe_in(&editor_input, window, |_, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                let editor = input.read(cx).value().trim().to_string();
+                if editor != hub(cx).read(cx).settings.git.editor {
+                    set(&["git", "editor"], editor, cx);
+                }
+            }
+        })
+        .detach();
+        cx.subscribe_in(&hub(cx).clone(), window, |this, _, _: &SettingsChanged, window, cx| {
+            let editor = hub(cx).read(cx).settings.git.editor.clone();
+            if this.editor_input.read(cx).value().as_ref() != editor.as_str() {
+                this.editor_input.update(cx, |input, cx| input.set_value(editor, window, cx));
+            }
+        })
+        .detach();
+        Self { editor_input }
+    }
+
+    fn add_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Choose folder with git clones".into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            cx.update(|cx| {
+                let mut folders = hub(cx).read(cx).settings.git.folders.clone();
+                let mut changed = false;
+                for path in paths {
+                    let s = path.display().to_string();
+                    if !folders.contains(&s) {
+                        folders.push(s);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let val = settings::Value::from_iter(folders.iter().map(String::as_str));
+                    set(&["git", "folders"], val, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn folders(&self, folders: &[String], cx: &mut Context<Self>) -> Div {
+        let p = cx.palette();
+        let rows = folders.iter().enumerate().map(|(i, folder)| {
+            let folders_after = folders.to_vec();
+            hstack(8.)
+                .py(px(6.))
+                .border_b_1()
+                .border_color(color(p.border_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(cx.look().code_font.clone())
+                        .text_size(px(12.))
+                        .child(folder.clone()),
+                )
+                .child(icon_button(("remove-git-folder", i), Octicon::Trash, "Remove folder", p).on_click(
+                    move |_, _, cx| {
+                        let mut next = folders_after.clone();
+                        if i < next.len() {
+                            next.remove(i);
+                            let val = settings::Value::from_iter(next.iter().map(String::as_str));
+                            set(&["git", "folders"], val, cx);
+                        }
+                    },
+                ))
+        });
+        let rows: Vec<_> = rows.collect();
+        let add = Button::new("add-git-folder")
+            .small()
+            .icon(Octicon::Plus)
+            .label("Add folder…")
+            .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx)));
+        vstack(8.)
+            .child(row(
+                "Clone folders",
+                "Folders scanned for local repositories. Leave empty to check common code folders.",
+                false,
+                add,
+                cx,
+            ))
+            .when(!rows.is_empty(), |d| d.child(vstack(0.).children(rows)))
+    }
+
+    fn editor(&self, editor: &str, cx: &App) -> Div {
+        let p = cx.palette();
+        let presets = EDITOR_PRESETS.iter().enumerate().map(|(i, &(name, cmd))| {
+            let active = editor.trim() == cmd;
+            div()
+                .id(("editor-preset", i))
+                .role(Role::Button)
+                .aria_label(name)
+                .aria_selected(active)
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(if active { p.border_accent_emphasis } else { p.border_default }))
+                .bg(color(if active { p.bg_accent_muted } else { p.bg_default }))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                .on_click(move |_, _, cx| set(&["git", "editor"], cmd, cx))
+                .child(name)
+        });
+        vstack(8.)
+            .child(label(
+                "Editor",
+                "Command used to open files ({file} and {line} are replaced). Leave empty for the default app.",
+                false,
+                cx,
+            ))
+            .child(div().flex().flex_wrap().gap(px(6.)).children(presets))
+            .child(Input::new(&self.editor_input))
+    }
+}
+
+impl Render for Git {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = hub(cx).read(cx).settings.git.clone();
+        let git = group("Git", cx).child(self.folders(&s.folders, cx)).child(self.editor(&s.editor, cx)).child(row(
+            "Pull strategy",
+            "How Pull updates your current branch.",
+            false,
+            segmented(&["git", "pull"], s.pull, PULLS, cx),
+            cx,
+        ));
+        page("git-settings", [git], cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::{Page, Route, route::AppSettings, settings_page::SettingsPage};
+
+    #[gpui_kit::test]
+    fn what_was_typed_is_saved_when_another_section_opens(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        let page = cx.add_window(|window, cx| SettingsPage::new(AppSettings::Git, window, cx));
+        let focus = |page: &mut SettingsPage, window: &mut Window, cx: &mut Context<SettingsPage>| {
+            let git = page.made[0].1.clone().downcast::<Git>().unwrap();
+            let input = git.read(cx).editor_input.clone();
+            // Only a window in front says that something lost the keyboard.
+            window.activate_window();
+            input.update(cx, |input, cx| input.focus(window, cx));
+        };
+        page.update(cx, focus).unwrap();
+        cx.run_until_parked();
+        cx.simulate_input(page.into(), "zed");
+        let editor = |cx: &TestAppContext| cx.read(|cx| hub(cx).read(cx).settings.git.editor.clone());
+        assert_eq!(editor(cx), "", "still typing");
+
+        let to = Route::Settings(AppSettings::Alerts);
+        assert!(page.update(cx, |page, window, cx| page.go(&to, window, cx)).unwrap());
+        cx.run_until_parked();
+        assert_eq!(editor(cx), "zed");
+        assert_eq!(page.update(cx, |page, _, _| page.route()).unwrap(), Some(to));
+    }
+}

@@ -19,12 +19,12 @@ use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
     ActionsPage, ActivityPage, AdvisoryDatabasePage, AdvisoryFormPage, AdvisoryPage, AgentsPage, AlertPage, AnyPage,
-    ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, ClonesPage, CodePage,
-    CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage, DeploymentsPage, DiscussionPage,
-    DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How,
-    ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, MyAlertsPage, NewAutomationPage,
-    NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place,
-    ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved,
+    AppSettings, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, ClonesPage,
+    CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage, DeploymentsPage,
+    DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage,
+    HomePage, How, ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, MyAlertsPage,
+    NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage,
+    Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved,
     RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SettingsChanged, SettingsPage,
     SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage,
     WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
@@ -79,9 +79,7 @@ pub fn handle_actions(cx: &mut App) {
     // The menus still work with the window closed. With a window, these never get here.
     // Straight to the workspace: an action the window doesn't handle would come back here.
     cx.on_action(|_: &GoToInbox, cx| in_workspace(cx, |this, window, cx| this.go(Route::Inbox, false, window, cx)));
-    cx.on_action(|_: &OpenSettings, cx| {
-        in_workspace(cx, |this, window, cx| this.go(Route::Settings, false, window, cx))
-    });
+    cx.on_action(|_: &OpenSettings, cx| in_workspace(cx, |this, window, cx| this.open_settings(window, cx)));
     cx.on_action(|_: &NewTab, cx| in_workspace(cx, |this, window, cx| this.new_tab(window, cx)));
     cx.on_action(|_: &TogglePalette, cx| in_workspace(cx, |this, window, cx| this.toggle_palette(window, cx)));
     // A dialog is drawn outside of the workspace, so a button in one ends up here.
@@ -200,7 +198,11 @@ struct Saved {
 
 /// Another version may have saved a page this one doesn't know. That costs one tab, not all.
 fn readable<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Place>, D::Error> {
-    let places = Vec::<serde_json::Value>::deserialize(from)?;
+    let mut places = Vec::<serde_json::Value>::deserialize(from)?;
+    // Before the settings had sections.
+    for place in places.iter_mut().filter(|place| place["route"] == "Settings") {
+        place["route"] = serde_json::json!({ "Settings": AppSettings::default() });
+    }
     Ok(places.into_iter().filter_map(|place| serde_json::from_value(place).ok()).collect())
 }
 
@@ -416,6 +418,14 @@ impl Workspace {
         self.open(Place { account, route }, how, window, cx);
     }
 
+    /// The settings as they were left, if they are open.
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tabs.iter().position(|t| matches!(t.place.route, Route::Settings(_))) {
+            Some(index) => self.show(index, window, cx),
+            None => self.go(Route::Settings(AppSettings::default()), false, window, cx),
+        }
+    }
+
     /// Whether a saved page is part of what the header shows.
     fn shows(&self, account: u64, key: &str) -> bool {
         let place = &self.tabs[self.active].place;
@@ -543,7 +553,7 @@ impl Workspace {
             Route::Profile { login, tab } => {
                 wrap(cx.new(|cx| ProfilePage::new(place.account, login.clone(), *tab, window, cx)), cx)
             }
-            Route::Settings => wrap(cx.new(|cx| SettingsPage::new(window, cx)), cx),
+            Route::Settings(section) => wrap(cx.new(|cx| SettingsPage::new(*section, window, cx)), cx),
             Route::Pull { repo, number, tab } => {
                 wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, Some(*tab), window, cx)), cx)
             }
@@ -764,8 +774,9 @@ impl Workspace {
         for tab in &mut self.tabs {
             if let Some(route) = tab.page.as_ref().and_then(|p| p.route(cx)).filter(|r| *r != tab.place.route) {
                 let old = std::mem::replace(&mut tab.place.route, route);
-                // A branch name with slashes is worked out later, at the same address.
-                if old.url() != tab.place.route.url() {
+                // A branch name with slashes is worked out later, at the same address. The sections of
+                // the settings have no addresses of their own.
+                if old.url() != tab.place.route.url() || matches!(old, Route::Settings(_)) {
                     let place = Place { account: tab.place.account, route: old };
                     tab.remember(Visit { place, page: None });
                 }
@@ -947,7 +958,17 @@ impl Workspace {
             }
             How::Tab => {
                 let same = |t: &Tab| t.place.account == place.account && t.place.route.same_page(&place.route);
-                let open = self.tabs.iter().position(same);
+                // The one in front, if there are several.
+                let open =
+                    Some(self.active).filter(|i| same(&self.tabs[*i])).or_else(|| self.tabs.iter().position(same));
+                // The settings go from section to section in their tab.
+                if let (Some(index), Route::Settings(_)) = (open, &place.route) {
+                    let tab = &mut self.tabs[index];
+                    match &tab.page {
+                        Some(page) => _ = page.go(&place.route, window, cx),
+                        None => tab.place.route = place.route.clone(),
+                    }
+                }
                 let index = open.unwrap_or_else(|| {
                     // Next to where it came from, like a browser.
                     self.insert(self.active + 1, place);
@@ -1029,7 +1050,7 @@ impl Workspace {
 
 /// Pages that aren't places on github.com. They keep to their own tab.
 fn has_own_tab(route: &Route) -> bool {
-    matches!(route, Route::Inbox | Route::Settings | Route::Clones | Route::Local { .. } | Route::Drafts)
+    matches!(route, Route::Inbox | Route::Settings(_) | Route::Clones | Route::Local { .. } | Route::Drafts)
 }
 
 /// Which tab a number key stands for.
@@ -1133,7 +1154,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.go(Route::Inbox, false, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, false, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &AddAccount, window, cx| {
                 this.start_sign_in(Permissions::default(), window, cx);
             }))
@@ -1202,8 +1223,8 @@ mod tests {
         assert_eq!(how_to_get(How::Background, None, &repo, &pull), How::Background);
         // The inbox stays open behind what is opened from it.
         assert_eq!(how_to_get(How::Here, None, &Route::Inbox, &pull), How::Tab);
-        assert_eq!(how_to_get(How::Here, None, &pull, &Route::Settings), How::Tab);
-        assert_eq!(how_to_get(How::Here, None, &Route::Home, &Route::Settings), How::Here);
+        assert_eq!(how_to_get(How::Here, None, &pull, &Route::Settings(AppSettings::General)), How::Tab);
+        assert_eq!(how_to_get(How::Here, None, &Route::Home, &Route::Settings(AppSettings::General)), How::Here);
     }
 
     #[test]
@@ -1211,7 +1232,10 @@ mod tests {
         let (rocket, moon) = (Route::Repo("acme/rocket".into()), Route::Repo("acme/moon".into()));
         let pull = Route::pull("acme/rocket", 1);
         assert_eq!(how_to_get(How::Here, Some(&Route::Home), &Route::Home, &rocket), How::Tab);
-        assert_eq!(how_to_get(How::Here, Some(&Route::Home), &Route::Home, &Route::Settings), How::Tab);
+        assert_eq!(
+            how_to_get(How::Here, Some(&Route::Home), &Route::Home, &Route::Settings(AppSettings::General)),
+            How::Tab
+        );
         assert_eq!(how_to_get(How::Here, Some(&rocket), &rocket, &pull), How::Here);
         assert_eq!(how_to_get(How::Replace, Some(&rocket), &pull, &rocket), How::Replace);
         assert_eq!(how_to_get(How::Here, Some(&rocket), &pull, &moon), How::Tab);
@@ -1223,11 +1247,13 @@ mod tests {
         let saved = r#"{"places": [
             {"account": 1, "route": {"Repo": "acme/rocket"}},
             {"account": 1, "route": {"Hologram": "acme/rocket"}},
-            {"account": 1, "route": "Clones"}
+            {"account": 1, "route": "Clones"},
+            {"account": 0, "route": "Settings"}
         ], "active": 2}"#;
         let saved: Saved = serde_json::from_str(saved).unwrap();
         let routes: Vec<_> = saved.places.into_iter().map(|p| p.route).collect();
-        assert_eq!(routes, [Route::Repo("acme/rocket".into()), Route::Clones]);
+        let settings = Route::Settings(AppSettings::General);
+        assert_eq!(routes, [Route::Repo("acme/rocket".into()), Route::Clones, settings]);
     }
 
     /// A window with these tabs after the first one, which is `acme/rocket` by the settings.
@@ -1275,6 +1301,39 @@ mod tests {
         assert!(first.contains("moon/ship"), "{first}");
         let closed = window.update(cx, |this, _, _| this.closed[0].route.clone()).unwrap();
         assert_eq!(closed, Route::pull("moon/ship", 9));
+    }
+
+    #[gpui_kit::test]
+    fn the_settings_go_from_section_to_section_in_their_tab(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Route::Settings;
+        let window = with_tabs(cx, dir.path(), &[settings(AppSettings::Git), Route::pull("acme/rocket", 7)]);
+        let mut then = |change: &dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
+            window.update(cx, |this, window, cx| change(this, window, cx)).unwrap();
+            cx.run_until_parked();
+            let seen = |this: &mut Workspace, _: &mut Window, _: &mut Context<Workspace>| {
+                (this.active, this.tabs[1..].iter().map(|tab| tab.place.route.clone()).collect::<Vec<_>>())
+            };
+            window.update(cx, seen).unwrap()
+        };
+        let pull = Route::pull("acme/rocket", 7);
+        let open = |section| {
+            move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                this.open(Place { account: 1, route: settings(section) }, How::Here, window, cx)
+            }
+        };
+        let at = |section| (1, vec![settings(section), pull.clone()]);
+
+        assert_eq!(then(&open(AppSettings::Alerts)), at(AppSettings::Alerts));
+        assert_eq!(then(&open(AppSettings::Inbox)), at(AppSettings::Inbox));
+        assert_eq!(then(&|this, window, cx| this.step(false, window, cx)), at(AppSettings::Alerts));
+        assert_eq!(then(&|this, window, cx| this.step(false, window, cx)), at(AppSettings::Git));
+        assert_eq!(then(&|this, window, cx| this.step(true, window, cx)), at(AppSettings::Alerts));
+        // From another tab, to one section or to where they were left.
+        assert_eq!(then(&|this, window, cx| this.show(2, window, cx)).0, 2);
+        assert_eq!(then(&open(AppSettings::General)), at(AppSettings::General));
+        assert_eq!(then(&|this, window, cx| this.show(2, window, cx)).0, 2);
+        assert_eq!(then(&|this, window, cx| this.open_settings(window, cx)), at(AppSettings::General));
     }
 
     #[gpui_kit::test]

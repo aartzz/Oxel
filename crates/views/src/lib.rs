@@ -76,7 +76,8 @@ pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
 pub use route::{
-    GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section, SecurityTab, SettingsTab,
+    AppSettings, GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section, SecurityTab,
+    SettingsTab,
 };
 pub use wiki::{WikiEditPage, WikiHistoryPage, WikiPage};
 
