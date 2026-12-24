@@ -947,7 +947,8 @@ impl CodePage {
         let upload = self.upload_route();
         let delete = (!folder.is_empty()).then_some(Route::DeleteFile { repo, rev, path: folder });
         let add = Button::new("add-file").icon(Octicon::Plus).dropdown_caret(true).tooltip("Add file");
-        add.accessibility_label("Add file").dropdown_menu(move |menu, _, _| {
+        // Without words it would be a square, and cut the caret off.
+        add.accessibility_label("Add file").w(px(48.)).flex_none().dropdown_menu(move |menu, _, _| {
             let to = |route: Route| {
                 move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
                     let (route, background) = (route.clone(), e.modifiers().platform);
