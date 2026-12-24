@@ -1,6 +1,7 @@
 //! People and organizations: who they are, what they pinned, and what they did.
 
 mod calendar;
+pub mod graph;
 mod lists;
 
 use std::{collections::HashSet, rc::Rc};

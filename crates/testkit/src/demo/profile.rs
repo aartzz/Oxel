@@ -86,6 +86,8 @@ fn day(login: &str, back: u64) -> (u64, &'static str) {
     let count = match () {
         () if !busy && noise < 13 => 0,
         () if noise < 5 => 0,
+        // Now and then a lot, for the styles that go by the count.
+        () if noise > 13 => (noise - 4) * ((seed >> 13) % 3 + 1),
         () => noise - 4,
     };
     let level = match count {

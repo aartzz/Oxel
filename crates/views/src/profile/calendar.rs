@@ -1,12 +1,15 @@
-//! The green squares: one for every day of a year, stronger where more happened.
+//! The squares: one for every day of a year, stronger where more happened. How they look is up to
+//! the style from the settings, see `graph.rs`.
 
 use std::{cell::Cell, rc::Rc};
 
-use github::profile::{Calendar, Day};
+use github::profile::Calendar;
 use gpui_kit::{prelude::*, *};
-use ui::{ActiveLook, Octicon, Palette, color, octicon, time};
+use settings::Graph;
+use ui::{ActiveLook, Tooltip, color, time};
 
-use crate::bits::hstack;
+use super::graph::{self, GraphStyle, Squares, square};
+use crate::{bits::hstack, hub};
 
 /// Room for "Mon", "Wed" and "Fri".
 const DAYS_WIDTH: f32 = 32.;
@@ -23,17 +26,9 @@ pub struct CalendarView {
     drawn: Rc<Cell<Bounds<Pixels>>>,
     /// Week and weekday under the pointer.
     over: Option<(usize, usize)>,
-}
-
-/// Five colors, from nothing to a lot. Green as on github.com, or in the user's accent.
-fn levels(p: &Palette) -> [u32; 5] {
-    [
-        p.contribution_default_bg_0,
-        p.contribution_default_bg_1,
-        p.contribution_default_bg_2,
-        p.contribution_default_bg_3,
-        p.contribution_default_bg_4,
-    ]
+    scroll: ScrollHandle,
+    /// The style and the year that were scrolled to the end.
+    placed: Option<(Graph, Option<i32>)>,
 }
 
 /// `12,345`
@@ -47,15 +42,6 @@ pub fn grouped(n: u64) -> String {
         out.push(digit);
     }
     out
-}
-
-fn says(day: &Day) -> String {
-    let date = time::long_day(&day.date);
-    match day.contribution_count {
-        0 => format!("No contributions on {date}."),
-        1 => format!("1 contribution on {date}."),
-        n => format!("{} contributions on {date}.", grouped(n)),
-    }
 }
 
 /// Which weeks get the name of a month above them. The first one is left out when the next
@@ -87,24 +73,29 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// The distance between two squares, and the first week there is room for.
-    fn fit(&self, weeks: usize) -> (f32, usize) {
-        let room = self.width - 2. * PAD - DAYS_WIDTH - 2.;
-        let step = (room / weeks.max(1) as f32).floor().clamp(10., 15.);
-        let shown = ((room / step) as usize).min(weeks);
-        (step, weeks - shown)
+    /// The side of a square, and the first week there is room for.
+    fn fit(&self, style: &GraphStyle, weeks: usize) -> (f32, usize) {
+        let room = self.room();
+        let step = (room / weeks.max(1) as f32).floor().clamp(style.smallest + style.gap, style.largest + style.gap);
+        let shown = if style.scrolls { weeks } else { ((room / step) as usize).min(weeks) };
+        (step - style.gap, weeks - shown)
+    }
+
+    fn room(&self) -> f32 {
+        self.width - 2. * PAD - DAYS_WIDTH - 2.
     }
 }
 
 impl Render for CalendarView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
-        let shades = levels(&p);
+        let style = graph::style(hub(cx).read(cx).settings.theme.graph);
+        let shades = (style.shades)(&p, cx.look().accent);
         let empty = Calendar::default();
         let calendar = self.days.as_ref().unwrap_or(&empty);
-        let (step, first) = self.fit(calendar.weeks.len().max(53));
+        let (size, first) = self.fit(style, calendar.weeks.len().max(53));
         let first = first.min(calendar.weeks.len());
-        let size = step - 3.;
+        let step = size + style.gap;
         let weeks = &calendar.weeks[first..];
         let total = calendar.total_contributions;
         let when = self.year.map_or("the last year".to_string(), |y| y.to_string());
@@ -123,36 +114,42 @@ impl Render for CalendarView {
         let cells: Vec<_> = weeks
             .iter()
             .enumerate()
-            .flat_map(|(w, week)| week.contribution_days.iter().map(move |d| (w, d.weekday as usize, d.level())))
+            .flat_map(|(w, week)| {
+                week.contribution_days
+                    .iter()
+                    .map(move |d| (w, d.weekday as usize, (style.level)(d.contribution_count, d.level())))
+            })
             .collect();
-        let line = color(if p.dark { 0xffff_ff0d } else { 0x1f23_280d });
-        let over = self.over;
-        let ring = color(p.fg_muted);
+        // The newest weeks first, as those are left without scrolling too.
+        let wide = weeks.len() as f32 * step;
+        // Only whole weeks, so none is cut in half at the edge.
+        let shown = wide.min((self.room() / step).floor() * step);
+        let place = (style.id, self.year);
+        if self.days.is_some() && self.placed != Some(place) {
+            self.placed = Some(place);
+            self.scroll.set_offset(point(px(shown - wide), px(0.)));
+        }
+        let scrolled = if style.scrolls { f32::from(self.scroll.offset().x) } else { 0. };
+        let painted = Squares { style, shades, size, over: self.over, ring: color(p.fg_muted), dark: p.dark };
         let drawn = self.drawn.clone();
         let squares = canvas(
             move |bounds, _, _| drawn.set(bounds),
-            move |bounds, (), window, _| {
-                for (week, day, level) in cells {
-                    let at = bounds.origin + point(px(week as f32 * step), px(day as f32 * step));
-                    let cell = Bounds::new(at, gpui_kit::size(px(size), px(size)));
-                    let edge = if over == Some((week, day)) { ring } else { line };
-                    window.paint_quad(quad(cell, px(2.), color(shades[level]), px(1.), edge, BorderStyle::Solid));
-                }
-            },
+            move |bounds, (), window, _| painted.paint(bounds.origin, &cells, window),
         )
         .size_full();
 
         let tip = self.over.and_then(|(week, day)| {
             let found = weeks.get(week)?.contribution_days.iter().find(|d| d.weekday as usize == day)?;
-            let middle = week as f32 * step + size / 2.;
+            let middle = week as f32 * step + size / 2. + scrolled;
             // Kept inside the box at both ends.
-            let room = weeks.len() as f32 * step;
-            let left = (middle - 130.).clamp(-DAYS_WIDTH, (room - 260.).max(-DAYS_WIDTH));
+            let left = (middle - 130.).clamp(-DAYS_WIDTH, (shown - 260.).max(-DAYS_WIDTH));
+            let (what, when) = (style.says)(found);
+            let lines = if when.is_some() { 2. } else { 1. };
             Some(
                 div()
                     .absolute()
                     .left(px(left))
-                    .top(px(day as f32 * step - 34.))
+                    .top(px(day as f32 * step - 16. - 18. * lines))
                     .w(px(260.))
                     .flex()
                     .justify_center()
@@ -165,20 +162,29 @@ impl Render for CalendarView {
                             .text_color(color(p.fg_on_emphasis))
                             .text_size(px(12.))
                             .line_height(px(18.))
-                            .child(says(found)),
+                            .child(what)
+                            .children(when.map(|when| div().opacity(0.75).child(when))),
                     ),
             )
         });
 
-        let legend = shades
-            .map(|shade| div().size(px(size.min(11.))).rounded(px(2.)).border_1().border_color(line).bg(color(shade)));
+        let legend = shades.into_iter().enumerate().map(|(level, shade)| {
+            let one = square(style, shade, size.min(11.), p.dark).id(("level", level));
+            match style.ranges {
+                Some(ranges) => one
+                    .role(Role::Image)
+                    .aria_label(ranges[level])
+                    .tooltip(move |window, cx| Tooltip::new(ranges[level]).build(window, cx)),
+                None => one,
+            }
+        });
         let grid = div()
             .id("contributions")
             .role(Role::Image)
             .aria_label(heading.clone())
             .relative()
             .h(px(7. * step))
-            .w(px(weeks.len() as f32 * step))
+            .w(px(wide))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 let at = e.position - this.drawn.get().origin;
                 let index = |v: Pixels| (f32::from(v) / step).floor().max(0.) as usize;
@@ -195,8 +201,26 @@ impl Render for CalendarView {
                     cx.notify();
                 }
             }))
-            .child(squares)
-            .children(tip);
+            .child(squares);
+        let weeks = div().w(px(wide)).child(div().relative().h(px(20.)).children(names)).child(grid);
+        let weeks = match style.scrolls {
+            // A wheel that turns down is meant for the page.
+            true => div()
+                .id("weeks")
+                .w(px(shown))
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(&self.scroll)
+                // Another day is under the pointer then.
+                .on_scroll(cx.listener(|this, _, _, cx| {
+                    if this.over.take().is_some() {
+                        cx.notify();
+                    }
+                }))
+                .child(weeks)
+                .into_any_element(),
+            false => weeks.into_any_element(),
+        };
         div().flex().flex_col().gap(px(8.)).child(div().text_size(px(16.)).child(heading)).child(
             div()
                 .w_full()
@@ -204,21 +228,30 @@ impl Render for CalendarView {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(color(p.border_default))
-                .child(div().relative().h(px(20.)).ml(px(DAYS_WIDTH)).children(names))
                 .child(
                     div()
                         .flex()
-                        .child(div().relative().w(px(DAYS_WIDTH)).h(px(7. * step)).flex_none().children(weekdays))
-                        .child(grid),
+                        .child(
+                            div()
+                                .relative()
+                                .mt(px(20.))
+                                .w(px(DAYS_WIDTH))
+                                .h(px(7. * step))
+                                .flex_none()
+                                .children(weekdays),
+                        )
+                        .child(
+                            div().relative().child(weeks).child(div().absolute().top(px(20.)).left_0().children(tip)),
+                        ),
                 )
                 .child(
                     hstack(4.)
                         .pt(px(8.))
-                        .justify_end()
+                        .when(!style.legend_left, |d| d.justify_end())
                         .text_size(px(12.))
                         .text_color(color(p.fg_muted))
                         .when(self.days.is_none(), |d| {
-                            d.child(octicon(Octicon::Clock, p.fg_muted)).child("Loading…").child(div().flex_1())
+                            d.children(graph::loading(&p)).when(!style.legend_left, |d| d.child(div().flex_1()))
                         })
                         .child(div().pr(px(2.)).child("Less"))
                         .children(legend)
@@ -232,7 +265,7 @@ impl Render for CalendarView {
 mod tests {
     use core::prelude::v1::test;
 
-    use github::profile::Week;
+    use github::profile::{Day, Week};
 
     use super::*;
 
@@ -243,14 +276,6 @@ mod tests {
     #[test]
     fn groups_digits() {
         assert_eq!([0, 999, 1000, 1_234_567].map(grouped), ["0", "999", "1,000", "1,234,567"]);
-    }
-
-    #[test]
-    fn says_what_happened_on_a_day() {
-        let day = |n| Day { date: "2026-12-23".into(), contribution_count: n, ..Default::default() };
-        assert_eq!(says(&day(0)), "No contributions on December 23rd.");
-        assert_eq!(says(&day(1)), "1 contribution on December 23rd.");
-        assert_eq!(says(&day(1200)), "1,200 contributions on December 23rd.");
     }
 
     #[test]
