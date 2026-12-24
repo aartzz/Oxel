@@ -5,6 +5,7 @@ mod background;
 mod changes;
 mod clean;
 mod clones;
+mod commit_form;
 mod conflicts;
 mod extent;
 mod gone;
@@ -146,6 +147,7 @@ pub(crate) struct ErrorBar {
 #[derive(PartialEq)]
 struct RepoSnapshot {
     status: Status,
+    info: commit_form::Info,
     operation: Option<Operation>,
     remotes: Vec<Remote>,
     branches: Vec<Branch>,
@@ -181,6 +183,7 @@ pub struct LocalPage {
     pub(crate) error: Option<ErrorBar>,
     pub(crate) undo_banner: Option<UndoEntry>,
     pub(crate) last_seen_undo: Option<UndoEntry>,
+    form: commit_form::Form,
     pub(crate) changes: changes::ChangesState,
     pub(crate) history: history::HistoryState,
     pub(crate) rebase: Option<rebase::RebaseEditor>,
@@ -207,7 +210,7 @@ impl LocalPage {
         })
         .detach();
 
-        let changes = changes::ChangesState::new(window, cx);
+        let changes = changes::ChangesState::new();
         let history = history::HistoryState::new(window, cx);
         let refs = refs::RefsState::new(window, cx);
         let mut this = Self {
@@ -234,6 +237,7 @@ impl LocalPage {
             undo_banner: None,
             last_seen_undo: None,
             changes,
+            form: commit_form::Form::new(&path, window, cx),
             history,
             rebase: None,
             refs,
@@ -315,6 +319,7 @@ impl LocalPage {
             let last_undo = repo.undo_log().ok().and_then(|v| v.into_iter().last());
             Ok::<_, GitError>(RepoSnapshot {
                 status,
+                info: commit_form::Info::read(&repo),
                 operation,
                 remotes,
                 branches,
@@ -337,6 +342,7 @@ impl LocalPage {
                             || this.branches != snap.branches
                             || this.tags != snap.tags;
                         this.status = Some(snap.status);
+                        this.form.pending = Some(snap.info);
                         this.operation = snap.operation;
                         this.remotes = snap.remotes;
                         this.branches = snap.branches;
@@ -1224,6 +1230,7 @@ impl Page for LocalPage {
 
 impl Render for LocalPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_form(window, cx);
         if std::mem::take(&mut self.stale) {
             self.refresh(cx);
         }

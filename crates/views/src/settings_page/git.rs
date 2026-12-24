@@ -4,7 +4,7 @@ use gpui_kit::{prelude::*, *};
 use settings::PullMode;
 use ui::{ActiveLook, Button, Input, InputEvent, InputState, Octicon, color};
 
-use super::rows::{group, label, page, row, segmented, set};
+use super::rows::{group, label, page, row, segmented, set, toggle_row};
 use crate::{
     SettingsChanged,
     bits::{hstack, icon_button, vstack},
@@ -173,7 +173,38 @@ impl Render for Git {
             segmented(&["git", "fetch_every"], s.fetch_every, FETCHES, cx),
             cx,
         ));
-        page("git-settings", [git], cx)
+        let c = &s.checks;
+        let rows: [(&'static str, &'static str, &'static [&'static str], bool); 6] = [
+            (
+                "Conflict marks",
+                "Lines such as <<<<<<< that a conflict left.",
+                &["git", "checks", "conflict_marks"],
+                c.conflict_marks,
+            ),
+            (
+                "Secrets",
+                "Tokens and private keys. What is found is never shown or saved.",
+                &["git", "checks", "secrets"],
+                c.secrets,
+            ),
+            (
+                "Files that usually hold secrets",
+                "New ones, such as .env.",
+                &["git", "checks", "secret_files"],
+                c.secret_files,
+            ),
+            ("Files over 50 MB", "GitHub refuses files over 100 MB.", &["git", "checks", "big_files"], c.big_files),
+            (
+                "Line ends that differ from the file",
+                "Windows line ends in a file without them, or the other way round.",
+                &["git", "checks", "line_ends"],
+                c.line_ends,
+            ),
+            ("TODO in new lines", "And FIXME.", &["git", "checks", "todo"], c.todo),
+        ];
+        let checks = group("Look for this before a commit", cx)
+            .children(rows.map(|(title, about, key, on)| toggle_row(title, about, key, on, false, cx)));
+        page("git-settings", [git, checks], cx)
     }
 }
 

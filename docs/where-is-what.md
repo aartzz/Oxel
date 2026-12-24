@@ -237,7 +237,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
   `outline.rs` and `uses.rs` symbols, `about.rs` and `title.rs` what is around the files, `clone_search.rs` and `mac_results.rs` the search on this Mac.
 - **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
   `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts.
-- **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push,
+- **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `commit_form.rs` handles messages, authors, branch drafts and staged checks (`[git.checks]`), `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push,
   `away.rs` making, hiding and moving clones to the Trash, `clean.rs` untracked files and ignore rules.
   `here.rs` the This Mac tab with identity, pull, hooks and ignored files, `extent.rs` history and folders.
   `background.rs` fetching open clones by itself (`git.fetch_every`).
@@ -362,6 +362,7 @@ Unsent text. A new kind that should show on the Drafts page has to be added to `
 | `new-issue:<account>:<repo>`, `new-pull:<account>:<repo>:<head>` | The forms |
 | `discussion-comment:<account>:<repo>#<number>`, `new-discussion:<account>:<repo>:<category>` | Discussions |
 | `gist-draft:<account>:<id>`, `gist-comment:<account>:<id>` | Gists |
+| `commit-draft:<path>\n<branch>`, `commit-sign-off:<path>` | Local commit message and co-authors per branch (outside Drafts), sign-off per clone |
 | `commit-comment:<account>:<repo>@<sha>`, `wiki-draft:<account>:<repo>:<page>` | Commits, wikis |
 | `file-draft:<account>:<repo>:<branch>:<path>`, `review:<account>:<repo>#<number>`, `agent-draft:<account>` and others | Kept, but not on the Drafts page |
 

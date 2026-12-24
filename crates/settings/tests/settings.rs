@@ -558,3 +558,16 @@ fn hidden_clones_are_separate_from_scan_folders() {
     assert_eq!(s.git.hidden, ["/code/old"]);
     assert_eq!(s.git.folders, ["/code"]);
 }
+
+#[test]
+fn git_checks_keep_defaults_for_bad_values_and_round_trip() {
+    let (s, problems) = Settings::parse("[git.checks]\nsecrets = 1\nline_ends = false\nunknown = true");
+    assert_eq!(problems.len(), 2);
+    let c = s.git.checks;
+    assert!(c.secrets && c.conflict_marks && c.secret_files && c.big_files);
+    assert!(!c.line_ends && !c.todo);
+    let dir = TempDir::new("checks");
+    let file = SettingsFile::open(dir.path().join("settings.toml"));
+    file.edit(&["git", "checks", "todo"], true).unwrap();
+    assert!(file.current().0.git.checks.todo);
+}
