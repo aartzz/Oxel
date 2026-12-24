@@ -86,6 +86,29 @@ impl<'a> Pages<'a> {
         Ok(())
     }
 
+    /// Changes the saved answers below `prefix` whose key is wanted and that mention `id`. One that stays
+    /// the same keeps its tag.
+    pub fn patch_about(
+        &mut self,
+        prefix: &str,
+        id: &str,
+        wanted: impl Fn(&str) -> bool,
+        mut edit: impl FnMut(&mut Value),
+    ) -> store::Result<()> {
+        for saved in self.store.pages_under(self.account, prefix)? {
+            if !wanted(&saved.key) || !saved.page.body.contains(id) {
+                continue;
+            }
+            let Ok(before) = serde_json::from_str::<Value>(&saved.page.body) else { continue };
+            let mut doc = before.clone();
+            edit(&mut doc);
+            if doc != before {
+                self.store.save_page(self.account, &saved.key, &doc.to_string(), None, saved.page.next.as_deref())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether [`Self::patch`] could find the answer to `want`.
     pub fn may_patch(&self, want: &Want) -> bool {
         self.arriving.as_ref().is_none_or(|page| page.key == want.key())

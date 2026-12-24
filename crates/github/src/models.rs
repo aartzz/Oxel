@@ -48,7 +48,10 @@ pub struct Milestone {
     pub title: String,
     #[serde(deserialize_with = "null_default")]
     pub state: String,
+    pub description: Option<String>,
     pub due_on: Option<String>,
+    pub updated_at: Option<String>,
+    pub closed_at: Option<String>,
     #[serde(deserialize_with = "null_default")]
     pub open_issues: u64,
     #[serde(deserialize_with = "null_default")]
