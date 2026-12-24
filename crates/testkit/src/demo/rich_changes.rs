@@ -1016,8 +1016,7 @@ mod tests {
         assert!(plume.get("patch").is_none());
         let (sb, _, jb) =
             get_json(&a, &format!("{base_url}/repos/{REPO}/contents/assets/plume.png?ref={HANDBOOK_BASE}"));
-        let (sh, _, jh) =
-            get_json(&a, &format!("{base_url}/repos/{REPO}/contents/assets/plume.png?ref={HANDBOOK_C2}"));
+        let (sh, _, jh) = get_json(&a, &format!("{base_url}/repos/{REPO}/contents/assets/plume.png?ref={HANDBOOK_C2}"));
         assert_eq!((sb, sh), (200, 200));
         let b_bytes = BASE64_STANDARD.decode(jb["content"].as_str().unwrap()).unwrap();
         let h_bytes = BASE64_STANDARD.decode(jh["content"].as_str().unwrap()).unwrap();
@@ -1133,9 +1132,7 @@ mod tests {
         assert_eq!(deps.len(), 4);
         assert!(deps.iter().any(|d| d["name"] == "serde" && d["change_type"] == "removed"));
         assert!(deps.iter().any(|d| d["name"] == "serde" && d["change_type"] == "added"));
-        assert!(deps.iter().any(|d| {
-            d["change_type"] == "added" && d["vulnerabilities"][0]["severity"] == "high"
-        }));
+        assert!(deps.iter().any(|d| { d["change_type"] == "added" && d["vulnerabilities"][0]["severity"] == "high" }));
         assert!(deps.iter().any(|d| d["name"] == "legacy-crc" && d["change_type"] == "removed"));
 
         // CODEOWNERS errors endpoint.

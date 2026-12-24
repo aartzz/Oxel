@@ -1,7 +1,7 @@
 //! The toolbar above the Files changed tab.
 
 use gpui_kit::{prelude::*, *};
-use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, color};
+use ui::{ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Octicon, PopupMenuItem, color};
 
 use crate::{
     bits::{counter, gutter, hstack, icon_button},
@@ -41,6 +41,17 @@ impl ThreadPage {
             ))
             .child(self.commits_menu(cx))
             .child(self.filter_menu(cx))
+            .children(state.quiet.then(|| {
+                // A reviewer could miss a change otherwise.
+                Button::new("whitespace-hidden")
+                    .small()
+                    .ghost()
+                    .label("Whitespace changes hidden")
+                    .disabled(self.is_on_lines())
+                    .tooltip("Show them again")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_quiet(false, cx)))
+            }))
+            .children(self.owner_errors(cx))
             .child(div().flex_1())
             .children(self.conversations_menu(cx))
             .child(
@@ -103,6 +114,7 @@ impl ThreadPage {
     fn look_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let state = self.files.as_ref().expect("drawing files");
         let (split, quiet, busy) = (state.split, state.quiet, self.is_on_lines());
+        let notes = state.show_notes;
         let view = cx.entity().downgrade();
         Button::new("diff-settings").small().icon(Octicon::Gear).tooltip("Diff settings").dropdown_menu(
             move |menu, _, _| {
@@ -112,7 +124,7 @@ impl ThreadPage {
                         let _ = view.update(cx, |this, cx| this.set_split(to, cx));
                     })
                 };
-                let view = view.clone();
+                let (view, other) = (view.clone(), view.clone());
                 menu.item(mode("Unified", false))
                     .item(mode("Split", true))
                     .separator()
@@ -122,6 +134,9 @@ impl ThreadPage {
                             let _ = view.update(cx, |this, cx| this.set_quiet(!quiet, cx));
                         },
                     ))
+                    .item(PopupMenuItem::new("Show marks of checks").checked(notes).on_click(move |_, _, cx| {
+                        let _ = other.update(cx, |this, cx| this.set_show_notes(!notes, cx));
+                    }))
             },
         )
     }

@@ -227,7 +227,9 @@ fn handle_request(
     if let Some(answer) = security::handle(&mut st, request, &user) {
         return Some(answer);
     }
-    if let Some(answer) = rich_changes::handle(&st, request, rec.accept.as_deref()) { return Some(answer); }
+    if let Some(answer) = rich_changes::handle(&st, request, rec.accept.as_deref()) {
+        return Some(answer);
+    }
     if let Some(answer) = insights::handle(&mut st, request, rec.accept.as_deref()) {
         return Some(answer);
     }

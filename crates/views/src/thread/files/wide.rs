@@ -3,7 +3,7 @@
 use std::{ops::Range, sync::Arc};
 
 use gpui_kit::{prelude::*, *};
-use render::diff::RowKind;
+use render::{compare::moved, diff::RowKind};
 use sync::code;
 use ui::{ActiveLook, Octicon, Tooltip, color, octicon};
 
@@ -105,7 +105,7 @@ impl ThreadPage {
             async move {
                 let wide = reshape(&sent, quiet, text.as_deref(), &shown)?;
                 let colors = colored.then(|| Arc::new(work_out_colors(&wide, &path, palette)));
-                Some((Arc::new(wide.split()), Arc::new(wide), colors))
+                Some((Arc::new(wide.split()), Arc::new(moved(&wide)), Arc::new(wide), colors))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -119,7 +119,7 @@ impl ThreadPage {
                 if quiet_now != quiet || !Arc::ptr_eq(&file.sent, &sent) || file.shown != shown {
                     return;
                 }
-                let Some((pairs, diff, colors)) = wide else {
+                let Some((pairs, moved_rows, diff, colors)) = wide else {
                     // The text belongs to another version. Without it the arrows lead nowhere.
                     (file.stuck, file.text) = (true, None);
                     file.shown.clear();
@@ -127,18 +127,18 @@ impl ThreadPage {
                     return;
                 };
                 let before = std::mem::replace(&mut file.diff, diff.clone());
-                file.pairs = pairs;
+                (file.pairs, file.moved) = (pairs, moved_rows);
                 let colors = colors.filter(|_| theme == palette.id);
                 file.asked = colors.is_some();
                 file.colors = colors;
                 // Rows moved, and what is being written moves along.
-                let moved = |row: usize| {
+                let place = |row: usize| {
                     let old = before.rows.get(row)?;
                     diff.rows.iter().position(|r| (r.kind, r.old, r.new) == (old.kind, old.old, old.new))
                 };
                 let follow = |lines: &mut Lines| {
                     if lines.file == f
-                        && let (Some(from), Some(to)) = (moved(lines.from), moved(lines.to))
+                        && let (Some(from), Some(to)) = (place(lines.from), place(lines.to))
                     {
                         (lines.from, lines.to) = (from, to);
                     }

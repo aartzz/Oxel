@@ -427,17 +427,17 @@ mod tests {
             vec![
                 (Mark::Same, html::Block::List { start: Some(1), items: vec![list_item("one")] }),
                 (Mark::Removed, html::Block::List { start: Some(2), items: vec![list_item("two")] }),
-                (
-                    Mark::Added,
-                    html::Block::List { start: Some(2), items: vec![list_item("new"), list_item("more")] },
-                ),
+                (Mark::Added, html::Block::List { start: Some(2), items: vec![list_item("new"), list_item("more")] },),
                 (Mark::Same, html::Block::List { start: Some(4), items: vec![list_item("three")] }),
             ]
         );
 
         let unordered = html::parse("<ul><li>one</li></ul>");
         let ordered = html::parse("<ol><li>one</li></ol>");
-        assert_eq!(blocks(&unordered, &ordered), vec![(Mark::Removed, unordered[0].clone()), (Mark::Added, ordered[0].clone())]);
+        assert_eq!(
+            blocks(&unordered, &ordered),
+            vec![(Mark::Removed, unordered[0].clone()), (Mark::Added, ordered[0].clone())]
+        );
     }
 
     #[test]
@@ -620,10 +620,14 @@ mod tests {
         let copies = 60;
         let mut patch = format!("@@ -1,{} +1,{} @@\n", copies * 3, copies * 3);
         for _ in 0..copies {
-            patch.push_str("-let repeated_line_one = 12345;\n-let repeated_line_two = 67890;\n-let repeated_line_three = 54321;\n");
+            patch.push_str(
+                "-let repeated_line_one = 12345;\n-let repeated_line_two = 67890;\n-let repeated_line_three = 54321;\n",
+            );
         }
         for _ in 0..copies {
-            patch.push_str("+let repeated_line_one = 12345;\n+let repeated_line_two = 67890;\n+let repeated_line_three = 54321;\n");
+            patch.push_str(
+                "+let repeated_line_one = 12345;\n+let repeated_line_two = 67890;\n+let repeated_line_three = 54321;\n",
+            );
         }
         let diff = diff::FileDiff::parse(patch.into());
         assert!(moved(&diff).into_iter().all(|flag| !flag));

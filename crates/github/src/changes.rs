@@ -230,10 +230,7 @@ mod tests {
         assert_eq!(change.name, "openssl");
         assert_eq!(change.version, "0.10.60");
         assert_eq!(change.license.as_deref(), Some("Apache-2.0"));
-        assert_eq!(
-            change.source_repository_url.as_deref(),
-            Some("https://github.com/sfackler/rust-openssl")
-        );
+        assert_eq!(change.source_repository_url.as_deref(), Some("https://github.com/sfackler/rust-openssl"));
         assert_eq!(change.scope, "runtime");
         assert_eq!(change.vulnerabilities.len(), 1);
         assert_eq!(change.vulnerabilities[0].severity, "high");
@@ -345,10 +342,7 @@ mod tests {
         assert_eq!((deps[3].manifest.as_str(), deps[3].name.as_str()), ("Cargo.lock", "shared"));
         assert_eq!(deps[3].new.as_deref(), Some("2.0.0"));
 
-        assert_eq!(
-            (deps[4].manifest.as_str(), deps[4].name.as_str()),
-            ("tools/Cargo.lock", "shared")
-        );
+        assert_eq!((deps[4].manifest.as_str(), deps[4].name.as_str()), ("tools/Cargo.lock", "shared"));
         assert_eq!(deps[4].new.as_deref(), Some("2.1.0"));
     }
 }

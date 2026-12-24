@@ -145,10 +145,7 @@ mod tests {
 
     #[test]
     fn change_addresses() {
-        assert_eq!(
-            annotations("acme/oxel", 42),
-            Want::rest("/repos/acme/oxel/check-runs/42/annotations?per_page=100"),
-        );
+        assert_eq!(annotations("acme/oxel", 42), Want::rest("/repos/acme/oxel/check-runs/42/annotations?per_page=100"),);
         assert_eq!(
             dependency_changes("acme/oxel", "abc123", "def456"),
             Want::rest("/repos/acme/oxel/dependency-graph/compare/abc123...def456"),

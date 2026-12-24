@@ -223,7 +223,8 @@ impl ThreadPage {
                     this.load_files(cx);
                 } else {
                     // The menu with the commits.
-                    if *key == wants::commits(&this.subject.repo, this.subject.number).key() {
+                    let checks = wants::check_runs(&this.subject.repo, this.model.sha()).key();
+                    if *key == checks || *key == wants::commits(&this.subject.repo, this.subject.number).key() {
                         this.load_files(cx);
                     }
                     this.reload(cx);
