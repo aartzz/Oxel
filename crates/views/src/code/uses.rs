@@ -240,7 +240,7 @@ impl FileView {
             p.prettylights_syntax_string_regexp,
             p.prettylights_syntax_keyword,
         ]
-        .map(|hex| Some(color(hex).into()));
+        .map(|hex| Some(color(hex)));
         let skip: Vec<_> = marks.iter().filter(|(_, m)| plain.contains(&m.color)).map(|(at, _)| at.clone()).collect();
         names_in(text, &skip).into_iter().map(|at| (at.clone(), SharedString::from(text[at].to_string()))).collect()
     }
@@ -398,7 +398,7 @@ impl FileView {
             Some(&Row::Line(file, at)) => {
                 let place = &uses.files[file].lines[at];
                 let line = place.line;
-                let back = Some(color(p.bg_attention_muted).into());
+                let back = Some(color(p.bg_attention_muted));
                 let mark = HighlightStyle { background_color: back, ..Default::default() };
                 let marks: Vec<_> = place.hits.iter().map(|hit| (hit.clone(), mark)).collect();
                 let look = cx.look();
@@ -447,9 +447,10 @@ mod tests {
 
     #[test]
     fn a_long_line_is_cut_around_the_name() {
-        assert_eq!(shorten("    a.run();", &[6..9]), ("a.run();".into(), vec![2..5]));
+        let (text, at) = shorten("    a.run();", std::slice::from_ref(&(6..9)));
+        assert_eq!((&*text, at.len(), &text[at[0].clone()]), ("a.run();", 1, "run"));
         let long = format!("{}run{}", "ä".repeat(3_000), " b".repeat(3_000));
-        let (text, at) = shorten(&long, &[6_000..6_003]);
+        let (text, at) = shorten(&long, std::slice::from_ref(&(6_000..6_003)));
         assert!(text.len() <= CUT);
         assert_eq!(&text[at[0].clone()], "run");
     }
