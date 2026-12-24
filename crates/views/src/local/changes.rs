@@ -1,4 +1,4 @@
-//! Changes tab: staged/unstaged/conflicted file lists, syntax-highlighted diff with line/hunk picking, and commit box.
+//! Changes tab: staged/unstaged/conflicted file lists, syntax-highlighted diff with line/hunk picking.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -7,12 +7,12 @@ use std::{
     sync::Arc,
 };
 
-use git::{CommitOptions, FileStatus, Kind};
+use git::{FileStatus, Kind};
 use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
 use ui::{
     ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Spinner,
-    Switch, TextBetween, Textarea, TextareaState, WindowExt, color, keep_selection, octicon,
+    TextBetween, WindowExt, color, keep_selection, octicon,
 };
 
 use super::{BusyOp, LocalPage, util::open_in_editor};
@@ -100,12 +100,6 @@ fn status_color(kind: Kind, conflicted: bool, p: &Palette) -> u32 {
         Kind::Deleted => p.fg_danger,
         Kind::Modified | Kind::Renamed | Kind::TypeChanged => p.fg_attention,
     }
-}
-
-/// Returns `(first_line_char_count, is_long)` for commit subject guidance.
-pub fn subject_hint(message: &str) -> (usize, bool) {
-    let len = message.lines().next().unwrap_or("").chars().count();
-    (len, len > 50)
 }
 
 fn lines(n: usize) -> String {
@@ -269,15 +263,11 @@ pub(crate) struct ChangesState {
     pub diff_loading: bool,
     pub diff_list: ListState,
     pub picker: LinePicker,
-    pub commit_msg: Entity<TextareaState>,
-    pub amend: bool,
     diff_seq: u64,
 }
 
 impl ChangesState {
-    pub fn new(window: &mut Window, cx: &mut Context<LocalPage>) -> Self {
-        let commit_msg = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8).placeholder("Commit message"));
-        cx.observe(&commit_msg, |_, _, cx| cx.notify()).detach();
+    pub fn new() -> Self {
         Self {
             selected: None,
             diff_patch: String::new(),
@@ -287,8 +277,6 @@ impl ChangesState {
             diff_loading: false,
             diff_list: ListState::new(0, ListAlignment::Top, px(600.)),
             picker: LinePicker::default(),
-            commit_msg,
-            amend: false,
             diff_seq: 0,
         }
     }
@@ -541,89 +529,6 @@ impl LocalPage {
         });
     }
 
-    pub(crate) fn focus_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.changes.commit_msg.update(cx, |input, cx| input.focus(window, cx));
-    }
-
-    fn toggle_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.changes.amend = amend;
-        if amend
-            && self.changes.commit_msg.read(cx).value().trim().is_empty()
-            && let Some(repo) = self.repo.clone()
-        {
-            let work = cx.background_spawn(async move { repo.last_message() });
-            cx.spawn_in(window, async move |this, cx| {
-                if let Ok(Some(msg)) = work.await {
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        if this.changes.amend && this.changes.commit_msg.read(cx).value().trim().is_empty() {
-                            this.changes
-                                .commit_msg
-                                .update(cx, |t, cx| t.set_value(msg.trim_end().to_owned(), window, cx));
-                        }
-                    });
-                }
-            })
-            .detach();
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn do_commit(&mut self, also_push: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
-            return;
-        }
-        let message = self.changes.commit_msg.read(cx).value().trim().to_string();
-        if message.is_empty() {
-            self.set_plain_error("Write a commit message first.".into(), cx);
-            return;
-        }
-        let grouped = self.grouped_files();
-        if grouped.staged.is_empty() && !self.changes.amend {
-            self.set_plain_error("Stage at least one file before committing.".into(), cx);
-            return;
-        }
-        let Some(repo) = self.repo.clone() else { return };
-        let amend = self.changes.amend;
-        let prev_undo = self.last_seen_undo.clone();
-
-        self.busy = Some(BusyOp::Commit);
-        self.error = None;
-        cx.notify();
-
-        let work = cx.background_spawn(async move {
-            let opts = CommitOptions { message, amend, sign: None, all: false };
-            repo.commit(&opts)?;
-            Ok::<_, git::GitError>(repo.undo_log().ok().and_then(|v| v.into_iter().last()))
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let res = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = None;
-                match res {
-                    Ok(new_undo) => {
-                        this.changes.commit_msg.update(cx, |t, cx| t.set_value("", window, cx));
-                        this.changes.amend = false;
-                        if new_undo.is_some() && new_undo != prev_undo {
-                            this.undo_banner = new_undo.clone();
-                        }
-                        this.last_seen_undo = new_undo;
-                        this.refresh(cx);
-                        // On its own, so that a refused push doesn't look like a failed commit.
-                        if also_push {
-                            this.do_push(false, cx);
-                        }
-                    }
-                    Err(err) => {
-                        this.set_git_error(err, cx);
-                        this.refresh(cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn render_file_row(&self, ix: usize, entry: &FileEntry, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let active = self.changes.selected.as_ref() == Some(&(entry.path.clone(), entry.staged, entry.conflicted));
@@ -666,7 +571,7 @@ impl LocalPage {
                 }))
         });
 
-        hstack(6.)
+        let row = hstack(6.)
             .id(("chg-row", ix))
             .group(SharedString::from(format!("chg-g-{ix}")))
             .role(Role::ListItem)
@@ -706,8 +611,12 @@ impl LocalPage {
                             }),
                         )),
                 )
-            })
-            .into_any_element()
+            });
+        if entry.kind == Kind::Untracked {
+            self.ignore_menu(row, entry.path.clone(), cx)
+        } else {
+            row.into_any_element()
+        }
     }
 
     fn render_diff_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -866,9 +775,6 @@ impl LocalPage {
 
         let grouped = self.grouped_files();
         let busy = self.busy.is_some();
-        let msg_val = self.changes.commit_msg.read(cx).value().to_string();
-        let (subj_len, subj_long) = subject_hint(&msg_val);
-        let can_commit = !busy && !msg_val.trim().is_empty() && (!grouped.staged.is_empty() || self.changes.amend);
 
         let mut row_idx = 0usize;
         let mut sections = vstack(0.).flex_1().min_h_0().id("changes-file-list").overflow_y_scroll();
@@ -929,6 +835,15 @@ impl LocalPage {
                 .border_color(color(p.border_muted))
                 .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Changes"))
                 .child(counter(grouped.unstaged.len(), p))
+                .when(grouped.unstaged.iter().any(|f| f.kind == Kind::Untracked), |d| {
+                    d.child(
+                        Button::new("clean")
+                            .xsmall()
+                            .label("Clean…")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_clean(window, cx))),
+                    )
+                })
                 .when(!grouped.unstaged.is_empty(), |d| {
                     d.child(Button::new("stage-all").xsmall().ghost().label("Stage all").disabled(busy).on_click(
                         cx.listener(|this, _, _, cx| {
@@ -942,61 +857,6 @@ impl LocalPage {
             row_idx += 1;
         }
 
-        let commit_box = vstack(8.)
-            .px(px(16.))
-            .py(px(12.))
-            .border_t_1()
-            .border_color(color(p.border_default))
-            .bg(color(p.bg_muted))
-            .child(
-                hstack(6.)
-                    .justify_between()
-                    .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child("Commit message (⌘↩)"))
-                    .when(subj_len > 0, |d| {
-                        let tint = if subj_len > 72 {
-                            p.fg_danger
-                        } else if subj_long {
-                            p.fg_attention
-                        } else {
-                            p.fg_muted
-                        };
-                        d.child(div().text_size(px(12.)).text_color(color(tint)).child(format!("{subj_len}/50")))
-                    }),
-            )
-            .child(Textarea::new(&self.changes.commit_msg))
-            .child(
-                hstack(6.)
-                    .justify_between()
-                    .child(
-                        hstack(6.)
-                            .child(Switch::new("commit-amend").checked(self.changes.amend).disabled(busy).on_click(
-                                cx.listener(|this, on: &bool, window, cx| {
-                                    this.toggle_amend(*on, window, cx);
-                                }),
-                            ))
-                            .child(div().text_size(px(12.)).child("Amend")),
-                    )
-                    .child(
-                        hstack(6.)
-                            .child(
-                                Button::new("commit-btn")
-                                    .small()
-                                    .primary()
-                                    .label(if self.changes.amend { "Amend" } else { "Commit" })
-                                    .loading(self.busy == Some(BusyOp::Commit))
-                                    .disabled(!can_commit)
-                                    .on_click(cx.listener(|this, _, window, cx| this.do_commit(false, window, cx))),
-                            )
-                            .child(
-                                Button::new("commit-push-btn")
-                                    .small()
-                                    .label("Commit & push")
-                                    .disabled(!can_commit)
-                                    .on_click(cx.listener(|this, _, window, cx| this.do_commit(true, window, cx))),
-                            ),
-                    ),
-            );
-
         let left = vstack(0.)
             .w(px(320.))
             .flex_none()
@@ -1004,7 +864,7 @@ impl LocalPage {
             .border_r_1()
             .border_color(color(p.border_default))
             .child(sections)
-            .child(commit_box);
+            .child(self.render_commit_form(!grouped.staged.is_empty(), cx));
 
         let right: AnyElement = match self.changes.selected.clone() {
             None => vstack(8.)

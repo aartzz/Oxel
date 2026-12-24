@@ -1,10 +1,15 @@
 //! Local git client pages: clones list and per-repository workspace.
 
+mod away;
 mod background;
 mod changes;
+mod clean;
 mod clones;
+mod commit_form;
 mod conflicts;
+mod extent;
 mod gone;
+mod here;
 mod history;
 mod protection;
 mod rebase;
@@ -44,6 +49,7 @@ gpui_kit::actions!(
         Tab2,
         Tab3,
         Tab4,
+        Tab5,
         MoveNext,
         MovePrev,
         ToggleStage,
@@ -71,6 +77,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("2", Tab2, nav),
         KeyBinding::new("3", Tab3, nav),
         KeyBinding::new("4", Tab4, nav),
+        KeyBinding::new("5", Tab5, nav),
         KeyBinding::new("j", MoveNext, nav),
         KeyBinding::new("down", MoveNext, nav),
         KeyBinding::new("k", MovePrev, nav),
@@ -98,6 +105,7 @@ pub(crate) enum LocalTab {
     History,
     Branches,
     Stashes,
+    Here,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +126,9 @@ pub(crate) enum BusyOp {
     Worktree,
     Remote,
     Resolve,
+    Here,
+    Clean,
+    Edit,
 }
 
 pub(crate) struct ErrorBar {
@@ -136,6 +147,7 @@ pub(crate) struct ErrorBar {
 #[derive(PartialEq)]
 struct RepoSnapshot {
     status: Status,
+    info: commit_form::Info,
     operation: Option<Operation>,
     remotes: Vec<Remote>,
     branches: Vec<Branch>,
@@ -151,6 +163,7 @@ pub struct LocalPage {
     pub(crate) path: PathBuf,
     pub(crate) repo: Option<Arc<Repo>>,
     pub(crate) tab: LocalTab,
+    here: here::Here,
     pub(crate) status: Option<Status>,
     pub(crate) operation: Option<Operation>,
     pub(crate) remotes: Vec<Remote>,
@@ -170,6 +183,7 @@ pub struct LocalPage {
     pub(crate) error: Option<ErrorBar>,
     pub(crate) undo_banner: Option<UndoEntry>,
     pub(crate) last_seen_undo: Option<UndoEntry>,
+    form: commit_form::Form,
     pub(crate) changes: changes::ChangesState,
     pub(crate) history: history::HistoryState,
     pub(crate) rebase: Option<rebase::RebaseEditor>,
@@ -196,13 +210,14 @@ impl LocalPage {
         })
         .detach();
 
-        let changes = changes::ChangesState::new(window, cx);
+        let changes = changes::ChangesState::new();
         let history = history::HistoryState::new(window, cx);
         let refs = refs::RefsState::new(window, cx);
         let mut this = Self {
             path: path.clone(),
             repo: None,
             tab: LocalTab::Changes,
+            here: Default::default(),
             status: None,
             operation: None,
             remotes: vec![],
@@ -222,6 +237,7 @@ impl LocalPage {
             undo_banner: None,
             last_seen_undo: None,
             changes,
+            form: commit_form::Form::new(&path, window, cx),
             history,
             rebase: None,
             refs,
@@ -303,6 +319,7 @@ impl LocalPage {
             let last_undo = repo.undo_log().ok().and_then(|v| v.into_iter().last());
             Ok::<_, GitError>(RepoSnapshot {
                 status,
+                info: commit_form::Info::read(&repo),
                 operation,
                 remotes,
                 branches,
@@ -325,6 +342,7 @@ impl LocalPage {
                             || this.branches != snap.branches
                             || this.tags != snap.tags;
                         this.status = Some(snap.status);
+                        this.form.pending = Some(snap.info);
                         this.operation = snap.operation;
                         this.remotes = snap.remotes;
                         this.branches = snap.branches;
@@ -427,6 +445,9 @@ impl LocalPage {
         cx.spawn(async move |this, cx| {
             let (res, new_undo) = work.await;
             let _ = this.update(cx, |this, cx| {
+                if res.is_ok() && this.busy == Some(BusyOp::Here) {
+                    this.here.reload();
+                }
                 this.busy = None;
                 this.progress = None;
                 match res {
@@ -490,6 +511,9 @@ impl LocalPage {
         cx.spawn(async move |this, cx| {
             let (res, new_undo) = work.await;
             let _ = this.update(cx, |this, cx| {
+                if res.is_ok() && this.busy == Some(BusyOp::Here) {
+                    this.here.reload();
+                }
                 this.busy = None;
                 this.progress = None;
                 match res {
@@ -658,6 +682,9 @@ impl LocalPage {
     }
 
     fn set_tab(&mut self, tab: LocalTab, window: &mut Window, cx: &mut Context<Self>) {
+        if tab == LocalTab::Here {
+            self.here.reload();
+        }
         self.tab = tab;
         self.branch_picker_open = false;
         self.focus.clone().focus(window, cx);
@@ -1177,6 +1204,7 @@ impl LocalPage {
             .child(tab_btn("local-tab-history", LocalTab::History, Octicon::GitCommit, "History", None))
             .child(tab_btn("local-tab-branches", LocalTab::Branches, Octicon::GitBranch, "Branches", None))
             .child(tab_btn("local-tab-stashes", LocalTab::Stashes, Octicon::Archive, "Stashes", Some(stashes_count)))
+            .child(tab_btn("local-tab-here", LocalTab::Here, Octicon::DeviceDesktop, "This Mac", None))
     }
 }
 
@@ -1202,10 +1230,12 @@ impl Page for LocalPage {
 
 impl Render for LocalPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_form(window, cx);
         if std::mem::take(&mut self.stale) {
             self.refresh(cx);
         }
         let body = match self.tab {
+            LocalTab::Here => self.render_here(window, cx),
             LocalTab::Changes => self.render_changes(window, cx),
             LocalTab::History => self.render_history(window, cx),
             LocalTab::Branches => self.render_branches_tab(window, cx),
@@ -1222,6 +1252,7 @@ impl Render for LocalPage {
             .on_action(cx.listener(|this, _: &Tab2, window, cx| this.set_tab(LocalTab::History, window, cx)))
             .on_action(cx.listener(|this, _: &Tab3, window, cx| this.set_tab(LocalTab::Branches, window, cx)))
             .on_action(cx.listener(|this, _: &Tab4, window, cx| this.set_tab(LocalTab::Stashes, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab5, window, cx| this.set_tab(LocalTab::Here, window, cx)))
             .on_action(cx.listener(|this, _: &MoveNext, _, cx| match this.tab {
                 LocalTab::Changes => this.step_change(1, cx),
                 LocalTab::History if this.rebase.is_some() => this.rebase_step_select(1, cx),
@@ -1276,7 +1307,11 @@ impl Render for LocalPage {
                     this.do_commit(false, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &RefreshRepo, _, cx| this.refresh(cx)))
+            .on_action(cx.listener(|this, _: &RefreshRepo, _, cx| {
+                this.here.reload();
+                this.refresh(cx);
+                cx.notify()
+            }))
             .on_action(cx.listener(|this, _: &EscapeLocal, window, cx| {
                 if this.branch_picker_open {
                     this.branch_picker_open = false;

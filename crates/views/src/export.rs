@@ -418,7 +418,7 @@ mod tests {
     #[gpui_kit::test]
     fn cancel_and_a_missing_page_leave_no_file(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let view = export(dir.path(), &[0..50], 120, cx);
+        let view = export(dir.path(), std::slice::from_ref(&(0..50)), 120, cx);
         cx.simulate_new_path_selection(|_| None);
         cx.run_until_parked();
         view.read_with(cx, |view, _| assert!(view.run.is_none() && view.ended.is_none()));

@@ -1131,8 +1131,8 @@ mod tests {
         assert_eq!(with_order("a sort:updated-desc", 0, false), "a");
         assert_eq!((with_order("a", 3, true), order("sort:relevance-desc").0), ("a sort:relevance".into(), 3));
         assert_eq!(with_order("a sort:updated-desc b", 2, true), "a b sort:comments-asc");
-        for by in 0..SORTS.len() {
-            assert_eq!(order(&with_order("a", by, true)), (by, SORTS[by].0 != BEST));
+        for (by, sort) in SORTS.iter().enumerate() {
+            assert_eq!(order(&with_order("a", by, true)), (by, sort.0 != BEST));
         }
     }
 
