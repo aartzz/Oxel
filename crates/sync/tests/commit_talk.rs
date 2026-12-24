@@ -104,10 +104,12 @@ fn a_comment_shows_at_once_and_gets_a_number() {
     world.load(commit_talk::comments(REPO, HEAD));
     assert_eq!(world.comments().len(), 2);
 
+    let held = world.github.hold();
     world.talk(CommitTalk::Add { body: "Looks clean".into(), at: None });
     let last = world.comments().pop().unwrap();
     assert_eq!((last.id, last.body.as_str(), last.user.unwrap().login.as_str()), (0, "Looks clean", "mona-dev"));
     assert_eq!((last.path, last.position), (None, None));
+    drop(held);
 
     world.sent();
     let all = world.comments();
@@ -123,9 +125,11 @@ fn a_line_comment_keeps_path_and_position() {
     let world = World::new();
     world.load(commit_talk::comments(REPO, HEAD));
 
+    let held = world.github.hold();
     world.talk(CommitTalk::Add { body: "Check dt == 0".into(), at: Some(("src/guidance/pid.rs".into(), 6)) });
     let last = world.comments().pop().unwrap();
     assert_eq!((last.id, last.path.as_deref(), last.position), (0, Some("src/guidance/pid.rs"), Some(6)));
+    drop(held);
 
     world.sent();
     let last = world.comments().pop().unwrap();
@@ -139,14 +143,18 @@ fn change_and_delete_a_comment() {
     world.load(commit_talk::comments(REPO, HEAD));
     let id = world.comments()[0].id;
 
+    let held = world.github.hold();
     world.talk(CommitTalk::Change { comment: id, body: "Updated note".into() });
     assert_eq!(world.comments().iter().find(|c| c.id == id).unwrap().body, "Updated note");
+    drop(held);
     world.sent();
     assert_eq!(world.comments().iter().find(|c| c.id == id).unwrap().body, "Updated note");
     assert_eq!(world.count("PATCH", &format!("/repos/{REPO}/comments/{id}")), 1);
 
+    let held = world.github.hold();
     world.talk(CommitTalk::Delete { comment: id });
     assert!(!world.comments().iter().any(|c| c.id == id));
+    drop(held);
     world.sent();
     assert!(!world.comments().iter().any(|c| c.id == id));
     assert_eq!(world.count("DELETE", &format!("/repos/{REPO}/comments/{id}")), 1);
@@ -157,8 +165,10 @@ fn a_refused_comment_is_taken_back() {
     let world = World::new();
     world.load(commit_talk::comments(REPO, HEAD));
 
+    let held = world.github.hold();
     world.talk(CommitTalk::Add { body: "fail422".into(), at: None });
     assert_eq!(world.comments().len(), 3);
+    drop(held);
     world.refused();
     until("the comment to go", || world.comments().len() == 2);
 }
@@ -170,9 +180,11 @@ fn a_reaction_counts_at_once() {
     let id = world.comments()[0].id;
     assert_eq!(world.comments()[0].reactions.total_count, 0);
 
+    let held = world.github.hold();
     world.talk(CommitTalk::React { comment: id, content: "rocket".into() });
     let reacted = &world.comments()[0].reactions;
     assert_eq!((reacted.total_count, reacted.rocket), (1, 1));
+    drop(held);
 
     world.sent();
     let reacted = &world.comments()[0].reactions;

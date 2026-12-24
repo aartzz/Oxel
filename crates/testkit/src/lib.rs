@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -118,6 +118,19 @@ impl FakeGitHub {
         F: Fn(&Recorded) -> Option<(u16, Value)> + Send + Sync + 'static,
     {
         self.state.lock().unwrap().on_any = Some(Arc::new(f));
+    }
+    /// Answers nothing until the guard is dropped, so a test can look at what shows before the answer.
+    #[must_use]
+    pub fn hold(&self) -> mpsc::Sender<()> {
+        let (held, dropped) = mpsc::channel();
+        let dropped = Mutex::new(dropped);
+        let mut st = self.state.lock().unwrap();
+        let before = st.on_any.clone();
+        st.on_any = Some(Arc::new(move |request| {
+            let _ = dropped.lock().unwrap().recv();
+            before.as_ref().and_then(|answer| answer(request))
+        }));
+        held
     }
     /// Runs when all of a release's file has arrived, before the answer.
     pub fn on_upload(&self, f: impl Fn() + Send + Sync + 'static) {
