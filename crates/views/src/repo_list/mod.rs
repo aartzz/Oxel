@@ -20,6 +20,7 @@ use ui::{ActiveLook, InputEvent, InputState, Octicon};
 
 use crate::{
     Page, Route, SettingsChanged, hub,
+    many::{Finished, Many, plan::Target},
     picker::Picker,
     route::{OPEN, PullTab, single_repo},
     terms,
@@ -46,9 +47,25 @@ impl From<&PullChecks> for Extra {
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+struct ItemKinds {
+    list: github::graph::Nodes<ItemKind>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct ItemKind {
+    number: u64,
+    #[serde(default, rename = "__typename")]
+    kind: String,
+    #[serde(default)]
+    pull: bool,
+}
+
 pub struct RepoList {
     account: u64,
     repo: String,
+    embedded: bool,
+    pull_numbers: HashSet<u64>,
     pulls: bool,
     /// The search, without `repo:` and `is:pr`.
     query: String,
@@ -69,6 +86,7 @@ pub struct RepoList {
     /// The saved answers this page is drawn from.
     keys: HashSet<String>,
     first_key: String,
+    many: Entity<Many>,
     selected: Option<usize>,
     /// One line per row. `None` follows the app's density.
     compact: Option<bool>,
@@ -95,6 +113,29 @@ impl RepoList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(account, repo, query, pulls, false, window, cx)
+    }
+
+    pub(crate) fn milestone(
+        account: u64,
+        repo: String,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let query = format!("state:open milestone:\"{}\"", title.replace('"', "\\\""));
+        Self::build(account, repo, &query, false, true, window, cx)
+    }
+
+    fn build(
+        account: u64,
+        repo: String,
+        query: &str,
+        pulls: bool,
+        embedded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let placeholder = if pulls { "Search pull requests" } else { "Search issues" };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
@@ -108,13 +149,29 @@ impl RepoList {
             _ => {}
         })
         .detach();
+        let focus = cx.focus_handle();
+        let many = cx.new(|cx| Many::new(account, focus.clone(), false, cx));
+        cx.observe(&many, |this, _, cx| {
+            this.list.remeasure();
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&many, |this, _, _: &Finished, cx| {
+            this.stale = false;
+            this.load(Some(0), cx);
+        })
+        .detach();
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
                 this.load(None, cx);
                 this.refresh_picker(cx);
             }
-            Change::Outbox(account) if *account == this.account => this.stale = true,
+            Change::Outbox(account) if *account == this.account => {
+                if !this.many.read(cx).busy() {
+                    this.stale = true;
+                }
+            }
             Change::Image(_) => cx.notify(),
             _ => {}
         })
@@ -124,11 +181,21 @@ impl RepoList {
             cx.notify();
         })
         .detach();
-        crate::pace::keep_looking(|_, _| crate::pace::Pace::Quiet, |this, cx| this.load(Some(FRESH), cx), cx);
+        crate::pace::keep_looking(
+            |_, _| crate::pace::Pace::Quiet,
+            |this, cx| {
+                if !this.many.read(cx).busy() {
+                    this.load(Some(FRESH), cx)
+                }
+            },
+            cx,
+        );
         let store = hub.read(cx).store.clone();
         let mut this = Self {
             account,
             repo,
+            embedded,
+            pull_numbers: HashSet::new(),
             pulls,
             query: String::new(),
             input,
@@ -149,7 +216,8 @@ impl RepoList {
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             picker: None,
             just_closed: None,
-            focus: cx.focus_handle(),
+            focus,
+            many,
             seen: Instant::now(),
             stale: false,
             drafts: Default::default(),
@@ -161,7 +229,13 @@ impl RepoList {
     // The search
 
     fn kind(&self) -> &'static str {
-        if self.pulls { "is:pr" } else { "is:issue" }
+        if self.embedded {
+            ""
+        } else if self.pulls {
+            "is:pr"
+        } else {
+            "is:issue"
+        }
     }
 
     /// The search as the field shows it.
@@ -171,7 +245,13 @@ impl RepoList {
 
     /// What GitHub is asked. It would put the best match first if nothing said otherwise.
     fn search(&self) -> Search {
-        let about = |text: &str| format!("repo:{} {} {text}", self.repo, self.kind());
+        let about = |text: &str| {
+            if self.embedded {
+                format!("repo:{} {text}", self.repo)
+            } else {
+                format!("repo:{} {} {text}", self.repo, self.kind())
+            }
+        };
         let sorted = !terms::values(&self.query, "sort").is_empty();
         let unsorted = terms::without_sort(&self.query);
         Search {
@@ -190,6 +270,7 @@ impl RepoList {
         self.input.update(cx, |input, cx| input.set_value(shown, window, cx));
         self.pages = 1;
         self.keys.clear();
+        self.many.update(cx, |m, _| m.clear());
         self.selected = None;
         self.list.reset(0);
         self.items.clear();
@@ -229,11 +310,23 @@ impl RepoList {
         }
     }
 
+    fn list_page(&self, search: &Search, after: Option<&str>) -> Want {
+        let mut want = lists::page(&self.repo, self.pulls, search, after);
+        if self.embedded
+            && let Want::Graph { name, query, .. } = &mut want
+        {
+            *name = "MilestoneItems".into();
+            *query = include_str!("milestone.graphql").into();
+        }
+        want
+    }
+
     /// Reads the saved pages, and asks for those that weren't asked for yet. With `max_age`
     /// also for those that are older.
     fn load(&mut self, max_age: Option<u64>, cx: &mut Context<Self>) {
         let search = self.search();
         let (mut items, mut seen, mut cursor) = (vec![], HashSet::new(), None::<String>);
+        self.pull_numbers.clear();
         self.loaded = 0;
         self.more = false;
         for page in 0..self.pages {
@@ -245,12 +338,19 @@ impl RepoList {
                 }
             }
             // The one asked for last is fetched first.
-            let want = lists::page(&self.repo, self.pulls, &search, cursor.as_deref());
+            let want = self.list_page(&search, cursor.as_deref());
             self.ask(want.clone(), max_age, cx);
             if page == 0 {
                 self.first_key = want.key();
             }
             let Some(answer) = hub(cx).read(cx).saved::<ListAnswer>(self.account, &want) else { break };
+            if self.embedded
+                && let Ok(Some(kinds)) = hub(cx).read(cx).store.page_as::<ItemKinds>(self.account, &want.key())
+            {
+                self.pull_numbers.extend(
+                    kinds.list.iter().filter(|row| row.pull || row.kind == "PullRequest").map(|row| row.number),
+                );
+            }
             self.loaded = page + 1;
             if page == 0 {
                 self.open = answer.open.map(|n| n.issue_count);
@@ -268,6 +368,20 @@ impl RepoList {
         let same = self.items.iter().zip(&items).take_while(|(a, b)| a.number == b.number).count();
         self.list.splice(same..self.items.len(), items.len() - same);
         self.list.remeasure();
+        let rows = items
+            .iter()
+            .map(|item| Target {
+                repo: self.repo.clone(),
+                number: item.number,
+                pull: self.is_pull(item.number),
+                open: item.is_open(),
+                merged: item.state == "MERGED",
+                labels: item.labels.iter().map(|l| l.name.clone()).collect(),
+                assignees: item.assignees.iter().map(|a| a.login.clone()).collect(),
+                milestone: item.milestone.as_ref().map(|m| m.number),
+            })
+            .collect();
+        self.many.update(cx, |m, _| m.set_rows(rows));
         self.items = items;
         self.selected = self.selected.filter(|at| *at < self.items.len());
         cx.notify();
@@ -297,9 +411,13 @@ impl RepoList {
         cx.notify();
     }
 
+    fn is_pull(&self, number: u64) -> bool {
+        self.pulls || self.pull_numbers.contains(&number)
+    }
+
     fn route_of(&self, index: usize, tab: PullTab) -> Option<Route> {
         let (repo, number) = (self.repo.clone(), self.items.get(index)?.number);
-        Some(if self.pulls { Route::Pull { repo, number, tab } } else { Route::Issue { repo, number } })
+        Some(if self.is_pull(number) { Route::Pull { repo, number, tab } } else { Route::Issue { repo, number } })
     }
 
     fn open_item(&mut self, index: usize, tab: PullTab, background: bool, cx: &mut Context<Self>) {
@@ -415,4 +533,34 @@ fn views(pulls: bool) -> Vec<View> {
         views.push(View { icon: Octicon::Clock, name: "Recent activity", query });
     }
     views
+}
+
+#[cfg(test)]
+mod milestone_checks {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn opens_issues_and_pulls_from_one_search(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        let page = cx.add_window(|window, cx| RepoList::milestone(1, "acme/rocket".into(), "First flight", window, cx));
+        page.update(cx, |this, _, cx| {
+            this.query = terms::with_state(&this.query, "closed");
+            let search = this.search();
+            assert!(search.text.contains("milestone:\"First flight\""));
+            assert!(!search.text.contains("is:issue"));
+            assert_eq!(terms::state(&search.closed), Some("closed"));
+            let data = serde_json::json!({"list":{"nodes":[
+                {"number":1,"__typename":"Issue"},
+                {"number":2,"__typename":"PullRequest"}
+            ]}});
+            let key = this.list_page(&search, None).key();
+            hub(cx).read(cx).store.save_page(1, &key, &data.to_string(), None, None).unwrap();
+            this.load(None, cx);
+            assert!(matches!(this.route_of(0, PullTab::Conversation), Some(Route::Issue { number: 1, .. })));
+            assert!(matches!(this.route_of(1, PullTab::Conversation), Some(Route::Pull { number: 2, .. })));
+        })
+        .unwrap();
+    }
 }

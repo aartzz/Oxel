@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use github::{
     editing::{Branch, OrgIssueType},
-    models::{Label, Milestone, Team, User},
+    models::{Label, Team, User},
 };
 use gpui_kit::{prelude::*, *};
 use sync::{Action, Edit, agents, editing, projects};
@@ -190,11 +190,14 @@ impl ThreadPage {
                 .with_footer(footer)
                 .with_loading(loading);
             match kind {
-                PickerKind::Tie(_) => picker.looked_up(),
+                PickerKind::Tie(_) | PickerKind::Milestone => picker.looked_up(),
                 PickerKind::Labels => picker.for_labels(self.subject.account, &repo, cx),
                 _ => picker,
             }
         });
+        if matches!(kind, PickerKind::Milestone) {
+            crate::milestones::picker::attach(&picker, self.subject.account, &repo, cx);
+        }
         cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| match event {
             PickerEvent::Close(chosen) => {
                 if let Some(active) = this.picker.take() {
@@ -229,6 +232,9 @@ impl ThreadPage {
 
     pub(super) fn refresh_picker(&mut self, cx: &mut Context<Self>) {
         let Some(kind) = self.picker.as_ref().map(|p| p.kind) else { return };
+        if matches!(kind, PickerKind::Milestone) {
+            return;
+        }
         let (items, loading) = self.picker_items(kind, cx);
         let typed = self.finder_typed();
         if let PickerKind::Tie(relation) = kind {
@@ -408,23 +414,7 @@ impl ThreadPage {
                     .collect();
                 (items, is_loading(&key))
             }
-            PickerKind::Milestone => {
-                let key = editing::milestones(repo).key();
-                let list: Vec<Milestone> = store.list(account, &key).ok().flatten().unwrap_or_default();
-                let items = list
-                    .into_iter()
-                    .map(|m| {
-                        let detail = due_label(m.due_on.as_deref()).or_else(|| Some("No due date".into()));
-                        PickerItem {
-                            id: m.number.to_string(),
-                            title: m.title,
-                            detail,
-                            visual: PickerVisual::Icon(Octicon::Milestone),
-                        }
-                    })
-                    .collect();
-                (items, is_loading(&key))
-            }
+            PickerKind::Milestone => (vec![], false),
             PickerKind::Projects => {
                 let owner = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
                 let keys =
@@ -529,6 +519,16 @@ impl ThreadPage {
                 self.act(Edit::Type { name }, cx);
             }
             PickerKind::Milestone => {
+                if crate::milestones::picker::action(
+                    self.subject.account,
+                    &self.subject.repo,
+                    &chosen,
+                    window,
+                    cx,
+                    |this, n, cx| this.act(Edit::Milestone { number: Some(n) }, cx),
+                ) {
+                    return;
+                }
                 let number = chosen.first().and_then(|s| s.parse::<u64>().ok());
                 self.act(Edit::Milestone { number }, cx);
             }
@@ -787,9 +787,25 @@ impl ThreadPage {
                 vstack(4.)
                     .w_full()
                     .child(bar)
-                    .child(hstack(6.).child(octicon(Octicon::Milestone, p.fg_muted)).child(
-                        div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(m.title.clone()),
-                    ))
+                    .child(
+                        hstack(6.).child(octicon(Octicon::Milestone, p.fg_muted)).child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(m.title.clone())
+                                .id("milestone-link")
+                                .aria_label(m.title.clone())
+                                .when(m.number != 0, |d| {
+                                    crate::bits::leads_to(
+                                        d,
+                                        account,
+                                        crate::Route::Milestone { repo: self.subject.repo.clone(), number: m.number },
+                                    )
+                                }),
+                        ),
+                    )
                     .children(
                         due_label(m.due_on.as_deref())
                             .map(|due| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(due)),

@@ -137,6 +137,17 @@ arrived (`recover_created`) and otherwise leaves the decision to the user. It ne
 
 Each area has its own enum, such as `GistChange` in `crates/sync/src/gists.rs`, with the same methods. `Action` only passes them on.
 
+### One change to many
+
+`engine.bulk(account, name, items)` in `crates/sync/src/bulk.rs` queues one `Action` per issue or pull request, together with a
+record under the setting `bulk:<account>` that says which entries belong together. They differ from other changes:
+
+- **Pages and lists show them once GitHub has them**, not before. So stopping has nothing to put back.
+- Each is marked as sending first, although all may be sent twice. That way `stop_bulk` knows which one is on its way.
+- `stop_bulk` writes down which entries must not go out before it deletes them. Neither a restart nor a lost connection sends one after all.
+- A change to another issue overtakes them (`next_to_send`), so it needn't wait for forty others.
+- `engine.bulks` says how far each is. What GitHub refused stays until `retry`, `discard` or `close_bulk`.
+
 ### What does not go through the outbox
 
 Some changes go straight to GitHub, and the page waits for the answer. Either a secret must not lie on the disk, or the

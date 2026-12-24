@@ -7,9 +7,9 @@ use ui::{
     Scrollbar, Spinner, Tooltip, color, menu_item, octicon, time,
 };
 
-use super::{RepoList, View, filters::Filter, views};
+use super::{Many, RepoList, View, filters::Filter, views};
 use crate::{
-    Gap, Route, avatar,
+    Route, avatar,
     bits::{
         check_mark, code_title, counter, grouped, gutter, heading, hstack, icon_button, label_chip, page_column, tag,
         vstack,
@@ -99,7 +99,9 @@ fn open_list_page(account: u64, repo: &str, path: &str, cx: &mut App) {
     if path == "labels" {
         hub(cx).clone().update(cx, |hub, cx| hub.open(account, Route::Labels { repo: repo.into() }, false, cx));
     } else {
-        crate::leave(&format!("https://github.com/{repo}/{path}"), Gap::Milestones, cx);
+        hub(cx)
+            .clone()
+            .update(cx, |hub, cx| hub.open(account, Route::Milestones { repo: repo.into(), closed: false }, false, cx));
     }
 }
 
@@ -604,9 +606,10 @@ impl RepoList {
             .border_1()
             .border_color(color(p.border_default))
             .rounded_t(px(6.))
+            .child(div().mx(px(8.)).child(Many::checkbox(&self.many, None, "", true, cx)))
             .child(states)
             .child(div().flex_1())
-            .children(menus)
+            .when(!self.embedded, |d| d.children(menus))
             .child(self.sort_menu(cx))
             .child(self.density_switch(cx).ml(px(8.)))
     }
@@ -667,11 +670,14 @@ impl RepoList {
         }
         if let Some(milestone) = &item.milestone {
             let title = milestone.title.clone();
-            let text = link("milestone", title.clone(), format!("Filter by milestone {title}"));
-            let text = text.on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.filter_by("milestone", &title, window, cx);
-            }));
+            let text = link("milestone", title.clone(), title);
+            let text = text.when(milestone.number != 0, |d| {
+                crate::bits::leads_to(
+                    d,
+                    self.account,
+                    Route::Milestone { repo: self.repo.clone(), number: milestone.number },
+                )
+            });
             let icon = octicon(Octicon::Milestone, p.fg_muted).size(px(14.));
             parts.push(hstack(4.).child(icon).child(text).into_any_element());
         }
@@ -754,12 +760,12 @@ impl RepoList {
         let column = |width: f32| hstack(4.).w(px(width)).flex_none();
         let links = item.links();
         let first = links.nodes.iter().flatten().next();
-        let (icon, tint) = link_icon(first, self.pulls, p);
+        let (icon, tint) = link_icon(first, self.is_pull(item.number), p);
         let linked = column(40.).when(links.total_count > 0, |d| {
-            let what = if self.pulls { "issues" } else { "pull requests" };
+            let what = if self.is_pull(item.number) { "issues" } else { "pull requests" };
             let name = first.map_or(format!("{} linked {what}", links.total_count), |l| l.title.clone());
             let to = first.map(|l| {
-                let kind = if self.pulls { "issues" } else { "pull" };
+                let kind = if self.is_pull(item.number) { "issues" } else { "pull" };
                 format!("https://github.com/{}/{kind}/{}", l.repository.name_with_owner, l.number)
             });
             d.child(
@@ -835,9 +841,11 @@ impl RepoList {
                             .items_center()
                             .gap_x(px(4.))
                             .child(title)
+                            .children(self.many.read(cx).clock(index, cx))
                             .children(self.draft_tag(item, cx.palette()))
                             .children(labels),
                     )
+                    .children(self.many.read(cx).refusal(index, cx))
                     .child(self.facts(index, item, now, cx)),
             )
             .child(self.columns(index, item, cx).h(px(24.)))
@@ -858,6 +866,7 @@ impl RepoList {
             .min_w_0()
             .h(px(36.))
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(code_title(&item.title, cx)))
+            .children(self.many.read(cx).clock(index, cx))
             .children(self.draft_tag(item, p))
             .child(
                 div()
@@ -887,8 +896,8 @@ impl RepoList {
         let p = cx.palette();
         let selected = self.selected == Some(index);
         let last = index + 1 == self.items.len();
-        let (icon, tint) = state_icon(item, self.pulls, p);
-        let compact = self.is_compact(cx);
+        let (icon, tint) = state_icon(item, self.is_pull(item.number), p);
+        let compact = self.is_compact(cx) && self.many.read(cx).refusal(index, cx).is_none();
         let content = if compact { self.one_line(index, item, cx) } else { self.roomy(index, item, now, cx) };
         let row = div()
             .id(("item", index))
@@ -905,12 +914,22 @@ impl RepoList {
                 let bar = div().absolute().left_0().top_0().bottom_0().w(px(2.));
                 d.bg(color(p.control_transparent_bg_selected)).child(bar.bg(color(p.border_accent_emphasis)))
             })
+            .group("many-row")
+            .when(self.many.read(cx).chosen(index), |d| d.bg(color(p.bg_accent_muted)))
+            .when(self.many.read(cx).faded(index, terms::state(&self.query)), |d| d.opacity(0.5))
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .cursor_pointer()
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.focus.clone().focus(window, cx);
                 this.open_item(index, PullTab::Conversation, e.modifiers().platform, cx);
             }))
+            .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(Many::checkbox(
+                &self.many,
+                Some(index),
+                &item.title,
+                selected,
+                cx,
+            )))
             .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(octicon(icon, tint)))
             .child(content);
         // Room for the frame, which is drawn over the rows.
@@ -958,7 +977,13 @@ impl RepoList {
             let items = div()
                 .id("items")
                 .role(Role::List)
-                .aria_label(if self.pulls { "Pull requests" } else { "Issues" })
+                .aria_label(if self.embedded {
+                    "Issues and pull requests"
+                } else if self.pulls {
+                    "Pull requests"
+                } else {
+                    "Issues"
+                })
                 .relative()
                 .flex_1()
                 .min_h_0()
@@ -981,7 +1006,13 @@ impl RepoList {
         } else if self.loaded == 0 || state.loading {
             Spinner::new().into_any_element()
         } else {
-            let what = if self.pulls { "pull requests" } else { "issues" };
+            let what = if self.embedded {
+                "issues or pull requests"
+            } else if self.pulls {
+                "pull requests"
+            } else {
+                "issues"
+            };
             vstack(4.)
                 .items_center()
                 .child(heading("No results"))
@@ -997,8 +1028,12 @@ impl Render for RepoList {
         // Something may have changed while another page was in front.
         let away = self.seen.elapsed() > std::time::Duration::from_secs(70);
         self.seen = std::time::Instant::now();
-        if std::mem::take(&mut self.stale) || away {
-            cx.defer_in(window, |this, _, cx| this.load(Some(5), cx));
+        if (std::mem::take(&mut self.stale) || away) && !self.many.read(cx).busy() {
+            cx.defer_in(window, |this, _, cx| {
+                if !this.many.read(cx).busy() {
+                    this.load(Some(5), cx)
+                }
+            });
         }
         if self.drafts.1.is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(1)) {
             let found = crate::drafts_page::numbers(&hub(cx).read(cx).store, self.account, &self.repo);
@@ -1008,10 +1043,10 @@ impl Render for RepoList {
             self.drafts = (found, Some(std::time::Instant::now()));
         }
         let p = cx.palette();
-        let sidebar = self.has_sidebar(window);
+        let sidebar = !self.embedded && self.has_sidebar(window);
         let room = f32::from(window.viewport_size().width - gutter(window) * 2.) - if sidebar { SIDEBAR } else { 0. };
         let tall = window.viewport_size().height >= px(700.);
-        let pinned = (!self.pulls && tall).then(|| self.pinned(time::now(), cx)).flatten();
+        let pinned = (!self.embedded && !self.pulls && tall).then(|| self.pinned(time::now(), cx)).flatten();
         let main = div()
             .flex_1()
             .min_w_0()
@@ -1025,15 +1060,18 @@ impl Render for RepoList {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .child(self.heading_row(window, cx))
+                    .when(!self.embedded, |d| d.child(self.heading_row(window, cx)))
                     .children(pinned)
-                    .child(self.search_bar(window, cx))
-                    .child(self.box_head(room, cx)),
+                    .when(!self.embedded, |d| d.child(self.search_bar(window, cx)))
+                    .children(self.many.read(cx).bar(cx))
+                    .child(if self.many.read(cx).any() {
+                        self.many.clone().into_any_element()
+                    } else {
+                        self.box_head(room, cx).into_any_element()
+                    }),
             )
             .child(self.body(window, cx));
-        div()
-            .id("repo-list")
-            .key_context("Search")
+        Many::keys(&self.many, div().id("repo-list"), self.selected, cx)
             .track_focus(&self.focus)
             .size_full()
             .flex()

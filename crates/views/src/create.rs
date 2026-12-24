@@ -32,7 +32,7 @@ use crate::{
     hub,
     patch::PatchList,
     picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual},
-    thread::side::{due_label, type_color},
+    thread::side::type_color,
 };
 
 gpui_kit::actions!(create, [Submit]);
@@ -501,9 +501,16 @@ impl NewIssuePage {
         let items = self.picker_items(kind, cx);
         let picker = cx.new(|cx| {
             let picker = Picker::new(title, placeholder, multi, items, selected, window, cx).with_footer(footer);
-            if matches!(kind, IssuePicker::Labels) { picker.for_labels(self.account, &self.repo, cx) } else { picker }
+            match kind {
+                IssuePicker::Labels => picker.for_labels(self.account, &self.repo, cx),
+                IssuePicker::Milestone => picker.looked_up(),
+                _ => picker,
+            }
         });
-        cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, _, cx| {
+        if matches!(kind, IssuePicker::Milestone) {
+            crate::milestones::picker::attach(&picker, self.account, &self.repo, cx);
+        }
+        cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| {
             this.picker = None;
             match event {
                 PickerEvent::Close(chosen) => match kind {
@@ -514,7 +521,22 @@ impl NewIssuePage {
                         this.projects =
                             resolve_projects(chosen, &this.known_projects, &this.projects, &mut this.project_titles);
                     }
-                    IssuePicker::Milestone => this.milestone = chosen.first().and_then(|s| s.parse().ok()),
+                    IssuePicker::Milestone => {
+                        if !crate::milestones::picker::action(
+                            this.account,
+                            &this.repo,
+                            chosen,
+                            window,
+                            cx,
+                            |this, n, cx| {
+                                this.milestone = Some(n);
+                                this.keep_draft(cx);
+                                cx.notify()
+                            },
+                        ) {
+                            this.milestone = chosen.first().and_then(|s| s.parse().ok());
+                        }
+                    }
                 },
                 PickerEvent::Footer => match kind {
                     IssuePicker::Assignees => {
@@ -539,6 +561,9 @@ impl NewIssuePage {
 
     fn refresh_picker(&mut self, cx: &mut Context<Self>) {
         let Some((kind, picker)) = self.picker.as_ref().map(|(k, p)| (*k, p.clone())) else { return };
+        if matches!(kind, IssuePicker::Milestone) {
+            return;
+        }
         let items = self.picker_items(kind, cx);
         picker.update(cx, |p, cx| p.set_items(items, false, cx));
     }
@@ -584,16 +609,7 @@ impl NewIssuePage {
                 })
                 .collect(),
             IssuePicker::Projects => self.known_projects.iter().map(project_item).collect(),
-            IssuePicker::Milestone => self
-                .known_milestones
-                .iter()
-                .map(|m| PickerItem {
-                    id: m.number.to_string(),
-                    title: m.title.clone(),
-                    detail: due_label(m.due_on.as_deref()).or_else(|| Some("No due date".into())),
-                    visual: PickerVisual::Icon(Octicon::Milestone),
-                })
-                .collect(),
+            IssuePicker::Milestone => vec![],
         }
     }
 

@@ -13,6 +13,7 @@ pub mod attachments;
 pub mod automation;
 pub mod automations;
 pub mod branches;
+pub mod bulk;
 pub mod code;
 pub mod codespace_ports;
 pub mod codespace_secrets;
@@ -101,6 +102,8 @@ pub struct Config {
     pub read_only: bool,
     /// The shortest wait between inbox polls. GitHub may ask for longer.
     pub poll_every: Duration,
+    /// Between two changes. GitHub asks for at least a second.
+    pub pause: Duration,
     /// Where `gh` is, empty to look for it, and `None` if Oxel may not use it. The outbox starts
     /// with the engine, so this can't come later.
     pub gh: Option<String>,
@@ -117,6 +120,7 @@ impl Config {
             api: github::http::API.into(),
             read_only: false,
             poll_every: Duration::from_secs(60),
+            pause: action::PAUSE,
             gh: None,
             downloads: std::env::home_dir().unwrap_or_default().join("Downloads"),
         }

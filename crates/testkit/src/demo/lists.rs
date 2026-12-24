@@ -60,7 +60,7 @@ fn checks(state: &str, failed: usize, total: usize) -> Value {
     }}}]})
 }
 
-fn made_up(i: usize, pull: bool) -> Value {
+pub(super) fn made_up(i: usize, pull: bool) -> Value {
     let author = ["ada", "dependabot", "priya-ops", "mona-dev", "linus-k"][i % 5];
     let open = i < 30;
     let state = match (open, pull, i % 3) {
@@ -167,7 +167,7 @@ fn everything(st: &DemoState, repo: &str) -> Vec<Value> {
         })
         .collect();
     if repo.eq_ignore_ascii_case("acme/rocket") {
-        all.extend((0..42).flat_map(|i| [made_up(i, true), made_up(i, false)]));
+        all.extend((317..=400).rev().map(|number| super::many::item(st, number)));
     }
     all
 }
