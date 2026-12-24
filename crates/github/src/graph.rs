@@ -68,6 +68,8 @@ pub struct PullExtra {
     pub auto_merge_request: Option<AutoMergeRequest>,
     pub latest_reviews: Nodes<LatestReview>,
     pub review_threads: Nodes<ReviewThread>,
+    /// The user's own review that isn't submitted yet.
+    pub pending: Nodes<PendingReview>,
     pub files: Nodes<ViewedFile>,
     pub closing_issues_references: Nodes<ClosingIssue>,
     pub commits: Nodes<PullCommit>,
@@ -145,6 +147,8 @@ pub struct ReviewThread {
     pub id: String,
     pub is_resolved: bool,
     pub is_outdated: bool,
+    /// `LEFT` or `RIGHT`.
+    pub diff_side: Option<String>,
     pub viewer_can_resolve: bool,
     pub viewer_can_unresolve: bool,
     pub viewer_can_reply: bool,
@@ -156,6 +160,48 @@ pub struct ReviewThread {
 #[serde(default, rename_all = "camelCase")]
 pub struct CommentId {
     pub database_id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct PendingReview {
+    /// Empty until GitHub has it.
+    pub id: String,
+    pub comments: PendingComments,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PendingComments {
+    pub total_count: u64,
+    pub nodes: Vec<PendingComment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PendingComment {
+    pub id: String,
+    pub database_id: Option<u64>,
+    pub body: String,
+    #[serde(rename = "bodyHTML")]
+    pub body_html: Option<String>,
+    pub path: String,
+    /// `None` once the line is gone.
+    pub line: Option<u32>,
+    pub original_line: Option<u32>,
+    pub start_line: Option<u32>,
+    /// `LINE` or `FILE`.
+    pub subject_type: Option<String>,
+    pub original_commit: Option<Oid>,
+    pub reply_to: Option<CommentId>,
+    /// Only for comments that GitHub doesn't have yet. For others the thread says it.
+    pub side: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Oid {
+    pub oid: String,
 }
 
 /// Something with reactions, and which of them are the viewer's own.

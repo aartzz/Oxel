@@ -23,7 +23,8 @@ use render::{
 };
 use store::{ItemState, OutboxEntry, OutboxState, Store};
 use sync::{
-    Action, Edit, Remark, Suggestion, Verdict, actions::RunChange, agents, attachments::attachments, editing, wants,
+    Action, Edit, Remark, Suggestion, Verdict, actions::RunChange, agents, attachments::attachments, editing,
+    reviews::PendingChange, wants,
 };
 use ui::Octicon;
 
@@ -554,6 +555,14 @@ impl Loader<'_> {
                 }
                 model.entries.push(Entry::Post(Post::waiting(&entry, &all, me).into()));
             }
+            // The text must not get lost with the change.
+            Edit::Pending(
+                PendingChange::Add { body, .. }
+                | PendingChange::Change { body, .. }
+                | PendingChange::Submit { body, .. },
+            ) if failed && !body.is_empty() => {
+                model.entries.push(Entry::Post(Post::waiting(&entry, &body, me).into()));
+            }
             _ if failed => model.refused.push(entry),
             Edit::ChangeComment { on, body } => {
                 for post in posts(model).filter(|p| p.on == Some(on)) {
@@ -633,6 +642,7 @@ impl Loader<'_> {
             Edit::Labels { .. }
             | Edit::Assignees { .. }
             | Edit::Milestone { .. }
+            | Edit::Pending(_)
             | Edit::Reviewers { .. }
             | Edit::AskCopilot { .. }
             | Edit::AgentMerge { .. }

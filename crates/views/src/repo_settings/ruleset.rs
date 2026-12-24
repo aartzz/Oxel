@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use github::models::Branch;
+use github::editing::Branch;
 use gpui_kit::{prelude::*, *};
 use serde_json::{Value, json};
 use sync::{

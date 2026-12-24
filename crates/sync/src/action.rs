@@ -252,6 +252,8 @@ pub enum Edit {
         commit: String,
         comments: Vec<LineComment>,
     },
+    /// Changes the review that github.com also shows as pending.
+    Pending(crate::reviews::PendingChange),
     /// Closes or reopens. The reason is `completed` or `not_planned`, for issues.
     State {
         open: bool,
@@ -526,6 +528,7 @@ impl Edit {
                     }
                 })?;
             }
+            Self::Pending(change) => change.apply(pages, repo, number)?,
             Self::AskCopilot { .. } => pages.patch(&pull, |doc| {
                 if let Some(list) = doc["requested_reviewers"].as_array_mut()
                     && let Ok(copilot) = serde_json::to_value(agents::as_user())
@@ -795,6 +798,7 @@ impl Edit {
                 Ok(())
             }
             // `send_to_copilot` does this.
+            Self::Pending(change) => change.send(account, store, repo, number, client),
             Self::AskCopilot { .. } => Ok(()),
             Self::AgentMerge { actions } => {
                 let at = format!("/agents{pull}/agent-merge");
@@ -860,7 +864,9 @@ impl Edit {
             Self::Suggest(_) => {
                 vec![extra, pull, lines, timeline, wants::commits(repo, number), wants::files(repo, number)]
             }
-            Self::Review { .. } | Self::FileComment { .. } => vec![lines, extra, pull, timeline],
+            Self::Pending(change) if change.repeatable() => vec![extra],
+            Self::Pending(crate::reviews::PendingChange::Add { .. }) => vec![extra],
+            Self::Review { .. } | Self::FileComment { .. } | Self::Pending(_) => vec![lines, extra, pull, timeline],
             Self::Resolve { .. } | Self::Viewed { .. } => vec![extra],
             Self::State { .. }
             | Self::Title { .. }
@@ -1212,6 +1218,9 @@ impl Action {
         if let Self::Discussion { change, .. } = self {
             return change.repeatable();
         }
+        if let Self::Edit { edit: Edit::Pending(change), .. } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1249,6 +1258,9 @@ impl Action {
             return change.fine_if_gone();
         }
         if let Self::Discussion { change, .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Edit { edit: Edit::Pending(change), .. } = self {
             return change.fine_if_gone();
         }
         matches!(

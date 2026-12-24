@@ -18,6 +18,7 @@ mod profile;
 mod projects;
 mod releases;
 mod repos;
+mod reviews;
 mod rich;
 pub mod rich_changes;
 mod rules;
@@ -42,6 +43,8 @@ use std::thread;
 use std::time::Duration;
 
 pub struct DemoState {
+    /// Reviews that aren't submitted yet, by their pull request.
+    pub(crate) pending: HashMap<(String, u64), Value>,
     pub(crate) next_id: u64,
     pub(crate) next_number: HashMap<String, u64>,
     pub(crate) users: HashMap<String, Value>,
@@ -295,7 +298,8 @@ fn handle_request(
             Some((200, json!({"subscribed": false, "ignored": true})))
         }
         ("GET", ["search", "issues"]) => Some((200, handle_search(&st, query))),
-        ("POST", ["graphql"]) => projects::handle_graphql(&mut st, &rec.body, &user)
+        ("POST", ["graphql"]) => pending_review(&mut st, &rec.body, &user)
+            .or_else(|| projects::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| profile::handle_graphql(&st, &rec.body, &user))
             .or_else(|| files::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| activity::handle_graphql(&st, &act, &rec.body))
@@ -556,6 +560,11 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
     json!({"total_count": items.len(), "incomplete_results": false, "items": items})
 }
 
+fn pending_review(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, Value)> {
+    let req: Value = serde_json::from_str(body).ok()?;
+    reviews::handle(st, req["query"].as_str()?, &req["variables"], user)
+}
+
 fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
     let req: Value = serde_json::from_str(body).ok()?;
     let query = req.get("query").and_then(Value::as_str)?;
@@ -791,6 +800,7 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                     "autoMergeRequest": ex.auto_merge.as_ref().map(|m| json!({"mergeMethod": m, "enabledBy": null})),
                     "latestReviews": {"nodes": ex.latest_reviews},
                     "reviewThreads": {"nodes": threads},
+                    "pending": {"nodes": st.pending.get(&(repo.to_string(), num)).into_iter().collect::<Vec<_>>()},
                     "files": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": files},
                     "closingIssuesReferences": {"nodes": ex.closing_issues},
                     "commits": {"nodes": commits},
@@ -950,6 +960,10 @@ fn force_push(st: &mut DemoState, repo: &str, num: u64) -> Option<(u16, Value)> 
 }
 
 fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &str) -> Option<(u16, Value)> {
+    if st.pending.contains_key(&(repo.into(), num)) {
+        let message = "User can only have one pending review per pull request";
+        return Some((422, json!({ "message": message })));
+    }
     let asked: Value = serde_json::from_str(body).unwrap_or_default();
     // GitHub's documentation of reviews has no comments on whole files.
     if asked["comments"].as_array().is_some_and(|all| all.iter().any(|c| c["line"].is_null())) {
