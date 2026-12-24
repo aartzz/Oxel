@@ -2,6 +2,7 @@
 
 mod choices;
 mod gh;
+mod preview;
 mod themes;
 
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ use crate::{
     updates::{HOME, VERSION},
 };
 use choices::Choice;
+use preview::{Shape, Trying};
 
 pub use themes::bind_keys;
 
@@ -37,6 +39,14 @@ const PULLS: &[(&str, &str, PullMode)] = &[
     ("Fast-forward", "ff", PullMode::Ff),
 ];
 
+const SETTINGS: f32 = 752.;
+const PAD: f32 = 24.;
+const GAP: f32 = 32.;
+/// The settings with the preview next to them.
+const PAGE: f32 = SETTINGS + GAP + preview::WIDTH + 2. * PAD;
+/// From this width of the window on, the rows keep enough room for that.
+const BESIDE: f32 = 1140.;
+
 pub struct SettingsPage {
     editor_input: Entity<InputState>,
     gh_input: Entity<InputState>,
@@ -46,6 +56,8 @@ pub struct SettingsPage {
     /// The menu that is open, and whether it was when the mouse went down on its button.
     open: Option<(Choice, AnyView)>,
     was_open: bool,
+    /// What the preview shows in place of the settings.
+    trying: Trying,
     /// While the user presses the keys for the shortcut that shows Oxel.
     recording: Option<Subscription>,
     focus: FocusHandle,
@@ -94,6 +106,7 @@ impl SettingsPage {
                 this.gh_input.update(cx, |input, cx| input.set_value(gh, window, cx));
             }
             this.refresh_accent(window, cx);
+            this.trying.follow(cx);
             cx.notify();
         })
         .detach();
@@ -105,6 +118,7 @@ impl SettingsPage {
             accent_wrong: false,
             open: None,
             was_open: false,
+            trying: Trying::new(cx),
             recording: None,
             focus: cx.focus_handle(),
         }
@@ -373,7 +387,7 @@ fn settings_file_section(path: PathBuf, cx: &App) -> Div {
 }
 
 impl Render for SettingsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let h = hub(cx).read(cx);
         let (s, problems, path) =
             (h.settings.clone(), h.settings_problems.clone(), h.settings_file.path().to_path_buf());
@@ -381,10 +395,21 @@ impl Render for SettingsPage {
         let themes = [self.theme_row(false, &s.theme.light, cx), self.theme_row(true, &s.theme.dark, cx)];
         let accent = [self.accent_row(&s.theme.accent, cx), self.accent_links_row(&s.theme, cx)];
         let tabs = [self.tab_row(Choice::FirstTab, &s.tabs.first, cx), self.tab_row(Choice::NewTab, &s.tabs.new, cx)];
+        // Next to the settings where both have room, and there it stays while they scroll.
+        let width = f32::from(window.viewport_size().width);
+        let beside = width >= BESIDE;
+        let shape = if beside { Shape::Tall } else { Shape::Flat };
+        let preview = self.preview(&s, shape, cx);
+        let (above, aside) = if beside { (None, Some(preview)) } else { (Some(preview), None) };
+        let aside = aside.map(|preview| {
+            let margin = ((width - PAGE) / 2.).max(0.) + PAD;
+            div().absolute().top(px(PAD)).right(px(margin)).w(px(preview::WIDTH)).child(preview)
+        });
         let item = |t, d, c: Div| row(t, d, false, c, cx);
         let tog = |t, d, k, on, dis| toggle_row(t, d, k, on, dis, cx);
 
         let appearance = section("Appearance", cx)
+            .children(above)
             .child(item(
                 "Theme mode",
                 "Match macOS or pick light or dark.",
@@ -479,12 +504,13 @@ impl Render for SettingsPage {
         let (gh, permissions) = (self.gh_section(&s.gh, cx), self.permissions_section(cx));
         let shortcut = section("Shortcut", cx).child(self.shortcut_row(&s.global_shortcut, cx));
 
-        div().id("settings-page").track_focus(&self.focus).size_full().overflow_y_scroll().child(
+        let page = div().id("settings-scroll").size_full().overflow_y_scroll().child(
             vstack(28.)
                 .w_full()
-                .max_w(px(800.))
+                .max_w(px(if beside { PAGE } else { SETTINGS + 2. * PAD }))
                 .mx_auto()
-                .p(px(24.))
+                .p(px(PAD))
+                .when(beside, |d| d.pr(px(PAD + preview::WIDTH + GAP)))
                 .when(!problems.is_empty(), |d| d.child(problems_box(&problems, cx)))
                 .child(appearance)
                 .child(section("Tabs", cx).children(tabs))
@@ -501,7 +527,9 @@ impl Render for SettingsPage {
                     section("What opens in the browser", cx).child(crate::leave::settings_section(cx.entity_id(), cx)),
                 )
                 .child(settings_file_section(path, cx)),
-        )
+        );
+        // The preview lies over the page, so the wheel scrolls the settings from there too.
+        div().id("settings-page").track_focus(&self.focus).relative().size_full().child(page).children(aside)
     }
 }
 
@@ -597,5 +625,60 @@ impl SettingsPage {
             segmented(&["git", "pull"], git.pull, PULLS, cx),
             cx,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn a_theme_is_seen_before_it_is_chosen(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        cx.update(bind_keys);
+        let page = cx.add_window(SettingsPage::new);
+        let seen = |cx: &mut TestAppContext| {
+            let shown = |page: &mut SettingsPage, _: &mut Window, cx: &mut Context<SettingsPage>| {
+                let theme = hub(cx).read(cx).settings.theme.clone();
+                page.trying.palette(&theme, cx)
+            };
+            page.update(cx, shown).unwrap()
+        };
+        let open = |cx: &mut TestAppContext| {
+            page.update(cx, |page, window, cx| page.show_choice(Choice::DarkTheme, window, cx)).unwrap();
+            cx.run_until_parked();
+        };
+        let file = dir.path().join("settings.toml");
+        assert_eq!(seen(cx).id, "light");
+
+        // Opening the menu for the dark theme shows that one.
+        open(cx);
+        assert_eq!(seen(cx).id, "dark");
+        cx.simulate_keystrokes(page.into(), "down");
+        let pointed = seen(cx);
+        assert!(pointed.dark && pointed.id != "dark", "{}", pointed.id);
+        cx.simulate_keystrokes(page.into(), "escape");
+        assert_eq!(seen(cx).id, "light");
+        assert!(!file.exists(), "pointing at a theme wrote the settings");
+
+        // The same for an accent, which goes on top of the theme.
+        let green = seen(cx).button_primary_bg_rest;
+        let point = |over, cx: &mut TestAppContext| {
+            page.update(cx, |page, _, cx| page.trying.point_accent(ui::Accent::Purple, over, cx)).unwrap();
+        };
+        point(true, cx);
+        assert_ne!(seen(cx).button_primary_bg_rest, green);
+        point(false, cx);
+        assert_eq!(seen(cx).button_primary_bg_rest, green);
+        assert!(!file.exists());
+
+        // The chosen one stays, and the preview stays dark with it.
+        open(cx);
+        cx.simulate_keystrokes(page.into(), "down enter");
+        assert_eq!(seen(cx).id, pointed.id);
+        assert!(std::fs::read_to_string(&file).unwrap().contains(pointed.id));
     }
 }
