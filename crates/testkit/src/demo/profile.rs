@@ -263,6 +263,7 @@ pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Va
                 "watchers": {"totalCount": repo["subscribers_count"]},
                 "issues": {"totalCount": open(false)},
                 "pullRequests": {"totalCount": open(true)},
+                "discussions": {"totalCount": super::discussions::open(st, &full)},
                 "hasIssuesEnabled": true, "hasDiscussionsEnabled": true, "hasWikiEnabled": true,
                 "hasProjectsEnabled": true,
                 "branches": {"totalCount": st.code.branches.get(&full).map_or(1, Vec::len)},

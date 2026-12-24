@@ -71,6 +71,11 @@ fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
     }
     let pulls = count(|h| h.pull_requests.total_count);
     items.push(item(Octicon::GitPullRequest, "Pull requests", pulls, Section::Pulls, Route::list_of(repo, true)));
+    if at == Section::Discussions || head.as_ref().is_none_or(|h| h.has_discussions_enabled) {
+        let talks = count(|h| h.discussions.total_count);
+        let route = Route::discussions(repo);
+        items.push(item(Octicon::CommentDiscussion, "Discussions", talks, Section::Discussions, route));
+    }
     let actions = Route::Actions { repo: repo.into(), workflow: String::new(), query: String::new() };
     items.push(item(Octicon::Play, "Actions", None, Section::Actions, actions));
     if head.as_ref().is_none_or(|h| h.has_projects_enabled) {
@@ -91,9 +96,6 @@ fn elsewhere(account: u64, repo: &str, cx: &App) -> AnyElement {
     let head = hub(cx).read(cx).repo_head(account, repo);
     let has = |on: fn(&github::profile::RepoHead) -> bool| head.as_ref().is_none_or(on);
     let mut links = vec![];
-    if has(|h| h.has_discussions_enabled) {
-        links.push((Octicon::CommentDiscussion, "Discussions", "discussions", Gap::Discussions));
-    }
     if has(|h| h.has_wiki_enabled) {
         links.push((Octicon::Book, "Wiki", "wiki", Gap::Wiki));
     }

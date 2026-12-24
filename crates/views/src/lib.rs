@@ -6,6 +6,7 @@ mod bits;
 mod code;
 mod content;
 mod create;
+mod discussions;
 mod document;
 mod drafts_page;
 mod editor;
@@ -50,6 +51,7 @@ pub use code::{
     DeploymentsPage, PeoplePage, TagsPage,
 };
 pub use create::{NewIssuePage, NewPullPage};
+pub use discussions::DiscussionsPage;
 pub use drafts_page::DraftsPage;
 pub use files::{DeletePage, EditPage, UploadPage};
 pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};

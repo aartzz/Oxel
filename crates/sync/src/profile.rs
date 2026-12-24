@@ -20,6 +20,7 @@ query RepoHead($owner: String!, $name: String!) {
     viewerHasStarred viewerSubscription stargazerCount forkCount watchers { totalCount }
     issues(states: [OPEN]) { totalCount }
     pullRequests(states: [OPEN]) { totalCount }
+    discussions(states: [OPEN]) { totalCount }
     hasIssuesEnabled hasDiscussionsEnabled hasWikiEnabled hasProjectsEnabled
     branches: refs(refPrefix: \"refs/heads/\") { totalCount }
     tags: refs(refPrefix: \"refs/tags/\") { totalCount }

@@ -383,6 +383,8 @@ pub struct RepoHead {
     pub issues: Total,
     #[serde(deserialize_with = "or_default")]
     pub pull_requests: Total,
+    #[serde(deserialize_with = "or_default")]
+    pub discussions: Total,
     pub has_issues_enabled: bool,
     pub has_discussions_enabled: bool,
     pub has_wiki_enabled: bool,

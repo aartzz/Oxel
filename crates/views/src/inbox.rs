@@ -190,7 +190,13 @@ fn target(t: &Thread) -> Result<Route, (String, Gap)> {
             let sha = t.subject_url.rsplit('/').next().unwrap_or_default().to_string();
             Ok(Route::Commit { repo, sha })
         }
-        ("Discussion", _) => Err((format!("https://github.com/{repo}/discussions"), Gap::Discussions)),
+        ("Discussion", Some(number)) => Ok(Route::Discussion { repo, number }),
+        // GitHub only tells the title, so look for it.
+        ("Discussion", None) => {
+            let words = t.title.replace([':', '"'], " ");
+            let query = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            Ok(Route::Discussions { repo, category: String::new(), query })
+        }
         ("RepositoryInvitation", _) => Err((format!("https://github.com/{repo}/invitations"), Gap::Invitations)),
         (kind, _) if kind.contains("Vulnerability") || kind.contains("Dependabot") => {
             Err((format!("https://github.com/{repo}/security/dependabot"), Gap::Security))

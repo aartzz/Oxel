@@ -58,6 +58,17 @@ pub enum Route {
         /// The name of one environment.
         environment: Option<String>,
     },
+    /// A repository's discussions. The text filters as on github.com, such as `is:open sort:top`.
+    Discussions {
+        repo: String,
+        /// The short name of a category, or nothing.
+        category: String,
+        query: String,
+    },
+    Discussion {
+        repo: String,
+        number: u64,
+    },
     /// Who forked a repository.
     Forks(String),
     /// Who starred a repository.
@@ -312,6 +323,7 @@ pub enum Section {
     Code,
     Issues,
     Pulls,
+    Discussions,
     Actions,
     Projects,
     Agents,
@@ -448,6 +460,8 @@ fn decode(text: &str) -> String {
 
 /// What a repository's lists show at first.
 pub const OPEN: &str = "state:open";
+/// What github.com's list of discussions starts with.
+pub const OPEN_DISCUSSIONS: &str = "is:open";
 
 /// A repository's own list has its own address.
 fn list_url(query: &str, page: &str, kind: &str) -> String {
@@ -499,6 +513,13 @@ impl Route {
             Self::Deployments { repo, environment: Some(name) } => {
                 format!("{at}/{repo}/deployments/{}", encode(name).replace('+', "%20"))
             }
+            Self::Discussions { repo, category, query } => {
+                let place = if category.is_empty() { String::new() } else { format!("/categories/{category}") };
+                let filter =
+                    if query == OPEN_DISCUSSIONS { String::new() } else { format!("?discussions_q={}", encode(query)) };
+                format!("{at}/{repo}/discussions{place}{filter}")
+            }
+            Self::Discussion { repo, number } => format!("{at}/{repo}/discussions/{number}"),
             Self::Watchers(repo) => format!("{at}/{repo}/watchers"),
             Self::Repo(repo) => format!("{at}/{repo}"),
             Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
@@ -615,6 +636,7 @@ impl Route {
             | Self::NewWorkflow(repo)
             | Self::CompareRuns { repo, .. }
             | Self::Artifact { repo, .. } => (repo.clone(), Section::Actions),
+            Self::Discussions { repo, .. } | Self::Discussion { repo, .. } => (repo.clone(), Section::Discussions),
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
@@ -657,6 +679,11 @@ impl Route {
     /// What is open in a repository.
     pub fn list_of(repo: &str, pulls: bool) -> Self {
         Self::list(&format!("repo:{repo} {OPEN}"), pulls)
+    }
+
+    /// The open discussions of a repository.
+    pub fn discussions(repo: impl Into<String>) -> Self {
+        Self::Discussions { repo: repo.into(), category: String::new(), query: OPEN_DISCUSSIONS.into() }
     }
 
     /// Whether both are the same page, maybe with another tab of it in front.
@@ -883,6 +910,14 @@ impl Route {
                     _ => Some(decode_name(&rest.join("/"))),
                 },
             }),
+            [owner, repo, "discussions", number] if number.bytes().all(|b| b.is_ascii_digit()) => {
+                Some(Self::Discussion { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
+            }
+            [owner, repo, "discussions"] | [owner, repo, "discussions", "categories", _] => Some(Self::Discussions {
+                repo: format!("{owner}/{repo}"),
+                category: parts.get(4).map(|slug| decode_name(slug)).unwrap_or_default(),
+                query: param("discussions_q").unwrap_or(OPEN_DISCUSSIONS.into()),
+            }),
             [owner, repo, "stargazers"] => Some(Self::Stargazers(format!("{owner}/{repo}"))),
             [owner, repo, "watchers"] => Some(Self::Watchers(format!("{owner}/{repo}"))),
             [owner, repo, "forks"] | [owner, repo, "network", "members"] => {
@@ -925,6 +960,7 @@ impl Route {
             Self::Forks(_) => Octicon::RepoForked,
             Self::Activity { .. } => Octicon::Pulse,
             Self::Deployments { .. } => Octicon::Rocket,
+            Self::Discussions { .. } | Self::Discussion { .. } => Octicon::CommentDiscussion,
             Self::Stargazers(_) => Octicon::Star,
             Self::Watchers(_) => Octicon::Eye,
             Self::Code { .. } | Self::Lines { .. } => Octicon::Code,
@@ -985,6 +1021,8 @@ impl Route {
             Self::Activity { repo, .. } => format!("Activity · {}", short_repo(repo)),
             Self::Deployments { repo, environment: None } => format!("Deployments · {}", short_repo(repo)),
             Self::Deployments { repo, environment: Some(name) } => format!("{name} · {}", short_repo(repo)),
+            Self::Discussions { repo, .. } => format!("Discussions · {}", short_repo(repo)),
+            Self::Discussion { repo, number } => format!("{} #{number}", short_repo(repo)),
             Self::Stargazers(repo) => format!("Stargazers · {}", short_repo(repo)),
             Self::Watchers(repo) => format!("Watchers · {}", short_repo(repo)),
             Self::Repo(repo) => repo.clone(),
@@ -1092,6 +1130,10 @@ mod tests {
             },
             Route::Deployments { repo: repo(), environment: None },
             Route::Deployments { repo: repo(), environment: Some("Preview / web".into()) },
+            Route::discussions(repo()),
+            Route::Discussions { repo: repo(), category: "q-a".into(), query: "is:answered sort:top a b".into() },
+            Route::Discussions { repo: repo(), category: String::new(), query: String::new() },
+            Route::Discussion { repo: repo(), number: 86 },
             Route::Stargazers(repo()),
             Route::Watchers(repo()),
             Route::Pulls("is:open label:\"good first\" ä".into()),

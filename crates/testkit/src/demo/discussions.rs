@@ -225,6 +225,11 @@ pub(crate) fn build() -> DemoDiscussions {
     DemoDiscussions { all }
 }
 
+/// How many are open in a repository.
+pub(crate) fn open(st: &DemoState, repo: &str) -> usize {
+    if repo == REPO { st.discussions.all.iter().filter(|d| d["closed"] == false).count() } else { 0 }
+}
+
 fn info(from: usize, to: usize, total: usize) -> Value {
     json!({
         "hasPreviousPage": from > 0, "hasNextPage": to < total,
