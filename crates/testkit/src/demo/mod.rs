@@ -13,6 +13,7 @@ mod data;
 mod discussions;
 mod files;
 mod gists;
+mod hooks;
 mod insights;
 mod issue_links;
 mod lists;
@@ -65,6 +66,7 @@ pub struct DemoState {
     pub(crate) code: code::DemoCode,
     pub(crate) actions: actions::DemoActions,
     pub(crate) automation: automation::DemoAutomation,
+    pub(crate) hooks: hooks::DemoHooks,
     pub(crate) projects: projects::DemoProjects,
     pub(crate) agents: agents::DemoAgents,
     pub(crate) gists: gists::DemoGists,
@@ -232,6 +234,9 @@ fn handle_request(
     }
     let request = (rec.method.as_str(), segs.as_slice(), query, rec.body.as_str());
     if let Some(answer) = automation::handle(&mut st, request) {
+        return Some(answer);
+    }
+    if let Some(answer) = hooks::handle(&mut st, request) {
         return Some(answer);
     }
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {

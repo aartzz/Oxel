@@ -1,0 +1,180 @@
+//! Integration tests for webhooks, deliveries and deploy keys in `hooks`.
+
+use std::{
+    path::Path,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use github::{
+    auth::{Tokens, now},
+    hooks::{Delivery, DeployKey, Hook},
+    models::User,
+    vault::{MemoryVault, Vault},
+};
+use serde_json::Value;
+use store::Store;
+use sync::{
+    Config, Engine, Priority, Want,
+    automation::Change,
+    hooks::{self, HookChange, Secret, Setup},
+};
+use testkit::FakeGitHub;
+
+const REPO: &str = "mona-dev/website";
+
+struct World {
+    /// First, so it is dropped before the server it still asks things.
+    engine: Engine,
+    github: FakeGitHub,
+    store: Arc<Store>,
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let github = FakeGitHub::start();
+        testkit::demo::install(&github);
+        let vault = Arc::new(MemoryVault::default());
+        let tok =
+            Tokens { access: "demo-1".into(), refresh: None, expires_at: Some(now() + 9999), scopes: String::new() };
+        vault.save(1, &tok).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("oxel.db")).unwrap());
+        store.save_account(&User { id: 1, login: "mona-dev".into(), ..Default::default() }).unwrap();
+        let mut cfg = Config::new(dir.path().into());
+        (cfg.web, cfg.api) = (github.url(), github.url());
+        let engine = Engine::start(store.clone(), vault, cfg);
+        Self { engine, github, store, dir }
+    }
+
+    fn load(&self, want: Want) {
+        let key = want.key();
+        self.engine.want(1, want, Priority::Now, 0);
+        until("page", || self.store.page(1, &key).unwrap().is_some());
+    }
+
+    fn hook(&self, repo: &str, change: HookChange) -> Result<Option<u64>, String> {
+        self.engine.automate(1, Change::Hook { repo: repo.into(), change }).recv_blocking().unwrap()
+    }
+
+    fn count(&self, method: &str, path: &str) -> usize {
+        self.github.requests().iter().filter(|r| r.method == method && r.path == path).count()
+    }
+}
+
+#[track_caller]
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(8), "waited too long for: {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn dir_contains(path: &Path, needle: &[u8]) -> bool {
+    std::fs::read_dir(path).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            dir_contains(&path, needle)
+        } else {
+            std::fs::read(&path).unwrap().windows(needle.len()).any(|w| w == needle)
+        }
+    })
+}
+
+#[test]
+fn deploy_keys_are_listed_added_read_only_refused_again_and_dropped() {
+    let w = World::new();
+    let want = hooks::keys(REPO);
+    w.load(want.clone());
+    let keys = || w.store.list::<DeployKey>(1, &want.key()).unwrap().unwrap();
+    assert_eq!(keys().len(), 2);
+
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewDeployKeyForSyncTest0000001 ci@oxel";
+    let add = |title: &str| HookChange::AddKey { title: title.into(), key: key.into(), writes: false };
+    assert_eq!(w.hook(REPO, add("Read mirror")), Ok(None));
+
+    let reqs = w.github.requests();
+    let post = reqs.iter().find(|r| r.method == "POST" && r.path == format!("/repos/{REPO}/keys")).unwrap();
+    let body: Value = serde_json::from_str(&post.body).unwrap();
+    assert_eq!(body["read_only"], true);
+
+    w.engine.want(1, want.clone(), Priority::Now, 0);
+    until("key added", || keys().len() == 3);
+    let list = keys();
+    let added = list.iter().find(|k| k.title == "Read mirror").unwrap();
+    assert!(added.read_only);
+    assert!(!w.hook(REPO, add("Again")).unwrap_err().is_empty());
+
+    assert_eq!(w.hook(REPO, HookChange::DropKey(added.id)), Ok(None));
+    w.engine.want(1, want.clone(), Priority::Now, 0);
+    until("key dropped", || keys().len() == 2);
+}
+
+#[test]
+fn a_webhook_patches_only_what_changed_checks_before_and_drops() {
+    let w = World::new();
+    let want = hooks::hooks(REPO);
+    w.load(want.clone());
+    let list: Vec<Hook> = w.store.list(1, &want.key()).unwrap().unwrap();
+    let before = Setup::of(list.iter().find(|h| h.id == 801).unwrap());
+    let path = format!("/repos/{REPO}/hooks/801");
+    let cfg = format!("{path}/config");
+
+    let paused = Setup { active: false, ..before.clone() };
+    let save = |was, setup| HookChange::Save { id: Some(801), before: Some(was), setup, secret: Secret::Keep };
+    assert_eq!(w.hook(REPO, save(before.clone(), paused.clone())), Ok(None));
+    assert_eq!((w.count("PATCH", &path), w.count("PATCH", &cfg)), (1, 0));
+
+    let moved = Setup { url: "https://hooks.example.com/v2".into(), ..paused.clone() };
+    assert_eq!(w.hook(REPO, save(paused.clone(), moved)), Ok(None));
+    assert_eq!((w.count("PATCH", &path), w.count("PATCH", &cfg)), (1, 1));
+
+    let stale = w.hook(REPO, save(before, paused)).unwrap_err();
+    assert!(stale.contains("meanwhile"));
+    assert_eq!((w.count("PATCH", &path), w.count("PATCH", &cfg)), (1, 1));
+
+    assert_eq!(w.hook(REPO, HookChange::Drop(801)), Ok(None));
+    w.engine.want(1, want.clone(), Priority::Now, 0);
+    until("hook dropped", || !w.store.list::<Hook>(1, &want.key()).unwrap().unwrap().iter().any(|h| h.id == 801));
+}
+
+#[test]
+fn ping_and_redelivery_add_rows_while_payloads_stay_off_disk() {
+    let w = World::new();
+    let want = hooks::deliveries(REPO, 801);
+    w.load(want.clone());
+    let rows = || w.store.page_as::<Vec<Delivery>>(1, &want.key()).unwrap().unwrap();
+
+    assert_eq!(w.hook(REPO, HookChange::Ping(801)), Ok(None));
+    w.engine.want(1, want.clone(), Priority::Now, 0);
+    until("ping delivery", || rows().len() == 5 && rows()[0].event == "ping");
+
+    assert_eq!(w.hook(REPO, HookChange::Again { hook: 801, delivery: 8104 }), Ok(None));
+    w.engine.want(1, want.clone(), Priority::Now, 0);
+    until("redelivery", || rows().len() == 6 && rows()[0].redelivery);
+
+    let page = w.store.page(1, &want.key()).unwrap().unwrap();
+    assert!(!page.body.contains("payload"));
+
+    let full = w.engine.delivery(1, REPO, 801, 8104).recv_blocking().unwrap().unwrap();
+    assert!(full["request"]["payload"].is_object());
+    assert!(full["request"]["headers"]["X-GitHub-Delivery"].is_string());
+
+    assert!(w.store.pages_under(1, "").unwrap().iter().all(|p| !p.page.body.contains("X-GitHub-Delivery")));
+    assert!(!dir_contains(w.dir.path(), b"X-GitHub-Delivery"));
+}
+
+#[test]
+fn refused_repo_changes_return_words_and_never_hit_the_outbox() {
+    let w = World::new();
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRefusedKey000000000000000000001".into();
+    let add = HookChange::AddKey { title: "CI".into(), key, writes: false };
+
+    assert!(!w.hook("acme/rocket", HookChange::Ping(801)).unwrap_err().is_empty());
+    assert!(!w.hook("acme/rocket", add).unwrap_err().is_empty());
+    assert!(w.store.outbox(None).unwrap().is_empty());
+    assert!(w.store.outbox(Some(1)).unwrap().is_empty());
+}

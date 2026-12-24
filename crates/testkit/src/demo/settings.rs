@@ -111,7 +111,10 @@ pub fn handle(
         ("PUT", ["immutable-releases"]) => Some(set_immutable_releases(st, &repo, true)),
         ("DELETE", ["immutable-releases"]) => Some(set_immutable_releases(st, &repo, false)),
 
-        ("GET", ["collaborators"]) if has_query_flag(query, "affiliation=direct") => {
+        ("GET", ["collaborators"])
+            if has_query_flag(query, "affiliation=direct")
+                || (st.repos.contains_key(&repo) && !st.people.contains_key(&repo)) =>
+        {
             Some(list_collaborators(st, &repo))
         }
         ("PUT", ["collaborators", login]) => Some(put_collaborator(st, &repo, login, body, user)),

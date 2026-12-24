@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use store::Store;
 use zeroize::Zeroizing;
 
-use crate::{Engine, Want, wants::encode};
+use crate::{Engine, Want, hooks::HookChange, wants::encode};
 
 /// A value that mustn't be seen: it is wiped from memory afterwards, and never printed.
 #[derive(Clone, PartialEq, Eq, Default)]
@@ -367,10 +367,15 @@ pub enum Change {
         environment: String,
         id: u64,
     },
+    /// Webhooks and deploy keys.
+    Hook {
+        repo: String,
+        change: HookChange,
+    },
 }
 
 impl Change {
-    /// The id of an environment that was made or changed.
+    /// The id of an environment or webhook that was made.
     fn send(&self, client: &Client) -> Result<Option<u64>, ApiError> {
         let (method, path, body) = match self {
             Self::Drop { place, kind, name } => (Method::DELETE, place.one(*kind, name), None),
@@ -401,6 +406,7 @@ impl Change {
                 let path = format!("{}/deployment-branch-policies/{id}", environment_path(repo, environment));
                 (Method::DELETE, path, None)
             }
+            Self::Hook { repo, change } => return change.send(client, repo),
         };
         client.write(method, &path, body.as_ref()).map(|_| None)
     }
@@ -413,6 +419,7 @@ impl Change {
             Self::Pattern { repo, environment, .. } | Self::DropPattern { repo, environment, .. } => {
                 vec![patterns(repo, environment)]
             }
+            Self::Hook { repo, change } => change.touches(repo),
         }
     }
 }

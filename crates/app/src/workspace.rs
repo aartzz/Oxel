@@ -696,6 +696,9 @@ impl Workspace {
             Route::Ruleset { repo, id } => {
                 wrap(cx.new(|cx| RepoSettingsPage::ruleset(place.account, repo.clone(), *id, cx)), cx)
             }
+            Route::Environment { repo, id } => {
+                wrap(cx.new(|cx| RepoSettingsPage::environment(place.account, repo.clone(), *id, window, cx)), cx)
+            }
             Route::RepoSettings { repo, page } => {
                 wrap(cx.new(|cx| RepoSettingsPage::new(place.account, repo.clone(), *page, window, cx)), cx)
             }

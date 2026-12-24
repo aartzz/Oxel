@@ -195,6 +195,7 @@ pub fn build_state() -> DemoState {
         code: super::code::build_code(),
         actions: super::actions::build_actions(),
         automation: super::automation::DemoAutomation::default(),
+        hooks: super::hooks::DemoHooks::default(),
         agents: super::agents::build_agents(),
         gists: super::gists::build_gists(),
         discussions: super::discussions::build(),

@@ -23,6 +23,7 @@ pub mod editing;
 pub mod files;
 mod gh;
 pub mod gists;
+pub mod hooks;
 mod images;
 mod inbox;
 pub mod insights;

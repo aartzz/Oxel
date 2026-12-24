@@ -13,6 +13,7 @@ pub mod discussions;
 pub mod editing;
 pub mod gists;
 pub mod graph;
+pub mod hooks;
 pub mod http;
 pub mod insights;
 pub mod lists;
