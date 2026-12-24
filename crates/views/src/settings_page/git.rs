@@ -173,6 +173,14 @@ impl Render for Git {
             segmented(&["git", "fetch_every"], s.fetch_every, FETCHES, cx),
             cx,
         ));
+        let git = git.child(toggle_row(
+            "Push after each commit",
+            "Never with force. The button for a commit then says so, and the other one only commits.",
+            &["git", "push_after_commit"],
+            s.push_after_commit,
+            false,
+            cx,
+        ));
         let c = &s.checks;
         let rows: [(&'static str, &'static str, &'static [&'static str], bool); 6] = [
             (

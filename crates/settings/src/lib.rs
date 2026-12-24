@@ -50,6 +50,7 @@ pub const TEMPLATE: &str = "\
 # editor = \"\"
 # pull = \"merge\" # \"merge\", \"rebase\" or \"ff\"
 # fetch_every = 10 # minutes between two fetches of open clones, 0 for never
+# push_after_commit = false # pushes each commit at once
 # [git.checks] # What to look for before committing
 # conflict_marks = true
 # secrets = true
@@ -137,7 +138,7 @@ cfg_struct! {
     }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
-    #[derive(Eq)] Git { folders: Vec<String>, hidden: Vec<String>, editor: String, pull: PullMode, fetch_every: u32, checks: Checks }
+    #[derive(Eq)] Git { folders: Vec<String>, hidden: Vec<String>, editor: String, pull: PullMode, fetch_every: u32, push_after_commit: bool, checks: Checks }
     #[derive(Eq)] Checks { conflict_marks: bool, secrets: bool, secret_files: bool, big_files: bool, line_ends: bool, todo: bool }
     #[derive(Eq)] Gh { enabled: bool, events: bool, path: String }
     #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String>, label: Vec<String>, checks: Vec<String> }
@@ -150,7 +151,7 @@ defaults!(
     Reviews => Self { keep_drafts_local: false },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
     Updates => Self { check: true },
-    Git => Self { folders: vec![], hidden: vec![], editor: String::new(), pull: PullMode::Merge, fetch_every: 10, checks: Checks::default() },
+    Git => Self { folders: vec![], hidden: vec![], editor: String::new(), pull: PullMode::Merge, fetch_every: 10, push_after_commit: false, checks: Checks::default() },
     Checks => Self { conflict_marks: true, secrets: true, secret_files: true, big_files: true, line_ends: true, todo: false },
     Gh => Self { enabled: true, events: false, path: String::new() },
     When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![], label: vec![], checks: vec![] },
@@ -340,6 +341,7 @@ impl Settings {
                         "big_files" => c.bool(&mut s.git.checks.big_files, "git.checks.big_files", v, sp),
                         "line_ends" => c.bool(&mut s.git.checks.line_ends, "git.checks.line_ends", v, sp),
                         "todo" => c.bool(&mut s.git.checks.todo, "git.checks.todo", v, sp)),
+                    "push_after_commit" => c.bool(&mut s.git.push_after_commit, "git.push_after_commit", v, sp),
                     "hidden" => c.list(&mut s.git.hidden, "git.hidden", v, sp),
                     "folders" => c.list(&mut s.git.folders, "git.folders", v, sp),
                     "editor" => c.set(&mut s.git.editor, v, sp, v.as_str().map(Into::into), "git.editor must be a string."),

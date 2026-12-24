@@ -127,21 +127,10 @@ impl Repo {
     /// Captures the working tree (including untracked files) into `refs/oxel/snapshots/<id>`
     /// without disturbing the real index or working tree.
     pub(crate) fn take_snapshot(&self, reason: &str) -> Result<String> {
-        let oxel_dir = self.oxel_dir()?;
-        let seq = SNAP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let millis = now_millis();
-        let id = format!("{millis}-{seq}");
-
-        let tmp_index = oxel_dir.join(format!("snap-index-{}-{seq}", std::process::id()));
-        let real_index = self.git_dir().join("index");
-        if real_index.exists() {
-            fs::copy(&real_index, &tmp_index)?;
-        }
-
-        let env = [("GIT_INDEX_FILE", OsString::from(&tmp_index))];
-        let res = (|| -> Result<String> {
-            self.git_write_env(["add", "-A"], &env, None)?;
-            let tree = self.git_write_env(["write-tree"], &env, None)?.stdout_string().trim().to_owned();
+        let id = format!("{}-{}", now_millis(), SNAP_COUNTER.fetch_add(1, Ordering::Relaxed));
+        self.with_own_index(true, |env| {
+            self.git_write_env(["add", "-A"], env, None)?;
+            let tree = self.git_write_env(["write-tree"], env, None)?.stdout_string().trim().to_owned();
 
             let msg = format!("oxel snapshot: {reason}");
             let mut commit_args =
@@ -157,13 +146,34 @@ impl Repo {
             let snap_oid = self.git_write(commit_args)?.stdout_string().trim().to_owned();
             let ref_name = format!("{SNAPSHOT_PREFIX}{id}");
             self.git_write(["update-ref", &ref_name, &snap_oid])?;
-            Ok(id.clone())
-        })();
-
-        let _ = fs::remove_file(&tmp_index);
-        let snap_id = res?;
+            Ok(())
+        })?;
         self.prune_snapshots();
-        Ok(snap_id)
+        Ok(id)
+    }
+
+    /// Runs `f` with the environment for an index of its own, so that the real one stays as it is. It starts as a
+    /// copy of the real one, or empty.
+    pub(crate) fn with_own_index<T>(&self, copy: bool, f: impl FnOnce(&[(&str, OsString)]) -> Result<T>) -> Result<T> {
+        let seq = SNAP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let own = self.oxel_dir()?.join(format!("snap-index-{}-{seq}", std::process::id()));
+        let real = self.git_dir().join("index");
+        if copy && real.exists() {
+            fs::copy(&real, &own)?;
+            // Git compares it with the files' times, to see changes within the second of the last `git add`.
+            fs::File::options().write(true).open(&own)?.set_modified(fs::metadata(&real)?.modified()?)?;
+        }
+        let res = f(&[("GIT_INDEX_FILE", OsString::from(&own))]);
+        let _ = fs::remove_file(&own);
+        res
+    }
+
+    /// The tree of the files that git knows, as they are on disk now.
+    pub(crate) fn tracked_files_tree(&self) -> Result<String> {
+        self.with_own_index(true, |env| {
+            self.git_write_env(["add", "-u"], env, None)?;
+            Ok(self.git_write_env(["write-tree"], env, None)?.stdout_string().trim().to_owned())
+        })
     }
 
     fn prune_snapshots(&self) {

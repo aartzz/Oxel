@@ -1,0 +1,275 @@
+//! Committing while the hooks' output is read, and stopping it with everything that a hook started.
+
+use crate::run::{base_command, classify_error, map_spawn_error};
+use crate::{CommitOptions, GitError, Repo, Result};
+use std::ffi::OsString;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime};
+
+const LOOK: Duration = Duration::from_millis(50);
+/// How long hooks may tidy up after they were asked to stop.
+const GRACE: Duration = Duration::from_secs(2);
+/// A program that a hook left running keeps the pipe open, so its end isn't waited for.
+const LAST_WORDS: Duration = Duration::from_millis(300);
+/// Hooks that run for a commit.
+pub const COMMIT_HOOKS: [&str; 4] = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"];
+
+/// Asks a running commit to stop. Clones ask the same commit.
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_asked(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Committed {
+    /// Also when only `post-commit` was stopped: the commit was there by then.
+    Done(String),
+    /// There is no commit, and what is staged is as before. These files changed while the hooks ran and were put
+    /// back. How they were is kept as a snapshot.
+    Stopped { put_back: Vec<String> },
+}
+
+struct Before {
+    head: Option<String>,
+    index: Option<(Vec<u8>, SystemTime)>,
+    staged: Vec<u8>,
+    files: String,
+}
+
+impl Repo {
+    /// Whether a hook runs when something is committed.
+    pub fn has_commit_hooks(&self) -> bool {
+        self.hooks().is_ok_and(|hooks| {
+            hooks.list.iter().any(|h| h.state == crate::HookState::On && COMMIT_HOOKS.contains(&h.name.as_str()))
+        })
+    }
+
+    /// Like `commit`, but `output` gets what the hooks write, as it comes, and `stop` ends it.
+    pub fn commit_watched(
+        &self,
+        opts: &CommitOptions,
+        without_hooks: bool,
+        stop: &Stop,
+        output: &mut dyn FnMut(&str),
+    ) -> Result<Committed> {
+        let branch = self.current_branch_oid();
+        let index = self.git_dir().join("index");
+        let before = Before {
+            head: self.head()?.oid,
+            index: std::fs::read(&index).ok().zip(std::fs::metadata(&index).and_then(|m| m.modified()).ok()),
+            staged: self.staged_entries()?,
+            files: if without_hooks || !self.has_commit_hooks() { String::new() } else { self.tracked_files_tree()? },
+        };
+        let mut args: Vec<OsString> = vec![];
+        if without_hooks {
+            // `--no-verify` alone still runs `prepare-commit-msg` and `post-commit`.
+            args.extend(["-c".into(), "core.hooksPath=/dev/null".into()]);
+        }
+        args.extend(opts.args());
+        if without_hooks {
+            args.push("--no-verify".into());
+        }
+
+        let ended = self.run_group(&args, stop, output)?;
+        let head = self.head()?.oid;
+        if let Some(oid) = head.clone().filter(|_| head != before.head) {
+            self.record_branch_move(if opts.amend { "amend" } else { "commit" }, branch);
+            return Ok(Committed::Done(oid));
+        }
+        if stop.is_asked() {
+            return Ok(Committed::Stopped { put_back: self.put_back(&before)? });
+        }
+        match ended {
+            // An amend that changes nothing within the same second makes the same commit.
+            Some((status, _)) if status.success() => {
+                head.map(Committed::Done).ok_or_else(|| GitError::Gix("HEAD has no commit after commit".into()))
+            }
+            Some((_, said)) => Err(classify_error("commit".into(), said.trim(), "")),
+            None => Err(GitError::Gix("the commit didn't start".into())),
+        }
+    }
+
+    /// Runs git in a process group of its own. `None` if it was stopped before it started.
+    fn run_group(
+        &self,
+        args: &[OsString],
+        stop: &Stop,
+        output: &mut dyn FnMut(&str),
+    ) -> Result<Option<(ExitStatus, String)>> {
+        if stop.is_asked() {
+            return Ok(None);
+        }
+        // Git sends what hooks print to stderr. Its own summary goes to stdout.
+        let mut command = base_command(self.path(), false);
+        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        // Threads of the app block signals, and git and its hooks would take that over and not hear `SIGTERM`.
+        // SAFETY: both calls are allowed between fork and exec, and only touch a value on the stack.
+        unsafe {
+            command.pre_exec(|| {
+                let mut none = std::mem::zeroed();
+                libc::sigemptyset(&mut none);
+                match libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) {
+                    0 => Ok(()),
+                    code => Err(std::io::Error::from_raw_os_error(code)),
+                }
+            });
+        }
+        let mut child = command.spawn().map_err(map_spawn_error)?;
+        let group = child.id() as libc::pid_t;
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        if let Some(mut pipe) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let mut buf = [0; 4096];
+                while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        // "nothing to commit" is there, for example.
+        let (summary_tx, summary) = mpsc::channel::<String>();
+        if let Some(mut pipe) = child.stdout.take() {
+            std::thread::spawn(move || {
+                let mut text = Vec::new();
+                let _ = pipe.read_to_end(&mut text);
+                let _ = summary_tx.send(String::from_utf8_lossy(&text).into_owned());
+            });
+        }
+
+        let mut said = String::new();
+        let mut rest = Vec::new();
+        let mut hear = |bytes: Vec<u8>| {
+            rest.extend(bytes);
+            let text = take_text(&mut rest);
+            if !text.is_empty() {
+                said.push_str(&text);
+                output(&text);
+            }
+        };
+        let mut status = None;
+        let mut ended_at = None;
+        let mut asked_at: Option<Instant> = None;
+        let mut killed = false;
+        loop {
+            let open = match rx.recv_timeout(LOOK) {
+                Ok(bytes) => {
+                    hear(bytes);
+                    true
+                }
+                Err(RecvTimeoutError::Timeout) => true,
+                Err(RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(LOOK);
+                    false
+                }
+            };
+            if status.is_none() {
+                status = child.try_wait()?;
+                ended_at = status.map(|_| Instant::now());
+            }
+            if stop.is_asked() && (status.is_none() || asked_at.is_some()) {
+                match asked_at {
+                    None => {
+                        signal(group, libc::SIGTERM);
+                        asked_at = Some(Instant::now());
+                    }
+                    Some(at) if at.elapsed() > GRACE && !killed => {
+                        signal(group, libc::SIGKILL);
+                        killed = true;
+                    }
+                    _ => {}
+                }
+            }
+            let Some(ended) = ended_at else { continue };
+            // A hook may outlive git for a moment. What it changes then has to be seen.
+            let alive = asked_at.is_some_and(|at| at.elapsed() < GRACE * 2) && signal(group, 0);
+            if !alive && (!open || ended.elapsed() > LAST_WORDS) {
+                break;
+            }
+        }
+        if said.trim().is_empty() {
+            said = summary.recv_timeout(LAST_WORDS).unwrap_or_default();
+        }
+        Ok(status.map(|status| (status, said)))
+    }
+
+    fn staged_entries(&self) -> Result<Vec<u8>> {
+        Ok(self.git_read(["ls-files", "--stage", "-z"])?.stdout)
+    }
+
+    fn put_back(&self, before: &Before) -> Result<Vec<String>> {
+        if self.staged_entries()? != before.staged
+            && let Some((index, time)) = &before.index
+        {
+            let lock = self.git_dir().join("index.lock");
+            let mut file = std::fs::File::create_new(&lock)?;
+            let written = std::io::Write::write_all(&mut file, index)
+                .and_then(|()| file.set_modified(*time))
+                .and_then(|()| std::fs::rename(&lock, self.git_dir().join("index")));
+            if let Err(e) = written {
+                let _ = std::fs::remove_file(&lock);
+                return Err(e.into());
+            }
+        }
+        if before.files.is_empty() {
+            return Ok(vec![]);
+        }
+        let now = self.tracked_files_tree()?;
+        let changed = self
+            .git_read(["diff-tree", "-r", "-z", "--name-only", "--no-renames", &before.files, &now])?
+            .stdout_string();
+        let changed: Vec<String> = changed.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect();
+        if !changed.is_empty() {
+            // Some of it may be what somebody wrote meanwhile.
+            self.take_snapshot("before putting back files after a stopped hook")?;
+            let source = format!("--source={}", before.files);
+            let mut args = vec!["--literal-pathspecs", "restore", &source, "--worktree", "--"];
+            args.extend(changed.iter().map(String::as_str));
+            self.git_write(args)?;
+        }
+        Ok(changed)
+    }
+}
+
+/// Whether anything in the group got it. Signal 0 only asks.
+fn signal(group: libc::pid_t, signal: libc::c_int) -> bool {
+    // SAFETY: `killpg` only takes numbers. The group is the one that `run_group` started.
+    unsafe { libc::killpg(group, signal) == 0 }
+}
+
+/// Takes the text that is complete, and leaves the start of a character whose rest didn't come yet.
+fn take_text(bytes: &mut Vec<u8>) -> String {
+    let end = match std::str::from_utf8(bytes) {
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        _ => bytes.len(),
+    };
+    String::from_utf8_lossy(&bytes.drain(..end).collect::<Vec<_>>()).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_text;
+
+    #[test]
+    fn a_character_in_two_pieces_stays_whole() {
+        let mut bytes = b"ok \xe2\x9c".to_vec();
+        assert_eq!(take_text(&mut bytes), "ok ");
+        bytes.push(0x93);
+        assert_eq!(take_text(&mut bytes), "✓");
+        bytes.extend(b"\xff!");
+        assert_eq!(take_text(&mut bytes), "\u{fffd}!");
+    }
+}

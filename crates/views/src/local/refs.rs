@@ -8,7 +8,7 @@ use ui::{
     Octicon, Spinner, WindowExt, color, menu_item, octicon,
 };
 
-use super::{BusyOp, LocalPage, history::to_pull_files, util::ago_unix};
+use super::{BusyOp, LocalPage, gone::Gone, history::to_pull_files, util::ago_unix};
 use crate::{
     bits::{counter, hstack, strong, tag, vstack},
     patch::PatchList,
@@ -34,6 +34,7 @@ pub(crate) struct RefsState {
     pub stash_diff_loading: bool,
     pub stash_patch: Entity<PatchList>,
     stash_seq: u64,
+    selected_snapshot: bool,
 }
 
 impl RefsState {
@@ -68,6 +69,7 @@ impl RefsState {
             stash_diff_loading: false,
             stash_patch,
             stash_seq: 0,
+            selected_snapshot: false,
         }
     }
 }
@@ -231,19 +233,17 @@ impl LocalPage {
             let oid = oid.clone();
             dialog
                 .title("Drop this stash?")
-                .description(format!(
-                    "The stashed changes in \"{message}\" will be permanently dropped from the stash list."
-                ))
+                .description(format!("You can bring back \"{message}\" with Undo until you close this clone's tab."))
                 .show_cancel(true)
                 .ok_text("Drop stash")
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let oid = oid.clone();
                     let _ = view.update(cx, |this, cx| {
-                        if this.refs.selected_stash.as_ref() == Some(&oid) {
+                        if !this.refs.selected_snapshot && this.refs.selected_stash.as_ref() == Some(&oid) {
                             this.refs.selected_stash = None;
                         }
-                        this.run_mutation(BusyOp::Stash, false, move |repo| repo.stash_drop(&oid), cx);
+                        this.take_away(BusyOp::Stash, move |repo| repo.stash_drop(&oid).map(Gone::Stash), cx);
                     });
                     true
                 })
@@ -275,6 +275,7 @@ impl LocalPage {
 
     fn load_stash_diff(&mut self, oid: String, snapshot: bool, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else { return };
+        self.refs.selected_snapshot = snapshot;
         self.refs.selected_stash = Some(oid.clone());
         self.refs.stash_diff_loading = true;
         self.refs.stash_seq += 1;
@@ -643,7 +644,7 @@ impl LocalPage {
             for s in &stashes {
                 let idx = s.index;
                 let [show, apply, pop, dropped] = std::array::from_fn(|_| s.oid.clone());
-                let active = self.refs.selected_stash.as_ref() == Some(&s.oid);
+                let active = !self.refs.selected_snapshot && self.refs.selected_stash.as_ref() == Some(&s.oid);
                 let msg_drop = s.message.clone();
                 list_col = list_col.child(
                     vstack(4.)
@@ -733,7 +734,7 @@ impl LocalPage {
             );
         }
         for (i, s) in self.snapshots.iter().enumerate() {
-            let active = self.refs.selected_stash.as_ref() == Some(&s.oid);
+            let active = self.refs.selected_snapshot && self.refs.selected_stash.as_ref() == Some(&s.oid);
             let (show, id) = (s.oid.clone(), s.id.clone());
             let what = s.message.strip_prefix("oxel snapshot: ").unwrap_or(&s.message);
             let mut chars = what.chars();
@@ -781,7 +782,44 @@ impl LocalPage {
         } else if self.refs.stash_diff_loading {
             vstack(8.).flex_1().items_center().justify_center().child(Spinner::new()).into_any_element()
         } else {
-            div().flex_1().min_w_0().h_full().child(self.refs.stash_patch.clone()).into_any_element()
+            let selected = stashes
+                .iter()
+                .find(|s| !self.refs.selected_snapshot && self.refs.selected_stash.as_ref() == Some(&s.oid));
+            vstack(0.)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .when_some(selected, |pane, stash| {
+                    let apply = stash.oid.clone();
+                    let branch = apply.clone();
+                    pane.child(
+                        hstack(8.)
+                            .px(px(16.))
+                            .py(px(8.))
+                            .border_b_1()
+                            .border_color(color(p.border_default))
+                            .child(
+                                Button::new("stash-apply-some")
+                                    .small()
+                                    .label("Apply some files…")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.ask_apply_files(apply.clone(), window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("stash-branch")
+                                    .small()
+                                    .label("Branch from this stash…")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.ask_stash_branch(branch.clone(), window, cx)
+                                    })),
+                            ),
+                    )
+                })
+                .child(div().flex_1().min_h_0().child(self.refs.stash_patch.clone()))
+                .into_any_element()
         };
 
         div().flex().size_full().child(left).child(right).into_any_element()

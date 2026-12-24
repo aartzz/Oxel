@@ -560,6 +560,13 @@ fn hidden_clones_are_separate_from_scan_folders() {
 }
 
 #[test]
+fn a_commit_is_only_pushed_at_once_when_asked() {
+    assert!(!Settings::parse("").0.git.push_after_commit);
+    assert!(!Settings::parse("[git]\npush_after_commit = 'yes'").0.git.push_after_commit);
+    assert!(Settings::parse("[git]\npush_after_commit = true").0.git.push_after_commit);
+}
+
+#[test]
 fn git_checks_keep_defaults_for_bad_values_and_round_trip() {
     let (s, problems) = Settings::parse("[git.checks]\nsecrets = 1\nline_ends = false\nunknown = true");
     assert_eq!(problems.len(), 2);

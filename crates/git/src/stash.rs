@@ -1,4 +1,7 @@
-use crate::{GitError, Repo, Result};
+use crate::patch::build_partial_patch;
+use crate::run::validate_name;
+use crate::{FileChange, GitError, Kind, Repo, Result};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stash {
@@ -46,7 +49,7 @@ impl Repo {
     /// Where a stash is now. Another program may have added or dropped one since it was listed.
     fn stash_selector(&self, oid: &str) -> Result<String> {
         let stash = self.stashes()?.into_iter().find(|s| s.oid == oid);
-        let stash = stash.ok_or_else(|| GitError::NotFound("this stash is no longer there".into()))?;
+        let stash = stash.ok_or_else(gone)?;
         Ok(format!("stash@{{{}}}", stash.index))
     }
 
@@ -57,10 +60,231 @@ impl Repo {
         Ok(())
     }
 
-    pub fn stash_drop(&self, oid: &str) -> Result<()> {
-        let selector = self.stash_selector(oid)?;
-        self.git_write(["stash", "drop", &selector])?;
+    /// Returns what `stash_restore` needs to bring it back.
+    pub fn stash_drop(&self, oid: &str) -> Result<Stash> {
+        let stash = self.stashes()?.into_iter().find(|s| s.oid == oid);
+        let stash = stash.ok_or_else(gone)?;
+        self.git_write(["stash", "drop", &format!("stash@{{{}}}", stash.index)])?;
+        Ok(stash)
+    }
+
+    /// Brings a dropped stash back, as the newest. Git keeps its contents for two weeks, if nobody cleans up.
+    pub fn stash_restore(&self, stash: &Stash) -> Result<()> {
+        validate_name(&stash.oid, "stash")?;
+        if self.stashes()?.iter().any(|s| s.oid == stash.oid) {
+            return Ok(());
+        }
+        self.git_write(["stash", "store", "-m", &stash.message, &stash.oid])?;
         Ok(())
+    }
+
+    /// Stashes everything in these files, staged or not, new ones too. The other files stay as they are.
+    pub fn stash_files(&self, message: Option<&str>, paths: &[&str]) -> Result<()> {
+        if paths.is_empty() {
+            return Err(GitError::InvalidInput("choose at least one file".into()));
+        }
+        let head = self.head_for_stash()?;
+        let known = |args: &[&str]| -> Result<HashSet<String>> {
+            let args = [&["--literal-pathspecs"], args, &["--"], paths].concat();
+            Ok(self.git_read(args)?.stdout_string().split('\0').map(str::to_owned).collect())
+        };
+        let in_head = known(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", &head])?;
+        let in_index = known(&["ls-files", "-z"])?;
+        let staged =
+            self.git_read([&["--literal-pathspecs", "ls-files", "--stage", "-z", "--"], paths].concat())?.stdout;
+        if staged.split(|&b| b == 0).any(|e| {
+            let meta = e.split(|&b| b == b'\t').next().unwrap_or_default();
+            !meta.is_empty() && !meta.ends_with(b" 0")
+        }) {
+            return Err(GitError::InvalidInput("a file with a conflict can't be stashed. Resolve it first".into()));
+        }
+
+        let index_tree = self.with_own_index(false, |env| {
+            self.git_write_env(["read-tree", &head], env, None)?;
+            let old: Vec<&str> = paths.iter().copied().filter(|p| in_head.contains(*p)).collect();
+            if !old.is_empty() {
+                let args = [&["--literal-pathspecs", "rm", "-q", "--cached", "--"], &old[..]].concat();
+                self.git_write_env(args, env, None)?;
+            }
+            self.git_write_env(["update-index", "-z", "--index-info"], env, Some(&staged))?;
+            self.own_tree(env)
+        })?;
+        let work_tree = self.with_own_index(false, |env| {
+            self.git_write_env(["read-tree", &index_tree], env, None)?;
+            // A file that is gone from the index and from the disk would be an unknown path.
+            let there: Vec<&str> = paths
+                .iter()
+                .copied()
+                .filter(|p| in_index.contains(*p) || self.path().join(p).symlink_metadata().is_ok())
+                .collect();
+            if !there.is_empty() {
+                let args = [&["--literal-pathspecs", "add", "-A", "--"], &there[..]].concat();
+                self.git_write_env(args, env, None)?;
+            }
+            self.own_tree(env)
+        })?;
+        self.store_stash(message, &head, &index_tree, &work_tree)?;
+
+        // The files may have changed since they were read.
+        self.take_snapshot("before stashing files")?;
+        let (old, new): (Vec<&str>, Vec<&str>) = paths.iter().partition(|p| in_head.contains(**p));
+        if !old.is_empty() {
+            let args = [&["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"], &old[..]];
+            self.git_write(args.concat())?;
+        }
+        let added: Vec<&str> = new.iter().copied().filter(|p| in_index.contains(*p)).collect();
+        if !added.is_empty() {
+            self.git_write([&["--literal-pathspecs", "rm", "-q", "--cached", "-f", "--"], &added[..]].concat())?;
+        }
+        for path in new {
+            crate::patch::remove_path(&self.path().join(path))?;
+        }
+        Ok(())
+    }
+
+    /// Stashes chosen lines of an unstaged `patch`. `rows` are its lines, as for `stage_lines`.
+    pub fn stash_lines(&self, message: Option<&str>, path: &str, patch: &str, rows: &[usize]) -> Result<()> {
+        let head = self.head_for_stash()?;
+        if patch.lines().any(|l| l == "--- /dev/null" || l == "+++ /dev/null") {
+            return Err(GitError::InvalidInput("a new or deleted file can only be stashed whole".into()));
+        }
+        let same = ["--literal-pathspecs", "diff", "--cached", "--quiet", "--no-ext-diff", &head, "--", path];
+        if !self.git_read_raw(same)?.status.success() {
+            return Err(GitError::InvalidInput(
+                "this file has staged changes. Unstage them or stash the whole file".into(),
+            ));
+        }
+        let Some(part) = build_partial_patch(path, patch, rows, false)? else {
+            return Err(GitError::InvalidInput("choose at least one line".into()));
+        };
+        let work_tree = self.with_own_index(false, |env| {
+            self.git_write_env(["read-tree", &head], env, None)?;
+            let args = ["apply", "--cached", "--recount", "--unidiff-zero"];
+            self.git_write_env(args, env, Some(part.as_bytes()))?;
+            self.own_tree(env)
+        })?;
+        let index_tree = format!("{head}^{{tree}}");
+        let oid = self.store_stash(message, &head, &index_tree, &work_tree)?;
+        if let Err(e) = self.discard_lines(path, patch, rows) {
+            // It took nothing away, so the stash would hold the lines twice.
+            let _ = self.stash_drop(&oid);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The files of a stash, with those that git didn't know.
+    pub fn stash_files_in(&self, oid: &str) -> Result<Vec<FileChange>> {
+        validate_name(oid, "stash")?;
+        let base = format!("{oid}^1");
+        let args = ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", &base, oid];
+        let mut files = crate::patch::parse_name_status_z(&self.git_read(args)?.stdout);
+        if let Some(new) = self.unknown_in_stash(oid)? {
+            let names = self.git_read(["ls-tree", "-r", "-z", "--name-only", "--full-tree", &new])?.stdout_string();
+            files.extend(names.split('\0').filter(|n| !n.is_empty()).map(|path| FileChange {
+                path: path.to_owned(),
+                old_path: None,
+                kind: Kind::Added,
+            }));
+        }
+        Ok(files)
+    }
+
+    /// Applies only these files of a stash, and keeps it. A rename is two files here.
+    pub fn stash_apply_files(&self, oid: &str, paths: &[&str]) -> Result<()> {
+        let files = self.stash_files_in(oid)?;
+        if paths.is_empty() || paths.iter().any(|p| !files.iter().any(|f| f.path == **p)) {
+            return Err(GitError::InvalidInput("choose files of this stash".into()));
+        }
+        let base = self.git_read(["rev-parse", "--verify", &format!("{oid}^1")])?.stdout_string().trim().to_owned();
+        let new = self.unknown_in_stash(oid)?;
+        let mut entries = Vec::new();
+        for path in paths {
+            let mut found = Vec::new();
+            for tree in [Some(oid), new.as_deref()].into_iter().flatten() {
+                if found.is_empty() {
+                    let args = ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", tree, "--", path];
+                    found = self.git_read(args)?.stdout;
+                }
+            }
+            if found.is_empty() {
+                found = format!("0 {}\t{path}\0", "0".repeat(oid.len())).into_bytes();
+            }
+            entries.extend(found);
+        }
+        let tree = self.with_own_index(false, |env| {
+            self.git_write_env(["read-tree", &base], env, None)?;
+            self.git_write_env(["update-index", "-z", "--index-info"], env, Some(&entries))?;
+            self.own_tree(env)
+        })?;
+        // Git applies any commit that is built like a stash, with its usual care for conflicts.
+        let part = self.stash_commit("part of a stash", &base, &format!("{base}^{{tree}}"), &tree)?;
+        self.git_write(["stash", "apply", &part])?;
+        Ok(())
+    }
+
+    /// Makes a branch where the stash was made, switches to it and applies the stash there. Returns the stash, which is
+    /// dropped then.
+    pub fn stash_branch(&self, oid: &str, name: &str) -> Result<Stash> {
+        validate_name(name, "branch name")?;
+        self.git_read(["check-ref-format", "--branch", name])
+            .map_err(|_| GitError::InvalidInput(format!("{name} can't be the name of a branch")))?;
+        if self.local_branch_oid(name).is_some() {
+            return Err(GitError::InvalidInput(format!("there is a branch {name} already")));
+        }
+        let stash = self.stashes()?.into_iter().find(|s| s.oid == oid).ok_or_else(gone)?;
+        // Checked first, because git makes the branch before it finds out.
+        let status = self.status()?;
+        if status.files.iter().any(|f| f.unstaged != Some(Kind::Untracked)) {
+            return Err(GitError::InvalidInput("commit or stash your changes first".into()));
+        }
+        for file in self.stash_files_in(oid)? {
+            if file.kind == Kind::Added && self.path().join(&file.path).symlink_metadata().is_ok() {
+                let args = ["--literal-pathspecs", "ls-files", "--error-unmatch", "--", &file.path];
+                if !self.git_read_raw(args)?.status.success() {
+                    return Err(GitError::InvalidInput(format!("{} is in the way. Move it first", file.path)));
+                }
+            }
+        }
+        self.git_write(["stash", "branch", name, &self.stash_selector(oid)?])?;
+        Ok(stash)
+    }
+
+    fn head_for_stash(&self) -> Result<String> {
+        self.head()?.oid.ok_or_else(|| GitError::InvalidInput("make a first commit before you stash".into()))
+    }
+
+    /// Files that git didn't know are in a third parent, which only some stashes have.
+    fn unknown_in_stash(&self, oid: &str) -> Result<Option<String>> {
+        let found = self.git_read_raw(["rev-parse", "--verify", "-q", &format!("{oid}^3")])?;
+        Ok(found.status.success().then(|| found.stdout_string().trim().to_owned()))
+    }
+
+    fn own_tree(&self, env: &[(&str, std::ffi::OsString)]) -> Result<String> {
+        Ok(self.git_write_env(["write-tree"], env, None)?.stdout_string().trim().to_owned())
+    }
+
+    /// The two commits that git makes for a stash. They are on no branch and in no list yet.
+    fn stash_commit(&self, message: &str, head: &str, index_tree: &str, work_tree: &str) -> Result<String> {
+        let commit = |args: &[&str]| -> Result<String> {
+            Ok(self.git_write([&["commit-tree"], args].concat())?.stdout_string().trim().to_owned())
+        };
+        let index = commit(&["-p", head, "-m", &format!("index {message}"), index_tree])?;
+        commit(&["-p", head, "-p", &index, "-m", message, work_tree])
+    }
+
+    fn store_stash(&self, message: Option<&str>, head: &str, index_tree: &str, work_tree: &str) -> Result<String> {
+        let branch = self.head()?.branch.unwrap_or_else(|| "(no branch)".into());
+        let message = match message.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(message) => format!("On {branch}: {message}"),
+            None => format!(
+                "WIP on {branch}: {}",
+                self.git_read(["log", "-1", "--format=%h %s", head])?.stdout_string().trim()
+            ),
+        };
+        let oid = self.stash_commit(&message, head, index_tree, work_tree)?;
+        self.git_write(["stash", "store", "-m", &message, &oid])?;
+        Ok(oid)
     }
 
     /// Unified diff of a stash entry (including untracked files when present).
@@ -70,4 +294,8 @@ impl Repo {
             self.git_read(["stash", "show", "-p", "--include-untracked", "--no-ext-diff", "--no-color", &selector])?;
         Ok(out.stdout_string())
     }
+}
+
+fn gone() -> GitError {
+    GitError::NotFound("this stash is no longer there".into())
 }

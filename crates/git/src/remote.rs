@@ -128,6 +128,13 @@ impl Repo {
         }
     }
 
+    /// The remote's own branch, as far as this clone knows.
+    pub fn default_branch(&self, remote: &str) -> Option<String> {
+        let name = format!("refs/remotes/{remote}/HEAD");
+        let found = self.git_read_raw(["symbolic-ref", "-q", &name]).ok().filter(|o| o.status.success())?;
+        found.stdout_string().trim().strip_prefix(&format!("refs/remotes/{remote}/")).map(str::to_owned)
+    }
+
     /// Whether the remote's branch is one that was here before, so nobody else's work is on it.
     fn rewrote(&self, remote: &str, branch: &str, why: &str) -> bool {
         // "fetch first" means the remote has commits that were never seen here.

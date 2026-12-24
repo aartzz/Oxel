@@ -5,7 +5,7 @@ use crate::{
     bits::{hstack, vstack},
     hub,
 };
-use git::{Check, CommitAs, CommitOptions, Counts, Finding, Findings, Person, Repo, Template};
+use git::{Check, CommitAs, CommitOptions, Committed, Counts, Finding, Findings, Person, Repo, Stop, Template};
 use gpui_kit::{prelude::*, *};
 use std::{path::Path, time::Duration};
 use ui::{
@@ -19,6 +19,9 @@ pub(super) struct Info {
     template: Template,
     unreadable: bool,
     messages: Vec<String>,
+    hooks: bool,
+    /// The branch that pull requests go to, usually.
+    pub(super) default_branch: Option<String>,
 }
 impl Info {
     pub(super) fn read(repo: &Repo) -> Self {
@@ -27,6 +30,8 @@ impl Info {
             messages: repo.last_messages(10).unwrap_or_default(),
             who: repo.commit_as().ok(),
             unreadable: template.is_err(),
+            hooks: repo.has_commit_hooks(),
+            default_branch: repo.default_branch("origin"),
             template: template.ok().flatten().unwrap_or_default(),
         }
     }
@@ -40,7 +45,7 @@ struct Draft {
 
 pub(super) struct Form {
     input: Entity<TextareaState>,
-    info: Info,
+    pub(super) info: Info,
     pub(super) pending: Option<Info>,
     key: Option<String>,
     save: Option<Task<()>>,
@@ -48,6 +53,61 @@ pub(super) struct Form {
     sign: bool,
     authors: Vec<Person>,
     picker: Option<Picker>,
+    running: Option<Running>,
+    /// What became of a stopped commit.
+    stopped: Option<String>,
+}
+
+/// A commit while its hooks run.
+struct Running {
+    stop: Stop,
+    said: String,
+    scroll: ScrollHandle,
+}
+
+/// More than this is only in the terminal of who wants to read it all.
+const KEPT_OUTPUT: usize = 20_000;
+
+/// Adds what a hook printed. Without colors, and only the last of a long output.
+fn add_output(said: &mut String, more: &str) {
+    said.push_str(more);
+    if said.len() > KEPT_OUTPUT * 2 {
+        let from = said.ceil_char_boundary(said.len() - KEPT_OUTPUT);
+        let from = said[from..].find('\n').map_or(from, |n| from + n + 1);
+        said.drain(..from);
+    }
+}
+
+/// Terminals take codes such as `ESC [ 31 m` for colors. A line that is written again only shows its last text.
+fn plain(said: &str) -> String {
+    let mut out = String::with_capacity(said.len());
+    let mut chars = said.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' if chars.next_if_eq(&'[').is_some() => {
+                while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {}
+            }
+            '\r' if chars.peek().is_some_and(|&c| c != '\n') => {
+                out.truncate(out.rfind('\n').map_or(0, |n| n + 1));
+            }
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn stopped_text(put_back: &[String]) -> String {
+    let mut text = "Stopped. Nothing was committed, and what is staged is as before.".to_owned();
+    if !put_back.is_empty() {
+        let shown = put_back.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let more = if put_back.len() > 3 { format!(" and {} more", put_back.len() - 3) } else { String::new() };
+        text += &format!(
+            " Files that changed meanwhile were put back: {shown}{more}. How they were is kept under Stashes."
+        );
+    }
+    text
 }
 
 struct Picker {
@@ -90,6 +150,8 @@ impl Form {
             sign: hub(cx).read(cx).store.setting(&sign_key(path)).ok().flatten().unwrap_or(false),
             authors: vec![],
             picker: None,
+            running: None,
+            stopped: None,
         }
     }
 
@@ -232,7 +294,7 @@ impl LocalPage {
         .detach();
     }
 
-    pub(crate) fn do_commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn do_commit(&mut self, push: bool, without_hooks: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -261,6 +323,7 @@ impl LocalPage {
             message: git::with_trailers(message.trim(), &trailers),
             amend: f.amend,
             push,
+            without_hooks,
             key: f.key.clone(),
         };
         f.flush(cx);
@@ -270,6 +333,7 @@ impl LocalPage {
         }
         self.busy = Some(BusyOp::Commit);
         self.error = None;
+        self.form.stopped = None;
         cx.notify();
         self.check_commit(request, None, window, cx);
     }
@@ -409,23 +473,52 @@ impl LocalPage {
     }
 
     fn finish_commit(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        let Request { message, amend, push: also_push, key } = request;
+        let Request { message, amend, push: also_push, without_hooks, key } = request;
         let Some(repo) = self.repo.clone() else {
             self.busy = None;
             return;
         };
         let prev_undo = self.last_seen_undo.clone();
+        let stop = Stop::default();
+        self.form.running = Some(Running { stop: stop.clone(), said: String::new(), scroll: ScrollHandle::new() });
+        let (tx, rx) = async_channel::unbounded::<String>();
         let work = cx.background_spawn(async move {
             let opts = CommitOptions { message, amend, sign: None, all: false };
-            repo.commit(&opts)?;
-            Ok::<_, git::GitError>(repo.undo_log().ok().and_then(|v| v.into_iter().last()))
+            let done = repo.commit_watched(&opts, without_hooks, &stop, &mut |text| {
+                let _ = tx.try_send(text.to_owned());
+            })?;
+            Ok::<_, git::GitError>((done, repo.undo_log().ok().and_then(|v| v.into_iter().last())))
         });
+        cx.spawn(async move |this, cx| {
+            while let Ok(mut text) = rx.recv().await {
+                while let Ok(more) = rx.try_recv() {
+                    text.push_str(&more);
+                }
+                let heard = this.update(cx, |this, cx| {
+                    if let Some(running) = &mut this.form.running {
+                        add_output(&mut running.said, &text);
+                        running.scroll.scroll_to_bottom();
+                        cx.notify();
+                    }
+                });
+                if heard.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
             let res = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = None;
+                this.form.running = None;
                 match res {
-                    Ok(new_undo) => {
+                    Ok((Committed::Stopped { put_back }, _)) => {
+                        this.form.stopped = Some(stopped_text(&put_back));
+                        this.refresh(cx);
+                    }
+                    Ok((Committed::Done(_), new_undo)) => {
                         // What is written for the next commit stays after an amend.
                         if let Some(key) = key.as_ref().filter(|_| !amend) {
                             let _ = hub(cx).read(cx).store.forget_setting(key);
@@ -589,6 +682,53 @@ impl LocalPage {
             .children(picker.error.clone().map(|e| div().text_color(color(cx.palette().fg_danger)).child(e)))
     }
 
+    /// Takes the place of the buttons while a commit runs.
+    fn render_running(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let running = self.form.running.as_ref()?;
+        let p = cx.palette();
+        let said = plain(&running.said);
+        let asked = running.stop.is_asked();
+        Some(
+            vstack(8.)
+                .flex_none()
+                .px(px(12.))
+                .py(px(8.))
+                .when(!said.trim().is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("hook-output")
+                            .max_h(px(160.))
+                            .overflow_y_scroll()
+                            .track_scroll(&running.scroll)
+                            .p(px(8.))
+                            .rounded(px(6.))
+                            .bg(color(p.bg_inset))
+                            .font_family(cx.look().code_font.clone())
+                            .text_size(px(11.))
+                            .child(said.trim_end().to_owned()),
+                    )
+                })
+                .child(
+                    hstack(8.)
+                        .child(div().flex_1().text_color(color(p.fg_muted)).child(if asked {
+                            "Stopping…"
+                        } else if self.form.info.hooks {
+                            "Committing. Hooks run."
+                        } else {
+                            "Committing…"
+                        }))
+                        .child(Button::new("commit-stop").small().label("Stop").disabled(asked).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(running) = &this.form.running {
+                                    running.stop.stop();
+                                    cx.notify();
+                                }
+                            },
+                        ))),
+                ),
+        )
+    }
+
     pub(super) fn render_commit_form(&self, staged: bool, cx: &mut Context<Self>) -> AnyElement {
         let f = &self.form;
         let p = cx.palette();
@@ -667,6 +807,7 @@ impl LocalPage {
             }))
             .child(Textarea::new(&f.input).disabled(busy || f.key.is_none()))
             .children(long_line(&msg).map(muted))
+            .children(f.stopped.clone().map(muted))
             .when(f.info.unreadable, |d| d.child(muted("Couldn't read the commit template.".into())))
             .children(f.info.template.hints.iter().cloned().map(muted))
             .child(tools);
@@ -699,6 +840,7 @@ impl LocalPage {
                 ),
             );
         }
+        let at_once = hub(cx).read(cx).settings.git.push_after_commit;
         // Outside of the part that scrolls, so that it can always be reached.
         let buttons = vstack(8.)
             .flex_none()
@@ -729,18 +871,45 @@ impl LocalPage {
                         Button::new("commit-btn")
                             .small()
                             .primary()
-                            .label(if f.amend { "Amend" } else { "Commit" })
+                            .label(match (f.amend, at_once) {
+                                (false, false) => "Commit",
+                                (false, true) => "Commit & push",
+                                (true, false) => "Amend",
+                                (true, true) => "Amend & push",
+                            })
                             .loading(self.busy == Some(BusyOp::Commit))
                             .disabled(!can_commit)
-                            .on_click(cx.listener(|this, _, window, cx| this.do_commit(false, window, cx))),
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.do_commit(at_once, false, window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("commit-push-btn")
                             .small()
-                            .label("Commit & push")
+                            .label(match (f.amend, at_once) {
+                                (false, false) => "Commit & push",
+                                (false, true) => "Only commit",
+                                (true, false) => "Amend & push",
+                                (true, true) => "Only amend",
+                            })
                             .disabled(!can_commit)
-                            .on_click(cx.listener(|this, _, window, cx| this.do_commit(true, window, cx))),
-                    ),
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.do_commit(!at_once, false, window, cx)),
+                            ),
+                    )
+                    .when(f.info.hooks, |d| {
+                        d.child(
+                            Button::new("commit-without-hooks")
+                                .small()
+                                .ghost()
+                                .label("Without hooks")
+                                .tooltip("Commits this once without running the hooks of this clone")
+                                .disabled(!can_commit)
+                                .on_click(
+                                    cx.listener(move |this, _, window, cx| this.do_commit(at_once, true, window, cx)),
+                                ),
+                        )
+                    }),
             );
         vstack(0.)
             .max_h(relative(0.5))
@@ -748,7 +917,7 @@ impl LocalPage {
             .border_color(color(p.border_default))
             .bg(color(p.bg_muted))
             .child(div().id("commit-form").min_h_0().overflow_y_scroll().child(body))
-            .child(buttons)
+            .child(self.render_running(cx).unwrap_or(buttons))
             .into_any_element()
     }
 }
@@ -758,6 +927,7 @@ struct Request {
     message: String,
     amend: bool,
     push: bool,
+    without_hooks: bool,
     key: Option<String>,
 }
 
@@ -800,6 +970,21 @@ fn location(f: &Finding) -> String {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn output_is_plain_and_keeps_its_end() {
+        assert_eq!(plain("\u{1b}[31mred\u{1b}[0m\n10%\r90%\r\ndone\u{7}"), "red\n90%\ndone");
+        let mut said = "é\n".repeat(KEPT_OUTPUT);
+        add_output(&mut said, "last");
+        assert!(said.len() <= KEPT_OUTPUT + 4 && said.starts_with('é') && said.ends_with("last"));
+    }
+
+    #[test]
+    fn a_stopped_commit_names_what_was_put_back() {
+        assert!(!stopped_text(&[]).contains("put back"));
+        let files = ["a", "b", "c", "d"].map(str::to_owned);
+        assert!(stopped_text(&files).contains("a, b, c and 1 more."));
+    }
 
     #[test]
     fn only_the_first_long_body_line_counts() {

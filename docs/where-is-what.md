@@ -240,11 +240,11 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
   `outline.rs` and `uses.rs` symbols, `about.rs` and `title.rs` what is around the files, `clone_search.rs` and `mac_results.rs` the search on this Mac.
 - **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
   `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts.
-- **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `commit_form.rs` handles messages, authors, branch drafts and staged checks (`[git.checks]`), `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push,
+- **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `commit_form.rs` handles messages, authors, branch drafts, staged checks (`[git.checks]`), the output of hooks and stopping them. The banner after a commit is in `mod.rs` (Undo, Push, a pull request; `git.push_after_commit`), `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push,
   `away.rs` making, hiding and moving clones to the Trash, `clean.rs` untracked files and ignore rules.
   `here.rs` the This Mac tab with identity, pull, hooks and ignored files, `extent.rs` history and folders.
   `background.rs` fetching open clones by itself (`git.fetch_every`).
-  `remotes.rs` and `worktrees.rs` are lists beside the branches, `gone.rs` the banner that brings one back.
+  `stashes.rs` the dialogs for stashes, `remotes.rs` and `worktrees.rs` lists beside the branches, `gone.rs` the banner that brings one back.
 - **`settings_page/`**: a file per section: `general.rs`, `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
   `advanced.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
@@ -295,7 +295,9 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `status.rs` | HEAD, changed files, a merge or rebase in progress |
 | `patch.rs` | Diffs. Staging, unstaging and discarding by file and by line |
 | `history.rs`, `graph.rs` | Log, trees, files at a commit, blame, committing. The lines of the graph |
-| `branches.rs`, `stash.rs` | Branches and tags, stashes |
+| `hooks.rs` | Committing while the hooks' output is read, stopping it with everything a hook started, and putting back what it changed |
+| `branches.rs` | Branches and tags |
+| `stash.rs` | Stashes of everything, some files or some lines, taking some files out, a branch from one, bringing back a dropped one |
 | `remote.rs` | Fetch, pull, push, checking out a pull request, reading GitHub addresses |
 | `remotes.rs` | Adding, changing, removing and pruning remotes, and bringing them back. Fetching in the background, without ever asking |
 | `worktrees.rs` | Worktrees from a branch or a pull request, what would be lost with one, removing and bringing back |

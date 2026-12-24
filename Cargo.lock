@@ -2567,6 +2567,7 @@ name = "git"
 version = "0.1.0-dev1"
 dependencies = [
  "gix",
+ "libc",
  "notify 8.2.2",
  "serde",
  "serde_json",

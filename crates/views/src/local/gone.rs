@@ -1,4 +1,4 @@
-//! Taking a remote or a worktree away, and the banner that brings it back.
+//! Taking a remote, worktree or stash away, and the banner that brings it back.
 
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +14,7 @@ pub(crate) enum Gone {
     Remote(RemovedRemote),
     Pruned(RemovedRemote),
     Worktree(RemovedWorktree),
+    Stash(git::Stash),
 }
 
 impl Gone {
@@ -21,6 +22,7 @@ impl Gone {
         match self {
             Self::Remote(removed) => gone_words(removed, true),
             Self::Pruned(removed) => gone_words(removed, false),
+            Self::Stash(s) => format!("Dropped the stash \"{}\".", s.message),
             Self::Worktree(removed) => format!("Removed the worktree {}.", display_path(&removed.path)),
         }
     }
@@ -28,6 +30,7 @@ impl Gone {
     fn bring_back(&self, repo: &Repo) -> git::Result<()> {
         match self {
             Self::Remote(removed) | Self::Pruned(removed) => repo.restore_remote(removed),
+            Self::Stash(s) => repo.stash_restore(s),
             Self::Worktree(removed) => repo.restore_worktree(removed),
         }
     }
@@ -119,5 +122,17 @@ impl LocalPage {
             .child(undo)
             .child(close);
         Some(banner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn banner_names_the_dropped_stash() {
+        let stash = git::Stash { index: 2, oid: "abc".into(), message: "draft".into(), time: 0 };
+        assert_eq!(Gone::Stash(stash).words(), "Dropped the stash \"draft\".");
     }
 }

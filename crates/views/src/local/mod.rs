@@ -15,6 +15,7 @@ mod protection;
 mod rebase;
 mod refs;
 mod remotes;
+mod stashes;
 pub mod util;
 mod worktrees;
 
@@ -184,6 +185,8 @@ pub struct LocalPage {
     pub(crate) undo_banner: Option<UndoEntry>,
     pub(crate) last_seen_undo: Option<UndoEntry>,
     form: commit_form::Form,
+    /// Opens when the running push has worked.
+    after_push: Option<Route>,
     pub(crate) changes: changes::ChangesState,
     pub(crate) history: history::HistoryState,
     pub(crate) rebase: Option<rebase::RebaseEditor>,
@@ -238,6 +241,7 @@ impl LocalPage {
             last_seen_undo: None,
             changes,
             form: commit_form::Form::new(&path, window, cx),
+            after_push: None,
             history,
             rebase: None,
             refs,
@@ -516,8 +520,15 @@ impl LocalPage {
                 }
                 this.busy = None;
                 this.progress = None;
+                let next = this.after_push.take();
                 match res {
                     Ok(()) => {
+                        if let Some(route) = next {
+                            hub(cx).clone().update(cx, |h, cx| {
+                                let account = h.main_account().map_or(0, |a| a.id);
+                                h.open(account, route, false, cx)
+                            });
+                        }
                         this.reached_server(&op, cx);
                         if may_move_branch && new_undo.is_some() && new_undo != prev_undo {
                             this.undo_banner = new_undo.clone();
@@ -586,6 +597,34 @@ impl LocalPage {
             .unwrap_or_else(|| self.default_remote());
         let opts = PushOptions { remote, branch, set_upstream, force_with_lease };
         self.run_progress_mutation(BusyOp::Push, false, move |repo, p| repo.push(&opts, p), cx);
+    }
+
+    /// Where a pull request for `branch` is opened, unless it's the one that they go to.
+    fn new_pull(&self, branch: &str) -> Option<Route> {
+        let head = &self.status.as_ref()?.head;
+        let default = self.form.info.default_branch.as_deref();
+        if head.branch.as_deref() != Some(branch)
+            || default.map_or(matches!(branch, "main" | "master"), |default| default == branch)
+        {
+            return None;
+        }
+        let pushed_to = head.upstream.as_deref().and_then(|u| u.split_once('/')).map(|(remote, _)| remote.to_owned());
+        let pushed_to = pushed_to.unwrap_or_else(|| self.default_remote());
+        let theirs = self.remotes.iter().find(|r| r.name == pushed_to)?.github.clone()?;
+        let repo = self.github_repo()?;
+        // From a fork the branch needs its owner.
+        let range = match theirs.split_once('/') {
+            Some((owner, _)) if theirs != repo => format!("{owner}:{branch}"),
+            _ => branch.to_owned(),
+        };
+        Some(Route::NewPull { repo, range })
+    }
+
+    fn push_and_open(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.busy.is_none() {
+            self.after_push = Some(route);
+            self.do_push(false, cx);
+        }
     }
 
     fn confirm_force_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1136,6 +1175,12 @@ impl LocalPage {
         let entry = self.undo_banner.as_ref()?;
         let p = cx.palette();
         let busy = self.busy.is_some();
+        let committed = matches!(entry.what.as_str(), "commit" | "amend");
+        let head = self.status.as_ref().map(|s| &s.head);
+        let here = head.is_some_and(|h| h.branch.as_ref() == Some(&entry.branch));
+        let pushed = head.is_some_and(|h| h.upstream.is_some() && h.ahead == 0);
+        let next = committed && here && !self.remotes.is_empty();
+        let pull = self.new_pull(&entry.branch).filter(|_| next);
         Some(
             hstack(8.)
                 .px(px(16.))
@@ -1145,6 +1190,32 @@ impl LocalPage {
                 .border_color(color(p.border_accent_muted))
                 .child(octicon(Octicon::History, p.fg_accent))
                 .child(div().flex_1().child(format!("Completed {} on {}.", short_ids(&entry.what), entry.branch)))
+                .when(next && !pushed, |d| {
+                    d.child(
+                        Button::new("local-push-commit")
+                            .small()
+                            .label("Push")
+                            .loading(self.busy == Some(BusyOp::Push))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.do_push(false, cx))),
+                    )
+                })
+                .children(pull.map(|route| {
+                    let label = if pushed { "Open a pull request" } else { "Push and open a pull request" };
+                    Button::new("local-pull-request").small().label(label).disabled(busy).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if pushed {
+                                let route = route.clone();
+                                hub(cx).clone().update(cx, |h, cx| {
+                                    let account = h.main_account().map_or(0, |a| a.id);
+                                    h.open(account, route, false, cx)
+                                });
+                            } else {
+                                this.push_and_open(route.clone(), cx);
+                            }
+                        },
+                    ))
+                }))
                 .child(
                     Button::new("local-undo-last")
                         .small()
@@ -1304,7 +1375,8 @@ impl Render for LocalPage {
             }))
             .on_action(cx.listener(|this, _: &CommitNow, window, cx| {
                 if this.tab == LocalTab::Changes {
-                    this.do_commit(false, window, cx);
+                    let push = hub(cx).read(cx).settings.git.push_after_commit;
+                    this.do_commit(push, false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &RefreshRepo, _, cx| {

@@ -102,6 +102,20 @@ fn status_color(kind: Kind, conflicted: bool, p: &Palette) -> u32 {
     }
 }
 
+fn can_stash_lines(file: &FileStatus) -> bool {
+    !file.conflicted
+        && file.staged.is_none()
+        && matches!(file.unstaged, Some(Kind::Modified | Kind::TypeChanged | Kind::Renamed))
+}
+
+fn stash_words(path: &str, count: Option<usize>) -> String {
+    match count {
+        None => format!("Everything in {path} is put aside, staged or not."),
+        Some(1) => format!("1 line of {path} is put aside."),
+        Some(n) => format!("{} of {path} are put aside.", lines(n)),
+    }
+}
+
 fn lines(n: usize) -> String {
     if n == 1 { "1 line".into() } else { format!("{n} lines") }
 }
@@ -461,6 +475,22 @@ impl LocalPage {
                     true
                 })
         });
+    }
+
+    fn ask_stash_lines(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, false, false)) = self.changes.selected.clone() else { return };
+        let Some(diff) = &self.changes.diff else { return };
+        let rows = self.changes.picker.raw_rows(diff);
+        if rows.is_empty() {
+            return;
+        }
+        let patch = self.changes.diff_patch.clone();
+        self.ask_stash(
+            stash_words(&path, Some(rows.len())),
+            move |repo, message| repo.stash_lines(message, &path, &patch, &rows),
+            window,
+            cx,
+        );
     }
 
     fn apply_picked_lines(&mut self, reverse: bool, cx: &mut Context<Self>) {
@@ -879,6 +909,7 @@ impl LocalPage {
                 let picked_count = self.changes.picker.selected.len();
                 let path_edit = path.clone();
                 let path_discard = path.clone();
+                let file = self.status.as_ref().and_then(|s| s.files.iter().find(|f| f.path == path && !f.conflicted));
 
                 let diff_header = hstack(8.)
                     .px(px(16.))
@@ -913,6 +944,15 @@ impl LocalPage {
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| this.apply_picked_lines(staged, cx))),
                         )
+                        .when(!staged && file.is_some_and(can_stash_lines), |d| {
+                            d.child(
+                                Button::new("stash-picked")
+                                    .small()
+                                    .label(format!("Stash {}…", lines(picked_count)))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, window, cx| this.ask_stash_lines(window, cx))),
+                            )
+                        })
                         .when(!staged, |d| {
                             d.child(
                                 Button::new("discard-picked")
@@ -943,6 +983,25 @@ impl LocalPage {
                             }
                         }),
                     ))
+                    .when_some(file, |d, file| {
+                        // The source of a copy stays out of it.
+                        let renamed = [file.staged, file.unstaged].contains(&Some(Kind::Renamed));
+                        let (path, old) = (file.path.clone(), file.old_path.clone().filter(|_| renamed));
+                        d.child(Button::new("diff-stash-file").small().ghost().label("Stash…").disabled(busy).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                let (path, old) = (path.clone(), old.clone());
+                                this.ask_stash(
+                                    stash_words(&path, None),
+                                    move |repo, message| {
+                                        let paths: Vec<_> = old.iter().chain([&path]).map(String::as_str).collect();
+                                        repo.stash_files(message, &paths)
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                    })
                     .when(!staged, |d| {
                         d.child(
                             Button::new("diff-discard-file")
@@ -1017,6 +1076,25 @@ mod tests {
 
     fn file(path: &str, staged: Option<Kind>, unstaged: Option<Kind>, conflicted: bool) -> FileStatus {
         FileStatus { path: path.into(), old_path: None, staged, unstaged, conflicted }
+    }
+
+    #[test]
+    fn only_unstaged_edits_can_be_stashed_by_line() {
+        let modified = Some(Kind::Modified);
+        assert!(can_stash_lines(&file("a", None, modified, false)));
+        for kind in [Kind::Added, Kind::Untracked, Kind::Deleted] {
+            assert!(!can_stash_lines(&file("a", None, Some(kind), false)));
+        }
+        assert!(!can_stash_lines(&file("a", modified, modified, false)));
+        assert!(!can_stash_lines(&file("a", modified, None, false)));
+        assert!(!can_stash_lines(&file("a", None, modified, true)));
+    }
+
+    #[test]
+    fn stash_dialog_names_the_selection() {
+        assert_eq!(stash_words("a/b", None), "Everything in a/b is put aside, staged or not.");
+        assert_eq!(stash_words("a", Some(1)), "1 line of a is put aside.");
+        assert_eq!(stash_words("a", Some(3)), "3 lines of a are put aside.");
     }
 
     #[test]

@@ -62,26 +62,31 @@ pub struct BlameLine {
     pub text: String,
 }
 
-impl Repo {
-    /// Creates a commit and records the branch move in the undo log. Returns the new commit OID.
-    pub fn commit(&self, opts: &CommitOptions) -> Result<String> {
-        let before = self.current_branch_oid();
+impl CommitOptions {
+    pub(crate) fn args(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["commit".into()];
-        if opts.amend {
+        if self.amend {
             args.push("--amend".into());
         }
-        if opts.all {
+        if self.all {
             args.push("-a".into());
         }
-        match opts.sign {
+        match self.sign {
             Some(true) => args.push("-S".into()),
             Some(false) => args.push("--no-gpg-sign".into()),
             None => {}
         }
         args.push("-m".into());
-        args.push(OsString::from(&opts.message));
+        args.push(OsString::from(&self.message));
+        args
+    }
+}
 
-        self.git_write(args)?;
+impl Repo {
+    /// Creates a commit and records the branch move in the undo log. Returns the new commit OID.
+    pub fn commit(&self, opts: &CommitOptions) -> Result<String> {
+        let before = self.current_branch_oid();
+        self.git_write(opts.args())?;
         let what = if opts.amend { "amend" } else { "commit" };
         self.record_branch_move(what, before);
 

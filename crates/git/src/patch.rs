@@ -190,7 +190,7 @@ impl Repo {
     }
 }
 
-fn remove_path(path: &Path) -> Result<()> {
+pub(crate) fn remove_path(path: &Path) -> Result<()> {
     if !path.exists() && path.symlink_metadata().is_err() {
         return Ok(());
     }
@@ -203,7 +203,7 @@ fn remove_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn parse_name_status_z(bytes: &[u8]) -> Vec<FileChange> {
+pub(crate) fn parse_name_status_z(bytes: &[u8]) -> Vec<FileChange> {
     let mut out = Vec::new();
     let mut parts = bytes.split(|&b| b == 0).filter(|p| !p.is_empty());
     while let Some(status_bytes) = parts.next() {
