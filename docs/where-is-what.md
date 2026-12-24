@@ -77,6 +77,8 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Pulls`, `Issues` | `RepoList` if the search names one repository | `repo_list/mod.rs` |
 | | `SearchView` otherwise | `search.rs` |
 | `Pull`, `Issue` | `ThreadPage` | `thread/mod.rs` |
+| `IssueDocument` | `IssueDocumentPage` | `issue_document.rs` |
+| `Labels` | `LabelsPage` | `labels.rs`, `labels/` |
 | `NewIssue`, `NewPull` | `NewIssuePage`, `NewPullPage` | `create.rs` |
 | `Repo`, `Code`, `Lines` | `CodePage` | `code/mod.rs` |
 | `Blame` | `BlamePage` | `code/blame.rs` |
@@ -148,6 +150,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Issues and pull requests | `models.rs`, `graph.rs` | `wants.rs`, `action.rs` | `thread/` | `mod.rs`, `data.rs` | `writes.rs`, `remarks.rs`, `waiting.rs` |
 | Files changed, reviews | `changes.rs`, `graph.rs` | `wants.rs`, `reviews.rs`, `suggest.rs` | `thread/files.rs`, `thread/files/`, `thread/pending.rs` | `changes.rs`, `rich_changes.rs`, `reviews.rs` | `reviews.rs`, `finished_reviews.rs` |
 | Relations of issues | `issue_fields.rs`, `issue_suggestions.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` | `thread/links.rs`, `thread/fate.rs`, `thread/branch.rs` | `issue_links.rs`, `issue_suggestions.rs`, `task_issue.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` |
+| Repository labels and milestones | `labels.rs`, `models.rs` | `labels.rs`, `editing.rs` | `labels.rs`, `labels/`, `picker.rs` | `labels.rs` | `labels.rs` |
 | Lists and search | `lists.rs` | `lists.rs`, `wants.rs` | `repo_list/`, `search.rs`, `terms.rs` | `lists.rs` | `lists.rs` |
 | New issue, new pull request | `editing.rs` | `editing.rs`, `action.rs` | `create.rs` | `mod.rs` | `editing.rs` |
 | Code, commits, branches | `code.rs` | `code.rs`, `branches.rs`, `about.rs`, `commit_talk.rs` | `code/` | `code.rs`, `code_pages.rs` | `code_pages.rs`, `commit_talk.rs` |

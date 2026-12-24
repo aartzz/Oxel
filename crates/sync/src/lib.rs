@@ -33,6 +33,7 @@ mod inbox;
 pub mod insights;
 pub mod issue_fate;
 pub mod issue_links;
+pub mod labels;
 pub mod lists;
 mod live;
 pub mod package_fate;

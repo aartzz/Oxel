@@ -31,6 +31,7 @@ use crate::{
     editing,
     gists::GistChange,
     issue_fate::{self, IssueFate},
+    labels::{LabelChange, MilestoneChange},
     patch::Pages,
     profile,
     projects::{InTo, ProjectChange},
@@ -198,6 +199,16 @@ pub enum Action {
     Release {
         repo: String,
         change: ReleaseChange,
+    },
+    /// A label of a repository, not which ones an issue has.
+    Label {
+        repo: String,
+        change: LabelChange,
+    },
+    /// A milestone of a repository.
+    Milestone {
+        repo: String,
+        change: MilestoneChange,
     },
 }
 
@@ -1000,6 +1011,8 @@ impl Action {
             Self::Fork(new) => new.apply(pages),
             Self::SyncFork { repo, upstream, branch } => repos::show_synced(pages, repo, upstream, branch),
             Self::Release { repo, change } => change.apply(pages, repo),
+            Self::Label { repo, change } => change.apply(pages, repo),
+            Self::Milestone { repo, change } => change.apply(pages, repo),
             Self::MarkRead { .. }
             | Self::MarkDone { .. }
             | Self::Unsubscribe { .. }
@@ -1038,7 +1051,9 @@ impl Action {
             | Self::CreateRepo(_)
             | Self::Fork(_)
             | Self::SyncFork { .. }
-            | Self::Release { .. } => Ok(()),
+            | Self::Release { .. }
+            | Self::Label { .. }
+            | Self::Milestone { .. } => Ok(()),
         }
     }
 
@@ -1094,6 +1109,8 @@ impl Action {
             Self::Fork(new) => new.send(client),
             Self::SyncFork { repo, branch, .. } => repos::sync_fork(client, repo, branch).map(|()| None),
             Self::Release { repo, change } => change.send(repo, client),
+            Self::Label { repo, change } => change.send(repo, client).map(|()| None),
+            Self::Milestone { repo, change } => change.send(repo, client),
             Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind, .. } => {
                 let mut payload = json!({ "title": title, "body": body });
                 if !labels.is_empty() {
@@ -1183,6 +1200,7 @@ impl Action {
             Self::Fork(new) => vec![profile::my_repos(), repos::my_forks(), profile::repo_head(&new.from)],
             Self::SyncFork { repo, upstream, branch } => repos::touched_by_sync(repo, upstream, branch),
             Self::Release { repo, change } => change.touches(repo),
+            Self::Milestone { repo, change } => change.touches(repo),
             _ => vec![],
         }
     }
@@ -1198,6 +1216,7 @@ impl Action {
                 lists.into_iter().take(3).map(|l| Want::One(l.key)).collect()
             }
             Self::Discussion { repo, number, change } => change.touches(account, store, repo, *number),
+            Self::Label { repo, change } => change.touches(account, store, repo),
             _ => self.touches(),
         }
     }
@@ -1306,6 +1325,12 @@ impl Action {
             return change.fine_if_gone();
         }
         if let Self::Release { change, .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Label { change, .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Milestone { change, .. } = self {
             return change.fine_if_gone();
         }
         if let Self::Gist { change } = self {
@@ -1612,6 +1637,16 @@ impl Inner {
             self.put_in_projects(account, action, &created);
             let _ = self.store.set_setting(&format!("created:{id}"), &created);
         }
+        // Only now, because there is no way back in the pages of all those issues.
+        let _ = {
+            let _still = self.hold_pages();
+            let mut pages = Pages::saved(account, &self.store);
+            match action {
+                Action::Label { repo, change } => change.landed(&mut pages, repo),
+                Action::Milestone { repo, change } => change.landed(&mut pages, repo),
+                _ => Ok(()),
+            }
+        };
         // Fetch the new state before forgetting the change, or it would flicker.
         for want in action.touches_in(account, &self.store) {
             if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {

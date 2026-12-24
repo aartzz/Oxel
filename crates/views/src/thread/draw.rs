@@ -155,6 +155,7 @@ impl ThreadPage {
                 let deployed = deployed.map(|line| div().pb(px(16.)).child(line));
                 div().pl(px(GUTTER)).pt(px(24.)).children(deployed).child(self.merge_box(cx)).into_any_element()
             }
+            Row::Suggestions => div().pl(px(GUTTER)).pt(px(24.)).child(self.suggestions(cx)).into_any_element(),
             Row::Composer => self.comment_box(cx),
         };
         // The line that ties the timeline together, behind everything.

@@ -703,3 +703,48 @@ fn sub_issues_change_places_at_once_and_go_back_when_refused() {
         assert_eq!(order(), expected);
     }
 }
+
+#[test]
+fn suggestions_leave_at_once_and_return_on_refusal() {
+    for (accept, mutation) in [(true, "applyPendingIssueSuggestions"), (false, "rejectPendingIssueSuggestions")] {
+        for refuse in [false, true] {
+            let world = World::new();
+            let want = wants::issue_suggestions(REPO, NUMBER);
+            world.load(&wants::issue(REPO, NUMBER));
+            world.load(&want);
+            let read = || {
+                let answer: github::issue_suggestions::IssueSuggestionsAnswer =
+                    world.store.page_as(1, &want.key()).unwrap().unwrap();
+                answer.read()
+            };
+            let before = read();
+            let first = &before[0];
+            let held = world.github.hold();
+            if refuse {
+                world.github.refuse_next_change("Suggestion expired");
+            }
+            world.act(Edit::Link(LinkChange::Suggestion {
+                id: first.id.clone(),
+                actor: first.actor_id.clone(),
+                input: first.input(),
+                accept,
+            }));
+            assert_eq!(read(), before[1..]);
+            drop(held);
+            if refuse {
+                until("refused", || world.store.outbox(None).unwrap().iter().any(|e| e.state == OutboxState::Failed));
+                until("restored", || read() == before);
+            } else {
+                until("sent", || world.store.outbox(None).unwrap().is_empty());
+            }
+            let sent = world.mutations();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].0.contains(mutation));
+            assert_eq!(
+                sent[0].1,
+                json!({"issueId":ISSUE_38_ID,"actorId":"B_triage",
+                "suggestions":[{"kind":"LABEL","labelId":"L_telemetry"}]})
+            );
+        }
+    }
+}

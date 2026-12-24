@@ -1,0 +1,17 @@
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    viewerPermission
+    isArchived
+    labels(first: 100, after: $after, orderBy: { field: NAME, direction: ASC }) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        name color description
+        issues(states: OPEN) { totalCount }
+        pullRequests(states: OPEN) { totalCount }
+        allIssues: issues { totalCount }
+        allPulls: pullRequests { totalCount }
+      }
+    }
+  }
+}

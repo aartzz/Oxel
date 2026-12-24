@@ -20,7 +20,10 @@ mod home;
 mod hub;
 mod inbox;
 mod insights;
+mod issue_document;
+mod labels;
 mod leave;
+pub use labels::LabelsPage;
 mod local;
 mod nav;
 pub mod pace;
@@ -71,6 +74,7 @@ pub use hub::{
 };
 pub use inbox::InboxView;
 pub use insights::InsightsPage;
+pub use issue_document::IssueDocumentPage;
 pub use leave::{Gap, leave, outside};
 pub use local::{ClonesPage, LocalPage};
 pub use nav::page_nav;
@@ -98,6 +102,7 @@ pub use thread::{ThreadPage, state_icon};
 
 /// The keyboard shortcuts every page brings along.
 pub fn bind_keys(cx: &mut gpui_kit::App) {
+    issue_document::bind_keys(cx);
     inbox::bind_keys(cx);
     thread::bind_keys(cx);
     search::bind_keys(cx);
@@ -106,6 +111,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     agents::bind_keys(cx);
     editor::bind_keys(cx);
     create::bind_keys(cx);
+    labels::bind_keys(cx);
     local::bind_keys(cx);
     profile::bind_keys(cx);
     project::bind_keys(cx);

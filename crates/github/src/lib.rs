@@ -19,6 +19,7 @@ pub mod http;
 pub mod insights;
 pub mod issue_fields;
 pub mod issue_suggestions;
+pub mod labels;
 pub mod lists;
 pub mod models;
 pub mod packages;

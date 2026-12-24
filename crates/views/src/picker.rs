@@ -79,6 +79,7 @@ pub struct Picker {
     loading: bool,
     /// The text that the items answer, if they are looked up elsewhere.
     looked_up: Option<String>,
+    labels: Option<(u64, String)>,
     footer: Option<PickerFooter>,
     input: Entity<InputState>,
     scroll: UniformListScrollHandle,
@@ -126,11 +127,80 @@ impl Picker {
             cursor: 0,
             loading: false,
             looked_up: None,
+            labels: None,
             footer: None,
             input,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
         }
+    }
+
+    pub fn for_labels(mut self, account: u64, repo: &str, cx: &mut Context<Self>) -> Self {
+        let want = sync::labels::page(repo, None);
+        let key = want.key();
+        crate::hub(cx).read(cx).engine.want(account, want, sync::Priority::Now, 60);
+        cx.subscribe(&crate::hub(cx).clone(), move |_, _, change: &store::Change, cx| {
+            if matches!(change, store::Change::Page(a, k) if *a == account && *k == key) {
+                cx.notify()
+            }
+        })
+        .detach();
+        self.labels = Some((account, repo.into()));
+        self
+    }
+
+    fn label_actions(&self, cx: &mut Context<Self>) -> Option<Div> {
+        use ui::ButtonVariants;
+        let (account, repo) = self.labels.clone()?;
+        let name = self.input.read(cx).value().trim().to_string();
+        let hub = crate::hub(cx).clone();
+        let saved = hub.read(cx).saved::<github::labels::LabelsAnswer>(account, &sync::labels::page(&repo, None));
+        let write = saved.as_ref().and_then(|s| s.repository.as_ref()).is_some_and(|r| r.can_write());
+        let state = hub.read(cx).engine.page_state(account, &sync::editing::labels(&repo).key());
+        let create = write
+            && !self.loading
+            && !state.loading
+            && state.error.is_none()
+            && !name.is_empty()
+            && name.chars().count() <= 50
+            && !self.selected.iter().any(|id| sync::labels::same_name(id, &name))
+            && !self.items.iter().any(|item| sync::labels::same_name(&item.title, &name));
+        let at = repo.clone();
+        Some(
+            vstack(4.)
+                .p(px(6.))
+                .when(create, |d| {
+                    d.child(ui::Button::new("make-label").ghost().label(format!("Create label \"{name}\"")).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if this.labels.take().is_none() {
+                                return;
+                            }
+                            let change = sync::labels::LabelChange::Create {
+                                name: name.clone(),
+                                color: crate::labels::random_color().into(),
+                                description: String::new(),
+                            };
+                            if crate::hub(cx)
+                                .read(cx)
+                                .engine
+                                .act(account, sync::Action::Label { repo: at.clone(), change })
+                                .is_ok()
+                            {
+                                this.selected.push(name.clone());
+                            }
+                            this.close(cx);
+                        }),
+                    ))
+                })
+                .child(ui::Button::new("edit-labels").ghost().label("Edit labels").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.close(cx);
+                        hub.update(cx, |hub, cx| {
+                            hub.open(account, crate::Route::Labels { repo: repo.clone() }, false, cx)
+                        });
+                    },
+                ))),
+        )
     }
 
     pub fn with_footer(mut self, footer: Option<PickerFooter>) -> Self {
@@ -402,5 +472,6 @@ impl Render for Picker {
             .child(div().p(px(8.)).border_b_1().border_color(color(p.border_muted)).child(Input::new(&self.input)))
             .child(body)
             .children(footer)
+            .children(self.label_actions(cx))
     }
 }
