@@ -2,6 +2,7 @@
 
 mod actions;
 mod agents;
+mod autolink;
 mod bits;
 mod branch_rules;
 mod code;

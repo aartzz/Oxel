@@ -339,7 +339,9 @@ impl CommitPage {
                     });
                 });
                 let width = (page_room(window).min(780.) - 34.).max(200.);
-                let mut draw = Draw::new(self.account, c as u64, &self.talk.folds, on_fold, width).at(0, order);
+                let mut draw = Draw::new(self.account, c as u64, &self.talk.folds, on_fold, width)
+                    .autolinks(crate::autolink::of(self.account, &self.repo, cx))
+                    .at(0, order);
                 draw.blocks(blocks, false, Some(window), cx)
             }
             None => comment.body.lines().map(|line| div().child(line.to_string()).into_any_element()).collect(),

@@ -410,6 +410,7 @@ impl ReleasesPage {
                 let room = page_room(window) - 34.;
                 let mut draw = Draw::new(account, 100 + i as u64, &self.folds, on_fold, room)
                     .document()
+                    .autolinks(crate::autolink::of(account, &self.repo, cx))
                     .at(b, ((i as u64) << 16) | b as u64);
                 div()
                     .id(("rel-block", (i << 16) | b))

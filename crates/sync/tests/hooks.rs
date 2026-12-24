@@ -285,3 +285,27 @@ fn autolinks_are_listed_added_refused_and_deleted() {
     send(SiteChange::DropLink(list[1].id)).unwrap();
     assert!(send(SiteChange::DropLink(list[1].id)).is_err());
 }
+
+#[test]
+fn properties_are_checked_and_saved_together() {
+    use github::properties::Value::{Many, None, One};
+    use sync::properties::PropertyChange;
+    let world = World::new();
+    let path = "/repos/moonbase/cli/properties/values";
+    let save = |changes| world.hook("moonbase/cli", HookChange::Properties(PropertyChange { changes }));
+    let team = |from: &str, to: &str| ("team".into(), One(from.into()), One(to.into()));
+    let old = Many(vec!["Mac".into(), "Linux".into()]);
+    let new = Many(vec!["Linux".into(), "Mac".into()]);
+    save(vec![team("core", "tools"), ("platforms".into(), old, new)]).unwrap();
+    assert_eq!(world.count("PATCH", path), 1);
+    let patch = world.github.requests().into_iter().find(|r| r.method == "PATCH").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&patch.body).unwrap(),
+        serde_json::json!({"properties":[{"property_name":"team","value":"tools"}]})
+    );
+    let why = save(vec![team("tools", "forbidden")]).unwrap_err();
+    assert!(why.contains("not allowed"), "{why}");
+    let why = save(vec![("stage".into(), None, One("stable".into())), team("core", "other")]).unwrap_err();
+    assert!(why.contains("meanwhile"), "{why}");
+    assert_eq!(world.count("PATCH", path), 2);
+}

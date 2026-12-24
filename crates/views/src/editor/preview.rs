@@ -176,10 +176,11 @@ impl MarkdownEditor {
             Source::Waiting => hstack(8.).child(Spinner::new()).child(note("Loading preview…")).into_any_element(),
             _ => {
                 let doc = cx.entity_id().as_u64();
+                let own = crate::autolink::of(self.account, &self.repo, cx);
                 let blocks = preview.blocks.iter().enumerate().map(|(i, block)| {
                     let draw =
                         Draw::new(self.account, doc, &preview.folds, on_fold.clone(), preview.room.get() - 2. * PAD);
-                    draw.at(i, i as u64).block(block, Some(window), cx)
+                    draw.autolinks(own.clone()).at(i, i as u64).block(block, Some(window), cx)
                 });
                 let blocks = vstack(16.).w_full().children(blocks.collect::<Vec<_>>());
                 let view = cx.entity();

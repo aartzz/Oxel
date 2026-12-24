@@ -1,4 +1,7 @@
 //! Events a repository webhook can subscribe to: `(api_name, label, description)`.
+//!
+//! Checked against GitHub's "Webhook events and payloads" on 24 December 2026. Events that only apps or organizations get
+//! (`merge_group`, `workflow_dispatch`, `team`) aren't here, nor those of the classic projects that GitHub took away.
 
 pub(super) const EVENTS: &[(&str, &str, &str)] = &[
     ("create", "Branch or tag creation", "A Git branch or tag is created."),
@@ -12,8 +15,10 @@ pub(super) const EVENTS: &[(&str, &str, &str)] = &[
     ("check_run", "Check runs", "A check run is created, requested, asked for again, or completed."),
     ("check_suite", "Check suites", "A check suite is completed, requested, or asked for again."),
     ("code_scanning_alert", "Code scanning alerts", "A code scanning alert is created, fixed, reopened, or dismissed."),
-    ("member", "Collaborators", "A collaborator is added, removed, or has changed permissions."),
+    ("code_scanning_analysis", "Code scanning analyses", "GitHub finished reading an uploaded code scanning result."),
+    ("member", "Collaborators", "A collaborator is added or removed, or their permissions change."),
     ("commit_comment", "Commit comments", "A commit comment is created."),
+    ("custom_property_values", "Custom property values", "The repository's custom properties get other values."),
     ("dependabot_alert", "Dependabot alerts", "A Dependabot alert is created, dismissed, fixed, or reopened."),
     ("deploy_key", "Deploy keys", "A deploy key is created or deleted."),
     ("deployment_status", "Deployment statuses", "A deployment status is updated."),
@@ -23,13 +28,13 @@ pub(super) const EVENTS: &[(&str, &str, &str)] = &[
     ("fork", "Forks", "A user forks a repository."),
     ("issue_comment", "Issue comments", "An issue or pull request comment is created, edited, or deleted."),
     ("issue_dependencies", "Issue dependencies", "A blocking or blocked relationship between issues changes."),
+    ("issue_relates_to", "Issue relations", "A \"relates to\" link between issues is added or removed."),
     ("issues", "Issues", "An issue is opened, edited, closed, reopened, assigned, or labeled."),
     ("label", "Labels", "A label is created, edited, or deleted."),
-    ("merge_group", "Merge groups", "A merge group is checked or destroyed in a merge queue."),
     ("meta", "Meta", "The webhook itself is deleted."),
     ("milestone", "Milestones", "A milestone is created, closed, opened, edited, or deleted."),
     ("package", "Packages", "A GitHub Package is published or updated."),
-    ("page_build", "Page builds", "A GitHub Pages site build completes or fails."),
+    ("page_build", "Page builds", "A build of the GitHub Pages site ends, well or not."),
     (
         "pull_request_review_comment",
         "Pull request review comments",
@@ -43,7 +48,7 @@ pub(super) const EVENTS: &[(&str, &str, &str)] = &[
     ("pull_request_review", "Pull request reviews", "A pull request review is submitted, edited, or dismissed."),
     ("pull_request", "Pull requests", "A pull request is opened, closed, reopened, edited, or gets new commits."),
     ("push", "Pushes", "Commits are pushed to a branch or tag."),
-    ("registry_package", "Registry packages", "A package is published or updated in GitHub Packages."),
+    ("registry_package", "Registry packages", "The older form of the packages event."),
     ("release", "Releases", "A release is published, created, edited, deleted, or prereleased."),
     ("repository", "Repositories", "A repository is created, deleted, archived, renamed, or edited."),
     (
@@ -56,7 +61,7 @@ pub(super) const EVENTS: &[(&str, &str, &str)] = &[
     (
         "repository_vulnerability_alert",
         "Repository vulnerability alerts",
-        "A security vulnerability alert is created, resolved, or dismissed.",
+        "The older form of Dependabot alerts. GitHub is closing it down.",
     ),
     (
         "secret_scanning_alert_location",
@@ -68,14 +73,19 @@ pub(super) const EVENTS: &[(&str, &str, &str)] = &[
         "Secret scanning alerts",
         "A secret scanning alert is created, resolved, reopened, or validated.",
     ),
+    (
+        "secret_scanning_custom_pattern",
+        "Secret scanning custom patterns",
+        "A trial run of custom secret scanning patterns finishes.",
+    ),
     ("secret_scanning_scan", "Secret scanning scans", "A secret scanning scan finishes."),
     ("security_and_analysis", "Security and analysis", "Code security and analysis features are enabled or disabled."),
     ("star", "Stars", "A repository is starred or unstarred."),
     ("status", "Statuses", "The status of a Git commit changes."),
-    ("sub_issues", "Sub-issues", "A sub-issue is added, removed, or reprioritized."),
+    ("sub_issues", "Sub-issues", "A sub-issue or a parent issue is added or removed."),
     ("team_add", "Team adds", "A repository is added to a team."),
     ("public", "Visibility changes", "A private repository is made public."),
-    ("watch", "Watches", "Someone stars a repository."),
+    ("watch", "Watches", "Someone starts watching the repository."),
     ("gollum", "Wiki", "A wiki page is created or updated."),
     ("workflow_job", "Workflow jobs", "A GitHub Actions workflow job is queued, started, or completed."),
     ("workflow_run", "Workflow runs", "A GitHub Actions workflow run is requested, started, or completed."),

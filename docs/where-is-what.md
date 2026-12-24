@@ -162,6 +162,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Rulesets | | `rulesets.rs` | `repo_settings/ruleset.rs`, `repo_settings/older.rs`, `branch_rules.rs` | `rules.rs` | `repo_settings.rs` |
 | Secrets, environments | `automation.rs` | `automation.rs` | `repo_settings/secrets.rs`, `repo_settings/values.rs`, `repo_settings/environments.rs` | `automation.rs` | `automation_secrets.rs`, `automation_rules.rs` |
 | Webhooks, keys, runners | `hooks.rs` | `hooks.rs`, `permits.rs` | `repo_settings/webhooks.rs`, `repo_settings/keys.rs`, `repo_settings/runners.rs` | `hooks.rs` | `hooks.rs` |
+| Custom properties | `properties.rs` | `properties.rs` | `repo_settings/properties.rs` | `properties.rs` | |
 | Pages, autolinks | `site.rs` | `site.rs` | `repo_settings/pages.rs`, `repo_settings/autolinks.rs` | `site.rs` | |
 | Copilot | `agents.rs`, `automations.rs`, `spaces.rs` | `agents.rs`, `automations.rs`, `spaces.rs` | `agents/` | `agents.rs`, `automations.rs`, `spaces.rs` | `agents.rs`, `automations.rs`, `spaces.rs` |
 | Profiles, home | `profile.rs` | `profile.rs` | `profile.rs`, `profile/`, `home.rs` | `profile.rs` | |
@@ -202,6 +203,7 @@ Shared by all pages:
 | `pace.rs` | When a page looks for news |
 | `refused.rs` | Errors in words that help, and the way out through `gh` |
 | `leave.rs` | Links that open the browser |
+| `autolink.rs` | A repository's own autolinks (TICKET-12) in comments, commit messages and descriptions. Not in files or code |
 | `sign_in.rs` | The sign-in, and `SignInAgain` for a missing permission |
 | `content.rs`, `document.rs`, `embed.rs` | GitHub's HTML, a Markdown file as a page, formulas and diagrams |
 | `patch.rs` | The read-only list of diffs for commits and comparisons |

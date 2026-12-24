@@ -23,7 +23,7 @@ use ui::{ActiveLook, Button, Disableable, Octicon, Scrollbar, Tooltip, color, oc
 
 use super::{FRESH, Next, Open, Previous, Refresh, commit_marks, max_age_for, page_heading, short_sha, state_box};
 use crate::{
-    Page, Route, avatar,
+    Page, Route, autolink, avatar,
     bits::{author, hstack, page_row, row_height, vstack},
     hub,
 };
@@ -474,7 +474,7 @@ impl CommitsPage {
                                 .font_family(cx.look().code_font.clone())
                                 .text_size(px(12.))
                                 .text_color(color(p.fg_muted))
-                                .child(text)
+                                .child(autolink::plain(("commit-text", idx), text, self.account, &self.repo, cx))
                         }))
                     })
                     .into_any_element()

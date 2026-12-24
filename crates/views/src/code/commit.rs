@@ -14,8 +14,8 @@ use ui::{ActiveLook, Button, Octicon, color, time};
 
 use super::{FRESH, Next, Previous, Refresh, commit_marks, commit_talk::Talking, max_age_for, short_sha, state_box};
 use crate::{
-    Page, Route, avatar,
-    bits::{author, gutter, heading, hstack, line_counts, vstack},
+    Page, Route, autolink, avatar,
+    bits::{author, gutter, hstack, line_counts, vstack},
     hub,
     patch::PatchList,
 };
@@ -199,7 +199,15 @@ impl CommitPage {
             .bg(color(p.bg_muted))
             .child(
                 hstack(8.)
-                    .child(heading(commit.title().to_string()).flex_1().min_w_0())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(20.))
+                            .line_height(px(32.))
+                            .child(autolink::plain("commit-title", commit.title().into(), account, &self.repo, cx))
+                            .flex_1()
+                            .min_w_0(),
+                    )
                     .children(self.clone_menu(cx))
                     .child(Button::new("browse-files").small().label("Browse files").on_click(move |e, _, cx| {
                         let r = browse_route.clone();
@@ -212,7 +220,7 @@ impl CommitPage {
                         .font_family(cx.look().code_font.clone())
                         .text_size(px(12.))
                         .text_color(color(p.fg_muted))
-                        .child(body.to_string()),
+                        .child(autolink::plain("commit-text", body.into(), account, &self.repo, cx)),
                 )
             })
             .child(

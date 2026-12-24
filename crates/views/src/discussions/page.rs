@@ -533,7 +533,9 @@ impl DiscussionPage {
                 });
                 let indent = if self.posts[at].kind == Kind::Reply { INDENT } else { 0. };
                 let width = (page_room(window) - beside - 34. - indent).max(200.);
-                let mut draw = Draw::new(self.account, at as u64 + 1, &self.folds, on_fold, width).at(b, index as u64);
+                let mut draw = Draw::new(self.account, at as u64 + 1, &self.folds, on_fold, width)
+                    .autolinks(crate::autolink::of(self.account, &self.repo, cx))
+                    .at(b, index as u64);
                 div().px(px(16.)).pb(px(12.)).child(draw.block(&self.posts[at].blocks[b], Some(window), cx))
             }
             Line::Foot(at) => self.foot(at, cx),
