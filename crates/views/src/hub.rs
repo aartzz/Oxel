@@ -388,7 +388,7 @@ fn inspect_clone(path: PathBuf, remotes: Option<Vec<git::Remote>>) -> CloneInfo 
 pub fn open_link(account: u64, url: &str, background: bool, cx: &mut App) {
     if let Some(route) = Route::from_url(url) {
         hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
-    } else if ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
+    } else if crate::leave::is_web(url) {
         cx.open_url(url);
     }
 }

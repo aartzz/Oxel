@@ -146,10 +146,19 @@ fn as_text(counts: &Counts) -> String {
     out
 }
 
+/// Whether an address may go to the browser. Other people write many of them, and macOS would open
+/// a file or start an app for some.
+pub fn is_web(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme))
+}
+
 /// Opens a page in the browser because of `gap`, and counts it.
 pub fn leave(url: &str, gap: Gap, cx: &mut App) {
     count(&hub(cx).read(cx).store.clone(), gap, month());
-    cx.open_url(url);
+    if is_web(url) {
+        cx.open_url(url);
+    }
 }
 
 /// The button for everything that opens in the browser.
@@ -211,6 +220,16 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn only_web_addresses_leave() {
+        for url in ["https://github.com/advisories", "HTTP://example.com", "mailto:mona@example.com"] {
+            assert!(is_web(url), "{url}");
+        }
+        for url in ["file:///Applications/Calculator.app", "javascript:alert(1)", "ssh://host", "/etc/hosts", ""] {
+            assert!(!is_web(url), "{url}");
+        }
+    }
 
     #[test]
     fn counts_by_gap_and_month_and_nothing_else() {
