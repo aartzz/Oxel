@@ -7,7 +7,7 @@ use std::{
 
 use github::{
     ApiError, Client, Fetched,
-    http::{FULL, blocking_owner},
+    http::{COUNTING, FULL, blocking_owner},
 };
 use serde::{Deserialize, Serialize};
 use store::now;
@@ -213,6 +213,10 @@ impl Inner {
             }
             Want::Tail { path, keep } => {
                 let (mut text, cut) = client.tail(path, *keep)?;
+                // Nothing at all is how it says that the list isn't made yet.
+                if text.is_empty() && path.contains("/sbom/fetch-report/") {
+                    return Err(ApiError::NotReady(COUNTING.into()));
+                }
                 if cut {
                     let note = format!("##[warning]This log is very long. Here are its last {} MB.\n", keep >> 20);
                     text.insert_str(0, &note);
@@ -260,7 +264,11 @@ impl Inner {
                         }
                         Ok(Fetched::New(page)) => {
                             let about = (page.etag.as_deref(), page.next.as_deref());
-                            self.save_answer(job.account, &key, &page.body, about, job.sent).map_err(local)?;
+                            // A repository without commits has no numbers, and no list either.
+                            let empty = page.body.is_empty() && path.contains("/stats/");
+                            let body = if empty { "[]" } else { &page.body };
+                            self.save_answer(job.account, &key, body, about, job.sent).map_err(local)?;
+                            self.keep_traffic(job.account, &path, body);
                             page.next
                         }
                     };

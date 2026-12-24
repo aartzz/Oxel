@@ -63,6 +63,13 @@ pub struct CommitsPage {
 }
 
 impl CommitsPage {
+    /// Only what one person did on the default branch.
+    pub fn by(account: u64, repo: String, author: String, cx: &mut Context<Self>) -> Self {
+        let mut page = Self::new(account, repo, String::new(), String::new(), cx);
+        page.choose(CommitFilter { author, ..Default::default() }, cx);
+        page
+    }
+
     pub fn new(account: u64, repo: String, rev: String, path: String, cx: &mut Context<Self>) -> Self {
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {

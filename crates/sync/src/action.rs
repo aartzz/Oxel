@@ -34,6 +34,7 @@ use crate::{
     releases::ReleaseChange,
     repos,
     repos::{NewFork, NewRepo},
+    security::{AlertChange, AlertKind},
     spaces::{self, SpaceChange},
     tasks::Tick,
     wants,
@@ -148,6 +149,13 @@ pub enum Action {
         repo: String,
         sha: String,
         change: CommitTalk,
+    },
+    /// Something about a security alert.
+    Alert {
+        repo: String,
+        kind: AlertKind,
+        number: u64,
+        change: AlertChange,
     },
     /// Changes files on a branch, without a clone.
     Commit(Box<Commit>),
@@ -864,6 +872,7 @@ impl Action {
             Self::Branch { repo, base, change } => change.apply(pages, repo, base),
             Self::About { repo, change } => change.apply(pages, repo),
             Self::CommitTalk { repo, sha, change } => change.apply(pages, repo, sha),
+            Self::Alert { repo, kind, number, change } => change.apply(pages, repo, *kind, *number),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
                 let head = &mut doc["repository"];
@@ -916,6 +925,7 @@ impl Action {
             | Self::Branch { .. }
             | Self::About { .. }
             | Self::CommitTalk { .. }
+            | Self::Alert { .. }
             | Self::Project { .. }
             | Self::Star { .. }
             | Self::Watch { .. }
@@ -951,6 +961,7 @@ impl Action {
             Self::Branch { repo, change, .. } => change.send(repo, client).map(|()| None),
             Self::About { repo, change } => change.send(repo, client).map(|()| None),
             Self::CommitTalk { repo, sha, change } => change.send(client, repo, sha).map(|()| None),
+            Self::Alert { repo, kind, number, change } => change.send(client, repo, *kind, *number).map(|()| None),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
             Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
@@ -1053,6 +1064,7 @@ impl Action {
             Self::Branch { repo, base, change } => change.touches(repo, base),
             Self::About { repo, .. } => vec![crate::code::repository(repo)],
             Self::CommitTalk { repo, sha, .. } => vec![crate::commit_talk::comments(repo, sha)],
+            Self::Alert { repo, kind, number, change } => change.touches(repo, *kind, *number),
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
@@ -1130,6 +1142,9 @@ impl Action {
             return change.repeatable();
         }
         if let Self::CommitTalk { change, .. } = self {
+            return change.repeatable();
+        }
+        if let Self::Alert { change, .. } = self {
             return change.repeatable();
         }
         !matches!(

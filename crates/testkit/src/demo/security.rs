@@ -922,7 +922,10 @@ fn list_code(st: &DemoState, repo: &str, query: &str) -> (u16, Value) {
         .security
         .code
         .iter()
-        .filter(|a| matches_csv(&states, a["state"].as_str().unwrap_or("")))
+        .filter(|a| {
+            let state = a["state"].as_str().unwrap_or("");
+            matches_csv(&states, state) || (state != "open" && states.iter().any(|s| s == "closed"))
+        })
         .filter(|a| matches_csv(&severities, code_level(a)))
         .cloned()
         .map(strip_rule_help)

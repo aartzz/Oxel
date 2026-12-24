@@ -55,6 +55,9 @@ impl Inner {
                     Err(e) => s.health = e.into(),
                 }
             });
+            if result.is_ok() {
+                self.poll_traffic(account);
+            }
             let next = self.wait(Some(pause), |state| {
                 let stop = state.stop;
                 match state.accounts.get_mut(&account) {

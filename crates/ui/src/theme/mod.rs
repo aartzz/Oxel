@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 pub use accent::Accent;
-pub use mix::readable;
+pub use mix::{contrast, readable};
 pub use palettes::Palette;
 
 use palettes::PALETTES as GITHUB;

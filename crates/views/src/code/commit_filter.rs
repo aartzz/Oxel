@@ -23,7 +23,7 @@ fn first_day(days: i64, now: i64) -> String {
 }
 
 impl CommitsPage {
-    fn choose(&mut self, filter: CommitFilter, cx: &mut Context<Self>) {
+    pub(super) fn choose(&mut self, filter: CommitFilter, cx: &mut Context<Self>) {
         if filter != self.filter {
             self.filter = filter;
             self.set_page(1, cx);

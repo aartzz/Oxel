@@ -30,6 +30,9 @@ const BYTES: &str = "application/octet-stream";
 const UPLOADS: &str = "https://uploads.github.com";
 pub const API_VERSION: &str = "2022-11-28";
 
+/// Why there is no answer yet: GitHub works some numbers out when they are asked for.
+pub const COUNTING: &str = "it is still counting";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     /// No answer at all: offline, timed out, or the connection broke.
@@ -608,6 +611,9 @@ impl Client {
     /// GET, skipping the download when nothing changed. A 304 costs nothing.
     pub fn fetch(&self, path: &str, accept: &str, etag: Option<&str>) -> Result<Fetched, ApiError> {
         let reply = self.send(Method::GET, path, accept, etag, None)?;
+        if reply.status == 202 {
+            return Err(ApiError::NotReady(COUNTING.into()));
+        }
         let header = |name: &str| reply.headers.get(name).and_then(|v| v.to_str().ok());
         let poll_after = header("x-poll-interval").and_then(|v| v.parse().ok()).map(Duration::from_secs);
         if reply.status == 304 {

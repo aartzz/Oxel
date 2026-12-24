@@ -23,6 +23,7 @@ mod gh;
 pub mod gists;
 mod images;
 mod inbox;
+pub mod insights;
 pub mod lists;
 mod live;
 mod pages;
@@ -32,6 +33,7 @@ pub mod projects;
 pub mod releases;
 pub mod replies;
 pub mod repos;
+pub mod security;
 pub mod spaces;
 pub mod suggest;
 pub mod tasks;
@@ -310,6 +312,7 @@ impl Engine {
             inner.forget_images(account);
             inner.desk.forget(account);
             let _ = inner.store.forget_setting(&extra_scopes_key(account));
+            let _ = inner.store.forget_setting(&insights::histories_key(account));
             match result {
                 Ok(()) => drop(inner.state().accounts.remove(&account)),
                 Err(e) => inner.set_status(account, |s| s.health = Health::StillSignedIn(e)),
