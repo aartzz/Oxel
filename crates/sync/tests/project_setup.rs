@@ -1,7 +1,7 @@
 //! A project's views and fields: shown at once, sent once, taken back when GitHub refuses.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, mpsc::Sender},
     thread,
     time::{Duration, Instant},
 };
@@ -58,6 +58,14 @@ impl World {
     fn act(&self, change: ProjectChange) {
         let project = "PVT_acme_1".into();
         self.engine.act(1, Action::Project { owner: "acme".into(), number: 1, project, change }).unwrap();
+    }
+
+    /// Like `act`, but GitHub answers only when the guard is dropped: for looking at what shows until then.
+    #[must_use]
+    fn act_held(&self, change: ProjectChange) -> Sender<()> {
+        let held = self.github.hold();
+        self.act(change);
+        held
     }
 
     fn sent(&self) {
@@ -137,10 +145,11 @@ fn an_update_of_options_keeps_the_values_of_items() {
     after[0].color = "PINK".into();
     let changed = after[0].id.clone();
     after.push(Choice { name: "Blocked".into(), color: "RED".into(), ..Default::default() });
-    world.act(edit_status(before.clone(), after));
+    let held = world.act_held(edit_status(before.clone(), after));
 
     let shown = world.field("Status").unwrap().options;
     assert_eq!(shown.last().unwrap().id, format!("{PENDING}Blocked"));
+    drop(held);
     world.sent();
 
     let sent = world.inputs("updateProjectV2Field");
@@ -172,8 +181,9 @@ fn options_somebody_else_changed_are_never_overwritten() {
     let old = before[1..].to_vec();
     let mut after = old.clone();
     after[0].name = "Mine".into();
-    world.act(edit_status(old, after));
+    let held = world.act_held(edit_status(old, after));
     assert_eq!(world.field("Status").unwrap().options[0].name, "Mine", "shown at once");
+    drop(held);
     let why = world.refused();
     assert!(why.contains("somebody else") && why.contains(&before[0].name) && why.contains("Mine"), "{why}");
     assert!(world.inputs("updateProjectV2Field").is_empty(), "nothing was sent");
@@ -235,8 +245,9 @@ fn fields_come_get_a_name_and_go() {
         ProjectChange::Field(FieldChange::New { name, data_type, options, iterations: vec![] })
     };
     let options = vec![Choice { name: "Low".into(), color: "GREEN".into(), ..Default::default() }];
-    world.act(new("Risk", "SINGLE_SELECT", options));
+    let held = world.act_held(new("Risk", "SINGLE_SELECT", options));
     assert_eq!(world.field("Risk").unwrap().id, format!("{PENDING}Risk"));
+    drop(held);
     world.sent();
     let risk = world.field("Risk").unwrap();
     assert!(!risk.id.starts_with(PENDING) && risk.options[0].name == "Low");
@@ -273,7 +284,7 @@ fn fields_come_get_a_name_and_go() {
 #[test]
 fn views_come_change_and_go() {
     let world = World::new();
-    world.act(ProjectChange::View(ViewChange::New {
+    let held = world.act_held(ProjectChange::View(ViewChange::New {
         name: "Mine too".into(),
         layout: "TABLE_LAYOUT".into(),
         fields: vec!["F_TITLE".into(), "F_STATUS".into()],
@@ -281,6 +292,7 @@ fn views_come_change_and_go() {
     }));
     let shown = world.view("Mine too").unwrap();
     assert_eq!((shown.id.as_str(), shown.number), ("pending:Mine too", 6));
+    drop(held);
     world.sent();
     let made = world.view("Mine too").unwrap();
     assert!(!made.id.starts_with(PENDING));
@@ -305,7 +317,7 @@ fn views_come_change_and_go() {
     check(&world);
 
     // Refused: the old name comes back.
-    world.act(ProjectChange::View(ViewChange::Edit {
+    let held = world.act_held(ProjectChange::View(ViewChange::Edit {
         view: made.id.clone(),
         name: Some(" ".into()),
         layout: None,
@@ -313,6 +325,7 @@ fn views_come_change_and_go() {
         fields: None,
     }));
     assert!(world.view("Ours").is_none());
+    drop(held);
     assert!(world.refused().contains("blank"));
     until("the old name", || world.view("Ours").is_some());
 
