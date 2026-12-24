@@ -40,8 +40,8 @@ use crate::{
     repos::{NewFork, NewRepo},
     security::{AlertChange, AlertKind},
     spaces::{self, SpaceChange},
-    tasks::Tick,
     task_issue,
+    tasks::Tick,
     wants,
     wiki::WikiChange,
 };
@@ -1593,7 +1593,13 @@ impl Inner {
     }
 
     /// A change is on GitHub.
-    pub(crate) fn landed(self: &Arc<Self>, client: &Client, entry: &OutboxEntry, action: &Action, created: Option<Created>) {
+    pub(crate) fn landed(
+        self: &Arc<Self>,
+        client: &Client,
+        entry: &OutboxEntry,
+        action: &Action,
+        created: Option<Created>,
+    ) {
         let (account, id) = (entry.account, entry.id);
         let files = !action.files().is_empty();
         if let Some(created) = created {

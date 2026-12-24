@@ -67,6 +67,13 @@ pub enum LinkChange {
         next_to: String,
         after: bool,
     },
+    /// Does what an agent suggested, or turns it down. `input` is how GitHub names it.
+    Suggestion {
+        id: String,
+        actor: String,
+        input: Value,
+        accept: bool,
+    },
 }
 
 impl LinkChange {
@@ -95,6 +102,15 @@ impl LinkChange {
                     }
                 });
             }
+            // What it changes shows once GitHub did it.
+            Self::Suggestion { id, .. } => {
+                return pages.patch(&wants::issue_suggestions(repo, number), |doc| {
+                    let list = doc.pointer_mut("/repository/issue/pendingSuggestions").and_then(Value::as_array_mut);
+                    if let Some(list) = list {
+                        list.retain(|suggestion| suggestion["id"] != **id);
+                    }
+                });
+            }
             _ => {}
         }
         pages.patch(&wants::issue_extra(repo, number), |doc| {
@@ -118,7 +134,7 @@ impl LinkChange {
                     set(&mut issue["linkedBranches"], "", branch, true);
                 }
                 Self::UnlinkBranch { id } => set(&mut issue["linkedBranches"], id, Value::Null, false),
-                Self::Field { .. } | Self::Status { .. } | Self::Order { .. } => {}
+                Self::Field { .. } | Self::Status { .. } | Self::Order { .. } | Self::Suggestion { .. } => {}
             }
         })
     }
@@ -176,6 +192,10 @@ impl LinkChange {
                 let place = if *after { "afterId" } else { "beforeId" };
                 ("reprioritizeSubIssue", json!({ "issueId": me()?, "subIssueId": child, place: next_to }))
             }
+            Self::Suggestion { actor, input, accept, .. } => (
+                if *accept { "applyPendingIssueSuggestions" } else { "rejectPendingIssueSuggestions" },
+                json!({ "issueId": me()?, "actorId": actor, "suggestions": [input] }),
+            ),
         };
         let kind = format!("{}{}Input", mutation[..1].to_uppercase(), &mutation[1..]);
         let query = format!("mutation($input: {kind}!) {{ {mutation}(input: $input) {{ clientMutationId }} }}");
@@ -190,6 +210,11 @@ impl LinkChange {
                 return vec![wants::issue_fields(repo, number), wants::timeline(repo, number)];
             }
             Self::Order { .. } => return vec![editing::sub_issues(repo, number)],
+            Self::Suggestion { accept: false, .. } => return vec![wants::issue_suggestions(repo, number)],
+            Self::Suggestion { .. } => {
+                let (issue, fields) = (wants::issue(repo, number), wants::issue_fields(repo, number));
+                wants.extend([wants::issue_suggestions(repo, number), issue, fields]);
+            }
             Self::Parent { parent, .. } => {
                 let (there, above) = (&parent.repository.name_with_owner, parent.number);
                 wants.extend([
@@ -211,9 +236,10 @@ impl LinkChange {
         wants
     }
 
-    /// A second branch of the same name is refused, though the first may be there.
+    /// A second branch of the same name is refused, though the first may be there. So is a second
+    /// answer to a suggestion.
     pub(crate) fn repeatable(&self) -> bool {
-        !matches!(self, Self::Branch { .. })
+        !matches!(self, Self::Branch { .. } | Self::Suggestion { .. })
     }
 
     pub(crate) fn fine_if_gone(&self) -> bool {
@@ -224,7 +250,11 @@ impl LinkChange {
             | Self::Related { on, .. }
             | Self::Duplicate { on, .. }
             | Self::Pull { on, .. } => !on,
-            Self::Branch { .. } | Self::Field { .. } | Self::Status { .. } | Self::Order { .. } => false,
+            Self::Branch { .. }
+            | Self::Field { .. }
+            | Self::Status { .. }
+            | Self::Order { .. }
+            | Self::Suggestion { .. } => false,
             Self::UnlinkBranch { .. } => true,
         }
     }

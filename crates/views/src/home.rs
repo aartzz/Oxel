@@ -11,7 +11,7 @@ use ui::{ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octi
 use crate::{
     Page, Route,
     bits::{counter, heading, hstack, leads_to, strong, vstack},
-    hub, picture,
+    hub, picture, review_queue,
     route::{MY_ISSUES, MY_PULLS, ProfileTab},
     search::{api_query, item_icon, repo_of},
 };
@@ -41,7 +41,7 @@ const WAITING: [Waiting; 3] = [
         icon: Octicon::Eye,
         title: "Waiting for your review",
         empty: "Nobody is waiting for your review.",
-        query: "is:open review-requested:@me",
+        query: review_queue::QUERY,
         pulls: true,
     },
     Waiting {
@@ -62,6 +62,9 @@ const WAITING: [Waiting; 3] = [
 
 impl Waiting {
     fn want(&self) -> Want {
+        if self.query == review_queue::QUERY {
+            return review_queue::want();
+        }
         search(&api_query(self.query, self.pulls), "created", 1)
     }
 
@@ -274,6 +277,7 @@ impl HomePage {
             (None, true) => "This couldn't be loaded. Press ⌘R to try again.",
             (None, false) => "Loading…",
         };
+        let account = self.account;
         let all = div().id(what.title).aria_label(format!("All: {}", what.title));
         let all = leads_to(all, self.account, what.route()).text_size(px(12.)).text_color(color(p.fg_link));
         let head = hstack(8.)
@@ -281,6 +285,11 @@ impl HomePage {
             .child(strong(what.title))
             .when(total > 0, |d| d.child(counter(total, p)))
             .child(div().flex_1())
+            .when(what.query == review_queue::QUERY && total > 0, |d| {
+                d.child(Button::new("next-review").small().label("Next review").on_click(move |_, _, cx| {
+                    hub(cx).clone().update(cx, |hub, cx| hub.next_review(account, None, cx));
+                }))
+            })
             .child(all.hover(|s| s.underline()).child("View all"));
         Self::boxed(head, rows, empty, cx)
     }

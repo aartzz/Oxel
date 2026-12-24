@@ -144,7 +144,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Inbox | `models.rs`, `graph.rs` | `inbox.rs`, `action.rs` | `inbox.rs`, `rules.rs`, `query.rs` | `mod.rs`, `data.rs` | `engine.rs` |
 | Issues and pull requests | `models.rs`, `graph.rs` | `wants.rs`, `action.rs` | `thread/` | `mod.rs`, `data.rs` | `writes.rs`, `remarks.rs`, `waiting.rs` |
 | Files changed, reviews | `changes.rs`, `graph.rs` | `wants.rs`, `reviews.rs`, `suggest.rs` | `thread/files.rs`, `thread/files/`, `thread/pending.rs` | `changes.rs`, `rich_changes.rs`, `reviews.rs` | `reviews.rs`, `finished_reviews.rs` |
-| Relations of issues | `issue_fields.rs` | `issue_links.rs`, `issue_fate.rs` | `thread/links.rs`, `thread/fate.rs`, `thread/branch.rs` | `issue_links.rs` | `issue_links.rs`, `issue_fate.rs` |
+| Relations of issues | `issue_fields.rs`, `issue_suggestions.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` | `thread/links.rs`, `thread/fate.rs`, `thread/branch.rs` | `issue_links.rs`, `issue_suggestions.rs`, `task_issue.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` |
 | Lists and search | `lists.rs` | `lists.rs`, `wants.rs` | `repo_list/`, `search.rs`, `terms.rs` | `lists.rs` | `lists.rs` |
 | New issue, new pull request | `editing.rs` | `editing.rs`, `action.rs` | `create.rs` | `mod.rs` | `editing.rs` |
 | Code, commits, branches | `code.rs` | `code.rs`, `branches.rs`, `about.rs`, `commit_talk.rs` | `code/` | `code.rs`, `code_pages.rs` | `code_pages.rs`, `commit_talk.rs` |
@@ -195,6 +195,7 @@ Shared by all pages:
 
 | File | What |
 |---|---|
+| `review_queue.rs` | Next review, shared Home search and review rounds per account. Strip in `thread/top.rs` |
 | `hub.rs` | Store, engine, settings and clones for every page. Opening pages, avatars |
 | `page.rs`, `route.rs`, `nav.rs` | What a page offers, places and addresses, the row of tabs |
 | `bits.rs` | `hstack`, `page_column`, `list_box`, `heading`, `label_chip`, `leads_to`, `icon_button` and more |

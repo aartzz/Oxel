@@ -1,0 +1,52 @@
+query IssueSuggestions($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      pendingSuggestions {
+        __typename
+        ... on PendingAssigneeSuggestion {
+          id createdAt rationale actor { ...SuggestionActor }
+          assignee {
+            ... on Node { id }
+            ... on Bot { login avatarUrl }
+            ... on Mannequin { login avatarUrl }
+            ... on Organization { login avatarUrl }
+            ... on User { login avatarUrl }
+          }
+        }
+        ... on PendingCloseSuggestion {
+          id createdAt rationale actor { ...SuggestionActor }
+          stateReason
+          duplicateOf {
+            ... on Issue { number title url repository { nameWithOwner } }
+            ... on PullRequest { number title url repository { nameWithOwner } }
+          }
+        }
+        ... on PendingFieldSuggestion {
+          id createdAt rationale actor { ...SuggestionActor }
+          suggestedValue
+          issueField {
+            ... on IssueFieldText { id name }
+            ... on IssueFieldNumber { id name }
+            ... on IssueFieldDate { id name }
+            ... on IssueFieldSingleSelect { id name }
+            ... on IssueFieldMultiSelect { id name }
+          }
+        }
+        ... on PendingLabelSuggestion {
+          id createdAt rationale actor { ...SuggestionActor }
+          label { id name color }
+        }
+        ... on PendingTypeSuggestion {
+          id createdAt rationale actor { ...SuggestionActor }
+          issueType { id name }
+        }
+      }
+    }
+  }
+}
+
+fragment SuggestionActor on Actor {
+  ... on Node { id }
+  login
+  avatarUrl
+}

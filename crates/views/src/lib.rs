@@ -33,6 +33,7 @@ pub mod releases;
 mod repo_list;
 mod repo_settings;
 pub mod repos;
+pub mod review_queue;
 mod route;
 pub mod rules;
 mod search;

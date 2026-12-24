@@ -27,7 +27,10 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use github::models::{Issue, Reactions, User};
 use gpui_kit::{prelude::*, *};
 use store::{Change, ItemState, OutboxEntry};
-use sync::{Action, Created, Edit, Priority, Remark, Suggestion, Want, agents, editing, tasks::Tick, wants};
+use sync::{
+    Action, Created, Edit, Priority, Remark, Suggestion, Want, agents, editing, task_issue::Conversion, tasks::Tick,
+    wants,
+};
 use ui::{ActiveLook, InputEvent, InputState, Octicon, TextareaState, WindowExt};
 
 use crate::{
@@ -36,6 +39,7 @@ use crate::{
     hub,
     local::util::describe_git_error,
     route::PullTab as Tab,
+    search::repo_of,
 };
 use files::{Files, Lines};
 use model::{Entry, Model, Post, Subject};
@@ -833,19 +837,32 @@ impl ThreadPage {
     }
 
     /// Makes a sub-issue of a task list item. One that only names an issue adds that one.
-    /// The item stays in the text.
+    /// The item stays in the text, so a second click leads to the sub-issue.
     fn convert_task(&mut self, on: Remark, index: usize, cx: &mut Context<Self>) {
         let Some(post) = self.model.post(on).filter(|post| post.tickable) else { return };
         let Some(text) = render::tasks::task_text(&post.source, index) else { return };
         match parse_issue_ref(&text, &self.subject.repo) {
-            Some((repo, number)) => {
-                self.pending_sub_issue = Some((repo.clone(), number));
-                self.want(wants::issue(&repo, number), 60, cx);
-                self.resolve_pending_sub_issue(cx);
+            Some((repo, number)) => self.tie_or_open(repo, number, cx),
+            None => {
+                let Subject { account, repo, number, .. } = self.subject.clone();
+                let asked = hub(cx).read(cx).engine.convert_task(account, &repo, number, &text);
+                if let Ok(Conversion::Done(made)) = asked {
+                    self.tie_or_open(made.repo, made.number, cx);
+                }
             }
-            None => drop(self.create_sub_issue(text, cx)),
         }
         cx.notify();
+    }
+
+    fn tie_or_open(&mut self, repo: String, number: u64, cx: &mut Context<Self>) {
+        let is_it = |i: &Issue| i.number == number && repo_of(&i.repository_url).eq_ignore_ascii_case(&repo);
+        if self.model.sub_issues.iter().any(is_it) {
+            let (account, route) = (self.subject.account, Route::Issue { repo, number });
+            return hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, false, cx));
+        }
+        self.want(wants::issue(&repo, number), 60, cx);
+        self.pending_sub_issue = Some((repo, number));
+        self.resolve_pending_sub_issue(cx);
     }
 
     fn resolve_pending_sub_issue(&mut self, cx: &mut Context<Self>) {

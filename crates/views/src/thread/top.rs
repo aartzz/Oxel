@@ -390,6 +390,46 @@ impl ThreadPage {
         page_column(window).when(self.tab == Tab::Files, |d| d.max_w_full())
     }
 
+    fn review_strip(&self, cx: &App) -> Option<Div> {
+        let subject = &self.subject;
+        if !subject.is_pull {
+            return None;
+        }
+        let account = subject.account;
+        let left = hub(cx).read(cx).reviews_left(account, &subject.repo, subject.number)?;
+        let current = (subject.repo.clone(), subject.number);
+        let text = if left == 0 {
+            "This is the last one waiting for your review".to_owned()
+        } else {
+            format!("{left} more waiting for your review")
+        };
+        let button = Button::new("next-review").small().label(if left == 0 { "Done" } else { "Next review" }).on_click(
+            move |_, _, cx| {
+                hub(cx).clone().update(cx, |hub, cx| {
+                    if left == 0 {
+                        hub.finish_reviews(account, cx);
+                    } else {
+                        hub.next_review(account, Some(current.clone()), cx);
+                    }
+                });
+            },
+        );
+        let p = cx.palette();
+        Some(
+            hstack(8.)
+                .px(px(12.))
+                .py(px(6.))
+                .bg(color(p.bg_muted))
+                .border_1()
+                .border_color(color(p.border_muted))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .child(octicon(Octicon::Eye, p.fg_muted))
+                .child(div().flex_1().min_w_0().truncate().child(text))
+                .child(button),
+        )
+    }
+
     pub(super) fn whole_top(
         &self,
         notices: Vec<Div>,
@@ -406,6 +446,7 @@ impl ThreadPage {
         let line = div().mt(px(8.)).h(px(1.)).bg(color(p.border_default));
         let content = vstack(8.)
             .pt(px(24.))
+            .children(self.review_strip(cx))
             .children(self.parent(cx))
             .child(self.title_row(window, cx))
             .child(story)
@@ -509,5 +550,50 @@ mod tests {
         assert_eq!(branch_name(&head(Some("Acme/rocket")), "acme/rocket"), "fix");
         assert_eq!(branch_name(&head(Some("ada/rocket")), "acme/rocket"), "ada:fix");
         assert_eq!(branch_name(&head(None), "acme/rocket"), "ada:fix");
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use core::prelude::v1::test;
+    use std::sync::Arc;
+
+    use gpui_kit::*;
+    use serde_json::json;
+
+    use super::{Tab, ThreadPage, hub};
+    use crate::review_queue;
+
+    #[gpui_kit::test]
+    fn strip_only_during_the_round(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        let me = serde_json::from_value(json!({"id": 1, "login": "mona-dev", "avatar_url": ""})).unwrap();
+        store.save_account(&me).unwrap();
+        let page = json!({"total_count": 2, "items": [
+            {"number": 41, "repository_url": "https://api.github.com/repos/acme/rocket"},
+            {"number": 42, "repository_url": "https://api.github.com/repos/acme/rocket"}
+        ]});
+        store.save_page(1, &review_queue::want().key(), &page.to_string(), None, None).unwrap();
+        crate::code::testing::start(store, dir.path(), cx);
+        let window = cx
+            .add_window(|window, cx| ThreadPage::new(1, "Acme/Rocket".into(), 42, Some(Tab::Conversation), window, cx));
+        window
+            .update(cx, |page, _, cx| {
+                assert!(page.review_strip(cx).is_none());
+                let hub = hub(cx).clone();
+                hub.update(cx, |hub, cx| hub.next_review(1, None, cx));
+                assert_eq!(hub.read(cx).reviews_left(1, "Acme/Rocket", 41), Some(1));
+                assert!(page.review_strip(cx).is_none());
+                hub.update(cx, |hub, cx| hub.next_review(1, Some(("ACME/Rocket".into(), 41)), cx));
+                assert_eq!(hub.read(cx).reviews_left(1, "Acme/Rocket", 42), Some(0));
+                assert!(page.review_strip(cx).is_some());
+                hub.update(cx, |hub, cx| hub.next_review(1, None, cx));
+                assert_eq!(hub.read(cx).reviews_left(1, "Acme/Rocket", 41), Some(1));
+                assert!(page.review_strip(cx).is_none());
+                hub.update(cx, |hub, cx| hub.finish_reviews(1, cx));
+                assert!(page.review_strip(cx).is_none());
+            })
+            .unwrap();
     }
 }

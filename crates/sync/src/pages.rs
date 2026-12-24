@@ -273,6 +273,7 @@ impl Inner {
                             let on = page.body.is_empty() && path.ends_with("/vulnerability-alerts");
                             let body = if empty { "[]" } else { &page.body };
                             let body = if on { "true" } else { body };
+                            self.follow_issue(client, job.account, &path, body);
                             self.save_answer(job.account, &key, body, about, job.sent).map_err(local)?;
                             self.keep_traffic(job.account, &path, body);
                             page.next

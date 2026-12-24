@@ -51,6 +51,7 @@ gpui_kit::actions!(
         Back,
         Forward,
         GoToInbox,
+        NextReview,
         GoHome,
         ToggleMenu,
         ReopenTab,
@@ -78,6 +79,7 @@ pub fn handle_actions(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     // The menus still work with the window closed. With a window, these never get here.
     // Straight to the workspace: an action the window doesn't handle would come back here.
+    cx.on_action(|_: &NextReview, cx| in_workspace(cx, |this, _, cx| this.next_review(cx)));
     cx.on_action(|_: &GoToInbox, cx| in_workspace(cx, |this, window, cx| this.go(Route::Inbox, false, window, cx)));
     cx.on_action(|_: &OpenSettings, cx| in_workspace(cx, |this, window, cx| this.open_settings(window, cx)));
     cx.on_action(|_: &NewTab, cx| in_workspace(cx, |this, window, cx| this.new_tab(window, cx)));
@@ -409,6 +411,22 @@ impl Workspace {
         menu.update(cx, |menu, cx| menu.focus(window, cx));
         self.menu = Some(menu);
         cx.notify();
+    }
+
+    fn next_review(&self, cx: &mut Context<Self>) {
+        let place = &self.tabs[self.active].place;
+        hub(cx).clone().update(cx, |hub, cx| {
+            let Some(account) = hub.main_account().map(|a| a.id) else { return };
+            let current = match &place.route {
+                Route::Pull { repo, number, .. }
+                    if place.account == account && hub.reviews_left(account, repo, *number).is_some() =>
+                {
+                    Some((repo.clone(), *number))
+                }
+                _ => None,
+            };
+            hub.next_review(account, current, cx);
+        });
     }
 
     /// Opens a page as the current account.
@@ -1152,6 +1170,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PublishFolder, _, cx| {
                 views::repos::setup::choose_folder(this.tabs[this.active].place.account, None, cx);
             }))
+            .on_action(cx.listener(|this, _: &NextReview, _, cx| this.next_review(cx)))
             .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.go(Route::Inbox, false, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))

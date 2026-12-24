@@ -16,6 +16,7 @@ mod gists;
 mod hooks;
 mod insights;
 mod issue_links;
+mod issue_suggestions;
 mod lists;
 mod profile;
 mod projects;
@@ -174,8 +175,12 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     // Whoever asks early waits. A "not found" would keep Oxel from asking again for a minute.
     let content = Arc::new(OnceLock::<(Mutex<DemoState>, Mutex<activity::DemoActivity>)>::new());
     let (ready, base_url) = (content.clone(), gh.url());
+    let suggestions = Mutex::new(issue_suggestions::pending());
     gh.on_any_with_headers(move |rec| {
         let (state, act) = ready.wait();
+        if let Some(answer) = issue_suggestions::graphql(state, &suggestions, rec) {
+            return Some((200, Vec::new(), answer));
+        }
         if let Some(answer) = changes::handle_paged(state, &base_url, rec) {
             return Some(answer);
         }
@@ -361,7 +366,13 @@ fn handle_request(
         }
         ("GET", ["repos", owner, name, "issues", num]) => {
             let n: u64 = num.parse().ok()?;
-            st.issues.get(&(format!("{owner}/{name}"), n)).map(|d| (200, d.issue.clone()))
+            let at = (format!("{owner}/{name}"), n);
+            // GitHub redirects, and the client ends up with this.
+            let at = st.issue_links.moved.get(&at).unwrap_or(&at);
+            st.issues.get(at).map(|d| (200, d.issue.clone()))
+        }
+        ("GET", ["repos", owner, name, "issues", num, "artifacts"]) => {
+            Some((200, issue_suggestions::documents(owner, name, num)))
         }
         ("GET", ["repos", owner, name, "issues", num, "sub_issues"]) => {
             get_sub_issues(&st, &format!("{owner}/{name}"), num.parse().ok()?)
