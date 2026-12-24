@@ -13,10 +13,14 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use serde_json::Value;
 use store::Change;
-use sync::{Priority, Want, discussions as wants, discussions::Sort, editing};
+use sync::{
+    Action, Priority, Want,
+    discussions::{self as wants, DiscussionChange, Sort},
+    editing,
+};
 use ui::{
-    ActiveLook, Button, DropdownMenu, Input, InputEvent, InputState, Octicon, PopupMenuItem, Scrollbar, Small, Spinner,
-    color, octicon, time,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, PopupMenuItem, Scrollbar,
+    Small, Spinner, color, octicon, time,
 };
 
 use super::{FRESH, NARROW_AT, emoji_tile, filter, with};
@@ -27,7 +31,6 @@ use crate::{
         subheading, tag, vstack,
     },
     hub,
-    leave::{Gap, outside},
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     route::OPEN_DISCUSSIONS,
     search::{FocusList, FocusSearch, Next, Open, OpenBackground, Previous, Refresh},
@@ -465,10 +468,17 @@ impl DiscussionsPage {
         vstack(0.).w_full().children(cards).child(line).into_any_element()
     }
 
-    fn votes(&self, row: &Row, cx: &App) -> Div {
+    fn votes(&self, at: usize, row: &Row, cx: &App) -> Stateful<Div> {
         let p = cx.palette();
         let on = row.viewer_has_upvoted;
+        let change = DiscussionChange::Upvote { on: row.id.clone(), up: !on };
+        let action = Action::Discussion { repo: self.repo.clone(), number: row.number, change };
+        let account = self.account;
+        let what = if on { "Remove upvote" } else { "Upvote" };
         hstack(4.)
+            .id(("votes", at))
+            .role(Role::Button)
+            .aria_label(format!("{what}, {} so far", row.upvote_count))
             .flex_none()
             .w(px(56.))
             .h(px(28.))
@@ -476,10 +486,18 @@ impl DiscussionsPage {
             .rounded_full()
             .border_1()
             .border_color(color(if on { p.border_accent_emphasis } else { p.border_default }))
+            .when(on, |d| d.bg(color(p.bg_accent_muted)))
             .text_size(px(12.))
             .text_color(color(if on { p.fg_accent } else { p.fg_muted }))
             .child(octicon(Octicon::ArrowUp, if on { p.fg_accent } else { p.fg_muted }))
             .child(grouped(row.upvote_count))
+            .when(row.viewer_can_upvote, |d| {
+                d.cursor_pointer().hover(|s| s.bg(color(p.bg_neutral_muted))).on_click(move |_, _, cx| {
+                    // The row below opens the discussion.
+                    cx.stop_propagation();
+                    let _ = hub(cx).read(cx).engine.act(account, action.clone());
+                })
+            })
     }
 
     fn row(&self, at: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -569,7 +587,7 @@ impl DiscussionsPage {
                 this.focus.clone().focus(window, cx);
                 this.open_row(at, e.modifiers().platform, cx);
             }))
-            .child(div().pt(px(6.)).child(self.votes(row, cx)))
+            .child(div().pt(px(6.)).child(self.votes(at, row, cx)))
             .child(emoji_tile(&row.category.emoji(), 40., p))
             .child(
                 vstack(4.)
@@ -682,12 +700,12 @@ impl Render for DiscussionsPage {
         }
         let p = cx.palette();
         let narrow = window.viewport_size().width < px(NARROW_AT);
-        let new = outside(
-            "new-discussion",
-            "New discussion",
-            Gap::Discussions,
-            format!("https://github.com/{}/discussions/new/choose", self.repo),
-        );
+        let (account, repo, category) =
+            (self.account, self.repo.clone(), self.chosen().map(|c| c.slug.clone()).unwrap_or_default());
+        let new = Button::new("new-discussion").primary().label("New discussion").on_click(move |e, _, cx| {
+            let route = Route::NewDiscussion { repo: repo.clone(), category: category.clone() };
+            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, e.modifiers().platform, cx));
+        });
         let top = hstack(12.).flex_none().child(heading("Discussions").flex_1()).child(new);
         let sidebar = self.sidebar(narrow, cx);
         let main =

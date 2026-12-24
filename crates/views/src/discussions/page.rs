@@ -8,7 +8,7 @@ use std::{
 };
 
 use github::{
-    discussions::{Author, Comment, Comments, Discussion, Poll, ReactionCount},
+    discussions::{Author, Comment, Comments, Discussion, Poll},
     models::User,
 };
 use gpui_kit::{prelude::*, *};
@@ -17,20 +17,24 @@ use serde_json::Value;
 use store::Change;
 use sync::{
     Priority, Want,
-    discussions::{self as wants, Part},
+    discussions::{self as wants, PENDING, Part},
 };
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, Scrollbar, Spinner, TextBetween, color,
     keep_selection, octicon, time,
 };
 
-use super::{FRESH, emoji_tile};
+use super::{
+    FRESH, emoji_tile,
+    talk::{Talking, Writing, draft_key},
+};
 use crate::{
     Page, Route, SettingsChanged,
     bits::{
         code_title_with, face, grouped, gutter, hstack, label_chip, leads_to, login, page_column, page_room, strong,
         tag, vstack,
     },
+    code::SendComment,
     content::{Draw, OnFold, text_between},
     document::Fold,
     hub,
@@ -54,7 +58,7 @@ enum Order {
 const ORDERS: [(Order, &str); 3] = [(Order::Oldest, "Oldest"), (Order::Newest, "Newest"), (Order::Top, "Top")];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Question,
     /// The answer once more, right below the question.
     Answer,
@@ -62,15 +66,15 @@ enum Kind {
     Reply,
 }
 
-struct Post {
-    kind: Kind,
-    comment: Comment,
+pub(super) struct Post {
+    pub kind: Kind,
+    pub comment: Comment,
     blocks: Rc<Vec<Block>>,
 }
 
 /// What the list draws. The numbers are places in `posts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Line {
+pub(super) enum Line {
     Head(usize),
     Block(usize, usize),
     Foot(usize),
@@ -81,6 +85,11 @@ enum Line {
     Order,
     /// How many comments are missing here.
     Gap(u64),
+    /// The field that is open below a comment, or in its place.
+    Field(usize),
+    /// The button that opens a field for a reply.
+    Reply(usize),
+    Composer,
 }
 
 /// Both ends of a long discussion, without doubles, and how many are missing after the first part.
@@ -109,13 +118,13 @@ fn arranged(mut all: Vec<Comment>, front: usize, order: Order) -> (Vec<Comment>,
     }
 }
 
-fn user(author: Option<&Author>) -> User {
+pub(super) fn user(author: Option<&Author>) -> User {
     let ghost = Author { login: "ghost".into(), ..Default::default() };
     let author = author.unwrap_or(&ghost);
     User { login: author.login.clone(), avatar_url: author.avatar_url.clone(), ..Default::default() }
 }
 
-fn emoji(content: &str) -> &'static str {
+pub(super) fn emoji(content: &str) -> &'static str {
     match content {
         "THUMBS_UP" => "👍",
         "THUMBS_DOWN" => "👎",
@@ -129,12 +138,14 @@ fn emoji(content: &str) -> &'static str {
 }
 
 pub struct DiscussionPage {
-    account: u64,
-    repo: String,
-    number: u64,
-    discussion: Option<Discussion>,
-    posts: Vec<Post>,
-    lines: Vec<Line>,
+    pub(super) account: u64,
+    pub(super) repo: String,
+    pub(super) number: u64,
+    pub(super) discussion: Option<Discussion>,
+    /// Whether the user can push to the repository.
+    pub(super) can_write: bool,
+    pub(super) posts: Vec<Post>,
+    pub(super) lines: Vec<Line>,
     /// The cursors that "Load more" went on from.
     after: Vec<String>,
     /// Where the next one goes on.
@@ -145,17 +156,22 @@ pub struct DiscussionPage {
     folds: HashSet<Fold>,
     /// Hidden comments that are shown anyway.
     shown: HashSet<String>,
-    keys: HashSet<String>,
-    list: ListState,
+    pub(super) keys: HashSet<String>,
+    pub(super) list: ListState,
+    pub(super) talk: Talking,
     focus: FocusHandle,
     seen: Instant,
 }
 
 impl DiscussionPage {
-    pub fn new(account: u64, repo: String, number: u64, cx: &mut Context<Self>) -> Self {
+    pub fn new(account: u64, repo: String, number: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
-            Change::Page(account, key) if *account == this.account && this.keys.contains(key) => this.load(None, cx),
+            Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
+                this.load(None, cx);
+                this.labels_changed(cx);
+            }
+            Change::Outbox(account) if *account == this.account => this.look_at_outbox(cx),
             _ => {}
         })
         .detach();
@@ -164,11 +180,14 @@ impl DiscussionPage {
             cx.notify();
         })
         .detach();
+        let draft = hub.read(cx).store.setting(&draft_key(account, &repo, number)).ok().flatten().unwrap_or_default();
+        let talk = Talking::new(account, &repo, draft, window, cx);
         let mut this = Self {
             account,
             repo,
             number,
             discussion: None,
+            can_write: false,
             posts: vec![],
             lines: vec![],
             after: vec![],
@@ -179,9 +198,11 @@ impl DiscussionPage {
             shown: HashSet::new(),
             keys: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
+            talk,
             focus: cx.focus_handle(),
             seen: Instant::now(),
         };
+        this.connect_talk(cx);
         this.load(Some(FRESH), cx);
         this
     }
@@ -194,10 +215,14 @@ impl DiscussionPage {
         hub(cx).read(cx).saved::<Value>(self.account, want)
     }
 
-    fn load(&mut self, max_age: Option<u64>, cx: &mut Context<Self>) {
+    pub(super) fn load(&mut self, max_age: Option<u64>, cx: &mut Context<Self>) {
         let want = wants::discussion(&self.repo, self.number);
         let answer = self.read(&want, max_age, cx);
+        let permission = answer.as_ref().and_then(|a| a.pointer("/repository/viewerPermission")?.as_str());
+        self.can_write = matches!(permission, Some("ADMIN" | "MAINTAIN" | "WRITE"));
         self.discussion = answer.and_then(|a| Discussion::read(&a));
+        // Its categories, for the menu that changes it.
+        self.read(&wants::about(&self.repo), max_age, cx);
         let Some(discussion) = self.discussion.clone() else { return self.arrange(cx) };
         let mut first: Vec<Comment> = discussion.comments.nodes.into_iter().flatten().collect();
         let mut info = discussion.comments.page_info;
@@ -222,12 +247,17 @@ impl DiscussionPage {
     }
 
     fn post(&mut self, kind: Kind, comment: Comment) -> usize {
-        let known = self.parsed.get(&comment.id).filter(|(html, _)| *html == comment.body_html);
+        // GitHub hasn't drawn it yet.
+        let html = match comment.body_html.is_empty() && !comment.body.is_empty() {
+            true => render::preview(&comment.body, true),
+            false => comment.body_html.clone(),
+        };
+        let known = self.parsed.get(&comment.id).filter(|(old, _)| *old == html);
         let blocks = match known {
             Some((_, blocks)) => blocks.clone(),
             None => {
-                let blocks = Rc::new(render::html::parse(&comment.body_html));
-                self.parsed.insert(comment.id.clone(), (comment.body_html.clone(), blocks.clone()));
+                let blocks = Rc::new(render::html::parse(&html));
+                self.parsed.insert(comment.id.clone(), (html, blocks.clone()));
                 blocks
             }
         };
@@ -241,8 +271,10 @@ impl DiscussionPage {
 
     fn post_lines(&self, post: usize, lines: &mut Vec<Line>) {
         lines.push(Line::Head(post));
-        let Post { comment, blocks, .. } = &self.posts[post];
-        if comment.deleted_at.is_none() && (!comment.is_minimized || self.shown.contains(&comment.id)) {
+        let Post { kind, comment, blocks } = &self.posts[post];
+        if *kind != Kind::Answer && self.writes(&Writing::Change(comment.id.clone())) {
+            lines.push(Line::Field(post));
+        } else if comment.deleted_at.is_none() && (!comment.is_minimized || self.shown.contains(&comment.id)) {
             lines.extend((0..blocks.len()).map(|b| Line::Block(post, b)));
             lines.push(Line::Foot(post));
         }
@@ -264,6 +296,9 @@ impl DiscussionPage {
                 author_association: d.author_association,
                 upvote_count: d.upvote_count,
                 viewer_has_upvoted: d.viewer_has_upvoted,
+                viewer_can_upvote: d.viewer_can_upvote,
+                viewer_can_update: d.viewer_can_update,
+                viewer_can_react: d.viewer_can_react,
                 reaction_groups: d.reaction_groups,
                 ..Default::default()
             };
@@ -294,12 +329,20 @@ impl DiscussionPage {
                 if left > 0 {
                     lines.push(Line::MoreReplies(at, left));
                 }
+                let top = &self.posts[at].comment;
+                if self.writes(&Writing::Reply(top.id.clone())) {
+                    lines.push(Line::Field(at));
+                } else if self.may_write() && top.deleted_at.is_none() && !top.id.starts_with(PENDING) {
+                    lines.push(Line::Reply(at));
+                }
                 lines.push(Line::End);
             }
             if missing > 0 && gap >= count {
                 lines.push(Line::Gap(missing));
             }
+            lines.push(Line::Composer);
         }
+        self.set_people(cx);
         let same = self.lines.iter().zip(&lines).take_while(|(a, b)| a == b).count();
         self.list.splice(same..self.lines.len(), lines.len() - same);
         self.list.remeasure();
@@ -350,7 +393,8 @@ impl DiscussionPage {
                 .child(muted("This comment was deleted.".into()));
         }
         let who = user(comment.author.as_ref());
-        let when = time::ago(&comment.created_at, time::now());
+        let sending = comment.id.starts_with(PENDING);
+        let when = if sending { "Sending…".into() } else { time::ago(&comment.created_at, time::now()) };
         let when = match kind {
             Kind::Answer => "answered".to_string(),
             _ if comment.last_edited_at.is_some() => format!("{when} · edited"),
@@ -389,18 +433,14 @@ impl DiscussionPage {
             .children(hidden)
             .children((*kind != Kind::Answer && comment.is_answer).then(|| answered("Answer")))
             .children(role_name(&comment.author_association).map(|role| tag(role, p.fg_muted, p.border_default)))
+            .children(self.more(at, cx))
     }
 
-    fn poll(&self, poll: &Poll, cx: &App) -> Div {
+    fn poll(&self, poll: &Poll, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let total = poll.total_vote_count.max(1);
         let open = poll.viewer_can_vote && !poll.viewer_has_voted;
         let options = poll.options.iter().map(|option| {
-            if open {
-                let ring =
-                    div().size(px(16.)).flex_none().rounded_full().border_1().border_color(color(p.border_default));
-                return hstack(8.).py(px(4.)).child(ring).child(option.option.clone());
-            }
             let share = option.total_vote_count as f32 / total as f32;
             let mine = option.viewer_has_voted;
             let bar = if mine { p.bg_accent_emphasis } else { p.fg_muted };
@@ -420,6 +460,7 @@ impl DiscussionPage {
                 )
                 .child(track)
         });
+        let options: Vec<_> = options.collect();
         let votes = match poll.total_vote_count {
             1 => "1 vote".to_string(),
             n => format!("{} votes", grouped(n)),
@@ -430,12 +471,11 @@ impl DiscussionPage {
             .border_1()
             .border_color(color(p.border_default))
             .child(strong(poll.question.clone()))
-            .children(options)
+            .map(|d| if open { d.child(self.choices(poll, cx)) } else { d.children(options) })
             .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(votes))
     }
 
     fn foot(&self, at: usize, cx: &mut Context<Self>) -> Div {
-        let p = cx.palette();
         let Post { kind, comment, .. } = &self.posts[at];
         if *kind == Kind::Answer {
             let id = comment.id.clone();
@@ -443,29 +483,12 @@ impl DiscussionPage {
             let go = go.on_click(cx.listener(move |this, _, _, cx| this.jump(&id, cx)));
             return hstack(0.).px(px(16.)).pb(px(14.)).child(go);
         }
-        let pill = |on: bool, text: String| {
-            hstack(4.)
-                .h(px(26.))
-                .px(px(8.))
-                .rounded_full()
-                .border_1()
-                .border_color(color(if on { p.border_accent_emphasis } else { p.border_default }))
-                .text_size(px(12.))
-                .text_color(color(if on { p.fg_accent } else { p.fg_muted }))
-                .child(text)
-        };
-        let votes = pill(comment.viewer_has_upvoted, format!("↑ {}", grouped(comment.upvote_count)));
-        let given = |r: &&ReactionCount| r.reactors.total_count > 0;
-        let given =
-            comment.reaction_groups.iter().filter(given).map(|r| {
-                pill(r.viewer_has_reacted, format!("{} {}", emoji(&r.content), grouped(r.reactors.total_count)))
-            });
         let poll = self.discussion.as_ref().filter(|_| *kind == Kind::Question).and_then(|d| d.poll.as_ref());
         vstack(12.)
             .px(px(16.))
             .pb(px(14.))
             .children(poll.map(|poll| self.poll(poll, cx)))
-            .child(hstack(6.).flex_wrap().when(*kind != Kind::Reply, |d| d.child(votes)).children(given))
+            .when(!comment.id.starts_with(PENDING), |d| d.child(self.pills(at, cx)))
     }
 
     fn order_bar(&self, cx: &mut Context<Self>) -> Div {
@@ -524,6 +547,12 @@ impl DiscussionPage {
                 div().h(px(6.)).border_x_1().border_b_1().rounded_b(px(6.)).border_color(color(p.border_default)),
             ),
             Line::Order => self.order_bar(cx),
+            Line::Field(_) => self.field(window, cx),
+            Line::Reply(at) => self.reply_button(at, cx),
+            Line::Composer => match &self.discussion {
+                Some(d) => self.composer(d, cx),
+                None => div(),
+            },
             Line::Gap(missing) => {
                 let asked =
                     self.after.last().map(|c| wants::comments(&self.repo, self.number, &Part::After(c.clone())));
@@ -539,6 +568,7 @@ impl DiscussionPage {
             Line::Head(at) | Line::Block(at, _) | Line::Foot(at) | Line::MoreReplies(at, _) => {
                 Some(self.posts[at].kind)
             }
+            Line::Field(at) | Line::Reply(at) => Some(self.posts[at].kind),
             _ => None,
         };
         let reply = post == Some(Kind::Reply);
@@ -569,7 +599,7 @@ impl DiscussionPage {
             .into_any_element()
     }
 
-    fn top(&self, d: &Discussion, window: &Window, cx: &App) -> Div {
+    fn top(&self, d: &Discussion, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let who = d.author.as_ref().map_or("ghost", |a| &a.login);
         let verb = if d.category.is_answerable { "asked" } else { "started" };
@@ -604,20 +634,22 @@ impl DiscussionPage {
             .child(login(self.account, who))
             .child(format!("{verb} {} in", time::ago(&d.created_at, time::now())))
             .child(category);
+        let title = self.title_field(cx).unwrap_or(title);
         let words = vstack(6.).flex_1().min_w_0().child(title).child(meta);
         let row = div().flex().gap(px(12.)).child(emoji_tile(&d.category.emoji(), 40., p)).child(words);
         let line = row.py(px(20.)).border_b_1().border_color(color(p.border_muted));
         page_column(window).flex_none().child(line)
     }
 
-    fn side(&self, d: &Discussion, cx: &App) -> Div {
+    fn side(&self, d: &Discussion, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
-        let part = |title: &'static str, inner: Div| {
+        let part = |title: &'static str, button: Option<AnyElement>, inner: Div| {
+            let title = strong(title).flex_1().text_size(px(12.)).text_color(color(p.fg_muted));
             vstack(8.)
                 .pb(px(16.))
                 .border_b_1()
                 .border_color(color(p.border_muted))
-                .child(strong(title).text_size(px(12.)).text_color(color(p.fg_muted)))
+                .child(hstack(4.).min_h(px(24.)).child(title).children(button))
                 .child(inner)
         };
         let labels: Vec<_> = d.labels.iter().map(|l| label_chip(l, p)).collect();
@@ -628,20 +660,23 @@ impl DiscussionPage {
         let mut seen = HashSet::new();
         let authors = self.posts.iter().filter_map(|post| post.comment.author.as_ref());
         let people: Vec<_> = authors.filter(|a| seen.insert(a.login.clone())).collect();
-        let faces = people.iter().take(20).map(|a| face(self.account, &user(Some(a)), 26., cx));
+        let faces: Vec<_> = people.iter().take(20).map(|a| face(self.account, &user(Some(a)), 26., cx)).collect();
         let words = match d.viewer_subscription.as_str() {
             "SUBSCRIBED" => "You're subscribed to this discussion.",
             "IGNORED" => "You ignore this discussion.",
             _ => "You're not subscribed to this discussion.",
         };
+        let subscribe = hstack(0.).child(self.subscribe_button(d, cx));
+        let notifications = vstack(8.).text_size(px(12.)).child(subscribe).child(words);
         let category = hstack(6.).child(d.category.emoji()).child(d.category.name.clone());
         vstack(16.)
             .w(px(SIDE))
             .pt(px(20.))
-            .child(part("Category", category))
-            .child(part("Labels", labels))
-            .child(part("Participants", div().flex().flex_wrap().gap(px(4.)).children(faces)))
-            .child(part("Notifications", div().text_size(px(12.)).child(words)))
+            .child(part("Category", self.category_menu(d, cx), category))
+            .child(part("Labels", self.labels_button(d, cx).map(|b| b.into_any_element()), labels))
+            .child(part("Participants", None, div().flex().flex_wrap().gap(px(4.)).children(faces)))
+            .child(part("Notifications", None, notifications))
+            .children(self.last_buttons(d, cx))
     }
 
     fn body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -679,7 +714,10 @@ impl DiscussionPage {
             .children(side)
             .child(keep_selection(name, between, rows.size_full()))
             .child(Scrollbar::vertical(&self.list));
-        vstack(0.).flex_1().min_h_0().child(self.top(d, window, cx)).child(rows).into_any_element()
+        let trouble = crate::refused::banners(&self.talk.refused, cx)
+            .map(|banners| page_column(window).flex_none().child(banners.pt(px(12.))));
+        let top = self.top(d, window, cx);
+        vstack(0.).flex_1().min_h_0().child(top).children(trouble).child(rows).into_any_element()
     }
 }
 
@@ -724,12 +762,13 @@ impl Render for DiscussionPage {
         }
         div()
             .id("discussion-page")
-            .key_context("Search")
+            .key_context("Search Discussion")
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .bg(color(cx.palette().bg_default))
+            .on_action(cx.listener(|this, _: &SendComment, window, cx| this.send_focused(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.load(Some(0), cx)))
             .child(self.body(window, cx))
     }

@@ -69,6 +69,10 @@ pub enum Route {
         repo: String,
         number: u64,
     },
+    NewDiscussion {
+        repo: String,
+        category: String,
+    },
     /// Who forked a repository.
     Forks(String),
     /// Who starred a repository.
@@ -520,6 +524,12 @@ impl Route {
                 format!("{at}/{repo}/discussions{place}{filter}")
             }
             Self::Discussion { repo, number } => format!("{at}/{repo}/discussions/{number}"),
+            Self::NewDiscussion { repo, category } if category.is_empty() => {
+                format!("{at}/{repo}/discussions/new/choose")
+            }
+            Self::NewDiscussion { repo, category } => {
+                format!("{at}/{repo}/discussions/new?category={}", encode(category))
+            }
             Self::Watchers(repo) => format!("{at}/{repo}/watchers"),
             Self::Repo(repo) => format!("{at}/{repo}"),
             Self::Code { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
@@ -636,7 +646,9 @@ impl Route {
             | Self::NewWorkflow(repo)
             | Self::CompareRuns { repo, .. }
             | Self::Artifact { repo, .. } => (repo.clone(), Section::Actions),
-            Self::Discussions { repo, .. } | Self::Discussion { repo, .. } => (repo.clone(), Section::Discussions),
+            Self::Discussions { repo, .. } | Self::Discussion { repo, .. } | Self::NewDiscussion { repo, .. } => {
+                (repo.clone(), Section::Discussions)
+            }
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
@@ -910,6 +922,12 @@ impl Route {
                     _ => Some(decode_name(&rest.join("/"))),
                 },
             }),
+            [owner, repo, "discussions", "new"] | [owner, repo, "discussions", "new", "choose"] => {
+                Some(Self::NewDiscussion {
+                    repo: format!("{owner}/{repo}"),
+                    category: param("category").unwrap_or_default(),
+                })
+            }
             [owner, repo, "discussions", number] if number.bytes().all(|b| b.is_ascii_digit()) => {
                 Some(Self::Discussion { repo: format!("{owner}/{repo}"), number: number.parse().ok()? })
             }
@@ -960,7 +978,9 @@ impl Route {
             Self::Forks(_) => Octicon::RepoForked,
             Self::Activity { .. } => Octicon::Pulse,
             Self::Deployments { .. } => Octicon::Rocket,
-            Self::Discussions { .. } | Self::Discussion { .. } => Octicon::CommentDiscussion,
+            Self::Discussions { .. } | Self::Discussion { .. } | Self::NewDiscussion { .. } => {
+                Octicon::CommentDiscussion
+            }
             Self::Stargazers(_) => Octicon::Star,
             Self::Watchers(_) => Octicon::Eye,
             Self::Code { .. } | Self::Lines { .. } => Octicon::Code,
@@ -1023,6 +1043,7 @@ impl Route {
             Self::Deployments { repo, environment: Some(name) } => format!("{name} · {}", short_repo(repo)),
             Self::Discussions { repo, .. } => format!("Discussions · {}", short_repo(repo)),
             Self::Discussion { repo, number } => format!("{} #{number}", short_repo(repo)),
+            Self::NewDiscussion { repo, .. } => format!("New discussion · {}", short_repo(repo)),
             Self::Stargazers(repo) => format!("Stargazers · {}", short_repo(repo)),
             Self::Watchers(repo) => format!("Watchers · {}", short_repo(repo)),
             Self::Repo(repo) => repo.clone(),
@@ -1134,6 +1155,8 @@ mod tests {
             Route::Discussions { repo: repo(), category: "q-a".into(), query: "is:answered sort:top a b".into() },
             Route::Discussions { repo: repo(), category: String::new(), query: String::new() },
             Route::Discussion { repo: repo(), number: 86 },
+            Route::NewDiscussion { repo: repo(), category: String::new() },
+            Route::NewDiscussion { repo: repo(), category: "q-a".into() },
             Route::Stargazers(repo()),
             Route::Watchers(repo()),
             Route::Pulls("is:open label:\"good first\" ä".into()),

@@ -24,7 +24,7 @@ merman = { version = "0.13.1", default-features = false, features = [
     "diagram-gantt",
     "diagram-pie",
 ] }
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 ratex-layout = "0.1.16"
 ratex-parser = "0.1.16"
 ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }

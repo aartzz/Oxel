@@ -51,7 +51,7 @@ pub use code::{
     DeploymentsPage, NamedSymbol, PeoplePage, TagsPage, best_symbols, symbols_in_clone, symbols_in_file,
 };
 pub use create::{NewIssuePage, NewPullPage};
-pub use discussions::{DiscussionPage, DiscussionsPage};
+pub use discussions::{DiscussionPage, DiscussionsPage, NewDiscussionPage};
 pub use drafts_page::DraftsPage;
 pub use files::{DeletePage, EditPage, UploadPage};
 pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};

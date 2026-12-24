@@ -112,6 +112,7 @@ pub fn bind_keys(cx: &mut App) {
     let page = Some("Code");
     cx.bind_keys([
         KeyBinding::new("cmd-enter", SendComment, Some("Code")),
+        KeyBinding::new("cmd-enter", SendComment, Some("Discussion")),
         KeyBinding::new("j", Next, nav),
         KeyBinding::new("down", Next, nav),
         KeyBinding::new("k", Previous, nav),

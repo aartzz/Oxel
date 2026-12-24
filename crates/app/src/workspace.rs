@@ -22,9 +22,9 @@ use views::{
     BranchesPage, CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
     CompareRunsPage, DeletePage, DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage,
     EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How, ImportPage, InboxView, LocalPage,
-    NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place,
-    ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage,
-    SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
+    NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage,
+    Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route,
+    RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
     SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, hub, new_gist_with, page_nav,
 };
 
@@ -686,7 +686,11 @@ impl Workspace {
                 wrap(cx.new(|cx| DiscussionsPage::new(place.account, repo, category, query, window, cx)), cx)
             }
             Route::Discussion { repo, number } => {
-                wrap(cx.new(|cx| DiscussionPage::new(place.account, repo.clone(), *number, cx)), cx)
+                wrap(cx.new(|cx| DiscussionPage::new(place.account, repo.clone(), *number, window, cx)), cx)
+            }
+            Route::NewDiscussion { repo, category } => {
+                let (repo, category) = (repo.clone(), category.clone());
+                wrap(cx.new(|cx| NewDiscussionPage::new(place.account, repo, category, window, cx)), cx)
             }
             Route::Stargazers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), false, cx)), cx),
             Route::Watchers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), true, cx)), cx),

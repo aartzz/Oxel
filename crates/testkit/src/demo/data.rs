@@ -66,7 +66,7 @@ fn bot() -> Value {
 }
 
 fn label(name: &str, color: &str, desc: &str) -> Value {
-    json!({"name": name, "color": color, "description": desc})
+    json!({"node_id": format!("L_{name}"), "name": name, "color": color, "description": desc})
 }
 
 pub fn repo_json(id: u64, owner: &str, owner_id: u64, name: &str, lang: &str, desc: &str) -> Value {

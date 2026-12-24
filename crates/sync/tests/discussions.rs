@@ -215,13 +215,10 @@ impl World {
 }
 
 #[test]
-fn changes_show_at_once_and_agree_with_github() {
+fn changes_of_comments_agree_with_github() {
     use DiscussionChange::*;
     let world = World::new();
-    world.load(about(REPO));
     let id = |s: &str| s.to_string();
-    let label = |name: &str| serde_json::json!({ "id": format!("L_{name}"), "name": name, "color": "ededed" });
-
     world.agrees(82, Comment { discussion: id("D_82"), reply_to: None, body: id("Thanks!") });
     world.agrees(82, Comment { discussion: id("D_82"), reply_to: Some(id("DC_82_1")), body: id("1.4") });
     world.agrees(82, ChangeComment { comment: id("DC_82_3"), body: id("That fixed it.") });
@@ -232,6 +229,13 @@ fn changes_show_at_once_and_agree_with_github() {
     world.agrees(82, React { on: id("DC_82_2"), content: id("ROCKET"), add: false });
     world.agrees(82, Hide { comment: id("DC_82_1"), reason: Some(id("OUTDATED")) });
     world.agrees(82, Hide { comment: id("DC_82_1"), reason: None });
+}
+
+#[test]
+fn answers_and_votes_agree_with_github() {
+    use DiscussionChange::*;
+    let world = World::new();
+    let id = |s: &str| s.to_string();
     world.agrees(82, Answer { comment: id("DC_82_2"), on: false });
     world.agrees(82, Answer { comment: id("DC_82_1"), on: true });
     // One with a reply stays as a gap, one without goes.
@@ -242,7 +246,15 @@ fn changes_show_at_once_and_agree_with_github() {
     let option = world_option(&world);
     world.agrees(83, Vote { option });
     assert!(!world.one(83).poll.unwrap().viewer_can_vote);
+}
 
+#[test]
+fn changes_of_a_discussion_agree_with_github() {
+    use DiscussionChange::*;
+    let world = World::new();
+    world.load(about(REPO));
+    let id = |s: &str| s.to_string();
+    let label = |name: &str| serde_json::json!({ "id": format!("L_{name}"), "name": name, "color": "ededed" });
     world.agrees(91, Upvote { on: id("D_91"), up: false });
     let edit = |title: Option<&str>, body: Option<&str>, category: Option<&str>| Edit {
         discussion: id("D_91"),
