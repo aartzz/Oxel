@@ -11,6 +11,8 @@ mod limits;
 mod older;
 mod rules;
 mod ruleset;
+mod secrets;
+mod values;
 
 pub(crate) use rules::in_words;
 
@@ -25,7 +27,7 @@ use crate::{
     bits::{hstack, page_column, vstack},
     code::{Refresh, page_heading},
     hub,
-    insights::{Entry, Refresher, beside, made},
+    insights::{Entry, Part, Refresher, beside, made},
     outside,
     repos::small_note,
     route::SettingsTab,
@@ -69,7 +71,20 @@ const PAGES: &[Entrance] = &[
         icon: Octicon::GitBranch,
         make: |account, repo, _, cx| made(cx.new(|cx| older::Older::new(account, repo, cx))),
     },
+    Entrance {
+        tab: SettingsTab::Secrets,
+        icon: Octicon::KeyAsterisk,
+        make: |account, repo, _, cx| made(cx.new(|cx| secrets::Secrets::new(account, repo, cx))),
+    },
 ];
+
+/// Asks for what a part shows since it shows something else.
+fn ask_now<P: Part>(part: &P, cx: &App) {
+    let engine = &hub(cx).read(cx).engine;
+    for want in part.wants(cx) {
+        engine.want(part.account(), want, Priority::Now, FRESH);
+    }
+}
 
 /// The repository, once GitHub said what it's like.
 fn meta(account: u64, repo: &str, cx: &App) -> Option<std::rc::Rc<Repository>> {
@@ -174,7 +189,10 @@ impl Render for RepoSettingsPage {
         };
         let url = format!("https://github.com/{}/settings", self.repo);
         let more = outside("more-settings", "Other settings", Gap::RepoSettings, url).small();
-        let more = hstack(8.).flex_none().child(small_note("Secrets and webhooks are on github.com.", cx)).child(more);
+        let more = hstack(8.)
+            .flex_none()
+            .child(small_note("Environments, webhooks and Pages are on github.com.", cx))
+            .child(more);
         let page = div()
             .id("repo-settings-page")
             .key_context("Code")

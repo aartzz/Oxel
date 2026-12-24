@@ -622,9 +622,6 @@ impl DemoActions {
                 self.concurrency.remove(&run);
                 Some((204, json!({})))
             }
-            ("GET", ["environments"]) => {
-                Some((200, json!({"environments": [{"id": 60, "name": "staging"}, {"id": 61, "name": "production"}]})))
-            }
             ("POST", ["actions", "runs", run, "rerun"]) => self.again(id(run)?, |_| true).and_then(|()| done()),
             ("POST", ["actions", "runs", run, "rerun-failed-jobs"]) => {
                 self.again(id(run)?, |j| j["conclusion"] != "success").and_then(|()| done())

@@ -2,6 +2,7 @@ mod actions;
 mod activity;
 mod agents;
 pub(crate) mod artifacts;
+mod automation;
 mod automations;
 mod caches;
 pub mod changes;
@@ -61,6 +62,7 @@ pub struct DemoState {
     pub(crate) sub_issues: HashMap<(String, u64), Vec<u64>>,
     pub(crate) code: code::DemoCode,
     pub(crate) actions: actions::DemoActions,
+    pub(crate) automation: automation::DemoAutomation,
     pub(crate) projects: projects::DemoProjects,
     pub(crate) agents: agents::DemoAgents,
     pub(crate) gists: gists::DemoGists,
@@ -225,6 +227,10 @@ fn handle_request(
     if let Some(answer) = agents::handle(&mut st, rec, &segs, query, &user) {
         return Some(answer);
     }
+    let request = (rec.method.as_str(), segs.as_slice(), query, rec.body.as_str());
+    if let Some(answer) = automation::handle(&mut st, request) {
+        return Some(answer);
+    }
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
         return Some(answer);
     }
@@ -234,7 +240,6 @@ fn handle_request(
     if let Some(answer) = releases::handle(&mut st, &rec.method, &segs, query, &rec.body, &user) {
         return Some(answer);
     }
-    let request = (rec.method.as_str(), segs.as_slice(), query, rec.body.as_str());
     if let Some(answer) = activity::handle(&mut st, &mut act, request, &user) {
         return Some(answer);
     }
@@ -585,6 +590,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(answer) = automation::handle_graphql(st, query, &vars) {
+        return Some((200, answer));
+    }
     if let Some(answer) = rules::handle_graphql(st, query, &vars) {
         return Some((200, answer));
     }

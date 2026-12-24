@@ -416,10 +416,11 @@ pub enum SettingsTab {
     Limits,
     Rules,
     Branches,
+    Secrets,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 5] = [Self::General, Self::Access, Self::Limits, Self::Rules, Self::Branches];
+    pub const ALL: [Self; 6] = [Self::General, Self::Access, Self::Limits, Self::Rules, Self::Branches, Self::Secrets];
 
     fn path(self) -> &'static str {
         match self {
@@ -428,6 +429,7 @@ impl SettingsTab {
             Self::Limits => "/interaction_limits",
             Self::Rules => "/rules",
             Self::Branches => "/branches",
+            Self::Secrets => "/secrets/actions",
         }
     }
 
@@ -438,6 +440,7 @@ impl SettingsTab {
             Self::Limits => "Moderation limits",
             Self::Rules => "Rules",
             Self::Branches => "Branch protection",
+            Self::Secrets => "Secrets and variables",
         }
     }
 }
@@ -1322,6 +1325,10 @@ impl Route {
             [owner, repo, "rules", id] | [owner, repo, "settings", "rules", id] => {
                 Some(Self::Ruleset { repo: format!("{owner}/{repo}"), id: Some(id.parse().ok()?) })
             }
+            [owner, repo, "settings", "secrets" | "variables"]
+            | [owner, repo, "settings", "secrets" | "variables", _] => {
+                Some(Self::RepoSettings { repo: format!("{owner}/{repo}"), page: SettingsTab::Secrets })
+            }
             // Settings that Oxel doesn't have stay with the browser.
             [owner, repo, "settings", ref rest @ ..] if rest.len() < 2 => {
                 let path = rest.first().map(|p| format!("/{p}")).unwrap_or_default();
@@ -1648,6 +1655,7 @@ mod tests {
             Route::RepoSettings { repo: repo(), page: SettingsTab::Limits },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Rules },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Branches },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Secrets },
             Route::Ruleset { repo: repo(), id: Some(7) },
             Route::Ruleset { repo: repo(), id: None },
             Route::Alert { repo: repo(), kind: AlertKind::Secret, number: 3 },
@@ -1905,6 +1913,10 @@ mod tests {
         assert_eq!(
             Route::from_url("https://github.com/o/r/wiki/Getting-started#install"),
             Some(Route::Wiki { repo: "o/r".into(), page: "Getting-started".into(), rev: None })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/o/r/settings/variables/actions"),
+            Some(Route::RepoSettings { repo: "o/r".into(), page: SettingsTab::Secrets })
         );
         for url in [
             "https://github.com/o/r/wiki/images/a.png",

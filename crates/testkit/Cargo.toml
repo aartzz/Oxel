@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
+crypto_box = { version = "0.9.1", features = ["seal"] }
 flate2 = "1.1"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde_json.workspace = true
