@@ -110,6 +110,13 @@ impl Sheet {
         self.list.scroll_to(ListOffset { item_ix: row.saturating_sub(8), offset_in_item: px(0.) });
     }
 
+    /// Scrolls until a line, counted from 0, is the first one on screen, with so many lines above it.
+    pub fn reveal_at_top(&self, line: usize, above: usize) {
+        let row = self.row_of(line).saturating_sub(above);
+        self.scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
+        self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+    }
+
     /// The first line on screen.
     fn top(&self, line_height: f32) -> usize {
         let row = if self.wrap {
@@ -136,6 +143,42 @@ fn line_height(cx: &App) -> f32 {
 }
 
 impl FileView {
+    /// The first line on screen, counted from 0.
+    pub(super) fn top_line(&self, cx: &App) -> usize {
+        self.sheet.top(line_height(cx))
+    }
+
+    /// A line with its number, as the names at the top show it. `None` if the file has no such line.
+    pub(super) fn name_row(&self, line: usize, cx: &App) -> Option<Div> {
+        let row = self.sheet.rows.get(self.sheet.row_of(line)).filter(|row| row.line == line)?;
+        let p = cx.palette();
+        let look = cx.look();
+        let (text, marks) = self.colored(row);
+        let number = div().w(px(GUTTER - 8.)).flex_none().pr(px(12.)).text_right().text_color(color(p.fg_muted));
+        Some(
+            div()
+                .w_full()
+                .h(px(line_height(cx)))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .font_family(look.code_font.clone())
+                .text_size(look.code_size)
+                .line_height(px(line_height(cx)))
+                .child(number.child((line + 1).to_string()))
+                .child(div().pl(px(8.)).child(StyledText::new(text).with_highlights(marks))),
+        )
+    }
+
+    /// The text of a row and its colors.
+    fn colored(&self, row: &Row) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
+        let text = SharedString::from(self.lines[row.line][row.shows.clone()].to_string());
+        let marks = self.colors.as_ref().and_then(|c| c.get(row.line)).map(|marks| marks_in(marks, &row.shows));
+        let paint = |(at, c)| (at, HighlightStyle { color: Some(c), ..Default::default() });
+        (text, marks.unwrap_or_default().into_iter().map(paint).collect())
+    }
+
     pub(super) fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
         let wrap = !self.sheet.wrap;
         if !wrap && !self.sheet.opened.is_empty() {
@@ -181,12 +224,14 @@ impl FileView {
             let rows = this.sheet.rows.get(from as usize + 1..to as usize).unwrap_or_default();
             rows.iter().map(|row| this.lines[row.line][row.shows.clone()].to_string().into()).collect()
         });
+        let names = self.names_on_top(cx);
         let body = div().id("file-code-scroll").relative().flex_1().min_h_0().min_w_0();
         if self.sheet.wrap {
             let draw = cx.processor(|this: &mut Self, row: usize, _, cx| this.code_row(row, cx));
             let rows = list(self.sheet.list.clone(), draw).size_full();
             return body
                 .child(keep_selection(format!("lines {}", self.path), between, rows))
+                .children(names)
                 .child(Scrollbar::vertical(&self.sheet.list))
                 .into_any_element();
         }
@@ -199,6 +244,7 @@ impl FileView {
             .track_scroll(&self.sheet.scroll)
             .size_full();
         body.child(keep_selection(format!("lines {}", self.path), between, rows))
+            .children(names)
             .child(Scrollbar::vertical(&self.sheet.scroll))
             .child(Scrollbar::horizontal(&self.sheet.scroll))
             .into_any_element()
@@ -235,10 +281,7 @@ impl FileView {
         } else {
             p.bg_default
         };
-        let text = SharedString::from(self.lines[line][row.shows.clone()].to_string());
-        let marks = self.colors.as_ref().and_then(|c| c.get(line)).map(|marks| marks_in(marks, &row.shows));
-        let paint = |(at, c)| (at, HighlightStyle { color: Some(c), ..Default::default() });
-        let marks: Vec<_> = marks.unwrap_or_default().into_iter().map(paint).collect();
+        let (text, marks) = self.colored(row);
         let hits = self.hits(&text, cx);
         let rich = RichText {
             id: ("file-line", index as u64).into(),

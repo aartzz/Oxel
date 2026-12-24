@@ -21,7 +21,9 @@ use super::{
     FindInFile, Leave, format_bytes,
     kinds::{KindView, has_kind},
     lines::Sheet,
-    max_age_for, save, state_box,
+    max_age_for,
+    outline::Outline,
+    save, state_box,
 };
 use crate::{
     Route,
@@ -167,6 +169,8 @@ pub struct FileView {
     pub(super) sheet: Sheet,
     /// Syntax highlights computed off the main thread.
     pub(super) colors: Option<Arc<Highlighted>>,
+    /// Functions, types and headings, with their panel.
+    pub(super) outline: Outline,
     theme: &'static str,
     highlighting: bool,
     meta: Option<ContentEntry>,
@@ -242,6 +246,7 @@ impl FileView {
             lines: Arc::default(),
             sheet: Sheet::new(cx),
             colors: None,
+            outline: Outline::new(window, cx),
             theme: "",
             highlighting: false,
             meta: None,
@@ -287,6 +292,7 @@ impl FileView {
             self.raw = None;
             self.lines = Arc::default();
             self.sheet.set_lines(&self.lines);
+            self.outline.clear();
             self.colors = None;
             self.highlighting = false;
             self.meta = None;
@@ -427,6 +433,7 @@ impl FileView {
                     self.highlighting = false;
                     self.update_find(cx);
                     self.start_highlight(cx);
+                    self.find_symbols(cx);
                 }
             }
         }
@@ -728,6 +735,7 @@ impl FileView {
                     });
                 hstack(0.).child(edit).child(more)
             }))
+            .children(self.symbols_button(window, cx))
             .child(
                 icon_button("open-web", Octicon::LinkExternal, "Open in browser", p)
                     .tooltip(|w, cx| Tooltip::new("Open in browser").build(w, cx))
@@ -855,7 +863,7 @@ impl FileView {
             .child(Scrollbar::vertical(&self.sidebar_scroll))
     }
 
-    fn main_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn main_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let web_url = self.permalink();
         if self.too_large {
@@ -956,10 +964,12 @@ impl Render for FileView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .relative()
                     .flex()
                     .bg(color(p.bg_default))
                     .when(self.show_tree && self.tree_data.is_some(), |d| d.child(self.sidebar(cx)))
-                    .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.main_content(cx))),
+                    .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.main_content(cx)))
+                    .children(self.side_panel(window, cx)),
             )
     }
 }

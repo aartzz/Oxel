@@ -28,6 +28,7 @@ mod license;
 mod line_tools;
 mod lines;
 mod mac_results;
+mod outline;
 mod people;
 mod refs;
 mod save;
