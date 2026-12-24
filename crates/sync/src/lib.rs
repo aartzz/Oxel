@@ -31,6 +31,7 @@ pub mod lists;
 mod live;
 mod pages;
 mod patch;
+pub mod permits;
 pub mod profile;
 pub mod projects;
 pub mod releases;

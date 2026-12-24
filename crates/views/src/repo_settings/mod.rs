@@ -16,6 +16,7 @@ mod limits;
 mod older;
 mod rules;
 mod ruleset;
+mod runners;
 mod secrets;
 mod values;
 mod webhooks;
@@ -96,6 +97,11 @@ const PAGES: &[Entrance] = &[
         tab: SettingsTab::Keys,
         icon: Octicon::Key,
         make: |account, repo, window, cx| made(cx.new(|cx| keys::Keys::new(account, repo, window, cx))),
+    },
+    Entrance {
+        tab: SettingsTab::Runners,
+        icon: Octicon::Server,
+        make: |account, repo, _, cx| made(cx.new(|cx| runners::Runners::new(account, repo, cx))),
     },
 ];
 
@@ -223,8 +229,10 @@ impl Render for RepoSettingsPage {
         };
         let url = format!("https://github.com/{}/settings", self.repo);
         let more = outside("more-settings", "Other settings", Gap::RepoSettings, url).small();
-        let more =
-            hstack(8.).flex_none().child(small_note("Actions, runners and Pages are on github.com.", cx)).child(more);
+        let more = hstack(8.)
+            .flex_none()
+            .child(small_note("What Actions may do and Pages are on github.com.", cx))
+            .child(more);
         let page = div()
             .id("repo-settings-page")
             .key_context("Code")

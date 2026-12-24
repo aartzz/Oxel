@@ -178,3 +178,52 @@ fn refused_repo_changes_return_words_and_never_hit_the_outbox() {
     assert!(w.store.outbox(None).unwrap().is_empty());
     assert!(w.store.outbox(Some(1)).unwrap().is_empty());
 }
+
+#[test]
+fn permissions_change_together_or_not_at_all() {
+    use github::hooks::{ActionsPermissions, SelectedActions, WorkflowPermissions};
+    use sync::permits::Permit;
+
+    let world = World::new();
+    let token = |writes: bool| {
+        Permit::Token(WorkflowPermissions {
+            default_workflow_permissions: if writes { "write" } else { "read" }.into(),
+            can_approve_pull_request_reviews: false,
+        })
+    };
+    let send = |steps| world.hook(REPO, HookChange::Permits(steps));
+    // Somebody changed the days meanwhile, so the token stays as it was too.
+    let why = send(vec![(Some(token(false)), token(true)), (Some(Permit::Days(12)), Permit::Days(5))]).unwrap_err();
+    assert!(why.contains("nothing was saved"), "{why}");
+    assert!(send(vec![(Some(token(true)), token(false))]).is_err(), "it can still only read");
+    send(vec![(Some(token(false)), token(true)), (Some(Permit::Days(30)), Permit::Days(5))]).unwrap();
+    send(vec![(Some(token(true)), token(false)), (Some(Permit::Days(5)), Permit::Days(6))]).unwrap();
+
+    let allowed = |which: &str| {
+        Permit::Allowed(ActionsPermissions {
+            enabled: true,
+            allowed_actions: Some(which.into()),
+            sha_pinning_required: Some(false),
+        })
+    };
+    send(vec![(Some(allowed("selected")), allowed("all"))]).unwrap();
+    let picked = Permit::Picked(SelectedActions { patterns_allowed: vec!["acme/*".into()], ..Default::default() });
+    send(vec![(Some(allowed("all")), allowed("selected")), (None, picked.clone())]).unwrap();
+    send(vec![(Some(picked.clone()), picked)]).unwrap();
+}
+
+#[test]
+fn a_runner_goes_and_the_token_for_a_new_one_stays_in_memory() {
+    let world = World::new();
+    world.load(sync::permits::runners(REPO));
+    let list = || sync::permits::saved_runners(&world.store, 1, REPO).unwrap();
+    let (first, count) = (list()[0].id, list().len());
+    world.hook(REPO, HookChange::DropRunner(first)).unwrap();
+    world.engine.want(1, sync::permits::runners(REPO), Priority::Now, 0);
+    until("the runner to go", || list().len() + 1 == count);
+
+    let invitation = world.engine.invite_runner(1, REPO).recv_blocking().unwrap().unwrap();
+    assert_eq!(invitation.token.reveal(), "DEMO-REGISTRATION-TOKEN");
+    assert!(!format!("{invitation:?}").contains("REGISTRATION"));
+    assert!(!dir_contains(world.dir.path(), b"DEMO-REGISTRATION"));
+}

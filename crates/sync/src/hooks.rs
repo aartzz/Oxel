@@ -5,7 +5,7 @@ use github::{ApiError, Client, Method, hooks::Hook};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::{Engine, Want, automation::Hidden};
+use crate::{Engine, Want, automation::Hidden, permits};
 
 pub fn hooks(repo: &str) -> Want {
     Want::rest(format!("/repos/{repo}/hooks?per_page=100"))
@@ -68,7 +68,7 @@ pub enum Secret {
     Remove,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HookChange {
     /// A new one, or with an id one that was `before`.
     Save {
@@ -90,6 +90,9 @@ pub enum HookChange {
         writes: bool,
     },
     DropKey(u64),
+    /// What workflows may do.
+    Permits(Vec<permits::Step>),
+    DropRunner(u64),
 }
 
 fn refuse(why: impl Into<String>) -> ApiError {
@@ -154,6 +157,8 @@ impl HookChange {
                 let body = json!({ "title": title, "key": key, "read_only": !writes });
                 (Method::POST, format!("/repos/{repo}/keys"), Some(body))
             }
+            Self::Permits(steps) => return permits::save(client, repo, steps).map(|()| None),
+            Self::DropRunner(id) => (Method::DELETE, format!("/repos/{repo}/actions/runners/{id}"), None),
             Self::DropKey(id) => (Method::DELETE, format!("/repos/{repo}/keys/{id}"), None),
         };
         client.write(method, &path, body.as_ref()).map(|_| None)
@@ -164,6 +169,8 @@ impl HookChange {
             Self::Save { .. } | Self::Drop(_) => vec![hooks(repo)],
             Self::Ping(hook) | Self::Again { hook, .. } => vec![deliveries(repo, *hook), hooks(repo)],
             Self::AddKey { .. } | Self::DropKey(_) => vec![keys(repo)],
+            Self::Permits(steps) => steps.iter().map(|(_, after)| after.part().want(repo)).collect(),
+            Self::DropRunner(_) => vec![permits::runners(repo)],
         }
     }
 }

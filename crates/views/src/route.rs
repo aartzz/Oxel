@@ -430,10 +430,11 @@ pub enum SettingsTab {
     Environments,
     Webhooks,
     Keys,
+    Runners,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Access,
         Self::Limits,
@@ -443,6 +444,7 @@ impl SettingsTab {
         Self::Environments,
         Self::Webhooks,
         Self::Keys,
+        Self::Runners,
     ];
 
     fn path(self) -> &'static str {
@@ -456,6 +458,7 @@ impl SettingsTab {
             Self::Environments => "/environments",
             Self::Webhooks => "/hooks",
             Self::Keys => "/keys",
+            Self::Runners => "/actions/runners",
         }
     }
 
@@ -470,6 +473,7 @@ impl SettingsTab {
             Self::Environments => "Environments",
             Self::Webhooks => "Webhooks",
             Self::Keys => "Deploy keys",
+            Self::Runners => "Runners",
         }
     }
 }
@@ -1367,6 +1371,10 @@ impl Route {
             [owner, repo, "settings", "environments", id] | [owner, repo, "settings", "environments", id, "edit"] => {
                 Some(Self::Environment { repo: format!("{owner}/{repo}"), id: id.parse().ok()? })
             }
+            [owner, repo, "settings", "actions", "runners"]
+            | [owner, repo, "settings", "actions", "runners", "new"] => {
+                Some(Self::RepoSettings { repo: format!("{owner}/{repo}"), page: SettingsTab::Runners })
+            }
             [owner, repo, "settings", "hooks", "new"] => {
                 Some(Self::Webhook { repo: format!("{owner}/{repo}"), id: None })
             }
@@ -1708,6 +1716,7 @@ mod tests {
             Route::RepoSettings { repo: repo(), page: SettingsTab::Environments },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Webhooks },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Keys },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Runners },
             Route::Ruleset { repo: repo(), id: Some(7) },
             Route::Ruleset { repo: repo(), id: None },
             Route::Environment { repo: repo(), id: 42 },

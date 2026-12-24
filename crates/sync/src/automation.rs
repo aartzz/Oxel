@@ -337,7 +337,7 @@ impl Rules {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     Drop {
         place: Place,
