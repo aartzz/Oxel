@@ -41,6 +41,8 @@ pub struct Model {
     pub pull: Option<PullRequest>,
     pub issue: Option<Issue>,
     pub extra: PullExtraRepo,
+    /// Where the commits were deployed, as GitHub answered.
+    pub deployed: Option<serde_json::Value>,
     pub templates: Option<RepoTemplates>,
     pub issue_types: Vec<OrgIssueType>,
     pub parent_issue: Option<Issue>,
@@ -825,6 +827,8 @@ impl Model {
             },
         };
         if *is_pull {
+            let deployed = sync::activity::pull_deployments(repo, number).key();
+            loader.model.deployed = store.page_as(account, &deployed).ok().flatten();
             let extra: Option<PullExtraAnswer> =
                 store.page_as(account, &wants::pull_extra(repo, number).key()).ok().flatten();
             loader.model.extra = extra.and_then(|e| e.repository).unwrap_or_default();

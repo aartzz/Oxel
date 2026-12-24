@@ -6,7 +6,8 @@ use gpui_kit::{prelude::*, *};
 use render::html::Block;
 use ui::{Scrollbar, TextBetween, keep_selection};
 
-use crate::content::{Draw, Fold, OnFold, OnJump, text_between};
+pub(crate) use crate::content::{Draw, Fold, OnFold};
+use crate::content::{OnJump, text_between};
 
 pub struct Document {
     account: u64,

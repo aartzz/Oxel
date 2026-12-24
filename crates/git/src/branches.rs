@@ -180,6 +180,13 @@ impl Repo {
     }
 
     /// Lists tags using `gix`, including annotated tag messages when present.
+    /// Tags that contain a commit, the newest version first.
+    pub fn tags_with(&self, oid: &str) -> Result<Vec<String>> {
+        validate_name(oid, "commit oid")?;
+        let out = self.git_read(["tag", "--sort=-version:refname", "--contains", oid])?;
+        Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
+    }
+
     pub fn tags(&self) -> Result<Vec<Tag>> {
         let repo = self.open_gix()?;
         let platform = repo.references().map_err(|e| GitError::Gix(e.to_string()))?;

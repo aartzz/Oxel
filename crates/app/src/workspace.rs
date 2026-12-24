@@ -18,13 +18,14 @@ use store::Change;
 use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, AgentsPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage,
-    CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage,
-    DeletePage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How, ImportPage,
-    InboxView, LocalPage, NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page,
-    PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList,
-    Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn,
-    SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, hub, new_gist_with, page_nav,
+    ActionsPage, ActivityPage, AgentsPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage, BlamePage,
+    BranchesPage, CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
+    CompareRunsPage, DeletePage, DeploymentsPage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage,
+    HomePage, How, ImportPage, InboxView, LocalPage, NewAutomationPage, NewIssuePage, NewPullPage, NewRepoPage,
+    NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage,
+    ReleasesPage, RepoList, Route, RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain,
+    SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, hub,
+    new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -565,7 +566,7 @@ impl Workspace {
                 wrap(cx.new(|cx| CommitsPage::new(place.account, repo.clone(), rev.clone(), path.clone(), cx)), cx)
             }
             Route::Commit { repo, sha } => {
-                wrap(cx.new(|cx| CommitPage::new(place.account, repo.clone(), sha.clone(), cx)), cx)
+                wrap(cx.new(|cx| CommitPage::new(place.account, repo.clone(), sha.clone(), window, cx)), cx)
             }
             Route::Branches(repo) => wrap(cx.new(|cx| BranchesPage::new(place.account, repo.clone(), window, cx)), cx),
             Route::Tags(repo) => wrap(cx.new(|cx| TagsPage::new(place.account, repo.clone(), window, cx)), cx),
@@ -662,6 +663,12 @@ impl Workspace {
             Route::EditGist { owner, id } => {
                 let of = Some((owner.clone(), id.clone()));
                 wrap(cx.new(|cx| GistForm::new(place.account, of, window, cx)), cx)
+            }
+            Route::Activity { repo, filter } => {
+                wrap(cx.new(|cx| ActivityPage::new(place.account, repo.clone(), filter.clone(), cx)), cx)
+            }
+            Route::Deployments { repo, environment } => {
+                wrap(cx.new(|cx| DeploymentsPage::new(place.account, repo.clone(), environment.clone(), cx)), cx)
             }
             Route::Stargazers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), false, cx)), cx),
             Route::Watchers(repo) => wrap(cx.new(|cx| PeoplePage::new(place.account, repo.clone(), true, cx)), cx),

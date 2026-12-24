@@ -2,6 +2,7 @@
 
 mod about;
 mod about_form;
+mod activity;
 mod blame;
 mod blame_ignored;
 mod branch_tools;
@@ -10,10 +11,12 @@ mod code_search;
 mod commit;
 mod commit_filter;
 mod commit_marks;
+mod commit_talk;
 mod commits;
 mod compare;
 mod contributors;
 mod default_branch;
+mod deployments;
 mod documents;
 pub(crate) mod file;
 mod folder;
@@ -62,11 +65,14 @@ use crate::{
     repos::{Making, setup},
 };
 
+pub use activity::ActivityPage;
 pub use blame::BlamePage;
 pub use code_search::CodeSearchPage;
 pub use commit::CommitPage;
 pub use commits::CommitsPage;
 pub use compare::ComparePage;
+pub use deployments::DeploymentsPage;
+pub(crate) use deployments::pull_line as deployed_line;
 pub use people::PeoplePage;
 pub use refs::{BranchesPage, TagsPage};
 pub use title::page_heading;
@@ -78,13 +84,27 @@ pub use file::is_markdown;
 
 gpui_kit::actions!(
     code,
-    [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, EditThis, FindInFile, JumpToLine, Leave, Refresh]
+    [
+        Next,
+        Previous,
+        Open,
+        GoToFile,
+        CopyPermalink,
+        OpenBlame,
+        EditThis,
+        FindInFile,
+        JumpToLine,
+        Leave,
+        Refresh,
+        SendComment
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
     let nav = Some("Code && !Input");
     let page = Some("Code");
     cx.bind_keys([
+        KeyBinding::new("cmd-enter", SendComment, Some("Code")),
         KeyBinding::new("j", Next, nav),
         KeyBinding::new("down", Next, nav),
         KeyBinding::new("k", Previous, nav),
@@ -367,6 +387,8 @@ pub struct CodePage {
     folds: HashSet<Fold>,
     languages: Languages,
     contributors: Vec<Contributor>,
+    /// Where it runs now.
+    deployed: Option<github::activity::DeploymentsAnswer>,
     latest_release: Option<Release>,
     /// GitHub still fills this repository, which was just made.
     making: Option<Making>,
@@ -478,6 +500,7 @@ impl CodePage {
             folds: HashSet::new(),
             languages: Languages::new(),
             contributors: vec![],
+            deployed: None,
             latest_release: None,
             making: None,
             look_again: None,
@@ -614,6 +637,7 @@ impl CodePage {
             self.want(wants::readme(&self.repo, &rev), max_age, cx);
             self.want(wants::languages(&self.repo), FRESH, cx);
             self.want(wants::contributors(&self.repo), FRESH, cx);
+            self.want(sync::activity::deployments(&self.repo, None, None), FRESH, cx);
             self.want(wants::releases(&self.repo), FRESH, cx);
         }
     }
@@ -773,6 +797,8 @@ impl CodePage {
             if let Ok(Some(langs)) = store.page_as::<Languages>(self.account, &lang_key) {
                 self.languages = langs;
             }
+            let deployed = sync::activity::deployments(&self.repo, None, None).key();
+            self.deployed = store.page_as(self.account, &deployed).ok().flatten();
             let contrib_key = wants::contributors(&self.repo).key();
             if let Ok(Some(list)) = store.page_as::<Vec<Contributor>>(self.account, &contrib_key) {
                 self.contributors = list;

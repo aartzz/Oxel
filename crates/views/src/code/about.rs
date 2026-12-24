@@ -35,6 +35,10 @@ impl CodePage {
             .w(px(WIDTH))
             .child(self.what_it_is(section(true), cx))
             .children(self.newest_release(section(false), cx))
+            .children(
+                super::deployments::section(self.account, &self.repo, self.deployed.as_ref(), cx)
+                    .map(|there| section(false).child(there)),
+            )
             .children(contributors::section(self.account, &self.contributors, section(false), cx))
             .children(self.written_in(section(false), cx))
     }
@@ -100,7 +104,19 @@ impl CodePage {
             })
             .children(homepage)
             .children(topics)
-            .child(vstack(8.).children(license.map(|l| line(Octicon::Law, l.name.clone()))).children(numbers))
+            .child(
+                vstack(8.)
+                    .children(license.map(|l| line(Octicon::Law, l.name.clone())))
+                    .child(
+                        leads_to(
+                            line(Octicon::Pulse, "Activity".into()).id("about-activity").aria_label("Activity"),
+                            account,
+                            Route::Activity { repo: self.repo.clone(), filter: Default::default() },
+                        )
+                        .hover(|s| s.text_color(color(p.fg_link))),
+                    )
+                    .children(numbers),
+            )
             .children(self.cite_button().map(|cite| div().flex().ml(px(-8.)).child(cite)))
     }
 

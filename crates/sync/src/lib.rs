@@ -6,12 +6,14 @@
 pub mod about;
 mod action;
 pub mod actions;
+pub mod activity;
 pub mod agents;
 pub mod attachments;
 pub mod automations;
 pub mod branches;
 pub mod code;
 pub mod commit;
+pub mod commit_talk;
 mod drawings;
 pub mod editing;
 pub mod files;

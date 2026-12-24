@@ -186,6 +186,10 @@ fn target(t: &Thread) -> Result<Route, (String, Gap)> {
         ("Issue", Some(number)) => Ok(Route::Issue { repo, number }),
         ("CheckSuite", _) => Ok(Route::Actions { repo, workflow: String::new(), query: runs_like(&t.title) }),
         ("Release", _) => Ok(Route::Releases(repo)),
+        ("Commit", _) if t.subject_url.contains("/commits/") => {
+            let sha = t.subject_url.rsplit('/').next().unwrap_or_default().to_string();
+            Ok(Route::Commit { repo, sha })
+        }
         ("Discussion", _) => Err((format!("https://github.com/{repo}/discussions"), Gap::Discussions)),
         ("RepositoryInvitation", _) => Err((format!("https://github.com/{repo}/invitations"), Gap::Invitations)),
         (kind, _) if kind.contains("Vulnerability") || kind.contains("Dependabot") => {
@@ -1207,6 +1211,19 @@ impl Render for InboxView {
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
+
+    #[test]
+    fn a_comment_on_a_commit_leads_to_the_commit() {
+        let about = |url: &str| super::Thread {
+            repo: "acme/rocket".into(),
+            kind: "Commit".into(),
+            subject_url: url.into(),
+            ..Default::default()
+        };
+        let there = super::target(&about("https://api.github.com/repos/acme/rocket/commits/a1b2c3d"));
+        assert_eq!(there.ok(), Some(super::Route::Commit { repo: "acme/rocket".into(), sha: "a1b2c3d".into() }));
+        assert!(super::target(&about("")).is_err());
+    }
 
     #[test]
     fn notifications_about_runs_lead_to_the_run() {

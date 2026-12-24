@@ -84,6 +84,8 @@ pub struct Thread {
     pub checks: String,
     /// Where the API has the newest comment.
     pub comment_url: String,
+    /// What the thread is about, as an address of the API.
+    pub subject_url: String,
 }
 
 /// One page of GitHub's list, newest first, and where it sits in the whole.
@@ -96,7 +98,8 @@ pub struct InboxPage<'a> {
 
 const THREAD: &str = "SELECT t.account, t.id, t.repo, t.kind, t.number, t.title, t.reason, t.unread, t.updated_at,
         t.private, t.avatar_url, coalesce(i.state, ''), coalesce(i.author, ''), coalesce(m.saved, 0), m.snoozed_until,
-        coalesce(i.labels, '[]'), coalesce(i.checks, ''), coalesce(t.comment_url, '')
+        coalesce(i.labels, '[]'), coalesce(i.checks, ''), coalesce(t.comment_url, ''),
+        coalesce(t.subject_url, '')
      FROM thread t
      LEFT JOIN item i ON i.account = t.account AND i.repo = t.repo AND i.number = t.number
      LEFT JOIN thread_mark m ON m.account = t.account AND m.id = t.id";
@@ -121,6 +124,7 @@ fn thread(r: &Row) -> rusqlite::Result<Thread> {
         labels: serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or_default(),
         checks: r.get(16)?,
         comment_url: r.get(17)?,
+        subject_url: r.get(18)?,
     })
 }
 
