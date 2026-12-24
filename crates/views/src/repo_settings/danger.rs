@@ -505,15 +505,7 @@ mod tests {
     fn return_never_confirms(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
-        let mut config = sync::Config::new(dir.path().into());
-        (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
-        let vault = Arc::new(github::vault::MemoryVault::default());
-        let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
-            crate::Hub::install(store, engine, settings::SettingsFile::open(dir.path().join("settings.toml")), cx);
-        });
+        crate::code::testing::start(store, dir.path(), cx);
         let window = cx.add_window(|window, cx| {
             let nothing = cx.new(|_| Nothing);
             gpui_kit::component::Root::new(nothing, window, cx)

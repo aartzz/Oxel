@@ -634,4 +634,49 @@ mod tests {
         assert_eq!((minutes(""), minutes(" 30 "), minutes("43200")), (Some(0), Some(30), Some(43_200)));
         assert_eq!((minutes("43201"), minutes("-1"), minutes("1.5"), minutes("a")), (None, None, None, None));
     }
+
+    /// The field is filled from GitHub's answer, which must not undo what is typed after it.
+    #[gpui_kit::test]
+    fn typed_minutes_stay(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        let ana = github::models::User { id: 1, login: "ana".into(), ..Default::default() };
+        store.save_account(&ana).unwrap();
+        let save = |wait: u64| {
+            let rule = serde_json::json!({ "type": "wait_timer", "wait_timer": wait });
+            let env = serde_json::json!({ "id": 7, "name": "production", "protection_rules": [rule] });
+            let body = serde_json::json!({ "total_count": 1, "environments": [env] }).to_string();
+            store.save_page(1, &automation::environments("acme/rocket").key(), &body, None, None).unwrap();
+        };
+        save(10);
+        crate::code::testing::start(store.clone(), dir.path(), cx);
+        let mut page = None;
+        let window = cx.add_window(|window, cx| {
+            let made = cx.new(|cx| Environment::new(1, "acme/rocket".into(), 7, window, cx));
+            page = Some(made.clone());
+            gpui_kit::component::Root::new(made, window, cx)
+        });
+        let page = page.unwrap();
+        cx.run_until_parked();
+        let now = |cx: &mut TestAppContext| {
+            cx.read(|cx| (page.read(cx).wait.read(cx).value().to_string(), page.read(cx).draft.wait))
+        };
+        assert_eq!(now(cx), ("10".into(), 10));
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |this, cx| this.wait.update(cx, |wait, cx| wait.focus(window, cx)))
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "cmd-a");
+        for (typed, field, wait) in [("4", "4", 4), ("5", "45", 45), ("x", "45x", 45)] {
+            cx.simulate_input(window.into(), typed);
+            assert_eq!(now(cx), (field.into(), wait), "after typing {typed}");
+        }
+        cx.simulate_keystrokes(window.into(), "backspace");
+        // A newer answer doesn't take it away either.
+        save(20);
+        cx.update(|cx| page.update(cx, |this, cx| this.reload(cx)));
+        cx.run_until_parked();
+        assert_eq!(now(cx), ("45".into(), 45));
+    }
 }
