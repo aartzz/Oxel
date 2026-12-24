@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 
+use github::models::Branch;
 use gpui_kit::{prelude::*, *};
 use serde_json::{Value, json};
 use sync::{
-    Priority, Want, code,
+    Priority, Want, code, editing,
     repo_settings::SettingChange,
     rulesets::{self as rs, Field, Kind},
     wants,
@@ -394,7 +395,7 @@ impl Ruleset {
         let state = self.pick("/enforcement", "State", states, cx).into_any_element();
         let state =
             hstack(16.).child(vstack(2.).flex_1().min_w_0().child("State").child(small_note(about, cx))).child(state);
-        card("Ruleset", "", cx).children(import).children(rows).child(state)
+        card("Ruleset", "All of its rules hold together.", cx).children(import).children(rows).child(state)
     }
 
     fn import(&mut self, cx: &mut Context<Self>) {
@@ -448,9 +449,9 @@ impl Ruleset {
             parts.push(self.names(&path, label, names, offers, put, rs::full_pattern, window, cx));
         }
         let main = self.default_branch(cx);
-        let branches = hub(cx).read(cx).saved::<Vec<Value>>(self.account, &code::branches_rest(&self.repo));
+        let branches = hub(cx).read(cx).saved::<Vec<Branch>>(self.account, &editing::branches(&self.repo));
         let caught = branches.filter(|_| !tag).map(|all| {
-            let names = all.iter().filter_map(|b| b["name"].as_str());
+            let names = all.iter().map(|b| b.name.as_str());
             let caught: Vec<_> = names.filter(|name| rs::covers(&self.draft, name, &main)).collect();
             let more = caught.len().saturating_sub(12);
             let shown = caught.iter().take(12).map(|name| tag_of(name, cx));
@@ -552,7 +553,7 @@ impl Ruleset {
             let note = small_note("These stay exactly as they are when you save.", cx);
             vstack(8.).pt(px(10.)).child(in_words(odd, cx)).child(note)
         });
-        card("Rules", "", cx).children(rows).children(odd)
+        card("Rules", "What has to hold, or is refused.", cx).children(rows).children(odd)
     }
 
     fn save_card(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -714,7 +715,7 @@ impl Ruleset {
                 ),
             );
         }
-        card("Earlier versions", "", cx).children(rows).into_any_element()
+        card("Earlier versions", "Compare one with now, and go back to it.", cx).children(rows).into_any_element()
     }
 
     fn end_card(&self, id: u64, cx: &mut Context<Self>) -> Div {
@@ -787,7 +788,7 @@ impl Part for Ruleset {
         let mut all = vec![code::repository(&self.repo)];
         all.extend(self.id.map(|id| rs::ruleset(&self.repo, id)));
         if (self.id.is_none() || !self.before.is_null()) && !self.fixed(cx) {
-            all.push(code::branches_rest(&self.repo));
+            all.push(editing::branches(&self.repo));
             all.push(wants::check_runs(&self.repo, &self.default_branch(cx)));
             all.extend(self.id.map(|id| rs::versions(&self.repo, id)));
         }
