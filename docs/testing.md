@@ -1,0 +1,151 @@
+# Running and testing
+
+**Contents:** [Run it](#run-it) · [The demo GitHub](#the-demo-github) · [Tests](#tests) · [Look at the interface](#look-at-the-interface) ·
+[Tools](#tools) · [Environment variables](#environment-variables) · [CI](#ci)
+
+## Run it
+
+```bash
+tools/run.sh --release
+```
+
+It builds, signs and starts the app. Always start it this way. An unsigned build makes macOS ask for Keychain access every time.
+
+**With a real account, only read.** Try every change on the demo GitHub. `OXEL_READ_ONLY=1` blocks all changes to GitHub.
+
+## The demo GitHub
+
+`testkit` has a fake GitHub with invented content. It remembers changes until it stops. Start it:
+
+```bash
+cargo run -p testkit --bin demo -- 4810
+```
+
+Then start Oxel in a second terminal, with a cache of its own:
+
+```bash
+OXEL_HOME=/tmp/oxel-demo OXEL_GITHUB=http://127.0.0.1:4810 OXEL_FAKE_TOKENS=1:demo-1 tools/run.sh
+```
+
+- `demo-1` is account 1, `mona-dev`. `demo-2` is account 2, `sam-work`. For both: `OXEL_FAKE_TOKENS=1:demo-1,2:demo-2`.
+- Most of the content is in `acme/rocket`. Pull request 43 is there to test diffs, 45 to test files that are more than text.
+- **To see a refusal,** write `fail422` in a comment or another text field called `body`. **To see something slow,** write `slow`: the answer
+  takes five seconds.
+- `demo/walled.rs` is an organization that keeps Oxel out. Reaching it through `gh` needs the stand-in `crates/gh/tests/fake_gh.sh`: set
+  `path` in the `[gh]` part of the settings to it.
+- `POST /demo/push/OWNER/REPO/NUMBER` to the demo is a force push to that pull request.
+- `tools/demo_repo.sh DIR` makes a clone with history, branches and changes, for the local git pages. It **deletes `DIR` first**.
+
+## Tests
+
+| Where | What it tests |
+|---|---|
+| `crates/sync/tests/` | The engine against a fake GitHub, one file per area. The most important tests |
+| `crates/views/src/`, inside the files | Pure functions, and pages in a test window |
+| `crates/render/src/`, `crates/github/src/`, inside the files | Parsing |
+| `crates/git/tests/` | The git engine on repositories made for the test |
+| `crates/gh/tests/` | Running `gh`, with `fake_gh.sh` in its place |
+| `crates/settings/tests/` | Reading and editing the settings file |
+
+One crate, one file, one test:
+
+```bash
+cargo test -p sync
+```
+
+```bash
+cargo test -p sync --test gists
+```
+
+```bash
+cargo test -p views addresses_round_trip
+```
+
+### A test of the engine
+
+Each file in `crates/sync/tests/` has a small `World`: a `FakeGitHub`, a `Store` in a temporary folder and an `Engine`. Copy it from
+`crates/sync/tests/gists.rs`, which uses the demo's content, or from `crates/sync/tests/actions.rs`, which starts with an empty GitHub.
+The engine is the first field, so that it's dropped before the server it still asks.
+
+`until("what", || …)` waits for something. Never sleep for a fixed time.
+
+| `FakeGitHub` | |
+|---|---|
+| `start()`, `testkit::demo::install(&github)` | Empty, or with the demo's content |
+| `set(path, json)` | What a GET answers |
+| `on_write(method, path, status, json)` | What a change answers |
+| `on_graphql(part of the query, json)` | What GraphQL answers |
+| `fail_next(method, path, status, headers, json)` | Refuses one request |
+| `refuse_next_change(message)` | Refuses the next GraphQL mutation |
+| `set_offline(true)`, `hold()` | No connection, or no answer until the guard is dropped |
+| `requests()` | What was asked so far |
+
+**A change needs a test for three things:** it shows at once, it's sent once, and it goes away when GitHub refuses it.
+
+### A test in a window
+
+`crates/views/src/code/testing.rs` installs a hub whose engine reaches nothing. Put answers into the store, open the page and look at its fields. `crates/views/src/code/people.rs`
+is a short example. A test module there needs `use core::prelude::v1::test;`, or the compiler reports a recursion limit.
+
+## Look at the interface
+
+`tools/shot.sh` drives the app from a script and takes screenshots, always read-only:
+
+```bash
+printf 'wait 900\nclick 130 218\nscreenshot /tmp/shot.png\nquit\n' | OXEL_HOME=/tmp/oxel-shots SIZE=1240x860 tools/shot.sh
+```
+
+Add `OXEL_GITHUB` and `OXEL_FAKE_TOKENS` to point it at the demo. The commands and their traps are in [gpui-notes.md](gpui-notes.md#checking-the-interface).
+It ends after 40 seconds: `LIMIT=120` allows more.
+
+## Tools
+
+| Tool | What |
+|---|---|
+| `tools/run.sh [--release]` | Builds, signs and starts the app. `PRINT=1` only prints the program's path |
+| `tools/careful.sh COMMAND` | Runs a heavy command only while there are 6 GB of free disk. Exits with 75 otherwise |
+| `tools/shot.sh` | Drives the app and takes screenshots |
+| `tools/measure.py --demo --check` | Launch time, page speed, memory and idle CPU of a release build. `--check` fails above the limits |
+| `tools/bundle.sh` | `Oxel.app` and a DMG in `dist/`, from a release build |
+| `tools/demo_repo.sh DIR` | A clone for the local git pages |
+| `tools/primer/generate.py` | Generates the icons and GitHub's colors in `ui` |
+
+Measure alone, with nothing else busy, and only after the build succeeded.
+
+## Environment variables
+
+For Oxel:
+
+| Variable | What |
+|---|---|
+| `OXEL_HOME=DIR` | Another folder for the cache and the settings |
+| `OXEL_GITHUB=http://127.0.0.1:PORT` | Use a fake GitHub. Other addresses are ignored |
+| `OXEL_FAKE_TOKENS=1:demo-1` | Accounts for it, as `id:token`, with commas between them |
+| `OXEL_FAKE_SCOPES="repo gist"` | What these sign-ins may do, to see pages without a permission |
+| `OXEL_READ_ONLY=1` | Blocks every change to GitHub |
+| `OXEL_LOCAL=DIR` | Opens a clone in a tab |
+| `OXEL_DROP=FILE:FOLDER` | Hands files to the first upload page, as if they were dropped |
+| `OXEL_GIT=DIR` | A folder that takes the place of the git server, with a fake GitHub |
+| `OXEL_TIMING=1` or `tabs` | Prints how long the launch, or each tab, took |
+
+For the demo:
+
+| Variable | What |
+|---|---|
+| `DEMO_LOG=1` | Prints every change that arrives |
+| `DEMO_SCOPES="repo gist"` | Without `project` in it, projects answer that the permission is missing |
+| `DEMO_COPILOT=none`, `personal` or `business` | What kind of Copilot the user has |
+| `OXEL_DEMO_UPDATE=v9.0.0` | A newer version of Oxel, to see how it's offered |
+
+For the tools: `OXEL_POWER_SAVE=1` (or the file `/tmp/oxel-power-save`) makes `careful.sh` run one command at a time and stop on a low battery.
+`SIZE` and `LIMIT` are for `shot.sh`. `OXEL_SIGN_IDENTITY` and `NOTARY_PROFILE` are for `bundle.sh`.
+
+## CI
+
+`.github/workflows/ci.yml` doesn't run on an ordinary push, because minutes are short:
+
+- A version tag such as `v1.2.3` runs everything.
+- A pull request that is ready for review runs format, clippy and tests on Linux. Changes to Markdown and `docs/` alone don't.
+- By hand, with a choice of Mac, Linux and Windows.
+
+So run the three commands in [Before a commit](adding-things.md#before-a-commit) yourself.

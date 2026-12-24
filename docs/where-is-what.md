@@ -1,0 +1,346 @@
+# Where is what
+
+A map of the code. Why it's built this way is in [architecture.md](architecture.md).
+
+Nearly every file starts with a `//!` line that says what it is for. To print them all for one crate:
+
+```bash
+for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '^//!' "$f")"; done
+```
+
+**Contents:** [Top level](#top-level) · [I want to change…](#i-want-to-change) · [From route to page](#from-route-to-page) ·
+[Areas across crates](#areas-across-crates) · [Every crate](#every-crate) · [Saved keys](#saved-keys) · [Shortcuts](#shortcuts)
+
+## Top level
+
+| Path | What |
+|---|---|
+| `crates/` | All code. See [Every crate](#every-crate) |
+| `docs/` | These documents |
+| `tools/` | Scripts to run, measure, photograph and bundle the app. See [testing.md](testing.md#tools) |
+| `assets/` | `Info.plist`, the icon, entitlements |
+| `.github/workflows/ci.yml` | CI. It doesn't run on an ordinary push |
+| `FEATURES.md` | What is available, planned and not planned. Update it when a feature is done |
+| `rustfmt.toml` | Lines up to 120 characters |
+| `target/`, `dist/` | Build output, ignored by git |
+
+## I want to change…
+
+| What | Where |
+|---|---|
+| The tabs in the title bar | `crates/app/src/workspace/tabs.rs`, their behavior in `crates/app/src/workspace.rs` |
+| The header with search and account menu | `crates/app/src/workspace/header.rs` |
+| The menu that slides in from the left | `crates/app/src/workspace/menu.rs` |
+| The row "Code, Issues, Pull requests…" | `crates/views/src/nav.rs` |
+| What opens for an address or a link | `Route::from_url` in `crates/views/src/route.rs` |
+| Which page a route shows | `Workspace::build` in `crates/app/src/workspace.rs` |
+| Cmd-K | `crates/app/src/palette.rs` |
+| A shortcut of the whole app, or the menu bar | `crates/app/src/keys.rs` |
+| A shortcut of one page | `bind_keys` in that page's module |
+| Mac alerts | `crates/app/src/alerts.rs`, for workflow runs `run_alerts.rs` |
+| A color, a theme, the accent | `crates/ui/src/theme/` |
+| Button sizes | `crates/ui/src/button.rs` |
+| Spacing, page width, list boxes, chips, avatars | `crates/views/src/bits.rs`, `picture` in `crates/views/src/hub.rs` |
+| An icon | `crates/ui/src/icons.rs` is generated: change `tools/primer/generate.py` |
+| How a comment or README is drawn | `crates/render/src/html.rs` reads it, `crates/views/src/content.rs` draws it |
+| The text field for comments | `crates/views/src/editor.rs` and `crates/views/src/editor/` |
+| A diff in a pull request | `crates/views/src/thread/files.rs` and `thread/files/` |
+| A diff of a commit or comparison | `crates/views/src/patch.rs` |
+| How a diff is parsed | `crates/render/src/diff.rs` |
+| Syntax colors | `crates/ui/src/highlight.rs` |
+| The message "GitHub refused this" | `crates/views/src/refused.rs` |
+| Which error means what | `ApiError` in `crates/github/src/http.rs` |
+| What is asked for on a page | The wants of its area in `crates/sync/src/`, see [below](#areas-across-crates) |
+| What a button on a page changes | The `…Change` enum of its area in `crates/sync/src/` |
+| Whether a change is sent again | `repeatable` of that enum, and `send_one` in `crates/sync/src/action.rs` |
+| How often a page looks for news | `crates/views/src/pace.rs` |
+| How often the inbox is polled | `crates/sync/src/inbox.rs` |
+| An option in the settings file | `crates/settings/src/lib.rs`, the page in `crates/views/src/settings_page.rs` |
+| Permissions that a sign-in asks for | `SCOPES` in `crates/github/src/auth.rs`, their words in `scopes.rs` |
+| The database | `crates/store/src/schema.rs`. Never edit a step that has shipped |
+| What a git command does | `crates/git/src/`, how it's started in `run.rs` |
+| Dates such as "2 hours ago" | `crates/ui/src/time.rs` |
+| The demo's content | `crates/testkit/src/demo/`, one file per area |
+
+## From route to page
+
+Built in `Workspace::build`. Files are below `crates/views/src/`.
+
+| Route | Page | File |
+|---|---|---|
+| `Home` | `HomePage` | `home.rs` |
+| `Inbox` | `InboxView`, one for the whole window | `inbox.rs` |
+| `Profile` | `ProfilePage` | `profile.rs` |
+| `Settings` | `SettingsPage` | `settings_page.rs` |
+| `Drafts` | `DraftsPage` | `drafts_page.rs` |
+| `Pulls`, `Issues` | `RepoList` if the search names one repository | `repo_list/mod.rs` |
+| | `SearchView` otherwise | `search.rs` |
+| `Pull`, `Issue` | `ThreadPage` | `thread/mod.rs` |
+| `NewIssue`, `NewPull` | `NewIssuePage`, `NewPullPage` | `create.rs` |
+| `Repo`, `Code`, `Lines` | `CodePage` | `code/mod.rs` |
+| `Blame` | `BlamePage` | `code/blame.rs` |
+| `Commits`, `CommitsBy` | `CommitsPage` | `code/commits.rs` |
+| `Commit` | `CommitPage` | `code/commit.rs` |
+| `Branches`, `Tags` | `BranchesPage`, `TagsPage` | `code/refs.rs` |
+| `Compare` | `ComparePage` | `code/compare.rs` |
+| `CodeSearch` | `CodeSearchPage` | `code/code_search.rs` |
+| `Activity` | `ActivityPage` | `code/activity.rs` |
+| `Deployments` | `DeploymentsPage` | `code/deployments.rs` |
+| `Stargazers`, `Watchers` | `PeoplePage` | `code/people.rs` |
+| `EditFile`, `NewFile` | `EditPage` | `files/edit.rs` |
+| `UploadFiles` | `UploadPage` | `files/upload.rs` |
+| `DeleteFile` | `DeletePage` | `files/delete.rs` |
+| `Releases`, `Release` | `ReleasesPage` | `releases/list.rs` |
+| `EditRelease` | `EditReleasePage` | `releases/edit.rs` |
+| `Actions` | `ActionsPage` | `actions/runs.rs` |
+| `Run` | `RunPage` | `actions/run.rs` |
+| `CompareRuns` | `CompareRunsPage` | `actions/compare_runs.rs` |
+| `Artifact` | `ArtifactPage` | `actions/artifact.rs` |
+| `Caches` | `CachesPage` | `actions/caches.rs` |
+| `NewWorkflow` | `StartersPage` | `actions/starters.rs` |
+| `Projects` | `ProjectList` | `project/list.rs` |
+| `Project` | `ProjectPage` | `project/mod.rs` |
+| `ProjectFields` | `ProjectFieldsPage` | `project/fields.rs` |
+| `Discussions` | `DiscussionsPage` | `discussions/list.rs` |
+| `Discussion` | `DiscussionPage` | `discussions/page.rs` |
+| `NewDiscussion` | `NewDiscussionPage` | `discussions/new.rs` |
+| `Wiki` | `WikiPage` | `wiki/page.rs` |
+| `WikiHistory` | `WikiHistoryPage` | `wiki/history.rs` |
+| `WikiEdit` | `WikiEditPage` | `wiki/edit.rs` |
+| `Insights` | `InsightsPage` | `insights/mod.rs`, a file per tab |
+| `Security` | `SecurityPage` | `security/mod.rs`, a file per tab |
+| `Alert` | `AlertPage` | `security/alert.rs` |
+| `Advisory` | `AdvisoryPage` | `security/advisory.rs` |
+| `NewAdvisory` | `AdvisoryFormPage` | `security/advisory_form.rs` |
+| `Advisories` | `AdvisoryDatabasePage` | `security/database.rs` |
+| `KnownAdvisory` | `KnownAdvisoryPage` | `security/known.rs` |
+| `MyAlerts` | `MyAlertsPage` | `security/mine.rs` |
+| `RepoSettings`, `Ruleset`, `Environment`, `Webhook` | `RepoSettingsPage` | `repo_settings/mod.rs`, a file per tab |
+| `Agents` | `AgentsPage` | `agents/list.rs` |
+| `AgentTask` | `TaskPage` | `agents/task.rs` |
+| `Automations`, `NewAutomation` | `AutomationsPage`, `NewAutomationPage` | `agents/automations.rs` |
+| `Automation` | `AutomationPage` | `agents/automation.rs` |
+| `Spaces`, `NewSpace` | `SpacesPage`, `NewSpacePage` | `agents/spaces.rs` |
+| `Space` | `SpacePage` | `agents/space.rs` |
+| `Gists` | `GistsPage` | `gists/list.rs` |
+| `Gist` | `GistPage` | `gists/gist.rs` |
+| `NewGist`, `EditGist` | `GistForm` | `gists/form.rs` |
+| `NewRepo` | `NewRepoPage` | `repos/new.rs` |
+| `Import` | `ImportPage` | `repos/import.rs` |
+| `Publish` | `PublishPage` | `repos/publish.rs` |
+| `Forks` | `ForksPage` | `repos/forks.rs` |
+| `Clones` | `ClonesPage` | `local/clones.rs` |
+| `Local` | `LocalPage` | `local/mod.rs` |
+
+## Areas across crates
+
+One feature is spread over the same places in each crate: its types, its wants and changes, its page, its demo and its tests.
+Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`, `views` is `crates/views/src/`, `demo` is
+`crates/testkit/src/demo/`, and tests are in `crates/sync/tests/`.
+
+| Area | Types in `github` | Wants and changes in `sync` | Page in `views` | `demo` | Tests |
+|---|---|---|---|---|---|
+| Inbox | `models.rs`, `graph.rs` | `inbox.rs`, `action.rs` | `inbox.rs`, `rules.rs`, `query.rs` | `mod.rs`, `data.rs` | `engine.rs` |
+| Issues and pull requests | `models.rs`, `graph.rs` | `wants.rs`, `action.rs` | `thread/` | `mod.rs`, `data.rs` | `writes.rs`, `remarks.rs`, `waiting.rs` |
+| Files changed, reviews | `changes.rs`, `graph.rs` | `wants.rs`, `reviews.rs`, `suggest.rs` | `thread/files.rs`, `thread/files/`, `thread/pending.rs` | `changes.rs`, `rich_changes.rs`, `reviews.rs` | `reviews.rs`, `finished_reviews.rs` |
+| Relations of issues | `issue_fields.rs` | `issue_links.rs`, `issue_fate.rs` | `thread/links.rs`, `thread/fate.rs`, `thread/branch.rs` | `issue_links.rs` | `issue_links.rs`, `issue_fate.rs` |
+| Lists and search | `lists.rs` | `lists.rs`, `wants.rs` | `repo_list/`, `search.rs`, `terms.rs` | `lists.rs` | `lists.rs` |
+| New issue, new pull request | `editing.rs` | `editing.rs`, `action.rs` | `create.rs` | `mod.rs` | `editing.rs` |
+| Code, commits, branches | `code.rs` | `code.rs`, `branches.rs`, `about.rs`, `commit_talk.rs` | `code/` | `code.rs`, `code_pages.rs` | `code_pages.rs`, `commit_talk.rs` |
+| Changing files | `code.rs` | `files.rs`, `commit.rs` | `files/` | `files.rs` | `files.rs`, `commit.rs` |
+| Branch activity, deployments | `activity.rs` | `activity.rs` | `code/activity.rs`, `code/deployments.rs` | `activity.rs` | `commit_talk.rs` |
+| Actions | `actions.rs`, `run_graph.rs`, `workflow_check.rs`, `workflow_words.rs` | `actions.rs` | `actions/` | `actions.rs`, `artifacts.rs`, `caches.rs`, `starters.rs` | `actions.rs`, `actions_extras.rs`, `rerequest_check.rs` |
+| Releases | `code.rs` | `releases.rs`, `transfers.rs` | `releases/` | `releases.rs` | `releases.rs` |
+| Projects | `projects.rs` | `projects.rs`, `projects/` | `project/`, `thread/projects.rs` | `projects.rs`, `projects/` | `projects.rs`, `project_setup.rs`, `thread_projects.rs` |
+| Discussions | `discussions.rs` | `discussions.rs`, `discussions/change.rs` | `discussions/` | `discussions.rs` | `discussions.rs` |
+| Wikis | | `wiki/` | `wiki/` | `wiki.rs` | `wiki.rs`, `wiki_write.rs` |
+| Gists | `gists.rs` | `gists.rs` | `gists/` | `gists.rs` | `gists.rs` |
+| Insights | `insights.rs` | `insights.rs` | `insights/` | `insights.rs` | `insights.rs` |
+| Security | `security.rs` | `security.rs`, `advisories.rs` | `security/` | `security.rs` | `security.rs` |
+| Repository settings | `access.rs` | `repo_settings.rs`, `repo_fate.rs` | `repo_settings/` | `settings.rs` | `repo_settings.rs` |
+| Rulesets | | `rulesets.rs` | `repo_settings/ruleset.rs`, `repo_settings/older.rs`, `branch_rules.rs` | `rules.rs` | `repo_settings.rs` |
+| Secrets, environments | `automation.rs` | `automation.rs` | `repo_settings/secrets.rs`, `repo_settings/values.rs`, `repo_settings/environments.rs` | `automation.rs` | `automation_secrets.rs`, `automation_rules.rs` |
+| Webhooks, keys, runners | `hooks.rs` | `hooks.rs`, `permits.rs` | `repo_settings/webhooks.rs`, `repo_settings/keys.rs`, `repo_settings/runners.rs` | `hooks.rs` | `hooks.rs` |
+| Pages, autolinks | `site.rs` | `site.rs` | `repo_settings/pages.rs`, `repo_settings/autolinks.rs` | `site.rs` | |
+| Copilot | `agents.rs`, `automations.rs`, `spaces.rs` | `agents.rs`, `automations.rs`, `spaces.rs` | `agents/` | `agents.rs`, `automations.rs`, `spaces.rs` | `agents.rs`, `automations.rs`, `spaces.rs` |
+| Profiles, home | `profile.rs` | `profile.rs` | `profile.rs`, `profile/`, `home.rs` | `profile.rs` | |
+| New repositories, forks | `code.rs`, `models.rs` | `repos.rs` | `repos/` | `repos.rs` | `repos.rs` |
+| Writing text | | `completions.rs`, `replies.rs`, `tasks.rs`, `attachments.rs` | `editor.rs`, `editor/` | `completions.rs`, `rich.rs` | `completions.rs`, `replies.rs`, `tasks.rs`, `attachments.rs` |
+| The way through `gh` | | `gh.rs`, `live.rs` | `refused.rs`, `settings_page/gh.rs` | `walled.rs` | `gh.rs`, `live.rs` |
+
+GraphQL queries are `.graphql` files beside the module that asks, such as `crates/sync/src/pull.graphql`. Short ones are text in the Rust file.
+
+## Every crate
+
+### `app`
+
+The program. The package and the binary are called `oxel`.
+
+| File | What |
+|---|---|
+| `main.rs` | Startup, environment variables, where files go |
+| `workspace.rs` | The window: tabs, back and forward, which route opens which page |
+| `workspace/first.rs` | The first tab, which doesn't close |
+| `workspace/header.rs`, `menu.rs`, `tabs.rs`, `terminal.rs` | The bar, the side menu, the tabs, Copilot's program in the terminal |
+| `keys.rs` | Shortcuts and the menu bar |
+| `palette.rs` | Cmd-K |
+| `alerts.rs`, `run_alerts.rs` | Mac alerts for the inbox and for workflow runs |
+| `summon.rs` | The shortcut that works in every app |
+| `frame.rs` | Remembers where the window was |
+
+### `views`
+
+Shared by all pages:
+
+| File | What |
+|---|---|
+| `hub.rs` | Store, engine, settings and clones for every page. Opening pages, avatars |
+| `page.rs`, `route.rs`, `nav.rs` | What a page offers, places and addresses, the row of tabs |
+| `bits.rs` | `hstack`, `page_column`, `list_box`, `heading`, `label_chip`, `leads_to`, `icon_button` and more |
+| `pace.rs` | When a page looks for news |
+| `refused.rs` | Errors in words that help, and the way out through `gh` |
+| `leave.rs` | Links that open the browser |
+| `sign_in.rs` | The sign-in, and `SignInAgain` for a missing permission |
+| `content.rs`, `document.rs`, `embed.rs` | GitHub's HTML, a Markdown file as a page, formulas and diagrams |
+| `patch.rs` | The read-only list of diffs for commits and comparisons |
+| `picker.rs` | The popover with a filter, for labels, people, branches |
+| `editor.rs`, `editor/` | The Markdown field with its toolbar, completions, files, preview and slash commands |
+| `terms.rs`, `query.rs` | GitHub's search text, and the inbox's |
+| `branch_rules.rs` | "Why can't I push?" |
+| `terminal.rs`, `updates.rs` | Opens the user's terminal, looks for a newer Oxel |
+
+`state_box` for loading, empty and failed is in `code/mod.rs`, with `format_bytes`, `format_count` and `short_sha`.
+
+Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`, `gists`, `insights`, `local`, `profile`, `project`,
+`releases`, `repo_list`, `repo_settings`, `repos`, `security`, `settings_page`, `thread`, `wiki`. In the larger ones:
+
+- **`thread/`**: `mod.rs` holds the page, `model.rs` what it shows, `draw.rs` how. `top.rs` is the head, `side.rs` the sidebar,
+  `merge.rs` the merge box, `checks.rs` and `commits.rs` their tabs, `drafts.rs` unsent text, `pending.rs` the review being
+  written, `verdict.rs` finished reviews, `live.rs` news while the page is open.
+- **`thread/files/`**: `load.rs` reads the changes off the main thread, `draw.rs` draws them, `tree.rs` and `filter.rs` choose files,
+  `pick.rs` and `review.rs` write comments, `rich.rs` shows pictures and tables, `span.rs` picks commits, `news.rs` handles a push while
+  someone reads. The files ending in `checks.rs` are tests in a window, except `thread/checks.rs`.
+- **`code/`**: `folder.rs`, `file.rs` and `documents.rs` draw `CodePage`, `lines.rs` the lines, `kinds/` tables, notebooks, archives and pictures,
+  `outline.rs` and `uses.rs` symbols, `about.rs` and `title.rs` what is around the files, `clone_search.rs` and `mac_results.rs` the search on this Mac.
+- **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
+  `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts.
+- **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push.
+- **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
+
+### `sync`
+
+| File | What |
+|---|---|
+| `lib.rs` | `Engine`, `Config`, `Status`, sign-in and sign-out, the threads |
+| `pages.rs` | `Want`, `Priority`, `PageState`, fetching |
+| `action.rs` | `Action`, `Edit`, the outbox: applying, sending, failing |
+| `patch.rs` | `Pages`, for showing a change in saved and arriving answers |
+| `wants.rs` | Wants of issues, pull requests and searches |
+| `inbox.rs` | Polling notifications |
+| `images.rs`, `video.rs`, `drawings.rs` | Pictures, first frames of videos, formulas and diagrams |
+| `transfers.rs` | Files of releases and artifacts, up and down |
+| `attachments.rs` | Pictures and videos in what the user writes |
+| `gh.rs` | The way through the user's `gh`, and who allowed it |
+| `live.rs` | `gh event listen` |
+
+The rest is one file per area: see [Areas across crates](#areas-across-crates).
+
+### `github`
+
+| File | What |
+|---|---|
+| `http.rs` | `Client`, `Way`, `Direct`, `ApiError`, `Budget`, the `Accept` headers |
+| `auth.rs` | The device flow, `CLIENT_ID`, `SCOPES` |
+| `session.rs` | The one place that renews a token |
+| `vault.rs` | The Keychain, and `MemoryVault` for tests |
+| `scopes.rs` | Which permission covers which, and in words |
+| `bin/oxel-login.rs` | Signs in from the terminal |
+
+The rest are models, one file per area. `run_graph.rs`, `workflow_check.rs` and `workflow_words.rs` also read workflow files.
+
+### `store`
+
+`lib.rs` has `Store`, accounts, saved pages and settings. `inbox.rs` has threads and items, `outbox.rs` the waiting changes, `schema.rs` the tables.
+
+### `git`
+
+Methods of `Repo`, one file per subject. Most have no `//!` line, so:
+
+| File | What |
+|---|---|
+| `lib.rs`, `run.rs` | `Repo`, `GitError`, starting `git`, checking names, sorting errors |
+| `status.rs` | HEAD, changed files, a merge or rebase in progress |
+| `patch.rs` | Diffs. Staging, unstaging and discarding by file and by line |
+| `history.rs`, `graph.rs` | Log, trees, files at a commit, blame, committing. The lines of the graph |
+| `branches.rs`, `stash.rs` | Branches and tags, stashes |
+| `remote.rs` | Fetch, pull, push, checking out a pull request, reading GitHub addresses |
+| `rebase.rs` | Merge, rebase, cherry-pick, revert, conflicts, reset |
+| `undo.rs` | What can be undone, snapshots |
+| `clones.rs` | Cloning, worktrees, finding and watching clones |
+| `publish.rs` | A folder's first commit and push, copying from another server |
+| `protection.rs` | What GitHub says when it stops a push |
+| `search.rs` | `git grep` |
+| `wiki.rs` | A repository that is read and changed without files |
+
+### `render`
+
+Pure functions without GPUI: `html.rs` (GitHub's HTML to `Block` and `Inline`), `diff.rs` (diffs, changed words), `reshape.rs` (without whitespace, more
+lines around), `compare.rs` (two versions of a document or table), `paths.rs` (CODEOWNERS, `.gitattributes`), `preview.rs` (Markdown before GitHub's answer),
+`tasks.rs`, `math.rs`, `mermaid.rs`, `map.rs`, `stl.rs`, `swatch.rs`, `junit.rs`, `archive.rs`, and `files/` for CSV, notebooks, archives and bytes.
+
+### `ui`
+
+| File | What |
+|---|---|
+| `lib.rs` | Everything other crates may use, also what is passed on from gpui-kit |
+| `theme/mod.rs` | `Look`, `cx.palette()`, applying a theme |
+| `theme/accent.rs`, `mix.rs`, `schemes.rs` | The accent color, working out colors, themes that aren't GitHub's |
+| `theme/palettes.rs`, `icons.rs` | **Generated** by `tools/primer/generate.py`. Don't edit |
+| `button.rs`, `assets.rs` | Buttons in GitHub's sizes. `octicon`, `emblem`, `menu_item` |
+| `rich_text.rs`, `keep_selection.rs` | Text that can be selected, also across a list that scrolls |
+| `chart.rs`, `highlight.rs`, `symbols.rs`, `time.rs`, `video.rs`, `images.rs`, `completions.rs` | Charts, syntax colors, symbols of a file, dates, videos, the picture cache, completion menus |
+
+### `settings`
+
+`lib.rs` has `Settings`, the template of the file and `Settings::parse`. `file.rs` has `SettingsFile`, which watches and edits it.
+
+### `gh`
+
+`lib.rs` finds and starts `gh`, `process.rs` runs it with a time limit, `api.rs` is `gh api`, `event.rs` reads `gh event listen`.
+
+### `testkit`
+
+`lib.rs` is `FakeGitHub`, `wiki.rs` serves wikis over git's protocol, `demo/` is the invented content, `bin/demo.rs` starts it. See [testing.md](testing.md).
+
+## Saved keys
+
+What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
+
+| Key | What | Owner |
+|---|---|---|
+| `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |
+| `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
+| `extra_scopes:<account>` | Permissions beyond the usual ones | `crates/sync/src/lib.rs` |
+| `gh_owners:<account>` | Owners that are reached through `gh` | `crates/sync/src/gh.rs` |
+| `live_events:<account>` | Since when `gh event listen` doesn't work | `crates/sync/src/live.rs` |
+| `traffic:<account>` | A repository's traffic beyond GitHub's 14 days | `crates/sync/src/insights.rs` |
+| `pending_names:<repo>#<number>`, `pending_restarted:…` | The review being written | `crates/sync/src/reviews.rs` |
+| `link_outs` | How often something had to open in the browser | `crates/views/src/leave.rs` |
+| `watched-runs` | Workflow runs to give an alert for | `crates/views/src/actions/watched.rs` |
+
+Unsent text. A new kind that should show on the Drafts page has to be added to `PREFIXES` in `crates/views/src/drafts_page.rs`:
+
+| Key | What |
+|---|---|
+| `draft:<account>:<repo>#<number>` | A comment. With `:reply:…`, `:edit:…`, `:lines:…` a reply, an edit, a comment on lines |
+| `new-issue:<account>:<repo>`, `new-pull:<account>:<repo>:<head>` | The forms |
+| `discussion-comment:<account>:<repo>#<number>`, `new-discussion:<account>:<repo>:<category>` | Discussions |
+| `gist-draft:<account>:<id>`, `gist-comment:<account>:<id>` | Gists |
+| `commit-comment:<account>:<repo>@<sha>`, `wiki-draft:<account>:<repo>:<page>` | Commits, wikis |
+| `file-draft:<account>:<repo>:<branch>:<path>`, `review:<account>:<repo>#<number>`, `agent-draft:<account>` and others | Kept, but not on the Drafts page |
+
+## Shortcuts
+
+Those of the app are in `crates/app/src/keys.rs`. Each page binds its own in `bind_keys`, called from `bind_keys` in `crates/views/src/lib.rs`, and
+only while its key context is on screen: `InboxList`, `Thread`, `Search`, `Code`, `Actions`, `Project`, `Local` and so on. Users add and remove shortcuts in
+the `[keys]` part of `settings.toml`, which is applied last.

@@ -70,7 +70,8 @@ cargo test --workspace
 ```
 
 One rule shapes the code: pages never touch the network. They read from a local store, which a sync engine fills in the
-background. If you work on the interface, [docs/gpui-notes.md](docs/gpui-notes.md) will save you time.
+background. [docs/](docs/README.md) explains the architecture, where everything is, and how to add things. If you work on the
+interface, [docs/gpui-notes.md](docs/gpui-notes.md) will save you time.
 
 ## License
 
