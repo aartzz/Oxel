@@ -151,6 +151,7 @@ change must not happen hours later when the Mac is online again:
 | `repo_fate.rs` | Renaming, transferring, archiving and deleting a repository |
 
 `issue_fate.rs` (deleting or transferring an issue) has an entry in the outbox, but it's sent once and never repeated.
+`task_issue.rs` (a sub-issue from a task list item) writes the item's text down before it sends. After that it only looks whether the issue is there, so it may be tried again but never makes a second one.
 
 ## The store
 

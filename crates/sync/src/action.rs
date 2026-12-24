@@ -41,6 +41,7 @@ use crate::{
     security::{AlertChange, AlertKind},
     spaces::{self, SpaceChange},
     tasks::Tick,
+    task_issue,
     wants,
     wiki::WikiChange,
 };
@@ -379,6 +380,10 @@ pub enum Edit {
     Link(crate::issue_links::LinkChange),
     /// Deletes an issue or moves it. Goes through [`Engine::decide_issue`], and never out twice.
     Fate(IssueFate),
+    /// Makes a sub-issue of a task list item. Goes through [`Engine::convert_task`].
+    Task {
+        title: String,
+    },
 }
 
 /// Something with text and reactions.
@@ -660,7 +665,7 @@ impl Edit {
             }
             Self::Link(change) => change.apply(pages, repo, number)?,
             // Shows only once GitHub said yes.
-            Self::Fate(_) => {}
+            Self::Fate(_) | Self::Task { .. } => {}
             Self::Pin { pinned } => {
                 pages.patch(&issue, |doc| doc["pinned"] = json!(pinned))?;
             }
@@ -873,8 +878,8 @@ impl Edit {
                 json!({ "ref": format!("refs/heads/{name}"), "sha": sha }),
             ),
             Self::Link(change) => change.send(account, store, repo, number, client),
-            // `send_fate` does this.
-            Self::Fate(_) => Err(ApiError::NotFound),
+            // `send_fate` and `send_task` do these.
+            Self::Fate(_) | Self::Task { .. } => Err(ApiError::NotFound),
             Self::Pin { pinned } => {
                 let id = resolve_node_id(account, store, repo, number, client)?;
                 let input = json!({ "issueId": id });
@@ -927,7 +932,7 @@ impl Edit {
             Self::AgentMerge { .. } => vec![agents::agent_merge(repo, number)],
             Self::Type { .. } | Self::Pin { .. } => vec![issue, timeline],
             Self::Subscribe { .. } => vec![extra, issue, pull, wants::issue_extra(repo, number)],
-            Self::AddSubIssue { .. } | Self::RemoveSubIssue { .. } => {
+            Self::AddSubIssue { .. } | Self::RemoveSubIssue { .. } | Self::Task { .. } => {
                 vec![issue, editing::sub_issues(repo, number), timeline]
             }
             Self::UpdateBranch { .. } => vec![pull, extra, wants::commits(repo, number), timeline],
@@ -1280,7 +1285,8 @@ impl Action {
                     | Edit::Suggest(_)
                     | Edit::SuggestAll { .. }
                     | Edit::AskCopilot { .. }
-                    | Edit::Fate(_),
+                    | Edit::Fate(_)
+                    | Edit::Task { .. },
                 ..
             } | Self::Agent { .. }
                 | Self::CreateIssue { .. }
@@ -1457,6 +1463,11 @@ impl Inner {
                 let _ = self.store.fail(entry.account, entry.id, words);
                 continue;
             }
+            // It knows by itself whether it may still go out.
+            if entry.state == OutboxState::Sending && task_issue::of(&entry).is_some() {
+                let _ = self.store.set_outbox_state(entry.account, entry.id, OutboxState::Waiting);
+                continue;
+            }
             if entry.state == OutboxState::Sending && !self.arrived_before(&entry) {
                 let _ = self.store.fail(entry.account, entry.id, UNSURE);
             }
@@ -1506,6 +1517,9 @@ impl Inner {
         }
         if let Action::Edit { repo, number, edit: Edit::Fate(fate) } = &action {
             return self.send_fate(&client, entry, (repo, *number), fate);
+        }
+        if let Action::Edit { repo, number, edit: Edit::Task { title } } = &action {
+            return self.send_task(&client, entry, &action, ((repo, *number), title));
         }
         let wait = |pause| {
             if !action.repeatable() {
@@ -1579,7 +1593,7 @@ impl Inner {
     }
 
     /// A change is on GitHub.
-    fn landed(self: &Arc<Self>, client: &Client, entry: &OutboxEntry, action: &Action, created: Option<Created>) {
+    pub(crate) fn landed(self: &Arc<Self>, client: &Client, entry: &OutboxEntry, action: &Action, created: Option<Created>) {
         let (account, id) = (entry.account, entry.id);
         let files = !action.files().is_empty();
         if let Some(created) = created {

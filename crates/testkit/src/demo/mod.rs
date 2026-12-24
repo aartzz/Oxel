@@ -31,6 +31,7 @@ mod settings;
 mod site;
 mod spaces;
 mod starters;
+mod task_issue;
 mod walled;
 mod wiki;
 
@@ -603,6 +604,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(answer) = task_issue::handle(st, query, &vars, user) {
+        return Some(answer);
+    }
     if let Some(answer) = issue_links::handle(st, query, &vars) {
         return Some(answer);
     }

@@ -680,7 +680,8 @@ impl Client {
         });
         match error {
             Some(e @ ApiError::RateLimited { .. }) => Err(e),
-            error => Ok((answer["data"].take(), error)),
+            // Indexing would panic if the answer isn't an object.
+            error => Ok((answer.get_mut("data").map(serde_json::Value::take).unwrap_or_default(), error)),
         }
     }
 }
