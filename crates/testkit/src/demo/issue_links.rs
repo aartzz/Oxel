@@ -75,19 +75,11 @@ pub fn handle(st: &mut DemoState, query: &str, vars: &Value) -> Option<(u16, Val
         let num = vars["number"].as_u64().unwrap_or(0);
         return Some((200, issue_extra_reply(st, &format!("{owner}/{name}"), num)));
     }
-    if query.contains("updateSubscription") {
-        let id = input["subscribableId"].as_str().or_else(|| vars["subscribableId"].as_str()).unwrap_or_default();
-        let state = input["state"].as_str().or_else(|| vars["state"].as_str()).unwrap_or("SUBSCRIBED");
-        if !id.is_empty() {
-            st.issue_links.subscriptions.insert(id.to_string(), state.to_string());
-            for d in st.issues.values_mut() {
-                if let Some(ex) = &mut d.extra
-                    && ex.node_id == id
-                {
-                    ex.subscription = state.to_string();
-                }
-            }
-        }
+    // Pull requests and discussions keep theirs elsewhere.
+    let of_issue = |id: &str| st.issues.values().any(|d| d.pr.is_none() && d.issue["node_id"] == id);
+    if query.contains("updateSubscription") && input["subscribableId"].as_str().is_some_and(of_issue) {
+        let (id, state) = (input["subscribableId"].as_str()?, input["state"].as_str()?);
+        st.issue_links.subscriptions.insert(id.into(), state.into());
         return ok("updateSubscription");
     }
     if query.contains("addBlockedBy") {
