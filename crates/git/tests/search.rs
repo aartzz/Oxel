@@ -84,7 +84,7 @@ fn another_branch_is_searched_without_checking_it_out() {
     let found = look(&repo, Search { rev: Some("side".into()), ..text("side") });
     assert_eq!(found.len(), 1);
     assert_eq!((&*found[0].path, &*found[0].text), ("src/side.rs", "// rocket on the side"));
-    assert_eq!(found[0].hits, [17..21]);
+    assert_eq!((found[0].hits.len(), found[0].hits.first()), (1, Some(&(17..21))));
     assert!(repo.search(&Search { rev: Some("--output=x".into()), ..text("side") }).is_err());
 }
 
