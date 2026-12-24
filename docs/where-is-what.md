@@ -202,6 +202,7 @@ Shared by all pages:
 | `pace.rs` | When a page looks for news |
 | `refused.rs` | Errors in words that help, and the way out through `gh` |
 | `leave.rs` | Links that open the browser |
+| `autolink.rs` | A repository's own autolinks (TICKET-12) in comments, commit messages and descriptions. Not in files or code |
 | `sign_in.rs` | The sign-in, and `SignInAgain` for a missing permission |
 | `content.rs`, `document.rs`, `embed.rs` | GitHub's HTML, a Markdown file as a page, formulas and diagrams |
 | `patch.rs` | The read-only list of diffs for commits and comparisons |
