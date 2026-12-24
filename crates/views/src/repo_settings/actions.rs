@@ -36,7 +36,7 @@ const TOKEN: [(&str, &str); 2] = [("read", "Only read"), ("write", "Read and wri
 const OUTSIDERS: [(&str, &str); 3] = [
     ("all_external_contributors", "Everybody from outside"),
     ("first_time_contributors", "Who contributes here for the first time"),
-    ("first_time_contributors_new_to_github", "Who is also new to GitHub"),
+    ("first_time_contributors_new_to_github", "Who contributes for the first time and is new to GitHub"),
 ];
 
 /// The place in a list. What Oxel doesn't know counts as `unknown`.
@@ -46,6 +46,12 @@ fn place(list: &[(&str, &str)], value: &str, unknown: usize) -> usize {
 
 fn named(list: &[(&str, &'static str)], value: &str) -> String {
     list.iter().find(|(v, _)| *v == value).map_or_else(|| value.to_string(), |(_, name)| (*name).to_string())
+}
+
+/// To go on in the middle of a sentence.
+fn inside(words: &str) -> String {
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| first.to_lowercase().chain(chars).collect())
 }
 
 /// Which actions run, from few to many.
@@ -178,7 +184,7 @@ impl Setup {
                 let words = match (from, to) {
                     (Reach::Nothing, _) => format!("Workflows run again. {}", to.words()),
                     (_, Reach::Nothing) => "No workflow runs any more".into(),
-                    _ => format!("{}, instead of: {}", to.words(), from.words().to_lowercase()),
+                    _ => format!("{}, instead of: {}", to.words(), inside(from.words())),
                 };
                 all.push((words, to > from));
             }
@@ -225,8 +231,8 @@ impl Setup {
         {
             let words = format!(
                 "Has to wait for an approval: {}, instead of: {}",
-                named(&OUTSIDERS, &is.approval_policy).to_lowercase(),
-                named(&OUTSIDERS, &was.approval_policy).to_lowercase()
+                inside(&named(&OUTSIDERS, &is.approval_policy)),
+                inside(&named(&OUTSIDERS, &was.approval_policy))
             );
             let rank = |one: &ForkApproval| place(&OUTSIDERS, &one.approval_policy, 0);
             all.push((words, rank(is) > rank(was)));
