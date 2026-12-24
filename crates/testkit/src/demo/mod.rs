@@ -977,7 +977,11 @@ fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
     if asked["comments"].as_array().is_some_and(|all| all.iter().any(|c| c["line"].is_null())) {
         return Some((422, json!({"message": "Unprocessable Entity"})));
     }
-    let payload: Value = serde_json::from_str(body).ok()?;
+    submit(st, repo, num, user, &asked)
+}
+
+/// Makes a review with its comments, among them ones on files and answers to threads.
+fn submit(st: &mut DemoState, repo: &str, num: u64, user: &Value, payload: &Value) -> Option<(u16, Value)> {
     let event = payload["event"].as_str().unwrap_or("COMMENT");
     let text = payload["body"].as_str().unwrap_or("");
     let state = match event {
@@ -1009,24 +1013,37 @@ fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
 
     let mut new_comments = Vec::new();
     let mut new_threads = Vec::new();
+    let mut replies = Vec::new();
     if let Some(arr) = payload["comments"].as_array() {
         for c in arr {
             let cid = st.next_id();
             let cbody = c["body"].as_str().unwrap_or("");
-            let path = c["path"].as_str().unwrap_or("");
-            let line = c["line"].as_u64();
-            let side = c["side"].as_str().unwrap_or("RIGHT");
+            let root = c["in_reply_to_id"].as_u64();
+            let of_root = |d: &IssueData| d.review_comments.iter().find(|c| c["id"].as_u64() == root).cloned();
+            let at = root.and_then(|_| of_root(st.issues.get(&(repo.into(), num))?));
+            // An answer is about what its thread is about.
+            let place = at.as_ref().unwrap_or(c);
+            let path = place["path"].as_str().unwrap_or("");
+            let line = place["line"].as_u64();
+            let side = place["side"].as_str().unwrap_or("RIGHT");
+            let start = place["start_line"].as_u64();
+            let about = if c["whole"] == true { "file" } else { "line" };
             new_comments.push(json!({
                 "id": cid, "node_id": format!("PRRC_{cid}"),
-                "pull_request_review_id": review_id, "in_reply_to_id": null,
+                "pull_request_review_id": review_id, "in_reply_to_id": root, "start_line": start,
                 "user": user, "body": cbody, "body_html": to_html(cbody),
                 "path": path, "line": line, "original_line": line, "side": side,
                 "diff_hunk": "", "commit_id": head_sha, "original_commit_id": head_sha,
                 "created_at": now, "updated_at": now,
                 "html_url": format!("https://github.com/{repo}/pull/{num}#discussion_r{cid}"),
-                "author_association": "MEMBER", "reactions": data::empty_reactions(), "subject_type": "line",
+                "author_association": "MEMBER", "reactions": data::empty_reactions(), "subject_type": about,
             }));
-            new_threads.push(ThreadState { id: format!("PRRT_{cid}"), resolved: false, comment_ids: vec![cid] });
+            match root {
+                Some(root) => replies.push((root, cid)),
+                None => {
+                    new_threads.push(ThreadState { id: format!("PRRT_{cid}"), resolved: false, comment_ids: vec![cid] })
+                }
+            }
         }
     }
 
@@ -1045,6 +1062,11 @@ fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
         ex.latest_reviews.retain(|r| r["author"]["login"].as_str() != Some(login));
         ex.latest_reviews.push(json!({"state": gql_state, "author": {"login": login, "avatarUrl": ""}}));
         ex.threads.extend(new_threads);
+        for (root, id) in replies {
+            if let Some(thread) = ex.threads.iter_mut().find(|t| t.comment_ids.first() == Some(&root)) {
+                thread.comment_ids.push(id);
+            }
+        }
     }
     Some((200, review))
 }

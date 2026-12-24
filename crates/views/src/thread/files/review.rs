@@ -2,14 +2,17 @@
 
 use gpui_kit::{prelude::*, *};
 use serde::{Deserialize, Serialize};
-use sync::{Edit, LineComment, Verdict};
+use sync::{
+    Edit, LineComment, Verdict,
+    reviews::{PendingChange, PendingOn},
+};
 use ui::{ActiveLook, Button, ButtonVariants, Disableable, Textarea, TextareaState, color};
 
 use super::bar::BAR;
 use crate::{
     bits::{hstack, tag, vstack},
     hub,
-    thread::{Subject, ThreadPage, model::short},
+    thread::{Subject, Target, ThreadPage, Writing, model::short},
 };
 
 /// A comment on lines that waits for its review. It stays with the commit whose lines the user saw.
@@ -71,6 +74,13 @@ impl ThreadPage {
         cx.notify();
     }
 
+    /// Shows the form, if it doesn't show yet.
+    pub(in crate::thread) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.as_ref().is_some_and(|s| s.review.is_none()) {
+            self.toggle_review(window, cx);
+        }
+    }
+
     /// Whether the text field for the whole review has the focus.
     pub(in crate::thread) fn is_reviewing(&self, window: &Window, cx: &App) -> bool {
         let form = self.files.as_ref().and_then(|s| s.review.as_ref());
@@ -84,7 +94,8 @@ impl ThreadPage {
         let drafts = self.files.as_ref().map_or(&[][..], |s| &s.drafts);
         said || match form.verdict {
             Verdict::Approve => true,
-            Verdict::Comment => !drafts.is_empty(),
+            Verdict::Comment => !drafts.is_empty() || self.model.pending_count > 0,
+            Verdict::RequestChanges if self.model.reviewing => false,
             // Comments on older commits go out as reviews of their own.
             Verdict::RequestChanges => drafts.iter().any(|d| d.commit == head),
         }
@@ -101,11 +112,39 @@ impl ThreadPage {
         let Some(form) = state.review.take() else { return };
         let comments = std::mem::take(&mut state.drafts);
         let body = form.text.read(cx).value().trim().to_string();
-        for edit in sendings(form.verdict, body, &head, comments) {
+        let edits = match self.has_review(cx) {
+            true => self.submittings(form.verdict, body, &head, comments, cx),
+            false => sendings(form.verdict, body, &head, comments),
+        };
+        for edit in edits {
             self.act(edit, cx);
         }
         self.keep_review(cx);
         self.arrange(cx);
+    }
+
+    /// What submits the review on GitHub, with everything that only waited here.
+    fn submittings(
+        &mut self,
+        verdict: Verdict,
+        body: String,
+        head: &str,
+        drafts: Vec<Draft>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Edit> {
+        // A comment that is being changed goes out as it is typed now.
+        if matches!(&self.writing, Some(Writing { on: Target::Pending(_), .. })) {
+            self.save_pending(cx);
+        }
+        let (now, older): (Vec<_>, Vec<_>) = drafts.into_iter().partition(|d| d.commit == head);
+        let count = self.count_pending(cx) + now.len() as u64;
+        for Draft { commit, mut at } in now {
+            let body = std::mem::take(&mut at.body);
+            self.add_pending(PendingOn::Lines(at), commit, body, cx);
+        }
+        let submit = PendingChange::Submit { verdict, body, commit: head.into(), count };
+        // GitHub allows one review at a time, so comments on older commits follow it.
+        std::iter::once(Edit::Pending(submit)).chain(sendings(Verdict::Comment, String::new(), head, older)).collect()
     }
 
     pub(super) fn draft(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -147,7 +186,7 @@ impl ThreadPage {
     pub(super) fn review_form(&self, form: &ReviewForm, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let own = self.model.author().is_some_and(|a| a.id == self.subject.account);
-        let drafts = self.files.as_ref().map_or(0, |s| s.drafts.len());
+        let drafts = self.files.as_ref().map_or(0, |s| s.drafts.len()) + self.model.pending_count as usize;
         let choice = |verdict: Verdict, name: &'static str, text: &'static str| {
             // GitHub refuses reviews of your own work.
             let off = own && verdict != Verdict::Comment;

@@ -1,10 +1,13 @@
 //! Picking diff lines and turning them into line comments or suggestions.
 
 use gpui_kit::{prelude::*, *};
-use sync::{Edit, LineComment, Verdict};
+use sync::{Edit, LineComment, Verdict, reviews::PendingOn};
 
 use super::{FileRow, Lines, review::Draft};
-use crate::thread::{Target, ThreadPage, Writing};
+use crate::{
+    hub,
+    thread::{Target, ThreadPage, Writing},
+};
 
 impl ThreadPage {
     pub(super) fn pick_lines(&mut self, file: usize, row: usize, old_side: bool, cx: &mut Context<Self>) {
@@ -109,30 +112,50 @@ impl ThreadPage {
         let Some(Writing { on: on @ Target::Lines(lines), editor, .. }) = &self.writing else { return };
         let body = editor.read(cx).value(cx).trim().to_string();
         let (on, lines) = (*on, *lines);
+        if body.is_empty() {
+            return;
+        }
+        let (reviewing, local) = (self.has_review(cx), self.keeps_drafts_local(cx));
+        let commit = self.shown_commit();
+        // While a review is pending, GitHub refuses comments on code that aren't part of it.
+        let now = now && !reviewing;
         if lines.whole {
-            let Some(path) = self.path_of(lines).filter(|_| !body.is_empty()) else { return };
-            self.forget_writing(on, cx);
-            self.writing = None;
-            self.focus.clone().focus(window, cx);
-            self.act(Edit::FileComment { path, commit: self.shown_commit(), body }, cx);
+            let Some(path) = self.path_of(lines) else { return };
+            self.done_writing(on, window, cx);
+            if now || local && !reviewing {
+                self.act(Edit::FileComment { path, commit, body }, cx);
+            } else {
+                self.add_pending(PendingOn::File(path), commit, body, cx);
+            }
             self.arrange(cx);
             return;
         }
-        // Lines of an older commit can't wait for a review of the newest one.
-        let now = now || !self.is_at_head();
-        let Some(comment) = self.line_comment(lines, body).filter(|c| !c.body.is_empty()) else { return };
-        self.forget_writing(on, cx);
-        self.writing = None;
-        self.focus.clone().focus(window, cx);
-        let commit = self.shown_commit();
-        if now {
+        let Some(mut comment) = self.line_comment(lines, body) else { return };
+        let at_head = self.is_at_head();
+        self.done_writing(on, window, cx);
+        if now || !at_head && !reviewing {
             let review =
                 Edit::Review { verdict: Verdict::Comment, body: String::new(), commit, comments: vec![comment] };
             self.act(review, cx);
+        } else if at_head && !local {
+            let body = std::mem::take(&mut comment.body);
+            self.add_pending(PendingOn::Lines(comment), commit, body, cx);
         } else if let Some(state) = &mut self.files {
+            // Lines of an older commit go out after the review of the newest one.
             state.drafts.push(Draft { commit, at: comment });
             self.keep_review(cx);
         }
         self.arrange(cx);
+    }
+
+    fn done_writing(&mut self, on: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_writing(on, cx);
+        self.writing = None;
+        self.focus.clone().focus(window, cx);
+    }
+
+    /// Whether comments wait in Oxel alone, instead of in a review on GitHub.
+    pub(super) fn keeps_drafts_local(&self, cx: &App) -> bool {
+        hub(cx).read(cx).settings.reviews.keep_drafts_local
     }
 }

@@ -104,6 +104,7 @@ fn defaults_and_missing_file_not_created() {
     assert_eq!(s.density, Density::Comfortable);
     assert_eq!(s.inbox.group_by, GroupBy::Date);
     assert!(s.inbox.mark_read_on_open);
+    assert!(!s.reviews.keep_drafts_local);
     assert!(s.alerts.enabled);
     assert!(s.alerts.review_requests);
     assert!(s.alerts.mentions);
@@ -146,6 +147,7 @@ fn template_uncommented_is_valid() {
     assert_eq!(s.density, Density::Comfortable);
     assert_eq!(s.inbox.group_by, GroupBy::Date);
     assert!(s.inbox.mark_read_on_open);
+    assert!(!s.reviews.keep_drafts_local);
     assert!(s.alerts.enabled);
     assert!(s.updates.check);
     assert_eq!(s.keys.get("cmd-k").map(String::as_str), Some("oxel::TogglePalette"));
@@ -189,6 +191,9 @@ code_size = 50
 group_by = "author"
 mark_read_on_open = "nope"
 
+[reviews]
+keep_drafts_local = "nope"
+
 [alerts]
 enabled = false
 mentions = "yes"
@@ -224,6 +229,7 @@ then = { snooze = { hours = 4 } }
     assert_eq!(s.font.code_size, 24.0); // clamped
     assert_eq!(s.inbox.group_by, GroupBy::Date);
     assert!(s.inbox.mark_read_on_open);
+    assert!(!s.reviews.keep_drafts_local);
     assert!(!s.alerts.enabled);
     assert!(s.alerts.mentions);
     assert!(s.updates.check);
@@ -251,6 +257,8 @@ code-size = 2.5
 [inbox]
 group-by = "repository"
 mark-read-on-open = false
+[reviews]
+keep-drafts-local = true
 [alerts]
 review-requests = false
 failed-checks = false
@@ -262,6 +270,7 @@ failed-checks = false
     assert_eq!(s.font.code_size, 9.0);
     assert_eq!(s.inbox.group_by, GroupBy::Repository);
     assert!(!s.inbox.mark_read_on_open);
+    assert!(s.reviews.keep_drafts_local);
     assert!(!s.alerts.review_requests);
     assert!(!s.alerts.failed_checks);
 }
@@ -505,4 +514,26 @@ fn the_first_change_goes_below_the_explanations() {
     std::fs::write(&path, "# mine\n").unwrap();
     file.remove(&["density"]).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "# mine\n");
+}
+
+#[test]
+fn reviews_keep_drafts_local_is_parsed_validated_and_edited() {
+    let (s, probs) = Settings::parse("[reviews]\nkeep_drafts_local = true");
+    assert!(probs.is_empty(), "{probs:?}");
+    assert!(s.reviews.keep_drafts_local);
+
+    let (wrong, probs) = Settings::parse("[reviews]\nkeep_drafts_local = \"yes\"");
+    assert!(!wrong.reviews.keep_drafts_local);
+    assert_eq!(probs.len(), 1);
+    assert_eq!((probs[0].line, &*probs[0].message), (2, "reviews.keep_drafts_local must be true or false."));
+
+    let tmp = TempDir::new("reviews-drafts");
+    let path = tmp.path().join("settings.toml");
+    let file = SettingsFile::open(path.clone());
+    file.edit(&["reviews", "keep_drafts_local"], true).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let (reloaded, probs) = Settings::parse(&text);
+    assert!(probs.is_empty(), "{probs:?}");
+    assert!(reloaded.reviews.keep_drafts_local);
+    assert!(file.current().0.reviews.keep_drafts_local);
 }

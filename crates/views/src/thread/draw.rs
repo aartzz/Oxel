@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// Space left of the comments, for pictures.
-const GUTTER: f32 = 56.;
+pub(super) const GUTTER: f32 = 56.;
 /// Lines of code shown above a comment on them.
 const HUNK_LINES: usize = 6;
 
@@ -81,6 +81,7 @@ impl ThreadPage {
                 _ => unreachable!("rows point at posts"),
             },
             At::Reply(t, n) => &self.model.threads[t].posts[n],
+            At::Pending(i) => &self.model.pending[i].post,
         }
     }
 
@@ -88,16 +89,18 @@ impl ThreadPage {
     fn place(&self, at: At, width: f32) -> (f32, f32) {
         match at {
             At::Entry(_) => (GUTTER, width - GUTTER - 34.),
-            At::Reply(..) => (self.thread_left(), (width - self.thread_left() - 34.).min(self.thread_width())),
+            At::Reply(..) | At::Pending(_) => {
+                (self.thread_left(), (width - self.thread_left() - 34.).min(self.thread_width()))
+            }
         }
     }
 
     /// Threads are indented in the conversation, and almost at the edge in a diff.
-    fn thread_left(&self) -> f32 {
+    pub(super) fn thread_left(&self) -> f32 {
         if self.tab == Tab::Files { 16. } else { GUTTER + 40. }
     }
 
-    fn thread_width(&self) -> f32 {
+    pub(super) fn thread_width(&self) -> f32 {
         if self.tab == Tab::Files { 760. } else { PAGE }
     }
 
@@ -117,6 +120,7 @@ impl ThreadPage {
             Row::Hunk(t) => self.hunk(t, cx),
             Row::ThreadFoot(t) => self.thread_foot(t, cx),
             Row::SubIssues => self.sub_issues_box(cx),
+            Row::Review => self.review_box(cx),
             Row::Merge => {
                 let deployed = self.model.deployed.as_ref();
                 let deployed = deployed.and_then(|answer| {
@@ -157,6 +161,9 @@ impl ThreadPage {
     }
 
     pub(super) fn head(&self, at: At, cx: &mut Context<Self>) -> AnyElement {
+        if let At::Pending(i) = at {
+            return self.pending_head(i, cx);
+        }
         let p = cx.palette();
         let post = self.post(at);
         let account = self.subject.account;
@@ -310,12 +317,25 @@ impl ThreadPage {
         let mine = self.post(at).user.id == self.subject.account && matches!(at, At::Entry(_));
         div()
             .w_full()
-            .when(matches!(at, At::Reply(..)), |d| d.max_w(px(self.thread_width())))
+            .when(!matches!(at, At::Entry(_)), |d| d.max_w(px(self.thread_width())))
             .px(px(16.))
             .bg(color(p.bg_default))
             .border_l_1()
             .border_r_1()
-            .border_color(color(if mine { p.border_accent_muted } else { p.border_default }))
+            .border_color(color(match at {
+                _ if mine => p.border_accent_muted,
+                At::Pending(i) if self.is_apart(i) => p.border_attention_muted,
+                _ => p.border_default,
+            }))
+    }
+
+    /// Whether a post has a box of its own, with nothing below it.
+    fn ends_box(&self, at: At) -> bool {
+        match at {
+            At::Entry(_) => true,
+            At::Reply(..) => false,
+            At::Pending(i) => self.is_apart(i),
+        }
     }
 
     /// The text of a drawn block that lies strictly between two places, for copying.
@@ -410,7 +430,7 @@ impl ThreadPage {
         let (left, _) = self.place(at, width);
         let field = vstack(8.).py(px(12.)).child(writing.editor.clone()).child(self.writing_buttons("Save", cx));
         let boxed = self.body_box(at, cx).child(field);
-        let boxed = if matches!(at, At::Entry(_)) { boxed.border_b_1().rounded_b(px(6.)) } else { boxed };
+        let boxed = if self.ends_box(at) { boxed.border_b_1().rounded_b(px(6.)) } else { boxed };
         div().pl(px(left)).child(boxed).into_any_element()
     }
 
@@ -428,6 +448,18 @@ impl ThreadPage {
                     .label(send)
                     .on_click(cx.listener(|this, _, window, cx| this.finish_writing(true, window, cx))),
             )
+    }
+
+    fn reply_buttons(&self, root: u64, cx: &mut Context<Self>) -> Div {
+        if self.model.reviewing {
+            return self.writing_buttons("Add to review", cx);
+        }
+        let known = self.model.threads.iter().any(|t| t.root == root && t.id.is_some());
+        let start = Button::new("start-review")
+            .label("Start a review")
+            .on_click(cx.listener(move |this, _, window, cx| this.start_with_reply(root, window, cx)));
+        // Before the button that is there anyway, so that it stays in its place.
+        hstack(8.).justify_end().children(known.then_some(start)).child(self.writing_buttons("Reply", cx))
     }
 
     /// The button that commits a suggested change.
@@ -489,7 +521,7 @@ impl ThreadPage {
                 d.child(hstack(8.).pt(px(if entry { 6. } else { 0. })).pb(px(16.)).flex_wrap().children(reactions))
             })
             .children(waiting)
-            .map(|d| match entry {
+            .map(|d| match self.ends_box(at) {
                 true => d.min_h(px(7.)).border_b_1().rounded_b(px(6.)),
                 false => d,
             });
@@ -530,6 +562,7 @@ impl ThreadPage {
                 Some(entry),
                 cx,
             ))
+            .children(self.file_instead(entry, cx))
             .child(
                 Button::new(("retry", entry.id as u64))
                     .small()
@@ -737,12 +770,12 @@ impl ThreadPage {
         let p = cx.palette();
         let thread = &self.model.threads[index];
         let root = thread.root;
-        let shown = !thread.resolved || self.unfolded.contains(&root);
+        let shown = self.shows_posts(index);
         let place = match thread.line {
             Some(line) => format!("{}:{line}", thread.path),
             None => thread.path.clone(),
         };
-        let toggle = thread.resolved.then(|| {
+        let toggle = (thread.resolved && self.pending_replies(root).next().is_none()).then(|| {
             Button::new("toggle").ghost().small().label(if shown { "Hide resolved" } else { "Show resolved" }).on_click(
                 cx.listener(move |this, _, _, cx| {
                     if !this.unfolded.remove(&root) {
@@ -851,7 +884,7 @@ impl ThreadPage {
         });
         let body = match writing {
             Some(writing) => {
-                vstack(8.).child(writing.editor.clone()).child(self.writing_buttons("Reply", cx)).children(resolve)
+                vstack(8.).child(writing.editor.clone()).child(self.reply_buttons(root, cx)).children(resolve)
             }
             None => hstack(8.)
                 .child(
@@ -1168,6 +1201,7 @@ impl ThreadPage {
 
 impl Render for ThreadPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.house(window, cx);
         let news = self.news_below(cx);
         let p = cx.palette();
         let refused: Vec<_> = self

@@ -159,6 +159,26 @@ fn a_refused_comment_holds_back_the_review() {
 }
 
 #[test]
+fn a_comment_changed_before_it_was_refused_keeps_the_new_text() {
+    let world = World::new();
+    world.github.set_offline(true);
+    world.add("bad", 9999);
+    world.add("gone", 9999);
+    // One that is on its way can't be changed in its place, so this one waits after it.
+    world.change(PendingChange::Change { id: "local:bad".into(), body: "better".into() });
+    world.change(PendingChange::Remove { id: "local:gone".into() });
+    world.github.set_offline(false);
+    world.sent();
+    let left = world.store.outbox(None).unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].action.contains("better") && !left[0].error.as_ref().unwrap().contains("GitHub answered"));
+    // Changed once more, and then sent as it is now.
+    world.change(PendingChange::Change { id: "local:bad".into(), body: "best".into() });
+    let left = world.store.outbox(None).unwrap();
+    assert!(left.len() == 1 && left[0].action.contains("best") && left[0].state == OutboxState::Failed);
+}
+
+#[test]
 fn a_review_from_github_is_known_and_never_submitted_unseen() {
     let world = World::new();
     world.add("1", 3);

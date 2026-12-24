@@ -9,6 +9,8 @@ mod filter;
 mod load;
 mod news;
 mod notes;
+#[cfg(test)]
+mod pending_checks;
 mod pick;
 #[cfg(test)]
 mod push_checks;
@@ -149,6 +151,52 @@ enum FileRow {
     Cut,
 }
 
+/// Where the row at the top of the window goes when the rows of `replaced` change, or the next one that stays. With
+/// comments that come or go above and below, the list itself would jump to the first of them. `now` is what a row
+/// is called among the new ones.
+fn still_at(
+    old: &[FileRow],
+    new: &[FileRow],
+    replaced: Range<usize>,
+    top: usize,
+    now: impl Fn(&FileRow) -> Option<FileRow>,
+) -> Option<(usize, bool)> {
+    if !replaced.contains(&top) {
+        return None;
+    }
+    let after = old.iter().enumerate().skip(top).take(200);
+    after.into_iter().find_map(|(i, row)| {
+        let row = now(row)?;
+        Some((new.iter().position(|r| *r == row)?, i == top))
+    })
+}
+
+/// A row after the threads were counted anew. Pending comments have no lasting place, so they have none here.
+fn recount(row: &FileRow, thread: impl Fn(usize) -> Option<usize>) -> Option<FileRow> {
+    let at = |at: &At| match at {
+        At::Reply(t, n) => Some(At::Reply(thread(*t)?, *n)),
+        _ => None,
+    };
+    let row = match row {
+        FileRow::Thread(row) => row,
+        FileRow::Draft(_) | FileRow::Write => return None,
+        row => return Some(*row),
+    };
+    Some(FileRow::Thread(match row {
+        Row::Head(a) => Row::Head(at(a)?),
+        Row::Block(a, n) => Row::Block(at(a)?, *n),
+        Row::Editor(a) => Row::Editor(at(a)?),
+        Row::Foot(a) => Row::Foot(at(a)?),
+        Row::ThreadHead(t) => Row::ThreadHead(thread(*t)?),
+        Row::Hunk(t) => Row::Hunk(thread(*t)?),
+        Row::ThreadFoot(t) => Row::ThreadFoot(thread(*t)?),
+        _ => return None,
+    }))
+}
+
+/// What people wrote about a file: threads, drafts, and pending comments.
+type OnFile = (Vec<usize>, Vec<usize>, Vec<usize>);
+
 /// Lines being commented on: rows of one file, on one side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Lines {
@@ -164,6 +212,8 @@ pub(super) struct Files {
     files: Vec<File>,
     loaded: bool,
     rows: Vec<FileRow>,
+    /// The first comments of the threads that `rows` counts.
+    roots: Vec<u64>,
     list: ListState,
     tree: Rc<Vec<Branch>>,
     split: bool,
@@ -233,6 +283,7 @@ impl Files {
             files: vec![],
             loaded: false,
             rows: vec![],
+            roots: vec![],
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             tree: Rc::default(),
             split: false,
@@ -373,13 +424,30 @@ impl ThreadPage {
                 (t.root, place)
             })
             .collect();
-        let mut on_file: HashMap<&str, (Vec<usize>, Vec<usize>)> = HashMap::new();
+        let mut on_file: HashMap<&str, OnFile> = HashMap::new();
         for (t, thread) in self.model.threads.iter().enumerate() {
             on_file.entry(&thread.path).or_default().0.push(t);
         }
         for (d, draft) in state.drafts.iter().enumerate().filter(|(_, draft)| with_drafts(draft)) {
             on_file.entry(&draft.at.path).or_default().1.push(d);
         }
+        // Replies stand in their threads.
+        for (i, pending) in self.model.pending.iter().enumerate().filter(|(i, _)| self.is_apart(*i)) {
+            if end == head || pending.commit == end {
+                on_file.entry(&pending.path).or_default().2.push(i);
+            }
+        }
+        let place_of = |i: usize| {
+            let pending = &self.model.pending[i];
+            let line = match pending.commit == end {
+                true => pending.first_line,
+                // GitHub tells the line in the newest commit.
+                false => pending.line.filter(|_| end == self.model.sha()),
+            };
+            // The old side is another commit when only some of them show.
+            line.filter(|_| !pending.old_side || all).map(|line| (pending.old_side, line))
+        };
+        let pending_rows = |i: usize| self.pending_rows(i).into_iter().map(FileRow::Thread);
         let mut comments = vec![0; state.files.len()];
         let mut rows = if state.files.is_empty() { vec![] } else { vec![FileRow::Top] };
         let order = state.order.as_deref().unwrap_or_default();
@@ -388,15 +456,18 @@ impl ThreadPage {
         }
         for (f, file) in state.files.iter().enumerate() {
             let path = &file.info.filename;
-            let (threads, drafts) = on_file.remove(path.as_str()).unwrap_or_default();
+            let (threads, drafts, pending) = on_file.remove(path.as_str()).unwrap_or_default();
             // A thread that has no place in these commits belongs to others, except where all of them show.
             let threads: Vec<_> = threads
                 .into_iter()
                 .map(|t| (t, places[&self.model.threads[t].root]))
                 .filter(|(_, place)| all || place.is_some())
                 .collect();
-            let posts = |t: usize| self.model.threads[t].posts.len();
-            comments[f] = threads.iter().map(|(t, _)| posts(*t)).sum::<usize>() + drafts.len();
+            let posts = |t: usize| {
+                let thread = &self.model.threads[t];
+                thread.posts.len() + self.pending_replies(thread.root).count()
+            };
+            comments[f] = threads.iter().map(|(t, _)| posts(*t)).sum::<usize>() + drafts.len() + pending.len();
             // Both lists go in the same order.
             if order.binary_search(&f).is_err() {
                 continue;
@@ -409,11 +480,16 @@ impl ThreadPage {
                 rows.push(FileRow::End(f));
                 continue;
             }
+            let (whole, mut pending_left): (Vec<_>, Vec<_>) =
+                pending.into_iter().partition(|&i| self.model.pending[i].whole);
+            rows.extend(whole.into_iter().flat_map(pending_rows));
             if !file.packages.is_empty() {
                 rows.push(FileRow::Packages(f));
             }
             if file.dull.is_some() && !file.diff.rows.is_empty() && !state.opened.contains(path) {
-                rows.extend([FileRow::Closed(f), FileRow::End(f)]);
+                rows.push(FileRow::Closed(f));
+                rows.extend(pending_left.into_iter().flat_map(pending_rows));
+                rows.push(FileRow::End(f));
                 continue;
             }
             let rich = state.is_rich(f);
@@ -457,6 +533,13 @@ impl ThreadPage {
                     }
                     !found
                 });
+                pending_left.retain(|&i| {
+                    let found = place_of(i).is_some_and(|(old_side, line)| here(old_side, line));
+                    if found {
+                        rows.extend(pending_rows(i));
+                    }
+                    !found
+                });
             };
             if rich {
                 // Comments are about lines, which don't show. They follow below.
@@ -483,16 +566,23 @@ impl ThreadPage {
             for (t, _) in left_over {
                 rows.extend(self.thread_rows(t, true).into_iter().map(FileRow::Thread));
             }
+            rows.extend(pending_left.into_iter().flat_map(pending_rows));
             rows.extend(drafts_left.into_iter().map(FileRow::Draft));
             rows.push(FileRow::End(f));
         }
         // Their files don't change any more.
-        let mut homeless: Vec<usize> = on_file.into_values().flat_map(|(_, drafts)| drafts).collect();
+        let (mut homeless, mut pending_left) = (vec![], vec![]);
+        for (_, drafts, pending) in on_file.into_values() {
+            homeless.extend(drafts);
+            pending_left.extend(pending);
+        }
         homeless.sort_unstable();
-        if state.loaded && !homeless.is_empty() {
+        pending_left.sort_unstable();
+        if state.loaded && !(homeless.is_empty() && pending_left.is_empty()) {
             if rows.is_empty() {
                 rows.push(FileRow::Top);
             }
+            rows.extend(pending_left.into_iter().flat_map(pending_rows));
             rows.extend(homeless.into_iter().map(FileRow::Draft));
         }
         if all && state.files.len() >= MOST_FILES {
@@ -502,7 +592,17 @@ impl ThreadPage {
         let same = state.rows.iter().zip(&rows).take_while(|(a, b)| a == b).count();
         let max = state.rows.len().min(rows.len()) - same;
         let tail = state.rows.iter().rev().zip(rows.iter().rev()).take(max).take_while(|(a, b)| a == b).count();
+        let top = state.list.logical_scroll_top();
+        let roots: Vec<u64> = self.model.threads.iter().map(|t| t.root).collect();
+        let before = std::mem::replace(&mut state.roots, roots);
+        let thread = |t: usize| state.roots.iter().position(|root| before.get(t) == Some(root));
+        let changed = same..state.rows.len() - tail;
+        let kept = still_at(&state.rows, &rows, changed, top.item_ix, |row| recount(row, thread));
         state.list.splice(same..state.rows.len() - tail, rows.len() - tail - same);
+        if let Some((item_ix, exact)) = kept {
+            let offset_in_item = if exact { top.offset_in_item } else { px(0.) };
+            state.list.scroll_to(ListOffset { item_ix, offset_in_item });
+        }
         state.list.remeasure();
         (state.rows, state.comments, state.places) = (rows, comments, places);
         cx.notify();
@@ -572,7 +672,10 @@ impl ThreadPage {
     /// Goes to the next conversation, or the one before.
     pub(super) fn step_conversation(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(state) = self.files.as_ref().filter(|_| self.tab == super::Tab::Files) else { return };
-        let is_one = |r: &FileRow| matches!(r, FileRow::Thread(Row::ThreadHead(_)) | FileRow::Draft(_));
+        let is_one = |r: &FileRow| match r {
+            FileRow::Thread(Row::Head(At::Pending(i))) => self.is_apart(*i),
+            r => matches!(r, FileRow::Thread(Row::ThreadHead(_)) | FileRow::Draft(_)),
+        };
         let mut found = (0..state.rows.len()).filter(|&row| is_one(&state.rows[row]));
         let visited = state.visited.and_then(|v| state.rows.iter().position(|r| *r == v));
         let at = visited.unwrap_or(state.list.logical_scroll_top().item_ix);
@@ -704,13 +807,14 @@ impl ThreadPage {
     pub(super) fn thread_rows(&self, t: usize, with_code: bool) -> Vec<Row> {
         let thread = &self.model.threads[t];
         let mut rows = vec![Row::ThreadHead(t)];
-        if thread.resolved && !self.unfolded.contains(&thread.root) {
+        if !self.shows_posts(t) {
             return rows;
         }
         rows.extend(with_code.then_some(Row::Hunk(t)));
         for (n, post) in thread.posts.iter().enumerate() {
             rows.extend(self.post_rows(At::Reply(t, n), post));
         }
+        rows.extend(self.pending_replies(thread.root).flat_map(|i| self.pending_rows(i)));
         rows.push(Row::ThreadFoot(t));
         rows
     }

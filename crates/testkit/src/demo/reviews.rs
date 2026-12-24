@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{DemoState, post_review, to_html};
+use super::{DemoState, post_review, submit, to_html};
 
 /// The pull request's number and repository by its node id, or by a review of it.
 fn place(st: &DemoState, input: &Value) -> Option<(String, u64)> {
@@ -51,12 +51,14 @@ pub(super) fn handle(st: &mut DemoState, query: &str, vars: &Value, user: &Value
         let review = st.pending.remove(&at)?;
         if query.contains("submitPull") {
             let comment = |c: &Value| {
-                let line = if c["line"].is_null() { &json!(1) } else { &c["line"] };
-                json!({ "path": c["path"], "line": line, "side": c["side"], "body": c["body"] })
+                json!({
+                    "path": c["path"], "line": c["line"], "side": c["side"], "body": c["body"], "start_line": c["startLine"],
+                    "in_reply_to_id": c["replyTo"]["databaseId"], "whole": c["subjectType"] == "FILE",
+                })
             };
             let comments: Vec<Value> = review["comments"]["nodes"].as_array()?.iter().map(comment).collect();
             let body = json!({ "event": input["event"], "body": input["body"], "comments": comments });
-            post_review(st, &at.0, at.1, user, &body.to_string())?;
+            submit(st, &at.0, at.1, user, &body);
         }
         return done("clientMutationId", Value::Null);
     }

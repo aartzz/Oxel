@@ -8,6 +8,7 @@ mod files;
 mod live;
 mod merge;
 mod model;
+mod pending;
 mod projects;
 pub(crate) mod side;
 mod top;
@@ -89,6 +90,8 @@ const FRESH: u64 = 15;
 enum At {
     Entry(usize),
     Reply(usize, usize),
+    /// A comment of the review being written.
+    Pending(usize),
 }
 
 /// Set in a place in the reading order, except on the left of two columns. That way a
@@ -114,6 +117,8 @@ enum Row {
     Hunk(usize),
     ThreadFoot(usize),
     SubIssues,
+    /// The review being written, to finish or cancel.
+    Review,
     Merge,
     Composer,
 }
@@ -137,6 +142,8 @@ enum Target {
     /// A thread, by its first comment.
     Reply(u64),
     Edit(Remark),
+    /// A comment of the review being written, by its post's key.
+    Pending(u64),
     /// Lines of the diff.
     Lines(Lines),
 }
@@ -177,6 +184,8 @@ pub struct ThreadPage {
     checks_shown: bool,
     composer: Entity<MarkdownEditor>,
     writing: Option<Writing>,
+    /// What was typed about a comment that is gone, until it goes into the comment field.
+    homeless: Option<String>,
     new_title: Option<Entity<InputState>>,
     merge_form: Option<MergeForm>,
     /// Chosen in the menu next to the merge button.
@@ -285,6 +294,7 @@ impl ThreadPage {
             checks_shown: false,
             composer,
             writing: None,
+            homeless: None,
             new_title: None,
             merge_form: None,
             merge_method: None,
@@ -424,6 +434,7 @@ impl ThreadPage {
             return;
         }
         let old = std::mem::replace(&mut self.model, Arc::new(model));
+        self.follow_pending(&old, cx);
         self.note_news(&old, cx);
         self.listen(cx);
         self.ask_reactions(None, cx);
@@ -487,6 +498,10 @@ impl ThreadPage {
             }
         }
         if !rows.is_empty() {
+            for i in (0..self.model.pending.len()).filter(|&i| self.is_apart(i)) {
+                rows.extend(self.pending_rows(i));
+            }
+            rows.extend(self.model.reviewing.then_some(Row::Review));
             if self.subject.is_pull && self.model.pull.is_some() {
                 rows.push(Row::Merge);
             }
@@ -508,7 +523,12 @@ impl ThreadPage {
     }
 
     fn post_rows(&self, at: At, post: &Post) -> Vec<Row> {
-        if matches!(&self.writing, Some(Writing { on: Target::Edit(on), .. }) if post.on == Some(*on)) {
+        let written = match self.writing.as_ref().map(|w| w.on) {
+            Some(Target::Edit(on)) => post.on == Some(on),
+            Some(Target::Pending(key)) => post.key == key,
+            _ => false,
+        };
+        if written {
             return vec![Row::Head(at), Row::Editor(at)];
         }
         let blocks = (0..post.blocks.len()).map(|b| Row::Block(at, b));
@@ -603,7 +623,7 @@ impl ThreadPage {
     fn write(&mut self, on: Target, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let hint = match on {
             Target::Reply(_) => "Reply",
-            Target::Edit(_) => "Edit comment",
+            Target::Edit(_) | Target::Pending(_) => "Edit comment",
             Target::Lines(lines) if lines.whole => "Comment on this file",
             Target::Lines(_) => "Comment on this code",
         };
@@ -626,7 +646,9 @@ impl ThreadPage {
             match on {
                 Target::Edit(Remark::Description) => ed.take_files(window, cx),
                 Target::Edit(_) => ed.refuse_files("to a comment that is already there", page),
-                Target::Reply(_) | Target::Lines(_) => ed.refuse_files("to comments on code", page),
+                Target::Reply(_) | Target::Lines(_) | Target::Pending(_) => {
+                    ed.refuse_files("to comments on code", page)
+                }
             }
             ed.set_people(people);
             ed.set_about(author, number);
@@ -661,7 +683,7 @@ impl ThreadPage {
         let page = format!("https://github.com/{repo}/{}/{number}", if *is_pull { "pull" } else { "issues" });
         match on {
             Target::Edit(_) => post.map(|post| post.url.clone()).filter(|url| !url.is_empty()).unwrap_or(page),
-            Target::Reply(_) | Target::Lines(_) => page + "/files",
+            Target::Reply(_) | Target::Lines(_) | Target::Pending(_) => page + "/files",
         }
     }
 
@@ -672,19 +694,21 @@ impl ThreadPage {
         }
         // Cancel gives up an edit, but keeps a reply for later.
         match self.writing.as_ref().map(|w| w.on) {
-            Some(on @ Target::Edit(_)) => self.forget_writing(on, cx),
+            Some(on @ (Target::Edit(_) | Target::Pending(_))) => self.forget_writing(on, cx),
             Some(on) if send => self.forget_writing(on, cx),
             _ => self.keep_writing(cx),
         }
         let Some(writing) = self.writing.take() else { return };
         let body = writing.editor.read(cx).value(cx).trim().to_string();
         if send && !body.is_empty() {
-            let edit = match writing.on {
-                Target::Reply(to) => Edit::Reply { to, body },
-                Target::Edit(on) => Edit::ChangeComment { on, body },
+            match writing.on {
+                // While a review is being written, GitHub takes comments on code only as part of it.
+                Target::Reply(to) if self.has_review(cx) => self.reply_in_review(to, body, cx),
+                Target::Reply(to) => self.act(Edit::Reply { to, body }, cx),
+                Target::Edit(on) => self.act(Edit::ChangeComment { on, body }, cx),
+                Target::Pending(key) => self.change_pending(key, body, cx),
                 Target::Lines(_) => return,
-            };
-            self.act(edit, cx);
+            }
         }
         self.focus.clone().focus(window, cx);
         self.arrange(cx);

@@ -118,6 +118,7 @@ impl ThreadPage {
                     _ => continue,
                 },
                 At::Reply(thread, n) => &self.model.threads[*thread].posts[*n],
+                At::Pending(_) => continue,
             };
             if !self.live.news.contains(&post.key) || index < top.item_ix {
                 continue;

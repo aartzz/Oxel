@@ -18,7 +18,7 @@ impl ThreadPage {
         let state = self.files.as_ref().expect("drawing files");
         let total = state.files.len();
         let viewed = state.viewed;
-        let drafts = state.drafts.len();
+        let drafts = state.drafts.len() + self.model.pending_count as usize;
         hstack(12.)
             .absolute()
             .top(self.covered())
