@@ -212,10 +212,18 @@ impl FakeGitHub {
 impl Drop for FakeGitHub {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        // Wakes the thread that waits for the next connection.
-        let _ = TcpStream::connect(self.address);
-        if let Some(thread) = self.accepting.take() {
-            let _ = thread.join();
+        let Some(thread) = self.accepting.take() else { return };
+        // Only a connection wakes the thread that waits for the next one, and the first may not get
+        // through. A thread that never wakes is left behind: waiting for it would hang the test.
+        for _ in 0..20 {
+            let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(250));
+            for _ in 0..50 {
+                if thread.is_finished() {
+                    let _ = thread.join();
+                    return;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }
@@ -223,10 +231,12 @@ impl Drop for FakeGitHub {
 /// Every connection gets a thread and carries one request. A pool or a connection that stays
 /// open could keep a request waiting, and tests start many at once.
 fn accept(listener: TcpListener, state: Arc<Mutex<State>>, offline: Arc<AtomicBool>, shutdown: Arc<AtomicBool>) {
-    for stream in listener.incoming().flatten() {
+    for stream in listener.incoming() {
+        // A connection that broke off wakes this too, so look before anything else.
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
+        let Ok(stream) = stream else { continue };
         if !offline.load(Ordering::SeqCst) {
             let state = Arc::clone(&state);
             thread::spawn(move || serve(stream, &state));
