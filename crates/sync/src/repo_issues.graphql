@@ -11,6 +11,7 @@ query RepoIssues($owner: String!, $name: String!, $text: String!, $open: String!
         labels(first: 20) { nodes { name color } }
         assignees(first: 5) { nodes { login avatarUrl } }
         milestone { number title }
+        issueDependenciesSummary { blockedBy }
         comments { totalCount }
         closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
           totalCount

@@ -660,6 +660,10 @@ impl RepoList {
             let text = format!("{done} of {all} tasks");
             parts.push(hstack(4.).child(octicon(icon, p.fg_muted).size(px(14.))).child(text).into_any_element());
         }
+        if item.is_blocked() {
+            let icon = octicon(Octicon::Blocked, p.fg_danger).size(px(14.));
+            parts.push(hstack(4.).text_color(color(p.fg_danger)).child(icon).child("Blocked").into_any_element());
+        }
         if let Some(milestone) = &item.milestone {
             let title = milestone.title.clone();
             let text = link("milestone", title.clone(), format!("Filter by milestone {title}"));

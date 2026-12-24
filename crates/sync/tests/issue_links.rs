@@ -10,12 +10,14 @@ use std::{
 use github::{
     auth::{Tokens, now},
     graph::{IssueExtra, IssueExtraAnswer, LinkedIssue, LinkedPull, RepoName},
+    issue_fields::{IssueFieldsAnswer, STATUS},
     models::{Issue, User},
+    projects::InProject,
     vault::{MemoryVault, Vault},
 };
 use serde_json::{Value, json};
 use store::{OutboxState, Store};
-use sync::{Action, Config, Edit, Engine, Priority, issue_links::LinkChange, wants};
+use sync::{Action, Config, Edit, Engine, Priority, issue_links::LinkChange, projects::NewValue, wants};
 use testkit::FakeGitHub;
 
 const REPO: &str = "acme/rocket";
@@ -594,4 +596,110 @@ fn a_parent_shows_at_once_is_sent_to_the_parent_and_goes_when_refused() {
     world.act(change(true));
     until("refused", || world.store.outbox(None).unwrap().iter().any(|e| e.state == OutboxState::Failed));
     until("taken back", || parent().is_none());
+}
+
+#[test]
+fn fields_and_status_show_at_once_are_sent_once_and_go_back_when_refused() {
+    let world = World::new();
+    let want = wants::issue_fields(REPO, NUMBER);
+    world.load(&want);
+    let read = || {
+        let answer: IssueFieldsAnswer = world.store.page_as(1, &want.key()).unwrap().unwrap();
+        answer.read("issue").unwrap().values
+    };
+    let field = |id: &str, value| LinkChange::Field { id: id.into(), value };
+    let choices = ["IFO_engine".to_string(), "IFO_avionics".into()];
+    let steps = [
+        (field("IF_priority", Some(NewValue::Choice("IFO_low".into()))), "singleSelectOptionId", json!("IFO_low")),
+        (field("IF_effort", Some(NewValue::Number("2.5".into()))), "numberValue", json!(2.5)),
+        (field("IF_target", Some(NewValue::Date("2027-01-31".into()))), "dateValue", json!("2027-01-31")),
+        (field("IF_customer", Some(NewValue::Text("Mars".into()))), "textValue", json!("Mars")),
+        (field("IF_parts", Some(NewValue::Choices(choices.to_vec()))), "multiSelectOptionIds", json!(choices)),
+        (field("IF_effort", None), "delete", json!(true)),
+        (LinkChange::Status { id: "PS_review".into() }, "", Value::Null),
+    ];
+    for (change, name, value) in steps {
+        let before = read();
+        world.github.refuse_next_change("Not allowed");
+        let held = world.github.hold();
+        world.act(Edit::Link(change.clone()));
+        let shown = read();
+        assert_ne!(shown, before, "{change:?}");
+        drop(held);
+        until("refused", || world.store.outbox(None).unwrap().iter().any(|e| e.state == OutboxState::Failed));
+        until("taken back", || read() == before);
+        let failed = world.store.outbox(None).unwrap().remove(0);
+        world.engine.discard(&failed).unwrap();
+
+        world.github.clear_requests();
+        world.act(Edit::Link(change.clone()));
+        until("sent", || world.store.outbox(None).unwrap().is_empty());
+        let sent = world.mutations();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        match &change {
+            LinkChange::Field { id, .. } => {
+                assert_eq!(sent[0].1["issueFields"], json!([{ "fieldId": id, name: value }]))
+            }
+            _ => assert_eq!(sent[0].1, json!({ "issueId": ISSUE_38_ID, "statusId": "PS_review" })),
+        }
+        until("asked again", || {
+            world.github.requests().iter().any(|r| r.body.contains("query IssueFields"))
+                && !world.engine.page_state(1, &want.key()).loading
+        });
+        let same = |fields: &InProject| {
+            let ids = ["IF_priority", "IF_effort", "IF_target", "IF_customer", "IF_parts", STATUS];
+            ids.map(|id| fields.value(id))
+        };
+        assert_eq!(same(&read()), same(&shown), "{change:?}: GitHub says the same");
+    }
+}
+
+#[test]
+fn sub_issues_change_places_at_once_and_go_back_when_refused() {
+    let world = World::new();
+    let want = sync::editing::sub_issues(REPO, NUMBER);
+    world.load(&want);
+    world.load(&wants::issue(REPO, NUMBER));
+    let order = || -> Vec<u64> {
+        let list: Vec<Issue> = world.store.list(1, &want.key()).unwrap().unwrap();
+        list.iter().map(|issue| issue.number).collect()
+    };
+    for number in [9, 10] {
+        let issue = wants::issue("acme/website", number);
+        world.load(&issue);
+        let id = world.store.page_as::<Issue>(1, &issue.key()).unwrap().unwrap().id;
+        world.act(Edit::AddSubIssue { id });
+        until("added", || world.store.outbox(None).unwrap().is_empty() && order().last() == Some(&number));
+    }
+    assert_eq!(order(), [39, 9, 10]);
+    let (first, second, third) = ("I_acme_rocket_39", "I_acme_website_9", "I_acme_website_10");
+    let steps = [
+        (first, third, true, [9, 10, 39], "afterId"),
+        (first, second, false, [39, 9, 10], "beforeId"),
+        (third, second, false, [39, 10, 9], "beforeId"),
+    ];
+    for (child, next_to, after, expected, place) in steps {
+        let change = Edit::Link(LinkChange::Order { child: child.into(), next_to: next_to.into(), after });
+        let before = order();
+        world.github.refuse_next_change("Not allowed");
+        let held = world.github.hold();
+        world.act(change.clone());
+        assert_eq!(order(), expected);
+        drop(held);
+        until("refused", || world.store.outbox(None).unwrap().iter().any(|e| e.state == OutboxState::Failed));
+        until("taken back", || order() == before);
+        let failed = world.store.outbox(None).unwrap().remove(0);
+        world.engine.discard(&failed).unwrap();
+
+        world.github.clear_requests();
+        world.act(change);
+        until("sent", || world.store.outbox(None).unwrap().is_empty());
+        let sent: Vec<_> = world.mutations().into_iter().map(|(_, input)| input).collect();
+        assert_eq!(sent, [json!({ "issueId": ISSUE_38_ID, "subIssueId": child, place: next_to })]);
+        until("asked again", || {
+            world.github.requests().iter().any(|r| r.method == "GET" && r.path.contains("/sub_issues"))
+                && !world.engine.page_state(1, &want.key()).loading
+        });
+        assert_eq!(order(), expected);
+    }
 }

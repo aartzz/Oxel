@@ -958,6 +958,7 @@ impl ThreadPage {
             .child(section("Assignees", Some(PickerKind::Assignees), "No one assigned", assignees, cx))
             .child(section("Labels", Some(PickerKind::Labels), "None yet", labels, cx))
             .when(show_type, |d| d.child(section("Type", Some(PickerKind::Type), "No type", issue_type_rows, cx)))
+            .children(self.fields_section(cx))
             .children(self.projects_section(cx))
             .child(section("Milestone", Some(PickerKind::Milestone), "No milestone", milestone, cx))
             .when(self.subject.is_pull, |d| d.child(section("Development", None, "None yet", development, cx)))

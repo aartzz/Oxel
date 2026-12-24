@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::Store;
 
-use crate::{Want, action::resolve_node_id, editing, patch::Pages, wants};
+use crate::{Want, action::resolve_node_id, editing, patch::Pages, projects::NewValue, wants};
 
 /// One change to what an issue is tied to. `on` is false to take it away.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +53,20 @@ pub enum LinkChange {
     UnlinkBranch {
         id: String,
     },
+    /// `None` clears it.
+    Field {
+        id: String,
+        value: Option<NewValue>,
+    },
+    Status {
+        id: String,
+    },
+    /// Puts a sub-issue right before or after another. Both are GraphQL's ids.
+    Order {
+        child: String,
+        next_to: String,
+        after: bool,
+    },
 }
 
 impl LinkChange {
@@ -62,6 +76,26 @@ impl LinkChange {
                 doc["state"] = json!("closed");
                 doc["state_reason"] = json!("duplicate");
             })?;
+        }
+        match self {
+            Self::Field { id, value } => {
+                return pages.patch(&wants::issue_fields(repo, number), |doc| set_field(doc, id, value.as_ref()));
+            }
+            Self::Status { id } => {
+                return pages.patch(&wants::issue_fields(repo, number), |doc| {
+                    let Some(repository) = doc.get_mut("repository").filter(|r| r["issue"].is_object()) else { return };
+                    let status = find(&repository["planningStatuses"], id).cloned();
+                    repository["issue"]["status"] = status.unwrap_or(Value::Null);
+                });
+            }
+            Self::Order { child, next_to, after } => {
+                return pages.patch(&editing::sub_issues(repo, number), |doc| {
+                    if let Some(list) = doc.as_array_mut() {
+                        reorder(list, child, next_to, *after);
+                    }
+                });
+            }
+            _ => {}
         }
         pages.patch(&wants::issue_extra(repo, number), |doc| {
             let Some(issue) = doc.pointer_mut("/repository/issue").filter(|issue| issue.is_object()) else { return };
@@ -84,6 +118,7 @@ impl LinkChange {
                     set(&mut issue["linkedBranches"], "", branch, true);
                 }
                 Self::UnlinkBranch { id } => set(&mut issue["linkedBranches"], id, Value::Null, false),
+                Self::Field { .. } | Self::Status { .. } | Self::Order { .. } => {}
             }
         })
     }
@@ -132,6 +167,15 @@ impl LinkChange {
                 ("createLinkedBranch", json!({ "issueId": me()?, "name": name, "oid": oid, "repositoryId": repo_id }))
             }
             Self::UnlinkBranch { id } => ("deleteLinkedBranch", json!({ "linkedBranchId": id })),
+            Self::Field { id, value } => {
+                let field = sent_field(id, value.as_ref())?;
+                ("setIssueFieldValue", json!({ "issueId": me()?, "issueFields": [field] }))
+            }
+            Self::Status { id } => ("setIssueStatus", json!({ "issueId": me()?, "statusId": id })),
+            Self::Order { child, next_to, after } => {
+                let place = if *after { "afterId" } else { "beforeId" };
+                ("reprioritizeSubIssue", json!({ "issueId": me()?, "subIssueId": child, place: next_to }))
+            }
         };
         let kind = format!("{}{}Input", mutation[..1].to_uppercase(), &mutation[1..]);
         let query = format!("mutation($input: {kind}!) {{ {mutation}(input: $input) {{ clientMutationId }} }}");
@@ -142,6 +186,10 @@ impl LinkChange {
     pub(crate) fn touches(&self, repo: &str, number: u64) -> Vec<Want> {
         let mut wants = vec![wants::issue_extra(repo, number), wants::timeline(repo, number)];
         match self {
+            Self::Field { .. } | Self::Status { .. } => {
+                return vec![wants::issue_fields(repo, number), wants::timeline(repo, number)];
+            }
+            Self::Order { .. } => return vec![editing::sub_issues(repo, number)],
             Self::Parent { parent, .. } => {
                 let (there, above) = (&parent.repository.name_with_owner, parent.number);
                 wants.extend([
@@ -176,7 +224,7 @@ impl LinkChange {
             | Self::Related { on, .. }
             | Self::Duplicate { on, .. }
             | Self::Pull { on, .. } => !on,
-            Self::Branch { .. } => false,
+            Self::Branch { .. } | Self::Field { .. } | Self::Status { .. } | Self::Order { .. } => false,
             Self::UnlinkBranch { .. } => true,
         }
     }
@@ -199,4 +247,75 @@ fn set(list: &mut Value, id: &str, value: Value, on: bool) {
     if let Some(count) = count {
         list["totalCount"] = json!((count + after as u64).saturating_sub(before as u64));
     }
+}
+
+fn find<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
+    list["nodes"].as_array()?.iter().find(|node| node["id"] == id)
+}
+
+/// Shows a field's new value as GitHub will answer it.
+fn set_field(doc: &mut Value, id: &str, value: Option<&NewValue>) {
+    let Some(repository) = doc.get_mut("repository").filter(|r| r["issue"].is_object()) else { return };
+    let option = |choice: &String| {
+        let options = find(&repository["issueFields"], id).and_then(|field| field["options"].as_array());
+        let known = options.and_then(|options| options.iter().find(|option| option["id"] == *choice));
+        known.cloned().unwrap_or_else(|| json!({ "id": choice, "name": "", "color": "GRAY" }))
+    };
+    let node = value.and_then(|value| {
+        let (kind, name, value) = match value {
+            NewValue::Text(text) => ("Text", "text", json!(text)),
+            NewValue::Number(text) => ("Number", "number", json!(text.trim().parse::<f64>().ok())),
+            NewValue::Date(date) => ("Date", "date", json!(date)),
+            NewValue::Choice(choice) => {
+                let option = option(choice);
+                let kind = "IssueFieldSingleSelectValue";
+                return Some(json!({
+                    "__typename": kind, "field": { "id": id },
+                    "optionId": choice, "name": option["name"], "color": option["color"],
+                }));
+            }
+            NewValue::Choices(choices) => {
+                ("MultiSelect", "options", json!(choices.iter().map(option).collect::<Vec<_>>()))
+            }
+            // Only projects have those.
+            NewValue::Iteration(_) => return None,
+        };
+        Some(json!({ "__typename": format!("IssueField{kind}Value"), "field": { "id": id }, name: value }))
+    });
+    let values = &mut repository["issue"]["issueFieldValues"];
+    if !values["nodes"].is_array() {
+        *values = json!({ "nodes": [] });
+    }
+    let nodes = values["nodes"].as_array_mut().expect("it was just made one");
+    nodes.retain(|node| node["field"]["id"] != id);
+    nodes.extend(node);
+}
+
+fn refused(message: String) -> ApiError {
+    ApiError::Status { status: 422, message }
+}
+
+fn sent_field(id: &str, value: Option<&NewValue>) -> Result<Value, ApiError> {
+    let (name, value) = match value {
+        None => ("delete", json!(true)),
+        Some(NewValue::Text(text)) => ("textValue", json!(text)),
+        Some(NewValue::Number(text)) => match text.trim().parse::<f64>() {
+            Ok(number) if number.is_finite() => ("numberValue", json!(number)),
+            _ => return Err(refused(format!("not a valid number: {text}"))),
+        },
+        Some(NewValue::Date(date)) => ("dateValue", json!(date)),
+        Some(NewValue::Choice(choice)) => ("singleSelectOptionId", json!(choice)),
+        Some(NewValue::Choices(choices)) => ("multiSelectOptionIds", json!(choices)),
+        Some(NewValue::Iteration(_)) => return Err(refused("issues have no iterations".into())),
+    };
+    Ok(json!({ "fieldId": id, name: value }))
+}
+
+/// Moves one entry of REST's list next to another. Nothing moves if either is missing.
+fn reorder(list: &mut Vec<Value>, child: &str, next_to: &str, after: bool) {
+    let place = |list: &[Value], id: &str| list.iter().position(|entry| entry["node_id"] == id);
+    let Some(from) = place(list, child).filter(|_| child != next_to && place(list, next_to).is_some()) else { return };
+    let moved = list.remove(from);
+    let to = place(list, next_to).expect("it was there, and it isn't the one that was taken out");
+    list.insert(to + usize::from(after), moved);
 }

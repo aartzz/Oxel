@@ -11,6 +11,7 @@ use github::{
     agents::AgentMerge,
     editing::{Branch, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
     graph::{IssueExtra, IssueExtraAnswer, LinkedIssue, PullExtraAnswer, PullExtraRepo, Reacted},
+    issue_fields::{IssueFields, IssueFieldsAnswer},
     lists::CheckState,
     models::{
         CheckRuns, CombinedStatus, Issue, Label, Milestone, PullRequest, Reactions, ReviewComment, TimelineEvent, User,
@@ -52,6 +53,7 @@ pub struct Model {
     pub sub_issues: Vec<Issue>,
     /// What only GraphQL says about an issue.
     pub links: Option<IssueExtra>,
+    pub fields: Option<IssueFields>,
     pub branches: Option<Vec<Branch>>,
     pub entries: Vec<Entry>,
     /// Comments on lines, in the order GitHub lists them.
@@ -985,6 +987,9 @@ impl Model {
             let repository = links.and_then(|a| a.repository).unwrap_or_default();
             loader.model.extra.viewer_permission = repository.viewer_permission;
             loader.model.links = repository.issue;
+            let fields: Option<IssueFieldsAnswer> =
+                store.page_as(account, &wants::issue_fields(repo, number).key()).ok().flatten();
+            loader.model.fields = fields.and_then(|answer| answer.read(super::projects::THIS_ISSUE));
             // The newer of the two answers, with what the user just chose.
             if let Some(links) = &loader.model.links {
                 loader.model.parent_issue = links.parent.as_ref().map(as_issue);

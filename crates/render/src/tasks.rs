@@ -35,6 +35,32 @@ pub fn toggle_task(source: &str, index: usize) -> Option<String> {
     Some(out)
 }
 
+/// What an item says on its first line, without formatting. A link alone gives its address.
+pub fn task_text(source: &str, index: usize) -> Option<String> {
+    let (mut count, mut text, mut link, mut inside) = (0, String::new(), None, false);
+    for (event, _) in events(source) {
+        match event {
+            Event::TaskListMarker(_) if inside => break,
+            Event::TaskListMarker(_) => {
+                inside = count == index;
+                count += 1;
+            }
+            _ if !inside => {}
+            Event::Text(part) | Event::Code(part) => text.push_str(&part),
+            Event::Start(Tag::Link { dest_url, .. }) if text.trim().is_empty() => link = Some(dest_url.to_string()),
+            Event::End(TagEnd::Link) => {}
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::Start(Tag::List(_))
+            | Event::End(TagEnd::Item | TagEnd::Paragraph) => break,
+            _ => {}
+        }
+    }
+    let text = text.trim();
+    let alone = |link: &String| *link == text || text.starts_with('#');
+    link.filter(alone).or_else(|| (!text.is_empty()).then(|| text.to_string()))
+}
+
 /// The items of the list that has both boxes as its own, and which two they are in.
 fn siblings(source: &str, from: usize, to: usize) -> Option<(Vec<Range<usize>>, usize, usize)> {
     struct Open {
@@ -300,5 +326,16 @@ mod tests {
         assert_eq!(drawn(&blocks), [false, true, false], "they aren't in the same list");
         move_drawn(&mut blocks, 0, 2);
         assert_eq!(drawn(&blocks), ticked(&move_task("- [ ] a\n  - [x] b\n- [ ] c\n", 0, 2).unwrap()));
+    }
+
+    #[test]
+    fn an_item_says_its_first_line_without_formatting() {
+        let source = "- [ ] Check **all** `valves`\n  and more\n  - [x] Inner\n- [ ] #12\n- [ ] [#7](https://github.com/a/b/issues/7)\n";
+        let text = |index| task_text(source, index);
+        assert_eq!(text(0).as_deref(), Some("Check all valves"));
+        assert_eq!(text(1).as_deref(), Some("Inner"));
+        assert_eq!(text(2).as_deref(), Some("#12"));
+        assert_eq!(text(3).as_deref(), Some("https://github.com/a/b/issues/7"));
+        assert_eq!(text(4), None);
     }
 }

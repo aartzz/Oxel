@@ -158,8 +158,14 @@ fn real(number: u64, d: &super::IssueData, repo: &str, projects: Vec<String>) ->
 
 fn everything(st: &DemoState, repo: &str) -> Vec<Value> {
     let own = st.issues.iter().filter(|((r, _), _)| r.eq_ignore_ascii_case(repo));
-    let mut all: Vec<_> =
-        own.map(|((r, number), d)| real(*number, d, r, st.projects.projects_of(r, *number))).collect();
+    let mut all: Vec<_> = own
+        .map(|((r, number), d)| {
+            let mut item = real(*number, d, r, st.projects.projects_of(r, *number));
+            let blockers = super::issue_links::open_blockers(st, d.issue["node_id"].as_str().unwrap_or_default());
+            item["issueDependenciesSummary"] = json!({"blockedBy": blockers});
+            item
+        })
+        .collect();
     if repo.eq_ignore_ascii_case("acme/rocket") {
         all.extend((0..42).flat_map(|i| [made_up(i, true), made_up(i, false)]));
     }

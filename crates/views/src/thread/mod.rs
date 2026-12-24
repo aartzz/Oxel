@@ -382,6 +382,7 @@ impl ThreadPage {
             self.want(editing::parent_issue(&repo, number), max_age, cx);
             self.want(editing::sub_issues(&repo, number), max_age, cx);
             self.want(wants::issue_extra(&repo, number), max_age, cx);
+            self.want(wants::issue_fields(&repo, number), max_age, cx);
         }
         self.ask_projects(max_age, cx);
         self.want(wants::timeline(&repo, number), max_age, cx);
@@ -796,21 +797,7 @@ impl ThreadPage {
             }
             SubIssueMode::CreateNew(input) => {
                 let title = input.read(cx).value().trim().to_string();
-                if title.is_empty() {
-                    return;
-                }
-                let action = Action::CreateIssue {
-                    repo: self.subject.repo.clone(),
-                    title,
-                    body: String::new(),
-                    labels: vec![],
-                    assignees: vec![],
-                    milestone: None,
-                    kind: None,
-                    projects: vec![],
-                };
-                if let Ok(id) = hub(cx).read(cx).engine.create(self.subject.account, action) {
-                    self.creating_sub_issue = Some(id);
+                if self.create_sub_issue(title, cx) {
                     self.sub_issue_mode = None;
                     self.sub_issue_error = None;
                     self.focus.clone().focus(window, cx);
@@ -819,6 +806,41 @@ impl ThreadPage {
                 }
             }
         }
+    }
+
+    /// One at a time: the page waits for the new issue before it ties it to this one.
+    fn create_sub_issue(&mut self, title: String, cx: &mut Context<Self>) -> bool {
+        if title.is_empty() || self.creating_sub_issue.is_some() {
+            return false;
+        }
+        let action = Action::CreateIssue {
+            repo: self.subject.repo.clone(),
+            title,
+            body: String::new(),
+            labels: vec![],
+            assignees: vec![],
+            milestone: None,
+            kind: None,
+            projects: vec![],
+        };
+        self.creating_sub_issue = hub(cx).read(cx).engine.create(self.subject.account, action).ok();
+        self.creating_sub_issue.is_some()
+    }
+
+    /// Makes a sub-issue of a task list item. One that only names an issue adds that one.
+    /// The item stays in the text.
+    fn convert_task(&mut self, on: Remark, index: usize, cx: &mut Context<Self>) {
+        let Some(post) = self.model.post(on).filter(|post| post.tickable) else { return };
+        let Some(text) = render::tasks::task_text(&post.source, index) else { return };
+        match parse_issue_ref(&text, &self.subject.repo) {
+            Some((repo, number)) => {
+                self.pending_sub_issue = Some((repo.clone(), number));
+                self.want(wants::issue(&repo, number), 60, cx);
+                self.resolve_pending_sub_issue(cx);
+            }
+            None => drop(self.create_sub_issue(text, cx)),
+        }
+        cx.notify();
     }
 
     fn resolve_pending_sub_issue(&mut self, cx: &mut Context<Self>) {

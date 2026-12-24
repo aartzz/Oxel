@@ -22,6 +22,9 @@ pub type OnFold = Rc<dyn Fn(Fold, &mut Window, &mut App)>;
 /// place of another box.
 pub type OnTick = Rc<dyn Fn(usize, Option<usize>, &mut App)>;
 
+/// Makes a sub-issue of an item of a task list, counted in the same way.
+pub type OnConvert = Rc<dyn Fn(usize, &mut App)>;
+
 /// Goes to a place in the same document, by its name.
 pub type OnJump = Rc<dyn Fn(&str, &mut App)>;
 
@@ -69,6 +72,7 @@ pub struct Draw<'a> {
     next: u32,
     /// What a click on a box of a task list does, and how many boxes came before the next one.
     tick: Option<OnTick>,
+    convert: Option<OnConvert>,
     boxes: usize,
     jump: Option<OnJump>,
     /// Collects the text with its place in the reading order, when it is wanted for copying.
@@ -126,6 +130,7 @@ impl<'a> Draw<'a> {
             scale: 1.,
             next: 0,
             tick: None,
+            convert: None,
             boxes: 0,
             jump: None,
             read: None,
@@ -135,6 +140,12 @@ impl<'a> Draw<'a> {
     /// For a document that is a page of its own: 16 px text where comments have 14.
     pub fn document(mut self) -> Self {
         self.scale = 16. / 14.;
+        self
+    }
+
+    /// Items of task lists get a button that makes them sub-issues.
+    pub fn convertible(mut self, on_convert: OnConvert) -> Self {
+        self.convert = Some(on_convert);
         self
     }
 
@@ -629,7 +640,16 @@ impl<'a> Draw<'a> {
         let p = cx.palette();
         let (accent, group) = (color(p.bg_accent_muted), SharedString::from(format!("task-{}", task.index)));
         let to = task.clone();
-        row.id(("item", task.index))
+        let index = task.index;
+        let convert = self.convert.clone().map(|convert| {
+            div().flex_none().invisible().group_hover(group.clone(), |s| s.visible()).child(
+                crate::bits::icon_button(("convert", index), Octicon::IssueTracks, "Convert to sub-issue", p)
+                    .size(px(20.))
+                    .on_click(move |_, _, cx| convert(index, cx)),
+            )
+        });
+        row.children(convert)
+            .id(("item", task.index))
             .group(group.clone())
             .relative()
             .rounded(px(4.))

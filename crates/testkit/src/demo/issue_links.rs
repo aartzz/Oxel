@@ -27,6 +27,10 @@ pub struct IssueLinks {
     pub linked_pulls: HashMap<String, Vec<String>>,
     /// `issue_node_id -> SUBSCRIBED | UNSUBSCRIBED | IGNORED`.
     pub subscriptions: HashMap<String, String>,
+    /// `issue_node_id -> [IssueFieldValue]`.
+    pub field_values: HashMap<String, Vec<Value>>,
+    /// `issue_node_id -> status id`.
+    pub statuses: HashMap<String, String>,
 }
 
 impl Default for IssueLinks {
@@ -47,6 +51,17 @@ impl Default for IssueLinks {
             }],
             linked_pulls: HashMap::from([("I_acme_rocket_38".into(), vec!["PR_acme_rocket_42".into()])]),
             subscriptions: HashMap::new(),
+            field_values: HashMap::from([(
+                "I_acme_rocket_38".into(),
+                vec![
+                    json!({
+                        "__typename": "IssueFieldSingleSelectValue", "field": { "id": "IF_priority" },
+                        "optionId": "IFO_high", "name": "High", "color": "ORANGE",
+                    }),
+                    json!({ "__typename": "IssueFieldNumberValue", "field": { "id": "IF_effort" }, "number": 5.0 }),
+                ],
+            )]),
+            statuses: HashMap::from([("I_acme_rocket_38".into(), "PS_progress".into())]),
         }
     }
 }
@@ -74,6 +89,79 @@ pub fn handle(st: &mut DemoState, query: &str, vars: &Value) -> Option<(u16, Val
         let name = vars["name"].as_str().unwrap_or("");
         let num = vars["number"].as_u64().unwrap_or(0);
         return Some((200, issue_extra_reply(st, &format!("{owner}/{name}"), num)));
+    }
+    if query.contains("query IssueFields") {
+        let (owner, name) = (vars["owner"].as_str()?, vars["name"].as_str()?);
+        let num = vars["number"].as_u64()?;
+        return Some((200, issue_fields_reply(st, &format!("{owner}/{name}"), num)));
+    }
+    if query.contains("setIssueFieldValue") {
+        let issue_id = input["issueId"].as_str()?;
+        for change in input["issueFields"].as_array()? {
+            let id = &change["fieldId"];
+            let fields = field_definitions();
+            let Some(field) = fields.iter().find(|field| field["id"] == *id) else {
+                return refused("Could not resolve to a node with the given field id");
+            };
+            let option = |id: &Value| field["options"].as_array()?.iter().find(|o| o["id"] == *id).cloned();
+            let mut value = json!({ "field": { "id": id } });
+            let kind = field["__typename"].as_str()?;
+            value["__typename"] = json!(format!("{kind}Value"));
+            match kind {
+                "IssueFieldText" => value["text"] = change["textValue"].clone(),
+                "IssueFieldNumber" => value["number"] = change["numberValue"].clone(),
+                "IssueFieldDate" => value["date"] = change["dateValue"].clone(),
+                "IssueFieldSingleSelect" => {
+                    if let Some(option) = option(&change["singleSelectOptionId"]) {
+                        value["optionId"] = option["id"].clone();
+                        value["name"] = option["name"].clone();
+                        value["color"] = option["color"].clone();
+                    }
+                }
+                _ => {
+                    let ids = change["multiSelectOptionIds"].as_array().cloned().unwrap_or_default();
+                    value["options"] = ids.iter().filter_map(option).collect();
+                }
+            }
+            let empty = value.as_object()?.values().any(Value::is_null) || value.as_object()?.len() < 3;
+            let clear = change["delete"] == true;
+            if empty && !clear {
+                return refused("The value does not fit the field");
+            }
+            let values = st.issue_links.field_values.entry(issue_id.into()).or_default();
+            values.retain(|value| value["field"]["id"] != *id);
+            if !clear {
+                values.push(value);
+            }
+        }
+        return ok("setIssueFieldValue");
+    }
+    if query.contains("setIssueStatus") {
+        let (issue_id, status) = (input["issueId"].as_str()?, input["statusId"].as_str()?);
+        if !STATUSES.iter().any(|(id, _)| *id == status) {
+            return refused("Could not resolve to a node with the given status id");
+        }
+        st.issue_links.statuses.insert(issue_id.into(), status.into());
+        return ok("setIssueStatus");
+    }
+    if query.contains("reprioritizeSubIssue") {
+        let number_of = |id: &Value| {
+            let issue = st.issues.values().find(|d| d.issue["node_id"] == *id)?;
+            issue.issue["id"].as_u64()
+        };
+        let above =
+            st.issues.iter().find(|(_, d)| d.issue["node_id"] == input["issueId"]).map(|(key, _)| key.clone())?;
+        let (child, after) = (number_of(&input["subIssueId"]), input["afterId"].is_string());
+        let next_to = number_of(&input[if after { "afterId" } else { "beforeId" }]);
+        let kids = st.sub_issues.entry(above).or_default();
+        let (Some(child), Some(next_to)) = (child, next_to) else { return refused("Sub-issue not found") };
+        if child == next_to || !kids.contains(&child) || !kids.contains(&next_to) {
+            return refused("Sub-issue not found");
+        }
+        kids.retain(|id| *id != child);
+        let at = kids.iter().position(|id| *id == next_to)? + usize::from(after);
+        kids.insert(at, child);
+        return ok("reprioritizeSubIssue");
     }
     // Pull requests and discussions keep theirs elsewhere.
     let of_issue = |id: &str| st.issues.values().any(|d| d.pr.is_none() && d.issue["node_id"] == id);
@@ -216,6 +304,55 @@ pub fn handle(st: &mut DemoState, query: &str, vars: &Value) -> Option<(u16, Val
 }
 
 /// True if `blocking_id` is already directly or transitively blocked by `issue_id`.
+const STATUSES: [(&str, &str); 4] =
+    [("PS_triage", "Triage"), ("PS_ready", "Ready"), ("PS_progress", "In progress"), ("PS_review", "In review")];
+
+/// The organization acme has one of each kind.
+fn field_definitions() -> Vec<Value> {
+    let option = |(id, name, color): (&str, &str, &str)| json!({ "id": id, "name": name, "color": color });
+    let priorities =
+        [("IFO_urgent", "Urgent", "RED"), ("IFO_high", "High", "ORANGE"), ("IFO_low", "Low", "GREEN")].map(option);
+    let parts = [("IFO_engine", "Engine", "BLUE"), ("IFO_avionics", "Avionics", "PURPLE")].map(option);
+    vec![
+        json!({ "__typename": "IssueFieldSingleSelect", "id": "IF_priority", "name": "Priority", "options": priorities }),
+        json!({ "__typename": "IssueFieldNumber", "id": "IF_effort", "name": "Effort" }),
+        json!({ "__typename": "IssueFieldDate", "id": "IF_target", "name": "Target date" }),
+        json!({ "__typename": "IssueFieldText", "id": "IF_customer", "name": "Customer" }),
+        json!({ "__typename": "IssueFieldMultiSelect", "id": "IF_parts", "name": "Parts", "options": parts }),
+    ]
+}
+
+fn issue_fields_reply(st: &DemoState, repo: &str, num: u64) -> Value {
+    let Some(repo_val) = st.repos.get(repo) else { return json!({ "data": { "repository": null } }) };
+    let ours = repo.starts_with("acme/");
+    let may = repo_val["permissions"]["push"] == true || repo_val["permissions"]["triage"] == true;
+    let status = |id: &str, name: &str| json!({ "id": id, "name": name });
+    let issue = st.issues.get(&(repo.to_string(), num)).filter(|d| d.pr.is_none()).map(|d| {
+        let id = d.issue["node_id"].as_str().unwrap_or_default();
+        let set = st.issue_links.statuses.get(id).filter(|_| ours);
+        let set = set.and_then(|set| STATUSES.iter().find(|(id, _)| id == set));
+        json!({
+            "viewerCanSetFields": may, "viewerCanSetStatus": may,
+            "status": set.map(|(id, name)| status(id, name)),
+            "issueFieldValues": { "nodes": st.issue_links.field_values.get(id).cloned().unwrap_or_default() },
+        })
+    });
+    let statuses: Vec<_> = STATUSES.iter().filter(|_| ours).map(|(id, name)| status(id, name)).collect();
+    json!({ "data": { "repository": {
+        "issueFields": { "nodes": if ours { field_definitions() } else { vec![] } },
+        "planningStatuses": { "nodes": statuses },
+        "issue": issue,
+    } } })
+}
+
+/// How many open issues block this one.
+pub fn open_blockers(st: &DemoState, issue_id: &str) -> usize {
+    let blockers = st.issue_links.blocked_by.iter().filter(|(issue, _)| issue == issue_id);
+    blockers
+        .filter(|(_, by)| st.issues.values().any(|d| d.issue["node_id"] == *by && d.issue["state"] == "open"))
+        .count()
+}
+
 fn would_cycle(edges: &[(String, String)], issue_id: &str, blocking_id: &str) -> bool {
     let mut visited = HashSet::new();
     let mut stack = vec![blocking_id];

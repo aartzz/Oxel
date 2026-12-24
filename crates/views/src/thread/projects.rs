@@ -2,12 +2,16 @@
 
 use std::rc::Rc;
 
-use github::projects::{Field, InProject, Project, ProjectAnswer, ProjectName, ThreadProjectsAnswer, Value};
+use github::{
+    issue_fields::STATUS,
+    projects::{Field, InProject, Project, ProjectAnswer, ProjectName, ThreadProjectsAnswer, Value},
+};
 use gpui_kit::{prelude::*, *};
 use store::{OutboxEntry, OutboxState};
 use sync::{
-    Action,
-    projects::{ProjectChange, project, thread_projects},
+    Action, Edit,
+    issue_links::LinkChange,
+    projects::{NewValue, ProjectChange, project, thread_projects},
 };
 use ui::{ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, Palette, Small, color, octicon};
 
@@ -30,7 +34,10 @@ const FRESH_FIELDS: u64 = 600;
 /// More projects than this don't get their fields asked for.
 const MOST: usize = 5;
 
-/// The field of a project that is being changed.
+/// What the issue's own fields are filed under, where those of a project have the id of its item.
+pub(super) const THIS_ISSUE: &str = "this-issue";
+
+/// The field of a project, or of the issue itself, that is being changed.
 pub(super) struct FieldEdit {
     item: String,
     field: Field,
@@ -106,7 +113,20 @@ impl ThreadPage {
     }
 
     fn change_field(&mut self, change: ProjectChange, cx: &mut Context<Self>) {
-        let (ProjectChange::Set { item, .. } | ProjectChange::Clear { item, .. }) = &change else { return };
+        let (item, field, value) = match &change {
+            ProjectChange::Set { item, field, value } => (item, field, Some(value)),
+            ProjectChange::Clear { item, field } => (item, field, None),
+            _ => return,
+        };
+        if item == THIS_ISSUE {
+            let change = match value {
+                Some(NewValue::Choice(id)) if field == STATUS => LinkChange::Status { id: id.clone() },
+                // There is always one.
+                None if field == STATUS => return,
+                value => LinkChange::Field { id: field.clone(), value: value.cloned() },
+            };
+            return self.act(Edit::Link(change), cx);
+        }
         let Some(found) = self.in_projects(cx).into_iter().find(|i| i.id == *item) else { return };
         self.act_on_project(&found.project, change, cx);
     }
@@ -135,7 +155,8 @@ impl ThreadPage {
             With::Typing { input, wrong: None }
         } else {
             let ticked = chosen_ids(value);
-            let footer = (!ticked.is_empty()).then(|| PickerFooter { label: "Clear".into(), icon: Some(Octicon::X) });
+            let footer = (!ticked.is_empty() && field.id != STATUS)
+                .then(|| PickerFooter { label: "Clear".into(), icon: Some(Octicon::X) });
             let hint = format!("Filter {}", field.name.to_lowercase());
             let several = field.data_type == "MULTI_SELECT";
             let (title, was) = (field.name.clone(), ticked.clone());
@@ -184,6 +205,24 @@ impl ThreadPage {
             self.change_field(change, cx);
         }
         cx.notify();
+    }
+
+    /// The fields that the owner gives every issue, and the status.
+    pub(super) fn fields_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let known = self.model.fields.as_ref()?;
+        let p = cx.palette();
+        let heading =
+            div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.fg_muted)).child("Fields");
+        let rows: Vec<_> = known
+            .fields
+            .iter()
+            .map(|(field, may)| {
+                let value = known.values.value(&field.id);
+                self.field_row(&field.name, &known.values, may.then(|| field.clone()), value, cx)
+            })
+            .collect();
+        let section = vstack(4.).py(px(16.)).border_b_1().border_color(color(p.border_muted));
+        Some(section.child(heading).children(rows).into_any_element())
     }
 
     /// Changes to the projects of this thread that GitHub refused.
@@ -331,7 +370,9 @@ impl ThreadPage {
             .text_size(px(12.))
             .text_color(color(p.fg_muted))
             .child(name.to_string());
-        let row = hstack(8.).pl(px(24.)).w_full().min_h(px(28.)).child(label);
+        // Under a project's name they are indented.
+        let indent = px(if item.id == THIS_ISSUE { 0. } else { 24. });
+        let row = hstack(8.).pl(indent).w_full().min_h(px(28.)).child(label);
         if let Some(With::Typing { input, wrong }) = edit.map(|e| &e.with) {
             let typing = vstack(4.)
                 .flex_1()
@@ -371,7 +412,7 @@ impl ThreadPage {
             .child(button)
             .children(menu.map(|picker| {
                 let place = anchored().snap_to_window_with_margin(px(8.)).child(picker);
-                div().absolute().top(px(32.)).left(px(24.)).child(deferred(place).with_priority(2))
+                div().absolute().top(px(32.)).left(indent).child(deferred(place).with_priority(2))
             }))
             .into_any_element()
     }

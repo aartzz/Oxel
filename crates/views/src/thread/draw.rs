@@ -28,6 +28,31 @@ use crate::{
     hub, open_link,
 };
 
+/// A sub-issue on its way to another place in the list.
+#[derive(Clone)]
+struct DraggedSub {
+    index: usize,
+    node: String,
+    label: SharedString,
+}
+
+impl Render for DraggedSub {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        div()
+            .max_w(px(320.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(p.border_default))
+            .bg(color(p.bg_default))
+            .text_color(color(p.fg_default))
+            .truncate()
+            .child(self.label.clone())
+    }
+}
+
 /// Space left of the comments, for pictures.
 pub(super) const GUTTER: f32 = 56.;
 /// Lines of code shown above a comment on them.
@@ -407,6 +432,12 @@ impl ThreadPage {
                 let _ = view.update(cx, |this, cx| this.tick(on, index, to, cx));
             });
             draw = draw.tickable(before, on_tick);
+            if !self.subject.is_pull && self.can_edit_meta(cx) {
+                let view = cx.weak_entity();
+                draw = draw.convertible(Rc::new(move |index, cx| {
+                    let _ = view.update(cx, |this, cx| this.convert_task(on, index, cx));
+                }));
+            }
         }
         let entry = matches!(at, At::Entry(_));
         let top = if block == 0 && entry { 16. } else { 0. };
@@ -984,6 +1015,7 @@ impl ThreadPage {
                 )
             });
 
+        let accent = p.bg_accent_muted;
         let rows: Vec<AnyElement> = subs
             .iter()
             .enumerate()
@@ -999,9 +1031,36 @@ impl ThreadPage {
                 let repo = sub.repo_full_name().unwrap_or(&self.subject.repo).to_string();
                 let number = sub.number;
                 let sub_id = sub.id;
+                let node = sub.node_id.clone();
                 let label = if sub.title.is_empty() { format!("#{number}") } else { sub.title.clone() };
                 hstack(8.)
                     .id(("sub-issue", i))
+                    .group(SharedString::from(format!("sub-{i}")))
+                    .relative()
+                    .when(editable && subs.len() > 1 && !node.is_empty(), |d| {
+                        let dragged = DraggedSub { index: i, node: node.clone(), label: label.clone().into() };
+                        d.can_drop(move |d, _, _| d.downcast_ref::<DraggedSub>().is_some_and(|d| d.index != i))
+                            .drag_over::<DraggedSub>(move |s, _, _, _| s.bg(color(accent)))
+                            .on_drop(cx.listener(move |this, d: &DraggedSub, _, cx| {
+                                let (child, next_to) = (d.node.clone(), node.clone());
+                                // It takes the place of the one it is dropped on.
+                                let change =
+                                    sync::issue_links::LinkChange::Order { child, next_to, after: d.index < i };
+                                this.act(Edit::Link(change), cx);
+                            }))
+                            .child(
+                                div()
+                                    .id(("sub-grip", i))
+                                    .absolute()
+                                    .left(px(0.))
+                                    .top(px(10.))
+                                    .cursor_grab()
+                                    .invisible()
+                                    .group_hover(SharedString::from(format!("sub-{i}")), |s| s.visible())
+                                    .child(octicon(Octicon::Grabber, p.fg_muted).size(px(14.)))
+                                    .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone())),
+                            )
+                    })
                     .px(px(14.))
                     .py(px(8.))
                     .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))

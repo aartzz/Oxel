@@ -103,6 +103,8 @@ pub struct ListItem {
     pub assignees: Nodes<Actor>,
     pub milestone: Option<ListMilestone>,
     pub issue_type: Option<ListType>,
+    /// Of an issue.
+    pub issue_dependencies_summary: Option<Dependencies>,
     /// Issues that a pull request closes.
     #[serde(deserialize_with = "or_default")]
     pub closing_issues_references: Links,
@@ -111,7 +113,19 @@ pub struct ListItem {
     pub closed_by_pull_requests_references: Links,
 }
 
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Dependencies {
+    /// How many open issues block it.
+    pub blocked_by: u64,
+}
+
 impl ListItem {
+    /// Whether an open issue has to be closed before this one can go on.
+    pub fn is_blocked(&self) -> bool {
+        self.is_open() && self.issue_dependencies_summary.as_ref().is_some_and(|d| d.blocked_by > 0)
+    }
+
     pub fn is_open(&self) -> bool {
         self.state == "OPEN"
     }

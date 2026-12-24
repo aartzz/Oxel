@@ -633,15 +633,17 @@ pub struct IssueFieldValue {
 impl FieldValue {
     fn to_value(&self) -> Option<Value> {
         match self.kind.as_str() {
-            "ProjectV2ItemFieldTextValue" => self.text.clone().map(Value::Text),
-            "ProjectV2ItemFieldNumberValue" => self.number.map(Value::Number),
-            "ProjectV2ItemFieldDateValue" => self.date.clone().map(Value::Date),
-            "ProjectV2ItemFieldSingleSelectValue" => Some(Value::Choice {
+            "ProjectV2ItemFieldTextValue" | "IssueFieldTextValue" => self.text.clone().map(Value::Text),
+            "ProjectV2ItemFieldNumberValue" | "IssueFieldNumberValue" => self.number.map(Value::Number),
+            "ProjectV2ItemFieldDateValue" | "IssueFieldDateValue" => self.date.clone().map(Value::Date),
+            "ProjectV2ItemFieldSingleSelectValue" | "IssueFieldSingleSelectValue" => Some(Value::Choice {
                 id: self.option_id.clone()?,
                 name: self.name.clone().unwrap_or_default(),
                 color: self.color.clone().unwrap_or_default(),
             }),
-            "ProjectV2ItemFieldMultiSelectValue" => self.options.clone().map(Value::Choices),
+            "ProjectV2ItemFieldMultiSelectValue" | "IssueFieldMultiSelectValue" => {
+                self.options.clone().map(Value::Choices)
+            }
             "ProjectV2ItemFieldIterationValue" => Some(Value::Iteration {
                 id: self.iteration_id.clone()?,
                 title: self.title.clone().unwrap_or_default(),
