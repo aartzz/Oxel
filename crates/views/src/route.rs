@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sync::{
     activity::ActivityFilter,
     code::{encode_path, is_full_sha},
+    security::AlertKind,
     wants::encode,
 };
 use ui::Octicon;
@@ -55,6 +56,25 @@ pub enum Route {
     Activity {
         repo: String,
         filter: ActivityFilter,
+    },
+    /// The numbers of a repository.
+    Insights {
+        repo: String,
+        page: InsightsTab,
+        /// One of `PERIODS` for the pulse, else empty.
+        period: String,
+    },
+    /// What GitHub found in a repository, and its policy.
+    Security {
+        repo: String,
+        page: SecurityTab,
+        /// Filters as on github.com, such as `is:open severity:high`.
+        query: String,
+    },
+    Alert {
+        repo: String,
+        kind: AlertKind,
+        number: u64,
     },
     /// Where a repository was deployed.
     Deployments {
@@ -138,6 +158,11 @@ pub enum Route {
         repo: String,
         rev: String,
         path: String,
+    },
+    /// Someone's commits on the default branch.
+    CommitsBy {
+        repo: String,
+        author: String,
     },
     Commit {
         repo: String,
@@ -351,9 +376,143 @@ pub enum Section {
     Discussions,
     Actions,
     Projects,
+    Security,
+    Insights,
     Wiki,
     Agents,
 }
+
+/// The pages of the tab "Insights".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum InsightsTab {
+    #[default]
+    Pulse,
+    Contributors,
+    Community,
+    Traffic,
+    Commits,
+    CodeFrequency,
+    /// Only Oxel has this one.
+    Stars,
+    Dependencies,
+    ActionsPerformance,
+}
+
+impl InsightsTab {
+    pub const ALL: [Self; 9] = [
+        Self::Pulse,
+        Self::Contributors,
+        Self::Community,
+        Self::Traffic,
+        Self::Commits,
+        Self::CodeFrequency,
+        Self::Stars,
+        Self::Dependencies,
+        Self::ActionsPerformance,
+    ];
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Pulse => "pulse",
+            Self::Contributors => "graphs/contributors",
+            Self::Community => "community",
+            Self::Traffic => "graphs/traffic",
+            Self::Commits => "graphs/commit-activity",
+            Self::CodeFrequency => "graphs/code-frequency",
+            Self::Stars => "graphs/stars",
+            Self::Dependencies => "network/dependencies",
+            Self::ActionsPerformance => "actions/metrics/performance",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pulse => "Pulse",
+            Self::Contributors => "Contributors",
+            Self::Community => "Community standards",
+            Self::Traffic => "Traffic",
+            Self::Commits => "Commits",
+            Self::CodeFrequency => "Code frequency",
+            Self::Stars => "Stars",
+            Self::Dependencies => "Dependencies",
+            Self::ActionsPerformance => "Actions performance",
+        }
+    }
+}
+
+/// How far back the pulse goes: github.com's name in the address, days, and what people read.
+pub const PERIODS: [(&str, i64, &str); 4] =
+    [("daily", 1, "24 hours"), ("halfweekly", 3, "3 days"), ("weekly", 7, "1 week"), ("monthly", 30, "1 month")];
+
+/// The pages of the tab "Security".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SecurityTab {
+    #[default]
+    Overview,
+    Policy,
+    Advisories,
+    Dependabot,
+    CodeScanning,
+    SecretScanning,
+    Quality,
+}
+
+impl SecurityTab {
+    pub const ALL: [Self; 7] = [
+        Self::Overview,
+        Self::Policy,
+        Self::Advisories,
+        Self::Dependabot,
+        Self::CodeScanning,
+        Self::SecretScanning,
+        Self::Quality,
+    ];
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Overview => "",
+            Self::Policy => "/policy",
+            Self::Advisories => "/advisories",
+            Self::Dependabot => "/dependabot",
+            Self::CodeScanning => "/code-scanning",
+            Self::SecretScanning => "/secret-scanning",
+            Self::Quality => "/quality",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Policy => "Policy",
+            Self::Advisories => "Advisories",
+            Self::Dependabot => "Dependabot",
+            Self::CodeScanning => "Code scanning",
+            Self::SecretScanning => "Secret scanning",
+            Self::Quality => "Code quality",
+        }
+    }
+
+    /// The alerts it lists.
+    pub fn alerts(self) -> Option<AlertKind> {
+        match self {
+            Self::Dependabot => Some(AlertKind::Dependabot),
+            Self::CodeScanning => Some(AlertKind::Code),
+            Self::SecretScanning => Some(AlertKind::Secret),
+            _ => None,
+        }
+    }
+
+    pub fn of(kind: AlertKind) -> Self {
+        match kind {
+            AlertKind::Dependabot => Self::Dependabot,
+            AlertKind::Code => Self::CodeScanning,
+            AlertKind::Secret => Self::SecretScanning,
+        }
+    }
+}
+
+/// What a list of alerts starts with.
+pub const OPEN_ALERTS: &str = "is:open";
 
 /// First path segments reserved by github.com (not repository owners).
 const RESERVED_OWNERS: &[&str] = &[
@@ -562,6 +721,16 @@ impl Route {
                 query if query.is_empty() => format!("{at}/{repo}/activity"),
                 query => format!("{at}/{repo}/activity?{query}"),
             },
+            Self::Insights { repo, page, period } => {
+                let period = if period.is_empty() { String::new() } else { format!("/{period}") };
+                format!("{at}/{repo}/{}{period}", page.path())
+            }
+            Self::Security { repo, page, query } => {
+                let plain = query.is_empty() || (query == OPEN_ALERTS && page.alerts().is_some());
+                let filter = if plain { String::new() } else { format!("?q={}", encode(query)) };
+                format!("{at}/{repo}/security{}{filter}", page.path())
+            }
+            Self::Alert { repo, kind, number } => format!("{at}/{repo}/security/{}/{number}", kind.path()),
             Self::Deployments { repo, environment: None } => format!("{at}/{repo}/deployments"),
             Self::Deployments { repo, environment: Some(name) } => {
                 format!("{at}/{repo}/deployments/{}", encode(name).replace('+', "%20"))
@@ -610,6 +779,7 @@ impl Route {
             Self::NewFile { repo, rev, folder } => format!("{at}/{repo}/new/{}", rev_and_path(rev, folder)),
             Self::UploadFiles { repo, rev, folder } => format!("{at}/{repo}/upload/{}", rev_and_path(rev, folder)),
             Self::DeleteFile { repo, rev, path } => format!("{at}/{repo}/delete/{}", rev_and_path(rev, path)),
+            Self::CommitsBy { repo, author } => format!("{at}/{repo}/commits?author={}", encode(author)),
             Self::Commits { repo, rev, path } => match (rev.is_empty(), path.is_empty()) {
                 (true, true) => format!("{at}/{repo}/commits"),
                 (_, _) => format!("{at}/{repo}/commits/{}", rev_and_path(rev, path)),
@@ -718,6 +888,8 @@ impl Route {
                 (repo.clone(), Section::Wiki)
             }
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
+            Self::Insights { repo, .. } => (repo.clone(), Section::Insights),
+            Self::Security { repo, .. } | Self::Alert { repo, .. } => (repo.clone(), Section::Security),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
             Self::Automations(repo) | Self::NewAutomation(repo) | Self::Automation { repo, .. } => {
@@ -737,6 +909,7 @@ impl Route {
             | Self::UploadFiles { repo, .. }
             | Self::DeleteFile { repo, .. }
             | Self::Commits { repo, .. }
+            | Self::CommitsBy { repo, .. }
             | Self::Commit { repo, .. }
             | Self::Compare { repo, .. } => (repo.clone(), Section::Code),
             Self::CodeSearch { repo, .. } => (repo.clone()?, Section::Code),
@@ -764,6 +937,16 @@ impl Route {
     /// The open discussions of a repository.
     pub fn discussions(repo: impl Into<String>) -> Self {
         Self::Discussions { repo: repo.into(), category: String::new(), query: OPEN_DISCUSSIONS.into() }
+    }
+
+    pub fn insights(repo: impl Into<String>, page: InsightsTab) -> Self {
+        let period = if page == InsightsTab::Pulse { "weekly" } else { "" };
+        Self::Insights { repo: repo.into(), page, period: period.into() }
+    }
+
+    pub fn security(repo: impl Into<String>, page: SecurityTab) -> Self {
+        let query = if page.alerts().is_some() { OPEN_ALERTS } else { "" };
+        Self::Security { repo: repo.into(), page, query: query.into() }
     }
 
     /// Whether both are the same page, maybe with another tab of it in front.
@@ -914,6 +1097,9 @@ impl Route {
                     _ => Some(Self::DeleteFile { repo, rev, path }),
                 }
             }
+            [owner, repo, "commits"] if param("author").is_some() => {
+                Some(Self::CommitsBy { repo: format!("{owner}/{repo}"), author: param("author")? })
+            }
             [owner, repo, "commits"] => {
                 Some(Self::Commits { repo: format!("{owner}/{repo}"), rev: String::new(), path: String::new() })
             }
@@ -983,6 +1169,30 @@ impl Route {
                     period: param("time_period").unwrap_or_default(),
                 },
             }),
+            [owner, repo, "pulse", ref rest @ ..] => {
+                let period = PERIODS.iter().map(|p| p.0).find(|name| rest.first() == Some(name));
+                let (page, period) = (InsightsTab::Pulse, period.unwrap_or("weekly").into());
+                Some(Self::Insights { repo: format!("{owner}/{repo}"), page, period })
+            }
+            [owner, repo, "community" | "graphs" | "network", ..] | [owner, repo, "actions", "metrics", ..]
+                if parts.get(2..4) != Some(&["network", "members"]) =>
+            {
+                let path = parts[2..].join("/");
+                let page = InsightsTab::ALL.into_iter().find(|t| t.path() == path)?;
+                Some(Self::insights(format!("{owner}/{repo}"), page))
+            }
+            [owner, repo, "security", kind, number] if AlertKind::from_path(kind).is_some() => {
+                let kind = AlertKind::from_path(kind)?;
+                Some(Self::Alert { repo: format!("{owner}/{repo}"), kind, number: number.parse().ok()? })
+            }
+            // Pages that Oxel doesn't have, such as one advisory, stay with the browser.
+            [owner, repo, "security", ref rest @ ..] if rest.len() < 2 => {
+                let path = rest.first().map(|p| format!("/{p}")).unwrap_or_default();
+                let page = SecurityTab::ALL.into_iter().find(|t| t.path() == path)?;
+                let usual = if page.alerts().is_some() { OPEN_ALERTS } else { "" };
+                let query = param("q").unwrap_or_else(|| usual.into());
+                Some(Self::Security { repo: format!("{owner}/{repo}"), page, query })
+            }
             [owner, repo, "deployments", ref rest @ ..] => Some(Self::Deployments {
                 repo: format!("{owner}/{repo}"),
                 environment: match rest {
@@ -1080,6 +1290,8 @@ impl Route {
             Self::Repo(_) | Self::NewRepo { .. } | Self::Import | Self::Publish { .. } => Octicon::Repo,
             Self::Forks(_) => Octicon::RepoForked,
             Self::Activity { .. } => Octicon::Pulse,
+            Self::Insights { .. } => Octicon::Graph,
+            Self::Security { .. } | Self::Alert { .. } => Octicon::Shield,
             Self::Deployments { .. } => Octicon::Rocket,
             Self::Discussions { .. } | Self::Discussion { .. } | Self::NewDiscussion { .. } => {
                 Octicon::CommentDiscussion
@@ -1093,7 +1305,7 @@ impl Route {
             Self::NewFile { .. } => Octicon::FileAdded,
             Self::UploadFiles { .. } => Octicon::Upload,
             Self::DeleteFile { .. } => Octicon::Trash,
-            Self::Commits { .. } | Self::Commit { .. } => Octicon::GitCommit,
+            Self::Commits { .. } | Self::CommitsBy { .. } | Self::Commit { .. } => Octicon::GitCommit,
             Self::Branches(_) => Octicon::GitBranch,
             Self::Tags(_) | Self::Releases(_) | Self::Release { .. } | Self::EditRelease { .. } => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
@@ -1143,6 +1355,12 @@ impl Route {
             }
             Self::Forks(repo) => format!("Forks · {}", short_repo(repo)),
             Self::Activity { repo, .. } => format!("Activity · {}", short_repo(repo)),
+            Self::Insights { repo, page, .. } => format!("{} · {}", page.name(), short_repo(repo)),
+            Self::Security { repo, page: SecurityTab::Overview, .. } => format!("Security · {}", short_repo(repo)),
+            Self::Security { repo, page, .. } => format!("{} · {}", page.name(), short_repo(repo)),
+            Self::Alert { repo, kind, number } => {
+                format!("{} alert {number} · {}", SecurityTab::of(*kind).name(), short_repo(repo))
+            }
             Self::Deployments { repo, environment: None } => format!("Deployments · {}", short_repo(repo)),
             Self::Deployments { repo, environment: Some(name) } => format!("{name} · {}", short_repo(repo)),
             Self::Discussions { repo, .. } => format!("Discussions · {}", short_repo(repo)),
@@ -1180,6 +1398,7 @@ impl Route {
                 format!("Delete {} · {}", path.rsplit('/').next().unwrap_or(path), short_repo(repo))
             }
             Self::Commits { repo, .. } => format!("Commits · {}", short_repo(repo)),
+            Self::CommitsBy { repo, author } => format!("Commits by {author} · {}", short_repo(repo)),
             Self::Commit { repo, sha } => {
                 let s = &sha[..sha.len().min(7)];
                 format!("{s} · {}", short_repo(repo))
@@ -1254,6 +1473,15 @@ mod tests {
             Route::Import,
             Route::Forks(repo()),
             Route::Activity { repo: repo(), filter: Default::default() },
+            Route::security(repo(), SecurityTab::Overview),
+            Route::security(repo(), SecurityTab::Dependabot),
+            Route::Security { repo: repo(), page: SecurityTab::CodeScanning, query: "is:closed rule:a/b".into() },
+            Route::Alert { repo: repo(), kind: AlertKind::Secret, number: 3 },
+            Route::insights(repo(), InsightsTab::Pulse),
+            Route::Insights { repo: repo(), page: InsightsTab::Pulse, period: "monthly".into() },
+            Route::insights(repo(), InsightsTab::Traffic),
+            Route::insights(repo(), InsightsTab::Dependencies),
+            Route::insights(repo(), InsightsTab::ActionsPerformance),
             Route::Activity {
                 repo: repo(),
                 filter: ActivityFilter {
@@ -1322,6 +1550,7 @@ mod tests {
             Route::UploadFiles { repo: repo(), rev: "main".into(), folder: "docs".into() },
             Route::DeleteFile { repo: repo(), rev: "main".into(), path: "docs/old.md".into() },
             Route::Commits { repo: repo(), rev: String::new(), path: String::new() },
+            Route::CommitsBy { repo: repo(), author: "ada".into() },
             Route::Commits { repo: repo(), rev: "main".into(), path: String::new() },
             Route::Commits { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
             Route::Commit { repo: repo(), sha: "abc1234def5678".into() },

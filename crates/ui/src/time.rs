@@ -77,6 +77,18 @@ fn count(n: i64, unit: &str) -> String {
     if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") }
 }
 
+/// "2026-12-23", in UTC.
+pub fn iso_day(unix: i64) -> String {
+    let (y, m, d) = date(unix);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// "Dec 3" for a moment, in UTC.
+pub fn short_day(unix: i64) -> String {
+    let (_, m, d) = date(unix);
+    format!("{} {d}", MONTHS[(m - 1).min(11)])
+}
+
 /// "Dec 3, 2024". The date as written, whatever the time zone.
 pub fn day(text: &str) -> Option<String> {
     let (y, m, d) = date(parse(text)?);

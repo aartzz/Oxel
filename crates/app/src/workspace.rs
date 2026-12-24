@@ -18,15 +18,15 @@ use store::Change;
 use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, ActivityPage, AgentsPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage, BlamePage,
-    BranchesPage, CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
+    ActionsPage, ActivityPage, AgentsPage, AlertPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage,
+    BlamePage, BranchesPage, CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
     CompareRunsPage, DeletePage, DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage,
-    EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How, ImportPage, InboxView, LocalPage,
-    NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage,
-    Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route,
-    RunPage, SearchFromHome, SearchView, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
-    SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
-    new_gist_with, page_nav,
+    EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How, ImportPage, InboxView, InsightsPage,
+    LocalPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page,
+    PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList,
+    Route, RunPage, SearchFromHome, SearchView, SecurityPage, SettingsChanged, SettingsPage, SignInAgain, SignInView,
+    SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage,
+    WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -678,6 +678,20 @@ impl Workspace {
             }
             Route::Activity { repo, filter } => {
                 wrap(cx.new(|cx| ActivityPage::new(place.account, repo.clone(), filter.clone(), cx)), cx)
+            }
+            Route::Insights { repo, page, period } => {
+                let (repo, period) = (repo.clone(), period.clone());
+                wrap(cx.new(|cx| InsightsPage::new(place.account, repo, *page, period, window, cx)), cx)
+            }
+            Route::CommitsBy { repo, author } => {
+                wrap(cx.new(|cx| CommitsPage::by(place.account, repo.clone(), author.clone(), cx)), cx)
+            }
+            Route::Security { repo, page, query } => {
+                let (repo, query) = (repo.clone(), query.clone());
+                wrap(cx.new(|cx| SecurityPage::new(place.account, repo, *page, query, window, cx)), cx)
+            }
+            Route::Alert { repo, kind, number } => {
+                wrap(cx.new(|cx| AlertPage::new(place.account, repo.clone(), *kind, *number, cx)), cx)
             }
             Route::Deployments { repo, environment } => {
                 wrap(cx.new(|cx| DeploymentsPage::new(place.account, repo.clone(), environment.clone(), cx)), cx)

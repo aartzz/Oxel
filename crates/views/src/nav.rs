@@ -86,6 +86,8 @@ fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
         let wiki = Route::Wiki { repo: repo.into(), page: String::new(), rev: None };
         items.push(item(Octicon::Book, "Wiki", None, Section::Wiki, wiki));
     }
+    items.push(item(Octicon::Graph, "Insights", None, Section::Insights, Route::insights(repo, Default::default())));
+    items.push(item(Octicon::Shield, "Security", None, Section::Security, Route::security(repo, Default::default())));
     // Asked for beside the rest, because it may not be there.
     let copilot = hub(cx).read(cx).saved::<serde_json::Value>(account, &sync::agents::copilot(repo));
     if at == Section::Agents || copilot.is_some_and(|answer| sync::agents::has_copilot(&answer)) {
@@ -97,11 +99,7 @@ fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
 
 /// The parts of a repository that Oxel has no page for yet.
 fn elsewhere(repo: &str) -> AnyElement {
-    let links = [
-        (Octicon::Shield, "Security", "security", Gap::Security),
-        (Octicon::Graph, "Insights", "pulse", Gap::Insights),
-        (Octicon::Gear, "Settings", "settings", Gap::RepoSettings),
-    ];
+    let links = [(Octicon::Gear, "Settings", "settings", Gap::RepoSettings)];
     let base = format!("https://github.com/{repo}");
     Button::new("elsewhere")
         .ghost()

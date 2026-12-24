@@ -2,6 +2,7 @@
 
 mod assets;
 mod button;
+pub mod chart;
 mod completions;
 mod highlight;
 pub mod icons;
