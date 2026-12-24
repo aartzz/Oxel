@@ -6,7 +6,7 @@ use github::{ApiError, Client, Method, access::PullCap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Want, code, editing, patch::Pages, profile, security, security::AlertKind};
+use crate::{Want, code, editing, patch::Pages, profile, rulesets, security, security::AlertKind};
 
 /// People with a role of their own. `editing::collaborators` also has those who got in through a team.
 pub fn people(repo: &str) -> Want {
@@ -152,6 +152,19 @@ pub enum SettingChange {
         most: u64,
         drafts: bool,
     },
+    /// Makes a ruleset, or puts `body` in the place of `before`.
+    Ruleset {
+        before: Option<Value>,
+        body: Value,
+    },
+    DropRuleset {
+        id: u64,
+    },
+    /// A field of an older branch protection rule. Without one the rule is deleted.
+    Protection {
+        id: String,
+        field: Option<(String, Value)>,
+    },
 }
 
 const DISCUSSIONS: &str = "mutation($id: ID!, $on: Boolean!) { updateRepository(input: { repositoryId: $id, \
@@ -229,6 +242,8 @@ impl SettingChange {
             Self::PullCap { on, most, drafts } => pages.patch(&pull_cap(repo), |doc| {
                 *doc = json!(PullCap { enabled: *on, max_open_pull_requests: *most, include_drafts: *drafts });
             }),
+            // Rules count when GitHub has them, not before.
+            Self::Ruleset { .. } | Self::DropRuleset { .. } | Self::Protection { .. } => Ok(()),
         }
     }
 
@@ -275,6 +290,11 @@ impl SettingChange {
                 let body = json!({ "enabled": on, "max_open_pull_requests": most, "include_drafts": drafts });
                 (Method::PATCH, pull_cap(repo).key(), Some(body))
             }
+            Self::Ruleset { before, body } => return rulesets::save(client, repo, before.as_ref(), body),
+            Self::DropRuleset { id } => (Method::DELETE, rulesets::ruleset(repo, *id).key(), None),
+            Self::Protection { id, field } => {
+                return rulesets::save_old(client, id, field.as_ref().map(|(name, value)| (name.as_str(), value)));
+            }
         };
         client.write(method, &path, body.as_ref()).map(drop)
     }
@@ -304,6 +324,13 @@ impl SettingChange {
             Self::Invitation { .. } => vec![invitations(repo)],
             Self::Limit(_) => vec![interaction_limit(repo)],
             Self::PullCap { .. } => vec![pull_cap(repo)],
+            Self::Ruleset { before, .. } => {
+                let id = before.as_ref().and_then(|b| b["id"].as_u64());
+                let own = id.map(|id| [rulesets::ruleset(repo, id), rulesets::versions(repo, id)]);
+                own.into_iter().flatten().chain([rulesets::rulesets(repo)]).collect()
+            }
+            Self::DropRuleset { .. } => vec![rulesets::rulesets(repo)],
+            Self::Protection { .. } => vec![rulesets::protections(repo)],
         }
     }
 
@@ -315,6 +342,15 @@ impl SettingChange {
             (Self::Person { login: a, .. }, Self::Person { login: b, .. }) => a.eq_ignore_ascii_case(b),
             (Self::Team { slug: a, .. }, Self::Team { slug: b, .. }) => a == b,
             (Self::Invitation { id: a, .. }, Self::Invitation { id: b, .. }) => a == b,
+            (Self::Ruleset { before: a, body: x }, Self::Ruleset { before: b, body: y }) => match (a, b) {
+                (Some(a), Some(b)) => a["id"] == b["id"],
+                (None, None) => x["name"] == y["name"],
+                _ => false,
+            },
+            (Self::DropRuleset { id: a }, Self::DropRuleset { id: b }) => a == b,
+            (Self::Protection { id: a, field: x }, Self::Protection { id: b, field: y }) => {
+                a == b && x.as_ref().map(|f| &f.0) == y.as_ref().map(|f| &f.0)
+            }
             _ => std::mem::discriminant(self) == std::mem::discriminant(old),
         }
     }

@@ -20,6 +20,7 @@ mod releases;
 mod repos;
 mod rich;
 pub mod rich_changes;
+mod rules;
 mod samples;
 mod security;
 mod settings;
@@ -67,6 +68,7 @@ pub struct DemoState {
     pub(crate) insights: insights::DemoInsights,
     pub(crate) security: security::DemoSecurity,
     pub(crate) settings: settings::DemoSettings,
+    pub(crate) rules: rules::DemoRules,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
     pub(crate) starred: HashSet<String>,
@@ -230,6 +232,9 @@ fn handle_request(
         return Some(answer);
     }
     if let Some(answer) = settings::handle(&mut st, request, &user) {
+        return Some(answer);
+    }
+    if let Some(answer) = rules::handle(&mut st, request, &user) {
         return Some(answer);
     }
     if let Some(answer) = security::handle(&mut st, request, &user) {
@@ -556,6 +561,9 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(answer) = rules::handle_graphql(st, query, &vars) {
+        return Some((200, answer));
+    }
     if let Some(answer) = settings::handle_graphql(st, query, &vars) {
         return Some((200, answer));
     }

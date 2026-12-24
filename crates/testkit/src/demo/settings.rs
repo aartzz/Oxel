@@ -165,14 +165,14 @@ pub fn handle_graphql(st: &mut DemoState, query: &str, vars: &Value) -> Option<V
     }))
 }
 
-fn check_repo(st: &DemoState, repo: &str) -> Result<(), (u16, Value)> {
+pub(super) fn check_repo(st: &DemoState, repo: &str) -> Result<(), (u16, Value)> {
     if !st.repos.contains_key(repo) {
         return Err((404, json!({ "message": "Not Found" })));
     }
     Ok(())
 }
 
-fn check_admin(st: &DemoState, repo: &str) -> Result<(), (u16, Value)> {
+pub(super) fn check_admin(st: &DemoState, repo: &str) -> Result<(), (u16, Value)> {
     let Some(info) = st.repos.get(repo) else {
         return Err((404, json!({ "message": "Not Found" })));
     };
@@ -186,7 +186,7 @@ fn has_query_flag(query: &str, expected: &str) -> bool {
     query.split('&').any(|part| part == expected)
 }
 
-fn validation_error(message: &str) -> (u16, Value) {
+pub(super) fn validation_error(message: &str) -> (u16, Value) {
     (422, json!({ "message": "Validation Failed", "errors": [{ "message": message }] }))
 }
 
@@ -691,7 +691,7 @@ fn patch_pull_cap(st: &mut DemoState, repo: &str, body: &str) -> (u16, Value) {
     (200, entry.clone())
 }
 
-fn from_now_iso(secs: u64) -> String {
+pub(super) fn from_now_iso(secs: u64) -> String {
     let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().saturating_add(secs);
     let days = (unix / 86_400) as i64;
     let rem = unix % 86_400;

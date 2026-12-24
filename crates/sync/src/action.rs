@@ -1202,6 +1202,10 @@ impl Action {
         if let Self::Alert { change, .. } = self {
             return change.repeatable();
         }
+        // A second time would make a second ruleset.
+        if let Self::RepoSetting { change: SettingChange::Ruleset { before: None, .. }, .. } = self {
+            return false;
+        }
         if let Self::Advisory { change, .. } = self {
             return change.repeatable();
         }

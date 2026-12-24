@@ -20,6 +20,7 @@ use sync::{
     Action, Config, Engine, Priority, Want, code, editing,
     repo_fate::{Fate, Outcome},
     repo_settings::{self as rs, Field, SettingChange as SC},
+    rulesets,
 };
 use testkit::FakeGitHub;
 
@@ -301,4 +302,90 @@ fn decide_fates_and_never_repeated() {
     w.github.fail_next("DELETE", &format!("/repos/{REPO}"), 500, &[], json!({ "message": "boom" }));
     assert_eq!(w.decide(REPO, Fate::Delete), Outcome::Unknown);
     assert_eq!(w.count("DELETE", &format!("/repos/{REPO}")), 1);
+}
+
+const ROCKET: &str = "acme/rocket";
+
+#[test]
+fn a_rule_that_oxel_doesnt_know_survives_a_change() {
+    let w = World::new();
+    let want = rulesets::ruleset(ROCKET, 101);
+    w.load(want.clone());
+    let before: Value = w.page(&want);
+    let odd = before["rules"].as_array().unwrap().iter().find(|r| r["type"] == "launch_window").unwrap().clone();
+
+    let mut body = before.clone();
+    body["name"] = json!("Protect main better");
+    w.set(ROCKET, SC::Ruleset { before: Some(before.clone()), body });
+    w.sent();
+    w.reload(want.clone());
+    let after: Value = w.page(&want);
+    assert_eq!(after["name"], "Protect main better");
+    assert_eq!(after["rules"], before["rules"]);
+    assert!(after["rules"].as_array().unwrap().contains(&odd));
+
+    // An earlier version comes back the same way.
+    let first = rulesets::version(ROCKET, 101, 1);
+    w.load(first.clone());
+    let first: Value = w.page(&first);
+    w.set(ROCKET, SC::Ruleset { before: Some(after), body: first["state"].clone() });
+    w.sent();
+    w.reload(want.clone());
+    assert_eq!(w.page::<Value>(&want)["name"], "Main");
+}
+
+#[test]
+fn a_ruleset_that_somebody_else_changed_isnt_overwritten() {
+    let w = World::new();
+    let want = rulesets::ruleset(ROCKET, 101);
+    w.load(want.clone());
+    let before: Value = w.page(&want);
+    let named = |name: &str| {
+        let mut body = before.clone();
+        body["name"] = json!(name);
+        SC::Ruleset { before: Some(before.clone()), body }
+    };
+    w.set(ROCKET, named("Theirs"));
+    w.sent();
+    // The same once more, as after an answer that got lost, is no conflict and isn't sent again.
+    w.set(ROCKET, named("Theirs"));
+    w.sent();
+    assert_eq!(w.count("PUT", &want.key()), 1);
+    w.set(ROCKET, named("Mine"));
+    assert!(w.failed().contains("Somebody else changed this ruleset"));
+    assert_eq!(w.count("PUT", &want.key()), 1);
+}
+
+#[test]
+fn rulesets_are_made_and_deleted() {
+    let w = World::new();
+    let all = rulesets::rulesets(ROCKET);
+    let mut body = rulesets::fresh_ruleset();
+    body["name"] = json!("New");
+    w.set(ROCKET, SC::Ruleset { before: None, body });
+    w.sent();
+    w.load(all.clone());
+    let made = w.list::<Value>(&all).into_iter().find(|set| set["name"] == "New").unwrap();
+    w.set(ROCKET, SC::DropRuleset { id: made["id"].as_u64().unwrap() });
+    w.sent();
+    w.reload(all.clone());
+    assert!(w.list::<Value>(&all).iter().all(|set| set["name"] != "New"));
+}
+
+#[test]
+fn one_field_of_an_older_rule_changes_and_the_others_stay() {
+    let w = World::new();
+    let want = rulesets::protections(ROCKET);
+    let nodes = |w: &World| w.page::<Value>(&want)["repository"]["branchProtectionRules"]["nodes"].clone();
+    w.load(want.clone());
+    let mut expected = nodes(&w);
+    expected[0]["allowsDeletions"] = json!(true);
+    w.set(ROCKET, SC::Protection { id: "BPR_1".into(), field: Some(("allowsDeletions".into(), json!(true))) });
+    w.sent();
+    w.engine.want(1, want.clone(), Priority::Now, 0);
+    until("change", || nodes(&w) == expected);
+    w.set(ROCKET, SC::Protection { id: "BPR_1".into(), field: None });
+    w.sent();
+    w.engine.want(1, want.clone(), Priority::Now, 0);
+    until("deletion", || nodes(&w) == json!([]));
 }
