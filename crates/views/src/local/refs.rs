@@ -1,8 +1,6 @@
-//! Branches, Tags, Worktrees (under Branches tab) and Stashes (under Stashes tab).
+//! Branches and tags, with remotes and worktrees beside them (under Branches tab) and Stashes (under Stashes tab).
 
-use std::path::PathBuf;
-
-use git::{Branch, WorktreeFrom};
+use git::Branch;
 use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use ui::{
@@ -10,15 +8,9 @@ use ui::{
     Octicon, Spinner, WindowExt, color, menu_item, octicon,
 };
 
-use super::{
-    BusyOp, LocalPage,
-    history::to_pull_files,
-    util::{ago_unix, display_path, expand_tilde},
-};
+use super::{BusyOp, LocalPage, history::to_pull_files, util::ago_unix};
 use crate::{
-    Route,
     bits::{counter, hstack, strong, tag, vstack},
-    hub,
     patch::PatchList,
 };
 
@@ -26,6 +18,7 @@ use crate::{
 pub(crate) enum RefsSubTab {
     Branches,
     Tags,
+    Remotes,
     Worktrees,
 }
 
@@ -35,8 +28,6 @@ pub(crate) struct RefsState {
     pub renaming: Option<(String, Entity<InputState>)>,
     pub new_tag_name: Entity<InputState>,
     pub new_tag_msg: Entity<InputState>,
-    pub new_wt_path: Entity<InputState>,
-    pub new_wt_branch: Entity<InputState>,
     pub stash_msg: Entity<InputState>,
     /// The stash or snapshot whose changes show.
     pub selected_stash: Option<String>,
@@ -57,8 +48,6 @@ impl RefsState {
 
         let new_tag_name = cx.new(|cx| InputState::new(window, cx).placeholder("Tag name (e.g. v1.0.0)"));
         let new_tag_msg = cx.new(|cx| InputState::new(window, cx).placeholder("Optional tag message…"));
-        let new_wt_path = cx.new(|cx| InputState::new(window, cx).placeholder("Worktree folder path…"));
-        let new_wt_branch = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name…"));
         let stash_msg = cx.new(|cx| InputState::new(window, cx).placeholder("Stash message (optional)…"));
         cx.subscribe_in(&stash_msg, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -74,8 +63,6 @@ impl RefsState {
             renaming: None,
             new_tag_name,
             new_tag_msg,
-            new_wt_path,
-            new_wt_branch,
             stash_msg,
             selected_stash: None,
             stash_diff_loading: false,
@@ -224,51 +211,6 @@ impl LocalPage {
                     let name = name.clone();
                     let _ = view.update(cx, |this, cx| {
                         this.run_mutation(BusyOp::Tag, false, move |repo| repo.delete_tag(&name), cx);
-                    });
-                    true
-                })
-        });
-    }
-
-    fn add_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw_path = self.refs.new_wt_path.read(cx).value().trim().to_string();
-        let branch = self.refs.new_wt_branch.read(cx).value().trim().to_string();
-        if raw_path.is_empty() || branch.is_empty() {
-            self.set_plain_error("Enter both a folder path and a branch name for the new worktree.".into(), cx);
-            return;
-        }
-        let path = expand_tilde(&raw_path, std::env::home_dir().as_deref());
-        self.refs.new_wt_path.update(cx, |i, cx| i.set_value("", window, cx));
-        self.refs.new_wt_branch.update(cx, |i, cx| i.set_value("", window, cx));
-        self.run_mutation(
-            BusyOp::Worktree,
-            false,
-            move |repo| repo.add_worktree(&path, &WorktreeFrom::Branch(branch)),
-            cx,
-        );
-    }
-
-    fn confirm_remove_worktree(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = display_path(&path);
-        let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let view = view.clone();
-            let path = path.clone();
-            dialog
-                .title(format!("Remove worktree {shown}?"))
-                .description("This removes the linked worktree directory from disk.")
-                .show_cancel(true)
-                .ok_text("Remove")
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    let path = path.clone();
-                    let _ = view.update(cx, |this, cx| {
-                        this.run_mutation(
-                            BusyOp::Worktree,
-                            false,
-                            move |repo| repo.remove_worktree(&path, false).map(drop),
-                            cx,
-                        );
                     });
                     true
                 })
@@ -518,6 +460,9 @@ impl LocalPage {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.refs.sub = sub;
+                    if sub == RefsSubTab::Worktrees {
+                        this.read_worktrees(cx);
+                    }
                     cx.notify();
                 }))
                 .child(label)
@@ -532,6 +477,7 @@ impl LocalPage {
             .bg(color(p.bg_default))
             .child(sub_btn("refs-sub-branches", RefsSubTab::Branches, "Branches", self.branches.len()))
             .child(sub_btn("refs-sub-tags", RefsSubTab::Tags, "Tags", self.tags.len()))
+            .child(sub_btn("refs-sub-remotes", RefsSubTab::Remotes, "Remotes", self.remotes.len()))
             .child(sub_btn("refs-sub-worktrees", RefsSubTab::Worktrees, "Worktrees", self.worktrees.len()));
 
         let content: AnyElement = match self.refs.sub {
@@ -659,91 +605,8 @@ impl LocalPage {
                 }
                 div().id("tags-scroll").flex_1().min_h_0().overflow_y_scroll().child(rows).into_any_element()
             }
-            RefsSubTab::Worktrees => {
-                let wts = self.worktrees.clone();
-                let mut rows = vstack(0.).child(
-                    hstack(8.)
-                        .px(px(16.))
-                        .py(px(10.))
-                        .border_b_1()
-                        .border_color(color(p.border_muted))
-                        .child(div().flex_1().max_w(px(280.)).child(Input::new(&self.refs.new_wt_path)))
-                        .child(div().w(px(180.)).child(Input::new(&self.refs.new_wt_branch)))
-                        .child(
-                            Button::new("refs-add-wt")
-                                .primary()
-                                .icon(Octicon::Plus)
-                                .label("Add worktree")
-                                .loading(self.busy == Some(BusyOp::Worktree))
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, window, cx| this.add_worktree(window, cx))),
-                        ),
-                );
-                for (i, wt) in wts.iter().enumerate() {
-                    let is_current = wt.path == self.path;
-                    let open_path = wt.path.clone();
-                    let rm_path = wt.path.clone();
-                    let short = wt.oid.as_deref().map(|o| &o[..o.len().min(7)]).unwrap_or("");
-                    rows = rows.child(
-                        hstack(10.)
-                            .id(("wt-row", i))
-                            .px(px(16.))
-                            .py(px(8.))
-                            .border_b_1()
-                            .border_color(color(p.border_muted))
-                            .child(octicon(Octicon::FileDirectory, p.fg_muted))
-                            .child(
-                                vstack(2.)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        hstack(6.)
-                                            .child(strong(wt.branch.clone().unwrap_or_else(|| "detached".into())))
-                                            .when(is_current, |d| {
-                                                d.child(tag("Current", p.fg_accent, p.border_accent_emphasis))
-                                            })
-                                            .when(wt.locked, |d| {
-                                                d.child(tag("Locked", p.fg_attention, p.border_attention_muted))
-                                            })
-                                            .child(
-                                                div()
-                                                    .font_family(cx.look().code_font.clone())
-                                                    .text_size(px(12.))
-                                                    .text_color(color(p.fg_muted))
-                                                    .child(short.to_string()),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_family(cx.look().code_font.clone())
-                                            .text_size(px(12.))
-                                            .text_color(color(p.fg_muted))
-                                            .child(display_path(&wt.path)),
-                                    ),
-                            )
-                            .when(!is_current, |d| {
-                                d.child(Button::new(("wt-open", i)).xsmall().label("Open").on_click(move |_, _, cx| {
-                                    hub(cx).clone().update(cx, |h, cx| {
-                                        h.open(0, Route::Local { path: open_path.clone() }, false, cx);
-                                    });
-                                }))
-                                .child(
-                                    Button::new(("wt-rm", i))
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(Octicon::Trash)
-                                        .accessibility_label("Remove worktree")
-                                        .disabled(busy)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.confirm_remove_worktree(rm_path.clone(), window, cx);
-                                        })),
-                                )
-                            }),
-                    );
-                }
-                div().id("worktrees-scroll").flex_1().min_h_0().overflow_y_scroll().child(rows).into_any_element()
-            }
+            RefsSubTab::Remotes => self.render_remotes(cx),
+            RefsSubTab::Worktrees => self.render_worktrees(cx),
         };
 
         vstack(0.).size_full().child(sub_bar).child(content).into_any_element()

@@ -238,6 +238,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
   `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts.
 - **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push,
   `background.rs` fetching open clones by itself (`git.fetch_every`).
+  `remotes.rs` and `worktrees.rs` are lists beside the branches, `gone.rs` the banner that brings one back.
 - **`settings_page/`**: a file per section: `general.rs`, `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
   `advanced.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.

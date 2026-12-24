@@ -4,11 +4,14 @@ mod background;
 mod changes;
 mod clones;
 mod conflicts;
+mod gone;
 mod history;
 mod protection;
 mod rebase;
 mod refs;
+mod remotes;
 pub mod util;
+mod worktrees;
 
 use std::{collections::HashSet, ops::Range, path::PathBuf, sync::Arc};
 
@@ -113,6 +116,7 @@ pub(crate) enum BusyOp {
     Stash,
     Tag,
     Worktree,
+    Remote,
     Resolve,
 }
 
@@ -156,6 +160,9 @@ pub struct LocalPage {
     pub(crate) stashes: Vec<Stash>,
     pub(crate) snapshots: Vec<Snapshot>,
     pub(crate) worktrees: Vec<Worktree>,
+    pub(crate) tree_facts: Vec<worktrees::TreeFacts>,
+    reading_trees: Option<Task<()>>,
+    pub(crate) gone: gone::LastGone,
     pub(crate) busy: Option<BusyOp>,
     /// Remotes that fetching in the background leaves alone, because they want a password.
     pub(crate) needs_password: Vec<String>,
@@ -205,6 +212,9 @@ impl LocalPage {
             stashes: vec![],
             snapshots: vec![],
             worktrees: vec![],
+            tree_facts: vec![],
+            reading_trees: None,
+            gone: gone::LastGone::default(),
             busy: None,
             needs_password: vec![],
             progress: None,
@@ -322,6 +332,9 @@ impl LocalPage {
                         this.tags = snap.tags;
                         this.stashes = snap.stashes;
                         this.worktrees = snap.worktrees;
+                        if this.refs.sub == refs::RefsSubTab::Worktrees && this.tab == LocalTab::Branches {
+                            this.read_worktrees(cx);
+                        }
                         this.snapshots = snap.snapshots;
                         this.last_seen_undo = snap.last_undo;
                         if let Some(banner) = &this.undo_banner
@@ -1278,6 +1291,7 @@ impl Render for LocalPage {
             .children(self.render_operation_banner(cx))
             .children(self.render_error_banner(cx))
             .children(self.render_undo_banner(cx))
+            .children(self.render_gone_banner(cx))
             .child(div().flex_1().min_h_0().w_full().child(body))
             .children(self.render_branch_picker(cx))
     }
