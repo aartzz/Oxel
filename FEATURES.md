@@ -26,7 +26,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **People** | Profiles with the contribution graph in the style of GitHub or GitLab, repositories, stars, followers, an organization's people, following, starring, watching |
 | **Git client** | Cloning, finding clones, staging by file, hunk or line, commit, amend, stash, branches, tags, worktrees, fetch, pull, push, history graph, merge, conflicts, cherry-pick, revert, interactive rebase, undo, checking out a pull request |
 | **Organizations** | Opening the ones that block Oxel, through your `gh` login |
-| **Repository settings** | Name, default branch, features, ways to merge, collaborators and teams, invitations, limits on who may take part, visibility, transferring, archiving, deleting, rulesets with earlier versions and files, the older branch protection, "Why can't I push?" on the branches page, after a refused push and in the merge box, secrets and variables for Actions, Dependabot, Codespaces and agents: one by one or from a `.env` file, with the workflows that use them, environments with their rules, secrets and variables, deploy keys, webhooks with what they sent, own runners |
+| **Repository settings** | Name, default branch, features, ways to merge, collaborators and teams, invitations, limits on who may take part, visibility, transferring, archiving, deleting, rulesets with earlier versions and files, the older branch protection, "Why can't I push?" on the branches page, after a refused push and in the merge box, secrets and variables for Actions, Dependabot, Codespaces and agents: one by one or from a `.env` file, with the workflows that use them, environments with their rules, secrets and variables, deploy keys, webhooks with what they sent, what Actions may do, own runners |
 | **The app** | Several accounts, tabs that survive a restart, command palette, global shortcut, all 14 GitHub themes and 20 others, accent color, a preview of the look in the settings, settings file that reloads by itself, local count of what opens in the browser |
 | **Insights** | Pulse, contributors, commits, code frequency, traffic with a longer history kept on this Mac, stars over time, dependencies with export, community standards, Actions performance |
 | **Security** | Dependabot, code scanning and secret scanning alerts: filter, group, close several with a reason, reopen, assign, Copilot fixes, a secret shown only on a click. Advisories: drafts with a CVSS calculator, private reports, CVE, private fork, publishing. GitHub's advisory database, one list over all your repositories, switches for admins, and push protection in the git client. Policy and code quality to read |
@@ -53,7 +53,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Home** | Activity feed, Explore, topics, new and popular repositories |
 | **Your account** | Editing your profile, status, star lists, SSH and GPG keys, usage |
 | **Organizations** | Teams, managing people, settings |
-| **Repository settings** | Teams and apps that may bypass a rule, what Actions may do, labels of runners, Pages |
+| **Repository settings** | Teams and apps that may bypass a rule, labels of runners, Pages |
 | **Insights and security** | What a change does to the dependencies, a note about open alerts above the files, choosing who sees a draft advisory |
 | **Packages** | Browsing, versions, deleting and restoring |
 | **Codespaces** | Creating, starting, stopping, opening in an editor or terminal |
