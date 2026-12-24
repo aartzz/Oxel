@@ -9,7 +9,7 @@ use render::{
 };
 use store::Change;
 use sync::{Priority, files as wants};
-use ui::{ActiveLook, Octicon, RichText, Scrollbar, TextBetween, color, keep_selection, octicon};
+use ui::{ActiveLook, Octicon, Palette, RichText, Scrollbar, TextBetween, color, keep_selection, octicon};
 
 use super::{notice, picture};
 use crate::{
@@ -24,15 +24,16 @@ const MAX_LINE: usize = 1_000;
 /// A picture is made smaller than this before it is drawn.
 const MAX_SIDE: u32 = 1_600;
 /// Points of all pictures together, about 100 MB once they are drawn.
-const MAX_POINTS: u64 = 24_000_000;
+pub const MAX_POINTS: u64 = 24_000_000;
 /// Room for `In [12]:`.
 const MARGIN: f32 = 80.;
 /// How long GitHub's HTML of the same text stays good.
 const DAY: u64 = 24 * 60 * 60;
 
-type Colors = Vec<(Range<usize>, Hsla)>;
+pub type Colors = Vec<(Range<usize>, Hsla)>;
 
-enum Shown {
+/// A cell or a result, ready to be drawn.
+pub enum Shown {
     /// A quote holds the blocks, so text can be copied across them.
     Markdown {
         source: String,
@@ -53,7 +54,7 @@ enum Shown {
 }
 
 impl Shown {
-    fn block(&self) -> Option<&Block> {
+    pub fn block(&self) -> Option<&Block> {
         match self {
             Self::Markdown { blocks: block, .. }
             | Self::Code { block, .. }
@@ -86,7 +87,7 @@ fn code_block(text: &str) -> Block {
     Block::Code { lang: None, text: vec![Span { text, style: Style::default() }] }
 }
 
-fn code_text(block: &Block) -> &str {
+pub fn code_text(block: &Block) -> &str {
     let Block::Code { text, .. } = block else { return "" };
     text.first().map_or("", |span| &span.text)
 }
@@ -101,7 +102,7 @@ fn picture(bytes: &[u8], left: &mut u64) -> Option<Shown> {
     Some(Shown::Picture(picture::encode(picture)?, width as f32, height as f32))
 }
 
-fn shown(part: Part, left: &mut u64) -> Shown {
+pub fn shown(part: Part, left: &mut u64) -> Shown {
     match part {
         Part::Markdown(source) => {
             Shown::Markdown { blocks: Block::Quote(vec![code_block(&source)]), source, done: false }
@@ -112,6 +113,87 @@ fn shown(part: Part, left: &mut u64) -> Shown {
         Part::Html(blocks) => Shown::Html(Block::Quote(blocks)),
         Part::Picture(_) if *left == 0 => Shown::Note("This picture isn't shown, there are too many."),
         Part::Picture(bytes) => picture(&bytes, left).unwrap_or(Shown::Note("This picture can't be shown.")),
+    }
+}
+
+/// The colors of code, by their place in the text.
+pub fn colors_of(language: &str, cell: &str, palette: &'static Palette) -> Colors {
+    if cell.is_empty() {
+        return vec![];
+    }
+    let lines: Vec<String> = cell.split('\n').map(String::from).collect();
+    let mut at = 0;
+    let mut out = vec![];
+    for (line, marks) in lines.iter().zip(ui::highlight(language, &lines, palette)) {
+        out.extend(marks.into_iter().map(|(r, hue)| (at + r.start..at + r.end, hue)));
+        at += line.len() + 1;
+    }
+    out
+}
+
+impl Shown {
+    pub fn draw(&self, colors: &[(Range<usize>, Hsla)], mut draw: Draw, window: &Window, cx: &App) -> Div {
+        let (p, look) = (cx.palette(), cx.look());
+        let part = self;
+        match self {
+            Shown::Markdown { blocks, .. } => {
+                let Block::Quote(blocks) = blocks else { return div() };
+                div().children(draw.blocks(blocks, false, Some(window), cx))
+            }
+            Shown::Html(Block::Quote(blocks)) => div().children(draw.blocks(blocks, false, Some(window), cx)),
+            Shown::Html(_) => div(),
+            Shown::Code { block, .. } | Shown::Output { block, .. } => {
+                let text = SharedString::from(code_text(block).to_string());
+                let marks =
+                    colors.iter().map(|(r, c)| (r.clone(), HighlightStyle { color: Some(*c), ..Default::default() }));
+                let rich = RichText {
+                    id: "cell-text".into(),
+                    // As `Draw` counts, which hands out the text when it is copied.
+                    order: draw.order << PART | 2,
+                    styled: StyledText::new(text.clone()).with_highlights(marks),
+                    text,
+                    code: vec![],
+                    links: [].into(),
+                    on_link: Rc::new(|_, _, _, _| {}),
+                };
+                let (code, error) =
+                    (matches!(part, Shown::Code { .. }), matches!(part, Shown::Output { error: true, .. }));
+                div().child(
+                    div()
+                        .id("cell-box")
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(if code { 10. } else { 6. }))
+                        .rounded(px(6.))
+                        .when(code, |d| d.bg(color(p.bg_muted)).border_1().border_color(color(p.border_muted)))
+                        .when(error, |d| d.bg(color(p.bg_danger_muted)))
+                        .overflow_x_scroll()
+                        .font_family(look.code_font.clone())
+                        .text_size(look.code_size)
+                        .line_height(look.code_size * 1.5)
+                        .whitespace_nowrap()
+                        .child(rich),
+                )
+            }
+            Shown::Picture(image, w, h) => {
+                let shrink = (draw.width / w).min(1.);
+                div().p(px(8.)).child(
+                    // Most plots expect white behind them.
+                    div()
+                        .w(px(w * shrink))
+                        .h(px(h * shrink))
+                        .bg(white())
+                        .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)),
+                )
+            }
+            Shown::Note(note) => div().child(
+                hstack(8.)
+                    .px(px(12.))
+                    .text_color(color(p.fg_muted))
+                    .child(octicon(Octicon::FileMedia, p.fg_muted))
+                    .child(*note),
+            ),
+        }
     }
 }
 
@@ -196,17 +278,7 @@ impl NotebookView {
         let cells: Vec<String> = parts.iter().map(code).collect();
         let language = self.language.clone();
         let work = cx.background_spawn(async move {
-            let colors = |cell: String| {
-                let lines: Vec<String> = cell.split('\n').map(String::from).collect();
-                let mut at = 0;
-                let mut out = vec![];
-                for (line, marks) in lines.iter().zip(ui::highlight(&language, &lines, palette)) {
-                    out.extend(marks.into_iter().map(|(r, hue)| (at + r.start..at + r.end, hue)));
-                    at += line.len() + 1;
-                }
-                out
-            };
-            cells.into_iter().map(|cell| if cell.is_empty() { vec![] } else { colors(cell) }).collect::<Vec<_>>()
+            cells.into_iter().map(|cell| colors_of(&language, &cell, palette)).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let colors = work.await;
@@ -236,80 +308,22 @@ impl NotebookView {
             });
         });
         let width = (f32::from(window.viewport_size().width) - 80. - MARGIN).clamp(240., 948.);
-        let mut draw = Draw::new(self.account, 1, &self.folds, on_fold, width).at(i, i as u64);
+        let draw = Draw::new(self.account, 1, &self.folds, on_fold, width).at(i, i as u64);
         let label = match part {
             Shown::Code { count, .. } => format!("[{}]", count.map_or(" ".into(), |n| n.to_string())),
             _ => String::new(),
         };
-        let content = match part {
-            Shown::Markdown { source, blocks, done } => {
-                if !done {
-                    // Only for cells that come into sight. A notebook can have hundreds.
-                    let (account, want) = (self.account, wants::preview(&self.repo, source));
-                    let weak = cx.weak_entity();
-                    cx.defer(move |cx| {
-                        let key = want.key();
-                        hub(cx).read(cx).engine.want(account, want, Priority::Now, DAY);
-                        let _ = weak.update(cx, |this, cx| this.answered(&key, cx));
-                    });
-                }
-                let Block::Quote(blocks) = blocks else { return div().into_any_element() };
-                div().children(draw.blocks(blocks, false, Some(window), cx))
-            }
-            Shown::Html(Block::Quote(blocks)) => div().children(draw.blocks(blocks, false, Some(window), cx)),
-            Shown::Html(_) => div(),
-            Shown::Code { block, .. } | Shown::Output { block, .. } => {
-                let text = SharedString::from(code_text(block).to_string());
-                let colors = self.colors.get(i).into_iter().flatten();
-                let marks = colors.map(|(r, c)| (r.clone(), HighlightStyle { color: Some(*c), ..Default::default() }));
-                let rich = RichText {
-                    id: "cell-text".into(),
-                    // As `Draw` counts, which hands out the text when it is copied.
-                    order: (i as u64) << PART | 2,
-                    styled: StyledText::new(text.clone()).with_highlights(marks),
-                    text,
-                    code: vec![],
-                    links: [].into(),
-                    on_link: Rc::new(|_, _, _, _| {}),
-                };
-                let (code, error) =
-                    (matches!(part, Shown::Code { .. }), matches!(part, Shown::Output { error: true, .. }));
-                div().child(
-                    div()
-                        .id("cell-box")
-                        .w_full()
-                        .px(px(12.))
-                        .py(px(if code { 10. } else { 6. }))
-                        .rounded(px(6.))
-                        .when(code, |d| d.bg(color(p.bg_muted)).border_1().border_color(color(p.border_muted)))
-                        .when(error, |d| d.bg(color(p.bg_danger_muted)))
-                        .overflow_x_scroll()
-                        .font_family(look.code_font.clone())
-                        .text_size(look.code_size)
-                        .line_height(look.code_size * 1.5)
-                        .whitespace_nowrap()
-                        .child(rich),
-                )
-            }
-            Shown::Picture(image, w, h) => {
-                let shrink = (width / w).min(1.);
-                div().p(px(8.)).child(
-                    // Most plots expect white behind them.
-                    div()
-                        .w(px(w * shrink))
-                        .h(px(h * shrink))
-                        .bg(white())
-                        .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)),
-                )
-            }
-            Shown::Note(note) => div().child(
-                hstack(8.)
-                    .px(px(12.))
-                    .text_color(color(p.fg_muted))
-                    .child(octicon(Octicon::FileMedia, p.fg_muted))
-                    .child(*note),
-            ),
-        };
+        if let Shown::Markdown { source, done: false, .. } = part {
+            // Only for cells that come into sight. A notebook can have hundreds.
+            let (account, want) = (self.account, wants::preview(&self.repo, source));
+            let weak = cx.weak_entity();
+            cx.defer(move |cx| {
+                let key = want.key();
+                hub(cx).read(cx).engine.want(account, want, Priority::Now, DAY);
+                let _ = weak.update(cx, |this, cx| this.answered(&key, cx));
+            });
+        }
+        let content = part.draw(self.colors.get(i).map_or(&[], |c| c), draw, window, cx);
         div()
             .id(("cell", i))
             .w_full()

@@ -49,7 +49,7 @@ pub enum From {
     Svg(Arc<String>),
 }
 
-enum Shown {
+pub enum Shown {
     /// With the size that the file says.
     Here(Arc<Image>, f32, f32),
     /// Too large for `contents`, or a GIF that moves: the engine gets it from this address.
@@ -73,7 +73,7 @@ pub struct PictureView {
     scroll: ScrollHandle,
 }
 
-fn read(path: &str, from: From) -> Shown {
+pub fn read(path: &str, from: From) -> Shown {
     #[derive(Default, Deserialize)]
     #[serde(default)]
     struct Contents {

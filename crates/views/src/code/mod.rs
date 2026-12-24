@@ -23,7 +23,7 @@ pub(crate) mod documents;
 pub(crate) mod file;
 mod folder;
 mod fork_bar;
-mod kinds;
+pub(crate) mod kinds;
 mod license;
 mod line_tools;
 mod lines;

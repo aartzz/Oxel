@@ -1,8 +1,8 @@
 //! Files that are shown as more than their text: tables, notebooks, archives and any other bytes.
 
 mod bytes;
-mod notebook;
-mod picture;
+pub mod notebook;
+pub mod picture;
 mod table;
 
 use std::sync::Arc;

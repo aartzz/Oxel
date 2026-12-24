@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::changes::{commit_obj, line_number_of, unified_patch};
 use super::data::{days_ago, empty_reactions, hours_ago, user};
-use super::{DemoState, IssueData, PullExtraState, code, escape_html, pct_decode_lossy};
+use super::{DemoState, IssueData, PullExtraState, ThreadState, code, escape_html, pct_decode_lossy};
 
 const REPO: &str = "acme/rocket";
 
@@ -88,6 +88,7 @@ fn build_handbook_data() -> HandbookData {
     let mut base = Tree::new();
     base.insert("docs/handbook.md".into(), text_blob(handbook_md_base()));
     base.insert("assets/plume.png".into(), Blob::Binary(PLUME_BASE));
+    base.insert("assets/old-logo.png".into(), Blob::Binary(PLUME_BASE));
     base.insert("assets/badge.svg".into(), text_blob(badge_svg_base()));
     base.insert("analysis/burn.ipynb".into(), text_blob(burn_ipynb_base()));
     base.insert("data/readings.csv".into(), text_blob(readings_csv_base()));
@@ -100,6 +101,8 @@ fn build_handbook_data() -> HandbookData {
     let mut c1 = base.clone();
     c1.insert("docs/handbook.md".into(), text_blob(handbook_md_head()));
     c1.insert("assets/plume.png".into(), Blob::Binary(PLUME_HEAD));
+    c1.remove("assets/old-logo.png");
+    c1.insert("assets/patch.png".into(), Blob::Binary(PLUME_HEAD));
     c1.insert("assets/badge.svg".into(), text_blob(badge_svg_head()));
     c1.insert("analysis/burn.ipynb".into(), text_blob(burn_ipynb_head()));
     c1.insert("data/readings.csv".into(), text_blob(readings_csv_head()));
@@ -138,17 +141,20 @@ fn build_handbook_data() -> HandbookData {
 fn diff_trees(old: &Tree, new: &Tree, head_sha: &str) -> Vec<Value> {
     let mut entries: BTreeMap<String, Value> = BTreeMap::new();
 
-    for (path, new_blob) in new {
-        let Some(old_blob) = old.get(path) else {
-            if let Blob::Text { body, .. } = new_blob {
-                let (patch, plus, minus) = unified_patch("", body);
+    for (path, old_blob) in old {
+        if new.contains_key(path) {
+            continue;
+        }
+        match old_blob {
+            Blob::Text { body, .. } => {
+                let (patch, plus, minus) = unified_patch(body, "");
                 entries.insert(
                     path.clone(),
                     json!({
-                        "sha": new_blob.sha(),
+                        "sha": old_blob.sha(),
                         "filename": path,
                         "previous_filename": Value::Null,
-                        "status": "added",
+                        "status": "removed",
                         "additions": plus,
                         "deletions": minus,
                         "changes": plus + minus,
@@ -156,6 +162,60 @@ fn diff_trees(old: &Tree, new: &Tree, head_sha: &str) -> Vec<Value> {
                         "blob_url": format!("https://github.com/{REPO}/blob/{head_sha}/{path}"),
                     }),
                 );
+            }
+            Blob::Binary(_) => {
+                entries.insert(
+                    path.clone(),
+                    json!({
+                        "sha": old_blob.sha(),
+                        "filename": path,
+                        "previous_filename": Value::Null,
+                        "status": "removed",
+                        "additions": 0,
+                        "deletions": 0,
+                        "changes": 0,
+                        "blob_url": format!("https://github.com/{REPO}/blob/{head_sha}/{path}"),
+                    }),
+                );
+            }
+        }
+    }
+
+    for (path, new_blob) in new {
+        let Some(old_blob) = old.get(path) else {
+            match new_blob {
+                Blob::Text { body, .. } => {
+                    let (patch, plus, minus) = unified_patch("", body);
+                    entries.insert(
+                        path.clone(),
+                        json!({
+                            "sha": new_blob.sha(),
+                            "filename": path,
+                            "previous_filename": Value::Null,
+                            "status": "added",
+                            "additions": plus,
+                            "deletions": minus,
+                            "changes": plus + minus,
+                            "patch": patch,
+                            "blob_url": format!("https://github.com/{REPO}/blob/{head_sha}/{path}"),
+                        }),
+                    );
+                }
+                Blob::Binary(_) => {
+                    entries.insert(
+                        path.clone(),
+                        json!({
+                            "sha": new_blob.sha(),
+                            "filename": path,
+                            "previous_filename": Value::Null,
+                            "status": "added",
+                            "additions": 0,
+                            "deletions": 0,
+                            "changes": 0,
+                            "blob_url": format!("https://github.com/{REPO}/blob/{head_sha}/{path}"),
+                        }),
+                    );
+                }
             }
             continue;
         };
@@ -254,7 +314,7 @@ fn pr_handbook(repo: &Value) -> IssueData {
         "requested_reviewers": [reviewer], "requested_teams": [],
         "milestone": null,
         "created_at": created, "updated_at": updated, "closed_at": null,
-        "comments": 0, "review_comments": 0, "commits": 2,
+        "comments": 0, "review_comments": 1, "commits": 2,
         "additions": additions, "deletions": deletions, "changed_files": changed_files,
         "head": {"label": format!("acme:{HANDBOOK_BRANCH}"), "ref": HANDBOOK_BRANCH, "sha": HANDBOOK_C2, "user": author, "repo": repo},
         "base": {"label": "acme:main", "ref": "main", "sha": HANDBOOK_BASE, "user": repo["owner"], "repo": repo},
@@ -319,12 +379,24 @@ fn pr_handbook(repo: &Value) -> IssueData {
     let viewed: HashMap<String, String> =
         files.iter().filter_map(|f| f["filename"].as_str()).map(|p| (p.into(), "UNVIEWED".into())).collect();
 
+    let review_comments = vec![json!({
+        "id": 1451, "node_id": "PRRC_1451", "pull_request_review_id": null, "in_reply_to_id": null,
+        "user": reviewer,
+        "body": "The new plume render is much sharper — looks great for the handbook.",
+        "body_html": "<p>The new plume render is much sharper — looks great for the handbook.</p>",
+        "path": "assets/plume.png", "line": null, "original_line": null, "side": null,
+        "diff_hunk": "", "commit_id": HANDBOOK_C2, "original_commit_id": HANDBOOK_C1,
+        "created_at": hours_ago(1), "updated_at": hours_ago(1),
+        "html_url": format!("https://github.com/{REPO}/pull/{PR_HANDBOOK}#discussion_r1451"),
+        "author_association": "MEMBER", "reactions": empty_reactions(), "subject_type": "file",
+    })];
+
     let extra = PullExtraState {
         node_id: "PR_acme_rocket_45".into(),
         review_decision: "REVIEW_REQUIRED".into(),
         subscription: "SUBSCRIBED".into(),
         latest_reviews: vec![],
-        threads: vec![],
+        threads: vec![ThreadState { id: "PRRT_1451".into(), resolved: false, comment_ids: vec![1451] }],
         viewed,
         closing_issues: vec![],
         queued: false,
@@ -335,7 +407,7 @@ fn pr_handbook(repo: &Value) -> IssueData {
         issue,
         pr: Some(pr),
         timeline,
-        review_comments: vec![],
+        review_comments,
         files,
         commits: data.commits.to_vec(),
         check_runs,
@@ -586,6 +658,7 @@ pub(crate) fn handle(
                     "encoding": "base64",
                     "content": BASE64_STANDARD.encode(bytes),
                     "html_url": format!("https://github.com/{REPO}/blob/{rev}/{joined}"),
+                    "download_url": format!("https://raw.githubusercontent.com/{REPO}/{rev}/{joined}"),
                 }),
             ))
         }
@@ -1004,7 +1077,7 @@ mod tests {
         let (s, _, files) = get_json(&a, &format!("{base_url}/repos/{REPO}/pulls/{PR_HANDBOOK}/files?per_page=100"));
         assert_eq!(s, 200);
         let files = files.as_array().unwrap();
-        assert_eq!(files.len(), 10);
+        assert_eq!(files.len(), 12);
 
         let file = |name: &str| files.iter().find(|f| f["filename"] == name).unwrap();
 
@@ -1055,17 +1128,22 @@ mod tests {
         assert!(!html_head.contains("Legacy Manual Override"));
         assert!(html_head.contains("Arm autonomous flight termination system"));
 
-        // Every file is readable at base and head via raw+json.
+        // Every file is readable at base and head via raw+json when present at that revision.
         for f in files {
             let name = f["filename"].as_str().unwrap();
+            let status = f["status"].as_str().unwrap();
             for rev in [HANDBOOK_BASE, HANDBOOK_C2] {
+                let expected = match (status, rev) {
+                    ("added", HANDBOOK_BASE) | ("removed", HANDBOOK_C2) => 404,
+                    _ => 200,
+                };
                 let r = a
                     .get(format!("{base_url}/repos/{REPO}/contents/{name}?ref={rev}"))
                     .header("Authorization", "Bearer demo-1")
                     .header("Accept", "application/vnd.github.raw+json")
                     .call()
                     .unwrap();
-                assert_eq!(r.status(), 200, "missing raw content for {name}@{rev}");
+                assert_eq!(r.status(), expected, "unexpected raw status for {name}@{rev}");
             }
         }
     }
@@ -1113,14 +1191,14 @@ mod tests {
         // Single commits and compare endpoint work for PR 45.
         let (s, _, c1) = get_json(&a, &format!("{base_url}/repos/{REPO}/commits/{HANDBOOK_C1}"));
         assert_eq!(s, 200);
-        assert_eq!(c1["files"].as_array().unwrap().len(), 5);
+        assert_eq!(c1["files"].as_array().unwrap().len(), 7);
         let (s, _, c2) = get_json(&a, &format!("{base_url}/repos/{REPO}/commits/{HANDBOOK_C2}"));
         assert_eq!(s, 200);
         assert_eq!(c2["files"].as_array().unwrap().len(), 5);
         let (s, _, cmp) = get_json(&a, &format!("{base_url}/repos/{REPO}/compare/{HANDBOOK_BASE}...{HANDBOOK_C2}"));
         assert_eq!(s, 200);
         assert_eq!(cmp["commits"].as_array().unwrap().len(), 2);
-        assert_eq!(cmp["files"].as_array().unwrap().len(), 10);
+        assert_eq!(cmp["files"].as_array().unwrap().len(), 12);
 
         // Dependency graph compare for PR 45.
         let (s, _, deps) =
@@ -1174,5 +1252,224 @@ mod tests {
         let (sp, _, pr44) = get_json(&a, &format!("{base_url}/repos/{REPO}/pulls/{PR_CATALOG}"));
         assert_eq!(sp, 200);
         assert_eq!(pr44["changed_files"], 3101);
+    }
+
+    #[test]
+    fn pr45_contents_at_all_revisions() {
+        let gh = demo::start_on(0);
+        let a = agent();
+        let base_url = gh.url();
+        let data = handbook_data();
+        let revs = [(0, HANDBOOK_BASE), (1, HANDBOOK_C1), (2, HANDBOOK_C2)];
+
+        let (s, _, files) = get_json(&a, &format!("{base_url}/repos/{REPO}/pulls/{PR_HANDBOOK}/files?per_page=100"));
+        assert_eq!(s, 200);
+        let paths: Vec<String> =
+            files.as_array().unwrap().iter().map(|f| f["filename"].as_str().unwrap().to_string()).collect();
+
+        for path in &paths {
+            for (idx, rev) in revs {
+                let url = format!("{base_url}/repos/{REPO}/contents/{path}?ref={rev}");
+                let expected = data.trees[idx].get(path);
+
+                let (status, _, json) = get_json(&a, &url);
+                let mut raw_resp = a
+                    .get(&url)
+                    .header("Authorization", "Bearer demo-1")
+                    .header("Accept", "application/vnd.github.raw+json")
+                    .call()
+                    .unwrap();
+
+                match expected {
+                    None => {
+                        assert_eq!(status, 404, "expected 404 for {path}@{rev}");
+                        assert_eq!(raw_resp.status(), 404, "expected raw 404 for {path}@{rev}");
+                    }
+                    Some(blob) => {
+                        assert_eq!(status, 200, "expected 200 for {path}@{rev}");
+                        assert_eq!(json["encoding"], "base64");
+                        assert_eq!(json["size"], blob.as_bytes().len());
+                        assert_eq!(
+                            json["download_url"],
+                            format!("https://raw.githubusercontent.com/{REPO}/{rev}/{path}")
+                        );
+                        let decoded = BASE64_STANDARD.decode(json["content"].as_str().unwrap()).unwrap();
+                        assert_eq!(decoded, blob.as_bytes());
+
+                        assert_eq!(raw_resp.status(), 200, "expected raw 200 for {path}@{rev}");
+                        let raw_body = raw_resp.body_mut().read_to_string().unwrap();
+                        if let Blob::Text { body, .. } = blob {
+                            assert_eq!(&raw_body, body);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rendered HTML for docs/handbook.md at all three revisions.
+        for (idx, rev) in revs {
+            let mut r = a
+                .get(format!("{base_url}/repos/{REPO}/contents/docs/handbook.md?ref={rev}"))
+                .header("Authorization", "Bearer demo-1")
+                .header("Accept", "application/vnd.github.html+json")
+                .call()
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let html = r.body_mut().read_to_string().unwrap();
+            if idx == 0 {
+                assert!(html.contains("Legacy Manual Override"));
+            } else {
+                assert!(html.contains("Arm autonomous flight termination system"));
+            }
+        }
+
+        // Non-existent path answers 404 at every revision.
+        for (_, rev) in revs {
+            let (s, _, _) = get_json(&a, &format!("{base_url}/repos/{REPO}/contents/no/such/file.txt?ref={rev}"));
+            assert_eq!(s, 404);
+        }
+    }
+
+    #[test]
+    fn pr45_added_and_removed_files() {
+        let gh = demo::start_on(0);
+        let a = agent();
+        let base_url = gh.url();
+
+        let (s, _, files) = get_json(&a, &format!("{base_url}/repos/{REPO}/pulls/{PR_HANDBOOK}/files?per_page=100"));
+        assert_eq!(s, 200);
+        let files = files.as_array().unwrap();
+
+        let patch_png = files.iter().find(|f| f["filename"] == "assets/patch.png").unwrap();
+        assert_eq!(patch_png["status"], "added");
+        assert!(patch_png.get("patch").is_none());
+        assert_eq!(patch_png["changes"], 0);
+
+        let old_logo = files.iter().find(|f| f["filename"] == "assets/old-logo.png").unwrap();
+        assert_eq!(old_logo["status"], "removed");
+        assert!(old_logo.get("patch").is_none());
+        assert_eq!(old_logo["changes"], 0);
+
+        // diff_trees also emits entries for removed text files.
+        let mut old = Tree::new();
+        old.insert("gone.txt".into(), text_blob("line1\nline2\n"));
+        old.insert("gone.bin".into(), Blob::Binary(PLUME_BASE));
+        let mut new = Tree::new();
+        new.insert("added.bin".into(), Blob::Binary(PLUME_HEAD));
+        let diff = diff_trees(&old, &new, HANDBOOK_C2);
+        let gone_txt = diff.iter().find(|f| f["filename"] == "gone.txt").unwrap();
+        assert_eq!(gone_txt["status"], "removed");
+        assert_eq!(gone_txt["deletions"], 2);
+        assert!(gone_txt["patch"].as_str().unwrap().contains("-line1"));
+        let gone_bin = diff.iter().find(|f| f["filename"] == "gone.bin").unwrap();
+        assert_eq!(gone_bin["status"], "removed");
+        assert!(gone_bin.get("patch").is_none());
+        let added_bin = diff.iter().find(|f| f["filename"] == "added.bin").unwrap();
+        assert_eq!(added_bin["status"], "added");
+        assert!(added_bin.get("patch").is_none());
+    }
+
+    #[test]
+    fn pr45_whole_file_comments_and_threads() {
+        let gh = demo::start_on(0);
+        let a = agent();
+        let base_url = gh.url();
+
+        // Existing whole-file comment by mona-dev on assets/plume.png.
+        let (s, _, comments) = get_json(&a, &format!("{base_url}/repos/{REPO}/pulls/{PR_HANDBOOK}/comments"));
+        assert_eq!(s, 200);
+        let comments = comments.as_array().unwrap();
+        let existing = comments.iter().find(|c| c["id"] == 1451).unwrap();
+        assert_eq!(existing["user"]["login"], "mona-dev");
+        assert_eq!(existing["path"], "assets/plume.png");
+        assert_eq!(existing["subject_type"], "file");
+        assert!(existing["line"].is_null());
+        assert!(existing["original_line"].is_null());
+
+        let fetch_threads = || {
+            let mut r = a
+                .post(format!("{base_url}/graphql"))
+                .header("Authorization", "Bearer demo-1")
+                .send(
+                    json!({
+                        "query": "query PullExtra($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads{nodes{id isResolved isOutdated comments{nodes{databaseId}}}}}}}",
+                        "variables": {"owner": "acme", "name": "rocket", "number": PR_HANDBOOK},
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let v: Value = serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap();
+            v["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"].as_array().unwrap().clone()
+        };
+
+        let threads = fetch_threads();
+        assert!(threads.iter().any(|t| {
+            t["id"] == "PRRT_1451"
+                && t["isResolved"] == false
+                && t["isOutdated"] == false
+                && t["comments"]["nodes"][0]["databaseId"] == 1451
+        }));
+
+        // POST a whole-file comment without line or side.
+        let mut r = a
+            .post(format!("{base_url}/repos/{REPO}/pulls/{PR_HANDBOOK}/comments"))
+            .header("Authorization", "Bearer demo-1")
+            .send(
+                json!({
+                    "subject_type": "file",
+                    "path": "assets/patch.png",
+                    "commit_id": HANDBOOK_C2,
+                    "body": "Mission patch colors look crisp.",
+                })
+                .to_string(),
+            )
+            .unwrap();
+        assert_eq!(r.status(), 201);
+        let file_comment: Value = serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap();
+        assert_eq!(file_comment["subject_type"], "file");
+        assert!(file_comment["line"].is_null());
+        assert!(file_comment["original_line"].is_null());
+        assert_eq!(file_comment["path"], "assets/patch.png");
+        assert_eq!(file_comment["commit_id"], HANDBOOK_C2);
+
+        // POST a line comment.
+        let mut r = a
+            .post(format!("{base_url}/repos/{REPO}/pulls/{PR_HANDBOOK}/comments"))
+            .header("Authorization", "Bearer demo-1")
+            .send(
+                json!({
+                    "path": "src/ignite.rs",
+                    "commit_id": HANDBOOK_C2,
+                    "line": 4,
+                    "side": "RIGHT",
+                    "body": "Double-check MAX_BURN_SECONDS.",
+                })
+                .to_string(),
+            )
+            .unwrap();
+        assert_eq!(r.status(), 201);
+        let line_comment: Value = serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap();
+        assert_eq!(line_comment["subject_type"], "line");
+        assert_eq!(line_comment["line"], 4);
+        assert_eq!(line_comment["original_line"], 4);
+
+        // A review takes only comments on lines.
+        let review = |comments: Value| {
+            let sent = a
+                .post(format!("{base_url}/repos/{REPO}/pulls/{PR_HANDBOOK}/reviews"))
+                .header("Authorization", "Bearer demo-1")
+                .send(json!({ "event": "COMMENT", "body": "", "comments": comments }).to_string());
+            sent.unwrap().status()
+        };
+        assert_eq!(review(json!([{"subject_type": "file", "path": "assets/badge.svg", "body": "Clean."}])), 422);
+        assert_eq!(review(json!([{"path": "src/ignite.rs", "line": 3, "side": "RIGHT", "body": "Fine."}])), 200);
+
+        // Newly posted whole-file comment thread is not marked outdated.
+        let file_cid = file_comment["id"].as_u64().unwrap();
+        let threads = fetch_threads();
+        assert!(
+            threads.iter().any(|t| { t["isOutdated"] == false && t["comments"]["nodes"][0]["databaseId"] == file_cid })
+        );
     }
 }

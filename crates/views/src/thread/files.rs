@@ -10,6 +10,7 @@ mod load;
 mod notes;
 mod pick;
 mod review;
+mod rich;
 mod span;
 mod tree;
 mod wide;
@@ -41,6 +42,7 @@ use bar::BAR;
 use color::{Colors, Words};
 use filter::Filter;
 use review::{ReviewForm, review_key};
+use rich::Rich;
 use span::Span;
 use tree::{Branch, TREE, tree};
 use wide::can_widen;
@@ -126,6 +128,8 @@ enum FileRow {
     /// What a check says about the line above: the file and the number of the note.
     Note(usize, usize),
     Packages(usize),
+    /// A part of a file that shows as what it is: a picture, or a block of a document.
+    Rich(usize, usize),
     /// Why there is nothing to see.
     Message(usize),
     /// A file that nobody writes by hand, not opened yet.
@@ -196,6 +200,11 @@ pub(super) struct Files {
     comments: Vec<usize>,
     /// Files opened although they start closed.
     opened: HashSet<String>,
+    /// Files that the user wants to see as their source, or as what they are.
+    as_rich: HashMap<String, bool>,
+    rich: HashMap<String, Rich>,
+    /// The commit that the changes start from, once it is known.
+    from: Option<String>,
     /// Saved answers that only this tab needs.
     aside: HashSet<String>,
     /// Files whose text was asked for, by the key of the answer.
@@ -238,6 +247,9 @@ impl Files {
             viewed: 0,
             comments: vec![],
             opened: HashSet::new(),
+            as_rich: HashMap::new(),
+            rich: HashMap::new(),
+            from: None,
             aside: HashSet::new(),
             texts: HashMap::new(),
             visited: None,
@@ -260,6 +272,7 @@ impl Files {
             | FileRow::Closed(f)
             | FileRow::Note(f, _)
             | FileRow::Packages(f)
+            | FileRow::Rich(f, _)
             | FileRow::Message(f) => Some(*f),
             _ => None,
         })
@@ -365,7 +378,10 @@ impl ThreadPage {
                 rows.extend([FileRow::Closed(f), FileRow::End(f)]);
                 continue;
             }
-            if file.diff.rows.is_empty() {
+            let rich = state.is_rich(f);
+            if rich {
+                rows.extend((0..state.rich_rows(f)).map(|n| FileRow::Rich(f, n)));
+            } else if file.diff.rows.is_empty() {
                 rows.push(FileRow::Message(f));
             }
             let notes = state.notes.get(path).filter(|_| state.show_notes).map_or(&[][..], |n| n);
@@ -399,7 +415,10 @@ impl ThreadPage {
                     }
                 }
             };
-            if state.split {
+            if rich {
+                // Comments are about lines, which don't show.
+                rows.extend(drafts.iter().map(|&d| FileRow::Draft(d)));
+            } else if state.split {
                 for (n, (left, right)) in file.pairs.iter().enumerate() {
                     rows.push(FileRow::Pair(f, n));
                     left.iter().for_each(|&l| below(&mut rows, l as usize));
@@ -415,7 +434,7 @@ impl ThreadPage {
                 Some(length) => file.diff.end() <= length,
                 None => !file.whole && !file.diff.reaches_end(),
             };
-            if more && !file.stuck && !file.diff.rows.is_empty() && can_widen(&file.info.status) {
+            if more && !rich && !file.stuck && !file.diff.rows.is_empty() && can_widen(&file.info.status) {
                 rows.push(FileRow::More(f));
             }
             // Their lines are gone, or don't show without the changes in whitespace.
@@ -556,7 +575,13 @@ impl ThreadPage {
             state.theme = theme;
             state.queue.clear();
             state.files.iter_mut().for_each(|f| (f.colors, f.asked) = (None, false));
+            let end = self.shown_commit();
+            if let Some(state) = &mut self.files {
+                state.forget_rich(&end, true);
+            }
+            self.arrange_files(cx);
         }
+        let Some(state) = &self.files else { return div().into_any_element() };
         if !state.loaded {
             return self.nothing_yet(cx);
         }
