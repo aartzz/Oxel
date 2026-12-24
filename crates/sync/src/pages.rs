@@ -270,7 +270,9 @@ impl Inner {
                             let about = (page.etag.as_deref(), page.next.as_deref());
                             // A repository without commits has no numbers, and no list either.
                             let empty = page.body.is_empty() && path.contains("/stats/");
+                            let on = page.body.is_empty() && path.ends_with("/vulnerability-alerts");
                             let body = if empty { "[]" } else { &page.body };
+                            let body = if on { "true" } else { body };
                             self.save_answer(job.account, &key, body, about, job.sent).map_err(local)?;
                             self.keep_traffic(job.account, &path, body);
                             page.next
@@ -294,6 +296,9 @@ fn empty_on_404(path: &str) -> Option<&'static str> {
         Some("[]")
     } else if (base.contains("/issues/") && base.ends_with("/parent")) || base.ends_with("/agent-merge") {
         Some("null")
+    } else if base.ends_with("/vulnerability-alerts") {
+        // On is 204, off is 404.
+        Some("false")
     } else {
         None
     }

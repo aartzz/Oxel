@@ -1,6 +1,6 @@
 //! What there is to know about a repository's security, with a way to each part.
 
-use github::{code::GitTree, security::Advisory};
+use github::{code::GitTree, models::Repository, security::Advisory};
 use gpui_kit::{prelude::*, *};
 use sync::{
     Want, code,
@@ -8,7 +8,7 @@ use sync::{
 };
 use ui::{ActiveLook, color, octicon};
 
-use super::{icon_of, list_is_off, may_see, open_alerts, policy};
+use super::{guards, icon_of, list_is_off, may_see, open_alerts, policy};
 use crate::{
     Route,
     bits::{hstack, leads_to, strong, vstack},
@@ -23,14 +23,40 @@ pub struct Overview {
     repo: String,
     has_policy: Option<bool>,
     advisories: Option<usize>,
+    /// Whether the switches were asked for.
+    asked: bool,
     tries: Tries,
 }
 
 impl Overview {
     pub fn new(account: u64, repo: String, cx: &mut Context<Self>) -> Self {
-        let mut this = Self { account, repo, has_policy: None, advisories: None, tries: Tries::new() };
+        let mut this = Self { account, repo, has_policy: None, advisories: None, asked: false, tries: Tries::new() };
         start(&mut this, cx);
+        // The answer that says who administers it comes later on the first visit.
+        cx.subscribe(&hub(cx).clone(), |this, _, change: &store::Change, cx| match change {
+            store::Change::Page(account, key) if *account == this.account => {
+                if *key == code::repository(&this.repo).key() && this.administers(cx) && !this.asked {
+                    this.asked = true;
+                    guards::ask(this.account, &this.repo, cx);
+                }
+                if key.starts_with(&format!("/repos/{}/", this.repo)) {
+                    cx.notify();
+                }
+            }
+            store::Change::Outbox(account) if *account == this.account => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        if this.administers(cx) {
+            this.asked = true;
+            guards::ask(this.account, &this.repo, cx);
+        }
         this
+    }
+
+    fn administers(&self, cx: &App) -> bool {
+        let meta = hub(cx).read(cx).saved::<Repository>(self.account, &code::repository(&self.repo));
+        meta.is_some_and(|meta| meta.permissions.admin)
     }
 
     /// How a part stands, in a few words.
@@ -117,8 +143,9 @@ impl Render for Overview {
             leads_to(row, self.account, Route::security(&self.repo, tab))
         });
         let rows: Vec<_> = rows.collect();
+        let switches = self.administers(cx).then(|| guards::guards(self.account, &self.repo, cx));
         let note = (!sees).then(|| small_note("Only people who can push to this repository see its alerts.", cx));
-        scrolled("security-overview", vstack(12.).child(boxed(cx).children(rows)).children(note))
+        scrolled("security-overview", vstack(12.).child(boxed(cx).children(rows)).children(note).children(switches))
     }
 }
 

@@ -84,6 +84,8 @@ impl Render for SideMenu {
             (Octicon::Agent, "Agents", Route::Agents { repo: None }),
             (Octicon::CodeSquare, "Gists", Route::Gists { login: String::new(), tab: GistTab::All }),
             (Octicon::Pencil, "Drafts", Route::Drafts),
+            (Octicon::Shield, "Security alerts", Route::MyAlerts),
+            (Octicon::Megaphone, "Advisory database", Route::Advisories { query: String::new() }),
             (Octicon::DeviceDesktop, "Local repositories", Route::Clones),
         ];
         let unread = self.unread;

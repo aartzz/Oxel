@@ -21,6 +21,7 @@ use crate::{
     Engine, Inner, Want,
     about::AboutChange,
     actions::RunChange,
+    advisories::AdvisoryChange,
     agents::{self, AgentChange},
     attachments::{Attachment, SCHEME, attachments},
     branches::{self, BranchChange},
@@ -33,6 +34,7 @@ use crate::{
     profile,
     projects::{InTo, ProjectChange},
     releases::ReleaseChange,
+    repo_settings::SettingChange,
     repos,
     repos::{NewFork, NewRepo},
     security::{AlertChange, AlertKind},
@@ -163,6 +165,17 @@ pub enum Action {
         kind: AlertKind,
         number: u64,
         change: AlertChange,
+    },
+    /// A security advisory of a repository. A new one has no `ghsa` yet.
+    Advisory {
+        repo: String,
+        ghsa: String,
+        change: AdvisoryChange,
+    },
+    /// A repository's settings.
+    RepoSetting {
+        repo: String,
+        change: SettingChange,
     },
     /// Something in a repository's discussions.
     Discussion {
@@ -886,6 +899,8 @@ impl Action {
             Self::About { repo, change } => change.apply(pages, repo),
             Self::CommitTalk { repo, sha, change } => change.apply(pages, repo, sha),
             Self::Alert { repo, kind, number, change } => change.apply(pages, repo, *kind, *number),
+            Self::Advisory { repo, ghsa, change } => change.apply(pages, repo, ghsa),
+            Self::RepoSetting { repo, change } => change.apply(pages, repo),
             Self::Discussion { repo, number, change } => change.apply(pages, repo, *number),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
             Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
@@ -942,6 +957,8 @@ impl Action {
             | Self::About { .. }
             | Self::CommitTalk { .. }
             | Self::Alert { .. }
+            | Self::Advisory { .. }
+            | Self::RepoSetting { .. }
             | Self::Discussion { .. }
             | Self::Project { .. }
             | Self::Star { .. }
@@ -981,6 +998,8 @@ impl Action {
             Self::About { repo, change } => change.send(repo, client).map(|()| None),
             Self::CommitTalk { repo, sha, change } => change.send(client, repo, sha).map(|()| None),
             Self::Alert { repo, kind, number, change } => change.send(client, repo, *kind, *number).map(|()| None),
+            Self::Advisory { repo, ghsa, change } => change.send(client, repo, ghsa),
+            Self::RepoSetting { repo, change } => change.send(client, repo).map(|()| None),
             Self::Discussion { repo, change, .. } => change.send(client, repo),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
@@ -1086,6 +1105,8 @@ impl Action {
             Self::About { repo, .. } => vec![crate::code::repository(repo)],
             Self::CommitTalk { repo, sha, .. } => vec![crate::commit_talk::comments(repo, sha)],
             Self::Alert { repo, kind, number, change } => change.touches(repo, *kind, *number),
+            Self::Advisory { repo, ghsa, change } => change.touches(repo, ghsa),
+            Self::RepoSetting { repo, change } => change.touches(repo),
             Self::Agent { repo, .. } => vec![agents::tasks(None, ""), agents::tasks(Some(repo), "")],
             Self::Star { repo, .. } | Self::Watch { repo, .. } => vec![profile::repo_head(repo)],
             Self::Follow { login, .. } => vec![profile::profile(login)],
@@ -1168,6 +1189,9 @@ impl Action {
             return change.repeatable();
         }
         if let Self::Alert { change, .. } = self {
+            return change.repeatable();
+        }
+        if let Self::Advisory { change, .. } = self {
             return change.repeatable();
         }
         if let Self::Discussion { change, .. } = self {

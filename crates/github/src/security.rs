@@ -1,6 +1,6 @@
 //! Security alerts, code quality findings and advisories from GitHub's REST API (2022-11-28+).
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::models::{User, null_default};
@@ -462,6 +462,132 @@ pub struct Advisory {
     pub vulnerabilities: Vec<AdvisoryVulnerability>,
     #[serde(deserialize_with = "null_default")]
     pub html_url: String,
+    #[serde(deserialize_with = "null_default")]
+    pub credits: Vec<AdvisoryCredit>,
+    #[serde(deserialize_with = "null_default")]
+    pub collaborating_users: Vec<User>,
+    pub private_fork: Option<AdvisoryFork>,
+    pub submission: Option<AdvisorySubmission>,
+    #[serde(deserialize_with = "null_default")]
+    pub references: Vec<String>,
+    pub source_code_location: Option<String>,
+    #[serde(default, deserialize_with = "epss_opt")]
+    pub epss: Option<Epss>,
+}
+
+/// Credit entry on an advisory; accepts both global (`user`) and repository (`login`) shapes.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AdvisoryCredit {
+    pub user: Option<User>,
+    #[serde(deserialize_with = "null_default")]
+    pub login: String,
+    #[serde(rename = "type", deserialize_with = "null_default")]
+    pub kind: String,
+}
+
+impl AdvisoryCredit {
+    /// Returns the credited login from either shape.
+    pub fn credit_login(&self) -> &str {
+        if !self.login.is_empty() { &self.login } else { self.user.as_ref().map(|u| u.login.as_str()).unwrap_or("") }
+    }
+}
+
+/// Small repository reference for a temporary private fork attached to an advisory.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AdvisoryFork {
+    #[serde(deserialize_with = "null_default")]
+    pub full_name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub html_url: String,
+}
+
+/// Private vulnerability report submission state.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AdvisorySubmission {
+    #[serde(deserialize_with = "null_default")]
+    pub accepted: bool,
+}
+
+/// A comment on a repository security advisory.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AdvisoryComment {
+    #[serde(deserialize_with = "null_default")]
+    pub id: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub body: String,
+    pub user: Option<User>,
+    #[serde(deserialize_with = "null_default")]
+    pub created_at: String,
+    #[serde(deserialize_with = "null_default")]
+    pub updated_at: String,
+    #[serde(deserialize_with = "null_default")]
+    pub html_url: String,
+}
+
+/// Status wrapper for one `security_and_analysis` toggle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SwitchStatus {
+    #[serde(deserialize_with = "null_default")]
+    pub status: String,
+}
+
+impl SwitchStatus {
+    /// Returns true when the switch status is `"enabled"`.
+    pub fn on(&self) -> bool {
+        self.status == "enabled"
+    }
+}
+
+/// Repository `security_and_analysis` switches returned to admins.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecuritySwitches {
+    pub secret_scanning: Option<SwitchStatus>,
+    pub secret_scanning_push_protection: Option<SwitchStatus>,
+    pub secret_scanning_validity_checks: Option<SwitchStatus>,
+    pub secret_scanning_non_provider_patterns: Option<SwitchStatus>,
+    pub dependabot_security_updates: Option<SwitchStatus>,
+    pub code_security: Option<SwitchStatus>,
+}
+
+impl SecuritySwitches {
+    /// Returns true when the given optional switch is present and `"enabled"`.
+    pub fn on(switch: &Option<SwitchStatus>) -> bool {
+        switch.as_ref().is_some_and(SwitchStatus::on)
+    }
+}
+
+/// State of Dependabot automated security fixes for a repository.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FixesState {
+    #[serde(deserialize_with = "null_default")]
+    pub enabled: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub paused: bool,
+}
+
+/// Simple `{ "enabled": bool }` toggle response.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Enabled {
+    #[serde(deserialize_with = "null_default")]
+    pub enabled: bool,
+}
+
+/// Code scanning default setup or code quality setup state.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ScanSetup {
+    #[serde(deserialize_with = "null_default")]
+    pub state: String,
+    #[serde(deserialize_with = "null_default")]
+    pub languages: Vec<String>,
 }
 
 #[cfg(test)]

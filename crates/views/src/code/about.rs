@@ -60,7 +60,11 @@ impl CodePage {
                 .text_color(color(p.fg_link))
                 .font_weight(FontWeight::SEMIBOLD)
                 .hover(|s| s.underline())
-                .on_click(move |_, _, cx| cx.open_url(&open))
+                .on_click(move |_, _, cx| {
+                    if crate::leave::is_web(&open) {
+                        cx.open_url(&open);
+                    }
+                })
                 .child(octicon(Octicon::Link, p.fg_muted))
                 .child(div().min_w_0().truncate().child(url))
         });

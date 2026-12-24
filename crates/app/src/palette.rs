@@ -89,6 +89,8 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ("Copilot spaces", Octicon::Stack, Pick::Go(Route::Spaces)),
         ("Gists", Octicon::CodeSquare, Pick::Go(Route::Gists { login: String::new(), tab: GistTab::All })),
         ("Drafts", Octicon::Pencil, Pick::Go(Route::Drafts)),
+        ("Security alerts", Octicon::Shield, Pick::Go(Route::MyAlerts)),
+        ("Advisory database", Octicon::Megaphone, Pick::Go(Route::Advisories { query: String::new() })),
         ("Ask Copilot in the terminal", Octicon::Terminal, Pick::Run(Box::new(AskInTerminal))),
         ("Local repositories", Octicon::DeviceDesktop, Pick::Go(Route::Clones)),
         ("Settings", Octicon::Gear, Pick::Go(Route::Settings)),

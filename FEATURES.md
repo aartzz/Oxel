@@ -27,7 +27,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Organizations** | Opening the ones that block Oxel, through your `gh` login |
 | **The app** | Several accounts, tabs that survive a restart, command palette, global shortcut, all 14 GitHub themes and 20 others, accent color, settings file that reloads by itself, local count of what opens in the browser |
 | **Insights** | Pulse, contributors, commits, code frequency, traffic with a longer history kept on this Mac, stars over time, dependencies with export, community standards, Actions performance |
-| **Security** | Dependabot, code scanning and secret scanning alerts: filter, group, close several with a reason, reopen, assign, Copilot fixes, a secret shown only on a click. Policy, advisories and code quality to read |
+| **Security** | Dependabot, code scanning and secret scanning alerts: filter, group, close several with a reason, reopen, assign, Copilot fixes, a secret shown only on a click. Advisories: drafts with a CVSS calculator, private reports, CVE, private fork, publishing. GitHub's advisory database, one list over all your repositories, switches for admins, and push protection in the git client. Policy and code quality to read |
 
 ## 🚧 Coming later
 

@@ -4,8 +4,15 @@
 
 mod act;
 mod advisories;
+mod advisory;
+mod advisory_form;
 mod alert;
 mod alerts;
+mod cvss;
+mod database;
+mod guards;
+mod known;
+mod mine;
 mod overview;
 mod policy;
 mod quality;
@@ -28,7 +35,12 @@ use crate::{
     route::SecurityTab,
 };
 
+pub use advisory::AdvisoryPage;
+pub use advisory_form::AdvisoryFormPage;
 pub use alert::AlertPage;
+pub use database::AdvisoryDatabasePage;
+pub use known::KnownAdvisoryPage;
+pub use mine::MyAlertsPage;
 
 /// Alerts are worth asking for more often than statistics.
 const FRESH: u64 = 5 * 60;

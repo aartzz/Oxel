@@ -4,6 +4,7 @@ mod changes;
 mod clones;
 mod conflicts;
 mod history;
+mod protection;
 mod rebase;
 mod refs;
 pub mod util;
@@ -121,6 +122,8 @@ pub(crate) struct ErrorBar {
     pub push_rejected: bool,
     /// Pushing was refused only because commits were rewritten here.
     pub rewritten: bool,
+    /// Secrets because of which GitHub stopped a push.
+    pub secrets: Vec<git::BlockedSecret>,
 }
 
 #[derive(PartialEq)]
@@ -355,14 +358,24 @@ impl LocalPage {
     pub(crate) fn set_git_error(&mut self, err: GitError, cx: &mut Context<Self>) {
         let rewritten = matches!(err, GitError::Rewritten(_));
         let push_rejected = rewritten || matches!(err, GitError::Rejected(_));
-        let (summary, details) = describe_git_error(&err);
-        self.error = Some(ErrorBar { summary, details, show_details: false, push_rejected, rewritten });
+        let (mut summary, details) = describe_git_error(&err);
+        let secrets = details.as_deref().map(git::blocked_secrets).unwrap_or_default();
+        if !secrets.is_empty() {
+            summary = protection::summary(secrets.len());
+        }
+        self.error = Some(ErrorBar { summary, details, show_details: false, push_rejected, rewritten, secrets });
         cx.notify();
     }
 
     pub(crate) fn set_plain_error(&mut self, summary: String, cx: &mut Context<Self>) {
-        self.error =
-            Some(ErrorBar { summary, details: None, show_details: false, push_rejected: false, rewritten: false });
+        self.error = Some(ErrorBar {
+            summary,
+            details: None,
+            show_details: false,
+            push_rejected: false,
+            rewritten: false,
+            secrets: vec![],
+        });
         cx.notify();
     }
 
@@ -1048,6 +1061,7 @@ impl LocalPage {
                                 })),
                         ),
                 )
+                .children(self.blocked_secrets(cx))
                 .when(show, |d| {
                     d.children(err.details.as_ref().map(|det| {
                         div()

@@ -132,6 +132,8 @@ pub struct Repository {
     pub allow_rebase_merge: Option<bool>,
     pub allow_auto_merge: Option<bool>,
     pub delete_branch_on_merge: Option<bool>,
+    /// Only for people who may change them.
+    pub security_and_analysis: Option<crate::security::SecuritySwitches>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

@@ -18,15 +18,16 @@ use store::Change;
 use sync::Permissions;
 use ui::{ActiveLook, RecentImages, color};
 use views::{
-    ActionsPage, ActivityPage, AgentsPage, AlertPage, AnyPage, ArtifactPage, AutomationPage, AutomationsPage,
-    BlamePage, BranchesPage, CachesPage, ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
-    CompareRunsPage, DeletePage, DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage,
-    EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How, ImportPage, InboxView, InsightsPage,
-    LocalPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page,
-    PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList,
-    Route, RunPage, SearchFromHome, SearchView, SecurityPage, SettingsChanged, SettingsPage, SignInAgain, SignInView,
-    SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage,
-    WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
+    ActionsPage, ActivityPage, AdvisoryDatabasePage, AdvisoryFormPage, AdvisoryPage, AgentsPage, AlertPage, AnyPage,
+    ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, ClonesPage, CodePage,
+    CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage, DeploymentsPage, DiscussionPage,
+    DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How,
+    ImportPage, InboxView, InsightsPage, KnownAdvisoryPage, LocalPage, MyAlertsPage, NewAutomationPage,
+    NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place,
+    ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage,
+    SearchFromHome, SearchView, SecurityPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn,
+    SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage,
+    WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -693,6 +694,20 @@ impl Workspace {
             Route::Alert { repo, kind, number } => {
                 wrap(cx.new(|cx| AlertPage::new(place.account, repo.clone(), *kind, *number, cx)), cx)
             }
+            Route::Advisory { repo, ghsa } => {
+                let (repo, ghsa) = (repo.clone(), ghsa.clone());
+                wrap(cx.new(|cx| AdvisoryPage::new(place.account, repo, ghsa, window, cx)), cx)
+            }
+            Route::NewAdvisory { repo } => {
+                wrap(cx.new(|cx| AdvisoryFormPage::new(place.account, repo.clone(), None, window, cx)), cx)
+            }
+            Route::Advisories { query } => {
+                wrap(cx.new(|cx| AdvisoryDatabasePage::new(place.account, query.clone(), window, cx)), cx)
+            }
+            Route::KnownAdvisory { ghsa } => {
+                wrap(cx.new(|cx| KnownAdvisoryPage::new(place.account, ghsa.clone(), cx)), cx)
+            }
+            Route::MyAlerts => wrap(cx.new(|cx| MyAlertsPage::new(place.account, cx)), cx),
             Route::Deployments { repo, environment } => {
                 wrap(cx.new(|cx| DeploymentsPage::new(place.account, repo.clone(), environment.clone(), cx)), cx)
             }

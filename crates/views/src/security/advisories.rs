@@ -1,17 +1,20 @@
 //! The repository's own security advisories.
 
-use github::security::{Advisory, AdvisoryVulnerability};
+use github::{
+    models::Repository,
+    security::{Advisory, AdvisoryVulnerability},
+};
 use gpui_kit::{prelude::*, *};
-use sync::{Want, security as wants};
-use ui::{ActiveLook, color, time};
+use serde_json::Value;
+use sync::{Want, code, repo_settings::Guard, security as wants};
+use ui::{ActiveLook, Button, ButtonVariants, Octicon, color, octicon, time};
 
 use super::severity_tag;
 use crate::{
-    Gap,
-    bits::{hstack, vstack},
+    Route,
+    bits::{hstack, leads_to, vstack},
     hub,
     insights::{Part, Tries, boxed, missing, scrolled, start},
-    leave,
 };
 
 const MAX_PACKAGES: usize = 3;
@@ -93,12 +96,23 @@ pub struct Advisories {
     account: u64,
     repo: String,
     advisories: Option<Vec<Advisory>>,
+    is_admin: bool,
+    has_push: Option<bool>,
+    private_reports: bool,
     tries: Tries,
 }
 
 impl Advisories {
     pub fn new(account: u64, repo: String, cx: &mut Context<Self>) -> Self {
-        let mut this = Self { account, repo, advisories: None, tries: Tries::new() };
+        let mut this = Self {
+            account,
+            repo,
+            advisories: None,
+            is_admin: false,
+            has_push: None,
+            private_reports: false,
+            tries: Tries::new(),
+        };
         start(&mut this, cx);
         this
     }
@@ -110,13 +124,27 @@ impl Part for Advisories {
     }
 
     fn wants(&self, _: &App) -> Vec<Want> {
-        vec![wants::advisories(&self.repo)]
+        let mut all = vec![wants::advisories(&self.repo), code::repository(&self.repo)];
+        if self.has_push == Some(false) {
+            all.push(Guard::PrivateReports.want(&self.repo));
+        }
+        all
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        let hub_now = hub(cx).read(cx);
         let want = wants::advisories(&self.repo);
-        let saved = hub(cx).read(cx).saved::<Vec<Advisory>>(self.account, &want);
+        let saved = hub_now.saved::<Vec<Advisory>>(self.account, &want);
         self.advisories = saved.map(|list| sort_advisories(&list));
+        if let Some(meta) = hub_now.saved::<Repository>(self.account, &code::repository(&self.repo)) {
+            self.is_admin = meta.permissions.admin;
+            self.has_push = Some(meta.permissions.push || meta.permissions.admin);
+        }
+        let report_want = Guard::PrivateReports.want(&self.repo);
+        self.private_reports = hub_now
+            .saved::<Value>(self.account, &report_want)
+            .and_then(|v| Guard::PrivateReports.is_on(&v))
+            .unwrap_or(false);
     }
 
     fn tries(&mut self) -> &mut Tries {
@@ -126,55 +154,91 @@ impl Part for Advisories {
 
 impl Render for Advisories {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let want = wants::advisories(&self.repo);
-        let Some(advisories) = &self.advisories else {
-            return scrolled("security-advisories", missing(self, &want, "No advisories published yet.", cx));
-        };
         let p = cx.palette();
-        if advisories.is_empty() {
-            let empty = boxed(cx)
+        let db_link = leads_to(
+            hstack(6.)
+                .id("advisory-database-link")
+                .aria_label("Advisory database")
+                .text_size(px(12.))
+                .text_color(color(p.fg_link))
+                .hover(|s| s.underline())
+                .child(octicon(Octicon::Megaphone, p.fg_link).size(px(14.)))
+                .child("Advisory database"),
+            self.account,
+            Route::Advisories { query: String::new() },
+        );
+        let action_label = if self.is_admin {
+            Some("New draft advisory")
+        } else if self.has_push == Some(false) && self.private_reports {
+            Some("Report a vulnerability")
+        } else {
+            None
+        };
+        let action_btn = action_label.map(|label| {
+            let (account, repo) = (self.account, self.repo.clone());
+            Button::new("new-advisory").small().primary().label(label).on_click(move |e, _, cx| {
+                let background = e.modifiers().platform;
+                hub(cx)
+                    .clone()
+                    .update(cx, |hub, cx| hub.open(account, Route::NewAdvisory { repo: repo.clone() }, background, cx));
+            })
+        });
+        let top = hstack(12.).justify_between().child(db_link).children(action_btn);
+
+        let want = wants::advisories(&self.repo);
+        let body: AnyElement = match &self.advisories {
+            None => missing(self, &want, "No advisories published yet.", cx),
+            Some(advisories) if advisories.is_empty() => boxed(cx)
                 .p(px(24.))
                 .text_size(px(14.))
                 .text_color(color(p.fg_muted))
-                .child("No advisories published yet.");
-            return scrolled("security-advisories", empty);
-        }
-        let now = time::now();
-        let hover_bg = p.control_transparent_bg_hover;
-        let rows = advisories.iter().enumerate().map(|(i, advisory)| {
-            let tag = advisory.severity.as_deref().filter(|s| !s.is_empty()).map(|s| severity_tag(s, p));
-            let title_text =
-                if advisory.summary.is_empty() { advisory.ghsa_id.clone() } else { advisory.summary.clone() };
-            let title =
-                div().flex_1().min_w_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title_text.clone());
-            let meta = advisory_meta(advisory, now);
-            let meta = (!meta.is_empty()).then(|| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(meta));
-            let packages = package_lines(&advisory.vulnerabilities);
-            let packages = (!packages.is_empty()).then(|| {
-                vstack(2.).children(
-                    packages.into_iter().map(|line| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(line)),
-                )
-            });
-            let mut row = vstack(4.)
-                .id(("advisory-row", i))
-                .px(px(16.))
-                .py(px(12.))
-                .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
-                .child(hstack(8.).children(tag).child(title))
-                .children(meta)
-                .children(packages);
-            if !advisory.html_url.is_empty() {
-                let url = advisory.html_url.clone();
-                row = row
-                    .role(Role::Link)
-                    .aria_label(format!("Open {title_text}"))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(color(hover_bg)))
-                    .on_click(move |_, _, cx| leave(&url, Gap::Security, cx));
+                .child("No advisories published yet.")
+                .into_any_element(),
+            Some(advisories) => {
+                let now = time::now();
+                let hover_bg = p.control_transparent_bg_hover;
+                let rows = advisories.iter().enumerate().map(|(i, advisory)| {
+                    let tag = advisory.severity.as_deref().filter(|s| !s.is_empty()).map(|s| severity_tag(s, p));
+                    let title_text =
+                        if advisory.summary.is_empty() { advisory.ghsa_id.clone() } else { advisory.summary.clone() };
+                    let title = div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title_text.clone());
+                    let meta = advisory_meta(advisory, now);
+                    let meta =
+                        (!meta.is_empty()).then(|| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(meta));
+                    let packages = package_lines(&advisory.vulnerabilities);
+                    let packages = (!packages.is_empty()).then(|| {
+                        vstack(2.).children(
+                            packages
+                                .into_iter()
+                                .map(|line| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(line)),
+                        )
+                    });
+                    let mut row = vstack(4.)
+                        .id(("advisory-row", i))
+                        .px(px(16.))
+                        .py(px(12.))
+                        .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
+                        .child(hstack(8.).children(tag).child(title))
+                        .children(meta)
+                        .children(packages);
+                    if !advisory.ghsa_id.is_empty() {
+                        row = leads_to(
+                            row.aria_label(format!("Open {title_text}")).hover(move |s| s.bg(color(hover_bg))),
+                            self.account,
+                            Route::Advisory { repo: self.repo.clone(), ghsa: advisory.ghsa_id.clone() },
+                        );
+                    }
+                    row
+                });
+                boxed(cx).children(rows).into_any_element()
             }
-            row
-        });
-        scrolled("security-advisories", boxed(cx).children(rows))
+        };
+        scrolled("security-advisories", vstack(12.).child(top).child(body))
     }
 }
 
