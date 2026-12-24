@@ -8,7 +8,7 @@ use sync::{
 };
 use ui::{ActiveLook, color, octicon};
 
-use super::{icon_of, is_off, may_see, open_alerts, policy};
+use super::{icon_of, list_is_off, may_see, open_alerts, policy};
 use crate::{
     Route,
     bits::{hstack, leads_to, strong, vstack},
@@ -56,8 +56,10 @@ impl Overview {
 fn alerts_words(kind: AlertKind, count: Option<usize>, error: Option<&str>) -> std::borrow::Cow<'static, str> {
     match (count, error) {
         // An older answer is no use once it's switched off.
-        (_, Some(error)) if is_off(error) && kind == AlertKind::Code => "Nothing has scanned the code yet".into(),
-        (_, Some(error)) if is_off(error) => "Turned off".into(),
+        (_, Some(error)) if list_is_off(error, true) && kind == AlertKind::Code => {
+            "Nothing has scanned the code yet".into()
+        }
+        (_, Some(error)) if list_is_off(error, true) => "Turned off".into(),
         (Some(0), _) => "No open alerts".into(),
         (Some(1), _) => "1 open alert".into(),
         (Some(n), _) => format!("{n} open alerts").into(),
@@ -131,7 +133,10 @@ mod tests {
         let words = |kind, count, error| alerts_words(kind, count, error).into_owned();
         let off = Some("Secret scanning is disabled on this repository.");
         assert_eq!(words(AlertKind::Secret, Some(2), off), "Turned off");
-        assert_eq!(words(AlertKind::Code, None, Some("no analysis found")), "Nothing has scanned the code yet");
+        assert_eq!(
+            words(AlertKind::Code, None, Some("Not found, or you have no access.")),
+            "Nothing has scanned the code yet"
+        );
         assert_eq!(words(AlertKind::Dependabot, Some(0), None), "No open alerts");
         assert_eq!(words(AlertKind::Dependabot, Some(3), Some("Bad gateway")), "3 open alerts");
         assert_eq!(words(AlertKind::Dependabot, None, Some("Bad gateway")), "Couldn't be read");

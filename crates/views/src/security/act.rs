@@ -45,9 +45,9 @@ pub(super) fn refused(
     ours.collect()
 }
 
-/// What closing is called: a secret is resolved, everything else dismissed.
+/// What closing is called. GitHub dismisses alerts, but not secrets.
 pub(super) fn close_word(kind: AlertKind) -> &'static str {
-    if kind == AlertKind::Secret { "Close as" } else { "Dismiss" }
+    if kind == AlertKind::Secret { "Close" } else { "Dismiss" }
 }
 
 /// Asks why, then closes the alerts. GitHub wants a reason for each.

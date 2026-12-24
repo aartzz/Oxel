@@ -8,7 +8,7 @@ use gpui_kit::{prelude::*, *};
 use sync::{Want, code, security as wants};
 use ui::{ActiveLook, color};
 
-use super::{is_off, severity_tag};
+use super::{list_is_off, may_see, severity_tag};
 use crate::{
     Route,
     bits::{hstack, leads_to, vstack},
@@ -96,8 +96,9 @@ impl Render for Quality {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let want = wants::quality(&self.repo);
         let Some(findings) = &self.findings else {
+            let sees = may_see(self.account, &self.repo, cx) == Some(true);
             let error = hub(cx).read(cx).engine.page_state(self.account, &want.key()).error;
-            if error.as_deref().is_some_and(is_off) {
+            if error.as_deref().is_some_and(|error| list_is_off(error, sees)) {
                 return scrolled("security-quality", calm_box("Code quality is turned off for this repository.", cx));
             }
             return scrolled("security-quality", missing(self, &want, "No findings.", cx));

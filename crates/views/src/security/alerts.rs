@@ -16,7 +16,7 @@ use ui::{
 
 use super::{
     act::{act, ask_why, close_word, reason_words, refused},
-    is_off, may_see, severity_tag,
+    list_is_off, may_see, severity_tag,
 };
 use crate::{
     Route,
@@ -492,7 +492,8 @@ impl Render for Alerts {
         let p = cx.palette();
         let want = self.want();
         let error = hub(cx).read(cx).engine.page_state(self.account, &want.key()).error;
-        if error.as_deref().is_some_and(is_off) {
+        let may = may_see(self.account, &self.repo, cx) == Some(true);
+        if error.as_deref().is_some_and(|error| list_is_off(error, may)) {
             let what = match self.kind {
                 AlertKind::Dependabot => "Dependabot alerts are turned off for this repository.",
                 AlertKind::Code => "Nothing has scanned this repository's code yet.",
@@ -501,7 +502,6 @@ impl Render for Alerts {
             let text = div().text_color(color(p.fg_muted)).child(what);
             return boxed(cx).p(px(24.)).child(text).into_any_element();
         }
-        let may = may_see(self.account, &self.repo, cx) == Some(true);
         let filter = Input::new(&self.filter).aria_label("Filter alerts").prefix(octicon(Octicon::Search, p.fg_muted));
         let list = if !self.is_read {
             missing(self, &want, "No alerts.", cx)

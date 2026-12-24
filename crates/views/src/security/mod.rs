@@ -45,6 +45,12 @@ fn is_off(error: &str) -> bool {
     ["disabled", "not enabled", "must be enabled", "no analysis found"].iter().any(|words| error.contains(words))
 }
 
+/// The same for a whole list. GitHub says "not found" for some features that are off, and the reason
+/// doesn't come through. Someone who may see alerts of a repository can't mean another "not found".
+fn list_is_off(error: &str, sees: bool) -> bool {
+    is_off(error) || (sees && error.to_ascii_lowercase().starts_with("not found"))
+}
+
 /// How many alerts of a kind are open, if the list was read.
 fn open_alerts(account: u64, repo: &str, kind: AlertKind, cx: &App) -> Option<usize> {
     use github::security::{CodeAlert, DependabotAlert, SecretAlert};
@@ -214,7 +220,7 @@ impl Render for SecurityPage {
 mod tests {
     use core::prelude::v1::test;
 
-    use super::is_off;
+    use super::{is_off, list_is_off};
 
     #[test]
     fn switched_off_is_told_from_refused() {
@@ -223,5 +229,9 @@ mod tests {
         assert!(is_off("no analysis found"));
         assert!(!is_off("You are not authorized to perform this operation."));
         assert!(!is_off("Not Found"));
+        let missing = "Not found, or you have no access.";
+        assert!(list_is_off(missing, true));
+        assert!(!list_is_off(missing, false));
+        assert!(!list_is_off("Bad gateway", true));
     }
 }

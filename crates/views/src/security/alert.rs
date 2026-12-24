@@ -9,9 +9,9 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use render::html::Block;
 use serde::Deserialize;
-use store::{Change, OutboxEntry};
+use store::{Change, OutboxEntry, OutboxState};
 use sync::{
-    Priority, Want, code, editing,
+    Action, Priority, Want, code, editing,
     security::{self as wants, AlertChange, AlertKind},
 };
 use ui::{ActiveLook, Button, ButtonVariants, Octicon, Selectable, color, octicon, time};
@@ -98,6 +98,8 @@ pub struct AlertPage {
     locations: Vec<SecretLocation>,
     fix: Option<Autofix>,
     fix_tries: usize,
+    /// A fix was asked for here, and GitHub hasn't heard of it yet.
+    asked_fix: bool,
     waiting: Option<Task<()>>,
     /// The advisory or the help of the rule.
     text: Vec<Block>,
@@ -118,6 +120,7 @@ impl AlertPage {
         cx.subscribe(&hub(cx).clone(), |this, _, change: &Change, cx| match change {
             Change::Outbox(account) if *account == this.account => {
                 this.reload(cx);
+                this.look_for_fix(cx);
                 cx.notify();
             }
             Change::Page(account, key) if *account == this.account && *key == this.people().key() => {
@@ -139,6 +142,7 @@ impl AlertPage {
             locations: vec![],
             fix: None,
             fix_tries: 0,
+            asked_fix: false,
             waiting: None,
             text: vec![],
             source: String::new(),
@@ -247,6 +251,25 @@ impl AlertPage {
         let at = &a.most_recent_instance;
         let known = !at.location.path.is_empty() && !at.commit_sha.is_empty();
         known.then(|| code::blob_raw(&self.repo, &at.commit_sha, &at.location.path))
+    }
+
+    /// Reads the fix once the wish for it is sent. There was no answer before that could be renewed.
+    fn look_for_fix(&mut self, cx: &App) {
+        if !self.asked_fix {
+            return;
+        }
+        let hub = hub(cx).read(cx);
+        let waits = hub.store.outbox(Some(self.account)).unwrap_or_default().into_iter().any(|entry| {
+            let Ok(Action::Alert { repo, kind, number, change }) = serde_json::from_str(&entry.action) else {
+                return false;
+            };
+            let ours = repo == self.repo && kind == self.kind && number == self.number;
+            ours && change == AlertChange::MakeFix && entry.state != OutboxState::Failed
+        });
+        if !waits {
+            self.asked_fix = false;
+            hub.engine.want(self.account, wants::autofix(&self.repo, self.number), Priority::Now, 0);
+        }
     }
 
     /// Asks for Copilot's fix again while it is being made.
@@ -493,10 +516,12 @@ impl AlertPage {
         if self.kind != AlertKind::Code || !may || self.closed().is_some() {
             return None;
         }
-        let status = self.fix.as_ref().and_then(|f| f.status.as_deref()).unwrap_or_default();
+        let known = self.fix.as_ref().and_then(|f| f.status.as_deref()).unwrap_or_default();
+        let status = if self.asked_fix { "pending" } else { known };
         let make = |label: &'static str| {
             Button::new("make-fix").small().label(label).on_click(cx.listener(|this, _, _, cx| {
-                this.fix_tries = 0;
+                (this.fix_tries, this.asked_fix) = (0, true);
+                cx.notify();
                 this.act(AlertChange::MakeFix, cx);
             }))
         };
