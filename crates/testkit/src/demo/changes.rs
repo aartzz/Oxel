@@ -68,7 +68,7 @@ fn git_actor(name: &str, email: &str, date: &str) -> Value {
     json!({"name": name, "email": email, "date": date})
 }
 
-fn commit_obj(sha: &str, parent: &str, message: &str, author: &Value, email: &str, date: &str) -> Value {
+pub(crate) fn commit_obj(sha: &str, parent: &str, message: &str, author: &Value, email: &str, date: &str) -> Value {
     let name = author["name"].as_str().unwrap_or("Ada Lin");
     json!({
         "sha": sha,
@@ -248,7 +248,7 @@ fn diff_trees(old: &Tree, new: &Tree, head_sha: &str) -> Vec<Value> {
     entries.into_values().collect()
 }
 
-fn unified_patch(was: &str, is: &str) -> (String, usize, usize) {
+pub(crate) fn unified_patch(was: &str, is: &str) -> (String, usize, usize) {
     let diff = similar::TextDiff::from_lines(was, is).unified_diff().context_radius(3).to_string();
     let trimmed = diff.trim_end_matches('\n').to_string();
     let lines = trimmed.lines().skip_while(|l| !l.starts_with("@@"));
@@ -275,7 +275,7 @@ fn first_hunk_containing(patch: &str, needle: &str) -> String {
     current.join("\n")
 }
 
-fn line_number_of(text: &str, needle: &str) -> u64 {
+pub(crate) fn line_number_of(text: &str, needle: &str) -> u64 {
     text.lines().position(|l| l.contains(needle)).map_or(1, |i| i as u64 + 1)
 }
 
@@ -607,42 +607,74 @@ fn pr_catalog(repo: &Value) -> IssueData {
 
 pub(crate) type PagedReply = (u16, Vec<(String, String)>, Value);
 
-/// Handles paged `GET /repos/{owner}/{name}/pulls/{num}/files` for every pull request.
+/// Handles paged `GET /repos/{owner}/{name}/pulls/{num}/files` for every pull request
+/// and paged `GET /repos/acme/rocket/commits/{CATALOG_C1}` (300 files per page).
 pub(crate) fn handle_paged(state: &Mutex<DemoState>, base_url: &str, rec: &Recorded) -> Option<PagedReply> {
     if rec.method != "GET" {
         return None;
     }
     let (base, query) = rec.path.split_once('?').unwrap_or((&rec.path, ""));
     let segs: Vec<&str> = base.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
-    let ["repos", owner, name, "pulls", num, "files"] = segs.as_slice() else { return None };
     if walled::refuse(rec, &segs, query).is_some() {
         return None;
     }
-    let n: u64 = num.parse().ok()?;
-    let st = state.lock().unwrap();
-    let _ = st.user_for(rec.authorization.as_deref())?;
-    let files = &st.issues.get(&(format!("{owner}/{name}"), n))?.files;
-
     let param = |key: &str| {
         query.split('&').find_map(|p| p.strip_prefix(key)?.strip_prefix('=')).and_then(|v| v.parse::<usize>().ok())
     };
-    let per_page = param("per_page").unwrap_or(30).clamp(1, 100);
-    let page = param("page").unwrap_or(1).max(1);
-    let start = (page - 1).saturating_mul(per_page);
-    let end = start.saturating_add(per_page).min(files.len());
-    let slice = if start < files.len() { files[start..end].to_vec() } else { Vec::new() };
+    match segs.as_slice() {
+        ["repos", owner, name, "pulls", num, "files"] => {
+            let n: u64 = num.parse().ok()?;
+            let st = state.lock().unwrap();
+            let _ = st.user_for(rec.authorization.as_deref())?;
+            let files = &st.issues.get(&(format!("{owner}/{name}"), n))?.files;
 
-    let mut headers = Vec::new();
-    if end < files.len() {
-        let next = page + 1;
-        let last = files.len().div_ceil(per_page);
-        let link = format!(
-            "<{base_url}/repos/{owner}/{name}/pulls/{n}/files?per_page={per_page}&page={next}>; rel=\"next\", \
-             <{base_url}/repos/{owner}/{name}/pulls/{n}/files?per_page={per_page}&page={last}>; rel=\"last\""
-        );
-        headers.push(("Link".into(), link));
+            let per_page = param("per_page").unwrap_or(30).clamp(1, 100);
+            let page = param("page").unwrap_or(1).max(1);
+            let start = (page - 1).saturating_mul(per_page);
+            let end = start.saturating_add(per_page).min(files.len());
+            let slice = if start < files.len() { files[start..end].to_vec() } else { Vec::new() };
+
+            let mut headers = Vec::new();
+            if end < files.len() {
+                let next = page + 1;
+                let last = files.len().div_ceil(per_page);
+                let link = format!(
+                    "<{base_url}/repos/{owner}/{name}/pulls/{n}/files?per_page={per_page}&page={next}>; rel=\"next\", \
+                     <{base_url}/repos/{owner}/{name}/pulls/{n}/files?per_page={per_page}&page={last}>; rel=\"last\""
+                );
+                headers.push(("Link".into(), link));
+            }
+            Some((200, headers, Value::Array(slice)))
+        }
+        ["repos", "acme", "rocket", "commits", sha] if *sha == CATALOG_C1 => {
+            let st = state.lock().unwrap();
+            let _ = st.user_for(rec.authorization.as_deref())?;
+            let d = st.issues.get(&(REPO.into(), PR_CATALOG))?;
+
+            let per_page = param("per_page").unwrap_or(300).clamp(1, 300);
+            let page = param("page").unwrap_or(1).max(1);
+            let start = (page - 1).saturating_mul(per_page);
+            let end = start.saturating_add(per_page).min(d.files.len());
+            let slice = if start < d.files.len() { d.files[start..end].to_vec() } else { Vec::new() };
+
+            let mut full = d.commits[0].clone();
+            full["stats"] = json!({"additions": 53_100, "deletions": 3_100, "total": 56_200});
+            full["files"] = Value::Array(slice);
+
+            let mut headers = Vec::new();
+            if end < d.files.len() {
+                let next = page + 1;
+                let last = d.files.len().div_ceil(per_page);
+                let link = format!(
+                    "<{base_url}/repos/{REPO}/commits/{sha}?per_page={per_page}&page={next}>; rel=\"next\", \
+                     <{base_url}/repos/{REPO}/commits/{sha}?per_page={per_page}&page={last}>; rel=\"last\""
+                );
+                headers.push(("Link".into(), link));
+            }
+            Some((200, headers, full))
+        }
+        _ => None,
     }
-    Some((200, headers, Value::Array(slice)))
 }
 
 fn ignition_index(rev: &str) -> Option<usize> {
@@ -657,7 +689,7 @@ fn ignition_index(rev: &str) -> Option<usize> {
 
 /// Handles `commits/{sha}`, `compare/{a}...{b}`, and `contents/{path}?ref={sha}` for PR #43.
 pub(crate) fn handle(
-    st: &DemoState,
+    _st: &DemoState,
     (method, segs, query, _body): (&str, &[&str], &str, &str),
     accept: Option<&str>,
 ) -> Option<(u16, Value)> {
@@ -669,13 +701,6 @@ pub(crate) fn handle(
 
     match rest {
         ["commits", sha] => {
-            if *sha == CATALOG_C1 {
-                let d = st.issues.get(&(REPO.into(), PR_CATALOG))?;
-                let mut full = d.commits[0].clone();
-                full["stats"] = json!({"additions": 53_100, "deletions": 3_100, "total": 56_200});
-                full["files"] = Value::Array(d.files.clone());
-                return Some((200, full));
-            }
             let idx = match *sha {
                 IGNITION_C1 => 1,
                 IGNITION_C2 => 2,

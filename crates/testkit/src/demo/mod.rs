@@ -19,6 +19,7 @@ mod projects;
 mod releases;
 mod repos;
 mod rich;
+pub mod rich_changes;
 mod samples;
 mod security;
 mod spaces;
@@ -165,6 +166,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     state.agents.copilot = copilot;
     wiki::install(gh, &mut state);
     changes::install(&mut state);
+    rich_changes::install(&mut state);
     let state = Arc::new(Mutex::new(state));
     let act = Arc::new(Mutex::new(activity::build_activity()));
     let base_url = gh.url();
@@ -225,6 +227,7 @@ fn handle_request(
     if let Some(answer) = security::handle(&mut st, request, &user) {
         return Some(answer);
     }
+    if let Some(answer) = rich_changes::handle(&st, request, rec.accept.as_deref()) { return Some(answer); }
     if let Some(answer) = insights::handle(&mut st, request, rec.accept.as_deref()) {
         return Some(answer);
     }
@@ -1668,7 +1671,7 @@ mod tests {
 
         let (s3, search) = get_json(&a, &format!("{base}/search/issues?q=is%3Apr+is%3Aopen"), "demo-1");
         assert_eq!(s3, 200);
-        assert_eq!(search["total_count"], 4);
+        assert_eq!(search["total_count"], 5);
 
         let post = a
             .post(format!("{base}/repos/acme/rocket/issues/42/comments"))
