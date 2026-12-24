@@ -220,7 +220,7 @@ fn answer(
         return Ok((201, new));
     }
     let ["rulesets", id, more @ ..] = rest else { return Err(missing()) };
-    let place = st.rules.of(repo).iter().position(|set| set["id"].to_string() == *id).ok_or_else(missing)?;
+    let place = st.rules.of(repo).iter().position(|set| set["id"].as_u64() == id.parse().ok()).ok_or_else(missing)?;
     let mut set = st.rules.of(repo)[place].clone();
     match (method, more) {
         ("GET", []) => {

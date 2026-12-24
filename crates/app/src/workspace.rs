@@ -693,6 +693,9 @@ impl Workspace {
                 let (repo, query) = (repo.clone(), query.clone());
                 wrap(cx.new(|cx| SecurityPage::new(place.account, repo, *page, query, window, cx)), cx)
             }
+            Route::Ruleset { repo, id } => {
+                wrap(cx.new(|cx| RepoSettingsPage::ruleset(place.account, repo.clone(), *id, cx)), cx)
+            }
             Route::RepoSettings { repo, page } => {
                 wrap(cx.new(|cx| RepoSettingsPage::new(place.account, repo.clone(), *page, window, cx)), cx)
             }

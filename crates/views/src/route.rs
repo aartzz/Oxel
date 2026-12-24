@@ -76,6 +76,11 @@ pub enum Route {
         repo: String,
         page: SettingsTab,
     },
+    /// One ruleset, or with no id a new one.
+    Ruleset {
+        repo: String,
+        id: Option<u64>,
+    },
     Alert {
         repo: String,
         kind: AlertKind,
@@ -409,16 +414,20 @@ pub enum SettingsTab {
     General,
     Access,
     Limits,
+    Rules,
+    Branches,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 3] = [Self::General, Self::Access, Self::Limits];
+    pub const ALL: [Self; 5] = [Self::General, Self::Access, Self::Limits, Self::Rules, Self::Branches];
 
     fn path(self) -> &'static str {
         match self {
             Self::General => "",
             Self::Access => "/access",
             Self::Limits => "/interaction_limits",
+            Self::Rules => "/rules",
+            Self::Branches => "/branches",
         }
     }
 
@@ -427,6 +436,8 @@ impl SettingsTab {
             Self::General => "General",
             Self::Access => "Collaborators and teams",
             Self::Limits => "Moderation limits",
+            Self::Rules => "Rules",
+            Self::Branches => "Branch protection",
         }
     }
 }
@@ -779,6 +790,10 @@ impl Route {
                 let filter = if plain { String::new() } else { format!("?q={}", encode(query)) };
                 format!("{at}/{repo}/security{}{filter}", page.path())
             }
+            // This address works for everyone, the one below the settings only for admins.
+            Self::RepoSettings { repo, page: SettingsTab::Rules } => format!("{at}/{repo}/rules"),
+            Self::Ruleset { repo, id: Some(id) } => format!("{at}/{repo}/rules/{id}"),
+            Self::Ruleset { repo, id: None } => format!("{at}/{repo}/settings/rules/new"),
             Self::RepoSettings { repo, page } => format!("{at}/{repo}/settings{}", page.path()),
             Self::Alert { repo, kind, number } => format!("{at}/{repo}/security/{}/{number}", kind.path()),
             Self::Advisory { repo, ghsa } => format!("{at}/{repo}/security/advisories/{ghsa}"),
@@ -949,7 +964,7 @@ impl Route {
             | Self::Alert { repo, .. }
             | Self::Advisory { repo, .. }
             | Self::NewAdvisory { repo } => (repo.clone(), Section::Security),
-            Self::RepoSettings { repo, .. } => (repo.clone(), Section::Settings),
+            Self::RepoSettings { repo, .. } | Self::Ruleset { repo, .. } => (repo.clone(), Section::Settings),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
             Self::Automations(repo) | Self::NewAutomation(repo) | Self::Automation { repo, .. } => {
@@ -1298,6 +1313,15 @@ impl Route {
                 let query = param("q").unwrap_or_else(|| usual.into());
                 Some(Self::Security { repo: format!("{owner}/{repo}"), page, query })
             }
+            [owner, repo, "rules"] => {
+                Some(Self::RepoSettings { repo: format!("{owner}/{repo}"), page: SettingsTab::Rules })
+            }
+            [owner, repo, "settings", "rules", "new"] => {
+                Some(Self::Ruleset { repo: format!("{owner}/{repo}"), id: None })
+            }
+            [owner, repo, "rules", id] | [owner, repo, "settings", "rules", id] => {
+                Some(Self::Ruleset { repo: format!("{owner}/{repo}"), id: Some(id.parse().ok()?) })
+            }
             // Settings that Oxel doesn't have stay with the browser.
             [owner, repo, "settings", ref rest @ ..] if rest.len() < 2 => {
                 let path = rest.first().map(|p| format!("/{p}")).unwrap_or_default();
@@ -1407,6 +1431,7 @@ impl Route {
                 Octicon::Megaphone
             }
             Self::RepoSettings { .. } => Octicon::Gear,
+            Self::Ruleset { .. } => Octicon::Law,
             Self::Deployments { .. } => Octicon::Rocket,
             Self::Discussions { .. } | Self::Discussion { .. } | Self::NewDiscussion { .. } => {
                 Octicon::CommentDiscussion
@@ -1474,6 +1499,8 @@ impl Route {
             Self::Security { repo, page: SecurityTab::Overview, .. } => format!("Security · {}", short_repo(repo)),
             Self::Security { repo, page, .. } => format!("{} · {}", page.name(), short_repo(repo)),
             Self::RepoSettings { repo, page: SettingsTab::General } => format!("Settings · {}", short_repo(repo)),
+            Self::Ruleset { repo, id: None } => format!("New ruleset · {}", short_repo(repo)),
+            Self::Ruleset { repo, .. } => format!("Ruleset · {}", short_repo(repo)),
             Self::RepoSettings { repo, page } => format!("{} · {}", page.name(), short_repo(repo)),
             Self::Alert { repo, kind, number } => {
                 format!("{} alert {number} · {}", SecurityTab::of(*kind).name(), short_repo(repo))
@@ -1619,6 +1646,10 @@ mod tests {
             Route::RepoSettings { repo: repo(), page: SettingsTab::General },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Access },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Limits },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Rules },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Branches },
+            Route::Ruleset { repo: repo(), id: Some(7) },
+            Route::Ruleset { repo: repo(), id: None },
             Route::Alert { repo: repo(), kind: AlertKind::Secret, number: 3 },
             Route::Advisory { repo: repo(), ghsa: "GHSA-35jh-r3h4-6jhm".into() },
             Route::NewAdvisory { repo: repo() },

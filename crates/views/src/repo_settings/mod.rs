@@ -8,6 +8,9 @@ mod danger;
 mod form;
 mod general;
 mod limits;
+mod older;
+mod rules;
+mod ruleset;
 
 use github::models::Repository;
 use gpui_kit::{prelude::*, *};
@@ -54,6 +57,16 @@ const PAGES: &[Entrance] = &[
         icon: Octicon::CommentDiscussion,
         make: |account, repo, _, cx| made(cx.new(|cx| limits::Limits::new(account, repo, cx))),
     },
+    Entrance {
+        tab: SettingsTab::Rules,
+        icon: Octicon::Law,
+        make: |account, repo, _, cx| made(cx.new(|cx| rules::Rules::new(account, repo, cx))),
+    },
+    Entrance {
+        tab: SettingsTab::Branches,
+        icon: Octicon::GitBranch,
+        make: |account, repo, _, cx| made(cx.new(|cx| older::Older::new(account, repo, cx))),
+    },
 ];
 
 /// The repository, once GitHub said what it's like.
@@ -65,6 +78,8 @@ pub struct RepoSettingsPage {
     account: u64,
     repo: String,
     tab: SettingsTab,
+    /// The ruleset that is open. `None` inside is a new one.
+    ruleset: Option<Option<u64>>,
     part: AnyView,
     refresh: Refresher,
     focus: FocusHandle,
@@ -73,7 +88,24 @@ pub struct RepoSettingsPage {
 impl RepoSettingsPage {
     pub fn new(account: u64, repo: String, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let entrance = PAGES.iter().find(|page| page.tab == tab).unwrap_or(&PAGES[0]);
-        let (part, refresh) = (entrance.make)(account, repo.clone(), window, cx);
+        let made = (entrance.make)(account, repo.clone(), window, cx);
+        Self::with(account, repo, tab, None, made, cx)
+    }
+
+    /// One ruleset, or a new one.
+    pub fn ruleset(account: u64, repo: String, id: Option<u64>, cx: &mut Context<Self>) -> Self {
+        let made = made(cx.new(|cx| ruleset::Ruleset::new(account, repo.clone(), id, cx)));
+        Self::with(account, repo, SettingsTab::Rules, Some(id), made, cx)
+    }
+
+    fn with(
+        account: u64,
+        repo: String,
+        tab: SettingsTab,
+        ruleset: Option<Option<u64>>,
+        (part, refresh): Made,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&hub(cx).clone(), |this, _, change: &Change, cx| {
             if matches!(change, Change::Page(account, key) if *account == this.account
                 && *key == code::repository(&this.repo).key())
@@ -83,11 +115,14 @@ impl RepoSettingsPage {
         })
         .detach();
         hub(cx).read(cx).engine.want(account, code::repository(&repo), Priority::Now, FRESH);
-        Self { account, repo, tab, part, refresh, focus: cx.focus_handle() }
+        Self { account, repo, tab, ruleset, part, refresh, focus: cx.focus_handle() }
     }
 
     fn place(&self) -> Route {
-        Route::RepoSettings { repo: self.repo.clone(), page: self.tab }
+        match self.ruleset {
+            Some(id) => Route::Ruleset { repo: self.repo.clone(), id },
+            None => Route::RepoSettings { repo: self.repo.clone(), page: self.tab },
+        }
     }
 }
 
@@ -125,7 +160,9 @@ impl Render for RepoSettingsPage {
             route: Route::RepoSettings { repo: self.repo.clone(), page: page.tab },
         });
         let entries = entries.collect();
-        let refused = meta(self.account, &self.repo, cx).is_some_and(|meta| !meta.permissions.admin);
+        // Rules concern everyone who pushes, so everyone may read them. A new one is for admins.
+        let readable = self.tab == SettingsTab::Rules && self.ruleset != Some(None);
+        let refused = !readable && meta(self.account, &self.repo, cx).is_some_and(|meta| !meta.permissions.admin);
         let body = if refused {
             let words = "Only people who administer this repository can change its settings.";
             vstack(0.).child(small_note(words, cx)).into_any_element()
@@ -134,8 +171,7 @@ impl Render for RepoSettingsPage {
         };
         let url = format!("https://github.com/{}/settings", self.repo);
         let more = outside("more-settings", "Other settings", Gap::RepoSettings, url).small();
-        let more =
-            hstack(8.).flex_none().child(small_note("Rules, secrets and webhooks are on github.com.", cx)).child(more);
+        let more = hstack(8.).flex_none().child(small_note("Secrets and webhooks are on github.com.", cx)).child(more);
         div()
             .id("repo-settings-page")
             .key_context("Code")
