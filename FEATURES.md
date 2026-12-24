@@ -7,7 +7,8 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | Area | What works |
 |---|---|
 | **Inbox** | Notifications of all accounts in one list, rules, search, saved filters, snoozing, mark as read or done, unsubscribe, Mac alerts |
-| **Pull requests** | Lists with GitHub's search and filter menus, creating, conversation, commits, checks, changed files side by side or unified, of all commits, some, or those since your review, filters by name, type and owner, more lines around changes, marks of checks on lines, package changes of lock files with known vulnerabilities, moved lines, comments on whole files, new pushes that wait until you want to see them, pictures side by side, with a slider or over each other, Markdown, notebooks and tables rendered with their changes, hiding whitespace, code owners, viewed marks, comments on lines, suggestions, reviews, reviewers, drafts, live updates through the gh command (off until switched on in the settings), changing the base, updating the branch |
+| **Pull requests** | Lists with GitHub's search and filter menus, creating, drafts, conversation, commits, checks, reviews, reviewers, changing the base, updating the branch, live updates through the `gh` command (off until you switch them on in the settings) |
+| **Changed files** | Side by side or unified, of all commits, some, or those since your review. Filters by name, type and owner, code owners, viewed marks, hiding whitespace, more lines around changes, moved lines. Comments on lines and whole files, suggestions, marks of checks on lines. Pictures, Markdown, notebooks and tables compared as they look, package changes of lock files with known vulnerabilities. New pushes wait until you want to see them |
 | **Merging** | Merge, squash, rebase, auto-merge, merge queue, deleting and restoring the branch |
 | **Issues** | Lists, creating from templates, comments, pictures and videos pasted or dropped into them, reactions, labels, assignees, milestones, types, sub-issues, closing with a reason, locking, pinning |
 | **In comments and READMEs** | Task lists to tick and reorder (in comments), math, the usual Mermaid diagrams, maps, 3D models, videos, color dots, footnotes that jump, pictures opened large |
@@ -36,24 +37,28 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 
 | Area | What's coming |
 |---|---|
+| **Inbox** | Opening releases, workflow runs, alerts and invitations here, rules with a form, groups, buttons on Mac alerts, the repositories you watch |
 | **Writing** | More kinds of Mermaid diagrams, side-by-side preview, spelling |
-| **Pull requests** | Stacks, a review shared with github.com, very large pull requests |
-| **Issues** | Blocked by and blocking, duplicates, linked branches, issue fields, transferring, deleting, changing many at once, pages for labels and milestones |
+| **Pull requests** | One pending review shared with github.com, dismissing reviews, very large pull requests, stacks, a page for the merge queue, every reason why it can't be merged in one list |
+| **Issues** | Blocked by and blocking, duplicates, linked branches, issue fields, transferring, deleting, pages for labels and milestones |
+| **Lists** | Changing many at once, saved searches with counts, grouping, columns, export |
 | **Comments** | Hiding, pinning, edit history, blocking people |
 | **Projects** | Creating and copying projects, project settings, status updates, archive page, workflows, charts |
 | **Discussions** | Forms of a category, an organization's discussions |
 | **Wikis** | The first page of a new wiki, editing pages in other formats than Markdown |
 | **Code** | Replacing in files, more file types such as PDF, SQLite, fonts, video, audio, 3D models and Quick Look |
 | **Actions** | An alert for every run you start, progress in the Dock |
+| **Releases** | Verifying without the `gh` command |
 | **Search** | One search for repositories, people, commits, topics and discussions |
 | **Home** | Activity feed, Explore, topics, new and popular repositories |
 | **Your account** | Editing your profile, status, star lists, SSH and GPG keys, usage |
 | **Organizations** | Teams, managing people, settings |
-| **Repository settings** | Secrets, variables, environments, runners, webhooks, deploy keys, Pages |
+| **Repository settings** | "Why can't I push?" in words, teams and apps that may bypass a rule, secrets, variables, environments, runners, webhooks, deploy keys, Pages |
+| **Insights and security** | What a change does to the dependencies, a note about open alerts above the files, choosing who sees a draft advisory |
 | **Packages** | Browsing, versions, deleting and restoring |
 | **Codespaces** | Creating, starting, stopping, opening in an editor or terminal |
 | **Git client** | Managing remotes, submodules, LFS, bisect, reflog, searching the history, commit signing options |
-| **The app** | Full-text search offline, sending changes made offline when you say so, all of GitHub's keyboard shortcuts, several windows, Spotlight, VoiceOver, signed releases with updates |
+| **The app** | Full-text search offline, sending changes made offline when you say so, all of GitHub's keyboard shortcuts, finding text on every page, cards when you point at people and links, your own themes, several windows, a menu bar item, Spotlight, VoiceOver, signed releases with updates |
 | **Platforms** | Linux and Windows, then GitHub Enterprise Server and `ghe.com` |
 
 ## ❌ Not planned
@@ -68,7 +73,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | Changing saved replies | The API can only read them |
 | Images in review comments, discussions and gists | No way to upload them outside github.com |
 | Output of a step while it's running | GitHub only gives out a step's log once the step is done |
-| Creating project workflows, project charts | No API |
+| Creating project workflows, showing github.com's saved project charts | No API. Oxel will draw its own charts |
 | Classroom, GitHub Models, migrations, managing GitHub Apps, private registries, Copilot seats, administering an enterprise | Rarely needed in a desktop app |
 
 If GitHub adds an API for one of these, it can move up. Oxel itself won't get a webview or a plugin system.
