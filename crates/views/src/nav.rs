@@ -82,7 +82,6 @@ fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
         let projects = Route::Projects { repo: repo.into(), closed: false, words: String::new() };
         items.push(item(Octicon::Table, "Projects", None, Section::Projects, projects));
     }
-    items.push(item(Octicon::Shield, "Security", None, Section::Security, Route::security(repo, Default::default())));
     items.push(item(Octicon::Graph, "Insights", None, Section::Insights, Route::insights(repo, Default::default())));
     // Asked for beside the rest, because it may not be there.
     let copilot = hub(cx).read(cx).saved::<serde_json::Value>(account, &sync::agents::copilot(repo));
@@ -101,6 +100,7 @@ fn elsewhere(account: u64, repo: &str, cx: &App) -> AnyElement {
     if has(|h| h.has_wiki_enabled) {
         links.push((Octicon::Book, "Wiki", "wiki", Gap::Wiki));
     }
+    links.push((Octicon::Shield, "Security", "security", Gap::Security));
     links.push((Octicon::Gear, "Settings", "settings", Gap::RepoSettings));
     let base = format!("https://github.com/{repo}");
     Button::new("elsewhere")

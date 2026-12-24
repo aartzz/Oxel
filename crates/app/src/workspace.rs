@@ -685,7 +685,9 @@ impl Workspace {
             Route::CommitsBy { repo, author } => {
                 wrap(cx.new(|cx| CommitsPage::by(place.account, repo.clone(), author.clone(), cx)), cx)
             }
-            Route::Security { .. } | Route::Alert { .. } => todo!(),
+            Route::Security { .. } | Route::Alert { .. } => {
+                wrap(cx.new(|cx| SecurityPage::new(place.route.clone(), cx)), cx)
+            }
             Route::Deployments { repo, environment } => {
                 wrap(cx.new(|cx| DeploymentsPage::new(place.account, repo.clone(), environment.clone(), cx)), cx)
             }

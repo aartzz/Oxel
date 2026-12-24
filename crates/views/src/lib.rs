@@ -34,6 +34,7 @@ pub mod repos;
 mod route;
 pub mod rules;
 mod search;
+mod security;
 mod settings_page;
 mod sign_in;
 pub mod terminal;
@@ -72,6 +73,7 @@ pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
 pub use route::{GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section, SecurityTab};
 
 pub use search::SearchView;
+pub use security::SecurityPage;
 pub use settings_page::SettingsPage;
 pub use sign_in::{SignInAgain, SignInView, SignedIn};
 pub use thread::{ThreadPage, state_icon};

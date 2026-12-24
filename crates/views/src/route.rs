@@ -1100,18 +1100,6 @@ impl Route {
                 let page = InsightsTab::ALL.into_iter().find(|t| t.path() == path)?;
                 Some(Self::insights(format!("{owner}/{repo}"), page))
             }
-            [owner, repo, "security", kind, number] if AlertKind::from_path(kind).is_some() => {
-                let kind = AlertKind::from_path(kind)?;
-                Some(Self::Alert { repo: format!("{owner}/{repo}"), kind, number: number.parse().ok()? })
-            }
-            [owner, repo, "security", ref rest @ ..] => {
-                let path = rest.first().map(|p| format!("/{p}")).unwrap_or_default();
-                let page = SecurityTab::ALL.into_iter().find(|t| t.path() == path).unwrap_or_default();
-                let Self::Security { repo, page, query } = Self::security(format!("{owner}/{repo}"), page) else {
-                    return None;
-                };
-                Some(Self::Security { repo, page, query: param("q").unwrap_or(query) })
-            }
             [owner, repo, "deployments", ref rest @ ..] => Some(Self::Deployments {
                 repo: format!("{owner}/{repo}"),
                 environment: match rest {
@@ -1342,10 +1330,6 @@ mod tests {
             Route::insights(repo(), InsightsTab::Traffic),
             Route::insights(repo(), InsightsTab::Dependencies),
             Route::insights(repo(), InsightsTab::ActionsPerformance),
-            Route::security(repo(), SecurityTab::Overview),
-            Route::security(repo(), SecurityTab::Dependabot),
-            Route::Security { repo: repo(), page: SecurityTab::CodeScanning, query: "is:closed rule:a/b".into() },
-            Route::Alert { repo: repo(), kind: AlertKind::Secret, number: 3 },
             Route::Activity {
                 repo: repo(),
                 filter: ActivityFilter {
