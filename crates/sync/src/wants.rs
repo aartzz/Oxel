@@ -102,11 +102,18 @@ pub fn thread(repo: &str, number: u64, is_pull: bool) -> Vec<Want> {
 }
 
 /// Issues and pull requests that match GitHub's search text, 50 at a time.
-/// `sort` is `created`, `updated` or `comments`, with `-asc` for the oldest or fewest first.
+/// `sort` is `created`, `updated` or `comments`, with `-asc` for the oldest or fewest first, or `relevance`.
 pub fn search(text: &str, sort: &str, page: u64) -> Want {
     let (sort, order) = sort.strip_suffix("-asc").map_or((sort, "desc"), |sort| (sort, "asc"));
+    // Without it GitHub finds nothing for brackets. With it, two `repo:` mean both at once instead of either.
+    let mut words = text.split_whitespace();
+    let bracket = |word: &str| word.trim_start_matches('-').starts_with('(') && text.contains(')');
+    let advanced = words.any(|word| matches!(word, "AND" | "OR") || bracket(word));
+    let advanced = if advanced { "&advanced_search=true" } else { "" };
     let text = encode(text);
-    Want::One(format!("/search/issues?q={text}&sort={sort}&order={order}&per_page=50&page={page}"))
+    // GitHub's best match is what it does without an order.
+    let order = if sort == "relevance" { String::new() } else { format!("&sort={sort}&order={order}") };
+    Want::One(format!("/search/issues?q={text}{order}&per_page=50&page={page}{advanced}"))
 }
 
 /// Text as it goes into the query of an address.

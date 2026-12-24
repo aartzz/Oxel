@@ -81,7 +81,7 @@ pub(super) fn made_up(i: usize, pull: bool) -> Value {
     let none = json!({"totalCount": 0, "nodes": []});
     let (state_of_checks, failed) = [("SUCCESS", 0), ("FAILURE", 1), ("SUCCESS", 0), ("PENDING", 3)][i % 4];
     let review = [json!("REVIEW_REQUIRED"), json!("APPROVED"), Value::Null, json!("CHANGES_REQUESTED")][i % 4].clone();
-    json!({
+    let mut row = json!({
         "pull": pull,
         "number": 400 - i * 2 - usize::from(pull),
         "title": TITLES[(i + usize::from(pull) * 5) % TITLES.len()],
@@ -103,7 +103,11 @@ pub(super) fn made_up(i: usize, pull: bool) -> Value {
         "body": if i.is_multiple_of(3) { "- [x] Tests\n- [ ] Docs\n- [ ] Release note" } else { "" },
         "stackEntry": if (4..7).contains(&i) { json!({"position": 7 - i, "stack": {"size": 3}}) } else { Value::Null },
         "commits": checks(state_of_checks, failed, 11),
-    })
+    });
+    if !pull && i < 3 {
+        row["category"] = json!(if i == 2 { "planned" } else { "started" });
+    }
+    row
 }
 
 /// An item with a page of its own, in GraphQL's words.
@@ -176,14 +180,99 @@ pub fn open_count(st: &DemoState, repo: &str, pulls: bool) -> usize {
     everything(st, repo).iter().filter(|i| i["pull"] == pulls && i["state"] == "OPEN").count()
 }
 
-/// Splits at spaces outside of quotes, and drops the quotes.
-fn terms(text: &str) -> Vec<String> {
+// Keep quotes until we have distinguished operators from quoted words.
+fn terms(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
     let mut quoted = false;
-    let parts = text.split(|c: char| {
+    for (i, c) in text.char_indices() {
         quoted ^= c == '"';
-        c == ' ' && !quoted
-    });
-    parts.filter(|t| !t.is_empty()).map(|t| t.replace('"', "")).collect()
+        if !quoted && (c.is_whitespace() || matches!(c, '(' | ')')) {
+            if start < i {
+                tokens.push(&text[start..i]);
+            }
+            start = i + c.len_utf8();
+            if !c.is_whitespace() {
+                tokens.push(&text[i..start]);
+            }
+        }
+    }
+    if start < text.len() {
+        tokens.push(&text[start..]);
+    }
+    tokens
+}
+
+enum Expr {
+    Term(String),
+    All(Vec<Expr>),
+    Any(Vec<Expr>),
+}
+
+impl Expr {
+    fn test(&self, item: &Value) -> bool {
+        match self {
+            Self::Term(t) => t.strip_prefix('-').map_or_else(|| matches(item, t), |word| !matches(item, word)),
+            Self::All(xs) => xs.iter().all(|x| x.test(item)),
+            Self::Any(xs) => xs.iter().any(|x| x.test(item)),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Search {
+    repo: Option<String>,
+    sort: Option<String>,
+    words: Vec<String>,
+}
+
+impl Search {
+    // Each OR starts a new group of terms that must all match.
+    fn parse(&mut self, tokens: &mut std::slice::Iter<'_, &str>, depth: usize) -> Option<Expr> {
+        if depth > 50 {
+            return None;
+        }
+        let mut any = Vec::new();
+        let mut all = Vec::new();
+        let mut needs_term = false;
+        loop {
+            match tokens.next().copied() {
+                None if depth == 0 => break,
+                Some(")") if depth > 0 => break,
+                None | Some(")") => return None,
+                Some("AND" | "OR") if all.is_empty() || needs_term => return None,
+                Some(op @ ("AND" | "OR")) => {
+                    if op == "OR" {
+                        any.push(Expr::All(std::mem::take(&mut all)));
+                    }
+                    needs_term = true;
+                    continue;
+                }
+                Some("-" | "NOT") if tokens.as_slice().first() == Some(&"(") => return None,
+                Some("(") => all.push(self.parse(tokens, depth + 1)?),
+                Some(raw) => {
+                    let term = raw.replace('"', "");
+                    match term.split_once(':') {
+                        Some(("repo", repo)) if depth == 0 => {
+                            self.repo.get_or_insert_with(|| repo.into());
+                        }
+                        Some(("sort", sort)) if depth == 0 => {
+                            self.sort.get_or_insert_with(|| sort.into());
+                        }
+                        None if !term.starts_with('-') => self.words.push(term.to_lowercase()),
+                        _ => {}
+                    }
+                    all.push(Expr::Term(term));
+                }
+            }
+            needs_term = false;
+        }
+        if needs_term || (depth > 0 && all.is_empty()) {
+            return None;
+        }
+        any.push(Expr::All(all));
+        Some(Expr::Any(any))
+    }
 }
 
 fn matches(item: &Value, term: &str) -> bool {
@@ -198,6 +287,7 @@ fn matches(item: &Value, term: &str) -> bool {
         Some(("is" | "state", "open")) => item["state"] == "OPEN",
         Some(("is" | "state", "closed")) => item["state"] != "OPEN",
         Some(("is" | "state", "merged")) => item["state"] == "MERGED",
+        Some(("category", name)) => item["category"] == name,
         Some(("author", login)) => item["author"]["login"] == me(login),
         Some(("assignee", login)) => named("assignees", "login", &me(login)),
         Some(("label", name)) => named("labels", "name", name),
@@ -219,21 +309,58 @@ fn matches(item: &Value, term: &str) -> bool {
 }
 
 fn find(st: &DemoState, text: &str) -> Vec<Value> {
-    let terms = terms(text);
-    let after = |key: &str| terms.iter().find_map(|t| t.strip_prefix(key));
-    let mut found = everything(st, after("repo:").unwrap_or_default());
-    found.retain(|item| terms.iter().all(|term| matches(item, term)));
-    let sort = after("sort:").unwrap_or("created-desc");
+    search(st, text, None, false)
+}
+
+fn search(st: &DemoState, text: &str, order: Option<&str>, rest: bool) -> Vec<Value> {
+    let mut query = Search::default();
+    let Some(expr) = query.parse(&mut terms(text).iter(), 0) else { return Vec::new() };
+    let mut found = match query.repo.as_deref() {
+        Some(repo) => everything(st, repo),
+        None if rest => st
+            .issues
+            .iter()
+            .filter(|((repo, _), _)| repo != super::walled::REPO)
+            .map(|((repo, n), d)| real(*n, d, repo, st.projects.projects_of(repo, *n)))
+            .collect(),
+        None => return Vec::new(),
+    };
+    found.retain(|item| expr.test(item));
+    let sort = order.or(query.sort.as_deref()).unwrap_or(if rest { "updated" } else { "created" });
     let key = |item: &Value| match sort.split('-').next() {
         Some("comments") => format!("{:08}", item["totalCommentsCount"].as_u64().unwrap_or(0)),
         Some("updated") => item["updatedAt"].as_str().unwrap_or_default().to_string(),
         _ => item["createdAt"].as_str().unwrap_or_default().to_string(),
     };
-    found.sort_by_key(key);
+    if sort.split('-').next() == Some("relevance") {
+        found.sort_by_cached_key(|item| {
+            let title = item["title"].as_str().unwrap_or_default().to_lowercase();
+            (query.words.iter().any(|word| title.starts_with(word)), item["totalCommentsCount"].as_u64())
+        });
+    } else {
+        found.sort_by_key(key);
+    }
     if !sort.ends_with("-asc") {
         found.reverse();
     }
+    if rest {
+        for item in &mut found {
+            *item = match (item["repo"].as_str(), item["number"].as_u64()) {
+                (Some(repo), Some(n)) => st.issues[&(repo.into(), n)].issue.clone(),
+                _ => super::many::rest(item),
+            };
+        }
+    }
     found
+}
+
+pub(super) fn rest_search(st: &DemoState, text: &str, sort: Option<&str>, asc: bool) -> Vec<Value> {
+    let order = sort.or(asc.then_some("updated")).map(|key| format!("{key}-{}", if asc { "asc" } else { "desc" }));
+    search(st, text, order.as_deref(), true)
+}
+
+pub(super) fn advanced(text: &str) -> bool {
+    terms(text).iter().any(|t| matches!(*t, "(" | ")" | "OR"))
 }
 
 pub fn handle_graphql(st: &DemoState, query: &str, vars: &Value) -> Option<Value> {
@@ -255,7 +382,11 @@ pub fn handle_graphql(st: &DemoState, query: &str, vars: &Value) -> Option<Value
         let pinned = everything(st, &repo).into_iter().filter(|i| i["pinned"] == true);
         data["open"] = json!({"issueCount": find(st, text("open")).len()});
         data["closed"] = json!({"issueCount": find(st, text("closed")).len()});
+        if let Some(active) = vars["active"].as_str() {
+            data["active"] = json!({"issueCount": find(st, active).len()});
+        }
         data["repository"] = json!({
+            "isInOrganization": text("owner") == "acme",
             "labels": {"totalCount": st.labels.get(&repo).map_or(0, Vec::len)},
             "milestones": {"totalCount": st.milestones.get(&repo).map_or(0, Vec::len)},
             "pinnedIssues": {"nodes": pinned.map(|issue| json!({"issue": issue})).collect::<Vec<_>>()},
@@ -280,5 +411,56 @@ mod tests {
         assert_eq!(numbers(&st, "repo:acme/website project:acme/2"), vec![7, 10]);
         assert_eq!(numbers(&st, "repo:acme/website project:ACME/1"), vec![3, 7]);
         assert_eq!(numbers(&st, "repo:acme/website no:project"), vec![9]);
+    }
+    #[test]
+    fn groups_and_operators() {
+        let st = super::super::data::build_state();
+        let run = |q: &str| numbers(&st, &format!("repo:acme/website {q}"));
+        assert_eq!(run("(no:project OR (project:acme/1 AND -project:acme/2))"), [3, 9]);
+        assert_eq!(run("no:project OR project:acme/1 project:acme/2"), [7, 9]);
+        assert_eq!(run("project:acme/1 no:project OR project:acme/2"), [7, 10]);
+        assert!(run("no:project or project:acme/1").is_empty());
+        for q in ["(no:project", "no:project)", "-(no:project)", "NOT (no:project)"] {
+            assert!(run(q).is_empty(), "{q}");
+        }
+        assert!(run(&format!("{}no:project{}", "(".repeat(51), ")".repeat(51))).is_empty());
+    }
+
+    #[test]
+    fn categories_and_active_count() {
+        let st = super::super::data::build_state();
+        let active = "repo:acme/rocket is:issue is:open (category:started OR category:planned)";
+        assert_eq!(numbers(&st, "repo:acme/rocket category:started"), [398, 400]);
+        assert_eq!(numbers(&st, "repo:acme/rocket category:planned"), [396]);
+        let vars = json!({"owner":"acme", "name":"rocket", "active":active, "first":true});
+        let result = handle_graphql(&st, "query RepoIssues(", &vars).unwrap();
+        assert_eq!(result["data"]["active"]["issueCount"], 3);
+        assert_eq!(result["data"]["repository"]["isInOrganization"], true);
+    }
+
+    #[test]
+    fn relevance_prefers_title_prefix_then_comments() {
+        let st = super::super::data::build_state();
+        for sort in ["relevance", "relevance-desc"] {
+            let rows = find(&st, &format!("repo:acme/rocket is:issue (Read OR gimbal) sort:{sort}"));
+            // The four Read rows have 0, 6, 12 and 5 comments in creation order.
+            assert_eq!(rows[0]["number"], 352);
+            assert_eq!(rows[1]["number"], 376);
+            assert_eq!(rows[3]["number"], 400);
+        }
+    }
+
+    #[test]
+    fn rest_advanced_search() {
+        let st = super::super::data::build_state();
+        let run = |q: &str| super::super::handle_search(&st, q);
+        let q = "q=repo:acme/rocket+is:issue+%28category:started+OR+category:planned%29";
+        assert_eq!(run(q)["total_count"], 0);
+        assert_eq!(run("q=repo:acme/website+no:project+OR+project:acme/1")["total_count"], 0);
+        let page = run(&format!("{q}&advanced_search=true&sort=comments&order=asc&page=2&per_page=1"));
+        assert_eq!(page["total_count"], 3);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["number"], 396);
+        assert_eq!(run("q=repo:acme/rocket+is:pr+category:started&advanced_search=true")["total_count"], 0);
     }
 }

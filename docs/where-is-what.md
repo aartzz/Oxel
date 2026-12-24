@@ -221,7 +221,7 @@ Shared by all pages:
 | `many/` | `mod.rs` connects both lists, `choice.rs` keeps the selection, `header.rs` draws actions and pickers, `plan.rs` decides what to send, `question.rs` asks for confirmation, `progress.rs` shows results, `checks.rs` tests the window |
 | `picker.rs` | The popover with a filter, for labels, people, branches |
 | `editor.rs`, `editor/` | The Markdown field with its toolbar, completions, files, preview and slash commands |
-| `terms.rs`, `query.rs` | GitHub's search text, and the inbox's |
+| `terms.rs`, `query.rs` | GitHub's search text with brackets, `AND` and `OR`, and the inbox's. Whoever adds terms to a search uses `terms::guarded` or `terms::set` |
 | `branch_rules.rs` | "Why can't I push?" |
 | `terminal.rs`, `updates.rs` | Opens the user's terminal, looks for a newer Oxel |
 

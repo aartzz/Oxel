@@ -597,7 +597,26 @@ fn handle_request(
 }
 
 fn handle_search(st: &DemoState, query: &str) -> Value {
-    let q = query.split('&').find_map(|p| p.strip_prefix("q=")).map(pct_decode_lossy).unwrap_or_default();
+    let params = query_map(query);
+    let asked = |name: &str| params.get(name).map(String::as_str);
+    let q = asked("q").unwrap_or_default();
+    let sort = asked("sort");
+    let up = asked("order") == Some("asc");
+    let items = if asked("advanced_search") == Some("true") {
+        lists::rest_search(st, q, sort, up)
+    } else if lists::advanced(q) {
+        Vec::new()
+    } else {
+        simple_search(st, q, sort.unwrap_or("updated"), up)
+    };
+    let size = asked("per_page").and_then(|s| s.parse::<usize>().ok()).unwrap_or(30).clamp(1, 100);
+    let page = asked("page").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+    let start = page.saturating_sub(1).saturating_mul(size).min(items.len());
+    let end = (start + size).min(items.len());
+    json!({"total_count": items.len(), "incomplete_results": false, "items": items[start..end]})
+}
+
+fn simple_search(st: &DemoState, q: &str, sort: &str, up: bool) -> Vec<Value> {
     let tokens: Vec<&str> = q.split_whitespace().collect();
     let want_pr = tokens.contains(&"is:pr");
     let want_issue = tokens.contains(&"is:issue");
@@ -624,8 +643,6 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
         })
         .map(|(_, d)| d.issue.clone())
         .collect();
-    let asked = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name));
-    let (sort, up) = (asked("sort=").unwrap_or("updated"), asked("order=") == Some("asc"));
     items.sort_by(|a, b| {
         let order = match sort {
             "comments" => a["comments"].as_u64().cmp(&b["comments"].as_u64()),
@@ -634,7 +651,7 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
         };
         if up { order } else { order.reverse() }
     });
-    json!({"total_count": items.len(), "incomplete_results": false, "items": items})
+    items
 }
 
 fn pending_review(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, Value)> {

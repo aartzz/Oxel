@@ -17,6 +17,7 @@ pub struct ListAnswer {
     pub list: ListPage,
     pub open: Option<Found>,
     pub closed: Option<Found>,
+    pub active: Option<Found>,
     pub repository: Option<ListRepo>,
 }
 
@@ -37,6 +38,8 @@ pub struct Found {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ListRepo {
+    /// Only repositories of organizations have issues that are "Active".
+    pub is_in_organization: bool,
     #[serde(deserialize_with = "or_default")]
     pub labels: Total,
     #[serde(deserialize_with = "or_default")]

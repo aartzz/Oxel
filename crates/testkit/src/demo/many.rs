@@ -30,7 +30,7 @@ pub(super) fn subscribe(st: &mut DemoState, n: u64, vars: &Value) -> Option<(u16
     Some((200, json!({"data":{"updateSubscription":{"clientMutationId":null}}})))
 }
 
-fn rest(row: &Value) -> Value {
+pub(super) fn rest(row: &Value) -> Value {
     let number = &row["number"];
     let state = if row["state"] == "OPEN" { "open" } else { "closed" };
     let mut issue = json!({

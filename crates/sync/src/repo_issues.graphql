@@ -1,5 +1,5 @@
 # One page of a repository's issues.
-query RepoIssues($owner: String!, $name: String!, $text: String!, $open: String!, $closed: String!, $after: String, $first: Boolean!) {
+query RepoIssues($owner: String!, $name: String!, $text: String!, $open: String!, $closed: String!, $active: String = "", $after: String, $first: Boolean!) {
   list: search(type: ISSUE_ADVANCED, query: $text, first: 25, after: $after) {
     issueCount
     pageInfo { hasNextPage endCursor }
@@ -22,7 +22,9 @@ query RepoIssues($owner: String!, $name: String!, $text: String!, $open: String!
   }
   open: search(type: ISSUE_ADVANCED, query: $open, first: 0) @include(if: $first) { issueCount }
   closed: search(type: ISSUE_ADVANCED, query: $closed, first: 0) @include(if: $first) { issueCount }
+  active: search(type: ISSUE_ADVANCED, query: $active, first: 0) @include(if: $first) { issueCount }
   repository(owner: $owner, name: $name) @include(if: $first) {
+    isInOrganization
     labels { totalCount }
     milestones(states: OPEN) { totalCount }
     pinnedIssues(first: 3) {
