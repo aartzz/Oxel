@@ -14,7 +14,7 @@ use ui::{
     color, octicon, time,
 };
 
-use super::{Part, Tries, boxed, card, missing, scrolled, start};
+use super::{Part, Tries, boxed, card, day_label, missing, scrolled, start};
 use crate::{
     bits::{grouped, hstack, strong, vstack},
     hub, open_link,
@@ -30,34 +30,29 @@ fn merge_days(history: &BTreeMap<String, Day>, fresh: Option<&Traffic>) -> Vec<(
             *known = (known.0.max(entry.count), known.1.max(entry.uniques));
         }
     }
+    // GitHub leaves out days on which nobody came. The chart has all days at equal distances.
+    let ends = days.keys().next().and_then(|d| midnight(d)).zip(days.keys().next_back().and_then(|d| midnight(d)));
+    if let Some((from, to)) = ends {
+        for n in 0..=(to - from) / 86_400 {
+            days.entry(time::iso_day(from + n * 86_400)).or_default();
+        }
+    }
     days.into_iter().collect()
 }
 
-fn label_day(iso: &str, multi_year: bool) -> SharedString {
-    let full = format!("{iso}T00:00:00Z");
-    if multi_year {
-        time::day(&full).unwrap_or_else(|| iso.to_string()).into()
-    } else {
-        time::parse(&full).map(time::short_day).unwrap_or_else(|| iso.to_string()).into()
-    }
+fn midnight(iso: &str) -> Option<i64> {
+    time::parse(&format!("{iso}T00:00:00Z"))
 }
 
 fn traffic_chart(name: &'static str, total_label: &'static str, days: &[(String, Day)]) -> Data {
-    let span = days
-        .first()
-        .zip(days.last())
-        .and_then(|((a, _), (b, _))| {
-            let a = time::parse(&format!("{a}T00:00:00Z"))?;
-            let b = time::parse(&format!("{b}T00:00:00Z"))?;
-            Some(b - a)
-        })
-        .unwrap_or(0);
-    let multi_year = span > 365 * 86_400;
+    // One for each day, so the length is the time between the ends.
+    let years = days.len() > 366;
+    let label = |iso: &String| midnight(iso).map_or_else(|| iso.clone().into(), |ts| day_label(ts, years));
     Data {
         kind: Kind::Lines,
         name: name.into(),
         axis: "Day".into(),
-        labels: days.iter().map(|(d, _)| label_day(d, multi_year)).collect(),
+        labels: days.iter().map(|(d, _)| label(d)).collect(),
         series: vec![
             Series::new(total_label, Tint::Accent, days.iter().map(|(_, (c, _))| *c as f64).collect()),
             Series::new("unique", Tint::Green, days.iter().map(|(_, (_, u))| *u as f64).collect()),
@@ -272,7 +267,7 @@ impl TrafficPart {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(color(p.fg_muted))
-                                    .child("GitHub only keeps 14 days. Oxel can ask once a day while it runs, and keep the numbers in its cache on this Mac."),
+                                    .child("GitHub only keeps 14 days. Oxel can ask once a day while it runs, and keep the numbers in its cache on this Mac. Days it missed show as none."),
                             ),
                     )
                     .child(switch),
@@ -376,6 +371,16 @@ mod tests {
     use github::insights::TrafficDay;
 
     use super::*;
+
+    #[test]
+    fn days_without_visitors_are_there_too() {
+        let history = BTreeMap::from([("2026-12-30".into(), (3, 1)), ("2027-01-02".into(), (5, 2))]);
+        let days = merge_days(&history, None);
+        let data = traffic_chart("Visitors", "views", &days);
+        assert_eq!(data.labels, ["Dec 30", "Dec 31", "Jan 1", "Jan 2"]);
+        assert_eq!(data.series[0].values, [3., 0., 0., 5.]);
+        assert!(merge_days(&BTreeMap::new(), None).is_empty());
+    }
 
     #[test]
     fn merges_history_with_fresh_keeping_larger() {

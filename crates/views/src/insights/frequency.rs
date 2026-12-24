@@ -9,7 +9,7 @@ use ui::{
     color, time,
 };
 
-use super::{Part, Tries, boxed, card, missing, scrolled, start, takes_longer};
+use super::{Part, Tries, boxed, card, day_label, missing, over_a_year, scrolled, start, takes_longer};
 use crate::hub;
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -49,11 +49,12 @@ fn punch_card_data(points: &PunchCard) -> Data {
 }
 
 fn frequency_data(weeks: &CodeFrequency) -> Data {
+    let years = weeks.first().zip(weeks.last()).is_some_and(|((a, _, _), (b, _, _))| over_a_year(*a, *b));
     Data {
         kind: Kind::Lines,
         name: "Code frequency".into(),
         axis: "Week of".into(),
-        labels: weeks.iter().map(|(w, _, _)| time::short_day(*w).into()).collect(),
+        labels: weeks.iter().map(|(w, _, _)| day_label(*w, years)).collect(),
         series: vec![
             Series::new("additions", Tint::Green, weeks.iter().map(|(_, a, _)| *a as f64).collect()),
             Series::new("deletions", Tint::Red, weeks.iter().map(|(_, _, d)| *d as f64).collect()),
@@ -140,13 +141,12 @@ impl Render for Commits {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let want = wants::commit_activity(&self.repo);
         let slow = takes_longer(self, &want);
-        let weeks = match &self.weeks {
-            Some(weeks) if weeks.iter().any(|w| w.total > 0) => weeks,
+        match &self.weeks {
+            Some(weeks) if weeks.iter().any(|w| w.total > 0) => {}
             Some(_) => return missing(self, &want, "No commits in the last year.", cx),
             None if slow => return missing(self, &want, "GitHub is still counting. Try again in a few minutes.", cx),
             None => return missing(self, &want, "No numbers yet.", cx),
-        };
-        let _ = weeks;
+        }
         let week_label = self
             .selected_week()
             .map(|w| format!("Week of {}", time::short_day(w.week)))
@@ -169,11 +169,11 @@ impl Render for Commits {
         let punch_slow = takes_longer(self, &punch_want);
         let punch_section: AnyElement = match &self.punch {
             Some(points) if points.iter().any(|(_, _, c)| *c > 0) => {
-                card("When people commit", "Commits by day of the week and hour in UTC.", cx)
+                card("When people commit", "Commits by day of the week and hour.", cx)
                     .child(self.heat.clone())
                     .into_any_element()
             }
-            Some(_) => missing(self, &punch_want, "No commits in the last year.", cx),
+            Some(_) => missing(self, &punch_want, "No commits yet.", cx),
             None if punch_slow => {
                 missing(self, &punch_want, "GitHub is still counting. Try again in a few minutes.", cx)
             }
@@ -275,6 +275,9 @@ mod tests {
     fn builds_code_frequency_series() {
         let data = frequency_data(&vec![(1_700_000_000, 120, -45), (1_700_604_800, 30, -10)]);
         assert_eq!(data.kind, Kind::Lines);
+        assert_eq!(data.labels[0], "Nov 14");
+        let years = frequency_data(&vec![(1_700_000_000, 1, 0), (1_763_000_000, 1, 0)]);
+        assert_eq!(years.labels[0], "Nov 14, 2023");
         assert_eq!(data.series[0].name.as_ref(), "additions");
         assert_eq!(data.series[0].tint, Tint::Green);
         assert_eq!(data.series[0].values, vec![120.0, 30.0]);

@@ -16,7 +16,7 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, insights::is_counting};
-use ui::{ActiveLook, Octicon, color, octicon};
+use ui::{ActiveLook, Octicon, color, octicon, time};
 
 use crate::{
     Page, Route,
@@ -124,6 +124,17 @@ pub(super) fn missing<P: Part>(part: &P, want: &Want, empty: &'static str, cx: &
 /// Whether GitHub still counts after the last try.
 pub(super) fn takes_longer<P: Part>(part: &mut P, want: &Want) -> bool {
     part.tries().get(&want.key()).is_some_and(|n| *n >= AGAIN.len())
+}
+
+/// Whether days so far apart need their year.
+pub(super) fn over_a_year(from: i64, to: i64) -> bool {
+    to - from > 365 * 86_400
+}
+
+/// "Dec 3", or "Dec 3, 2024" in a chart of several years.
+pub(super) fn day_label(ts: i64, with_year: bool) -> SharedString {
+    let full = || time::day(&format!("{}T00:00:00Z", time::iso_day(ts)));
+    with_year.then(full).flatten().unwrap_or_else(|| time::short_day(ts)).into()
 }
 
 pub(super) fn boxed(cx: &App) -> Div {

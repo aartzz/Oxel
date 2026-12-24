@@ -9,7 +9,7 @@ use ui::{
     color, octicon, time,
 };
 
-use super::{Part, Tries, boxed, card, missing, scrolled, start};
+use super::{Part, Tries, boxed, card, day_label, missing, over_a_year, scrolled, start};
 use crate::{
     Route,
     bits::{grouped, hstack, leads_to, vstack},
@@ -49,22 +49,13 @@ fn choose_pages(total_stars: u64) -> Vec<u64> {
 fn build_points(total_stars: u64, pages: &[(u64, Vec<StarEntry>)], now: i64) -> Vec<(i64, u64)> {
     let mut points: Vec<(i64, u64)> = Vec::new();
     for (page, entries) in pages {
-        if let Some(first) = entries.first()
-            && let Some(ts) = time::parse(&first.starred_at)
-        {
-            points.push((ts, PER_PAGE * (page.saturating_sub(1)) + 1));
-        }
+        let before = PER_PAGE * page.saturating_sub(1);
+        // A saved page can be older than the total, which went down since.
+        let known = entries.iter().zip(before + 1..).filter_map(|(e, n)| Some((time::parse(&e.starred_at)?, n)));
+        points.extend(known.map(|(ts, n)| (ts, n.min(total_stars))));
     }
-    if let Some((last_page, entries)) = pages.last()
-        && entries.len() > 1
-        && let Some(last) = entries.last()
-        && let Some(ts) = time::parse(&last.starred_at)
-    {
-        let count = (PER_PAGE * (last_page.saturating_sub(1)) + entries.len() as u64).min(total_stars.max(1));
-        points.push((ts, count));
-    }
-    if total_stars > 0 && !points.is_empty() {
-        points.push((now, total_stars));
+    if let Some(&(last, _)) = points.last() {
+        points.push((now.max(last), total_stars));
     }
     points
 }
@@ -85,21 +76,13 @@ fn spread(points: &[(i64, u64)]) -> Vec<(i64, u64)> {
     (0..=count).map(|i| from + (to - from) * i / count).map(|ts| (ts, at(ts))).collect()
 }
 
-fn label_ts(ts: i64, multi_year: bool) -> SharedString {
-    if multi_year {
-        time::day(&format!("{}T00:00:00Z", time::iso_day(ts))).unwrap_or_else(|| time::short_day(ts)).into()
-    } else {
-        time::short_day(ts).into()
-    }
-}
-
 fn stars_chart(points: &[(i64, u64)]) -> Data {
-    let multi_year = points.first().zip(points.last()).is_some_and(|((a, _), (b, _))| b - a > 365 * 86_400);
+    let multi_year = points.first().zip(points.last()).is_some_and(|((a, _), (b, _))| over_a_year(*a, *b));
     Data {
         kind: Kind::Lines,
         name: "Stars over time".into(),
         axis: "Date".into(),
-        labels: points.iter().map(|(ts, _)| label_ts(*ts, multi_year)).collect(),
+        labels: points.iter().map(|(ts, _)| day_label(*ts, multi_year)).collect(),
         series: vec![Series::new("stars", Tint::Accent, points.iter().map(|(_, n)| *n as f64).collect())],
     }
 }
@@ -255,21 +238,32 @@ mod tests {
         let p400 = (0..100).map(|_| entry("2025-06-15T00:00:00Z")).collect::<Vec<_>>();
         let now = time::parse("2026-12-24T00:00:00Z").unwrap();
         let points = build_points(55_000, &[(1, p1), (400, p400)], now);
-        assert_eq!(points.len(), 4);
-        assert_eq!(points[0].1, 1);
-        assert_eq!(points[1].1, 39_901);
-        assert_eq!(points[2].1, 40_000);
-        assert_eq!(points[3], (now, 55_000));
+        assert_eq!(points.len(), 103);
+        assert_eq!((points[0].1, points[1].1), (1, 2));
+        assert_eq!((points[2].1, points[101].1), (39_901, 40_000));
+        assert_eq!(points[102], (now, 55_000));
 
         let data = stars_chart(&points);
         assert_eq!(data.labels[0], "Jan 10, 2024");
-        assert_eq!(data.labels[3], "Dec 24, 2026");
+        assert_eq!(data.labels[102], "Dec 24, 2026");
 
         let short_range =
             vec![(time::parse("2026-11-01T00:00:00Z").unwrap(), 1), (time::parse("2026-12-24T00:00:00Z").unwrap(), 42)];
         let short_data = stars_chart(&short_range);
         assert_eq!(short_data.labels[0], "Nov 1");
         assert_eq!(short_data.labels[1], "Dec 24");
+    }
+
+    #[test]
+    fn a_small_repository_shows_when_its_stars_came() {
+        let day = 86_400;
+        let at = |n: i64| time::parse("2026-01-01T00:00:00Z").unwrap() + n * day;
+        // Nine on the first day, one after 50 days: not a steady climb.
+        let entries: Vec<StarEntry> =
+            (0..10).map(|i| entry(&format!("{}T00:00:00Z", time::iso_day(at(if i < 9 { 0 } else { 50 }))))).collect();
+        let line = spread(&build_points(10, &[(1, entries)], at(60)));
+        let on = |n: i64| line.iter().find(|(ts, _)| *ts == at(n)).unwrap().1;
+        assert_eq!((on(0), on(20), on(50), on(60)), (9, 9, 10, 10));
     }
 
     fn install_test_hub(dir: &std::path::Path, cx: &mut TestAppContext) {
