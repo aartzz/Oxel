@@ -10,22 +10,26 @@ use super::settings::{check_admin, check_repo, from_now_iso, validation_error};
 const READ_ONLY: [&str; 8] =
     ["id", "node_id", "source", "source_type", "_links", "created_at", "updated_at", "current_user_can_bypass"];
 
+/// One the user can only read, and one they administer.
+const SEEDED: [&str; 2] = ["acme/rocket", "mona-dev/website"];
+
 #[derive(Default)]
 pub struct DemoRules {
     rulesets: HashMap<String, Vec<Value>>,
     /// The states of a ruleset, oldest first.
-    versions: HashMap<u64, Vec<Value>>,
+    versions: HashMap<(String, u64), Vec<Value>>,
     protections: HashMap<String, Vec<Value>>,
     /// How often something was saved, so that each `updated_at` is another.
     saves: u64,
 }
 
 fn seeds(repo: &str) -> Vec<Value> {
-    if repo != "acme/rocket" {
+    if !SEEDED.contains(&repo) {
         return vec![];
     }
+    let of_org = repo.starts_with("acme/");
     let admins = json!([{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }]);
-    vec![
+    let mut all = vec![
         json!({ "id": 101, "name": "Protect main", "target": "branch", "enforcement": "active",
             "source_type": "Repository", "source": repo, "node_id": "RRS_101", "bypass_actors": admins,
             "created_at": "2026-10-02T08:00:00Z", "updated_at": "2026-11-20T10:30:00Z",
@@ -42,7 +46,7 @@ fn seeds(repo: &str) -> Vec<Value> {
                   "required_status_checks": [{ "context": "test", "integration_id": 15368 }, { "context": "lint" }] } },
                 { "type": "launch_window", "parameters": { "opens": "06:00", "crew": ["mona", "ada"] } },
             ] }),
-        json!({ "id": 102, "name": "Version tags", "target": "tag", "enforcement": "evaluate",
+        json!({ "id": 102, "name": "Version tags", "target": "tag", "enforcement": if of_org { "evaluate" } else { "disabled" },
             "source_type": "Repository", "source": repo, "node_id": "RRS_102", "bypass_actors": [],
             "created_at": "2026-11-01T08:00:00Z", "updated_at": "2026-11-01T08:00:00Z",
             "conditions": { "ref_name": { "include": ["refs/tags/v*"], "exclude": [] } },
@@ -52,14 +56,18 @@ fn seeds(repo: &str) -> Vec<Value> {
             "created_at": "2026-06-01T08:00:00Z", "updated_at": "2026-06-01T08:00:00Z",
             "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
             "rules": [{ "type": "required_signatures" }] }),
-    ]
+    ];
+    if !of_org {
+        all.pop();
+    }
+    all
 }
 
 fn old_seeds(repo: &str) -> Vec<Value> {
-    if repo != "acme/rocket" {
+    if !SEEDED.contains(&repo) {
         return vec![];
     }
-    vec![json!({ "id": "BPR_1", "pattern": "hotfix/*",
+    vec![json!({ "id": format!("BPR_{repo}"), "pattern": "hotfix/*",
         "matchingRefs": { "totalCount": 1, "nodes": [{ "name": "hotfix/nozzle" }] },
         "requiresApprovingReviews": true, "requiredApprovingReviewCount": 1, "dismissesStaleReviews": false,
         "requiresCodeOwnerReviews": false, "requireLastPushApproval": false, "requiresConversationResolution": true,
@@ -96,7 +104,7 @@ impl DemoRules {
 
     fn versions(&mut self, ruleset: &Value) -> &mut Vec<Value> {
         let id = ruleset["id"].as_u64().unwrap_or(0);
-        self.versions.entry(id).or_insert_with(|| {
+        self.versions.entry((ruleset["source"].to_string(), id)).or_insert_with(|| {
             let mut first = ruleset.clone();
             if id == 101 {
                 first["rules"][2]["parameters"]["required_approving_review_count"] = json!(1);
@@ -188,7 +196,7 @@ fn answer(
     }
     if let ["rulesets", "rule-suites"] = rest {
         check_admin(st, repo)?;
-        return Ok((200, if repo == "acme/rocket" { suites() } else { json!([]) }));
+        return Ok((200, if SEEDED.contains(&repo) { suites() } else { json!([]) }));
     }
     if let ["rulesets"] = rest {
         if method == "GET" {
