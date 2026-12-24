@@ -142,7 +142,9 @@ impl ThreadPage {
                 (!repo.is_empty() && !rev.is_empty()).then_some(Route::EditFile { repo, rev, path })
             });
         let file = &state.files[f];
+        let rich = state.is_rich(f);
         let whole = !folded
+            && !rich
             && !file.stuck
             && !file.diff.rows.is_empty()
             && can_widen(&info.status)
@@ -204,6 +206,15 @@ impl ThreadPage {
                     hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                 })
             }))
+            .children((state.has_both(f) && !folded).then(|| {
+                let (icon, name) = match rich {
+                    true => (Octicon::Code, "Show the source"),
+                    false => (Octicon::File, "Show what it looks like"),
+                };
+                icon_button("rich", icon, name, p)
+                    .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.switch_rich(f, cx)))
+            }))
             .children(whole.then(|| {
                 icon_button("whole-file", Octicon::Unfold, "Show the whole file", p)
                     .tooltip(|window, cx| Tooltip::new("Show the whole file").build(window, cx))
@@ -248,6 +259,7 @@ impl ThreadPage {
                     let row = if new_side == 0 { left } else { right };
                     texts.extend(row.and_then(|row| line(*f, row as usize)));
                 }
+                Some(FileRow::Rich(f, n)) => texts.extend(self.rich_text(index, *f, *n, from, to, cx)),
                 Some(FileRow::Thread(Row::Block(at, block))) => {
                     texts.extend(self.block_text(index, *at, *block, from, to, cx));
                 }
@@ -391,6 +403,7 @@ impl ThreadPage {
                     .into_any_element()
             }
             FileRow::Note(f, n) => self.check_mark(f, n, cx),
+            FileRow::Rich(f, n) => self.rich_row(index, f, n, width, window, cx),
             FileRow::Packages(f) => self.packages(f, cx),
             FileRow::Draft(d) => self.draft(d, cx),
             FileRow::Write => self.line_editor(cx),

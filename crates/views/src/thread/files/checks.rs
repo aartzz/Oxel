@@ -355,3 +355,69 @@ fn marks_of_checks_and_packages_have_their_rows(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+#[gpui_kit::test]
+fn single_commit_reads_second_page_of_files_and_handles_missing_page(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+
+    let (picked, key) = window
+        .update(cx, |page, _, cx| {
+            let files = page.files.as_ref().unwrap();
+            let picked = files.span.pick(&files.commits, 0, false);
+            let key = picked.want(&page.subject).key();
+            let page1 = json!({
+                "sha": C1,
+                "files": [{
+                    "filename": "src/engine.rs",
+                    "status": "modified",
+                    "additions": 1,
+                    "deletions": 0,
+                    "patch": C1_PATCH,
+                }]
+            })
+            .to_string();
+            crate::hub(cx).read(cx).store.save_page(ACCOUNT, &key, &page1, None, Some("next-page")).unwrap();
+            page.show_span(picked.clone(), cx);
+            (picked, key)
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let filenames = |page: &ThreadPage| -> Vec<String> {
+        page.files.as_ref().unwrap().files.iter().map(|f| f.info.filename.clone()).collect()
+    };
+
+    window
+        .update(cx, |page, _, cx| {
+            assert_eq!(filenames(page), vec!["src/engine.rs"]);
+            let page2 = json!({
+                "sha": C1,
+                "files": [{
+                    "filename": "src/second_page.rs",
+                    "status": "added",
+                    "additions": 1,
+                    "deletions": 0,
+                    "patch": "@@ -0,0 +1 @@\n+pub const TWO: u32 = 2;",
+                }]
+            })
+            .to_string();
+            crate::hub(cx).read(cx).store.save_page(ACCOUNT, &format!("{key}#2"), &page2, None, None).unwrap();
+            page.show_span(super::span::Span::All, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    window
+        .update(cx, |page, _, cx| {
+            page.show_span(picked, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    window
+        .update(cx, |page, _, _| {
+            assert_eq!(filenames(page), vec!["src/engine.rs", "src/second_page.rs"]);
+        })
+        .unwrap();
+}

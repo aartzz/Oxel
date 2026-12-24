@@ -449,6 +449,9 @@ fn handle_request(
         ("POST", ["repos", owner, name, "pulls", num, "reviews"]) => {
             post_review(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &user, &rec.body)
         }
+        ("POST", ["repos", owner, name, "pulls", num, "comments"]) => {
+            post_review_comment(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &user, &rec.body)
+        }
         ("POST", ["repos", owner, name, "pulls", num, "comments", cid, "replies"]) => post_review_reply(
             &mut st,
             &format!("{owner}/{name}"),
@@ -699,7 +702,9 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
         .map(|t| {
             let comments: Vec<Value> = t.comment_ids.iter().map(|id| json!({"databaseId": id})).collect();
             let outdated = t.comment_ids.first().is_some_and(|cid| {
-                d.review_comments.iter().any(|c| c["id"].as_u64() == Some(*cid) && c["line"].is_null())
+                d.review_comments.iter().any(|c| {
+                    c["id"].as_u64() == Some(*cid) && c["line"].is_null() && c["subject_type"].as_str() != Some("file")
+                })
             });
             json!({
                 "id": t.id, "isResolved": t.resolved, "isOutdated": outdated,
@@ -883,6 +888,11 @@ fn delete_issue_comment(st: &mut DemoState, repo: &str, cid: u64) -> Option<(u16
 }
 
 fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &str) -> Option<(u16, Value)> {
+    let asked: Value = serde_json::from_str(body).unwrap_or_default();
+    // GitHub's documentation of reviews has no comments on whole files.
+    if asked["comments"].as_array().is_some_and(|all| all.iter().any(|c| c["line"].is_null())) {
+        return Some((422, json!({"message": "Unprocessable Entity"})));
+    }
     let payload: Value = serde_json::from_str(body).ok()?;
     let event = payload["event"].as_str().unwrap_or("COMMENT");
     let text = payload["body"].as_str().unwrap_or("");
@@ -955,6 +965,39 @@ fn post_review(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &st
     Some((200, review))
 }
 
+fn post_review_comment(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &str) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let text = payload["body"].as_str()?.to_string();
+    let path = payload["path"].as_str()?.to_string();
+    let is_file = payload["subject_type"].as_str() == Some("file");
+    let subject_type = if is_file { "file" } else { "line" };
+    let line = if is_file { None } else { payload["line"].as_u64() };
+    let side = if is_file { Value::Null } else { json!(payload["side"].as_str().unwrap_or("RIGHT")) };
+    let cid = st.next_id();
+    let now = data::now_iso();
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    let head_sha = d.pr.as_ref().and_then(|p| p["head"]["sha"].as_str()).unwrap_or("").to_string();
+    let commit_id = payload["commit_id"].as_str().unwrap_or(&head_sha).to_string();
+    let comment = json!({
+        "id": cid, "node_id": format!("PRRC_{cid}"),
+        "pull_request_review_id": null, "in_reply_to_id": null,
+        "user": user, "body": text, "body_html": to_html(&text),
+        "path": path, "line": line, "original_line": line, "side": side,
+        "diff_hunk": "", "commit_id": commit_id, "original_commit_id": commit_id,
+        "created_at": now, "updated_at": now,
+        "html_url": format!("https://github.com/{repo}/pull/{num}#discussion_r{cid}"),
+        "author_association": "MEMBER", "reactions": data::empty_reactions(), "subject_type": subject_type,
+    });
+    d.review_comments.push(comment.clone());
+    if let Some(pr) = &mut d.pr {
+        bump_u64(&mut pr["review_comments"], 1);
+    }
+    if let Some(ex) = &mut d.extra {
+        ex.threads.push(ThreadState { id: format!("PRRT_{cid}"), resolved: false, comment_ids: vec![cid] });
+    }
+    Some((201, comment))
+}
+
 fn post_review_reply(
     st: &mut DemoState,
     repo: &str,
@@ -980,7 +1023,8 @@ fn post_review_reply(
         "commit_id": parent["commit_id"], "original_commit_id": parent["original_commit_id"],
         "created_at": now, "updated_at": now,
         "html_url": format!("https://github.com/{repo}/pull/{num}#discussion_r{cid}"),
-        "author_association": "MEMBER", "reactions": data::empty_reactions(), "subject_type": "line",
+        "author_association": "MEMBER", "reactions": data::empty_reactions(),
+        "subject_type": parent.get("subject_type").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!("line")),
     });
     d.review_comments.push(reply.clone());
     if let Some(pr) = &mut d.pr {

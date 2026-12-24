@@ -216,6 +216,7 @@ impl ThreadPage {
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(account, key) if *account == this.subject.account && this.text_arrived(key, cx) => {}
+            Change::Page(account, key) if *account == this.subject.account && this.rich_arrived(key, cx) => {}
             Change::Page(account, key)
                 if *account == this.subject.account && (this.keys.contains(key) || this.is_files_key(key)) =>
             {

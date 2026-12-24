@@ -8,7 +8,7 @@ use std::{
 
 use github::{
     changes::{Annotation, CodeownersError, CodeownersErrors, Dependency, dependencies},
-    models::{CheckRuns, CommitItem, PullFile},
+    models::{CheckRuns, CommitItem, Parent, PullFile},
 };
 use gpui_kit::*;
 use render::{
@@ -25,13 +25,15 @@ use crate::{hub, thread::ThreadPage};
 /// Where `CODEOWNERS` can be. The first one counts.
 const OWNERS: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 /// These rarely change.
-const RULES_AGE: u64 = 3600;
+pub(super) const RULES_AGE: u64 = 3600;
 
 /// The part of a commit's or a comparison's answer that matters here.
 #[derive(Deserialize, Default)]
 struct Changed {
     #[serde(default)]
     files: Vec<PullFile>,
+    /// Only in a comparison.
+    merge_base_commit: Option<Parent>,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +65,8 @@ struct Job {
     notes: Vec<String>,
     dependencies: String,
     owner_errors: String,
+    /// The comparison of the whole pull request, for where it starts.
+    comparison: String,
     /// Files that may still be the same.
     known: HashMap<String, File>,
 }
@@ -77,6 +81,16 @@ struct Loaded {
     /// Check runs that marked lines.
     marked_by: Vec<u64>,
     has_lock: bool,
+    from: Option<String>,
+}
+
+/// GitHub sends no more commits of a pull request than this.
+const MOST_COMMITS: usize = 250;
+
+/// Where the commits of a pull request start, unless they don't follow each other.
+fn start_of(commits: &[CommitItem]) -> Option<String> {
+    let straight = commits.len() < MOST_COMMITS && commits.iter().all(|c| c.parents.len() == 1);
+    commits.first().filter(|_| straight).map(|c| c.parents[0].sha.clone())
 }
 
 /// GitHub's diff as it shows: without whitespace changes, and with the lines around it that were asked for.
@@ -109,6 +123,19 @@ impl Job {
         }
     }
 
+    /// The commit whose files are the old ones.
+    fn from(&self, commits: &[CommitItem]) -> Option<String> {
+        let merge_base = |key: &str| {
+            let page = self.text(key)?;
+            Some(serde_json::from_str::<Changed>(&page).ok()?.merge_base_commit?.sha)
+        };
+        match &self.span {
+            Span::All => start_of(commits).or_else(|| merge_base(&self.comparison)),
+            Span::Some { base, first, last, .. } if first == last => Some(base.clone()),
+            Span::Some { base, .. } => merge_base(&self.key).or_else(|| Some(base.clone())),
+        }
+    }
+
     fn text(&self, key: &str) -> Option<String> {
         Some(self.store.page(self.account, key).ok().flatten()?.body)
     }
@@ -125,7 +152,8 @@ impl Job {
         let owners = self.owners.iter().find_map(|key| self.text(key)).map(|text| Owners::parse(&text));
         let attributes = self.text(&self.attributes).map(|text| Attributes::parse(&text)).unwrap_or_default();
         let names = self.names();
-        let commits = self.store.list(self.account, &self.commits).ok().flatten().unwrap_or_default();
+        let commits: Vec<CommitItem> = self.store.list(self.account, &self.commits).ok().flatten().unwrap_or_default();
+        let from = self.from(&commits);
         let at_head = matches!(&self.span, Span::Some { last, .. } if *last == self.head);
         let whole = at_head.then(|| self.files(&self.whole, &Span::All)).flatten().unwrap_or_default();
         let whole: HashMap<_, _> = whole
@@ -178,6 +206,7 @@ impl Job {
             notes,
             marked_by,
             has_lock,
+            from,
         })
     }
 }
@@ -252,6 +281,7 @@ impl ThreadPage {
             notes: state.marked_by.iter().map(|id| wants::annotations(&self.subject.repo, *id).key()).collect(),
             dependencies: self.dependency_changes().key(),
             owner_errors: self.owners_check().key(),
+            comparison: self.merge_base_want().map(|want| want.key()).unwrap_or_default(),
             known: match as_now {
                 true => state.files.iter().map(|f| (f.info.filename.clone(), f.clone())).collect(),
                 false => HashMap::new(),
@@ -259,6 +289,7 @@ impl ThreadPage {
         };
         let (changes, errors) = (self.dependency_changes(), self.owners_check());
         let made_for = (job.span.clone(), job.quiet);
+        let end = self.shown_commit();
         let load = cx.background_spawn(async move { job.run() });
         cx.spawn(async move |this, cx| {
             let Some(loaded) = load.await else { return };
@@ -286,6 +317,8 @@ impl ThreadPage {
                 (state.files, state.loaded, state.made_for) = (files, true, made_for);
                 (state.commits, state.kinds) = (loaded.commits.into(), loaded.kinds.into());
                 state.has_owners = loaded.has_owners;
+                state.from = loaded.from;
+                state.forget_rich(&end, false);
                 (state.notes, state.owner_errors) = (loaded.notes, loaded.owner_errors);
                 state.order = None;
                 let new_marks = state.marked_by != loaded.marked_by;
