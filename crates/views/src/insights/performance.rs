@@ -64,11 +64,12 @@ struct FlakyJob {
 
 fn is_counted(run: &WorkflowRun) -> bool {
     let Some(conclusion) = run.conclusion.as_deref() else { return false };
-    run.is_done() && !matches!(conclusion, "skipped" | "cancelled")
+    // A run that waits for approval is "completed" too, though nothing ran.
+    run.is_done() && !matches!(conclusion, "skipped" | "cancelled" | "action_required" | "stale")
 }
 
 fn is_failed(conclusion: Option<&str>) -> bool {
-    matches!(conclusion, Some(c) if c != "success" && !matches!(c, "skipped" | "cancelled"))
+    matches!(conclusion, Some("failure" | "timed_out" | "startup_failure"))
 }
 
 fn run_duration(run: &WorkflowRun) -> Option<i64> {
@@ -84,7 +85,9 @@ fn week_start(unix: i64) -> i64 {
 }
 
 fn workflow_file(path: &str) -> String {
-    if path.is_empty() { String::new() } else { path.rsplit('/').next().unwrap_or(path).to_string() }
+    // Some paths end with the branch, as in `.github/workflows/ci.yml@refs/heads/main`.
+    let path = path.split('@').next().unwrap_or(path);
+    path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
 fn workflow_label(run: &WorkflowRun) -> String {
@@ -95,6 +98,12 @@ fn workflow_label(run: &WorkflowRun) -> String {
     } else {
         format!("Workflow #{}", run.workflow_id)
     }
+}
+
+/// Two workflows can have the same name, but not the same file.
+fn workflow_key(run: &WorkflowRun) -> String {
+    let file = workflow_file(&run.path);
+    if file.is_empty() { workflow_label(run) } else { file }
 }
 
 fn format_rate(failed: usize, total: usize) -> String {
@@ -115,9 +124,9 @@ fn summarize(runs: &[WorkflowRun]) -> Summary {
 
     // Week -> (passed, failed, sum_secs, dur_count)
     let mut by_week: BTreeMap<i64, (usize, usize, i64, i64)> = BTreeMap::new();
-    // Workflow name -> (file, runs, failed, sum_secs, dur_count, max_secs)
-    let mut by_wf: HashMap<String, (String, usize, usize, i64, i64, i64)> = HashMap::new();
-    // (workflow_name, head_sha) -> (earliest_fail_ts, latest_pass_ts)
+    // Workflow -> (name, file, runs, failed, sum_secs, dur_count, max_secs)
+    let mut by_wf: HashMap<String, (String, String, usize, usize, i64, i64, i64)> = HashMap::new();
+    // (workflow, head_sha) -> (earliest_fail_ts, latest_pass_ts)
     let mut sha_events: HashMap<(String, String), (Option<i64>, Option<i64>)> = HashMap::new();
 
     for run in &finished {
@@ -145,19 +154,17 @@ fn summarize(runs: &[WorkflowRun]) -> Summary {
                 entry.3 += 1;
             }
         }
-        let wf = workflow_label(run);
-        let entry = by_wf.entry(wf.clone()).or_insert_with(|| (workflow_file(&run.path), 0, 0, 0, 0, 0));
-        if entry.0.is_empty() && !run.path.is_empty() {
-            entry.0 = workflow_file(&run.path);
-        }
-        entry.1 += 1;
+        let wf = workflow_key(run);
+        let entry =
+            by_wf.entry(wf.clone()).or_insert_with(|| (workflow_label(run), workflow_file(&run.path), 0, 0, 0, 0, 0));
+        entry.2 += 1;
         if bad {
-            entry.2 += 1;
+            entry.3 += 1;
         }
         if let Some(d) = dur {
-            entry.3 += d;
-            entry.4 += 1;
-            entry.5 = entry.5.max(d);
+            entry.4 += d;
+            entry.5 += 1;
+            entry.6 = entry.6.max(d);
         }
         if !run.head_sha.is_empty()
             && let Some(ts) = ts
@@ -182,8 +189,8 @@ fn summarize(runs: &[WorkflowRun]) -> Summary {
         .collect();
 
     let mut workflows: Vec<WorkflowStats> = by_wf
-        .into_iter()
-        .map(|(name, (file, runs, failed, sum, count, max_secs))| WorkflowStats {
+        .into_values()
+        .map(|(name, file, runs, failed, sum, count, max_secs)| WorkflowStats {
             name,
             file,
             runs,
@@ -192,9 +199,9 @@ fn summarize(runs: &[WorkflowRun]) -> Summary {
             max_secs,
         })
         .collect();
-    workflows.sort_by(|a, b| b.runs.cmp(&a.runs).then_with(|| a.name.cmp(&b.name)));
+    workflows.sort_by(|a, b| b.runs.cmp(&a.runs).then_with(|| a.name.cmp(&b.name)).then_with(|| a.file.cmp(&b.file)));
 
-    // Flaky: failed then later passed on the same head_sha, or run_attempt > 1 with conclusion success.
+    // Flaky: passed when tried again, or passed after another run failed on the same commit.
     let mut flaky_shas: HashSet<(String, String)> = HashSet::new();
     for (key, (fail_ts, pass_ts)) in sha_events {
         if let (Some(f), Some(p)) = (fail_ts, pass_ts)
@@ -207,13 +214,15 @@ fn summarize(runs: &[WorkflowRun]) -> Summary {
     let mut flaky_count = 0usize;
     let mut flaky_run_ids = Vec::new();
     for run in &finished {
-        let retry_pass = run.run_attempt > 1 && run.conclusion.as_deref() == Some("success");
-        let sha_flaky = flaky_shas.contains(&(workflow_label(run), run.head_sha.clone()));
-        if retry_pass || sha_flaky {
+        let passed = run.conclusion.as_deref() == Some("success");
+        // Once for each commit, however many runs it had.
+        let of_commit = passed && flaky_shas.remove(&(workflow_key(run), run.head_sha.clone()));
+        if of_commit || (passed && run.run_attempt > 1) {
             flaky_count += 1;
-            if run.run_attempt > 1 && flaky_run_ids.len() < MAX_FLAKY_RUNS {
-                flaky_run_ids.push(run.id);
-            }
+        }
+        // One that failed in the end can still have jobs that passed on the second try.
+        if run.run_attempt > 1 && flaky_run_ids.len() < MAX_FLAKY_RUNS {
+            flaky_run_ids.push(run.id);
         }
     }
 
@@ -273,11 +282,22 @@ fn find_flaky_jobs(runs: &[WorkflowRun], jobs_by_run: &HashMap<u64, Vec<Job>>) -
     list
 }
 
-/// Every week of the last 28 days, also those without a run: a gap says something too.
-fn every_week(weeks: &[WeekStats], now: i64) -> Vec<WeekStats> {
+/// Every week since `from`, also those without a run: a gap says something too.
+fn every_week(weeks: &[WeekStats], from: i64, now: i64) -> Vec<WeekStats> {
     let known = |start: i64| weeks.iter().find(|w| w.start == start).cloned();
     let starts = (0..5).rev().map(|n| week_start(now) - n * 7 * 86_400);
+    let starts = starts.filter(|start| *start >= week_start(from));
     starts.map(|start| known(start).unwrap_or(WeekStats { start, passed: 0, failed: 0, avg_secs: 0. })).collect()
+}
+
+/// What the numbers are made from.
+fn counted(runs: usize, cut_at: Option<i64>) -> String {
+    let word = if runs == 1 { "run" } else { "runs" };
+    let since = match cut_at {
+        Some(day) => format!("since {}. Older ones aren't counted.", time::short_day(day)),
+        None => "of the last 28 days.".into(),
+    };
+    format!("Counted here from {} finished {word} {since}", grouped(runs as u64))
 }
 
 fn failures_chart(weeks: &[WeekStats]) -> Data {
@@ -314,6 +334,8 @@ pub struct Performance {
     pages_loaded: u64,
     runs: Option<Vec<WorkflowRun>>,
     summary: Option<Summary>,
+    /// The day of the oldest counted run, if there are more than Oxel asks for.
+    cut_at: Option<i64>,
     flaky_jobs: Vec<FlakyJob>,
     tries: Tries,
     failures: Entity<Chart>,
@@ -332,6 +354,7 @@ impl Performance {
             pages_loaded: 1,
             runs: None,
             summary: None,
+            cut_at: None,
             flaky_jobs: vec![],
             tries: Tries::new(),
             failures,
@@ -361,7 +384,10 @@ impl Part for Performance {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let hub = hub(cx).read(cx);
         let mut all_runs = Vec::new();
+        // A run that starts while the pages load pushes the last one of a page onto the next.
+        let mut seen = HashSet::new();
         let mut any = false;
+        let mut cut = false;
         let mut next_pages = 1u64;
 
         for page in 1..=MAX_PAGES {
@@ -372,7 +398,8 @@ impl Part for Performance {
             };
             any = true;
             let count = answer.workflow_runs.len();
-            all_runs.extend(answer.workflow_runs.iter().cloned());
+            all_runs.extend(answer.workflow_runs.iter().filter(|r| seen.insert(r.id)).cloned());
+            cut = answer.total_count > page * PAGE_SIZE as u64;
             if count >= PAGE_SIZE && page < MAX_PAGES {
                 next_pages = page + 1;
             } else {
@@ -397,7 +424,9 @@ impl Part for Performance {
             }
         }
         self.flaky_jobs = find_flaky_jobs(&all_runs, &jobs_by_run);
-        let weeks = every_week(&summary.weeks, time::now());
+        let now = time::now();
+        self.cut_at = all_runs.iter().filter_map(|r| time::parse(&r.created_at)).min().filter(|_| cut);
+        let weeks = every_week(&summary.weeks, self.cut_at.unwrap_or(now - DAYS * 86_400), now);
         let fail_data = failures_chart(&weeks);
         let dur_data = duration_chart(&weeks);
         self.failures.update(cx, |chart, cx| chart.set(fail_data, cx));
@@ -440,10 +469,7 @@ impl Render for Performance {
             .child(stat("Average time", time::took(summary.avg_secs)))
             .child(stat("Slowest run", time::took(summary.max_secs)));
 
-        let note = div()
-            .text_size(px(12.))
-            .text_color(color(p.fg_muted))
-            .child(format!("Counted here from the last {} runs of 28 days.", grouped(summary.runs as u64)));
+        let note = div().text_size(px(12.)).text_color(color(p.fg_muted)).child(counted(summary.runs, self.cut_at));
 
         let fail_card =
             card("Failures by week", "Passed and failed workflow runs each week.", cx).child(self.failures.clone());
@@ -518,14 +544,13 @@ impl Render for Performance {
                     ),
             );
             if self.flaky_jobs.is_empty() {
-                box_el = box_el.child(
-                    div()
-                        .px(px(16.))
-                        .py(px(12.))
-                        .text_size(px(12.))
-                        .text_color(color(p.fg_muted))
-                        .child(format!("{} flaky runs found in the last 28 days.", summary.flaky_count)),
-                );
+                box_el =
+                    box_el.child(div().px(px(16.)).py(px(12.)).text_size(px(12.)).text_color(color(p.fg_muted)).child(
+                        match summary.flaky_count {
+                            1 => "1 flaky run found.".to_string(),
+                            n => format!("{n} flaky runs found."),
+                        },
+                    ));
             } else {
                 let head = hstack(12.)
                     .px(px(16.))
@@ -587,9 +612,13 @@ mod tests {
     fn weeks_without_runs_are_there_too() {
         let now = time::parse("2026-12-24T10:00:00Z").unwrap();
         let this = week_start(now);
-        let weeks = every_week(&[WeekStats { start: this, passed: 2, failed: 1, avg_secs: 9. }], now);
+        let weeks =
+            every_week(&[WeekStats { start: this, passed: 2, failed: 1, avg_secs: 9. }], now - 28 * 86_400, now);
         assert_eq!(weeks.iter().map(|w| w.passed).collect::<Vec<_>>(), [0, 0, 0, 0, 2]);
         assert_eq!(weeks[0].start, this - 28 * 86_400);
+        // Weeks from which no run was asked for aren't weeks without runs.
+        assert_eq!(every_week(&[], now - 8 * 86_400, now).len(), 2);
+        assert!(counted(500, Some(this)).ends_with("500 finished runs since Dec 20. Older ones aren't counted."));
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -705,6 +734,21 @@ mod tests {
     }
 
     #[test]
+    fn only_failures_count_as_failed_and_files_keep_workflows_apart() {
+        let at = "2026-12-10T10:00:00Z";
+        let of = |id, path, conclusion| run(id, "CI", path, "completed", Some(conclusion), at, at, 1, "");
+        let s = summarize(&[
+            of(1, ".github/workflows/a.yml", "neutral"),
+            of(2, ".github/workflows/a.yml@refs/heads/main", "timed_out"),
+            of(3, ".github/workflows/b.yml", "startup_failure"),
+            of(4, ".github/workflows/b.yml", "action_required"),
+        ]);
+        assert_eq!((s.runs, s.failed), (3, 2));
+        let files: Vec<_> = s.workflows.iter().map(|w| (w.file.as_str(), w.runs, w.failed)).collect();
+        assert_eq!(files, [("a.yml", 2, 1), ("b.yml", 1, 1)]);
+    }
+
+    #[test]
     fn detects_flaky_same_sha_and_flaky_jobs() {
         let runs = vec![
             run(
@@ -742,7 +786,7 @@ mod tests {
             ),
         ];
         let s = summarize(&runs);
-        assert_eq!(s.flaky_count, 3);
+        assert_eq!(s.flaky_count, 2);
         assert_eq!(s.flaky_run_ids, vec![12]);
 
         let mut jobs = HashMap::new();
