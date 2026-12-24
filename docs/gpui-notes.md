@@ -195,3 +195,8 @@ Two runs of `tools/shot.sh` at once replace each other's app. Build once, then s
 twice, each with its own `OXEL_HOME`. `icon_button` isn't found by label either.
 
 A saved answer's key must not contain `#`: it marks further pages, and changes are announced without what follows it.
+
+**The driver draws a hidden window itself, every 16 ms, for as long as a `wait` runs** (`driver/runtime.rs` in gpui-kit). GPUI asks for no
+frames there, and neither does Oxel. Measured on 24 December 2026 with a debug build over 10 seconds, on the inbox: 1.7 to 1.8 s of CPU
+during a `wait`, 0.02 to 0.03 s without one, minimized or not. So never measure idle CPU during a `wait`: send nothing and compare
+`ps -o time= -p PID`. A window counts as hidden when others cover it, or when the display sleeps.

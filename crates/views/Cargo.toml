@@ -22,7 +22,7 @@ similar = "2.7"
 store = { path = "../store" }
 sync = { path = "../sync" }
 ui = { path = "../ui" }
+tempfile = "3"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
-tempfile = "3"

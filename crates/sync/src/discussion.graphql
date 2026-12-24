@@ -1,0 +1,23 @@
+query Discussion($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    viewerPermission
+    discussion(number: $number) {
+      id number title body bodyHTML url createdAt updatedAt lastEditedAt closed closedAt stateReason locked activeLockReason
+      author { login avatarUrl } authorAssociation
+      category { id name slug emojiHTML description isAnswerable }
+      isAnswered answerChosenAt answerChosenBy { login } answer { ...CommentFields }
+      poll { question totalVoteCount viewerCanVote viewerHasVoted options(first: 20) { nodes { id option totalVoteCount viewerHasVoted } } }
+      upvoteCount viewerHasUpvoted viewerCanUpvote viewerCanUpdate viewerCanDelete viewerCanClose viewerCanReopen viewerCanLabel viewerCanReact
+      viewerSubscription viewerCanSubscribe viewerDidAuthor
+      labels(first: 30) { nodes { id name color description } }
+      reactionGroups { content viewerHasReacted reactors { totalCount } }
+      comments(first: 50) { totalCount pageInfo { hasNextPage hasPreviousPage startCursor endCursor } nodes { ...CommentFields replies(first: 50) { totalCount nodes { ...CommentFields } } } }
+    }
+  }
+}
+fragment CommentFields on DiscussionComment {
+  id databaseId url body bodyHTML createdAt lastEditedAt deletedAt author { login avatarUrl } authorAssociation
+  isAnswer isMinimized minimizedReason upvoteCount viewerHasUpvoted viewerCanUpvote viewerCanUpdate viewerCanDelete viewerCanReact
+  viewerCanMinimize viewerCanMarkAsAnswer viewerCanUnmarkAsAnswer viewerDidAuthor replyTo { id }
+  reactionGroups { content viewerHasReacted reactors { totalCount } }
+}

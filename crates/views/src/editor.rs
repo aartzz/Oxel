@@ -3,6 +3,7 @@
 mod files;
 mod find;
 mod lines;
+mod outside;
 mod preview;
 pub mod simple;
 mod slash;
@@ -22,7 +23,7 @@ use crate::{
 };
 use slash::{Choice, Command};
 
-gpui_kit::actions!(editor, [Bold, Italic, Code, Link, Quote, GoOn, LevelIn, LevelOut, PastePlain, CloseMenu]);
+gpui_kit::actions!(editor, [Bold, Italic, Code, Link, Quote, GoOn, LevelIn, LevelOut, PastePlain, CloseMenu, Outside]);
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("MarkdownEditor > Input");
@@ -32,6 +33,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-e", Code, ctx),
         KeyBinding::new("cmd-k", Link, ctx),
         KeyBinding::new("cmd-shift-.", Quote, ctx),
+        KeyBinding::new("cmd-shift-e", Outside, ctx),
     ]);
     // They pass on to the field where they mean nothing special.
     cx.bind_keys([
@@ -608,6 +610,8 @@ pub struct MarkdownEditor {
     files: files::Files,
     /// The text as it will look, while the Preview tab is open.
     preview: Option<preview::Preview>,
+    /// Set while the text is open in the user's own editor.
+    outside: Option<outside::Outside>,
     /// What saved replies can name.
     about: slash::About,
 }
@@ -673,6 +677,7 @@ impl MarkdownEditor {
             find: Default::default(),
             files: Default::default(),
             preview: None,
+            outside: None,
             about,
         }
     }
@@ -706,6 +711,7 @@ impl MarkdownEditor {
         self.find.clear();
         // What it showed is gone.
         self.preview = None;
+        self.outside = None;
         self.show_files(window, cx);
         cx.notify();
     }
@@ -1033,9 +1039,11 @@ impl MarkdownEditor {
             .border_color(color(p.border_muted))
             .child(tabs)
             .child(div().flex_1());
-        if self.preview.is_some() {
+        if self.preview.is_some() || self.outside.is_some() {
             return row;
         }
+        let outside = plain("editor-outside", Octicon::LinkExternal, "Write in your editor (⌘⇧E)")
+            .on_click(cx.listener(|this, _, window, cx| this.go_outside(window, cx)));
         row.child(btn("fmt-heading", Octicon::Heading, "Add heading text", Format::Heading))
             .child(btn("fmt-bold", Octicon::Bold, "Add bold text (⌘B)", Format::Bold))
             .child(btn("fmt-italic", Octicon::Italic, "Add italic text (⌘I)", Format::Italic))
@@ -1051,6 +1059,7 @@ impl MarkdownEditor {
             .child(sep())
             .child(ask("ask-reply", Octicon::Reply, "Saved replies", "/reply "))
             .child(ask("ask-slash", Octicon::CommandPalette, "Slash commands", "/"))
+            .child(outside)
             .when_some(suggest, |d, s| d.child(sep()).child(s))
     }
 
@@ -1127,7 +1136,7 @@ impl Focusable for MarkdownEditor {
 impl Render for MarkdownEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let preview = self.preview_body(window, cx);
+        let preview = self.outside_body(cx).or_else(|| self.preview_body(window, cx));
         let popup = self.completion.as_ref().map(|c| self.completion_popup(c, cx));
         let files = self.file_rows(cx);
         let this = cx.weak_entity();
@@ -1145,6 +1154,7 @@ impl Render for MarkdownEditor {
             .on_action(cx.listener(|this, _: &Code, window, cx| this.format(Format::Code, window, cx)))
             .on_action(cx.listener(|this, _: &Link, window, cx| this.format(Format::Link, window, cx)))
             .on_action(cx.listener(|this, _: &Quote, window, cx| this.format(Format::Quote, window, cx)))
+            .on_action(cx.listener(|this, _: &Outside, window, cx| this.go_outside(window, cx)))
             .on_action(cx.listener(|this, _: &GoOn, window, cx| this.change_lines(lines::next_line, window, cx)))
             .on_action(cx.listener(|this, _: &LevelIn, window, cx| {
                 this.change_lines(|text, range| lines::shift(text, range, false), window, cx);

@@ -82,6 +82,8 @@ pub struct RepoList {
     seen: Instant,
     /// Something was changed on GitHub since the list was asked for.
     stale: bool,
+    /// Where something is written and not sent, and when that was looked up.
+    drafts: (HashSet<u64>, Option<Instant>),
 }
 
 impl RepoList {
@@ -150,6 +152,7 @@ impl RepoList {
             focus: cx.focus_handle(),
             seen: Instant::now(),
             stale: false,
+            drafts: Default::default(),
         };
         this.show(terms::without_repo(query), window, cx);
         this

@@ -46,7 +46,7 @@ pub(super) struct Preview {
 
 impl MarkdownEditor {
     pub(super) fn show_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.is_some() {
+        if self.preview.is_some() || self.outside.is_some() {
             return;
         }
         let (text, _) = self.current_selection(window, cx);

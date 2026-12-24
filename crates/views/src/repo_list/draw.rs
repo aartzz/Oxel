@@ -823,7 +823,16 @@ impl RepoList {
                 vstack(2.)
                     .flex_1()
                     .min_w_0()
-                    .child(div().flex().flex_wrap().items_center().gap_x(px(4.)).child(title).children(labels))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x(px(4.))
+                            .child(title)
+                            .children(self.draft_tag(item, cx.palette()))
+                            .children(labels),
+                    )
                     .child(self.facts(index, item, now, cx)),
             )
             .child(self.columns(index, item, cx).h(px(24.)))
@@ -844,6 +853,7 @@ impl RepoList {
             .min_w_0()
             .h(px(36.))
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(code_title(&item.title, cx)))
+            .children(self.draft_tag(item, p))
             .child(
                 div()
                     .flex_none()
@@ -858,6 +868,12 @@ impl RepoList {
                 )
             })
             .child(self.columns(index, item, cx))
+    }
+
+    /// Says that a comment of the user's own waits there. "Draft" alone is a state of pull requests.
+    fn draft_tag(&self, item: &ListItem, p: &ui::Palette) -> Option<Div> {
+        let has = self.drafts.0.contains(&item.number);
+        has.then(|| crate::bits::tag("Unsent comment", p.fg_attention, p.border_attention_emphasis))
     }
 
     fn row(&mut self, index: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -978,6 +994,13 @@ impl Render for RepoList {
         self.seen = std::time::Instant::now();
         if std::mem::take(&mut self.stale) || away {
             cx.defer_in(window, |this, _, cx| this.load(Some(5), cx));
+        }
+        if self.drafts.1.is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(1)) {
+            let found = crate::drafts_page::numbers(&hub(cx).read(cx).store, self.account, &self.repo);
+            if found != self.drafts.0 {
+                self.list.remeasure();
+            }
+            self.drafts = (found, Some(std::time::Instant::now()));
         }
         let p = cx.palette();
         let sidebar = self.has_sidebar(window);

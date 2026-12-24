@@ -1,0 +1,11 @@
+query DiscussionsAbout($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    id hasDiscussionsEnabled viewerPermission discussions { totalCount }
+    discussionCategories(first: 50) { nodes { id name slug emojiHTML description isAnswerable } }
+    pinnedDiscussions(first: 4) { nodes { gradientStopColors pinnedBy { login } discussion { ...RowFields } } }
+  }
+}
+fragment RowFields on Discussion {
+  id number title createdAt updatedAt author { login avatarUrl } isAnswered closed stateReason locked upvoteCount viewerHasUpvoted viewerCanUpvote
+  category { id name slug emojiHTML isAnswerable } labels(first: 10) { nodes { id name color description } } comments { totalCount }
+}

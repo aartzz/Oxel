@@ -257,6 +257,12 @@ fn all(store: &Store, accounts: &[Account]) -> Vec<Written> {
     out
 }
 
+/// The issues and pull requests of `repo` where something is written and not sent.
+pub(crate) fn numbers(store: &Store, account: u64, repo: &str) -> HashSet<u64> {
+    let saved = store.settings_starting_with(&format!("draft:{account}:{repo}#")).unwrap_or_default();
+    saved.iter().filter_map(|(key, json)| read(key, json)?.number).collect()
+}
+
 fn preview(text: &str) -> String {
     let slice = &text[..text.floor_char_boundary(MAX_PREVIEW)];
     one_line(slice)
@@ -696,5 +702,18 @@ mod tests {
         let found = all(&store, &accounts);
         let keys: Vec<&str> = found.iter().map(|w| w.key.as_str()).collect();
         assert_eq!(keys, vec!["draft:1:acme/oxel#5", "new-issue:1:acme/oxel"]);
+    }
+
+    #[test]
+    fn a_list_knows_which_threads_have_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("oxel.db")).unwrap();
+        for (key, text) in
+            [("draft:1:a/b#1", "x"), ("draft:1:a/b#2", " "), ("draft:1:a/bc#3", "x"), ("draft:2:a/b#4", "x")]
+        {
+            store.set_setting(key, &text).unwrap();
+        }
+        store.set_setting("draft:1:a/b#5:reply:9", &serde_json::json!({ "text": "y", "from": "" })).unwrap();
+        assert_eq!(numbers(&store, 1, "a/b"), HashSet::from([1, 5]));
     }
 }

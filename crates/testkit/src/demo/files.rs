@@ -504,7 +504,7 @@ fn change_meanwhile(st: &mut DemoState, repo: &str, branch: &str) {
 }
 
 /// Just enough of Markdown for a preview: headings, lists and paragraphs.
-fn markdown(text: &str) -> String {
+pub(crate) fn markdown(text: &str) -> String {
     let mut html = String::new();
     for part in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
         let level = part.chars().take_while(|c| *c == '#').count();

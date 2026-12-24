@@ -15,6 +15,7 @@ pub mod code;
 pub mod commit;
 pub mod commit_talk;
 pub mod completions;
+pub mod discussions;
 mod drawings;
 pub mod editing;
 pub mod files;
