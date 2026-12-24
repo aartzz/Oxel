@@ -212,7 +212,7 @@ impl Render for CalendarView {
                 .restrict_scroll_to_axis()
                 .track_scroll(&self.scroll)
                 // Another day is under the pointer then.
-                .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                .on_scroll(cx.listener(|this, _, _, cx| {
                     if this.over.take().is_some() {
                         cx.notify();
                     }

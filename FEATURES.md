@@ -23,11 +23,11 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Releases** | Reading, writing, editing, publishing, deleting, generating notes, uploading and downloading files with checksum verification, verifying with `gh`, comparing releases, reactions |
 | **Changing files** | Writing, uploading, moving and deleting files without a clone, on a branch, with a pull request or in a fork |
 | **Copilot's agent** | Giving it a task or an issue, asking it for a review, following its log, letting it fix a pull request, opening it in the terminal, automations that start it by themselves, spaces |
-| **People** | Profiles with the contribution graph, repositories, stars, followers, an organization's people, following, starring, watching |
+| **People** | Profiles with the contribution graph in the style of GitHub or GitLab, repositories, stars, followers, an organization's people, following, starring, watching |
 | **Git client** | Cloning, finding clones, staging by file, hunk or line, commit, amend, stash, branches, tags, worktrees, fetch, pull, push, history graph, merge, conflicts, cherry-pick, revert, interactive rebase, undo, checking out a pull request |
 | **Organizations** | Opening the ones that block Oxel, through your `gh` login |
 | **Repository settings** | Name, default branch, features, ways to merge, collaborators and teams, invitations, limits on who may take part, visibility, transferring, archiving, deleting, rulesets with earlier versions and files, the older branch protection |
-| **The app** | Several accounts, tabs that survive a restart, command palette, global shortcut, all 14 GitHub themes and 20 others, accent color, settings file that reloads by itself, local count of what opens in the browser |
+| **The app** | Several accounts, tabs that survive a restart, command palette, global shortcut, all 14 GitHub themes and 20 others, accent color, a preview of the look in the settings, settings file that reloads by itself, local count of what opens in the browser |
 | **Insights** | Pulse, contributors, commits, code frequency, traffic with a longer history kept on this Mac, stars over time, dependencies with export, community standards, Actions performance |
 | **Security** | Dependabot, code scanning and secret scanning alerts: filter, group, close several with a reason, reopen, assign, Copilot fixes, a secret shown only on a click. Advisories: drafts with a CVSS calculator, private reports, CVE, private fork, publishing. GitHub's advisory database, one list over all your repositories, switches for admins, and push protection in the git client. Policy and code quality to read |
 
