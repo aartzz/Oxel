@@ -196,6 +196,12 @@ fn patch_repo(st: &mut DemoState, owner: &str, repo: &str, body: &str) -> Option
     if payload.get("security_and_analysis").is_some() {
         return None;
     }
+    // `code_pages.rs` has the description and link, which more people than admins may change.
+    let about = |fields: &serde_json::Map<String, Value>| fields.keys().all(|k| k == "description" || k == "homepage");
+    let archived = st.repos.get(repo).is_some_and(|r| r["archived"] == true);
+    if !archived && payload.as_object().is_some_and(about) {
+        return None;
+    }
     if let Err(e) = check_admin(st, repo) {
         return Some(e);
     }
@@ -773,9 +779,9 @@ mod tests {
         assert_eq!(fetched["node_id"], format!("R_{}", created["id"]));
 
         // Non-admin write -> 403; unknown repo -> 404.
-        let (s, err) = patch(&a, &format!("{base}/repos/acme/rocket"), json!({ "description": "no" }));
+        let (s, err) = patch(&a, &format!("{base}/repos/acme/rocket"), json!({ "has_wiki": false }));
         assert_eq!((s, err["message"].as_str()), (403, Some("Must have admin rights to Repository.")));
-        let (s, err) = patch(&a, &format!("{base}/repos/acme/missing"), json!({ "description": "no" }));
+        let (s, err) = patch(&a, &format!("{base}/repos/acme/missing"), json!({ "has_wiki": false }));
         assert_eq!((s, err["message"].as_str()), (404, Some("Not Found")));
     }
 
