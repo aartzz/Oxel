@@ -323,6 +323,8 @@ impl Environment {
                 let icon = if who.0 == "Team" { Octicon::People } else { Octicon::Person };
                 let away = away.on_click(cx.listener(move |this, _, _, cx| {
                     this.draft.reviewers.retain(|r| *r != who);
+                    // Without reviewers GitHub drops this too.
+                    this.draft.prevent_self_review &= !this.draft.reviewers.is_empty();
                     cx.notify();
                 }));
                 hstack(8.).child(octicon(icon, muted)).child(div().flex_1().min_w_0().child(name)).child(away)
