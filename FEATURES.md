@@ -14,7 +14,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Projects** | Lists, table, board and roadmap views, creating and changing views and fields, local view settings, editing fields, dragging cards, table rows, columns and roadmap bars, adding items, drafts, archiving items, projects and their fields beside issues and pull requests, choosing them for new ones, filtering lists by project |
 | **Writing** | Preview (GitHub Markdown with local fallback), saved replies, slash commands, continuing lists and quotes, pasting links on words and spreadsheet cells as tables, drafts that survive closing the app and a page that lists them, writing in your own editor, completions for people, teams, issues, pull requests and discussions, also of other repositories |
 | **Discussions** | A repository's list with categories, pinned ones, search, sorting and filters, answers, polls and replies. Starting and editing them, commenting, marking answers, voting, upvotes, reactions, labels, closing, locking, hiding and deleting |
-| **Wikis** | Reading pages with their sidebar, footer and contents, the history, comparing versions, old versions. Also offline |
+| **Wikis** | Reading pages with their sidebar, footer and contents, the history, comparing versions, old versions. Also offline. Writing new pages, editing, renaming and deleting them, pasting pictures, reverting changes |
 | **Gists** | Lists (mine, starred, public), searching loaded gists, viewing with Code, Revisions and Forks tabs, writing, editing, starring, forking, commenting, deleting, cloning, embed code, creating from selected file lines, job logs or the clipboard |
 | **Actions** | Runs, jobs, logs, also step by step while a job runs, starting a workflow by hand, re-running, cancelling, approving deployments, switching workflows on or off, deleting artifacts, graph of a run, looking inside artifacts, downloading them, test results, caches, comparing two runs, starter workflows, checks and completions for workflow files |
 | **Repositories** | Creating, from a template too, forking, syncing a fork, importing, publishing a local folder |
@@ -40,7 +40,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Comments** | Hiding, pinning, edit history, blocking people |
 | **Projects** | Creating and copying projects, project settings, status updates, archive page, workflows, charts |
 | **Discussions** | Forms of a category, an organization's discussions |
-| **Wikis** | Editing and new pages |
+| **Wikis** | The first page of a new wiki, editing pages in other formats than Markdown |
 | **Code** | Replacing in files, more file types such as PDF, SQLite, fonts, video, audio, 3D models and Quick Look |
 | **Actions** | An alert for every run you start, progress in the Dock |
 | **Search** | One search for repositories, people, commits, topics and discussions |

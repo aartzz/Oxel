@@ -255,6 +255,37 @@ fn check_id(text: &str) -> Result<()> {
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 impl Wiki {
+    /// Stores content that no commit has yet, and says what git calls it.
+    pub fn keep(&self, content: &[u8]) -> Result<String> {
+        let out = self.run(&self.dir, Some(&self.dir), ["hash-object", "-w", "--stdin"], Some(content), &[])?;
+        Ok(out.stdout_string().trim().to_string())
+    }
+
+    /// Puts what changed from `base` to `theirs` into `ours`. All three are contents that git
+    /// knows. `None` if both changed the same lines.
+    pub fn merge(&self, ours: &str, base: &str, theirs: &str) -> Result<Option<Vec<u8>>> {
+        let dir = self.dir.join(format!("oxel-merge-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir)?;
+        let run = || {
+            let mut args: Vec<OsString> = ["merge-file", "-p", "--quiet"].into_iter().map(OsString::from).collect();
+            for (name, blob) in [("ours", ours), ("base", base), ("theirs", theirs)] {
+                let path = dir.join(name);
+                std::fs::write(&path, self.read(blob)?)?;
+                args.push(path.into());
+            }
+            match self.run(&self.dir, Some(&self.dir), args, None, &[]) {
+                Ok(out) => Ok(Some(out.stdout)),
+                // The number of places where both changed something, or 255 for files that are no text.
+                Err(GitError::Command { stderr, .. }) if stderr.trim().is_empty() => Ok(None),
+                Err(_) if [ours, base, theirs].iter().any(|b| self.read(b).is_ok_and(|b| b.contains(&0))) => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let merged = run();
+        let _ = std::fs::remove_dir_all(&dir);
+        merged
+    }
+
     /// Makes a commit on top of `parent`: each file gets new content, or goes if there is none.
     /// Nothing points to the commit until [`Self::push`].
     pub fn commit(

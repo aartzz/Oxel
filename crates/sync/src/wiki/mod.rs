@@ -2,6 +2,7 @@
 //! files answers what the pages ask, also offline.
 
 mod links;
+mod write;
 
 use std::{
     collections::HashMap,
@@ -14,6 +15,7 @@ use github::{ApiError, Client};
 use serde::{Deserialize, Serialize};
 
 pub use self::links::{Format, file_name, find, format, is_special, near, slug, title};
+pub use self::write::{LARGEST_PICTURE, Old, Picture, WikiChange, is_conflict, is_free};
 use crate::{Inner, Want, inbox::local};
 
 /// The newest changes that a history shows.
@@ -213,11 +215,27 @@ impl Inner {
         let _ = std::fs::remove_dir_all(self.wikis_dir(account));
     }
 
-    /// Does something with the clone of a wiki. Signs in once more if GitHub doesn't take the token.
-    fn in_wiki<T>(
+    /// Does something with the clone of a wiki.
+    fn in_wiki<T>(&self, account: u64, repo: &str, run: impl FnMut(&Wiki) -> git::Result<T>) -> Result<T, ApiError> {
+        self.with_wiki(account, repo, false, run)
+    }
+
+    /// The same for what moves the branch.
+    fn in_wiki_alone<T>(
         &self,
         account: u64,
         repo: &str,
+        run: impl FnMut(&Wiki) -> git::Result<T>,
+    ) -> Result<T, ApiError> {
+        self.with_wiki(account, repo, true, run)
+    }
+
+    /// Signs in once more if GitHub doesn't take the token.
+    fn with_wiki<T>(
+        &self,
+        account: u64,
+        repo: &str,
+        alone: bool,
         mut run: impl FnMut(&Wiki) -> git::Result<T>,
     ) -> Result<T, ApiError> {
         if !is_repo(repo) {
@@ -227,8 +245,10 @@ impl Inner {
         let session = session.ok_or(ApiError::SignedOut)?;
         let dir = self.wikis_dir(account).join(repo.to_lowercase());
         let lock = self.wikis.of(&dir);
-        // Git copes with somebody reading while it fetches, so only making a clone needs to be alone.
-        let _one = (!Wiki::new(&dir, "", None).exists()).then(|| lock.lock().unwrap_or_else(PoisonError::into_inner));
+        // Git copes with somebody reading while it fetches, so only making a clone needs to be alone,
+        // and moving the branch: an older answer must not come after a newer one.
+        let alone = alone || !Wiki::new(&dir, "", None).exists();
+        let _one = alone.then(|| lock.lock().unwrap_or_else(PoisonError::into_inner));
         let server = self.config.web.trim_end_matches('/').to_string();
         let mut again = true;
         let mut token = session.token()?;
@@ -259,7 +279,7 @@ impl Inner {
         let ready = |wiki: &Wiki| if wiki.exists() { Ok(()) } else { wiki.fetch() };
         match ask {
             Ask::Index => {
-                let index = self.in_wiki(account, repo, |wiki| {
+                let index = self.in_wiki_alone(account, repo, |wiki| {
                     match wiki.fetch() {
                         // GitHub makes the repository with the first page.
                         Err(GitError::NotFound(_)) if !wiki.exists() => return Ok(Index::default()),
@@ -364,6 +384,7 @@ fn refused(e: GitError) -> ApiError {
         GitError::NoGit => ApiError::Status { status: 0, message: "git isn't installed on this Mac".into() },
         GitError::Auth(_) => ApiError::Status { status: 401, message: "the login was not taken".into() },
         GitError::Io(e) => ApiError::Disk(e),
+        GitError::InvalidInput(words) => ApiError::Status { status: 0, message: words },
         _ if has(&["error: 403", "Permission to", "Write access"]) => {
             ApiError::Status { status: 403, message: "you may not change this wiki, or not read it with Oxel".into() }
         }
@@ -373,6 +394,8 @@ fn refused(e: GitError) -> ApiError {
             "Couldn't connect",
             "timed out",
             "Operation too slow",
+            "unexpected disconnect",
+            "returned error: 5",
         ]) =>
         {
             ApiError::Offline(Box::new(ureq::Error::ConnectionFailed))

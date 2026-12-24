@@ -242,3 +242,44 @@ fn a_real_wiki() {
     assert!(!wiki.read(&home.blob).unwrap().is_empty());
     assert!(!wiki.log(&head, Some(&home.path), 5).unwrap().is_empty());
 }
+
+#[test]
+fn keep_and_merge_without_leaving_temp_folders() {
+    let gh = FakeGitHub::start();
+    gh.wikis().add("acme/merge", &[("Home.md", b"initial\n")]);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let clone_dir = tmp.path().join("merge.wiki");
+    let wiki = Wiki::new(&clone_dir, format!("{}/acme/merge.wiki.git", gh.url()), None);
+    wiki.fetch().unwrap();
+
+    // keep then read gives back the exact same bytes (including arbitrary binary).
+    let sample = b"\x00\x89PNG\r\n\x1a\nhello\xff";
+    let kept = wiki.keep(sample).unwrap();
+    assert_eq!(wiki.read(&kept).unwrap(), sample);
+
+    // Changes in different places merge cleanly and keep both edits.
+    let base = wiki.keep(b"line 1\nline 2\nline 3\nline 4\nline 5\n").unwrap();
+    let ours = wiki.keep(b"line 1 ours\nline 2\nline 3\nline 4\nline 5\n").unwrap();
+    let theirs = wiki.keep(b"line 1\nline 2\nline 3\nline 4\nline 5 theirs\n").unwrap();
+    let merged = wiki.merge(&ours, &base, &theirs).unwrap();
+    assert_eq!(merged.as_deref(), Some(b"line 1 ours\nline 2\nline 3\nline 4\nline 5 theirs\n".as_slice()));
+
+    // Changes to the same line conflict and return None.
+    let conflict_theirs = wiki.keep(b"line 1 theirs\nline 2\nline 3\nline 4\nline 5\n").unwrap();
+    assert_eq!(wiki.merge(&ours, &base, &conflict_theirs).unwrap(), None);
+
+    // Binary contents cannot be line-merged and return None.
+    let bin_base = wiki.keep(b"\x00\x01\x02\x03").unwrap();
+    let bin_ours = wiki.keep(b"\x00\x01\x02\x04").unwrap();
+    let bin_theirs = wiki.keep(b"\x00\x09\x02\x03").unwrap();
+    assert_eq!(wiki.merge(&bin_ours, &bin_base, &bin_theirs).unwrap(), None);
+
+    // No oxel-merge temporary folder is left behind in the clone directory.
+    let leftovers: Vec<_> = std::fs::read_dir(&clone_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("oxel-merge"))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover merge folders: {leftovers:?}");
+}
