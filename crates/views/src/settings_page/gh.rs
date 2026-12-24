@@ -69,6 +69,17 @@ impl SettingsPage {
                 cx,
             ))
             .children(state.map(|state| card(12., p.bg_muted, p.border_default, state)))
+            .when(gh.enabled, |d| {
+                d.child(toggle_row(
+                    "Live pull requests",
+                    "Oxel subscribes to events of the pull request on screen through gh, on your GitHub account, and \
+                     shows what happens at once. Without this it looks by itself now and then.",
+                    &["gh", "events"],
+                    gh.events,
+                    false,
+                    cx,
+                ))
+            })
             .when(gh.enabled, |d| d.children(self.gh_owners(cx)).child(path))
     }
 

@@ -2,11 +2,13 @@
 #![cfg(unix)]
 
 use std::{
+    fs::OpenOptions,
+    io::Write,
     path::PathBuf,
     time::{Duration, Instant},
 };
 
-use gh::{Answer, Call, Gh, GhError, Heard, Version};
+use gh::{Answer, Call, Event, EventKind, Gh, GhError, Heard, Version};
 
 const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_gh.sh");
 const NEVER: Duration = Duration::from_millis(400);
@@ -159,6 +161,35 @@ fn read_only_mode_starts_nothing_that_changes() {
     assert_eq!(fake.log(), before, "nothing was started");
     let query = Call { path: "graphql", body: Some(r#"{"query":"query { x }"}"#), ..post };
     assert!(gh.api(&query, "mona-dev").is_ok());
+}
+
+#[test]
+fn follows_events_from_a_file_and_reports_when_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("events.jsonl");
+    let fake = Fake::new(&format!("events='{}'", file.display()));
+    let gh = fake.gh();
+    let mut lines = gh.lines(&["event", "listen", "--follow"], "mona-dev").unwrap();
+    let wait = Duration::from_secs(10);
+    let append = |line: &str| {
+        let mut out = OpenOptions::new().create(true).append(true).open(&file).unwrap();
+        writeln!(out, "{line}").unwrap();
+    };
+    append(r#"{"id":"1","type":"com.github.pull_request.review.submitted.v1"}"#);
+    let Heard::Line(first) = lines.next(wait) else { panic!("expected first event") };
+    assert_eq!(Event::read(&first), Some(Event { kind: EventKind::Review, id: "1".into() }));
+    assert!(lines.said().starts_with("Listening for events"));
+    assert_eq!(lines.said(), "", "each word once");
+    append(r#"{"id":"2","type":"com.github.pull_request.state.changed.v2"}"#);
+    let Heard::Line(second) = lines.next(wait) else { panic!("expected second event") };
+    assert_eq!(Event::read(&second), Some(Event { kind: EventKind::State, id: "2".into() }));
+    drop(lines);
+
+    let off = Fake::new("events=off");
+    let mut lines = off.gh().lines(&["event", "listen", "--follow"], "mona-dev").unwrap();
+    let Heard::End(end) = lines.next(wait) else { panic!("expected end") };
+    assert!(!end.worked());
+    assert!(end.why().to_string().contains("not enabled for this account"), "{}", end.why());
 }
 
 /// Run by hand with `cargo test -p gh -- --ignored`. It only reads, and prints nothing about the account.

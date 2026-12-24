@@ -14,6 +14,7 @@ pub mod branches;
 pub mod code;
 pub mod commit;
 pub mod commit_talk;
+pub mod completions;
 mod drawings;
 pub mod editing;
 pub mod files;
@@ -22,6 +23,7 @@ pub mod gists;
 mod images;
 mod inbox;
 pub mod lists;
+mod live;
 mod pages;
 mod patch;
 pub mod profile;
@@ -59,6 +61,7 @@ pub use action::{Action, Created, Edit, LineComment, Remark, Suggestion, Verdict
 pub use drawings::{Drawing, Sketch};
 pub use gh::GhInfo;
 pub use images::{Picture, draw as draw_svg, image_bytes, image_name, image_size};
+pub use live::LiveGuard;
 pub use pages::{PageState, Priority, Want};
 
 pub struct Config {
@@ -187,6 +190,7 @@ struct State {
     transfers: transfers::Transfers,
     /// Folders of files that an open text field may still need.
     held: Vec<String>,
+    live: live::Watches,
     stop: bool,
 }
 

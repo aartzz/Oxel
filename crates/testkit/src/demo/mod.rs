@@ -6,6 +6,7 @@ mod automations;
 mod caches;
 mod code;
 mod code_pages;
+mod completions;
 mod data;
 mod files;
 mod gists;
@@ -250,6 +251,7 @@ fn handle_request(
             .or_else(|| activity::handle_graphql(&st, &act, &rec.body))
             .or_else(|| handle_graphql(&mut st, &rec.body)),
         ("GET", ["orgs", org, "issue-types"]) => st.issue_types.get(*org).cloned().map(|v| (200, Value::Array(v))),
+        ("GET", ["orgs", org, "teams"]) => completions::teams(org),
         ("GET", ["repos", owner, name]) => {
             let repo = format!("{owner}/{name}");
             st.repos.get(&repo).cloned().map(|v| (200, v))
@@ -502,6 +504,9 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
     if let Some(answer) = lists::handle_graphql(st, query, &vars) {
+        return Some((200, answer));
+    }
+    if let Some(answer) = completions::handle_graphql(st, query, &vars) {
         return Some((200, answer));
     }
 

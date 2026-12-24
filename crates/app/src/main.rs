@@ -95,6 +95,7 @@ fn unknown_looks(theme: &settings::Theme) -> Vec<String> {
 fn follow_settings(hub: &Entity<Hub>, cx: &mut App) {
     let settings = hub.read(cx).settings.clone();
     hub.read(cx).engine.set_gh(settings.gh.enabled, &settings.gh.path);
+    hub.read(cx).engine.set_live(settings.gh.enabled && settings.gh.events);
     let mut problems = unknown_looks(&settings.theme);
     problems.extend(keys::apply(&settings, cx));
     problems.extend(summon::apply(&settings.global_shortcut, cx));
@@ -157,6 +158,12 @@ fn main() {
         let changes = settings.changes();
         let shared = Hub::install(store, engine, settings, cx);
         shared.update(cx, |hub, _| hub.scratch = scratch);
+        let engine = shared.read(cx).engine.clone();
+        cx.on_app_quit(move |_| {
+            engine.stop_live();
+            async {}
+        })
+        .detach();
         follow_settings(&shared, cx);
         cx.subscribe(&shared, |hub, _: &SettingsChanged, cx| follow_settings(&hub, cx)).detach();
         cx.spawn(async move |cx| {

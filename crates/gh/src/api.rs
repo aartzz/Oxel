@@ -203,6 +203,8 @@ mod tests {
         for args in [
             &["issue", "comment", "1", "--body=x"][..],
             &["something", "new"],
+            // Makes a subscription.
+            &["event", "listen", "--follow"],
             &["api", "-X", "DELETE", "/repos/o/r"],
             &["api", "-XDELETE", "/repos/o/r"],
             &["api", "--method=PUT", "/user/starred/o/r"],

@@ -269,6 +269,22 @@ impl Store {
         Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
     }
 
+    /// Keys and raw JSON text of the settings whose key starts with `prefix`, sorted by key.
+    pub fn settings_starting_with(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.reader();
+        let map_row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+        if let Some(upper) = next_prefix(prefix) {
+            let mut q =
+                conn.prepare_cached("SELECT key, value FROM setting WHERE key >= ?1 AND key < ?2 ORDER BY key")?;
+            let rows = q.query_map(params![prefix, upper], map_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        } else {
+            let mut q = conn.prepare_cached("SELECT key, value FROM setting WHERE key >= ?1 ORDER BY key")?;
+            let rows = q.query_map(params![prefix], map_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        }
+    }
+
     pub fn set_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
         self.writer()
             .prepare_cached(
@@ -400,6 +416,27 @@ pub(crate) mod tests {
         let under_percent = store.pages_under(1, "graphql:ProjectItems:a%b/1:").unwrap();
         assert_eq!(under_percent.len(), 2);
         assert!(under_percent.iter().all(|p| p.key.starts_with("graphql:ProjectItems:a%b/1:")));
+    }
+
+    #[test]
+    fn settings_starting_with_matches_literal_prefix_in_order() {
+        let (_dir, store) = open();
+        for (key, value) in [
+            ("draft:2:b/c#1", "second"),
+            ("draft:1:a/b#1", "first"),
+            ("draft_other:1", "not-a-match"),
+            ("draft%:1", "percent-key"),
+            ("other:1", "unrelated"),
+        ] {
+            store.set_setting(key, &value).unwrap();
+        }
+        let drafts = store.settings_starting_with("draft:").unwrap();
+        assert_eq!(
+            drafts,
+            vec![("draft:1:a/b#1".into(), "\"first\"".into()), ("draft:2:b/c#1".into(), "\"second\"".into()),]
+        );
+        let with_percent = store.settings_starting_with("draft%:").unwrap();
+        assert_eq!(with_percent, vec![("draft%:1".into(), "\"percent-key\"".into())]);
     }
 
     #[cfg(unix)]

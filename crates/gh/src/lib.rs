@@ -5,6 +5,7 @@
 //! argument, never in an error and never logged.
 
 mod api;
+mod event;
 mod process;
 
 use std::{
@@ -16,6 +17,7 @@ use std::{
 use serde::Deserialize;
 
 pub use api::{Answer, Call, changes};
+pub use event::{EVENTS, Event, EventKind};
 pub use process::{Heard, Lines, Output};
 use process::{Running, start};
 

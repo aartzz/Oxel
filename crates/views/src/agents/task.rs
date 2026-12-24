@@ -16,6 +16,7 @@ use super::{
     log::{Part, parts},
     look, model_name, pull_chip,
 };
+use crate::pace::{Pace, on_battery, pause};
 use crate::{
     Page, Route,
     bits::{heading, hstack, leads_to, page_row, strong, tag, vstack},
@@ -294,12 +295,9 @@ impl TaskPage {
             return;
         }
         let busy = self.task.as_ref().is_none_or(Work::is_busy);
-        let wait = match (window.is_window_active(), busy) {
-            (true, true) => 10,
-            (_, true) => 30,
-            _ => 60,
-        };
-        self.tick = Some(later(Duration::from_secs(wait), cx, |this, cx| {
+        let pace = if busy { Pace::Busy } else { Pace::Quiet };
+        let Some(wait) = pause(pace, window.is_visible(), on_battery()) else { return };
+        self.tick = Some(later(wait, cx, |this, cx| {
             this.tick = None;
             this.ask(2, cx);
             cx.notify();

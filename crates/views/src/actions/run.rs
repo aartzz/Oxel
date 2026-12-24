@@ -39,6 +39,7 @@ use super::{
     tries::Tries,
     watched::{self, WatchedRun},
 };
+use crate::pace::on_battery;
 use crate::releases::files::{download_state, origin, trouble};
 use crate::{
     Page, Route,
@@ -516,10 +517,14 @@ impl RunPage {
         if self.tick.is_some() || !(live || self.tries.values().any(Tries::is_waiting)) {
             return;
         }
-        let wait = if window.is_window_active() { 1 } else { 15 };
+        // Clocks move every second. Looking takes longer, and a hidden window does neither.
+        if !window.is_visible() {
+            return;
+        }
+        let (wait, look) = (1, Duration::from_secs(if on_battery() { 10 } else { 5 }));
         self.tick = Some(later(Duration::from_secs(wait), cx, move |this, cx| {
             this.tick = None;
-            if live && this.asked.elapsed() >= Duration::from_secs(5) {
+            if live && this.asked.elapsed() >= look {
                 this.ask(3, cx);
             }
             if this.tries.values().any(Tries::is_waiting) {

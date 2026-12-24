@@ -7,12 +7,12 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | Area | What works |
 |---|---|
 | **Inbox** | Notifications of all accounts in one list, rules, search, saved filters, snoozing, mark as read or done, unsubscribe, Mac alerts |
-| **Pull requests** | Lists with GitHub's search and filter menus, creating, conversation, commits, checks, changed files side by side or unified, viewed marks, comments on lines, suggestions, reviews, reviewers, drafts, changing the base, updating the branch |
+| **Pull requests** | Lists with GitHub's search and filter menus, creating, conversation, commits, checks, changed files side by side or unified, viewed marks, comments on lines, suggestions, reviews, reviewers, drafts, live updates through the gh command (off until switched on in the settings), changing the base, updating the branch |
 | **Merging** | Merge, squash, rebase, auto-merge, merge queue, deleting and restoring the branch |
 | **Issues** | Lists, creating from templates, comments, pictures and videos pasted or dropped into them, reactions, labels, assignees, milestones, types, sub-issues, closing with a reason, locking, pinning |
 | **In comments and READMEs** | Task lists to tick and reorder (in comments), math, the usual Mermaid diagrams, maps, 3D models, videos, color dots, footnotes that jump, pictures opened large |
 | **Projects** | Lists, table, board and roadmap views, creating and changing views and fields, local view settings, editing fields, dragging cards, table rows, columns and roadmap bars, adding items, drafts, archiving items, projects and their fields beside issues and pull requests, choosing them for new ones, filtering lists by project |
-| **Writing** | Preview (GitHub Markdown with local fallback), saved replies, slash commands, continuing lists and quotes, pasting links on words and spreadsheet cells as tables, drafts that survive closing the app |
+| **Writing** | Preview (GitHub Markdown with local fallback), saved replies, slash commands, continuing lists and quotes, pasting links on words and spreadsheet cells as tables, drafts that survive closing the app and a page that lists them, completions for people, teams, issues, pull requests and discussions, also of other repositories |
 | **Gists** | Lists (mine, starred, public), searching loaded gists, viewing with Code, Revisions and Forks tabs, writing, editing, starring, forking, commenting, deleting, cloning, embed code, creating from selected file lines, job logs or the clipboard |
 | **Actions** | Runs, jobs, logs, also step by step while a job runs, starting a workflow by hand, re-running, cancelling, approving deployments, switching workflows on or off, deleting artifacts, graph of a run, looking inside artifacts, downloading them, test results, caches, comparing two runs, starter workflows, checks and completions for workflow files |
 | **Repositories** | Creating, from a template too, forking, syncing a fork, importing, publishing a local folder |
@@ -31,8 +31,8 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 
 | Area | What's coming |
 |---|---|
-| **Writing** | More kinds of Mermaid diagrams, drafts page, side-by-side preview, external editor, spelling |
-| **Pull requests** | Stacks, a review shared with github.com, code owners, hiding whitespace, image and rich diffs, very large pull requests, live updates |
+| **Writing** | More kinds of Mermaid diagrams, side-by-side preview, external editor, spelling |
+| **Pull requests** | Stacks, a review shared with github.com, code owners, hiding whitespace, image and rich diffs, very large pull requests |
 | **Issues** | Blocked by and blocking, duplicates, linked branches, issue fields, transferring, deleting, changing many at once, pages for labels and milestones |
 | **Comments** | Hiding, pinning, edit history, blocking people |
 | **Projects** | Creating and copying projects, project settings, status updates, archive page, workflows, charts |

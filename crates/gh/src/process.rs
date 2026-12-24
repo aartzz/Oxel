@@ -71,6 +71,8 @@ pub(crate) struct Running {
     stdout: Receiver<Vec<u8>>,
     stderr: Receiver<Vec<u8>>,
     token: Option<String>,
+    /// What it complained about so far.
+    said: Vec<u8>,
     /// It ended, and its exit code was read.
     over: bool,
 }
@@ -113,7 +115,7 @@ pub(crate) fn start(
     }
     let stdout = child.stdout.take().map_or_else(nothing, pieces);
     let stderr = child.stderr.take().map_or_else(nothing, pieces);
-    Ok(Running { child, stdout, stderr, token: token.map(String::from), over: false })
+    Ok(Running { child, stdout, stderr, token: token.map(String::from), said: vec![], over: false })
 }
 
 fn nothing() -> Receiver<Vec<u8>> {
@@ -157,10 +159,9 @@ impl Running {
 
     /// Its exit code and what it complained about. `None` if it still runs at `end`.
     fn finish(&mut self, end: Instant) -> Option<Output> {
-        let mut said = vec![];
         loop {
             match self.stderr.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(piece) => said.extend(piece),
+                Ok(piece) => self.said.extend(piece),
                 Err(RecvTimeoutError::Timeout) => return None,
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -175,7 +176,7 @@ impl Running {
             }
         };
         self.over = true;
-        let mut stderr = String::from_utf8_lossy(&said).into_owned();
+        let mut stderr = String::from_utf8_lossy(&self.said).into_owned();
         // gh doesn't print it. This is for the day it does.
         if let Some(token) = &self.token {
             stderr = stderr.replace(token.as_str(), "…");
@@ -214,11 +215,23 @@ pub enum Heard {
 pub struct Lines {
     running: Running,
     rest: Vec<u8>,
+    /// How much of its messages was handed over.
+    told: usize,
 }
 
 impl Lines {
     pub(crate) fn new(running: Running) -> Self {
-        Self { running, rest: vec![] }
+        Self { running, rest: vec![], told: 0 }
+    }
+
+    /// Messages beside its output, since the last time.
+    pub fn said(&mut self) -> String {
+        while let Ok(piece) = self.running.stderr.try_recv() {
+            self.running.said.extend(piece);
+        }
+        let new = String::from_utf8_lossy(&self.running.said[self.told..]).into_owned();
+        self.told = self.running.said.len();
+        new
     }
 
     /// The next line, waiting for it no longer than `patience`.
