@@ -135,7 +135,7 @@ fn open_page(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<Thr
         .to_string(),
     );
     save(
-        code::commit(REPO, C1),
+        sync::Want::rest(format!("{}?per_page=100", code::commit(REPO, C1).key())),
         json!({
             "sha": C1,
             "files": [{
@@ -148,6 +148,14 @@ fn open_page(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<Thr
         })
         .to_string(),
     );
+    save(wants::codeowners_errors(REPO, "main"), json!({ "errors": [] }).to_string());
+    let package = |change: &str, version: &str| json!({ "change_type": change, "manifest": "Cargo.lock", "ecosystem": "cargo", "name": "serde", "version": version });
+    let packages = json!([package("removed", "1.0.215"), package("added", "1.0.219")]);
+    save(wants::dependency_changes(REPO, BASE, HEAD), packages.to_string());
+    let runs = json!({ "total_count": 1, "check_runs": [{ "id": 7, "output": { "annotations_count": 1 } }] });
+    save(wants::check_runs(REPO, HEAD), runs.to_string());
+    let mark = json!([{ "path": "src/engine.rs", "start_line": 25, "end_line": 25, "annotation_level": "warning" }]);
+    save(wants::annotations(REPO, 7), mark.to_string());
     save(code::blob_raw(REPO, HEAD, "src/engine.rs"), engine_head_text());
 
     let mut config = sync::Config::new(dir.into());
@@ -322,6 +330,28 @@ fn hiding_whitespace_leaves_message_for_whitespace_only_file(cx: &mut TestAppCon
             let files = page.files.as_ref().unwrap();
             let fmt = files.files.iter().position(|f| f.info.filename == "src/format.rs").unwrap();
             assert!(files.rows.contains(&FileRow::Message(fmt)));
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn marks_of_checks_and_packages_have_their_rows(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    let has_mark = |page: &ThreadPage| {
+        let files = page.files.as_ref().unwrap();
+        let engine = files.files.iter().position(|f| f.info.filename == "src/engine.rs").unwrap();
+        files.rows.contains(&FileRow::Note(engine, 0))
+    };
+    window
+        .update(cx, |page, _, cx| {
+            assert!(has_mark(page));
+            let files = page.files.as_ref().unwrap();
+            let lock = files.files.iter().position(|f| f.info.filename == "Cargo.lock").unwrap();
+            assert_eq!(files.files[lock].packages.len(), 1);
+            assert!(files.rows.contains(&FileRow::Packages(lock)));
+            page.set_show_notes(false, cx);
+            assert!(!has_mark(page));
         })
         .unwrap();
 }
