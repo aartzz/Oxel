@@ -11,6 +11,7 @@ mod data;
 mod discussions;
 mod files;
 mod gists;
+mod insights;
 mod lists;
 mod profile;
 mod projects;
@@ -18,6 +19,7 @@ mod releases;
 mod repos;
 mod rich;
 mod samples;
+mod security;
 mod spaces;
 mod starters;
 mod walled;
@@ -58,6 +60,8 @@ pub struct DemoState {
     pub(crate) new_repos: repos::DemoRepos,
     pub(crate) files: files::DemoFiles,
     pub(crate) new_releases: releases::DemoReleases,
+    pub(crate) insights: insights::DemoInsights,
+    pub(crate) security: security::DemoSecurity,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
     pub(crate) starred: HashSet<String>,
@@ -155,6 +159,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     rich::attach_media(gh, &mut state);
     state.new_releases.base = gh.url();
     code_pages::add_files(&mut state.code.files);
+    security::add_files(&mut state.code.files);
     state.agents.copilot = copilot;
     let state = Arc::new(Mutex::new(state));
     let act = Arc::new(Mutex::new(activity::build_activity()));
@@ -207,6 +212,12 @@ fn handle_request(
     if let Some(answer) = activity::handle(&mut st, &mut act, request, &user) {
         return Some(answer);
     }
+    if let Some(answer) = security::handle(&mut st, request, &user) {
+        return Some(answer);
+    }
+    if let Some(answer) = insights::handle(&mut st, request, rec.accept.as_deref()) {
+        return Some(answer);
+    }
     if let Some(answer) = code_pages::handle(&mut st, request) {
         return Some(answer);
     }
@@ -251,6 +262,7 @@ fn handle_request(
             .or_else(|| profile::handle_graphql(&st, &rec.body, &user))
             .or_else(|| files::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| activity::handle_graphql(&st, &act, &rec.body))
+            .or_else(|| insights::handle_graphql(&st, &rec.body))
             .or_else(|| handle_graphql(&mut st, &rec.body)),
         ("GET", ["orgs", org, "issue-types"]) => st.issue_types.get(*org).cloned().map(|v| (200, Value::Array(v))),
         ("GET", ["orgs", org, "teams"]) => completions::teams(org),
