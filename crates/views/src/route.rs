@@ -432,10 +432,12 @@ pub enum SettingsTab {
     Keys,
     Actions,
     Runners,
+    Pages,
+    Autolinks,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::General,
         Self::Access,
         Self::Limits,
@@ -447,6 +449,8 @@ impl SettingsTab {
         Self::Keys,
         Self::Actions,
         Self::Runners,
+        Self::Pages,
+        Self::Autolinks,
     ];
 
     fn path(self) -> &'static str {
@@ -462,6 +466,8 @@ impl SettingsTab {
             Self::Keys => "/keys",
             Self::Actions => "/actions",
             Self::Runners => "/actions/runners",
+            Self::Pages => "/pages",
+            Self::Autolinks => "/key_links",
         }
     }
 
@@ -478,6 +484,8 @@ impl SettingsTab {
             Self::Keys => "Deploy keys",
             Self::Actions => "Actions",
             Self::Runners => "Runners",
+            Self::Pages => "Pages",
+            Self::Autolinks => "Autolinks",
         }
     }
 }
@@ -1688,8 +1696,8 @@ mod tests {
 
     #[test]
     fn settings_that_oxel_lacks_open_in_the_browser() {
-        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/pages"), None);
-        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/pages/3"), None);
+        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/installations"), None);
+        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/installations/3"), None);
     }
 
     #[test]
@@ -1722,6 +1730,8 @@ mod tests {
             Route::RepoSettings { repo: repo(), page: SettingsTab::Keys },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Actions },
             Route::RepoSettings { repo: repo(), page: SettingsTab::Runners },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Pages },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Autolinks },
             Route::Ruleset { repo: repo(), id: Some(7) },
             Route::Ruleset { repo: repo(), id: None },
             Route::Environment { repo: repo(), id: 42 },

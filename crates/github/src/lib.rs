@@ -25,6 +25,7 @@ pub mod run_graph;
 pub mod scopes;
 pub mod security;
 pub mod session;
+pub mod site;
 pub mod spaces;
 pub mod vault;
 pub mod workflow_check;

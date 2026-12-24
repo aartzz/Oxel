@@ -5,7 +5,7 @@ use github::{ApiError, Client, Method, hooks::Hook};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::{Engine, Want, automation::Hidden, permits};
+use crate::{Engine, Want, automation::Hidden, permits, site};
 
 pub fn hooks(repo: &str) -> Want {
     Want::rest(format!("/repos/{repo}/hooks?per_page=100"))
@@ -93,6 +93,8 @@ pub enum HookChange {
     /// What workflows may do.
     Permits(Vec<permits::Step>),
     DropRunner(u64),
+    /// The website and the autolinks.
+    Site(site::SiteChange),
 }
 
 fn refuse(why: impl Into<String>) -> ApiError {
@@ -158,6 +160,7 @@ impl HookChange {
                 (Method::POST, format!("/repos/{repo}/keys"), Some(body))
             }
             Self::Permits(steps) => return permits::save(client, repo, steps).map(|()| None),
+            Self::Site(change) => return change.send(client, repo).map(|()| None),
             Self::DropRunner(id) => (Method::DELETE, format!("/repos/{repo}/actions/runners/{id}"), None),
             Self::DropKey(id) => (Method::DELETE, format!("/repos/{repo}/keys/{id}"), None),
         };
@@ -170,6 +173,7 @@ impl HookChange {
             Self::Ping(hook) | Self::Again { hook, .. } => vec![deliveries(repo, *hook), hooks(repo)],
             Self::AddKey { .. } | Self::DropKey(_) => vec![keys(repo)],
             Self::Permits(steps) => steps.iter().map(|(_, after)| after.part().want(repo)).collect(),
+            Self::Site(change) => change.touches(repo),
             Self::DropRunner(_) => vec![permits::runners(repo)],
         }
     }

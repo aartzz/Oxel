@@ -44,6 +44,7 @@ pub mod repos;
 pub mod reviews;
 pub mod rulesets;
 pub mod security;
+pub mod site;
 pub mod spaces;
 pub mod suggest;
 pub mod tasks;

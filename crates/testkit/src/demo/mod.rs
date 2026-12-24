@@ -28,6 +28,7 @@ mod rules;
 mod samples;
 mod security;
 mod settings;
+mod site;
 mod spaces;
 mod starters;
 mod walled;
@@ -67,6 +68,7 @@ pub struct DemoState {
     pub(crate) actions: actions::DemoActions,
     pub(crate) automation: automation::DemoAutomation,
     pub(crate) hooks: hooks::DemoHooks,
+    pub(crate) sites: site::DemoSites,
     pub(crate) projects: projects::DemoProjects,
     pub(crate) agents: agents::DemoAgents,
     pub(crate) gists: gists::DemoGists,
@@ -237,6 +239,9 @@ fn handle_request(
         return Some(answer);
     }
     if let Some(answer) = hooks::handle(&mut st, request) {
+        return Some(answer);
+    }
+    if let Some(answer) = site::handle(&mut st, request) {
         return Some(answer);
     }
     if let Some(answer) = st.actions.handle(rec, &segs, query, &user) {
