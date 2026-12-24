@@ -571,10 +571,8 @@ pub(crate) fn handle(
                 };
                 return Some((200, Value::String(raw)));
             }
-            if want_html {
-                if let Blob::Text { body, .. } = blob {
-                    return Some((200, Value::String(format!("<pre>{}</pre>", escape_html(body)))));
-                }
+            if want_html && let Blob::Text { body, .. } = blob {
+                return Some((200, Value::String(format!("<pre>{}</pre>", escape_html(body)))));
             }
             let bytes = blob.as_bytes();
             Some((
