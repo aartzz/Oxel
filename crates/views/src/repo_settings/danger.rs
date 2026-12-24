@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use gpui_kit::{prelude::*, *};
 use sync::{
-    Priority, code, editing, profile,
+    code, editing, profile,
     repo_fate::{Fate, Outcome},
     repos::clean_name,
 };
@@ -300,7 +300,7 @@ fn tell(account: u64, repo: &str, outcome: &Outcome, cx: &mut App) {
         None if !matches!(outcome, Outcome::Refused(_)) => {
             let engine = &hub(cx).read(cx).engine;
             for want in [code::repository(repo), profile::repo_head(repo), editing::branches(repo)] {
-                engine.want(account, want, Priority::Now, 0);
+                engine.renew(account, want);
             }
         }
         None => {}

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::{prelude::*, *};
 use serde::{Deserialize, Serialize};
 use store::OutboxState;
-use sync::{Created, Priority, code, profile};
+use sync::{Created, code, profile};
 use ui::{ActiveLook, Octicon, Radio, WindowExt, color, octicon, time};
 
 use crate::{
@@ -133,7 +133,7 @@ fn open_new(account: u64, repo: String, cx: &mut App) {
     hub(cx).clone().update(cx, |hub, cx| {
         // What was saved, if anything, is from when there was nothing.
         for want in [code::repository(&repo), profile::repo_head(&repo), profile::my_repos()] {
-            hub.engine.want(account, want, Priority::Now, 0);
+            hub.engine.renew(account, want);
         }
         hub.open_as(How::Replace, account, Route::Repo(repo), cx);
     });

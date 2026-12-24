@@ -150,7 +150,10 @@ fn read_only_sends_no_secret() {
     let w = World::new(None, true);
     let saved = w.save(1, Place::repo(REPO, For::Actions), &["ONE"]);
     assert!(saved.done.is_empty() && saved.failed[0].1.contains("read-only"));
-    assert!(w.github.requests().iter().all(|r| r.method == "GET"));
+    // The inbox may ask its own questions meanwhile, and those are sent with POST too.
+    let reads =
+        |r: &testkit::Recorded| r.method == "GET" || (r.path == "/graphql" && r.body.starts_with(r#"{"query":"query"#));
+    assert!(w.github.requests().iter().all(reads));
     w.leaves_nothing();
 }
 

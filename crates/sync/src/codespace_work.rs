@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::Store;
 
-use crate::{Engine, Inner, Priority, codespaces, wants::encode};
+use crate::{Engine, Inner, codespaces, wants::encode};
 
 /// What a person chose for a new codespace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -294,7 +294,7 @@ impl Engine {
                 Some(client) => inner.make_codespace(&client, account, &new),
                 None => Making::Refused(ApiError::SignedOut.to_string()),
             };
-            inner.want(account, codespaces::list(), Priority::Now, 0);
+            inner.renew(account, codespaces::list());
             let _ = tx.try_send(made);
         });
         rx
@@ -314,7 +314,7 @@ impl Engine {
                 Some(client) => work.send(&client, &name),
                 None => Outcome::Refused(ApiError::SignedOut.to_string()),
             };
-            inner.want(account, codespaces::list(), Priority::Now, 0);
+            inner.renew(account, codespaces::list());
             let _ = tx.try_send(outcome);
         });
         rx
@@ -336,7 +336,7 @@ impl Engine {
                 return;
             };
             let mut answer = client.write(Method::POST, &path, None).map(|_| None);
-            inner.want(account, codespaces::list(), Priority::Now, 0);
+            inner.renew(account, codespaces::list());
             for _ in 0..LOOKS {
                 if !matches!(answer, Ok(None)) || tx.is_closed() {
                     break;
@@ -348,7 +348,7 @@ impl Engine {
                     Err(e) => Err(e),
                 };
             }
-            inner.want(account, codespaces::list(), Priority::Now, 0);
+            inner.renew(account, codespaces::list());
             let _ = tx.try_send(match answer {
                 Ok(Some(export)) if export.state.as_deref() == Some("succeeded") => Ok(export),
                 Ok(Some(_)) => Err("GitHub couldn't export the changes".into()),

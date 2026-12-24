@@ -80,6 +80,8 @@ pub(crate) struct Job {
     priority: Priority,
     /// The change in the outbox that this is the answer to.
     sent: Option<i64>,
+    /// Asked right after a change, so it can't be outdated by that change.
+    after_change: bool,
 }
 
 impl Engine {
@@ -87,6 +89,13 @@ impl Engine {
     /// or it's already on its way. The answer shows up as a store change.
     pub fn want(&self, account: u64, want: Want, priority: Priority, max_age: u64) {
         self.inner.want(account, want, priority, max_age);
+    }
+
+    /// Asks for a page that was just changed on GitHub. Unlike `want`, it also asks when the page is on its
+    /// way, once that answer is here, because it may be from before the change. Only for after a change:
+    /// a page that called this on every draw would never stop asking.
+    pub fn renew(&self, account: u64, want: Want) {
+        self.inner.renew(account, want);
     }
 
     /// Fetches everything the page of an issue or pull request shows, if there is time.
@@ -127,7 +136,7 @@ impl Inner {
             }
             state.wants.remove(i);
         }
-        let job = Job { account, want, priority, sent: None };
+        let job = Job { account, want, priority, sent: None, after_change: false };
         match priority {
             Priority::Now => state.wants.push_front(job),
             Priority::Background => state.wants.push_back(job),
@@ -137,6 +146,24 @@ impl Inner {
         state.blocked.remove(&id);
         drop(state);
         self.wake.notify_all();
+    }
+
+    pub(crate) fn renew(&self, account: u64, want: Want) {
+        // If it leaves between these two, it leaves after the change, which is fine.
+        if !self.outdate(account, &want) {
+            self.want(account, want, Priority::Now, 0);
+        }
+    }
+
+    /// After a change: true if the page is on its way, and so will be asked for once more.
+    pub(crate) fn outdate(&self, account: u64, want: &Want) -> bool {
+        let id = (account, want.key());
+        let mut state = self.state();
+        let busy = state.busy.contains(&id);
+        if busy {
+            state.outdated.insert(id, want.clone());
+        }
+        busy
     }
 
     pub(crate) fn prefetch(&self, account: u64, repo: &str, number: u64, is_pull: bool, max_age: u64) {
@@ -163,7 +190,14 @@ impl Inner {
             };
             let mut state = self.state();
             state.busy.remove(&id);
-            if let Err(e) = &result {
+            let again = state.outdated.remove(&id);
+            if let Some(want) = again {
+                // What went wrong before the change says nothing about the page now.
+                state.wants.retain(|j| j.account != id.0 || j.want != want);
+                let (account, priority) = (id.0, Priority::Now);
+                state.wants.push_front(Job { account, want, priority, sent: None, after_change: false });
+                self.wake.notify_all();
+            } else if let Err(e) = &result {
                 state.page_errors.insert(id.clone(), (e.to_string(), matches!(e, ApiError::NeedsScope(_))));
                 if let ApiError::AppBlocked(message) = e
                     && let Some(owner) = blocking_owner(message)
@@ -191,7 +225,16 @@ impl Inner {
     /// Brings a page up to date right now, on the thread that asks. `sent` is the change in the
     /// outbox that GitHub just accepted.
     pub(crate) fn refetch(&self, client: &Client, account: u64, want: Want, sent: Option<i64>) {
-        let _ = self.fetch_page(client, &Job { account, want, priority: Priority::Now, sent });
+        self.outdate(account, &want);
+        let _ = self.fetch_page(client, &Job { account, want, priority: Priority::Now, sent, after_change: true });
+    }
+
+    /// Saves an answer, unless the page changed on GitHub since it was asked for.
+    fn keep(&self, job: &Job, key: &str, body: &str, about: (Option<&str>, Option<&str>)) -> Result<(), ApiError> {
+        if !job.after_change && self.state().outdated.contains_key(&(job.account, job.want.key())) {
+            return Ok(());
+        }
+        self.save_answer(job.account, key, body, about, job.sent).map_err(local)
     }
 
     fn fetch_page(&self, client: &Client, job: &Job) -> Result<(), ApiError> {
@@ -208,7 +251,7 @@ impl Inner {
             }
             Want::Graph { query, variables, .. } => {
                 let data: serde_json::Value = client.graphql(query, serde_json::from_str(variables)?)?;
-                self.save_answer(job.account, &key, &data.to_string(), (None, None), job.sent).map_err(local)
+                self.keep(job, &key, &data.to_string(), (None, None))
             }
             Want::Markdown { repo, text } => {
                 let html = client.markdown(text, repo)?;
@@ -255,9 +298,7 @@ impl Inner {
                     let next = match client.fetch(&path, FULL, etag) {
                         Err(ApiError::NotFound) if n == 1 => {
                             if let Some(empty) = empty_on_404(&path) {
-                                return self
-                                    .save_answer(job.account, &key, empty, (None, None), job.sent)
-                                    .map_err(local);
+                                return self.keep(job, &key, empty, (None, None));
                             }
                             return Err(ApiError::NotFound);
                         }
@@ -274,7 +315,7 @@ impl Inner {
                             let body = if empty { "[]" } else { &page.body };
                             let body = if on { "true" } else { body };
                             self.follow_issue(client, job.account, &path, body);
-                            self.save_answer(job.account, &key, body, about, job.sent).map_err(local)?;
+                            self.keep(job, &key, body, about)?;
                             self.keep_traffic(job.account, &path, body);
                             page.next
                         }

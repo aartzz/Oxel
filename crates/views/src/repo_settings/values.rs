@@ -10,7 +10,7 @@ use github::automation::{SecretInfo, Variable};
 use gpui_kit::{prelude::*, *};
 use serde_json::Value;
 use sync::{
-    Priority, Want,
+    Want,
     automation::{self, Change, EnvFile, Hidden, Kind, Place, Saved},
 };
 use ui::{
@@ -42,7 +42,7 @@ fn counted(n: usize, kind: Kind) -> String {
 pub(super) fn renew(account: u64, wants: Vec<Want>, cx: &App) {
     let engine = &hub(cx).read(cx).engine;
     for want in wants {
-        engine.want(account, want, Priority::Now, 0);
+        engine.renew(account, want);
     }
 }
 

@@ -102,7 +102,7 @@ impl Ruleset {
             && self.sent
         {
             self.sent = false;
-            hub(cx).read(cx).engine.want(self.account, rs::ruleset(&self.repo, id), Priority::Now, 0);
+            hub(cx).read(cx).engine.renew(self.account, rs::ruleset(&self.repo, id));
         }
         cx.notify();
     }

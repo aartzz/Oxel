@@ -117,7 +117,7 @@ impl Engine {
                 Some(client) => run(&client),
                 None => Err(ApiError::SignedOut.to_string()),
             };
-            inner.want(account, list(), crate::Priority::Now, 0);
+            inner.renew(account, list());
             let _ = tx.try_send(done);
         });
         rx
