@@ -20,7 +20,9 @@ mod hub;
 mod inbox;
 mod insights;
 mod issue_document;
+mod labels;
 mod leave;
+pub use labels::LabelsPage;
 mod local;
 mod nav;
 pub mod pace;
@@ -105,6 +107,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     agents::bind_keys(cx);
     editor::bind_keys(cx);
     create::bind_keys(cx);
+    labels::bind_keys(cx);
     local::bind_keys(cx);
     profile::bind_keys(cx);
     project::bind_keys(cx);

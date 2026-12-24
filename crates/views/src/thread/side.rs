@@ -189,7 +189,11 @@ impl ThreadPage {
             let picker = Picker::new(title, placeholder, multi, items, init_clone, window, cx)
                 .with_footer(footer)
                 .with_loading(loading);
-            if matches!(kind, PickerKind::Tie(_)) { picker.looked_up() } else { picker }
+            match kind {
+                PickerKind::Tie(_) => picker.looked_up(),
+                PickerKind::Labels => picker.for_labels(self.subject.account, &repo, cx),
+                _ => picker,
+            }
         });
         cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| match event {
             PickerEvent::Close(chosen) => {

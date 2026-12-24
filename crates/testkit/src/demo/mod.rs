@@ -17,6 +17,7 @@ mod hooks;
 mod insights;
 mod issue_links;
 mod issue_suggestions;
+mod labels;
 mod lists;
 mod profile;
 mod projects;
@@ -195,6 +196,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     gh.add_user_with_token(2, "sam-work", "fake-gh-sam-work");
     let mut state = data::build_state();
     repos::add_repos(&mut state);
+    labels::seed(&mut state);
     settings::fill_all(&mut state);
     files::add_files(&mut state.code.files);
     rich::attach_media(gh, &mut state);
@@ -235,6 +237,9 @@ fn handle_request(
 
     if let Some(refusal) = walled::refuse(rec, &segs, query) {
         return Some(refusal);
+    }
+    if let Some(answer) = labels::handle(&mut st, rec, &segs, query) {
+        return Some(answer);
     }
     if let Some(answer) = gists::handle(&mut st, &rec.method, &segs, &rec.body, &user) {
         return Some(answer);
@@ -620,6 +625,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(answer) = labels::graphql(st, query, &vars) {
+        return Some((200, answer));
+    }
     if let Some(answer) = task_issue::handle(st, query, &vars, user) {
         return Some(answer);
     }
@@ -636,6 +644,7 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
         return Some((200, answer));
     }
     if let Some(answer) = lists::handle_graphql(st, query, &vars) {
+        let answer = labels::follow(st, answer);
         return Some((200, answer));
     }
     if let Some(answer) = discussions::handle_graphql(st, query, &vars) {

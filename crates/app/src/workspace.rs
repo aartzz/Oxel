@@ -582,6 +582,9 @@ impl Workspace {
                 cx.new(|cx| views::IssueDocumentPage::new(place.account, repo.clone(), *number, *document, cx)),
                 cx,
             ),
+            Route::Labels { repo } => {
+                wrap(cx.new(|cx| views::LabelsPage::new(place.account, repo.clone(), window, cx)), cx)
+            }
             Route::NewIssue(repo) => wrap(cx.new(|cx| NewIssuePage::new(place.account, repo.clone(), window, cx)), cx),
             Route::NewPull { repo, range } => {
                 wrap(cx.new(|cx| NewPullPage::new(place.account, repo.clone(), range.clone(), window, cx)), cx)

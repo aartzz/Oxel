@@ -95,9 +95,12 @@ fn event(item: &ListItem) -> (&'static str, &str) {
     }
 }
 
-/// What is missing for the pages of a list that open in the browser.
-fn gap_of(path: &str) -> Gap {
-    if path == "labels" { Gap::Labels } else { Gap::Milestones }
+fn open_list_page(account: u64, repo: &str, path: &str, cx: &mut App) {
+    if path == "labels" {
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, Route::Labels { repo: repo.into() }, false, cx));
+    } else {
+        crate::leave(&format!("https://github.com/{repo}/{path}"), Gap::Milestones, cx);
+    }
 }
 
 impl RepoList {
@@ -112,14 +115,13 @@ impl RepoList {
         let title = shown.map_or(if self.pulls { "All pull requests" } else { "Issues" }, |view| view.name);
         let expand = !self.pulls && !self.sidebar && window.viewport_size().width >= px(1012.);
         let site = |id: &'static str, icon, label: &'static str, count: Option<u64>| {
-            let url = format!("https://github.com/{}/{id}", self.repo);
-            let gap = gap_of(id);
+            let (account, repo) = (self.account, self.repo.clone());
             Button::new(id)
                 .icon(icon)
                 .label(label)
                 .children(count.map(|n| counter(grouped(n), p)))
-                .tooltip("Opens github.com")
-                .on_click(move |_, _, cx| crate::leave(&url, gap, cx))
+                .when(id != "labels", |d| d.tooltip("Opens github.com"))
+                .on_click(move |_, _, cx| open_list_page(account, &repo, id, cx))
         };
         let new = if self.pulls {
             Route::NewPull { repo: self.repo.clone(), range: String::new() }
@@ -383,13 +385,12 @@ impl RepoList {
         }
         let above = self.above.as_ref();
         let site = |icon, name: &'static str, path: &'static str, count: Option<u64>| {
-            let url = format!("https://github.com/{}/{path}", self.repo);
-            let gap = gap_of(path);
+            let (account, repo) = (self.account, self.repo.clone());
             row(path.into(), icon, name.into(), false)
                 .role(Role::Link)
-                .tooltip(|window, cx| Tooltip::new("Opens github.com").build(window, cx))
+                .when(path != "labels", |d| d.tooltip(|window, cx| Tooltip::new("Opens github.com").build(window, cx)))
                 .children(count.map(|n| counter(grouped(n), p)))
-                .on_click(move |_, _, cx| crate::leave(&url, gap, cx))
+                .on_click(move |_, _, cx| open_list_page(account, &repo, path, cx))
         };
         vstack(0.)
             .w(px(SIDEBAR))

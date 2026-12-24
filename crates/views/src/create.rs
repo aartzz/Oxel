@@ -499,8 +499,10 @@ impl NewIssuePage {
             }
         };
         let items = self.picker_items(kind, cx);
-        let picker =
-            cx.new(|cx| Picker::new(title, placeholder, multi, items, selected, window, cx).with_footer(footer));
+        let picker = cx.new(|cx| {
+            let picker = Picker::new(title, placeholder, multi, items, selected, window, cx).with_footer(footer);
+            if matches!(kind, IssuePicker::Labels) { picker.for_labels(self.account, &self.repo, cx) } else { picker }
+        });
         cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, _, cx| {
             this.picker = None;
             match event {

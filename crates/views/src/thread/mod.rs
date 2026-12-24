@@ -169,6 +169,8 @@ struct MergeForm {
 }
 
 pub struct ThreadPage {
+    /// When a suggestion was last accepted or dismissed.
+    decided: Option<std::time::Instant>,
     subject: Subject,
     model: Arc<Model>,
     /// Saved answers this page is drawn from.
@@ -296,6 +298,7 @@ impl ThreadPage {
         .detach();
         Self::follow_news(cx);
         let mut this = Self {
+            decided: None,
             subject,
             model: Arc::default(),
             keys: HashSet::new(),

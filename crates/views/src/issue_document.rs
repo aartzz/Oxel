@@ -4,7 +4,7 @@ use github::issue_suggestions::Document;
 use gpui_kit::{prelude::*, *};
 use render::links::FilePlace;
 use store::Change;
-use sync::{Priority, wants};
+use sync::{Priority, Want, wants};
 use ui::{ActiveLook, Octicon, color, time};
 
 use crate::{
@@ -27,6 +27,8 @@ pub struct IssueDocumentPage {
     document: u64,
     key: String,
     saved: Option<Document>,
+    /// Where the text is as HTML, when it didn't come with the document.
+    drawn: Option<String>,
     body: Entity<document::Document>,
     focus: FocusHandle,
 }
@@ -36,7 +38,7 @@ impl IssueDocumentPage {
         cx.subscribe(&hub(cx).clone(), |this, _, change: &Change, cx| {
             if let Change::Page(account, key) = change
                 && *account == this.account
-                && *key == this.key
+                && (*key == this.key || this.drawn.as_ref() == Some(key))
             {
                 this.reload(cx);
             }
@@ -50,6 +52,7 @@ impl IssueDocumentPage {
             document,
             key,
             saved: None,
+            drawn: None,
             body: cx.new(|_| document::Document::new(account)),
             focus: cx.focus_handle(),
         };
@@ -62,6 +65,19 @@ impl IssueDocumentPage {
         hub(cx).read(cx).engine.want(self.account, wants::issue_documents(&self.repo, self.number), Priority::Now, age);
     }
 
+    /// GitHub makes HTML of a Markdown text. `None` until it's there.
+    fn draw(&mut self, text: String, cx: &App) -> Option<String> {
+        let want = Want::Markdown { repo: self.repo.clone(), text };
+        let key = want.key();
+        let hub = hub(cx).read(cx);
+        let page = hub.store.page(self.account, &key).ok().flatten();
+        if page.is_none() && self.drawn.as_ref() != Some(&key) {
+            hub.engine.want(self.account, want, Priority::Now, u64::MAX);
+        }
+        self.drawn = Some(key);
+        page.map(|page| page.body)
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.saved = hub(cx)
             .read(cx)
@@ -71,9 +87,14 @@ impl IssueDocumentPage {
             .flatten()
             .and_then(|docs| docs.into_iter().find(|doc| doc.number == self.document));
         if let Some(doc) = &self.saved {
-            self.body.update(cx, |body, cx| {
-                body.set_html(doc.body_html.as_deref().unwrap_or_default(), FilePlace::new(&self.repo, "", ""), cx)
-            });
+            let html = match doc.body_html.clone().filter(|html| !html.is_empty()) {
+                Some(html) => Some(html),
+                None if doc.body.trim().is_empty() => Some(String::new()),
+                None => self.draw(doc.body.clone(), cx),
+            };
+            if let Some(html) = html {
+                self.body.update(cx, |body, cx| body.set_html(&html, FilePlace::new(&self.repo, "", ""), cx));
+            }
         }
         cx.notify();
     }

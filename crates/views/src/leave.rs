@@ -29,7 +29,6 @@ pub enum Gap {
     Security,
     Insights,
     RepoSettings,
-    Labels,
     Milestones,
     EditProfile,
     Invitations,
@@ -49,13 +48,12 @@ pub enum Gap {
 }
 
 impl Gap {
-    const ALL: [Gap; 18] = [
+    const ALL: [Gap; 17] = [
         Gap::Discussions,
         Gap::Wiki,
         Gap::Security,
         Gap::Insights,
         Gap::RepoSettings,
-        Gap::Labels,
         Gap::Milestones,
         Gap::EditProfile,
         Gap::Invitations,
@@ -78,7 +76,6 @@ impl Gap {
             Gap::Security => ("Security", Some(34)),
             Gap::Insights => ("Insights", Some(33)),
             Gap::RepoSettings => ("Settings of a repository", Some(35)),
-            Gap::Labels => ("Labels", Some(17)),
             Gap::Milestones => ("Milestones", Some(17)),
             Gap::EditProfile => ("Editing your profile", Some(23)),
             Gap::Invitations => ("Invitations", Some(22)),
