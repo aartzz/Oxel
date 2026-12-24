@@ -24,10 +24,10 @@ use views::{
     DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm, GistPage, GistsPage, HomePage, How,
     ImportPage, InboxView, InsightsPage, KnownAdvisoryPage, LocalPage, MyAlertsPage, NewAutomationPage,
     NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place,
-    ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, Route, RunPage,
-    SearchFromHome, SearchView, SecurityPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn,
-    SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage,
-    WikiPage, hub, new_gist_with, page_nav,
+    ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved,
+    RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SettingsChanged, SettingsPage,
+    SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage,
+    WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -289,6 +289,8 @@ impl Workspace {
             _ => {}
         })
         .detach();
+        cx.subscribe_in(&hub, window, |this, _, moved: &RepoMoved, window, cx| this.repo_moved(moved, window, cx))
+            .detach();
         cx.subscribe_in(&hub, window, |this, hub, _: &SettingsChanged, window, cx| {
             let settings = hub.read(cx).settings.clone();
             ui::theme::apply(crate::look(&settings), window.appearance(), cx);
@@ -691,6 +693,9 @@ impl Workspace {
                 let (repo, query) = (repo.clone(), query.clone());
                 wrap(cx.new(|cx| SecurityPage::new(place.account, repo, *page, query, window, cx)), cx)
             }
+            Route::RepoSettings { repo, page } => {
+                wrap(cx.new(|cx| RepoSettingsPage::new(place.account, repo.clone(), *page, window, cx)), cx)
+            }
             Route::Alert { repo, kind, number } => {
                 wrap(cx.new(|cx| AlertPage::new(place.account, repo.clone(), *kind, *number, cx)), cx)
             }
@@ -801,6 +806,67 @@ impl Workspace {
         hub(cx).read(cx).ask_around(&self.tabs[self.active].place);
         self.save(cx);
         cx.notify();
+    }
+
+    /// Tabs and the way back follow a repository to its new name. What was about one that is gone goes too.
+    fn repo_moved(&mut self, moved: &RepoMoved, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = hub(cx).clone();
+        // The first tab may be this repository because the settings say so.
+        let named = matches!(&hub.read(cx).settings.tabs.first,
+            settings::Start::Repository(name) if name.eq_ignore_ascii_case(&moved.from));
+        let Some(to) = &moved.to else {
+            let gone =
+                |place: &Place| place.route.section().is_some_and(|(repo, _)| repo.eq_ignore_ascii_case(&moved.from));
+            self.closed.retain(|place| !gone(place));
+            let here = self.tabs[self.active].id;
+            for tab in &mut self.tabs {
+                tab.back.retain(|visit| !gone(&visit.place));
+                tab.forward.retain(|visit| !gone(&visit.place));
+                if gone(&tab.place) {
+                    tab.place.route = Route::Home;
+                    (tab.page, tab._observe) = (None, None);
+                }
+            }
+            // One page that says "Home" is enough.
+            let mut index = 0;
+            self.tabs.retain(|tab| {
+                index += 1;
+                index == 1 || tab.id == here || tab.page.is_some() || tab.place.route != Route::Home
+            });
+            if gone(&self.first) {
+                self.first.route = Route::Home;
+            }
+            if named {
+                hub.update(cx, |hub, cx| hub.set(&["tabs", "first"], "home", cx));
+            }
+            let active = self.tabs.iter().position(|tab| tab.id == here).unwrap_or(0);
+            return self.show(active, window, cx);
+        };
+        let follow = |place: &mut Place| match place.route.moved(&moved.from, to) {
+            Some(route) => {
+                place.route = route;
+                true
+            }
+            None => false,
+        };
+        follow(&mut self.first);
+        for place in &mut self.closed {
+            follow(place);
+        }
+        for tab in &mut self.tabs {
+            for visit in tab.back.iter_mut().chain(&mut tab.forward) {
+                if follow(&mut visit.place) {
+                    visit.page = None;
+                }
+            }
+            if follow(&mut tab.place) {
+                (tab.page, tab._observe) = (None, None);
+            }
+        }
+        if named {
+            hub.update(cx, |hub, cx| hub.set(&["tabs", "first"], to.as_str(), cx));
+        }
+        self.show(self.active, window, cx);
     }
 
     fn insert(&mut self, at: usize, place: Place) {
@@ -1075,6 +1141,7 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
+    use std::sync::Arc;
 
     use super::*;
 
@@ -1118,5 +1185,64 @@ mod tests {
         let saved: Saved = serde_json::from_str(saved).unwrap();
         let routes: Vec<_> = saved.places.into_iter().map(|p| p.route).collect();
         assert_eq!(routes, [Route::Repo("acme/rocket".into()), Route::Clones]);
+    }
+
+    /// A window with these tabs after the first one, which is `acme/rocket` by the settings.
+    fn with_tabs(cx: &mut TestAppContext, dir: &std::path::Path, tabs: &[Route]) -> WindowHandle<Workspace> {
+        let store = Arc::new(store::Store::open(&dir.join("oxel.db")).unwrap());
+        let user = serde_json::json!({ "id": 1, "login": "mona", "avatar_url": "" });
+        store.save_account(&serde_json::from_value(user).unwrap()).unwrap();
+        let places = tabs.iter().map(|route| Place { account: 1, route: route.clone() }).collect();
+        store.set_setting("tabs", &Saved { places, active: 1 }).unwrap();
+        std::fs::write(dir.join("settings.toml"), "[tabs]\nfirst = \"acme/rocket\"\n").unwrap();
+        let mut config = sync::Config::new(dir.into());
+        (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
+        let vault = Arc::new(github::vault::MemoryVault::default());
+        let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
+            views::Hub::install(store, engine, settings::SettingsFile::open(dir.join("settings.toml")), cx);
+        });
+        cx.add_window(Workspace::new)
+    }
+
+    fn move_to(window: WindowHandle<Workspace>, to: Option<&str>, cx: &mut TestAppContext) -> (Vec<Route>, String) {
+        let moved = RepoMoved { from: "Acme/Rocket".into(), to: to.map(Into::into) };
+        window.update(cx, |this, window, cx| this.repo_moved(&moved, window, cx)).unwrap();
+        cx.run_until_parked();
+        let routes = window.update(cx, |this, _, _| this.tabs.iter().map(|tab| tab.place.route.clone()).collect());
+        let first = cx.read(|cx| format!("{:?}", hub(cx).read(cx).settings.tabs.first));
+        (routes.unwrap(), first)
+    }
+
+    #[gpui_kit::test]
+    fn tabs_follow_a_repository_that_moves(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let other = Route::pull("acme/rocket-2", 1);
+        let window = with_tabs(cx, dir.path(), &[Route::pull("acme/rocket", 7), other.clone()]);
+        window
+            .update(cx, |this, _, _| this.closed.push(Place { account: 1, route: Route::pull("acme/rocket", 9) }))
+            .unwrap();
+        let (routes, first) = move_to(window, Some("moon/ship"), cx);
+        assert_eq!(routes, [routes[0].clone(), Route::pull("moon/ship", 7), other]);
+        assert!(first.contains("moon/ship"), "{first}");
+        let closed = window.update(cx, |this, _, _| this.closed[0].route.clone()).unwrap();
+        assert_eq!(closed, Route::pull("moon/ship", 9));
+    }
+
+    #[gpui_kit::test]
+    fn tabs_of_a_deleted_repository_go(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let other = Route::pull("acme/rocket-2", 1);
+        let window = with_tabs(cx, dir.path(), &[other.clone(), Route::pull("acme/rocket", 7)]);
+        window
+            .update(cx, |this, _, _| this.closed.push(Place { account: 1, route: Route::pull("acme/rocket", 9) }))
+            .unwrap();
+        let (routes, first) = move_to(window, None, cx);
+        // Nothing is left that leads to it, also not after a restart.
+        assert_eq!(routes[1..], [other]);
+        assert_eq!(first, "Home");
+        assert!(window.update(cx, |this, _, _| this.closed.is_empty()).unwrap());
     }
 }

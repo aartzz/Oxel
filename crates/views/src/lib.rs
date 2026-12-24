@@ -30,6 +30,7 @@ mod query;
 mod refused;
 pub mod releases;
 mod repo_list;
+mod repo_settings;
 pub mod repos;
 mod route;
 pub mod rules;
@@ -59,7 +60,7 @@ pub use drafts_page::DraftsPage;
 pub use files::{DeletePage, EditPage, UploadPage};
 pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};
 pub use home::{HomePage, Search as SearchFromHome};
-pub use hub::{CloneInfo, ClonesChanged, How, Hub, Open, SettingsChanged, avatar, hub, open_link, picture};
+pub use hub::{CloneInfo, ClonesChanged, How, Hub, Open, RepoMoved, SettingsChanged, avatar, hub, open_link, picture};
 pub use inbox::InboxView;
 pub use insights::InsightsPage;
 pub use leave::{Gap, leave, outside};
@@ -71,9 +72,12 @@ pub use project::{ProjectFieldsPage, ProjectList, ProjectPage};
 pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
-pub use route::{GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section, SecurityTab};
+pub use route::{
+    GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section, SecurityTab, SettingsTab,
+};
 pub use wiki::{WikiEditPage, WikiHistoryPage, WikiPage};
 
+pub use repo_settings::RepoSettingsPage;
 pub use search::SearchView;
 pub use security::{
     AdvisoryDatabasePage, AdvisoryFormPage, AdvisoryPage, AlertPage, KnownAdvisoryPage, MyAlertsPage, SecurityPage,

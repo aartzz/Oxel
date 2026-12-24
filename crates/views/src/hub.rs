@@ -90,6 +90,13 @@ pub struct Open {
     pub how: How,
 }
 
+/// A repository has another name or owner, or without `to` is gone.
+#[derive(Debug, Clone)]
+pub struct RepoMoved {
+    pub from: String,
+    pub to: Option<String>,
+}
+
 /// The settings file changed, here or in an editor.
 pub struct SettingsChanged;
 
@@ -100,6 +107,7 @@ impl EventEmitter<SettingsChanged> for Hub {}
 impl EventEmitter<ClonesChanged> for Hub {}
 impl EventEmitter<Change> for Hub {}
 impl EventEmitter<Open> for Hub {}
+impl EventEmitter<RepoMoved> for Hub {}
 
 struct Shared(Entity<Hub>);
 impl Global for Shared {}
@@ -276,6 +284,8 @@ impl Hub {
     pub fn ask_around(&self, place: &Place) {
         if let Some((repo, _)) = place.route.section() {
             self.engine.want(place.account, wants::repo_head(&repo), Priority::Now, 60);
+            // Says whether there is a tab "Settings".
+            self.engine.want(place.account, sync::code::repository(&repo), Priority::Now, 10 * 60);
             self.engine.want(place.account, sync::agents::copilot(&repo), Priority::Now, 24 * 3600);
         }
         if let Route::Profile { login, .. } = &place.route {

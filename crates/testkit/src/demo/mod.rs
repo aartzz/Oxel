@@ -37,7 +37,7 @@ use crate::{FakeGitHub, Recorded};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -156,6 +156,16 @@ pub fn install(gh: &FakeGitHub) {
 }
 
 fn install_with(gh: &FakeGitHub, copilot: Copilot) {
+    // Whoever asks early waits. A "not found" would keep Oxel from asking again for a minute.
+    let content = Arc::new(OnceLock::<(Mutex<DemoState>, Mutex<activity::DemoActivity>)>::new());
+    let (ready, base_url) = (content.clone(), gh.url());
+    gh.on_any_with_headers(move |rec| {
+        let (state, act) = ready.wait();
+        if let Some(answer) = changes::handle_paged(state, &base_url, rec) {
+            return Some(answer);
+        }
+        handle_request(state, act, rec).map(|(status, val)| (status, Vec::new(), val))
+    });
     gh.add_user_with_token(1, "mona-dev", "demo-1");
     gh.add_user_with_token(2, "sam-work", "demo-2");
     // The same people through GitHub's own `gh`.
@@ -173,15 +183,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     wiki::install(gh, &mut state);
     changes::install(&mut state);
     rich_changes::install(&mut state);
-    let state = Arc::new(Mutex::new(state));
-    let act = Arc::new(Mutex::new(activity::build_activity()));
-    let base_url = gh.url();
-    gh.on_any_with_headers(move |rec| {
-        if let Some(answer) = changes::handle_paged(&state, &base_url, rec) {
-            return Some(answer);
-        }
-        handle_request(&state, &act, rec).map(|(status, val)| (status, Vec::new(), val))
-    });
+    let _ = content.set((Mutex::new(state), Mutex::new(activity::build_activity())));
 }
 
 fn handle_request(
@@ -1767,6 +1769,19 @@ mod tests {
         let status = r.status().as_u16();
         let val = serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap();
         (status, val)
+    }
+
+    #[test]
+    fn whoever_asks_early_waits_for_the_content() {
+        let gh = FakeGitHub::start();
+        let url = format!("{}/notifications", gh.url());
+        let early = std::thread::spawn(move || {
+            let a = agent();
+            // Until the sign-in is known.
+            std::iter::repeat_with(|| get_json(&a, &url, "demo-1").0).find(|status| *status != 401)
+        });
+        install(&gh);
+        assert_eq!(early.join().unwrap(), Some(200));
     }
 
     #[test]

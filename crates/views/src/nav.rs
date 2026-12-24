@@ -4,10 +4,10 @@
 use github::profile::ProfileAnswer;
 use gpui_kit::{prelude::*, *};
 use sync::profile as wants;
-use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, color, menu_item, octicon};
+use ui::{ActiveLook, Octicon, color, octicon};
 
 use crate::{
-    Gap, Place, Route,
+    Place, Route,
     bits::{counter, hstack},
     hub,
     route::{ProfileTab, Section},
@@ -94,27 +94,12 @@ fn repo_items(account: u64, repo: &str, at: Section, cx: &App) -> Vec<Item> {
         let agents = Route::Agents { repo: Some(repo.into()) };
         items.push(item(Octicon::Agent, "Agents", None, Section::Agents, agents));
     }
+    let meta = hub(cx).read(cx).saved::<github::models::Repository>(account, &sync::code::repository(repo));
+    if at == Section::Settings || meta.is_some_and(|meta| meta.permissions.admin) {
+        let settings = Route::RepoSettings { repo: repo.into(), page: Default::default() };
+        items.push(item(Octicon::Gear, "Settings", None, Section::Settings, settings));
+    }
     items
-}
-
-/// The parts of a repository that Oxel has no page for yet.
-fn elsewhere(repo: &str) -> AnyElement {
-    let links = [(Octicon::Gear, "Settings", "settings", Gap::RepoSettings)];
-    let base = format!("https://github.com/{repo}");
-    Button::new("elsewhere")
-        .ghost()
-        .font_weight(FontWeight::NORMAL)
-        .label("More")
-        .dropdown_caret(true)
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.label("These open on github.com");
-            for &(icon, name, path, gap) in &links {
-                let url = format!("{base}/{path}");
-                menu = menu.item(menu_item(name, icon).on_click(move |_, _, cx| crate::leave(&url, gap, cx)));
-            }
-            menu
-        })
-        .into_any_element()
 }
 
 fn profile_items(account: u64, login: &str, at: ProfileTab, cx: &App) -> Vec<Item> {
@@ -146,11 +131,11 @@ fn profile_items(account: u64, login: &str, at: ProfileTab, cx: &App) -> Vec<Ite
 
 /// The tabs for a page in a repository or profile. Other pages have none.
 pub fn page_nav(place: &Place, cx: &App) -> Option<AnyElement> {
-    let (items, more) = match (&place.route, place.route.section()) {
-        (Route::Profile { login, tab }, _) => (profile_items(place.account, login, *tab, cx), None),
-        (_, Some((repo, section))) => (repo_items(place.account, &repo, section, cx), Some(elsewhere(&repo))),
+    let items = match (&place.route, place.route.section()) {
+        (Route::Profile { login, tab }, _) => profile_items(place.account, login, *tab, cx),
+        (_, Some((repo, section))) => repo_items(place.account, &repo, section, cx),
         _ => return None,
     };
     let row = hstack(8.).id("page-nav").role(Role::TabList).h(px(44.)).flex_none().px(px(16.));
-    Some(row.children(items.into_iter().map(|i| i.draw(place.account, cx))).children(more).into_any_element())
+    Some(row.children(items.into_iter().map(|i| i.draw(place.account, cx))).into_any_element())
 }

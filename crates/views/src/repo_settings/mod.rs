@@ -1,0 +1,152 @@
+//! The tab "Settings" of a repository, for people who administer it.
+//!
+//! A page is one module here and one line in [`PAGES`]. Its rows come from `form`, so that all of
+//! them save, wait and fail in the same way. What can't be taken back is in `danger`.
+
+mod access;
+mod danger;
+mod form;
+mod general;
+mod limits;
+
+use github::models::Repository;
+use gpui_kit::{prelude::*, *};
+use store::Change;
+use sync::{Priority, code};
+use ui::{ActiveLook, Octicon, color};
+
+use crate::{
+    Gap, Page, Route,
+    bits::{hstack, vstack},
+    code::{Refresh, page_heading},
+    hub,
+    insights::{Entry, Refresher, beside, made},
+    outside,
+    repos::small_note,
+    route::SettingsTab,
+};
+
+/// Someone who changes settings wants to see them as they are.
+const FRESH: u64 = 30;
+
+type Made = (AnyView, Refresher);
+type Make = fn(u64, String, &mut Window, &mut Context<RepoSettingsPage>) -> Made;
+
+struct Entrance {
+    tab: SettingsTab,
+    icon: Octicon,
+    make: Make,
+}
+
+const PAGES: &[Entrance] = &[
+    Entrance {
+        tab: SettingsTab::General,
+        icon: Octicon::Gear,
+        make: |account, repo, window, cx| made(cx.new(|cx| general::General::new(account, repo, window, cx))),
+    },
+    Entrance {
+        tab: SettingsTab::Access,
+        icon: Octicon::People,
+        make: |account, repo, window, cx| made(cx.new(|cx| access::Access::new(account, repo, window, cx))),
+    },
+    Entrance {
+        tab: SettingsTab::Limits,
+        icon: Octicon::CommentDiscussion,
+        make: |account, repo, _, cx| made(cx.new(|cx| limits::Limits::new(account, repo, cx))),
+    },
+];
+
+/// The repository, once GitHub said what it's like.
+fn meta(account: u64, repo: &str, cx: &App) -> Option<std::rc::Rc<Repository>> {
+    hub(cx).read(cx).saved::<Repository>(account, &code::repository(repo))
+}
+
+pub struct RepoSettingsPage {
+    account: u64,
+    repo: String,
+    tab: SettingsTab,
+    part: AnyView,
+    refresh: Refresher,
+    focus: FocusHandle,
+}
+
+impl RepoSettingsPage {
+    pub fn new(account: u64, repo: String, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let entrance = PAGES.iter().find(|page| page.tab == tab).unwrap_or(&PAGES[0]);
+        let (part, refresh) = (entrance.make)(account, repo.clone(), window, cx);
+        cx.subscribe(&hub(cx).clone(), |this, _, change: &Change, cx| {
+            if matches!(change, Change::Page(account, key) if *account == this.account
+                && *key == code::repository(&this.repo).key())
+            {
+                cx.notify();
+            }
+        })
+        .detach();
+        hub(cx).read(cx).engine.want(account, code::repository(&repo), Priority::Now, FRESH);
+        Self { account, repo, tab, part, refresh, focus: cx.focus_handle() }
+    }
+
+    fn place(&self) -> Route {
+        Route::RepoSettings { repo: self.repo.clone(), page: self.tab }
+    }
+}
+
+impl Focusable for RepoSettingsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Page for RepoSettingsPage {
+    fn title(&self, _: &App) -> SharedString {
+        self.place().title().into()
+    }
+
+    fn heading(&self, _: &App) -> SharedString {
+        format!("{} · {}", self.repo.replace('/', " / "), self.tab.name()).into()
+    }
+
+    fn icon(&self, cx: &App) -> (Octicon, u32) {
+        (Octicon::Gear, cx.palette().fg_muted)
+    }
+
+    fn route(&self) -> Option<Route> {
+        Some(self.place())
+    }
+}
+
+impl Render for RepoSettingsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entries = PAGES.iter().map(|page| Entry {
+            name: page.tab.name(),
+            icon: page.icon,
+            count: None,
+            active: page.tab == self.tab,
+            route: Route::RepoSettings { repo: self.repo.clone(), page: page.tab },
+        });
+        let entries = entries.collect();
+        let refused = meta(self.account, &self.repo, cx).is_some_and(|meta| !meta.permissions.admin);
+        let body = if refused {
+            let words = "Only people who administer this repository can change its settings.";
+            vstack(0.).child(small_note(words, cx)).into_any_element()
+        } else {
+            self.part.clone().into_any_element()
+        };
+        let url = format!("https://github.com/{}/settings", self.repo);
+        let more = outside("more-settings", "Other settings", Gap::RepoSettings, url).small();
+        let more =
+            hstack(8.).flex_none().child(small_note("Rules, secrets and webhooks are on github.com.", cx)).child(more);
+        div()
+            .id("repo-settings-page")
+            .key_context("Code")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(cx.palette().bg_default))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh.clone()(cx)))
+            .child(page_heading("Settings", self.tab.name(), window, cx))
+            .child(crate::bits::page_row(window, more).flex_none().pb(px(12.)))
+            .child(beside(self.account, entries, body, window, cx))
+    }
+}
