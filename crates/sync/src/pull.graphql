@@ -8,7 +8,12 @@ query PullExtra($owner: String!, $name: String!, $number: Int!) {
       autoMergeRequest { mergeMethod enabledBy { login } }
       latestReviews(first: 50) { nodes { state author { login avatarUrl } } }
       reviewThreads(first: 100) {
-        nodes { id isResolved isOutdated viewerCanResolve viewerCanUnresolve viewerCanReply comments(first: 1) { nodes { databaseId } } }
+        nodes { id isResolved isOutdated diffSide viewerCanResolve viewerCanUnresolve viewerCanReply comments(first: 1) { nodes { databaseId } } }
+      }
+      pending: reviews(states: PENDING, first: 1) {
+        nodes { id comments(first: 100) { totalCount nodes {
+          id databaseId body bodyHTML path line originalLine startLine subjectType originalCommit { oid } replyTo { databaseId }
+        } } }
       }
       files(first: 100) { pageInfo { hasNextPage endCursor } nodes { path viewerViewedState } }
       commits(last: 100) {

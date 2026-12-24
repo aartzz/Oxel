@@ -36,6 +36,7 @@ pub mod replies;
 pub mod repo_fate;
 pub mod repo_settings;
 pub mod repos;
+pub mod reviews;
 pub mod security;
 pub mod spaces;
 pub mod suggest;
