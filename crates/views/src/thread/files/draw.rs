@@ -22,7 +22,7 @@ impl ThreadPage {
         let line = &state.files[f].diff.rows[row];
         let (background, gutter) = diff_colors(line.kind, p);
         let picked = state.picking.or(match &self.writing {
-            Some(Writing { on: Target::Lines(lines), .. }) => Some(*lines),
+            Some(Writing { on: Target::Lines(lines), .. }) if !lines.whole => Some(*lines),
             _ => None,
         });
         let picked = picked.is_some_and(|l| {
@@ -220,6 +220,11 @@ impl ThreadPage {
                     .tooltip(|window, cx| Tooltip::new("Show the whole file").build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.show_whole_file(f, cx)))
             }))
+            .child(
+                icon_button("comment-file", Octicon::Comment, "Comment on this file", p)
+                    .tooltip(|window, cx| Tooltip::new("Comment on this file").build(window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| this.comment_on_file(f, window, cx))),
+            )
             .children(owners)
             .children(status.map(|s| tag(s, p.fg_muted, p.border_default)))
             .child(div().flex_1())
@@ -443,7 +448,9 @@ impl ThreadPage {
         let p = cx.palette();
         let Some(writing) = &self.writing else { return div().into_any_element() };
         let empty = writing.editor.read(cx).value(cx).trim().is_empty();
-        let at_head = self.is_at_head();
+        // GitHub takes no comments on whole files in a review.
+        let whole = matches!(writing.on, Target::Lines(lines) if lines.whole);
+        let at_head = self.is_at_head() && !whole;
         let started = self.files.as_ref().is_some_and(|s| !s.drafts.is_empty());
         let buttons = hstack(8.)
             .justify_end()
@@ -454,7 +461,8 @@ impl ThreadPage {
             )
             .child(
                 Button::new("comment-now")
-                    .label("Comment now")
+                    .label(if whole { "Comment" } else { "Comment now" })
+                    .when(whole, |b| b.primary())
                     .disabled(empty)
                     .on_click(cx.listener(|this, _, window, cx| this.finish_line_comment(true, window, cx))),
             )

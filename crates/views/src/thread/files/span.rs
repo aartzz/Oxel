@@ -111,19 +111,24 @@ impl Span {
 impl ThreadPage {
     /// The commit that a comment on the shown lines is about.
     pub(in crate::thread) fn shown_commit(&self) -> String {
-        let head = self.model.sha();
+        let head = self.shown_head();
         self.files.as_ref().map_or(head, |s| s.span.end(head)).to_string()
     }
 
-    /// Whether what shows ends with the newest commit. Only then can a comment wait for a review.
+    /// Whether what shows ends with the newest commit that was loaded. Only then can a comment wait for a review.
     pub(super) fn is_at_head(&self) -> bool {
-        self.shown_commit() == self.model.sha()
+        self.shown_commit() == self.shown_head()
     }
 
     pub(super) fn show_span(&mut self, span: Span, cx: &mut Context<Self>) {
         let Some(state) = self.files.as_mut().filter(|s| s.span != span) else { return };
         state.span = span;
         state.loaded = false;
+        // Loading anew anyway, so with what was pushed.
+        (state.news, state.refreshing) = (false, true);
+        if let Some(pull) = &self.model.pull {
+            state.ends = Some((pull.head.sha.clone(), pull.base.name.clone()));
+        }
         state.list.scroll_to(ListOffset::default());
         let want = state.span.want(&self.subject);
         // One commit never changes, and a range between two commits doesn't either.

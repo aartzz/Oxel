@@ -4,6 +4,7 @@
 //! Set `DEMO_SCOPES` (comma- or space-separated scopes, e.g. `repo,notifications`) to test
 //! missing-scope responses; if `DEMO_SCOPES` is set and lacks `project`, project GraphQL
 //! requests answer with GitHub's `INSUFFICIENT_SCOPES` error.
+//! `POST /demo/push/OWNER/REPO/NUMBER` is a force push to a pull request.
 //! `DEMO_COPILOT` is `none`, `personal` (only `gh` starts tasks) or `business` (the default).
 
 use std::io::{self, Write};

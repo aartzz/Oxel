@@ -240,6 +240,12 @@ pub enum Edit {
         to: u64,
         body: String,
     },
+    /// A comment on a file as a whole. GitHub takes none of these in a review.
+    FileComment {
+        path: String,
+        commit: String,
+        body: String,
+    },
     Review {
         verdict: Verdict,
         body: String,
@@ -678,6 +684,11 @@ impl Edit {
             Self::Reply { to, body } => {
                 rest(Method::POST, &format!("{pull}/comments/{to}/replies"), json!({ "body": body }))
             }
+            Self::FileComment { path, commit, body } => rest(
+                Method::POST,
+                &format!("{pull}/comments"),
+                json!({ "body": body, "commit_id": commit, "path": path, "subject_type": "file" }),
+            ),
             Self::Review { verdict, body, commit, comments } => rest(
                 Method::POST,
                 &format!("{pull}/reviews"),
@@ -849,7 +860,7 @@ impl Edit {
             Self::Suggest(_) => {
                 vec![extra, pull, lines, timeline, wants::commits(repo, number), wants::files(repo, number)]
             }
-            Self::Review { .. } => vec![lines, extra, pull, timeline],
+            Self::Review { .. } | Self::FileComment { .. } => vec![lines, extra, pull, timeline],
             Self::Resolve { .. } | Self::Viewed { .. } => vec![extra],
             Self::State { .. }
             | Self::Title { .. }
@@ -1150,7 +1161,7 @@ impl Action {
             Self::Edit { edit: Edit::Comment { body } | Edit::ChangeComment { body, .. }, .. }
             | Self::CreateIssue { body, .. }
             | Self::CreatePull { body, .. } => body,
-            Self::Edit { edit: Edit::Reply { body, .. }, .. } => body,
+            Self::Edit { edit: Edit::Reply { body, .. } | Edit::FileComment { body, .. }, .. } => body,
             Self::Discussion { change, .. } => change.text().unwrap_or_default(),
             Self::Edit { edit: Edit::Review { body, comments, .. }, .. } => {
                 let all = std::iter::once(body).chain(comments.iter().map(|c| &c.body));
@@ -1203,6 +1214,7 @@ impl Action {
                 edit: Edit::Comment { .. }
                     | Edit::Reply { .. }
                     | Edit::Review { .. }
+                    | Edit::FileComment { .. }
                     | Edit::Suggest(_)
                     | Edit::AskCopilot { .. },
                 ..

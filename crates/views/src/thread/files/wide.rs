@@ -144,7 +144,9 @@ impl ThreadPage {
                     }
                 };
                 state.picking = None;
-                if let Some(Writing { on: Target::Lines(lines), .. }) = &mut this.writing {
+                if let Some(Writing { on: Target::Lines(lines), .. }) = &mut this.writing
+                    && !lines.whole
+                {
                     follow(lines);
                 }
                 this.arrange_files(cx);

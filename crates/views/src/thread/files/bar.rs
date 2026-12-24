@@ -47,7 +47,7 @@ impl ThreadPage {
                     .small()
                     .ghost()
                     .label("Whitespace changes hidden")
-                    .disabled(self.is_on_lines())
+                    .disabled(self.is_on_lines() || state.news)
                     .tooltip("Show them again")
                     .on_click(cx.listener(|this, _, _, cx| this.set_quiet(false, cx)))
             }))
@@ -113,7 +113,7 @@ impl ThreadPage {
 
     fn look_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let state = self.files.as_ref().expect("drawing files");
-        let (split, quiet, busy) = (state.split, state.quiet, self.is_on_lines());
+        let (split, quiet, busy) = (state.split, state.quiet, self.is_on_lines() || state.news);
         let notes = state.show_notes;
         let view = cx.entity().downgrade();
         Button::new("diff-settings").small().icon(Octicon::Gear).tooltip("Diff settings").dropdown_menu(
