@@ -107,6 +107,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     inbox::bind_keys(cx);
     thread::bind_keys(cx);
     search::bind_keys(cx);
+    many::bind_keys(cx);
     code::bind_keys(cx);
     actions::bind_keys(cx);
     agents::bind_keys(cx);

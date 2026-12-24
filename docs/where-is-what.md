@@ -151,6 +151,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Files changed, reviews | `changes.rs`, `graph.rs` | `wants.rs`, `reviews.rs`, `suggest.rs` | `thread/files.rs`, `thread/files/`, `thread/pending.rs` | `changes.rs`, `rich_changes.rs`, `reviews.rs` | `reviews.rs`, `finished_reviews.rs` |
 | Relations of issues | `issue_fields.rs`, `issue_suggestions.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` | `thread/links.rs`, `thread/fate.rs`, `thread/branch.rs` | `issue_links.rs`, `issue_suggestions.rs`, `task_issue.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` |
 | Repository labels and milestones | `labels.rs`, `models.rs` | `labels.rs`, `editing.rs` | `labels.rs`, `labels/`, `milestones.rs`, `milestones/`, `picker.rs` | `labels.rs` | `labels.rs` |
+| Change several issues or pull requests | | `bulk.rs`, `action.rs` | `many/` | `many.rs`, `lists.rs` | `views/many/checks.rs` |
 | Lists and search | `lists.rs` | `lists.rs`, `wants.rs` | `repo_list/`, `search.rs`, `terms.rs` | `lists.rs` | `lists.rs` |
 | New issue, new pull request | `editing.rs` | `editing.rs`, `action.rs` | `create.rs` | `mod.rs` | `editing.rs` |
 | Code, commits, branches | `code.rs` | `code.rs`, `branches.rs`, `about.rs`, `commit_talk.rs` | `code/` | `code.rs`, `code_pages.rs` | `code_pages.rs`, `commit_talk.rs` |
@@ -214,6 +215,7 @@ Shared by all pages:
 | `sign_in.rs` | The sign-in, and `SignInAgain` for a missing permission |
 | `content.rs`, `document.rs`, `embed.rs` | GitHub's HTML, a Markdown file as a page, formulas and diagrams |
 | `patch.rs` | The read-only list of diffs for commits and comparisons |
+| `many/` | `mod.rs` connects both lists, `choice.rs` keeps the selection, `header.rs` draws actions and pickers, `plan.rs` decides what to send, `question.rs` asks for confirmation, `progress.rs` shows results, `checks.rs` tests the window |
 | `picker.rs` | The popover with a filter, for labels, people, branches |
 | `editor.rs`, `editor/` | The Markdown field with its toolbar, completions, files, preview and slash commands |
 | `terms.rs`, `query.rs` | GitHub's search text, and the inbox's |
@@ -356,6 +358,9 @@ Unsent text. A new kind that should show on the Drafts page has to be added to `
 | `file-draft:<account>:<repo>:<branch>:<path>`, `review:<account>:<repo>#<number>`, `agent-draft:<account>` and others | Kept, but not on the Drafts page |
 
 ## Shortcuts
+
+In issue and pull request lists, `x` toggles the row reached with `j` or `k`. Shift-X or Shift-click extends the last
+choice over a range. Cmd-A toggles all loaded rows. Enter confirms a change. Escape cancels it or clears the selection.
 
 Those of the app are in `crates/app/src/keys.rs`. Each page binds its own in `bind_keys`, called from `bind_keys` in `crates/views/src/lib.rs`, and
 only while its key context is on screen: `InboxList`, `Thread`, `Search`, `Code`, `Actions`, `Project`, `Local` and so on. Users add and remove shortcuts in

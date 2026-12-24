@@ -15,6 +15,7 @@ use crate::{
     Page, Route, SettingsChanged, avatar,
     bits::{grouped, heading, hstack, label_chip, page_column, row_height, vstack},
     hub,
+    many::{Finished, Many, plan::Target},
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     route::single_repo,
 };
@@ -209,8 +210,9 @@ pub struct SearchView {
     exhausted: bool,
     /// Keys of the pages currently requested, for filtering `Change::Page`.
     keys: Vec<String>,
+    pub(crate) many: Entity<Many>,
     selected: Option<usize>,
-    scroll: UniformListScrollHandle,
+    scroll: ListState,
     repo_picker: Option<Entity<Picker>>,
     focus: FocusHandle,
 }
@@ -229,6 +231,19 @@ impl SearchView {
         })
         .detach();
 
+        let focus = cx.focus_handle();
+        let many = cx.new(|cx| Many::new(account, focus.clone(), true, cx));
+        cx.observe(&many, |this, _, cx| {
+            this.scroll.remeasure();
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&many, |this, _, _: &Finished, cx| {
+            for page in 1..=this.pages {
+                this.ask_page(page, 0, cx);
+            }
+        })
+        .detach();
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
@@ -238,7 +253,11 @@ impl SearchView {
             _ => {}
         })
         .detach();
-        cx.subscribe(&hub, |_, _, _: &SettingsChanged, cx| cx.notify()).detach();
+        cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| {
+            this.scroll.remeasure();
+            cx.notify();
+        })
+        .detach();
 
         let mut this = Self {
             account,
@@ -253,9 +272,10 @@ impl SearchView {
             exhausted: false,
             keys: Vec::new(),
             selected: None,
-            scroll: UniformListScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(400.)),
             repo_picker: None,
-            focus: cx.focus_handle(),
+            focus,
+            many,
         };
         this.reset_keys();
         this.reload(cx);
@@ -304,6 +324,23 @@ impl SearchView {
                 }
             }
         }
+        let rows = items
+            .iter()
+            .map(|item| Target {
+                repo: repo_of(&item.repository_url).into(),
+                number: item.number,
+                pull: self.pulls || item.pull_request.is_some(),
+                open: item.state == "open",
+                merged: item.pull_request.as_ref().is_some_and(|pr| pr.merged_at.is_some()),
+                labels: item.labels.iter().map(|l| l.name.clone()).collect(),
+                assignees: item.assignees.iter().map(|a| a.login.clone()).collect(),
+                milestone: item.milestone.as_ref().map(|m| m.number),
+            })
+            .collect();
+        self.many.update(cx, |m, _| m.set_rows(rows));
+        let same = self.items.iter().zip(&items).take_while(|(a, b)| a.id == b.id).count();
+        self.scroll.splice(same..self.items.len(), items.len() - same);
+        self.scroll.remeasure();
         self.items = items;
         self.total_count = total_count;
         self.loaded_pages = loaded_pages;
@@ -367,9 +404,10 @@ impl SearchView {
         self.pages = 1;
         self.loaded_pages = 0;
         self.exhausted = false;
+        self.many.update(cx, |m, _| m.clear());
         self.selected = None;
         self.reset_keys();
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.scroll.reset(0);
         self.reload(cx);
         self.ask_page(1, FRESH, cx);
     }
@@ -395,7 +433,8 @@ impl SearchView {
         let next_page = self.pages + 1;
         self.pages = next_page;
         self.ask_page(next_page, FRESH, cx);
-        self.reload(cx);
+        let view = cx.entity();
+        cx.defer(move |cx| view.update(cx, |this, cx| this.reload(cx)));
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -408,7 +447,7 @@ impl SearchView {
         };
         self.selected = Some(next);
         self.preload(next, cx);
-        self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+        self.scroll.scroll_to_reveal_item(next);
         cx.notify();
     }
 
@@ -621,11 +660,11 @@ impl SearchView {
         hstack(8.)
             .flex_none()
             .h(px(HEAD_HEIGHT))
-            .pl(px(8.))
-            .pr(px(16.))
+            .px(px(16.))
             .bg(color(p.bg_muted))
             .border_b_1()
             .border_color(color(p.border_default))
+            .child(Many::checkbox(&self.many, None, "", true, cx))
             .child(state_btn("state-open", open_icon, "Open", open_active, "open"))
             .child(state_btn("state-closed", Octicon::Check, "Closed", closed_active, "closed"))
             .child(div().flex_1())
@@ -659,7 +698,8 @@ impl SearchView {
             .aria_selected(selected)
             .relative()
             .w_full()
-            .h(row_height(ROW_HEIGHT, 46., cx))
+            .min_h(row_height(ROW_HEIGHT, 46., cx))
+            .py(px(4.))
             .px(px(16.))
             .flex()
             .items_center()
@@ -667,6 +707,9 @@ impl SearchView {
             .when(index + 1 < self.items.len(), |d| d.border_b_1())
             .border_color(color(p.border_muted))
             .bg(color(if selected { p.control_transparent_bg_selected } else { p.bg_default }))
+            .group("many-row")
+            .when(self.many.read(cx).chosen(index), |d| d.bg(color(p.bg_accent_muted)))
+            .when(self.many.read(cx).faded(index, query_state(&self.query)), |d| d.opacity(0.5))
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .when(selected, |d| {
                 d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(color(p.border_accent_emphasis)))
@@ -676,6 +719,7 @@ impl SearchView {
                 this.focus.clone().focus(window, cx);
                 this.open_item(index, e.modifiers().platform, cx);
             }))
+            .child(Many::checkbox(&self.many, Some(index), &issue.title, selected, cx))
             .child(div().flex_none().child(octicon(glyph, tint)))
             .child(
                 vstack(if cx.look().compact { 0. } else { 2. })
@@ -703,6 +747,7 @@ impl SearchView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(issue.title.clone()),
                             )
+                            .children(self.many.read(cx).clock(index, cx))
                             .children(shown_labels)
                             .when(extra_labels > 0, |d| {
                                 d.child(
@@ -714,6 +759,7 @@ impl SearchView {
                                 )
                             }),
                     )
+                    .children(self.many.read(cx).refusal(index, cx))
                     .child(
                         div()
                             .text_size(px(12.))
@@ -777,17 +823,13 @@ impl SearchView {
                 .into_any_element();
         }
 
-        let count = self.items.len();
-        let now = time::now();
-        let rows = uniform_list(
-            "search-results",
-            count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                this.maybe_load_more(range.end, cx);
-                range.map(|i| this.row(i, now, cx)).collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll)
+        let (now, view) = (time::now(), cx.entity());
+        let rows = list(self.scroll.clone(), move |i, _, cx| {
+            view.update(cx, |this, cx| {
+                this.maybe_load_more(i + 1, cx);
+                this.row(i, now, cx)
+            })
+        })
         .size_full();
 
         div()
@@ -835,9 +877,7 @@ impl Render for SearchView {
         // The box ends where the list does.
         let rows = row_height(ROW_HEIGHT, 46., cx) * self.items.len() as f32;
         let tallest = px(HEAD_HEIGHT + 2.) + if self.items.is_empty() { px(240.) } else { rows };
-        div()
-            .id("search")
-            .key_context("Search")
+        Many::keys(&self.many, div().id("search"), self.selected, cx)
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -871,18 +911,25 @@ impl Render for SearchView {
                     .gap(px(16.))
                     .child(self.presets_bar(cx))
                     .child(self.search_bar(cx))
+                    .children(self.many.read(cx).bar(cx))
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
-                            .max_h(tallest)
+                            .when(!self.many.read(cx).asking() && !self.many.read(cx).has_refused(), |d| {
+                                d.max_h(tallest)
+                            })
                             .flex()
                             .flex_col()
                             .rounded(px(6.))
                             .border_1()
                             .border_color(color(p.border_default))
                             .overflow_hidden()
-                            .child(self.box_header(cx))
+                            .child(if self.many.read(cx).any() {
+                                self.many.clone().into_any_element()
+                            } else {
+                                self.box_header(cx).into_any_element()
+                            })
                             .child(self.body(cx)),
                     ),
             )

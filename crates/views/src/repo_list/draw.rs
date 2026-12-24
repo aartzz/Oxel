@@ -7,7 +7,7 @@ use ui::{
     Scrollbar, Spinner, Tooltip, color, menu_item, octicon, time,
 };
 
-use super::{RepoList, View, filters::Filter, views};
+use super::{Many, RepoList, View, filters::Filter, views};
 use crate::{
     Route, avatar,
     bits::{
@@ -606,6 +606,7 @@ impl RepoList {
             .border_1()
             .border_color(color(p.border_default))
             .rounded_t(px(6.))
+            .child(div().mx(px(8.)).child(Many::checkbox(&self.many, None, "", true, cx)))
             .child(states)
             .child(div().flex_1())
             .when(!self.embedded, |d| d.children(menus))
@@ -840,9 +841,11 @@ impl RepoList {
                             .items_center()
                             .gap_x(px(4.))
                             .child(title)
+                            .children(self.many.read(cx).clock(index, cx))
                             .children(self.draft_tag(item, cx.palette()))
                             .children(labels),
                     )
+                    .children(self.many.read(cx).refusal(index, cx))
                     .child(self.facts(index, item, now, cx)),
             )
             .child(self.columns(index, item, cx).h(px(24.)))
@@ -863,6 +866,7 @@ impl RepoList {
             .min_w_0()
             .h(px(36.))
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(code_title(&item.title, cx)))
+            .children(self.many.read(cx).clock(index, cx))
             .children(self.draft_tag(item, p))
             .child(
                 div()
@@ -893,7 +897,7 @@ impl RepoList {
         let selected = self.selected == Some(index);
         let last = index + 1 == self.items.len();
         let (icon, tint) = state_icon(item, self.is_pull(item.number), p);
-        let compact = self.is_compact(cx);
+        let compact = self.is_compact(cx) && self.many.read(cx).refusal(index, cx).is_none();
         let content = if compact { self.one_line(index, item, cx) } else { self.roomy(index, item, now, cx) };
         let row = div()
             .id(("item", index))
@@ -910,12 +914,22 @@ impl RepoList {
                 let bar = div().absolute().left_0().top_0().bottom_0().w(px(2.));
                 d.bg(color(p.control_transparent_bg_selected)).child(bar.bg(color(p.border_accent_emphasis)))
             })
+            .group("many-row")
+            .when(self.many.read(cx).chosen(index), |d| d.bg(color(p.bg_accent_muted)))
+            .when(self.many.read(cx).faded(index, terms::state(&self.query)), |d| d.opacity(0.5))
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .cursor_pointer()
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.focus.clone().focus(window, cx);
                 this.open_item(index, PullTab::Conversation, e.modifiers().platform, cx);
             }))
+            .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(Many::checkbox(
+                &self.many,
+                Some(index),
+                &item.title,
+                selected,
+                cx,
+            )))
             .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(octicon(icon, tint)))
             .child(content);
         // Room for the frame, which is drawn over the rows.
@@ -1014,8 +1028,12 @@ impl Render for RepoList {
         // Something may have changed while another page was in front.
         let away = self.seen.elapsed() > std::time::Duration::from_secs(70);
         self.seen = std::time::Instant::now();
-        if std::mem::take(&mut self.stale) || away {
-            cx.defer_in(window, |this, _, cx| this.load(Some(5), cx));
+        if (std::mem::take(&mut self.stale) || away) && !self.many.read(cx).busy() {
+            cx.defer_in(window, |this, _, cx| {
+                if !this.many.read(cx).busy() {
+                    this.load(Some(5), cx)
+                }
+            });
         }
         if self.drafts.1.is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(1)) {
             let found = crate::drafts_page::numbers(&hub(cx).read(cx).store, self.account, &self.repo);
@@ -1045,12 +1063,15 @@ impl Render for RepoList {
                     .when(!self.embedded, |d| d.child(self.heading_row(window, cx)))
                     .children(pinned)
                     .when(!self.embedded, |d| d.child(self.search_bar(window, cx)))
-                    .child(self.box_head(room, cx)),
+                    .children(self.many.read(cx).bar(cx))
+                    .child(if self.many.read(cx).any() {
+                        self.many.clone().into_any_element()
+                    } else {
+                        self.box_head(room, cx).into_any_element()
+                    }),
             )
             .child(self.body(window, cx));
-        div()
-            .id("repo-list")
-            .key_context("Search")
+        Many::keys(&self.many, div().id("repo-list"), self.selected, cx)
             .track_focus(&self.focus)
             .size_full()
             .flex()

@@ -20,6 +20,7 @@ use ui::{ActiveLook, InputEvent, InputState, Octicon};
 
 use crate::{
     Page, Route, SettingsChanged, hub,
+    many::{Finished, Many, plan::Target},
     picker::Picker,
     route::{OPEN, PullTab, single_repo},
     terms,
@@ -85,6 +86,7 @@ pub struct RepoList {
     /// The saved answers this page is drawn from.
     keys: HashSet<String>,
     first_key: String,
+    many: Entity<Many>,
     selected: Option<usize>,
     /// One line per row. `None` follows the app's density.
     compact: Option<bool>,
@@ -147,13 +149,29 @@ impl RepoList {
             _ => {}
         })
         .detach();
+        let focus = cx.focus_handle();
+        let many = cx.new(|cx| Many::new(account, focus.clone(), false, cx));
+        cx.observe(&many, |this, _, cx| {
+            this.list.remeasure();
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&many, |this, _, _: &Finished, cx| {
+            this.stale = false;
+            this.load(Some(0), cx);
+        })
+        .detach();
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
                 this.load(None, cx);
                 this.refresh_picker(cx);
             }
-            Change::Outbox(account) if *account == this.account => this.stale = true,
+            Change::Outbox(account) if *account == this.account => {
+                if !this.many.read(cx).busy() {
+                    this.stale = true;
+                }
+            }
             Change::Image(_) => cx.notify(),
             _ => {}
         })
@@ -163,7 +181,15 @@ impl RepoList {
             cx.notify();
         })
         .detach();
-        crate::pace::keep_looking(|_, _| crate::pace::Pace::Quiet, |this, cx| this.load(Some(FRESH), cx), cx);
+        crate::pace::keep_looking(
+            |_, _| crate::pace::Pace::Quiet,
+            |this, cx| {
+                if !this.many.read(cx).busy() {
+                    this.load(Some(FRESH), cx)
+                }
+            },
+            cx,
+        );
         let store = hub.read(cx).store.clone();
         let mut this = Self {
             account,
@@ -190,7 +216,8 @@ impl RepoList {
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             picker: None,
             just_closed: None,
-            focus: cx.focus_handle(),
+            focus,
+            many,
             seen: Instant::now(),
             stale: false,
             drafts: Default::default(),
@@ -243,6 +270,7 @@ impl RepoList {
         self.input.update(cx, |input, cx| input.set_value(shown, window, cx));
         self.pages = 1;
         self.keys.clear();
+        self.many.update(cx, |m, _| m.clear());
         self.selected = None;
         self.list.reset(0);
         self.items.clear();
@@ -340,6 +368,20 @@ impl RepoList {
         let same = self.items.iter().zip(&items).take_while(|(a, b)| a.number == b.number).count();
         self.list.splice(same..self.items.len(), items.len() - same);
         self.list.remeasure();
+        let rows = items
+            .iter()
+            .map(|item| Target {
+                repo: self.repo.clone(),
+                number: item.number,
+                pull: self.is_pull(item.number),
+                open: item.is_open(),
+                merged: item.state == "MERGED",
+                labels: item.labels.iter().map(|l| l.name.clone()).collect(),
+                assignees: item.assignees.iter().map(|a| a.login.clone()).collect(),
+                milestone: item.milestone.as_ref().map(|m| m.number),
+            })
+            .collect();
+        self.many.update(cx, |m, _| m.set_rows(rows));
         self.items = items;
         self.selected = self.selected.filter(|at| *at < self.items.len());
         cx.notify();

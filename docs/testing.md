@@ -28,6 +28,7 @@ OXEL_HOME=/tmp/oxel-demo OXEL_GITHUB=http://127.0.0.1:4810 OXEL_FAKE_TOKENS=1:de
 ```
 
 - `demo-1` is account 1, `mona-dev`. `demo-2` is account 2, `sam-work`. For both: `OXEL_FAKE_TOKENS=1:demo-1,2:demo-2`.
+- To try a change to several rows, select issues in `acme/rocket` including #370. Only #370 refuses the change.
 - Most of the content is in `acme/rocket`. Pull request 43 is there to test diffs, 45 to test files that are more than text.
 - **To see a refusal,** write `fail422` in a comment or another text field called `body`. **To see something slow,** write `slow`: the answer
   takes five seconds.

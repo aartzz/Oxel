@@ -19,6 +19,7 @@ mod issue_links;
 mod issue_suggestions;
 mod labels;
 mod lists;
+mod many;
 mod packages;
 mod profile;
 mod projects;
@@ -242,6 +243,9 @@ fn handle_request(
 
     if let Some(refusal) = walled::refuse(rec, &segs, query) {
         return Some(refusal);
+    }
+    if let Some(answer) = many::handle(&mut st, &rec.method, &segs, &rec.body) {
+        return Some(answer);
     }
     if let Some(answer) = labels::handle(&mut st, rec, &segs, query) {
         return Some(answer);
@@ -774,6 +778,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     }
     if query.contains("updateSubscription") {
         let id = var_str(&vars, "subscribableId").unwrap_or_default();
+        if let Some(number) = id.strip_prefix("list-").and_then(|n| n.parse().ok()) {
+            return many::subscribe(st, number, &vars);
+        }
         let state = var_str(&vars, "state").unwrap_or_else(|| "SUBSCRIBED".into());
         for d in st.issues.values_mut() {
             if let Some(ex) = &mut d.extra
