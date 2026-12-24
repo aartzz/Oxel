@@ -5,11 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use github::{gists::Gist, models::Issue};
+use github::{discussions::Discussion, gists::Gist, models::Issue};
 use gpui_kit::{prelude::*, *};
 use serde_json::Value;
 use store::{Account, Change, Store};
-use sync::{gists as gist_wants, wants};
+use sync::{discussions as discussion_wants, gists as gist_wants, wants};
 use ui::{ActiveLook, Button, ButtonVariants, Octicon, Scrollbar, color, octicon};
 
 use crate::{
@@ -34,7 +34,16 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-const PREFIXES: [&str; 5] = ["draft:", "new-issue:", "new-pull:", "gist-draft:", "gist-comment:"];
+const PREFIXES: [&str; 8] = [
+    "draft:",
+    "new-issue:",
+    "new-pull:",
+    "gist-draft:",
+    "gist-comment:",
+    "discussion-comment:",
+    "new-discussion:",
+    "commit-comment:",
+];
 const ROW_HEIGHT: f32 = 64.;
 const COMPACT_ROW: f32 = 54.;
 /// Cut very long drafts before shaping them as a single line.
@@ -50,6 +59,9 @@ pub(crate) enum Kind {
     NewPull { head: String },
     Gist { id: String },
     GistComment { id: String },
+    DiscussionComment,
+    NewDiscussion { category: String },
+    CommitComment { sha: String },
 }
 
 impl Kind {
@@ -63,18 +75,22 @@ impl Kind {
             Self::NewPull { .. } => "New pull request",
             Self::Gist { .. } => "Gist",
             Self::GistComment { .. } => "Comment on a gist",
+            Self::DiscussionComment => "Comment on a discussion",
+            Self::NewDiscussion { .. } => "New discussion",
+            Self::CommitComment { .. } => "Comment on a commit",
         }
     }
 
     fn icon(&self) -> Octicon {
         match self {
             Self::Comment | Self::GistComment { .. } => Octicon::Comment,
-            Self::Reply => Octicon::CommentDiscussion,
+            Self::Reply | Self::DiscussionComment | Self::NewDiscussion { .. } => Octicon::CommentDiscussion,
             Self::Edit => Octicon::Pencil,
             Self::CodeComment => Octicon::Code,
             Self::NewIssue => Octicon::IssueOpened,
             Self::NewPull { .. } => Octicon::GitPullRequest,
             Self::Gist { .. } => Octicon::CodeSquare,
+            Self::CommitComment { .. } => Octicon::GitCommit,
         }
     }
 }
@@ -92,7 +108,10 @@ pub(crate) struct Written {
 
 impl Written {
     fn place(&self) -> String {
-        if let Some(number) = self.number {
+        if let Kind::CommitComment { sha } = &self.kind {
+            let short: String = sha.chars().take(7).collect();
+            format!("{}@{short}", self.repo)
+        } else if let Some(number) = self.number {
             format!("{}#{number}", self.repo)
         } else if !self.repo.is_empty() {
             self.repo.clone()
@@ -238,6 +257,58 @@ fn read(key: &str, json: &str) -> Option<Written> {
             text,
         });
     }
+    if let Some(rest) = key.strip_prefix("discussion-comment:") {
+        let (account, rest) = rest.split_once(':')?;
+        let account: u64 = account.parse().ok()?;
+        let (repo, tail) = rest.split_once('#')?;
+        if !is_repo(repo) {
+            return None;
+        }
+        let number: u64 = tail.parse().ok()?;
+        let text = non_blank(value.as_str()?)?;
+        return Some(Written {
+            key: key.into(),
+            account,
+            kind: Kind::DiscussionComment,
+            repo: repo.into(),
+            number: Some(number),
+            text,
+        });
+    }
+    if let Some(rest) = key.strip_prefix("new-discussion:") {
+        let (account, rest) = rest.split_once(':')?;
+        let account: u64 = account.parse().ok()?;
+        let (repo, category) = rest.split_once(':')?;
+        if !is_repo(repo) || category.is_empty() {
+            return None;
+        }
+        let text = title_and_body(&value)?;
+        return Some(Written {
+            key: key.into(),
+            account,
+            kind: Kind::NewDiscussion { category: category.into() },
+            repo: repo.into(),
+            number: None,
+            text,
+        });
+    }
+    if let Some(rest) = key.strip_prefix("commit-comment:") {
+        let (account, rest) = rest.split_once(':')?;
+        let account: u64 = account.parse().ok()?;
+        let (repo, sha) = rest.split_once('@')?;
+        if !is_repo(repo) || sha.is_empty() {
+            return None;
+        }
+        let text = non_blank(value.as_str()?)?;
+        return Some(Written {
+            key: key.into(),
+            account,
+            kind: Kind::CommitComment { sha: sha.into() },
+            repo: repo.into(),
+            number: None,
+            text,
+        });
+    }
     None
 }
 
@@ -311,13 +382,25 @@ impl DraftsPage {
         let mut threads = HashMap::new();
         let mut gist_owners = HashMap::new();
         for item in &items {
-            if let Some(number) = item.number {
-                let key = wants::issue(&item.repo, number).key();
-                if let Ok(Some(issue)) = hub.store.page_as::<Issue>(item.account, &key) {
-                    threads.insert(item.key.clone(), (issue.title.clone(), issue.is_pull_request()));
-                }
-            }
             match &item.kind {
+                Kind::Comment | Kind::Reply | Kind::Edit | Kind::CodeComment => {
+                    if let Some(number) = item.number {
+                        let key = wants::issue(&item.repo, number).key();
+                        if let Ok(Some(issue)) = hub.store.page_as::<Issue>(item.account, &key) {
+                            threads.insert(item.key.clone(), (issue.title.clone(), issue.is_pull_request()));
+                        }
+                    }
+                }
+                Kind::DiscussionComment => {
+                    if let Some(number) = item.number {
+                        let key = discussion_wants::discussion(&item.repo, number).key();
+                        if let Ok(Some(answer)) = hub.store.page_as::<Value>(item.account, &key)
+                            && let Some(discussion) = Discussion::read(&answer)
+                        {
+                            threads.insert(item.key.clone(), (discussion.title, false));
+                        }
+                    }
+                }
                 Kind::Gist { id } | Kind::GistComment { id } if !id.is_empty() => {
                     let key = gist_wants::gist(id, None).key();
                     if let Ok(Some(gist)) = hub.store.page_as::<Gist>(item.account, &key)
@@ -326,7 +409,12 @@ impl DraftsPage {
                         gist_owners.insert(item.key.clone(), owner.login);
                     }
                 }
-                _ => {}
+                Kind::NewIssue
+                | Kind::NewPull { .. }
+                | Kind::NewDiscussion { .. }
+                | Kind::CommitComment { .. }
+                | Kind::Gist { .. }
+                | Kind::GistComment { .. } => {}
             }
         }
         let changed = items != self.items;
@@ -383,6 +471,13 @@ impl DraftsPage {
                 let owner = self.gist_owners.get(&item.key).cloned().unwrap_or_default();
                 Route::Gist { owner, id: id.clone(), sha: None }
             }
+            Kind::DiscussionComment => {
+                Route::Discussion { repo: item.repo.clone(), number: item.number.unwrap_or_default() }
+            }
+            Kind::NewDiscussion { category } => {
+                Route::NewDiscussion { repo: item.repo.clone(), category: category.clone() }
+            }
+            Kind::CommitComment { sha } => Route::Commit { repo: item.repo.clone(), sha: sha.clone() },
         }
     }
 
@@ -662,6 +757,28 @@ mod tests {
         assert_eq!(gist_comment.kind, Kind::GistComment { id: "abc123".into() });
         assert_eq!(gist_comment.kind.label(), "Comment on a gist");
         assert_eq!(gist_comment.text, "nice snippet");
+
+        let discussion = read("discussion-comment:1:acme/oxel#42", "\"good point\"").unwrap();
+        assert_eq!(discussion.kind, Kind::DiscussionComment);
+        assert_eq!(discussion.kind.label(), "Comment on a discussion");
+        assert_eq!(discussion.number, Some(42));
+        assert_eq!(discussion.place(), "acme/oxel#42");
+        assert_eq!(discussion.text, "good point");
+
+        let new_discussion =
+            read("new-discussion:2:acme/oxel:q-a", r#"{"title":"How does sync work?","body":"Curious"}"#).unwrap();
+        assert_eq!(new_discussion.kind, Kind::NewDiscussion { category: "q-a".into() });
+        assert_eq!(new_discussion.kind.label(), "New discussion");
+        assert_eq!(new_discussion.number, None);
+        assert_eq!(new_discussion.place(), "acme/oxel");
+        assert_eq!(new_discussion.text, "How does sync work?\nCurious");
+
+        let commit = read("commit-comment:1:acme/oxel@abcdef1234567890", "\"check this line\"").unwrap();
+        assert_eq!(commit.kind, Kind::CommitComment { sha: "abcdef1234567890".into() });
+        assert_eq!(commit.kind.label(), "Comment on a commit");
+        assert_eq!(commit.number, None);
+        assert_eq!(commit.place(), "acme/oxel@abcdef1");
+        assert_eq!(commit.text, "check this line");
     }
 
     #[test]
@@ -680,6 +797,16 @@ mod tests {
             ("gist-draft:1:", r#"{"description":"","files":[{"name":"","text":""}]}"#),
             ("gist-comment:1:", "\"hi\""),
             ("gist-comment:1:abc", "\"  \""),
+            ("discussion-comment:1:acme/oxel#42", "\"  \""),
+            ("discussion-comment:1:acme/oxel#42", "null"),
+            ("discussion-comment:1:acme/oxel#42:extra", "\"hi\""),
+            ("discussion-comment:1:norepo#42", "\"hi\""),
+            ("new-discussion:1:acme/oxel:q-a", r#"{"title":"","body":"  "}"#),
+            ("new-discussion:1:acme/oxel:", r#"{"title":"Hi","body":""}"#),
+            ("new-discussion:1:norepo:q-a", r#"{"title":"Hi","body":""}"#),
+            ("commit-comment:1:acme/oxel@abcdef1234", "\"  \""),
+            ("commit-comment:1:acme/oxel@", "\"hi\""),
+            ("commit-comment:1:norepo@abcdef1234", "\"hi\""),
             ("tabs", r#"{"places":[]}"#),
             ("draft:1:acme/oxel#12", "not valid json"),
         ] {
@@ -696,12 +823,24 @@ mod tests {
         store.set_setting("draft:2:acme/oxel#6", &"signed out").unwrap();
         store.set_setting("new-issue:1:acme/oxel", &serde_json::json!({"title": "Bug", "body": ""})).unwrap();
         store.set_setting("gist-draft:1:", &None::<serde_json::Value>).unwrap();
+        store.set_setting("discussion-comment:1:acme/oxel#7", &"note").unwrap();
+        store.set_setting("new-discussion:1:acme/oxel:q-a", &serde_json::json!({"title": "Ask", "body": ""})).unwrap();
+        store.set_setting("commit-comment:1:acme/oxel@abcdef1234", &"nit").unwrap();
         store.set_setting("other-setting", &"ignored").unwrap();
 
         let accounts = store.accounts().unwrap();
         let found = all(&store, &accounts);
         let keys: Vec<&str> = found.iter().map(|w| w.key.as_str()).collect();
-        assert_eq!(keys, vec!["draft:1:acme/oxel#5", "new-issue:1:acme/oxel"]);
+        assert_eq!(
+            keys,
+            vec![
+                "draft:1:acme/oxel#5",
+                "new-issue:1:acme/oxel",
+                "discussion-comment:1:acme/oxel#7",
+                "new-discussion:1:acme/oxel:q-a",
+                "commit-comment:1:acme/oxel@abcdef1234",
+            ]
+        );
     }
 
     #[test]
