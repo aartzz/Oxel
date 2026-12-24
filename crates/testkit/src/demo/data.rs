@@ -190,6 +190,7 @@ pub fn build_state() -> DemoState {
         actions: super::actions::build_actions(),
         agents: super::agents::build_agents(),
         gists: super::gists::build_gists(),
+        discussions: super::discussions::build(),
         projects: super::projects::build_projects(),
         my_reactions: [("IC_808".into(), "+1".into()), ("PR_acme_rocket_42".into(), "rocket".into())].into(),
         starred: ["acme/rocket".to_string()].into(),

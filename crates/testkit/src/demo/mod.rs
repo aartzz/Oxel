@@ -8,6 +8,7 @@ mod code;
 mod code_pages;
 mod completions;
 mod data;
+mod discussions;
 mod files;
 mod gists;
 mod lists;
@@ -53,6 +54,7 @@ pub struct DemoState {
     pub(crate) projects: projects::DemoProjects,
     pub(crate) agents: agents::DemoAgents,
     pub(crate) gists: gists::DemoGists,
+    pub(crate) discussions: discussions::DemoDiscussions,
     pub(crate) new_repos: repos::DemoRepos,
     pub(crate) files: files::DemoFiles,
     pub(crate) new_releases: releases::DemoReleases,
@@ -504,6 +506,9 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
     if let Some(answer) = lists::handle_graphql(st, query, &vars) {
+        return Some((200, answer));
+    }
+    if let Some(answer) = discussions::handle_graphql(st, query, &vars) {
         return Some((200, answer));
     }
     if let Some(answer) = completions::handle_graphql(st, query, &vars) {

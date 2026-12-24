@@ -1,0 +1,9 @@
+query DiscussionsSearch($query: String!, $after: String) {
+  search(type: DISCUSSION, first: 25, after: $after, query: $query) {
+    discussionCount pageInfo { hasNextPage endCursor } nodes { ...RowFields }
+  }
+}
+fragment RowFields on Discussion {
+  id number title createdAt updatedAt author { login avatarUrl } isAnswered closed stateReason locked upvoteCount viewerHasUpvoted viewerCanUpvote
+  category { id name slug emojiHTML isAnswerable } labels(first: 10) { nodes { id name color description } } comments { totalCount }
+}
