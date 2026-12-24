@@ -133,11 +133,6 @@ impl Values {
         Self::new(account, repo, place, user.has_variables(), workflows, above)
     }
 
-    pub fn of_environment(account: u64, repo: &str, name: &str) -> Self {
-        let above = (Place::repo(repo, automation::User::Actions), false, "the repository");
-        Self::new(account, repo, Place::environment(repo, name), true, true, Some(above))
-    }
-
     fn new(
         account: u64,
         repo: &str,
