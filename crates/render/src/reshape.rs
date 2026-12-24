@@ -283,6 +283,8 @@ fn trim(section: &str, rows: Vec<Row>) -> Vec<Hunk<'_>> {
 }
 
 #[cfg(test)]
+// One run of lines is a list of one range.
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
