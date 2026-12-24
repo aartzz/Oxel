@@ -147,7 +147,6 @@ pub(super) fn guards(account: u64, repo: &str, cx: &App) -> Div {
                 if *on { set(account, &of, guard, true, cx) } else { ask_off(account, of.clone(), guard, window, cx) }
             });
         hstack(16.)
-            .px(px(16.))
             .py(px(12.))
             .border_t_1()
             .border_color(color(p.border_muted))

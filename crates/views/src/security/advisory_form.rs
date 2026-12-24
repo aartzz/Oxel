@@ -503,8 +503,8 @@ fn make_product_row(
     cx: &mut Context<AdvisoryFormPage>,
 ) -> ProductRow {
     let package = cx.new(|cx| InputState::new(window, cx).placeholder("Package name").default_value(pkg));
-    let range = cx.new(|cx| InputState::new(window, cx).placeholder("Affected (e.g. < 1.2.0)").default_value(range));
-    let patched = cx.new(|cx| InputState::new(window, cx).placeholder("Patched (e.g. 1.2.0)").default_value(patched));
+    let range = cx.new(|cx| InputState::new(window, cx).placeholder("Affected: < 1.2").default_value(range));
+    let patched = cx.new(|cx| InputState::new(window, cx).placeholder("Fixed in: 1.2").default_value(patched));
     ProductRow { ecosystem, package, range, patched }
 }
 
