@@ -26,6 +26,7 @@ pub mod gists;
 mod images;
 mod inbox;
 pub mod insights;
+pub mod issue_links;
 pub mod lists;
 mod live;
 mod pages;

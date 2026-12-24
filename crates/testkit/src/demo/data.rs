@@ -191,6 +191,7 @@ pub fn build_state() -> DemoState {
         issue_types,
         templates,
         sub_issues,
+        issue_links: super::issue_links::IssueLinks::default(),
         code: super::code::build_code(),
         actions: super::actions::build_actions(),
         automation: super::automation::DemoAutomation::default(),

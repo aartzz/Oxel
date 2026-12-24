@@ -225,7 +225,7 @@ pub struct PendingComment {
     pub side: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Oid {
     pub oid: String,
@@ -264,12 +264,116 @@ pub struct ClosingIssue {
     pub repository: RepoName,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RepoName {
     pub name_with_owner: String,
     /// Only where the query asks for it.
     pub is_private: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IssueExtraAnswer {
+    pub repository: Option<IssueExtraRepo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IssueExtraRepo {
+    pub id: String,
+    /// `READ`, `TRIAGE`, `WRITE`, `MAINTAIN` or `ADMIN`.
+    pub viewer_permission: Option<String>,
+    pub default_branch_ref: Option<DefaultBranch>,
+    pub issue: Option<IssueExtra>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DefaultBranch {
+    pub name: String,
+    pub target: Option<Oid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IssueExtra {
+    pub id: String,
+    /// `SUBSCRIBED`, `UNSUBSCRIBED` or `IGNORED`.
+    pub viewer_subscription: Option<String>,
+    pub viewer_can_delete: bool,
+    pub viewer_can_update: bool,
+    pub viewer_can_close: bool,
+    /// `COMPLETED`, `NOT_PLANNED`, `REOPENED` or `DUPLICATE`.
+    pub state_reason: Option<String>,
+    pub parent: Option<LinkedIssue>,
+    pub duplicate_of: Option<LinkedIssue>,
+    pub blocked_by: LinkedIssues,
+    pub blocking: LinkedIssues,
+    pub relates_to: LinkedIssues,
+    pub linked_branches: Nodes<LinkedBranch>,
+    pub closed_by_pull_requests_references: Option<Nodes<LinkedPull>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LinkedIssues {
+    pub total_count: u64,
+    pub nodes: Vec<Option<LinkedIssue>>,
+}
+
+impl LinkedIssues {
+    /// GitHub answers null for issues the user may not see.
+    pub fn iter(&self) -> impl Iterator<Item = &LinkedIssue> {
+        self.nodes.iter().flatten()
+    }
+
+    /// Issues counted in `total_count` that the user cannot see.
+    pub fn hidden(&self) -> u64 {
+        if self.nodes.len() >= 50 {
+            return 0;
+        }
+        self.total_count.saturating_sub(self.iter().count() as u64)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LinkedIssue {
+    pub id: String,
+    pub number: u64,
+    pub title: String,
+    /// `OPEN` or `CLOSED`.
+    pub state: String,
+    /// `COMPLETED`, `NOT_PLANNED`, `REOPENED` or `DUPLICATE`.
+    pub state_reason: Option<String>,
+    pub repository: RepoName,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LinkedBranch {
+    pub id: String,
+    pub r#ref: Option<BranchRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BranchRef {
+    pub name: String,
+    pub repository: RepoName,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LinkedPull {
+    pub id: String,
+    pub number: u64,
+    pub title: String,
+    /// `OPEN`, `CLOSED` or `MERGED`.
+    pub state: String,
+    pub is_draft: bool,
+    pub repository: RepoName,
 }
 
 #[cfg(test)]
@@ -324,5 +428,89 @@ mod tests {
         assert!(!s.is_author);
         assert!(s.is_commenter);
         assert_eq!(s.reviewer.login, "priya-ops");
+    }
+
+    #[test]
+    fn issue_extra_reads_links_nulls_and_hidden() {
+        let json = r#"{
+            "repository": {
+                "id": "R_101",
+                "viewerPermission": "MAINTAIN",
+                "defaultBranchRef": { "name": "main", "target": { "oid": "deadbeef" } },
+                "issue": {
+                    "id": "I_38",
+                    "viewerSubscription": "SUBSCRIBED",
+                    "viewerCanDelete": false,
+                    "viewerCanUpdate": true,
+                    "viewerCanClose": true,
+                    "stateReason": "DUPLICATE",
+                    "parent": {
+                        "id": "I_10", "number": 10, "title": "Parent", "state": "OPEN",
+                        "stateReason": null, "repository": { "nameWithOwner": "acme/rocket" }
+                    },
+                    "duplicateOf": {
+                        "id": "I_11", "number": 11, "title": "Canonical", "state": "OPEN",
+                        "stateReason": null, "repository": { "nameWithOwner": "acme/rocket" }
+                    },
+                    "blockedBy": {
+                        "totalCount": 3,
+                        "nodes": [
+                            {
+                                "id": "I_39", "number": 39, "title": "Blocker", "state": "OPEN",
+                                "stateReason": null, "repository": { "nameWithOwner": "acme/rocket" }
+                            },
+                            null
+                        ]
+                    },
+                    "blocking": { "totalCount": 0, "nodes": [] },
+                    "relatesTo": { "totalCount": 0, "nodes": [] },
+                    "linkedBranches": {
+                        "nodes": [
+                            { "id": "LB_1", "ref": { "name": "38-fix", "repository": { "nameWithOwner": "acme/rocket" } } }
+                        ]
+                    },
+                    "closedByPullRequestsReferences": {
+                        "nodes": [
+                            {
+                                "id": "PR_42", "number": 42, "title": "Fix", "state": "OPEN",
+                                "isDraft": false, "repository": { "nameWithOwner": "acme/rocket" }
+                            }
+                        ]
+                    }
+                }
+            }
+        }"#;
+        let ans: IssueExtraAnswer = serde_json::from_str(json).unwrap();
+        let repo = ans.repository.as_ref().unwrap();
+        assert_eq!(repo.id, "R_101");
+        assert_eq!(repo.viewer_permission.as_deref(), Some("MAINTAIN"));
+        assert_eq!(repo.default_branch_ref.as_ref().unwrap().name, "main");
+        assert_eq!(repo.default_branch_ref.as_ref().unwrap().target.as_ref().unwrap().oid, "deadbeef");
+
+        let issue = repo.issue.as_ref().unwrap();
+        assert_eq!(issue.id, "I_38");
+        assert_eq!(issue.viewer_subscription.as_deref(), Some("SUBSCRIBED"));
+        assert!(!issue.viewer_can_delete);
+        assert!(issue.viewer_can_update);
+        assert!(issue.viewer_can_close);
+        assert_eq!(issue.state_reason.as_deref(), Some("DUPLICATE"));
+        assert_eq!(issue.parent.as_ref().unwrap().number, 10);
+        assert_eq!(issue.duplicate_of.as_ref().unwrap().number, 11);
+
+        let blockers: Vec<_> = issue.blocked_by.iter().collect();
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0].number, 39);
+        assert_eq!(issue.blocked_by.hidden(), 2);
+
+        let full_page = LinkedIssues { total_count: 60, nodes: vec![None; 50] };
+        assert_eq!(full_page.hidden(), 0);
+
+        let branches: Vec<_> = issue.linked_branches.iter().collect();
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].r#ref.as_ref().unwrap().name, "38-fix");
+
+        let pulls: Vec<_> = issue.closed_by_pull_requests_references.as_ref().unwrap().iter().collect();
+        assert_eq!(pulls.len(), 1);
+        assert_eq!(pulls[0].number, 42);
     }
 }

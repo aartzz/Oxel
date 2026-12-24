@@ -1,0 +1,33 @@
+query IssueExtra($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    id
+    viewerPermission
+    defaultBranchRef { name target { oid } }
+    issue(number: $number) {
+      id
+      viewerSubscription
+      viewerCanDelete
+      viewerCanUpdate
+      viewerCanClose
+      stateReason(enableDuplicate: true)
+      parent { ...Linked }
+      duplicateOf { ...Linked }
+      blockedBy(first: 50) { totalCount nodes { ...Linked } }
+      blocking(first: 50) { totalCount nodes { ...Linked } }
+      relatesTo(first: 50) { totalCount nodes { ...Linked } }
+      linkedBranches(first: 20) { nodes { id ref { name repository { nameWithOwner } } } }
+      closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
+        nodes { id number title state isDraft repository { nameWithOwner } }
+      }
+    }
+  }
+}
+
+fragment Linked on Issue {
+  id
+  number
+  title
+  state
+  stateReason(enableDuplicate: true)
+  repository { nameWithOwner }
+}

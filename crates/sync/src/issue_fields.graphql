@@ -1,0 +1,38 @@
+query IssueFields($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issueFields(first: 50) {
+      nodes {
+        __typename
+        ... on IssueFieldText { id name }
+        ... on IssueFieldNumber { id name }
+        ... on IssueFieldDate { id name }
+        ... on IssueFieldSingleSelect { id name options { id name color } }
+        ... on IssueFieldMultiSelect { id name options { id name color } }
+      }
+    }
+    planningStatuses(first: 50) { nodes { id name } }
+    issue(number: $number) {
+      viewerCanSetFields
+      viewerCanSetStatus
+      status { id name }
+      issueFieldValues(first: 50) {
+        nodes {
+          __typename
+          ... on IssueFieldTextValue { text: value field { ...FieldId } }
+          ... on IssueFieldNumberValue { number: value field { ...FieldId } }
+          ... on IssueFieldDateValue { date: value field { ...FieldId } }
+          ... on IssueFieldSingleSelectValue { optionId name color field { ...FieldId } }
+          ... on IssueFieldMultiSelectValue { options { id name color } field { ...FieldId } }
+        }
+      }
+    }
+  }
+}
+
+fragment FieldId on IssueFields {
+  ... on IssueFieldText { id }
+  ... on IssueFieldNumber { id }
+  ... on IssueFieldDate { id }
+  ... on IssueFieldSingleSelect { id }
+  ... on IssueFieldMultiSelect { id }
+}

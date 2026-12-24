@@ -139,6 +139,22 @@ pub fn codeowners_errors(repo: &str, rev: &str) -> Want {
     Want::One(format!("/repos/{repo}/codeowners/errors?ref={rev}"))
 }
 
+/// What an issue has that REST doesn't: relations, linked branches, whether the user follows it.
+pub fn issue_extra(repo: &str, number: u64) -> Want {
+    issue_query("IssueExtra", include_str!("issue.graphql"), repo, number)
+}
+
+/// Its fields and status. GitHub still changes these, so they have a query of their own.
+pub fn issue_fields(repo: &str, number: u64) -> Want {
+    issue_query("IssueFields", include_str!("issue_fields.graphql"), repo, number)
+}
+
+fn issue_query(name: &str, query: &str, repo: &str, number: u64) -> Want {
+    let (owner, repo) = repo.split_once('/').unwrap_or((repo, ""));
+    let variables = serde_json::json!({ "owner": owner, "name": repo, "number": number }).to_string();
+    Want::Graph { name: name.into(), query: query.into(), variables }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
