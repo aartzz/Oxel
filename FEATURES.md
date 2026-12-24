@@ -13,6 +13,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **In comments and READMEs** | Task lists to tick and reorder (in comments), math, the usual Mermaid diagrams, maps, 3D models, videos, color dots, footnotes that jump, pictures opened large |
 | **Projects** | Lists, table, board and roadmap views, creating and changing views and fields, local view settings, editing fields, dragging cards, table rows, columns and roadmap bars, adding items, drafts, archiving items, projects and their fields beside issues and pull requests, choosing them for new ones, filtering lists by project |
 | **Writing** | Preview (GitHub Markdown with local fallback), saved replies, slash commands, continuing lists and quotes, pasting links on words and spreadsheet cells as tables, drafts that survive closing the app and a page that lists them, writing in your own editor, completions for people, teams, issues, pull requests and discussions, also of other repositories |
+| **Discussions** | A repository's list with categories, pinned ones, search, sorting and filters, reading with answers, polls and replies |
 | **Gists** | Lists (mine, starred, public), searching loaded gists, viewing with Code, Revisions and Forks tabs, writing, editing, starring, forking, commenting, deleting, cloning, embed code, creating from selected file lines, job logs or the clipboard |
 | **Actions** | Runs, jobs, logs, also step by step while a job runs, starting a workflow by hand, re-running, cancelling, approving deployments, switching workflows on or off, deleting artifacts, graph of a run, looking inside artifacts, downloading them, test results, caches, comparing two runs, starter workflows, checks and completions for workflow files |
 | **Repositories** | Creating, from a template too, forking, syncing a fork, importing, publishing a local folder |
@@ -36,7 +37,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Issues** | Blocked by and blocking, duplicates, linked branches, issue fields, transferring, deleting, changing many at once, pages for labels and milestones |
 | **Comments** | Hiding, pinning, edit history, blocking people |
 | **Projects** | Creating and copying projects, project settings, status updates, archive page, workflows, charts |
-| **Discussions** | Reading, writing, answers, voting in polls |
+| **Discussions** | Writing, marking answers, voting in polls |
 | **Wikis** | Reading, writing and history |
 | **Code** | Symbols of a file, jump to definition, replacing in files, more file types such as PDF, SQLite, fonts, video, audio, 3D models and Quick Look |
 | **Actions** | An alert for every run you start, progress in the Dock |
