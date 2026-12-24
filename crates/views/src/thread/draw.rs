@@ -1201,6 +1201,8 @@ impl Render for ThreadPage {
                 this.focus.clone().focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &super::ToggleViewed, _, cx| this.view_current(cx)))
+            .on_action(cx.listener(|this, _: &super::NextConversation, _, cx| this.step_conversation(true, cx)))
+            .on_action(cx.listener(|this, _: &super::PreviousConversation, _, cx| this.step_conversation(false, cx)))
             .on_action(cx.listener(|this, _: &super::Comment, window, cx| this.quote("", window, cx)))
             .on_action(cx.listener(|this, _: &PickLabels, window, cx| this.open_picker(PickerKind::Labels, window, cx)))
             .on_action(

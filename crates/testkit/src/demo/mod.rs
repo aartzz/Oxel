@@ -4,6 +4,7 @@ mod agents;
 pub(crate) mod artifacts;
 mod automations;
 mod caches;
+pub mod changes;
 mod code;
 mod code_pages;
 mod completions;
@@ -163,9 +164,16 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     security::add_files(&mut state.code.files);
     state.agents.copilot = copilot;
     wiki::install(gh, &mut state);
+    changes::install(&mut state);
     let state = Arc::new(Mutex::new(state));
     let act = Arc::new(Mutex::new(activity::build_activity()));
-    gh.on_any(move |rec| handle_request(&state, &act, rec));
+    let base_url = gh.url();
+    gh.on_any_with_headers(move |rec| {
+        if let Some(answer) = changes::handle_paged(&state, &base_url, rec) {
+            return Some(answer);
+        }
+        handle_request(&state, &act, rec).map(|(status, val)| (status, Vec::new(), val))
+    });
 }
 
 fn handle_request(
@@ -221,6 +229,9 @@ fn handle_request(
         return Some(answer);
     }
     if let Some(answer) = code_pages::handle(&mut st, request) {
+        return Some(answer);
+    }
+    if let Some(answer) = changes::handle(&st, request, rec.accept.as_deref()) {
         return Some(answer);
     }
     if let Some(answer) = files::handle(&mut st, request, rec.accept.as_deref(), &user) {
@@ -682,8 +693,11 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
         .iter()
         .map(|t| {
             let comments: Vec<Value> = t.comment_ids.iter().map(|id| json!({"databaseId": id})).collect();
+            let outdated = t.comment_ids.first().is_some_and(|cid| {
+                d.review_comments.iter().any(|c| c["id"].as_u64() == Some(*cid) && c["line"].is_null())
+            });
             json!({
-                "id": t.id, "isResolved": t.resolved, "isOutdated": false,
+                "id": t.id, "isResolved": t.resolved, "isOutdated": outdated,
                 "viewerCanResolve": true, "viewerCanUnresolve": true, "viewerCanReply": true,
                 "comments": {"nodes": comments},
             })
@@ -1657,7 +1671,7 @@ mod tests {
 
         let (s3, search) = get_json(&a, &format!("{base}/search/issues?q=is%3Apr+is%3Aopen"), "demo-1");
         assert_eq!(s3, 200);
-        assert_eq!(search["total_count"], 2);
+        assert_eq!(search["total_count"], 4);
 
         let post = a
             .post(format!("{base}/repos/acme/rocket/issues/42/comments"))

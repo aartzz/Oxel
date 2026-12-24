@@ -1,0 +1,327 @@
+//! Window tests for the Files changed tab.
+
+use core::prelude::v1::test;
+use std::sync::Arc;
+
+use gpui_kit::*;
+use serde_json::json;
+use sync::{code, wants};
+
+use super::{FileRow, Row, Target, ThreadPage, Writing};
+use crate::route::PullTab as Tab;
+
+const ACCOUNT: u64 = 1;
+const REPO: &str = "acme/rocket";
+const NUMBER: u64 = 43;
+const BASE: &str = "1900000000000000000000000000000000000000";
+const C1: &str = "1901000000000000000000000000000000000001";
+const HEAD: &str = "1902000000000000000000000000000000000002";
+
+/// 30-line file with a change near the bottom so lines above can be revealed.
+fn engine_head_text() -> String {
+    let mut lines: Vec<String> = (1..=30).map(|n| format!("let line_{n} = {n};")).collect();
+    lines[24] = "let line_25 = 250;".into();
+    format!("{}\n", lines.join("\n"))
+}
+
+const ENGINE_PATCH: &str = "\
+@@ -22,7 +22,7 @@
+ let line_22 = 22;
+ let line_23 = 23;
+ let line_24 = 24;
+-let line_25 = 25;
++let line_25 = 250;
+ let line_26 = 26;
+ let line_27 = 27;
+ let line_28 = 28;";
+
+const C1_PATCH: &str = "\
+@@ -1,4 +1,5 @@
+ let line_1 = 1;
++let temp_purge = 120;
+ let line_2 = 2;
+ let line_3 = 3;
+ let line_4 = 4;";
+
+const LOCK_PATCH: &str = "\
+@@ -1,3 +1,3 @@
+ name = \"serde\"
+-version = \"1.0.215\"
++version = \"1.0.219\"
+ source = \"registry\"";
+
+const FORMAT_PATCH: &str = "\
+@@ -1,3 +1,3 @@
+ pub fn fmt_bar(v: f64) -> String {
+-  format!(\"{v}\")
++    format!(\"{v}\")
+ }";
+
+fn open_page(dir: &std::path::Path, cx: &mut TestAppContext) -> WindowHandle<ThreadPage> {
+    let store = Arc::new(store::Store::open(&dir.join("oxel.db")).unwrap());
+    let me: github::models::User =
+        serde_json::from_value(json!({"id": ACCOUNT, "login": "mona-dev", "avatar_url": ""})).unwrap();
+    store.save_account(&me).unwrap();
+    let save = |want: sync::Want, body: String| {
+        store.save_page(ACCOUNT, &want.key(), &body, None, None).unwrap();
+    };
+
+    save(
+        wants::pull(REPO, NUMBER),
+        json!({
+            "number": NUMBER,
+            "title": "Second stage ignition",
+            "state": "open",
+            "user": {"login": "ada", "avatar_url": ""},
+            "head": {"ref": "feat/ignition", "sha": HEAD},
+            "base": {"ref": "main", "sha": BASE},
+        })
+        .to_string(),
+    );
+    save(
+        wants::files(REPO, NUMBER),
+        json!([
+            {
+                "filename": "src/engine.rs",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": ENGINE_PATCH,
+            },
+            {
+                "filename": "Cargo.lock",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": LOCK_PATCH,
+            },
+            {
+                "filename": "src/format.rs",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": FORMAT_PATCH,
+            },
+        ])
+        .to_string(),
+    );
+    save(
+        wants::commits(REPO, NUMBER),
+        json!([
+            {"sha": C1, "commit": {"message": "First pass"}, "parents": [{"sha": BASE}]},
+            {"sha": HEAD, "commit": {"message": "Second pass"}, "parents": [{"sha": C1}]},
+        ])
+        .to_string(),
+    );
+    save(
+        wants::review_comments(REPO, NUMBER),
+        json!([
+            {
+                "id": 501,
+                "user": {"login": "mona-dev", "avatar_url": ""},
+                "body": "Drop this temporary purge later?",
+                "path": "src/engine.rs",
+                "line": null,
+                "original_line": 2,
+                "side": "RIGHT",
+                "diff_hunk": C1_PATCH,
+                "commit_id": HEAD,
+                "original_commit_id": C1,
+                "created_at": "2026-12-20T00:00:00Z",
+                "updated_at": "2026-12-20T00:00:00Z",
+                "subject_type": "line",
+            }
+        ])
+        .to_string(),
+    );
+    save(
+        code::commit(REPO, C1),
+        json!({
+            "sha": C1,
+            "files": [{
+                "filename": "src/engine.rs",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 0,
+                "patch": C1_PATCH,
+            }]
+        })
+        .to_string(),
+    );
+    save(code::blob_raw(REPO, HEAD, "src/engine.rs"), engine_head_text());
+
+    let mut config = sync::Config::new(dir.into());
+    (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
+    config.gh = Some("/nowhere/gh".into());
+    let vault = Arc::new(github::vault::MemoryVault::default());
+    let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
+        crate::Hub::install(store, engine, settings::SettingsFile::open(dir.join("settings.toml")), cx);
+    });
+    let window =
+        cx.add_window(|window, cx| ThreadPage::new(ACCOUNT, REPO.into(), NUMBER, Some(Tab::Files), window, cx));
+    cx.run_until_parked();
+    window
+}
+
+#[gpui_kit::test]
+fn filter_by_name_leaves_one_file_or_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+
+    window
+        .update(cx, |page, _, cx| {
+            page.change_filter(|f| f.name = "engine".into(), cx);
+            let files = page.files.as_ref().unwrap();
+            assert_eq!(files.order.as_deref(), Some(&[0][..]));
+            let heads: Vec<usize> = files
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    FileRow::Head(f) => Some(*f),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(heads, vec![0]);
+
+            page.change_filter(|f| f.name = "no-such-file".into(), cx);
+            let files = page.files.as_ref().unwrap();
+            assert!(files.order.as_deref().unwrap().is_empty());
+            assert!(files.rows.contains(&FileRow::Nothing));
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn lock_file_starts_closed_and_opens(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+
+    window
+        .update(cx, |page, _, cx| {
+            let files = page.files.as_ref().unwrap();
+            let lock = files.files.iter().position(|f| f.info.filename == "Cargo.lock").unwrap();
+            assert!(files.rows.contains(&FileRow::Closed(lock)));
+            assert!(!files.rows.iter().any(|r| matches!(r, FileRow::Line(f, _) if *f == lock)));
+
+            page.open_closed(lock, cx);
+            let files = page.files.as_ref().unwrap();
+            assert!(!files.rows.contains(&FileRow::Closed(lock)));
+            assert!(files.rows.iter().any(|r| matches!(r, FileRow::Line(f, _) if *f == lock)));
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn show_whole_file_widens_diff_and_keeps_comment_limits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+
+    let before = window
+        .update(cx, |page, _, cx| {
+            let before = page.files.as_ref().unwrap().files[0].diff.rows.len();
+            page.show_whole_file(0, cx);
+            before
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    window
+        .update(cx, |page, _, _| {
+            let diff = &page.files.as_ref().unwrap().files[0].diff;
+            assert!(diff.rows.len() > before);
+            let added_ctx = diff.rows.iter().position(|r| r.new == Some(5)).unwrap();
+            let in_patch = diff.rows.iter().position(|r| r.new == Some(25)).unwrap();
+            assert!(!page.takes_comments(0, added_ctx, false));
+            assert!(page.takes_comments(0, in_patch, false));
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn showing_lines_above_keeps_comment_on_same_line(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+
+    let line_before = window
+        .update(cx, |page, window, cx| {
+            let row = page.files.as_ref().unwrap().files[0].diff.rows.iter().position(|r| r.new == Some(25)).unwrap();
+            page.pick_lines(0, row, false, cx);
+            page.finish_pick(window, cx);
+            let Some(Writing { on: Target::Lines(lines), .. }) = &page.writing else {
+                panic!("expected writing on lines");
+            };
+            let before = page.line_comment(*lines, "x".into()).unwrap().line;
+            page.show_lines(0, 1..22, cx);
+            before
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    window
+        .update(cx, |page, _, _| {
+            let Some(Writing { on: Target::Lines(lines), .. }) = &page.writing else {
+                panic!("expected writing on lines after widening");
+            };
+            let after = page.line_comment(*lines, "x".into()).unwrap().line;
+            assert_eq!(after, line_before);
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn picking_first_commit_shows_its_files_and_places_outdated_comment(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+
+    window
+        .update(cx, |page, _, cx| {
+            assert!(page.is_at_head());
+            let files = page.files.as_ref().unwrap();
+            // In the whole PR the comment from C1 is outdated, so it renders with a hunk at the end.
+            assert!(files.rows.contains(&FileRow::Thread(Row::Hunk(0))));
+            let commits = files.commits.clone();
+            let picked = files.span.pick(&commits, 0, false);
+            page.show_span(picked, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    window
+        .update(cx, |page, _, _| {
+            assert!(!page.is_at_head());
+            let files = page.files.as_ref().unwrap();
+            assert_eq!(files.files.len(), 1);
+            assert_eq!(files.files[0].info.filename, "src/engine.rs");
+            assert_eq!(files.comments, vec![1]);
+            // Placed right under line 2 (not outdated with Row::Hunk).
+            assert!(!files.rows.contains(&FileRow::Thread(Row::Hunk(0))));
+            let line2_row = files.files[0].diff.rows.iter().position(|r| r.new == Some(2)).unwrap();
+            let pos = files.rows.iter().position(|r| *r == FileRow::Line(0, line2_row)).unwrap();
+            assert_eq!(files.rows[pos + 1], FileRow::Thread(Row::ThreadHead(0)));
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn hiding_whitespace_leaves_message_for_whitespace_only_file(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+
+    window
+        .update(cx, |page, _, cx| {
+            page.set_quiet(true, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    window
+        .update(cx, |page, _, _| {
+            let files = page.files.as_ref().unwrap();
+            let fmt = files.files.iter().position(|f| f.info.filename == "src/format.rs").unwrap();
+            assert!(files.rows.contains(&FileRow::Message(fmt)));
+        })
+        .unwrap();
+}

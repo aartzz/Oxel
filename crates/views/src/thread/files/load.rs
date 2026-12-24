@@ -1,0 +1,228 @@
+//! Reading the changed files from saved answers, off the main thread.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
+
+use github::models::{CommitItem, PullFile};
+use gpui_kit::*;
+use render::{
+    diff::FileDiff,
+    paths::{Attributes, Owners, dull},
+};
+use serde::Deserialize;
+use store::Store;
+use sync::{Priority, Want, code, wants};
+
+use super::{File, filter::kind, span::Span};
+use crate::{hub, thread::ThreadPage};
+
+/// Where `CODEOWNERS` can be. The first one counts.
+const OWNERS: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+/// These rarely change.
+const RULES_AGE: u64 = 3600;
+
+/// The part of a commit's or a comparison's answer that matters here.
+#[derive(Deserialize, Default)]
+struct Changed {
+    #[serde(default)]
+    files: Vec<PullFile>,
+}
+
+#[derive(Deserialize)]
+struct Team {
+    slug: String,
+    organization: Org,
+}
+
+#[derive(Deserialize)]
+struct Org {
+    login: String,
+}
+
+struct Job {
+    store: Arc<Store>,
+    account: u64,
+    head: String,
+    me: String,
+    span: Span,
+    quiet: bool,
+    key: String,
+    /// The whole pull request, whose lines can take comments.
+    whole: String,
+    commits: String,
+    owners: Vec<String>,
+    attributes: String,
+    teams: String,
+    /// Files that may still be the same.
+    known: HashMap<String, File>,
+}
+
+struct Loaded {
+    files: Vec<File>,
+    commits: Vec<CommitItem>,
+    kinds: Vec<(String, usize)>,
+    has_owners: bool,
+}
+
+/// GitHub's diff as it shows: without whitespace changes, and with the lines around it that were asked for.
+pub(super) fn reshape(sent: &FileDiff, quiet: bool, text: Option<&str>, shown: &[Range<u32>]) -> Option<FileDiff> {
+    let bare = quiet.then(|| sent.without_whitespace());
+    if shown.is_empty() {
+        return Some(bare.unwrap_or_else(|| sent.clone()));
+    }
+    bare.as_ref().unwrap_or(sent).widen(text?, shown)
+}
+
+impl Job {
+    fn files(&self, key: &str, span: &Span) -> Option<Vec<PullFile>> {
+        match span {
+            Span::All => self.store.list(self.account, key).ok().flatten(),
+            Span::Some { .. } => self.store.page_as::<Changed>(self.account, key).ok().flatten().map(|c| c.files),
+        }
+    }
+
+    fn text(&self, key: &str) -> Option<String> {
+        Some(self.store.page(self.account, key).ok().flatten()?.body)
+    }
+
+    /// The names under which the user can own files, in lower case.
+    fn names(&self) -> Vec<String> {
+        let teams: Vec<Team> = self.store.list(self.account, &self.teams).ok().flatten().unwrap_or_default();
+        let teams = teams.iter().map(|t| format!("@{}/{}", t.organization.login, t.slug).to_lowercase());
+        teams.chain([format!("@{}", self.me.to_lowercase())]).collect()
+    }
+
+    fn run(mut self) -> Option<Loaded> {
+        let sent = self.files(&self.key, &self.span)?;
+        let owners = self.owners.iter().find_map(|key| self.text(key)).map(|text| Owners::parse(&text));
+        let attributes = self.text(&self.attributes).map(|text| Attributes::parse(&text)).unwrap_or_default();
+        let names = self.names();
+        let commits = self.store.list(self.account, &self.commits).ok().flatten().unwrap_or_default();
+        let at_head = matches!(&self.span, Span::Some { last, .. } if *last == self.head);
+        let whole = at_head.then(|| self.files(&self.whole, &Span::All)).flatten().unwrap_or_default();
+        let whole: HashMap<_, _> = whole
+            .into_iter()
+            .map(|f| (f.filename, FileDiff::parse(f.patch.unwrap_or_default().into()).limits()))
+            .collect();
+
+        let mut kinds = BTreeMap::<String, usize>::new();
+        let mut files = Vec::with_capacity(sent.len());
+        for mut info in sent {
+            let patch = info.patch.take().unwrap_or_default();
+            *kinds.entry(kind(&info.filename).to_string()).or_default() += 1;
+            let known = self.known.remove(&info.filename).filter(|f| *f.sent.text == *patch);
+            let mut file = known.unwrap_or_else(|| {
+                let sent = Arc::new(FileDiff::parse(patch.into()));
+                let diff = if self.quiet { Arc::new(sent.without_whitespace()) } else { sent.clone() };
+                File::new(sent, diff)
+            });
+            file.limits = Arc::new(self.span.limits(&self.head, &file.sent, whole.get(&info.filename)));
+            file.dull = dull(&info.filename, &attributes);
+            file.owners = owners.as_ref().map(|o| o.of(&info.filename).to_vec()).unwrap_or_default();
+            file.mine = file.owners.iter().any(|o| names.contains(&o.to_lowercase()));
+            file.info = info;
+            files.push(file);
+        }
+        Some(Loaded { files, commits, kinds: kinds.into_iter().collect(), has_owners: owners.is_some() })
+    }
+}
+
+impl ThreadPage {
+    fn rules(&self) -> (Vec<Want>, Want, Want) {
+        let repo = &self.subject.repo;
+        let base = self.model.pull.as_ref().map(|p| p.base.name.clone()).unwrap_or_default();
+        let raw = |path: &str| code::blob_raw(repo, &base, path);
+        (OWNERS.map(raw).into(), raw(".gitattributes"), wants::my_teams())
+    }
+
+    /// Asks for what isn't the list of files. Most repositories don't have all of it, which is no error.
+    pub(in crate::thread) fn ask_file_rules(&mut self, cx: &App) {
+        if self.model.pull.is_none() {
+            return;
+        }
+        let (owners, attributes, teams) = self.rules();
+        for want in owners.into_iter().chain([attributes, teams]) {
+            self.want_aside(want, RULES_AGE, cx);
+        }
+    }
+
+    /// Like `want`, for something whose errors don't matter to the page.
+    pub(super) fn want_aside(&mut self, want: Want, max_age: u64, cx: &App) {
+        let Some(state) = &mut self.files else { return };
+        state.aside.insert(want.key());
+        hub(cx).read(cx).engine.want(self.subject.account, want, Priority::Now, max_age);
+    }
+
+    /// Whether a saved answer matters only to this tab.
+    pub(in crate::thread) fn is_files_key(&self, key: &str) -> bool {
+        let Some(state) = &self.files else { return false };
+        state.aside.contains(key)
+            || key == state.span.want(&self.subject).key()
+            || key == Span::All.want(&self.subject).key()
+    }
+
+    pub(in crate::thread) fn load_files(&mut self, cx: &mut Context<Self>) {
+        // The base branch wasn't known when the tab opened.
+        if self.files.as_ref().is_some_and(|s| s.aside.is_empty()) {
+            self.ask_file_rules(cx);
+        }
+        let me = hub(cx).read(cx).account(self.subject.account).map(|a| a.login.clone()).unwrap_or_default();
+        let (owners, attributes, teams) = self.rules();
+        let Some(state) = &self.files else { return };
+        let as_now = state.made_for == (state.span.clone(), state.quiet);
+        let job = Job {
+            store: hub(cx).read(cx).store.clone(),
+            account: self.subject.account,
+            head: self.model.sha().to_string(),
+            me,
+            span: state.span.clone(),
+            quiet: state.quiet,
+            key: state.span.want(&self.subject).key(),
+            whole: Span::All.want(&self.subject).key(),
+            commits: wants::commits(&self.subject.repo, self.subject.number).key(),
+            owners: owners.iter().map(Want::key).collect(),
+            attributes: attributes.key(),
+            teams: teams.key(),
+            known: match as_now {
+                true => state.files.iter().map(|f| (f.info.filename.clone(), f.clone())).collect(),
+                false => HashMap::new(),
+            },
+        };
+        let made_for = (job.span.clone(), job.quiet);
+        let load = cx.background_spawn(async move { job.run() });
+        cx.spawn(async move |this, cx| {
+            let Some(loaded) = load.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                let Some(state) = &mut this.files else { return };
+                // Something else was picked meanwhile, and is loading.
+                if made_for != (state.span.clone(), state.quiet) {
+                    return;
+                }
+                let mut files = loaded.files;
+                if state.made_for == made_for {
+                    let mut current: HashMap<String, File> =
+                        state.files.drain(..).map(|f| (f.info.filename.clone(), f)).collect();
+                    for file in &mut files {
+                        // Colors and lines around the changes may have come while this was loading.
+                        if let Some(now) = current.remove(&file.info.filename)
+                            && Arc::ptr_eq(&now.sent, &file.sent)
+                        {
+                            file.keep(now);
+                        }
+                    }
+                }
+                state.queue.clear();
+                files.iter_mut().for_each(|f| f.asked = f.colors.is_some());
+                (state.files, state.loaded, state.made_for) = (files, true, made_for);
+                (state.commits, state.kinds) = (loaded.commits.into(), loaded.kinds.into());
+                state.has_owners = loaded.has_owners;
+                state.order = None;
+                this.arrange_files(cx);
+            });
+        })
+        .detach();
+    }
+}
