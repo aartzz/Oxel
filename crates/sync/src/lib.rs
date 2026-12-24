@@ -10,6 +10,7 @@ pub mod activity;
 pub mod advisories;
 pub mod agents;
 pub mod attachments;
+pub mod automation;
 pub mod automations;
 pub mod branches;
 pub mod code;

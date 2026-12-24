@@ -5,6 +5,7 @@ pub mod actions;
 pub mod activity;
 pub mod agents;
 pub mod auth;
+pub mod automation;
 pub mod automations;
 pub mod changes;
 pub mod code;
