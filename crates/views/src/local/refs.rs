@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use git::Branch;
+use git::{Branch, WorktreeFrom};
 use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use ui::{
@@ -240,7 +240,12 @@ impl LocalPage {
         let path = expand_tilde(&raw_path, std::env::home_dir().as_deref());
         self.refs.new_wt_path.update(cx, |i, cx| i.set_value("", window, cx));
         self.refs.new_wt_branch.update(cx, |i, cx| i.set_value("", window, cx));
-        self.run_mutation(BusyOp::Worktree, false, move |repo| repo.add_worktree(&path, &branch), cx);
+        self.run_mutation(
+            BusyOp::Worktree,
+            false,
+            move |repo| repo.add_worktree(&path, &WorktreeFrom::Branch(branch)),
+            cx,
+        );
     }
 
     fn confirm_remove_worktree(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -258,7 +263,12 @@ impl LocalPage {
                 .on_ok(move |_, _, cx| {
                     let path = path.clone();
                     let _ = view.update(cx, |this, cx| {
-                        this.run_mutation(BusyOp::Worktree, false, move |repo| repo.remove_worktree(&path, false), cx);
+                        this.run_mutation(
+                            BusyOp::Worktree,
+                            false,
+                            move |repo| repo.remove_worktree(&path, false).map(drop),
+                            cx,
+                        );
                     });
                     true
                 })

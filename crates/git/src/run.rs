@@ -222,7 +222,15 @@ pub(crate) fn map_spawn_error(err: std::io::Error) -> GitError {
 }
 
 fn describe_args(args: &[OsString]) -> String {
-    args.iter().filter_map(|a| a.to_str()).find(|s| !s.starts_with('-')).unwrap_or("command").to_owned()
+    let mut args = args.iter().filter_map(|a| a.to_str());
+    while let Some(arg) = args.next() {
+        if arg == "-c" {
+            args.next();
+        } else if !arg.starts_with('-') {
+            return arg.to_owned();
+        }
+    }
+    "command".to_owned()
 }
 
 pub(crate) fn classify_error(what: String, stderr: &str, stdout: &str) -> GitError {

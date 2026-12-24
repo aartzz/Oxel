@@ -18,6 +18,9 @@ const PULLS: &[(&str, &str, PullMode)] = &[
     ("Fast-forward", "ff", PullMode::Ff),
 ];
 
+/// Minutes between two fetches. The file takes any number.
+const FETCHES: &[(&str, i64, u32)] = &[("Never", 0, 0), ("10 min", 10, 10), ("30 min", 30, 30), ("1 hour", 60, 60)];
+
 pub struct Git {
     editor_input: Entity<InputState>,
 }
@@ -161,6 +164,13 @@ impl Render for Git {
             "How Pull updates your current branch.",
             false,
             segmented(&["git", "pull"], s.pull, PULLS, cx),
+            cx,
+        ));
+        let git = git.child(row(
+            "Fetch in the background",
+            "For clones that are open in a tab. It never asks for a password, leaves your files alone, and stops on battery below 50%.",
+            false,
+            segmented(&["git", "fetch_every"], s.fetch_every, FETCHES, cx),
             cx,
         ));
         page("git-settings", [git], cx)

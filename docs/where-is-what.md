@@ -236,7 +236,8 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
   `outline.rs` and `uses.rs` symbols, `about.rs` and `title.rs` what is around the files, `clone_search.rs` and `mac_results.rs` the search on this Mac.
 - **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
   `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts.
-- **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push.
+- **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs, `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push,
+  `background.rs` fetching open clones by itself (`git.fetch_every`).
 - **`settings_page/`**: a file per section: `general.rs`, `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
   `advanced.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
@@ -288,9 +289,11 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `history.rs`, `graph.rs` | Log, trees, files at a commit, blame, committing. The lines of the graph |
 | `branches.rs`, `stash.rs` | Branches and tags, stashes |
 | `remote.rs` | Fetch, pull, push, checking out a pull request, reading GitHub addresses |
+| `remotes.rs` | Adding, changing, removing and pruning remotes, and bringing them back. Fetching in the background, without ever asking |
+| `worktrees.rs` | Worktrees from a branch or a pull request, what would be lost with one, removing and bringing back |
 | `rebase.rs` | Merge, rebase, cherry-pick, revert, conflicts, reset |
 | `undo.rs` | What can be undone, snapshots |
-| `clones.rs` | Cloning, worktrees, finding and watching clones |
+| `clones.rs` | Cloning, finding and watching clones |
 | `publish.rs` | A folder's first commit and push, copying from another server |
 | `protection.rs` | What GitHub says when it stops a push |
 | `search.rs` | `git grep` |

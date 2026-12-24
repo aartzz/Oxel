@@ -42,7 +42,7 @@ impl After {
         let remote = remotes.iter().find(ours).map_or("origin", |r| r.name.as_str());
         repo.fetch(remote, &mut |_| {})?;
         match &self.worktree {
-            Some(path) => repo.add_worktree(path, &self.branch)?,
+            Some(path) => repo.add_worktree(path, &git::WorktreeFrom::Branch(self.branch.clone()))?,
             None => repo.switch_to_remote(remote, &self.branch)?,
         }
         Ok(self.worktree.clone().unwrap_or_else(|| self.clone.clone()))

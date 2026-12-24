@@ -87,6 +87,19 @@ fn gh_is_used_unless_told_otherwise() {
 }
 
 #[test]
+fn fetching_by_itself_can_be_slower_or_off() {
+    let every = |text: &str| {
+        let (s, problems) = Settings::parse(text);
+        (s.git.fetch_every, problems.len())
+    };
+    assert_eq!(every(""), (10, 0));
+    assert_eq!(every("[git]\nfetch_every = 0"), (0, 0));
+    assert_eq!(every("[git]\nfetch_every = 45"), (45, 0));
+    assert_eq!(every("[git]\nfetch_every = -1"), (10, 1));
+    assert_eq!(every("[git]\nfetch_every = \"often\""), (10, 1));
+}
+
+#[test]
 fn defaults_and_missing_file_not_created() {
     let (s, probs) = Settings::parse("");
     assert!(probs.is_empty());

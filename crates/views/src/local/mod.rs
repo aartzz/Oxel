@@ -1,5 +1,6 @@
 //! Local git client pages: clones list and per-repository workspace.
 
+mod background;
 mod changes;
 mod clones;
 mod conflicts;
@@ -156,6 +157,8 @@ pub struct LocalPage {
     pub(crate) snapshots: Vec<Snapshot>,
     pub(crate) worktrees: Vec<Worktree>,
     pub(crate) busy: Option<BusyOp>,
+    /// Remotes that fetching in the background leaves alone, because they want a password.
+    pub(crate) needs_password: Vec<String>,
     pub(crate) progress: Option<Progress>,
     pub(crate) error: Option<ErrorBar>,
     pub(crate) undo_banner: Option<UndoEntry>,
@@ -203,6 +206,7 @@ impl LocalPage {
             snapshots: vec![],
             worktrees: vec![],
             busy: None,
+            needs_password: vec![],
             progress: None,
             error: None,
             undo_banner: None,
@@ -222,6 +226,7 @@ impl LocalPage {
             focus: cx.focus_handle(),
         };
         this.open_repo(cx);
+        this.fetch_by_itself(cx);
         this
     }
 
@@ -440,7 +445,7 @@ impl LocalPage {
         }
         let Some(repo) = self.repo.clone() else { return };
         let prev_undo = self.last_seen_undo.clone();
-        self.busy = Some(op);
+        self.busy = Some(op.clone());
         self.progress = None;
         self.error = None;
         cx.notify();
@@ -476,6 +481,7 @@ impl LocalPage {
                 this.progress = None;
                 match res {
                     Ok(()) => {
+                        this.reached_server(&op, cx);
                         if may_move_branch && new_undo.is_some() && new_undo != prev_undo {
                             this.undo_banner = new_undo.clone();
                         }

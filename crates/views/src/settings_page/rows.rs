@@ -84,10 +84,10 @@ pub fn toggle_row(
 }
 
 /// A few choices next to each other: what each is called, what the settings file calls it, and its value.
-pub fn segmented<T: Copy + PartialEq + 'static>(
+pub fn segmented<T: Copy + PartialEq + 'static, V: Into<settings::Value> + Copy + 'static>(
     key: &'static [&'static str],
     current: T,
-    options: &[(&'static str, &'static str, T)],
+    options: &[(&'static str, V, T)],
     cx: &App,
 ) -> Div {
     let p = cx.palette();
