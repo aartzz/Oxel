@@ -87,7 +87,15 @@ impl ThreadPage {
         form.is_some_and(|f| f.text.focus_handle(cx).is_focused(window))
     }
 
-    /// GitHub wants a reason, except for an approval.
+    /// What a review still needs. GitHub wants a reason, except for an approval.
+    fn missing(&self, form: &ReviewForm, cx: &App) -> Option<&'static str> {
+        let reason = match form.verdict {
+            Verdict::RequestChanges => "A request for changes needs a summary.",
+            _ => "Write a summary, or comment on a line first.",
+        };
+        (!self.can_submit(form, cx)).then_some(reason)
+    }
+
     fn can_submit(&self, form: &ReviewForm, cx: &App) -> bool {
         let said = !form.text.read(cx).value().trim().is_empty();
         let head = self.shown_head();
@@ -162,7 +170,10 @@ impl ThreadPage {
             },
         ));
         let name = draft.at.path.rsplit('/').next().unwrap_or_default();
-        let mut place = format!("{name}:{}", draft.at.line);
+        let mut place = match draft.at.start_line.filter(|start| *start < draft.at.line) {
+            Some(start) => format!("{name}:{start}-{}", draft.at.line),
+            None => format!("{name}:{}", draft.at.line),
+        };
         if draft.commit != self.shown_commit() {
             place += &format!(" in {}", short(&draft.commit));
         }
@@ -247,7 +258,14 @@ impl ThreadPage {
             .child(choice(Verdict::RequestChanges, "Request changes", "Feedback that has to be addressed first."))
             .child(
                 hstack(8.)
-                    .justify_end()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .text_color(color(p.fg_muted))
+                            .children(self.missing(form, cx)),
+                    )
                     .child(
                         Button::new("cancel-review")
                             .label("Cancel")

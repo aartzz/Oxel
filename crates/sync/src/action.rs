@@ -304,6 +304,16 @@ pub enum Edit {
     },
     /// Commits what a review comment suggests to the branch of the pull request.
     Suggest(Box<Suggestion>),
+    /// Commits several suggestions in one commit. `head` is the commit the user saw.
+    SuggestAll {
+        items: Vec<Suggestion>,
+        head: String,
+    },
+    /// Takes the verdict of a review away for good.
+    Dismiss {
+        review: u64,
+        message: String,
+    },
     /// Replaces the whole label list.
     Labels {
         names: Vec<String>,
@@ -374,6 +384,8 @@ pub enum Remark {
     Description,
     Comment(u64),
     ReviewComment(u64),
+    /// The text of a submitted review.
+    Review(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,13 +417,10 @@ pub struct Suggestion {
 
 impl Suggestion {
     fn send(&self, client: &Client) -> Result<(), ApiError> {
-        let refuse = |message: &str| ApiError::Status { status: 409, message: message.into() };
+        use crate::suggest::refuse;
         let address = format!("/repos/{}/contents/{}", self.repo, crate::code::encode_path(&self.path));
         let file: Value = client.get(&format!("{address}?ref={}", self.commit))?;
-        let content = file["content"].as_str().filter(|_| file["encoding"] == "base64");
-        let bytes = content.and_then(|c| BASE64_STANDARD.decode(c.replace(['\n', '\r'], "")).ok());
-        let text =
-            bytes.and_then(|b| String::from_utf8(b).ok()).ok_or_else(|| refuse("this file can't be edited here"))?;
+        let text = crate::suggest::text_of(&file).ok_or_else(|| refuse("this file can't be edited here"))?;
         let new = crate::suggest::replace_lines(&text, self.from, self.to, self.text.as_deref())
             .ok_or_else(|| refuse("the lines of this suggestion are gone"))?;
         // GitHub refuses if the file is no longer the one with this `sha`.
@@ -529,6 +538,7 @@ impl Edit {
                 })?;
             }
             Self::Pending(change) => change.apply(pages, repo, number)?,
+            Self::Dismiss { review, .. } => crate::reviews::dismissed(pages, repo, number, *review)?,
             Self::AskCopilot { .. } => pages.patch(&pull, |doc| {
                 if let Some(list) = doc["requested_reviewers"].as_array_mut()
                     && let Ok(copilot) = serde_json::to_value(agents::as_user())
@@ -673,6 +683,7 @@ impl Edit {
             Remark::Description => issue.clone(),
             Remark::Comment(id) => format!("/repos/{repo}/issues/comments/{id}"),
             Remark::ReviewComment(id) => format!("/repos/{repo}/pulls/comments/{id}"),
+            Remark::Review(id) => format!("{pull}/reviews/{id}"),
         };
         let rest = |method, path: &str, body: Value| client.write(method, path, Some(&body)).map(drop);
         let graph = |mutation: &str, input: &str, variables: Value| {
@@ -681,6 +692,9 @@ impl Edit {
         };
         match self {
             Self::Comment { body } => rest(Method::POST, &format!("{issue}/comments"), json!({ "body": body })),
+            Self::ChangeComment { on: on @ Remark::Review(_), body } => {
+                rest(Method::PUT, &at(on), json!({ "body": body }))
+            }
             Self::ChangeComment { on, body } => rest(Method::PATCH, &at(on), json!({ "body": body })),
             Self::Tick(tick) => tick.send(client, &at(&tick.on)),
             Self::DeleteComment { on } => client.write(Method::DELETE, &at(on), None).map(drop),
@@ -766,6 +780,17 @@ impl Edit {
                     let _ = graph("resolveReviewThread", "ResolveReviewThreadInput", json!({ "threadId": thread }));
                 }
                 Ok(())
+            }
+            Self::SuggestAll { items, head } => {
+                let input = crate::suggest::commit_input(client, items, head)?;
+                graph("createCommitOnBranch", "CreateCommitOnBranchInput", input)?;
+                for thread in items.iter().filter_map(|item| item.thread.as_ref()) {
+                    let _ = graph("resolveReviewThread", "ResolveReviewThreadInput", json!({ "threadId": thread }));
+                }
+                Ok(())
+            }
+            Self::Dismiss { review, message } => {
+                crate::reviews::dismiss(client, &format!("{pull}/reviews/{review}"), message)
             }
             Self::Labels { names } => rest(Method::PUT, &format!("{issue}/labels"), json!({ "labels": names })),
             Self::Assignees { add, remove } => {
@@ -859,9 +884,10 @@ impl Edit {
                 Remark::Description => vec![pull, issue],
                 Remark::Comment(_) => vec![timeline],
                 Remark::ReviewComment(_) => vec![lines],
+                Remark::Review(_) => vec![timeline],
             },
             Self::Reply { .. } => vec![lines, timeline],
-            Self::Suggest(_) => {
+            Self::Suggest(_) | Self::SuggestAll { .. } => {
                 vec![extra, pull, lines, timeline, wants::commits(repo, number), wants::files(repo, number)]
             }
             Self::Pending(change) if change.repeatable() => vec![extra],
@@ -877,7 +903,9 @@ impl Edit {
             Self::Labels { .. } | Self::Assignees { .. } | Self::Milestone { .. } | Self::Lock { .. } => {
                 vec![issue, pull, timeline]
             }
-            Self::Reviewers { .. } | Self::AskCopilot { .. } | Self::ChangeBase { .. } => vec![pull, extra, timeline],
+            Self::Reviewers { .. } | Self::Dismiss { .. } | Self::AskCopilot { .. } | Self::ChangeBase { .. } => {
+                vec![pull, extra, timeline]
+            }
             Self::AgentMerge { .. } => vec![agents::agent_merge(repo, number)],
             Self::Type { .. } | Self::Pin { .. } => vec![issue, timeline],
             Self::Subscribe { .. } => vec![extra, issue, pull],
@@ -1229,6 +1257,7 @@ impl Action {
                     | Edit::Review { .. }
                     | Edit::FileComment { .. }
                     | Edit::Suggest(_)
+                    | Edit::SuggestAll { .. }
                     | Edit::AskCopilot { .. },
                 ..
             } | Self::Agent { .. }

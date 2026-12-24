@@ -270,6 +270,25 @@ impl ThreadPage {
                     seen.insert(agents::COPILOT.to_lowercase());
                     items.push(copilot_item("user:", "Reviews the changes, with your plan's credits"));
                 }
+                let known = self.model.extra.pull_request.iter().flat_map(|extra| &extra.suggested_reviewers);
+                for suggested in known.flatten() {
+                    let reviewer = &suggested.reviewer;
+                    let low = reviewer.login.to_lowercase();
+                    if low.is_empty() || author.as_deref() == Some(low.as_str()) || !seen.insert(low) {
+                        continue;
+                    }
+                    let why = match (suggested.is_author, suggested.is_commenter) {
+                        (true, _) => "Suggested: changed these files before",
+                        (_, true) => "Suggested: commented on these files before",
+                        _ => "Suggested",
+                    };
+                    items.push(PickerItem {
+                        id: format!("user:{}", reviewer.login),
+                        title: reviewer.login.clone(),
+                        detail: Some(why.into()),
+                        visual: PickerVisual::Avatar { account, url: reviewer.avatar_url.clone() },
+                    });
+                }
                 let users: Vec<User> = store
                     .list(account, &col_key)
                     .ok()
@@ -550,6 +569,10 @@ impl ThreadPage {
         if let Some(extra) = &self.model.extra.pull_request {
             for (i, review) in extra.latest_reviews.iter().enumerate() {
                 let Some(author) = &review.author else { continue };
+                // A comment after an approval doesn't take the approval away.
+                let counts = extra.latest_opinionated_reviews.iter();
+                let mut counts = counts.filter(|r| r.author.as_ref().is_some_and(|a| a.login == author.login));
+                let review = counts.next().unwrap_or(review);
                 let asked = self.model.pull.as_ref().map(|p| &p.requested_reviewers);
                 if asked.is_some_and(|asked| asked.iter().any(|u| u.login == author.login)) {
                     continue;
@@ -582,17 +605,33 @@ impl ThreadPage {
                                 })),
                         )
                     })
+                    .children(self.dismiss_button(review, i, cx))
                     .child(octicon(icon, tint));
                 reviewers.push(row.into_any_element());
             }
         }
         if let Some(pull) = &self.model.pull {
             let waiting = || octicon(Octicon::DotFill, p.fg_attention);
+            let requests = self.model.extra.pull_request.as_ref().map(|e| &e.review_requests);
+            let owner = |name: &str| {
+                let owns = requests.is_some_and(|all| {
+                    all.iter().filter(|r| r.as_code_owner).filter_map(|r| r.requested_reviewer.as_ref()).any(|r| {
+                        [&r.login, &r.slug].into_iter().flatten().any(|known| known.eq_ignore_ascii_case(name))
+                    })
+                });
+                owns.then(|| {
+                    div()
+                        .id(SharedString::from(format!("owner-{name}")))
+                        .tooltip(|window, cx| Tooltip::new("Code owner").build(window, cx))
+                        .child(octicon(Octicon::ShieldLock, p.fg_muted))
+                })
+            };
             for (i, user) in pull.requested_reviewers.iter().enumerate() {
                 let login = user.login.clone();
                 reviewers.push(
                     hstack(6.)
                         .child(person(account, user, cx).flex_1().min_w_0())
+                        .children(owner(&user.login))
                         .when(editable, |d| {
                             d.child(
                                 icon_button(("rm-rev-user", i), Octicon::X, "Remove reviewer", p)
@@ -625,6 +664,7 @@ impl ThreadPage {
                 reviewers.push(
                     hstack(6.)
                         .child(name)
+                        .children(owner(&team.slug))
                         .when(editable, |d| {
                             d.child(
                                 icon_button(("rm-rev-team", i), Octicon::X, "Remove team reviewer", p)

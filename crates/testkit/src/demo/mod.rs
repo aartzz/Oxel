@@ -113,6 +113,10 @@ pub(crate) struct PullExtraState {
     pub review_decision: String,
     pub subscription: String,
     pub latest_reviews: Vec<Value>,
+    pub latest_opinionated_reviews: Vec<Value>,
+    /// Logins or team slugs whose review requests carry `asCodeOwner: true`.
+    pub code_owners: Vec<String>,
+    pub suggested_reviewers: Vec<Value>,
     pub threads: Vec<ThreadState>,
     pub viewed: HashMap<String, String>,
     pub closing_issues: Vec<Value>,
@@ -314,7 +318,7 @@ fn handle_request(
             .or_else(|| files::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| activity::handle_graphql(&st, &act, &rec.body))
             .or_else(|| insights::handle_graphql(&st, &rec.body))
-            .or_else(|| handle_graphql(&mut st, &rec.body)),
+            .or_else(|| handle_graphql(&mut st, &rec.body, &user)),
         ("GET", ["orgs", org, "issue-types"]) => st.issue_types.get(*org).cloned().map(|v| (200, Value::Array(v))),
         ("GET", ["orgs", org, "teams"]) => completions::teams(org),
         ("GET", ["repos", owner, name]) => {
@@ -483,6 +487,17 @@ fn handle_request(
         ("POST", ["repos", owner, name, "pulls", num, "reviews"]) => {
             post_review(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &user, &rec.body)
         }
+        ("PUT", ["repos", owner, name, "pulls", num, "reviews", rid, "dismissals"]) => {
+            dismiss_review(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, rid.parse().ok()?, &user, &rec.body)
+        }
+        ("GET", ["repos", owner, name, "pulls", num, "reviews", rid]) => {
+            let events = &st.issues.get(&(format!("{owner}/{name}"), num.parse().ok()?))?.timeline;
+            let id: u64 = rid.parse().ok()?;
+            events.iter().find(|e| e["event"] == "reviewed" && e["id"] == id).map(|e| (200, e.clone()))
+        }
+        ("PUT", ["repos", owner, name, "pulls", num, "reviews", rid]) => {
+            update_review(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, rid.parse().ok()?, &rec.body)
+        }
         ("POST", ["repos", owner, name, "pulls", num, "comments"]) => {
             post_review_comment(&mut st, &format!("{owner}/{name}"), num.parse().ok()?, &user, &rec.body)
         }
@@ -575,7 +590,7 @@ fn pending_review(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     reviews::handle(st, req["query"].as_str()?, &req["variables"], user)
 }
 
-fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
+fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, Value)> {
     let req: Value = serde_json::from_str(body).ok()?;
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
@@ -727,6 +742,9 @@ fn handle_graphql(st: &mut DemoState, body: &str) -> Option<(u16, Value)> {
         let key = if pin { "pinIssue" } else { "unpinIssue" };
         return Some((200, json!({"data": {key: {"clientMutationId": null}}})));
     }
+    if query.contains("createCommitOnBranch") {
+        return create_commit_on_branch(st, &vars, user);
+    }
     code::handle_graphql(&st.code, query, &vars)
 }
 
@@ -783,6 +801,26 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
         }})
     });
     let commits: Vec<Value> = commits.collect();
+    let mut review_requests: Vec<Value> = pr["requested_reviewers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|u| u["login"].as_str())
+        .map(|login| {
+            json!({
+                "asCodeOwner": ex.code_owners.iter().any(|c| c == login),
+                "requestedReviewer": {"__typename": "User", "login": login},
+            })
+        })
+        .collect();
+    review_requests.extend(
+        pr["requested_teams"].as_array().into_iter().flatten().filter_map(|t| t["slug"].as_str()).map(|slug| {
+            json!({
+                "asCodeOwner": ex.code_owners.iter().any(|c| c == slug),
+                "requestedReviewer": {"__typename": "Team", "slug": slug},
+            })
+        }),
+    );
     json!({
         "data": {
             "repository": {
@@ -812,6 +850,9 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                     "viewerCanReact": true,
                     "autoMergeRequest": ex.auto_merge.as_ref().map(|m| json!({"mergeMethod": m, "enabledBy": null})),
                     "latestReviews": {"nodes": ex.latest_reviews},
+                    "latestOpinionatedReviews": {"nodes": ex.latest_opinionated_reviews},
+                    "reviewRequests": {"nodes": review_requests},
+                    "suggestedReviewers": ex.suggested_reviewers,
                     "reviewThreads": {"nodes": threads},
                     "pending": {"nodes": st.pending.get(&(repo.to_string(), num)).into_iter().collect::<Vec<_>>()},
                     "files": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": files},
@@ -1060,12 +1101,15 @@ fn submit(st: &mut DemoState, repo: &str, num: u64, user: &Value, payload: &Valu
         bump_u64(&mut pr["review_comments"], added);
     }
     if let Some(ex) = &mut d.extra {
+        let login = user["login"].as_str().unwrap_or("");
+        let entry = json!({"databaseId": review_id, "state": gql_state, "author": {"login": login, "avatarUrl": ""}});
+        ex.latest_reviews.retain(|r| r["author"]["login"].as_str() != Some(login));
+        ex.latest_reviews.push(entry.clone());
         if matches!(gql_state, "APPROVED" | "CHANGES_REQUESTED") {
             ex.review_decision = gql_state.into();
+            ex.latest_opinionated_reviews.retain(|r| r["author"]["login"].as_str() != Some(login));
+            ex.latest_opinionated_reviews.push(entry);
         }
-        let login = user["login"].as_str().unwrap_or("");
-        ex.latest_reviews.retain(|r| r["author"]["login"].as_str() != Some(login));
-        ex.latest_reviews.push(json!({"state": gql_state, "author": {"login": login, "avatarUrl": ""}}));
         ex.threads.extend(new_threads);
         for (root, id) in replies {
             if let Some(thread) = ex.threads.iter_mut().find(|t| t.comment_ids.first() == Some(&root)) {
@@ -1074,6 +1118,63 @@ fn submit(st: &mut DemoState, repo: &str, num: u64, user: &Value, payload: &Valu
         }
     }
     Some((200, review))
+}
+
+fn dismiss_review(
+    st: &mut DemoState,
+    repo: &str,
+    num: u64,
+    rid: u64,
+    user: &Value,
+    body: &str,
+) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).unwrap_or_default();
+    let message = payload["message"].as_str().unwrap_or("").trim();
+    if message.is_empty() {
+        return Some((422, json!({"message": "Validation Failed: message can't be blank"})));
+    }
+    let key = (repo.into(), num);
+    let d = st.issues.get_mut(&key)?;
+    let Some(review) = d.timeline.iter_mut().find(|e| e["event"] == "reviewed" && e["id"].as_u64() == Some(rid)) else {
+        return Some((422, json!({"message": "Review cannot be dismissed"})));
+    };
+    let old_state = review["state"].as_str().unwrap_or("").to_string();
+    if !matches!(old_state.as_str(), "approved" | "changes_requested") {
+        return Some((422, json!({"message": "Review cannot be dismissed"})));
+    }
+    review["state"] = json!("dismissed");
+    let updated = review.clone();
+    let event_id = st.next_id();
+    let now = data::now_iso();
+    let d = st.issues.get_mut(&key)?;
+    d.timeline.push(json!({
+        "event": "review_dismissed", "id": event_id, "actor": user, "created_at": now,
+        "dismissed_review": {"state": old_state, "review_id": rid, "dismissal_message": message},
+    }));
+    if let Some(ex) = &mut d.extra {
+        for list in [&mut ex.latest_reviews, &mut ex.latest_opinionated_reviews] {
+            for r in list.iter_mut().filter(|r| r["databaseId"].as_u64() == Some(rid)) {
+                r["state"] = json!("DISMISSED");
+            }
+        }
+        if ex.review_decision == "CHANGES_REQUESTED"
+            && !ex.latest_opinionated_reviews.iter().any(|r| r["state"] == "CHANGES_REQUESTED")
+        {
+            ex.review_decision = "REVIEW_REQUIRED".into();
+        }
+    }
+    Some((200, updated))
+}
+
+fn update_review(st: &mut DemoState, repo: &str, num: u64, rid: u64, body: &str) -> Option<(u16, Value)> {
+    let payload: Value = serde_json::from_str(body).ok()?;
+    let text = payload["body"].as_str()?;
+    let html = if text.is_empty() { String::new() } else { to_html(text) };
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    let review = d.timeline.iter_mut().find(|e| e["event"] == "reviewed" && e["id"].as_u64() == Some(rid))?;
+    review["body"] = json!(text);
+    review["body_html"] = json!(html);
+    Some((200, review.clone()))
 }
 
 fn post_review_comment(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &str) -> Option<(u16, Value)> {
@@ -1425,6 +1526,9 @@ fn create_pull(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Opti
         review_decision: "REVIEW_REQUIRED".into(),
         subscription: "SUBSCRIBED".into(),
         latest_reviews: vec![],
+        latest_opinionated_reviews: vec![],
+        code_owners: vec![],
+        suggested_reviewers: vec![],
         threads: vec![],
         viewed: HashMap::new(),
         closing_issues: vec![],
@@ -1658,6 +1762,37 @@ fn merge_pr(st: &mut DemoState, repo: &str, num: u64, user: &Value) -> Option<(u
     Some((200, json!({"sha": sha, "merged": true, "message": "Pull Request successfully merged"})))
 }
 
+/// Writes file changes to a pull request's branch, advances its head sha, and records a commit event.
+fn commit_to_pr(
+    st: &mut DemoState,
+    repo: &str,
+    num: u64,
+    user: &Value,
+    message: &str,
+    additions: &[(String, String)],
+) -> Option<String> {
+    let mut seed = String::new();
+    for (path, content) in additions {
+        st.code.files.insert(path.clone(), content.clone());
+        seed.push_str(path);
+        seed.push('\0');
+        seed.push_str(content);
+        seed.push('\0');
+    }
+    let d = st.issues.get_mut(&(repo.into(), num))?;
+    let old_head = d.pr.as_ref().and_then(|p| p["head"]["sha"].as_str()).unwrap_or("");
+    let sha = code::blob_sha(&format!("{old_head}\0{message}\0{seed}"));
+    if let Some(pr) = &mut d.pr {
+        pr["head"]["sha"] = json!(sha);
+    }
+    let now = data::now_iso();
+    let author = json!({"name": user["login"], "email": "demo@example.invalid", "date": now});
+    d.timeline.push(json!({
+        "event": "committed", "sha": sha, "message": message, "author": author, "committer": author,
+    }));
+    Some(sha)
+}
+
 /// Commits a new version of a file to the branch of pull request 42.
 fn put_file(st: &mut DemoState, path: &str, user: &Value, body: &str) -> Option<(u16, Value)> {
     let change: Value = serde_json::from_str(body).ok()?;
@@ -1666,15 +1801,40 @@ fn put_file(st: &mut DemoState, path: &str, user: &Value, body: &str) -> Option<
         return Some((409, json!({"message": format!("{path} does not match {}", change["sha"])})));
     }
     let new = String::from_utf8(BASE64_STANDARD.decode(change["content"].as_str()?).ok()?).ok()?;
-    let sha = code::blob_sha(&new);
-    st.code.files.insert(path.into(), new);
-    let now = data::now_iso();
-    let author = json!({"name": user["login"], "email": "demo@example.invalid", "date": now});
-    let d = st.issues.get_mut(&("acme/rocket".into(), 42))?;
-    d.timeline.push(json!({
-        "event": "committed", "sha": sha, "message": change["message"], "author": author, "committer": author,
-    }));
-    Some((200, json!({"content": {"path": path, "sha": sha}, "commit": {"sha": sha, "message": change["message"]}})))
+    let blob_sha = code::blob_sha(&new);
+    let message = change["message"].as_str().unwrap_or("");
+    let commit_sha = commit_to_pr(st, "acme/rocket", 42, user, message, &[(path.into(), new)])?;
+    Some((
+        200,
+        json!({"content": {"path": path, "sha": blob_sha}, "commit": {"sha": commit_sha, "message": change["message"]}}),
+    ))
+}
+
+fn create_commit_on_branch(st: &mut DemoState, vars: &Value, user: &Value) -> Option<(u16, Value)> {
+    let input = &vars["input"];
+    let repo = input["branch"]["repositoryNameWithOwner"].as_str()?;
+    let branch = input["branch"]["branchName"].as_str()?;
+    let expected = input["expectedHeadOid"].as_str()?;
+    let found = st.issues.iter().find_map(|((r, num), d)| {
+        let pr = d.pr.as_ref()?;
+        (r == repo && pr["head"]["ref"].as_str() == Some(branch))
+            .then(|| (*num, pr["head"]["sha"].as_str().unwrap_or("").to_string()))
+    });
+    let Some((num, _)) = found.filter(|(_, head)| head == expected) else {
+        let msg = format!("Expected branch to point to {expected} but it did not");
+        return Some((200, json!({"data": null, "errors": [{"message": msg}]})));
+    };
+    let mut additions = Vec::new();
+    for added in input["fileChanges"]["additions"].as_array().into_iter().flatten() {
+        let path = added["path"].as_str()?.to_string();
+        let bytes = BASE64_STANDARD.decode(added["contents"].as_str()?).ok()?;
+        additions.push((path, String::from_utf8(bytes).ok()?));
+    }
+    let headline = input["message"]["headline"].as_str().unwrap_or("");
+    let body = input["message"]["body"].as_str().unwrap_or("");
+    let message = if body.is_empty() { headline.to_string() } else { format!("{headline}\n\n{body}") };
+    let sha = commit_to_pr(st, repo, num, user, &message, &additions)?;
+    Some((200, json!({"data": {"createCommitOnBranch": {"commit": {"oid": sha}}}})))
 }
 
 fn post_issue_reaction(st: &mut DemoState, repo: &str, num: u64, user: &Value, body: &str) -> Option<(u16, Value)> {
@@ -1912,5 +2072,165 @@ mod tests {
         let (s, search) = get_json(&a, &format!("{base}/search/code?q=repo:acme/rocket+PidController"), "demo-1");
         assert_eq!(s, 200);
         assert!(search["total_count"].as_u64().unwrap() >= 1);
+    }
+
+    fn post_gql(a: &ureq::Agent, base: &str, body: &Value) -> Value {
+        let mut resp =
+            a.post(format!("{base}/graphql")).header("Authorization", "Bearer demo-1").send(body.to_string()).unwrap();
+        assert_eq!(resp.status(), 200);
+        serde_json::from_str(&resp.body_mut().read_to_string().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn demo_review_dismiss_edit_and_extra() {
+        let gh = start_on(0);
+        let a = agent();
+        let base = gh.url();
+
+        // PR #42 starts with changes_requested (900), approved (901), code owner request, and 2 suggested reviewers.
+        let extra = post_gql(
+            &a,
+            &base,
+            &json!({"query": "query PullExtra", "variables": {"owner": "acme", "name": "rocket", "number": 42}}),
+        );
+        let pr = &extra["data"]["repository"]["pullRequest"];
+        assert_eq!(pr["reviewDecision"], "CHANGES_REQUESTED");
+        assert_eq!(pr["latestReviews"]["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(pr["latestOpinionatedReviews"]["nodes"][0]["databaseId"], 900);
+        assert_eq!(pr["reviewRequests"]["nodes"][0]["asCodeOwner"], true);
+        assert_eq!(pr["suggestedReviewers"].as_array().unwrap().len(), 2);
+
+        // Editing a sent review updates its text in the timeline.
+        let mut edit = a
+            .put(format!("{base}/repos/acme/rocket/pulls/42/reviews/900"))
+            .header("Authorization", "Bearer demo-1")
+            .send(r#"{"body":"Updated review <text>."}"#)
+            .unwrap();
+        assert_eq!(edit.status(), 200);
+        let edit_val: Value = serde_json::from_str(&edit.body_mut().read_to_string().unwrap()).unwrap();
+        assert_eq!(edit_val["body"], "Updated review <text>.");
+        assert_eq!(edit_val["body_html"], "<p>Updated review &lt;text&gt;.</p>");
+        let (_, tl) = get_json(&a, &format!("{base}/repos/acme/rocket/issues/42/timeline?per_page=100"), "demo-1");
+        let r900 = tl.as_array().unwrap().iter().find(|e| e["event"] == "reviewed" && e["id"] == 900).unwrap();
+        assert_eq!(r900["body"], "Updated review <text>.");
+
+        // Dismissing with an empty message or on a COMMENTED review (PR #43 review 943) returns 422.
+        let empty = a
+            .put(format!("{base}/repos/acme/rocket/pulls/42/reviews/900/dismissals"))
+            .header("Authorization", "Bearer demo-1")
+            .send(r#"{"message":"  ","event":"DISMISS"}"#)
+            .unwrap();
+        assert_eq!(empty.status(), 422);
+        let commented = a
+            .put(format!("{base}/repos/acme/rocket/pulls/43/reviews/943/dismissals"))
+            .header("Authorization", "Bearer demo-1")
+            .send(r#"{"message":"stale","event":"DISMISS"}"#)
+            .unwrap();
+        assert_eq!(commented.status(), 422);
+
+        // Dismissing review 900 updates timeline, latestReviews, latestOpinionatedReviews, and reviewDecision.
+        let ok = a
+            .put(format!("{base}/repos/acme/rocket/pulls/42/reviews/900/dismissals"))
+            .header("Authorization", "Bearer demo-1")
+            .send(r#"{"message":"Addressed in latest push","event":"DISMISS"}"#)
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+
+        let (_, tl) = get_json(&a, &format!("{base}/repos/acme/rocket/issues/42/timeline?per_page=100"), "demo-1");
+        let events = tl.as_array().unwrap();
+        let r900 = events.iter().find(|e| e["event"] == "reviewed" && e["id"] == 900).unwrap();
+        assert_eq!(r900["state"], "dismissed");
+        let dismissed = events.last().unwrap();
+        assert_eq!(dismissed["event"], "review_dismissed");
+        assert_eq!(dismissed["actor"]["login"], "mona-dev");
+        assert_eq!(dismissed["dismissed_review"]["review_id"], 900);
+        assert_eq!(dismissed["dismissed_review"]["state"], "changes_requested");
+        assert_eq!(dismissed["dismissed_review"]["dismissal_message"], "Addressed in latest push");
+
+        let extra = post_gql(
+            &a,
+            &base,
+            &json!({"query": "query PullExtra", "variables": {"owner": "acme", "name": "rocket", "number": 42}}),
+        );
+        let pr = &extra["data"]["repository"]["pullRequest"];
+        assert_eq!(pr["reviewDecision"], "REVIEW_REQUIRED");
+        assert_eq!(pr["latestReviews"]["nodes"][0]["state"], "DISMISSED");
+        assert_eq!(pr["latestOpinionatedReviews"]["nodes"][0]["state"], "DISMISSED");
+
+        // A submitted comment enters latestReviews, not latestOpinionatedReviews.
+        let post = a
+            .post(format!("{base}/repos/acme/rocket/pulls/42/reviews"))
+            .header("Authorization", "Bearer demo-1")
+            .send(r#"{"event":"COMMENT","body":"Just a note"}"#)
+            .unwrap();
+        assert_eq!(post.status(), 200);
+        let extra = post_gql(
+            &a,
+            &base,
+            &json!({"query": "query PullExtra", "variables": {"owner": "acme", "name": "rocket", "number": 42}}),
+        );
+        let pr = &extra["data"]["repository"]["pullRequest"];
+        let latest = pr["latestReviews"]["nodes"].as_array().unwrap();
+        assert!(latest.iter().any(|r| r["author"]["login"] == "mona-dev" && r["state"] == "COMMENTED"));
+        let opinionated = pr["latestOpinionatedReviews"]["nodes"].as_array().unwrap();
+        assert!(opinionated.iter().any(|r| r["author"]["login"] == "mona-dev" && r["state"] == "DISMISSED"));
+    }
+
+    #[test]
+    fn demo_create_commit_on_branch_checks_head_and_updates_files() {
+        let gh = start_on(0);
+        let a = agent();
+        let base = gh.url();
+
+        let (_, pr) = get_json(&a, &format!("{base}/repos/acme/rocket/pulls/42"), "demo-1");
+        let head = pr["head"]["sha"].as_str().unwrap().to_string();
+        let branch = pr["head"]["ref"].as_str().unwrap().to_string();
+        let encoded = BASE64_STANDARD.encode("pub const UPDATED: bool = true;\n");
+
+        // Wrong expectedHeadOid is refused with a GraphQL error.
+        let refused = post_gql(
+            &a,
+            &base,
+            &json!({
+                "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+                "variables": { "input": {
+                    "branch": { "repositoryNameWithOwner": "acme/rocket", "branchName": branch },
+                    "message": { "headline": "Apply suggestion", "body": "" },
+                    "expectedHeadOid": "0000000000000000000000000000000000000000",
+                    "fileChanges": { "additions": [{ "path": "src/engine.rs", "contents": encoded }] }
+                } }
+            }),
+        );
+        assert!(refused["errors"].as_array().is_some_and(|e| !e.is_empty()));
+
+        // Matching expectedHeadOid advances head and makes the new file content readable.
+        let ok = post_gql(
+            &a,
+            &base,
+            &json!({
+                "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+                "variables": { "input": {
+                    "branch": { "repositoryNameWithOwner": "acme/rocket", "branchName": branch },
+                    "message": { "headline": "Apply suggestion", "body": "Co-authored-by: linus-k" },
+                    "expectedHeadOid": head,
+                    "fileChanges": { "additions": [{ "path": "src/engine.rs", "contents": encoded }] }
+                } }
+            }),
+        );
+        assert!(ok["errors"].is_null());
+        let new_sha = ok["data"]["createCommitOnBranch"]["commit"]["oid"].as_str().unwrap();
+        assert_ne!(new_sha, head);
+
+        let (_, pr_after) = get_json(&a, &format!("{base}/repos/acme/rocket/pulls/42"), "demo-1");
+        assert_eq!(pr_after["head"]["sha"], new_sha);
+
+        let mut raw = a
+            .get(format!("{base}/repos/acme/rocket/contents/src/engine.rs?ref={new_sha}"))
+            .header("Authorization", "Bearer demo-1")
+            .header("Accept", "application/vnd.github.raw+json")
+            .call()
+            .unwrap();
+        assert_eq!(raw.status(), 200);
+        assert_eq!(raw.body_mut().read_to_string().unwrap(), "pub const UPDATED: bool = true;\n");
     }
 }

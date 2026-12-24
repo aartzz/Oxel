@@ -448,7 +448,12 @@ fn pr_ignition(repo: &Value) -> IssueData {
         node_id: "PR_acme_rocket_43".into(),
         review_decision: "REVIEW_REQUIRED".into(),
         subscription: "SUBSCRIBED".into(),
-        latest_reviews: vec![json!({"state": "COMMENTED", "author": {"login": "mona-dev", "avatarUrl": ""}})],
+        latest_reviews: vec![
+            json!({"databaseId": 943, "state": "COMMENTED", "author": {"login": "mona-dev", "avatarUrl": ""}}),
+        ],
+        latest_opinionated_reviews: vec![],
+        code_owners: vec![],
+        suggested_reviewers: vec![],
         threads: vec![
             ThreadState { id: "PRRT_1431".into(), resolved: false, comment_ids: vec![1431, 1434] },
             ThreadState { id: "PRRT_1432".into(), resolved: false, comment_ids: vec![1432] },
@@ -585,6 +590,9 @@ fn pr_catalog(repo: &Value) -> IssueData {
         review_decision: "REVIEW_REQUIRED".into(),
         subscription: "SUBSCRIBED".into(),
         latest_reviews: vec![],
+        latest_opinionated_reviews: vec![],
+        code_owners: vec![],
+        suggested_reviewers: vec![],
         threads: vec![],
         viewed: HashMap::new(),
         closing_issues: vec![],

@@ -7,7 +7,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | Area | What works |
 |---|---|
 | **Inbox** | Notifications of all accounts in one list, rules, search, saved filters, snoozing, mark as read or done, unsubscribe, Mac alerts |
-| **Pull requests** | Lists with GitHub's search and filter menus, creating, drafts, conversation, commits, checks, reviews that can be started here and finished on github.com or the other way round, reviewers, changing the base, updating the branch, live updates through the `gh` command (off until you switch them on in the settings) |
+| **Pull requests** | Lists with GitHub's search and filter menus, creating, drafts, conversation, commits, checks, reviews that can be started here and finished on github.com or the other way round, dismissing a review, changing a sent one, several suggestions in one commit, reviewers with suggested ones and code owners, changing the base, updating the branch, live updates through the `gh` command (off until you switch them on in the settings) |
 | **Changed files** | Side by side or unified, of all commits, some, or those since your review. Filters by name, type and owner, code owners, viewed marks, hiding whitespace, more lines around changes, moved lines. Comments on lines and whole files, suggestions, marks of checks on lines. Pictures, Markdown, notebooks and tables compared as they look, package changes of lock files with known vulnerabilities. New pushes wait until you want to see them |
 | **Merging** | Merge, squash, rebase, auto-merge, merge queue, deleting and restoring the branch |
 | **Issues** | Lists, creating from templates, comments, pictures and videos pasted or dropped into them, reactions, labels, assignees, milestones, types, sub-issues, closing with a reason, locking, pinning |
@@ -39,7 +39,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 |---|---|
 | **Inbox** | Opening releases, workflow runs, alerts and invitations here, rules with a form, groups, buttons on Mac alerts, the repositories you watch |
 | **Writing** | More kinds of Mermaid diagrams, side-by-side preview, spelling |
-| **Pull requests** | Dismissing reviews, very large pull requests, stacks, a page for the merge queue, every reason why it can't be merged in one list |
+| **Pull requests** | A queue of pull requests waiting for your review, very large pull requests, stacks, a page for the merge queue, every reason why it can't be merged in one list |
 | **Issues** | Blocked by and blocking, duplicates, linked branches, issue fields, transferring, deleting, pages for labels and milestones |
 | **Lists** | Changing many at once, saved searches with counts, grouping, columns, export |
 | **Comments** | Hiding, pinning, edit history, blocking people |

@@ -40,6 +40,8 @@ pub struct Pending {
     /// Where it was written.
     pub commit: String,
     pub first_line: Option<u32>,
+    /// The first of several lines.
+    pub start: Option<u32>,
     /// About the file instead of its lines.
     pub whole: bool,
     /// The first comment of the thread that this answers.
@@ -56,7 +58,10 @@ impl Pending {
     /// Where it stands, for people.
     fn place(&self) -> String {
         match self.line.or(self.first_line).filter(|_| !self.whole) {
-            Some(line) => format!("{}:{line}", self.path),
+            Some(line) => match self.start.filter(|start| *start < line) {
+                Some(start) => format!("{}:{start}-{line}", self.path),
+                None => format!("{}:{line}", self.path),
+            },
             None => self.path.clone(),
         }
     }
@@ -158,6 +163,8 @@ pub(super) fn load(
                 line: c.line,
                 commit: c.original_commit.map(|c| c.oid).unwrap_or_default(),
                 first_line: c.original_line,
+                // Only of the lines as they are now.
+                start: c.start_line.filter(|_| c.line.is_some()),
                 whole: c.subject_type.as_deref() == Some("FILE"),
                 reply_to: c.reply_to.map(|c| c.database_id),
                 number: c.database_id,

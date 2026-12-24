@@ -718,8 +718,17 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
         review_decision: "CHANGES_REQUESTED".into(),
         subscription: "SUBSCRIBED".into(),
         latest_reviews: vec![
-            json!({"state": "CHANGES_REQUESTED", "author": {"login": "mona-dev", "avatarUrl": ""}}),
-            json!({"state": "APPROVED", "author": {"login": "linus-k", "avatarUrl": ""}}),
+            json!({"databaseId": 900, "state": "CHANGES_REQUESTED", "author": {"login": "mona-dev", "avatarUrl": ""}}),
+            json!({"databaseId": 901, "state": "APPROVED", "author": {"login": "linus-k", "avatarUrl": ""}}),
+        ],
+        latest_opinionated_reviews: vec![
+            json!({"databaseId": 900, "state": "CHANGES_REQUESTED", "author": {"login": "mona-dev", "avatarUrl": ""}}),
+            json!({"databaseId": 901, "state": "APPROVED", "author": {"login": "linus-k", "avatarUrl": ""}}),
+        ],
+        code_owners: vec!["mona-dev".into()],
+        suggested_reviewers: vec![
+            json!({"isAuthor": false, "isCommenter": true, "reviewer": {"login": "priya-ops", "avatarUrl": ""}}),
+            json!({"isAuthor": false, "isCommenter": false, "reviewer": {"login": "sam-r", "avatarUrl": ""}}),
         ],
         threads: vec![
             ThreadState { id: "PRRT_1001".into(), resolved: false, comment_ids: vec![1001, 1002, 1003] },
@@ -794,7 +803,14 @@ fn pr_rocket_40(repo: &Value) -> IssueData {
         node_id: "PR_acme_rocket_40".into(),
         review_decision: "APPROVED".into(),
         subscription: "SUBSCRIBED".into(),
-        latest_reviews: vec![json!({"state": "APPROVED", "author": {"login": "ada", "avatarUrl": ""}})],
+        latest_reviews: vec![
+            json!({"databaseId": 910, "state": "APPROVED", "author": {"login": "ada", "avatarUrl": ""}}),
+        ],
+        latest_opinionated_reviews: vec![
+            json!({"databaseId": 910, "state": "APPROVED", "author": {"login": "ada", "avatarUrl": ""}}),
+        ],
+        code_owners: vec![],
+        suggested_reviewers: vec![],
         threads: vec![],
         viewed: HashMap::from([("src/ignition.rs".into(), "VIEWED".into())]),
         closing_issues: vec![],
@@ -873,6 +889,9 @@ fn pr_website_7(repo: &Value) -> IssueData {
         review_decision: "REVIEW_REQUIRED".into(),
         subscription: "SUBSCRIBED".into(),
         latest_reviews: vec![],
+        latest_opinionated_reviews: vec![],
+        code_owners: vec![],
+        suggested_reviewers: vec![],
         threads: vec![],
         viewed: HashMap::from([("src/pricing.tsx".into(), "UNVIEWED".into())]),
         closing_issues: vec![],

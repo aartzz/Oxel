@@ -94,10 +94,27 @@ impl ThreadPage {
         };
         let items: Vec<(u64, String)> = order.iter().map(item).collect();
         let view = cx.entity().downgrade();
+        let resolved: Vec<u64> = threads.iter().filter(|t| t.resolved).map(|t| t.root).collect();
+        let shown = resolved.iter().all(|root| self.unfolded.contains(root));
         let label = if open == 0 { "Conversations".to_string() } else { format!("Conversations {open}") };
         Some(Button::new("conversations-menu").small().label(label).dropdown_caret(true).dropdown_menu(
             move |menu, _, _| {
-                items.iter().fold(menu.scrollable(true).max_h(px(420.)).max_w(px(480.)), |menu, (root, label)| {
+                let mut menu = menu.scrollable(true).max_h(px(420.)).max_w(px(480.));
+                if !resolved.is_empty() {
+                    let (view, resolved) = (view.clone(), resolved.clone());
+                    let words = if shown { "Hide resolved conversations" } else { "Show resolved conversations" };
+                    let item = PopupMenuItem::new(words).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            match shown {
+                                true => this.unfolded.clear(),
+                                false => this.unfolded.extend(&resolved),
+                            }
+                            this.arrange(cx);
+                        });
+                    });
+                    menu = menu.item(item).separator();
+                }
+                items.iter().fold(menu, |menu, (root, label)| {
                     let (view, root) = (view.clone(), *root);
                     menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {

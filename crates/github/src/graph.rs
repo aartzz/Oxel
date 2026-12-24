@@ -67,6 +67,10 @@ pub struct PullExtra {
     pub viewer_subscription: Option<String>,
     pub auto_merge_request: Option<AutoMergeRequest>,
     pub latest_reviews: Nodes<LatestReview>,
+    pub latest_opinionated_reviews: Nodes<LatestReview>,
+    pub review_requests: Nodes<ReviewRequest>,
+    /// Plain list rather than a connection; GitHub may include null entries.
+    pub suggested_reviewers: Vec<Option<SuggestedReviewer>>,
     pub review_threads: Nodes<ReviewThread>,
     /// The user's own review that isn't submitted yet.
     pub pending: Nodes<PendingReview>,
@@ -135,10 +139,33 @@ pub struct Actor {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct LatestReview {
+    pub database_id: Option<u64>,
     pub state: String,
     pub author: Option<Actor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReviewRequest {
+    pub as_code_owner: bool,
+    pub requested_reviewer: Option<RequestedReviewer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct RequestedReviewer {
+    pub login: Option<String>,
+    pub slug: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SuggestedReviewer {
+    pub is_author: bool,
+    pub is_commenter: bool,
+    pub reviewer: Actor,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -243,4 +270,59 @@ pub struct RepoName {
     pub name_with_owner: String,
     /// Only where the query asks for it.
     pub is_private: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pull_extra_reads_reviews_requests_and_suggestions() {
+        let json = r#"{
+            "repository": {
+                "pullRequest": {
+                    "latestReviews": { "nodes": [
+                        { "databaseId": 900, "state": "CHANGES_REQUESTED", "author": { "login": "mona-dev", "avatarUrl": "" } }
+                    ] },
+                    "latestOpinionatedReviews": { "nodes": [
+                        { "databaseId": 901, "state": "APPROVED", "author": { "login": "linus-k", "avatarUrl": "" } }
+                    ] },
+                    "reviewRequests": { "nodes": [
+                        { "asCodeOwner": true, "requestedReviewer": { "__typename": "User", "login": "mona-dev" } },
+                        { "asCodeOwner": false, "requestedReviewer": { "__typename": "Team", "slug": "propulsion" } }
+                    ] },
+                    "suggestedReviewers": [
+                        null,
+                        { "isAuthor": false, "isCommenter": true, "reviewer": { "login": "priya-ops", "avatarUrl": "https://example.invalid/p.png" } }
+                    ]
+                }
+            }
+        }"#;
+        let ans: PullExtraAnswer = serde_json::from_str(json).unwrap();
+        let pr = ans.repository.unwrap().pull_request.unwrap();
+
+        let latest: Vec<_> = pr.latest_reviews.iter().collect();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].database_id, Some(900));
+        assert_eq!(latest[0].state, "CHANGES_REQUESTED");
+
+        let opinionated: Vec<_> = pr.latest_opinionated_reviews.iter().collect();
+        assert_eq!(opinionated.len(), 1);
+        assert_eq!(opinionated[0].database_id, Some(901));
+        assert_eq!(opinionated[0].state, "APPROVED");
+
+        let reqs: Vec<_> = pr.review_requests.iter().collect();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].as_code_owner);
+        assert_eq!(reqs[0].requested_reviewer.as_ref().unwrap().login.as_deref(), Some("mona-dev"));
+        assert!(!reqs[1].as_code_owner);
+        assert_eq!(reqs[1].requested_reviewer.as_ref().unwrap().slug.as_deref(), Some("propulsion"));
+
+        assert_eq!(pr.suggested_reviewers.len(), 2);
+        assert!(pr.suggested_reviewers[0].is_none());
+        let s = pr.suggested_reviewers[1].as_ref().unwrap();
+        assert!(!s.is_author);
+        assert!(s.is_commenter);
+        assert_eq!(s.reviewer.login, "priya-ops");
+    }
 }

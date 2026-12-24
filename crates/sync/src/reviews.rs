@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use github::http::{ApiError, Client};
+use github::{
+    Method,
+    http::{ApiError, Client},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{OutboxState, Store};
@@ -18,6 +21,48 @@ const STATE: &str = "query PendingReview($owner: String!, $name: String!, $numbe
 /// Why a comment on lines of an older commit wasn't sent.
 pub const MOVED: &str = "there are new commits, so this line may be another one now";
 pub const NO_LINE: &str = "GitHub can't find this line in the changes";
+
+/// Shows that a review doesn't count any more.
+pub(crate) fn dismissed(pages: &mut Pages, repo: &str, number: u64, review: u64) -> store::Result<()> {
+    // A long timeline has more pages than one.
+    pages.patch_under(&wants::timeline(repo, number).key(), |_, doc| {
+        for event in doc.as_array_mut().into_iter().flatten() {
+            if event["event"] == "reviewed" && event["id"] == review {
+                event["state"] = json!("dismissed");
+            }
+        }
+    })?;
+    pages.patch(&wants::pull_extra(repo, number), |doc| {
+        let pull = &mut doc["repository"]["pullRequest"];
+        for list in ["latestReviews", "latestOpinionatedReviews"] {
+            for known in pull[list]["nodes"].as_array_mut().into_iter().flatten() {
+                if known["databaseId"] == review {
+                    known["state"] = json!("DISMISSED");
+                }
+            }
+        }
+        // `null` means that no review is needed, and stays.
+        let decision = pull["reviewDecision"].as_str().unwrap_or_default().to_string();
+        let mut left = pull["latestOpinionatedReviews"]["nodes"].as_array().into_iter().flatten();
+        if !decision.is_empty() && !left.any(|known| known["state"] == decision) {
+            pull["reviewDecision"] = json!("REVIEW_REQUIRED");
+        }
+    })
+}
+
+pub(crate) fn dismiss(client: &Client, review: &str, message: &str) -> Result<(), ApiError> {
+    let change = json!({ "message": message, "event": "DISMISS" });
+    let refused = match client.write(Method::PUT, &format!("{review}/dismissals"), Some(&change)) {
+        Ok(_) => return Ok(()),
+        Err(error) => error,
+    };
+    // Somebody was faster, or the answer to the first try got lost.
+    let gone = matches!(refused, ApiError::Status { status: 422, .. })
+        && client
+            .get::<Value>(review)
+            .is_ok_and(|review| review["state"].as_str().is_some_and(|state| state.eq_ignore_ascii_case("dismissed")));
+    if gone { Ok(()) } else { Err(refused) }
+}
 
 /// What a waiting comment is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
