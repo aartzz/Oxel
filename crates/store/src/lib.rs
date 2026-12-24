@@ -250,6 +250,56 @@ impl Store {
         Ok(self.writer().execute(sql, [account as i64])?)
     }
 
+    /// A repository has another name: what is saved about it, and drafts for it, follow. The answers
+    /// are asked for again when they are needed, because the old name is still inside them.
+    pub fn rename_repo(&self, old: &str, new: &str) -> Result<()> {
+        let renamed = |key: &str, before: &str, ends: &[char]| -> Option<String> {
+            let marked = format!("{before}{old}");
+            let at = key.find(&marked)? + marked.len();
+            let whole = key[at..].is_empty() || key[at..].starts_with(ends);
+            whole.then(|| format!("{}{before}{new}{}", &key[..at - marked.len()], &key[at..]))
+        };
+        let accounts: Vec<u64> = self.accounts()?.iter().map(|a| a.id).collect();
+        {
+            let mut conn = self.writer();
+            let tx = conn.transaction()?;
+            let keys = |sql: &str| -> Result<Vec<String>> {
+                let mut q = tx.prepare(sql)?;
+                let rows = q.query_map([old], |r| r.get(0))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            };
+            for key in keys("SELECT DISTINCT key FROM page WHERE instr(key, '/repos/' || ?1)")? {
+                if let Some(to) = renamed(&key, "/repos/", &['/', '?', '#']) {
+                    let sql = "UPDATE OR REPLACE page SET key = ?2, etag = NULL, fetched_at = 0 WHERE key = ?1";
+                    tx.execute(sql, [&key, &to])?;
+                }
+            }
+            // What the user wrote is never dropped for a draft that is there already.
+            for key in keys("SELECT key FROM setting WHERE instr(key, ':' || ?1)")? {
+                if let Some(to) = renamed(&key, ":", &[':', '#']) {
+                    tx.execute("UPDATE OR IGNORE setting SET key = ?2 WHERE key = ?1", [&key, &to])?;
+                }
+            }
+            for table in ["item", "thread"] {
+                tx.execute(&format!("UPDATE OR IGNORE {table} SET repo = ?2 WHERE repo = ?1"), [old, new])?;
+            }
+            tx.commit()?;
+        }
+        for account in accounts {
+            self.announce(Change::Inbox(account));
+            self.announce(Change::Items(account));
+        }
+        Ok(())
+    }
+
+    /// Drops the saved answers about a repository that is gone. Drafts stay.
+    pub fn forget_repo(&self, repo: &str) -> Result<()> {
+        let at = format!("/repos/{repo}");
+        let sql = "DELETE FROM page WHERE key = ?1 OR instr(key, ?1 || '/') OR instr(key, ?1 || '?')";
+        self.writer().execute(sql, [at])?;
+        Ok(())
+    }
+
     /// GitHub said the saved answer is still right.
     pub fn touch_page(&self, account: u64, key: &str) -> Result<()> {
         self.writer()
@@ -393,6 +443,27 @@ pub(crate) mod tests {
             let bytes = std::fs::read(file.unwrap().path()).unwrap();
             assert!(!bytes.windows(16).any(|w| w == b"very-secret-text"));
         }
+    }
+
+    #[test]
+    fn a_renamed_repository_keeps_its_pages_and_drafts() {
+        let (_dir, store) = open();
+        let pages =
+            ["/repos/o/a", "/repos/o/a/pulls?page=1", "html:/repos/o/a/readme", "/repos/o/ab", "/repos/o/a.b/x"];
+        for key in pages {
+            store.save_page(1, key, "{}", Some("tag"), None).unwrap();
+        }
+        store.set_setting("draft:1:o/a#5", &"mine").unwrap();
+        store.set_setting("draft:1:o/ab#5", &"other").unwrap();
+        store.rename_repo("o/a", "p/b").unwrap();
+        let has = |key: &str| store.page(1, key).unwrap().is_some();
+        assert!(has("/repos/p/b") && has("/repos/p/b/pulls?page=1") && has("html:/repos/p/b/readme"));
+        assert!(has("/repos/o/ab") && has("/repos/o/a.b/x") && !has("/repos/o/a"));
+        assert_eq!(store.page(1, "/repos/p/b").unwrap().unwrap().etag, None);
+        assert_eq!(store.setting::<String>("draft:1:p/b#5").unwrap().as_deref(), Some("mine"));
+        assert_eq!(store.setting::<String>("draft:1:o/ab#5").unwrap().as_deref(), Some("other"));
+        store.forget_repo("p/b").unwrap();
+        assert!(!has("/repos/p/b") && !has("/repos/p/b/pulls?page=1") && has("/repos/o/ab"));
     }
 
     #[test]

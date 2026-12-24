@@ -92,6 +92,8 @@ pub struct Repository {
     #[serde(deserialize_with = "null_default")]
     pub id: u64,
     #[serde(deserialize_with = "null_default")]
+    pub node_id: String,
+    #[serde(deserialize_with = "null_default")]
     pub name: String,
     #[serde(deserialize_with = "null_default")]
     pub full_name: String,
@@ -132,6 +134,20 @@ pub struct Repository {
     pub allow_rebase_merge: Option<bool>,
     pub allow_auto_merge: Option<bool>,
     pub delete_branch_on_merge: Option<bool>,
+    pub allow_update_branch: Option<bool>,
+    pub allow_forking: Option<bool>,
+    pub is_template: Option<bool>,
+    pub has_issues: Option<bool>,
+    pub has_projects: Option<bool>,
+    pub has_wiki: Option<bool>,
+    pub has_discussions: Option<bool>,
+    pub has_pull_requests: Option<bool>,
+    pub web_commit_signoff_required: Option<bool>,
+    pub pull_request_creation_policy: Option<String>,
+    pub squash_merge_commit_title: Option<String>,
+    pub squash_merge_commit_message: Option<String>,
+    pub merge_commit_title: Option<String>,
+    pub merge_commit_message: Option<String>,
     /// Only for people who may change them.
     pub security_and_analysis: Option<crate::security::SecuritySwitches>,
 }

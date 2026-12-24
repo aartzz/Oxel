@@ -2677,10 +2677,12 @@ mod tests {
         let (s, _) = get_opt(&a, &format!("{base}/repos/acme/rocket/vulnerability-alerts"));
         assert_eq!(s, 403);
 
-        // Non-security PATCH /repos/acme/rocket still reaches code_pages.
+        // Non-admin PATCH /repos/acme/rocket is refused with 403; admin mona-dev/website succeeds.
+        let (s, err) = patch(&a, &format!("{base}/repos/acme/rocket"), json!({ "description": "Updated rocket desc" }));
+        assert_eq!((s, err["message"].as_str()), (403, Some("Must have admin rights to Repository.")));
         let (s, updated) =
-            patch(&a, &format!("{base}/repos/acme/rocket"), json!({ "description": "Updated rocket desc" }));
-        assert_eq!((s, updated["description"].as_str()), (200, Some("Updated rocket desc")));
+            patch(&a, &format!("{base}/repos/mona-dev/website"), json!({ "description": "Updated site desc" }));
+        assert_eq!((s, updated["description"].as_str()), (200, Some("Updated site desc")));
 
         // Admin (mona-dev/website): GET includes security_and_analysis.
         let (s, site) = get(&a, &format!("{base}/repos/mona-dev/website"));

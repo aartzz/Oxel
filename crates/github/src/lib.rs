@@ -1,5 +1,6 @@
 //! GitHub API client, sign-in and token storage.
 
+pub mod access;
 pub mod actions;
 pub mod activity;
 pub mod agents;

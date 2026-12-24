@@ -33,6 +33,7 @@ pub mod profile;
 pub mod projects;
 pub mod releases;
 pub mod replies;
+pub mod repo_fate;
 pub mod repo_settings;
 pub mod repos;
 pub mod security;

@@ -765,8 +765,9 @@ pub(crate) fn handle_graphql(st: &mut DemoState, query: &str, vars: &Value) -> O
     }
     let name = trimmed.strip_prefix("query ")?.split('(').next()?;
     let all = &st.discussions.all;
-    let here = format!("{}/{}", vars["owner"].as_str().unwrap_or_default(), vars["name"].as_str().unwrap_or_default());
-    let here = here == REPO;
+    let full = format!("{}/{}", vars["owner"].as_str().unwrap_or_default(), vars["name"].as_str().unwrap_or_default());
+    let here = full == REPO;
+    let enabled = st.repos.get(&full).and_then(|r| r["has_discussions"].as_bool()).unwrap_or(here);
     let data = match name {
         "DiscussionsAbout" => {
             let pinned: Vec<Value> = all
@@ -776,7 +777,7 @@ pub(crate) fn handle_graphql(st: &mut DemoState, query: &str, vars: &Value) -> O
                 .collect();
             let categories: Vec<Value> = CATEGORIES.iter().filter(|_| here).map(|c| category(c.0)).collect();
             json!({ "repository": {
-                "id": "R_rocket", "hasDiscussionsEnabled": here, "viewerPermission": "WRITE",
+                "id": "R_rocket", "hasDiscussionsEnabled": enabled, "viewerPermission": "WRITE",
                 "discussions": { "totalCount": if here { all.len() } else { 0 } },
                 "discussionCategories": { "nodes": categories }, "pinnedDiscussions": { "nodes": pinned },
             } })
