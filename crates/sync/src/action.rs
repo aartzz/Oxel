@@ -25,6 +25,7 @@ use crate::{
     agents::{self, AgentChange},
     attachments::{Attachment, SCHEME, attachments},
     branches::{self, BranchChange},
+    bulk,
     commit::Commit,
     commit_talk::CommitTalk,
     discussions::DiscussionChange,
@@ -331,6 +332,11 @@ pub enum Edit {
     Labels {
         names: Vec<String>,
     },
+    /// Adds and takes away single labels, whatever else somebody changed meanwhile.
+    Relabel {
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
     Assignees {
         add: Vec<String>,
         remove: Vec<String>,
@@ -491,6 +497,24 @@ impl Edit {
                 let val = serde_json::to_value(labels)?;
                 pages.patch(&issue, |doc| doc["labels"] = val.clone())?;
                 pages.patch(&pull, |doc| doc["labels"] = val)?;
+            }
+            Self::Relabel { add, remove } => {
+                let known: Vec<Label> = store.list(account, &editing::labels(repo).key())?.unwrap_or_default();
+                let update = |doc: &mut Value| {
+                    let mut list: Vec<Label> = serde_json::from_value(doc["labels"].clone()).unwrap_or_default();
+                    list.retain(|l| !remove.iter().any(|name| name.eq_ignore_ascii_case(&l.name)));
+                    for name in add {
+                        if !list.iter().any(|l| l.name.eq_ignore_ascii_case(name)) {
+                            let label = known.iter().find(|l| l.name.eq_ignore_ascii_case(name)).cloned();
+                            list.push(label.unwrap_or_else(|| Label { name: name.clone(), ..Default::default() }));
+                        }
+                    }
+                    if let Ok(v) = serde_json::to_value(list) {
+                        doc["labels"] = v;
+                    }
+                };
+                pages.patch(&issue, update)?;
+                pages.patch(&pull, update)?;
             }
             Self::Assignees { add, remove } => {
                 let known = known_users(account, store, repo);
@@ -822,6 +846,19 @@ impl Edit {
                 crate::reviews::dismiss(client, &format!("{pull}/reviews/{review}"), message)
             }
             Self::Labels { names } => rest(Method::PUT, &format!("{issue}/labels"), json!({ "labels": names })),
+            Self::Relabel { add, remove } => {
+                if !add.is_empty() {
+                    rest(Method::POST, &format!("{issue}/labels"), json!({ "labels": add }))?;
+                }
+                for name in remove {
+                    match client.write(Method::DELETE, &format!("{issue}/labels/{}", wants::encode(name)), None) {
+                        // It doesn't have the label any more.
+                        Ok(_) | Err(ApiError::NotFound) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(())
+            }
             Self::Assignees { add, remove } => {
                 if !add.is_empty() {
                     rest(Method::POST, &format!("{issue}/assignees"), json!({ "assignees": agents::assignees(add) }))?;
@@ -934,7 +971,11 @@ impl Edit {
             | Self::Draft { .. }
             | Self::Queue { .. }
             | Self::AutoMerge { .. } => vec![extra, pull, issue, wants::issue_extra(repo, number), timeline],
-            Self::Labels { .. } | Self::Assignees { .. } | Self::Milestone { .. } | Self::Lock { .. } => {
+            Self::Labels { .. }
+            | Self::Relabel { .. }
+            | Self::Assignees { .. }
+            | Self::Milestone { .. }
+            | Self::Lock { .. } => {
                 vec![issue, pull, timeline]
             }
             Self::Reviewers { .. } | Self::Dismiss { .. } | Self::AskCopilot { .. } | Self::ChangeBase { .. } => {
@@ -958,7 +999,7 @@ impl Action {
     }
 
     /// Shows the change before GitHub has heard of it.
-    fn apply(&self, account: u64, store: &Store) -> store::Result<()> {
+    pub(crate) fn apply(&self, account: u64, store: &Store) -> store::Result<()> {
         match self {
             Self::MarkRead { thread } => store.set_unread(account, thread, false),
             Self::MarkDone { thread } => store.set_archived(account, thread, true),
@@ -1316,6 +1357,10 @@ impl Action {
         )
     }
 
+    pub(crate) fn may_be_bulk(&self) -> bool {
+        matches!(self, Self::MarkRead { .. } | Self::Edit { .. }) && self.repeatable()
+    }
+
     /// "Not found" means there is nothing left to do.
     fn fine_if_gone(&self) -> bool {
         if let Self::Project { change, .. } = self {
@@ -1390,6 +1435,7 @@ impl Engine {
             return None;
         }
         let action: Action = serde_json::from_str(&entry.action).ok()?;
+        self.inner.drop_bulk(entry.account, entry.id).ok()?;
         self.inner.store.unqueue(entry.account, entry.id).ok()?;
         Some(action)
     }
@@ -1399,8 +1445,12 @@ impl Engine {
         if issue_fate::of(entry).is_some() {
             return Ok(());
         }
+        let bulk = self.inner.is_bulk(entry.account, entry.id);
+        if bulk {
+            self.inner.keep_bulk(entry.account, entry.id)?;
+        }
         let still = self.inner.hold_pages();
-        if let Ok(action) = serde_json::from_str::<Action>(&entry.action) {
+        if let (false, Ok(action)) = (bulk, serde_json::from_str::<Action>(&entry.action)) {
             action.apply(entry.account, &self.inner.store)?;
         }
         self.inner.store.set_outbox_state(entry.account, entry.id, OutboxState::Waiting)?;
@@ -1410,6 +1460,7 @@ impl Engine {
     }
 
     pub fn discard(&self, entry: &OutboxEntry) -> store::Result<()> {
+        self.inner.drop_bulk(entry.account, entry.id)?;
         self.inner.store.unqueue(entry.account, entry.id)?;
         if entry.action.contains(SCHEME) {
             self.spawn(|inner| inner.sweep_attachments());
@@ -1436,7 +1487,7 @@ impl Inner {
 
     /// Keeps answers from being saved between showing a change and writing down that it waits.
     /// That answer wouldn't have the change, and nothing would put it back.
-    fn hold_pages(&self) -> MutexGuard<'_, ()> {
+    pub(crate) fn hold_pages(&self) -> MutexGuard<'_, ()> {
         self.pages.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -1453,9 +1504,8 @@ impl Inner {
     ) -> store::Result<()> {
         let _still = self.hold_pages();
         let mut pages = Pages::arriving(account, &self.store, key, body);
-        for entry in self.store.outbox(Some(account))? {
-            if entry.state != OutboxState::Failed
-                && Some(entry.id) != sent
+        for entry in self.shown_changes(account)? {
+            if Some(entry.id) != sent
                 && let Ok(action) = serde_json::from_str::<Action>(&entry.action)
             {
                 action.patch(&mut pages)?;
@@ -1468,10 +1518,21 @@ impl Inner {
         }
     }
 
+    /// The changes that pages show although GitHub doesn't have them yet.
+    fn shown_changes(&self, account: u64) -> store::Result<Vec<OutboxEntry>> {
+        let mut entries = self.store.outbox(Some(account))?;
+        entries.retain(|entry| entry.state != OutboxState::Failed);
+        if !entries.is_empty() {
+            let bulks = bulk::records(&self.store, account)?;
+            entries.retain(|entry| !bulk::has(&bulks, entry.id));
+        }
+        Ok(entries)
+    }
+
     /// News from before a change was sent would bring the old state of the inbox back. Pages don't
     /// need this: `save_answer` does it for them.
     pub(crate) fn reapply_to_inbox(&self, account: u64) -> store::Result<()> {
-        for entry in self.store.outbox(Some(account))?.iter().filter(|e| e.state != OutboxState::Failed) {
+        for entry in self.shown_changes(account)? {
             if let Ok(action @ (Action::MarkRead { .. } | Action::MarkDone { .. })) =
                 serde_json::from_str(&entry.action)
             {
@@ -1482,6 +1543,7 @@ impl Inner {
     }
 
     pub(crate) fn send_outbox(self: &Arc<Self>) {
+        self.resume_bulks();
         // Oxel stopped in the middle of these.
         for entry in self.store.outbox(None).unwrap_or_default() {
             if let Some(words) = issue_fate::found_at_start(&entry) {
@@ -1501,7 +1563,7 @@ impl Inner {
             // Read before looking, so a change queued in between isn't missed.
             let seen = self.state().outbox_version;
             let entries = self.store.outbox(None).unwrap_or_default();
-            let next = entries.into_iter().find(|e| e.state == OutboxState::Waiting);
+            let next = self.next_to_send(entries);
             let stop = match next {
                 Some(entry) => {
                     let pause = self.send_one(&entry);
@@ -1515,7 +1577,7 @@ impl Inner {
         }
     }
 
-    fn outbox_changed(&self) {
+    pub(crate) fn outbox_changed(&self) {
         self.state().outbox_version += 1;
         self.wake.notify_all();
     }
@@ -1532,12 +1594,13 @@ impl Inner {
             return Duration::ZERO;
         };
         // Written down first: if Oxel stops now, it must not send this again by itself.
-        if !action.repeatable() {
-            match self.store.claim(entry) {
+        let bulk = self.is_bulk(account, id);
+        if bulk || !action.repeatable() {
+            match if bulk { self.claim_bulk(entry) } else { self.store.claim(entry) } {
                 Ok(true) => {}
                 // It was changed or taken back a moment ago.
                 Ok(false) => return Duration::ZERO,
-                Err(_) => return PAUSE,
+                Err(_) => return self.config.pause,
             }
         }
         if let Action::Edit { repo, number, edit: Edit::Fate(fate) } = &action {
@@ -1547,7 +1610,9 @@ impl Inner {
             return self.send_task(&client, entry, &action, ((repo, *number), title));
         }
         let wait = |pause| {
-            if !action.repeatable() {
+            if bulk {
+                let _ = self.release_bulk(account, id);
+            } else if !action.repeatable() {
                 let _ = self.store.set_outbox_state(account, id, OutboxState::Waiting);
             }
             pause
@@ -1575,7 +1640,7 @@ impl Inner {
                         Some(created) => self.landed(&client, entry, &action, created),
                         None => drop(self.store.fail(account, id, UNSURE)),
                     }
-                    PAUSE
+                    self.config.pause
                 }
                 e if e.may_have_arrived() && !action.repeatable() => {
                     if let Some(created) = self.recover_created(&client, account, &action, since) {
@@ -1592,14 +1657,18 @@ impl Inner {
                         self.put_in_projects(account, &action, &created);
                         let _ = self.store.set_setting(&format!("created:{id}"), &created);
                         let _ = self.store.unqueue(account, id);
-                        return PAUSE;
+                        return self.config.pause;
                     }
                     let _ = self.store.fail(account, id, UNSURE);
-                    PAUSE
+                    self.config.pause
                 }
                 e if e.is_temporary() => wait(Duration::from_secs(10).min(self.config.poll_every)),
                 e => {
-                    let _ = action.undo(account, &self.store);
+                    if bulk {
+                        let _ = self.keep_bulk(account, id);
+                    } else {
+                        let _ = action.undo(account, &self.store);
+                    }
                     let _ = self.store.fail(account, id, &e.to_string());
                     // The pages already show it as done.
                     for want in action.touches_in(account, &self.store) {
@@ -1607,12 +1676,12 @@ impl Inner {
                             self.refetch(&client, account, want, None);
                         }
                     }
-                    if matches!(e, ApiError::ReadOnly) { Duration::ZERO } else { PAUSE }
+                    if matches!(e, ApiError::ReadOnly) { Duration::ZERO } else { self.config.pause }
                 }
             },
             result => {
                 self.landed(&client, entry, &action, result.ok().flatten());
-                PAUSE
+                self.config.pause
             }
         }
     }
@@ -1627,6 +1696,10 @@ impl Inner {
     ) {
         let (account, id) = (entry.account, entry.id);
         let files = !action.files().is_empty();
+        if self.is_bulk(account, id) {
+            let _ = self.show_bulk(account, action);
+            let _ = self.keep_bulk(account, id);
+        }
         if let Some(created) = created {
             if files {
                 for edit in action.rest_of_new() {

@@ -1,6 +1,7 @@
 //! Changes waiting to be sent to GitHub.
 
 use rusqlite::params;
+use serde::Serialize;
 
 use crate::{Change, Result, Store, now};
 
@@ -57,6 +58,34 @@ impl Store {
         };
         self.announce(Change::Outbox(account));
         Ok(id)
+    }
+
+    /// Queues several at once and saves what `record` makes of their ids under the setting `key`: all of it or nothing.
+    pub fn queue_together<T: Serialize>(
+        &self,
+        account: u64,
+        actions: &[String],
+        key: &str,
+        record: impl FnOnce(&[i64]) -> T,
+    ) -> Result<Vec<i64>> {
+        let ids = {
+            let mut conn = self.writer();
+            let tx = conn.transaction()?;
+            let mut ids = vec![];
+            for action in actions {
+                tx.prepare_cached("INSERT INTO outbox (account, action, created_at) VALUES (?1, ?2, ?3)")?
+                    .execute(params![account as i64, action, now() as i64])?;
+                ids.push(tx.last_insert_rowid());
+            }
+            tx.execute(
+                "INSERT INTO setting (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+                params![key, serde_json::to_string(&record(&ids))?],
+            )?;
+            tx.commit()?;
+            ids
+        };
+        self.announce(Change::Outbox(account));
+        Ok(ids)
     }
 
     /// Sent, or thrown away by the user.

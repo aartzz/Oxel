@@ -248,6 +248,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
 | `action.rs` | `Action`, `Edit`, the outbox: applying, sending, failing |
 | `patch.rs` | `Pages`, for showing a change in saved and arriving answers |
 | `wants.rs` | Wants of issues, pull requests and searches |
+| `bulk.rs` | One change to many issues: queueing, how far it is, stopping |
 | `inbox.rs` | Polling notifications |
 | `images.rs`, `video.rs`, `drawings.rs` | Pictures, first frames of videos, formulas and diagrams |
 | `transfers.rs` | Files of releases and artifacts, up and down |
@@ -332,6 +333,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 |---|---|---|
 | `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
+| `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |
 | `extra_scopes:<account>` | Permissions beyond the usual ones | `crates/sync/src/lib.rs` |
 | `deleted-packages:<account>` | Packages that Oxel deleted, for restoring. GitHub has no list of them | `crates/sync/src/package_fate.rs` |
 | `gh_owners:<account>` | Owners that are reached through `gh` | `crates/sync/src/gh.rs` |
