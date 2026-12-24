@@ -626,7 +626,7 @@ mod tests {
         assert_eq!(looser(&strict, &more), [true], "one more can approve alone");
         let protected = Rules { branches: Some(Branches::Protected), ..strict.clone() };
         assert_eq!(looser(&strict, &protected), [true]);
-        assert_eq!(looser(&strict, &strict), []);
+        assert!(looser(&strict, &strict).is_empty());
     }
 
     #[test]
