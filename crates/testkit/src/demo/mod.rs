@@ -17,6 +17,7 @@ mod hooks;
 mod insights;
 mod issue_links;
 mod lists;
+mod packages;
 mod profile;
 mod projects;
 mod properties;
@@ -74,6 +75,7 @@ pub struct DemoState {
     pub(crate) projects: projects::DemoProjects,
     pub(crate) agents: agents::DemoAgents,
     pub(crate) gists: gists::DemoGists,
+    pub(crate) packages: Vec<packages::Entry>,
     pub(crate) discussions: discussions::DemoDiscussions,
     pub(crate) new_repos: repos::DemoRepos,
     pub(crate) files: files::DemoFiles,
@@ -177,6 +179,9 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     let (ready, base_url) = (content.clone(), gh.url());
     gh.on_any_with_headers(move |rec| {
         let (state, act) = ready.wait();
+        if let Some(answer) = packages::handle(state, rec) {
+            return Some(answer);
+        }
         if let Some(answer) = changes::handle_paged(state, &base_url, rec) {
             return Some(answer);
         }
@@ -229,6 +234,14 @@ fn handle_request(
 
     if let Some(refusal) = walled::refuse(rec, &segs, query) {
         return Some(refusal);
+    }
+    if let ("GET", ["users", login]) = (rec.method.as_str(), segs.as_slice())
+        && let Some(entry) = st
+            .packages
+            .iter()
+            .find(|entry| entry.package["owner"]["login"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(login)))
+    {
+        return Some((200, entry.package["owner"].clone()));
     }
     if let Some(answer) = gists::handle(&mut st, &rec.method, &segs, &rec.body, &user) {
         return Some(answer);

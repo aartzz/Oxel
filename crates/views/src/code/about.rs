@@ -35,6 +35,13 @@ impl CodePage {
             .w(px(WIDTH))
             .child(self.what_it_is(section(true), cx))
             .children(self.newest_release(section(false), cx))
+            .when(!self.packages.is_empty(), |d| {
+                let route = Route::RepoPackages { repo: self.repo.clone() };
+                let title = leads_to(div().id("repo-packages"), self.account, route).child(subheading("Packages"));
+                let login = self.repo.split('/').next().unwrap_or_default();
+                let links = self.packages.iter().take(5).map(|p| crate::packages::link(self.account, login, p, cx));
+                d.child(section(false).child(title).children(links))
+            })
             .children(
                 super::deployments::section(self.account, &self.repo, self.deployed.as_ref(), cx)
                     .map(|there| section(false).child(there)),

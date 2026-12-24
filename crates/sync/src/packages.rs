@@ -87,11 +87,8 @@ mod tests {
 
     #[test]
     fn deleted_versions_of_somebody_else_are_not_asked_for() {
-        let at = |login| PackageAt {
-            owner: Owner::new(login, false, "mona-dev"),
-            kind: PackageKind::Npm,
-            name: "x".into(),
-        };
+        let at =
+            |login| PackageAt { owner: Owner::new(login, false, "mona-dev"), kind: PackageKind::Npm, name: "x".into() };
         assert_eq!(deleted_versions(&at("hubot")), None);
         assert_eq!(
             deleted_versions(&at("Mona-Dev")).unwrap().key(),

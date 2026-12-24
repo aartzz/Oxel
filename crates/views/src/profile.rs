@@ -92,6 +92,7 @@ pub struct ProfilePage {
     language: Option<String>,
     rows: Vec<Row>,
     list: ListState,
+    packages: Option<Entity<crate::PackageList>>,
     projects: Option<Entity<ProjectList>>,
     focus: FocusHandle,
 }
@@ -136,6 +137,7 @@ impl ProfilePage {
             language: None,
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
+            packages: None,
             projects,
             focus: cx.focus_handle(),
         };
@@ -158,7 +160,7 @@ impl ProfilePage {
             ProfileTab::Following => wants::List::Following,
             ProfileTab::People => wants::List::Members,
             ProfileTab::Overview if self.is_org() => wants::List::Repositories,
-            ProfileTab::Overview | ProfileTab::Projects => return None,
+            ProfileTab::Overview | ProfileTab::Packages | ProfileTab::Projects => return None,
         })
     }
 
@@ -1041,7 +1043,12 @@ impl Render for ProfilePage {
             })
         });
         let rows = keep_selection(format!("profile {}", self.login), between, rows);
-        let main = if let Some(projects) = &self.projects {
+        let main = if self.tab == ProfileTab::Packages {
+            let packages = self.packages.get_or_insert_with(|| {
+                cx.new(|cx| crate::PackageList::new(self.account, self.login.clone(), None, Some(org), window, cx))
+            });
+            vstack(0.).w(px(width)).flex_none().h_full().min_h_0().pt(px(24.)).child(packages.clone())
+        } else if let Some(projects) = &self.projects {
             vstack(0.).w(px(width)).flex_none().h_full().min_h_0().pt(px(24.)).child(projects.clone())
         } else {
             vstack(0.)

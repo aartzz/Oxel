@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use github::packages::PackageKind;
 use serde::{Deserialize, Serialize};
 use sync::{
     activity::ActivityFilter,
@@ -15,6 +16,15 @@ use crate::terms;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Route {
+    Package {
+        owner: String,
+        repo: Option<String>,
+        kind: PackageKind,
+        name: String,
+    },
+    RepoPackages {
+        repo: String,
+    },
     /// What a new tab shows: repositories, and what waits for the user.
     Home,
     Inbox,
@@ -331,6 +341,7 @@ pub enum ProfileTab {
     #[default]
     Overview,
     Repositories,
+    Packages,
     Projects,
     Stars,
     Followers,
@@ -345,6 +356,7 @@ impl ProfileTab {
         match self {
             Self::Overview => "",
             Self::Repositories => "repositories",
+            Self::Packages => "packages",
             Self::Projects => "projects",
             Self::Stars => "stars",
             Self::Followers => "followers",
@@ -354,6 +366,9 @@ impl ProfileTab {
     }
 
     fn from_name(name: &str) -> Self {
+        if name == "packages" {
+            return Self::Packages;
+        }
         let all = [Self::Repositories, Self::Projects, Self::Stars, Self::Followers, Self::Following, Self::People];
         all.into_iter().find(|t| t.name() == name).unwrap_or_default()
     }
@@ -991,6 +1006,14 @@ impl Route {
             Self::NewWorkflow(repo) => format!("{at}/{repo}/actions/new"),
             Self::CompareRuns { repo, before, after } => format!("{at}/{repo}/actions/runs/{after}?compare={before}"),
             Self::Artifact { repo, run, id } => format!("{at}/{repo}/actions/runs/{run}/artifacts/{id}"),
+            Self::RepoPackages { repo } => format!("{at}/{repo}/packages"),
+            Self::Package { owner, repo, kind, name } => {
+                let (kind, name) = (kind.slug(), encode_name(name));
+                match repo {
+                    Some(repo) => format!("{at}/{owner}/{repo}/pkgs/{kind}/{name}"),
+                    None => format!("{at}/users/{owner}/packages/{kind}/package/{name}"),
+                }
+            }
             Self::Projects { repo, closed, words } => {
                 let words = words.trim();
                 if !closed && words.is_empty() {
@@ -1058,6 +1081,8 @@ impl Route {
             Self::Wiki { repo, .. } | Self::WikiHistory { repo, .. } | Self::WikiEdit { repo, .. } => {
                 (repo.clone(), Section::Wiki)
             }
+            Self::Package { owner, repo, .. } => (format!("{owner}/{}", repo.as_ref()?), Section::Code),
+            Self::RepoPackages { repo } => (repo.clone(), Section::Code),
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Insights { repo, .. } => (repo.clone(), Section::Insights),
             Self::Security { repo, .. }
@@ -1235,6 +1260,28 @@ impl Route {
         match parts[..] {
             [] | ["dashboard"] => Some(Self::Home),
             ["notifications"] => Some(Self::Inbox),
+            ["orgs", login, "packages"] => Some(Self::Profile { login: login.into(), tab: ProfileTab::Packages }),
+            ["users" | "orgs", owner, "packages", kind, "package", name, ref tail @ ..]
+                if tail.is_empty() || matches!(tail, [id] if id.parse::<u64>().is_ok()) =>
+            {
+                Some(Self::Package {
+                    owner: owner.into(),
+                    repo: None,
+                    kind: PackageKind::parse(kind)?,
+                    name: decode_name(name),
+                })
+            }
+            [owner, repo, "pkgs", kind, name, ref tail @ ..]
+                if tail.is_empty() || matches!(tail, [id] if id.parse::<u64>().is_ok()) =>
+            {
+                Some(Self::Package {
+                    owner: owner.into(),
+                    repo: Some(repo.into()),
+                    kind: PackageKind::parse(kind)?,
+                    name: decode_name(name),
+                })
+            }
+            [owner, repo, "packages"] => Some(Self::RepoPackages { repo: format!("{owner}/{repo}") }),
             ["orgs", login] => Some(Self::profile(login)),
             ["orgs", login, tab @ ("repositories" | "people" | "projects")] => {
                 Some(Self::Profile { login: login.into(), tab: ProfileTab::from_name(tab) })
@@ -1577,6 +1624,7 @@ impl Route {
             Self::Artifact { .. } => Octicon::Package,
             Self::Caches(_) => Octicon::Cache,
             Self::CompareRuns { .. } => Octicon::GitCompare,
+            Self::Package { .. } | Self::RepoPackages { .. } => Octicon::Package,
             Self::Projects { .. } => Octicon::Table,
             Self::Project { .. } | Self::ProjectFields { .. } => Octicon::Project,
             Self::Agents { .. } | Self::AgentTask { .. } => Octicon::Agent,
@@ -1698,6 +1746,8 @@ impl Route {
             Self::CompareRuns { repo, .. } => format!("Compare runs · {}", short_repo(repo)),
             Self::Artifact { repo, .. } => format!("Artifact · {}", short_repo(repo)),
             Self::Run { repo, id, .. } => format!("Run {id} · {}", short_repo(repo)),
+            Self::Package { name, .. } => name.clone(),
+            Self::RepoPackages { repo } => format!("Packages · {}", short_repo(repo)),
             Self::Projects { repo, .. } => format!("Projects · {}", short_repo(repo)),
             Self::Project { owner, number, .. } => format!("{owner}/#{number}"),
             Self::ProjectFields { owner, number, .. } => format!("Fields · {owner}/#{number}"),
@@ -1751,12 +1801,40 @@ mod tests {
     }
 
     #[test]
+    fn package_addresses_ignore_the_version_and_keep_the_slash() {
+        for path in ["orgs/o/packages/container/package", "users/o/packages/container/package", "o/r/pkgs/container"] {
+            let url = format!("https://github.com/{path}/cli%2Fbase");
+            let route = Route::from_url(&format!("{url}/42")).unwrap();
+            assert_eq!(route.title(), "cli/base");
+            assert_eq!(route.url(), url.replace("/orgs/", "/users/"));
+        }
+        assert_eq!(
+            Route::from_url("https://github.com/orgs/o/packages").unwrap().url(),
+            "https://github.com/o?tab=packages"
+        );
+    }
+
+    #[test]
     fn addresses_round_trip() {
         let repo = || "rust-lang/rust".to_string();
         for route in [
             Route::Home,
             Route::profile("mona-dev"),
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Repositories },
+            Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Packages },
+            Route::RepoPackages { repo: repo() },
+            Route::Package {
+                owner: "moonbase".into(),
+                repo: Some("cli".into()),
+                kind: PackageKind::Container,
+                name: "cli/base".into(),
+            },
+            Route::Package {
+                owner: "moonbase".into(),
+                repo: None,
+                kind: PackageKind::Container,
+                name: "cli/base".into(),
+            },
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Projects },
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Followers },
             Route::Profile { login: "acme".into(), tab: ProfileTab::People },

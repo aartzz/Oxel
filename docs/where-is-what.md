@@ -123,6 +123,8 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Automation` | `AutomationPage` | `agents/automation.rs` |
 | `Spaces`, `NewSpace` | `SpacesPage`, `NewSpacePage` | `agents/spaces.rs` |
 | `Space` | `SpacePage` | `agents/space.rs` |
+| `RepoPackages`, profile Packages tab | `PackageList` | `packages/list.rs` |
+| `Package` | `PackagePage` | `packages/page.rs`, `packages/install.rs` |
 | `Gists` | `GistsPage` | `gists/list.rs` |
 | `Gist` | `GistPage` | `gists/gist.rs` |
 | `NewGist`, `EditGist` | `GistForm` | `gists/form.rs` |
@@ -155,6 +157,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Projects | `projects.rs` | `projects.rs`, `projects/` | `project/`, `thread/projects.rs` | `projects.rs`, `projects/` | `projects.rs`, `project_setup.rs`, `thread_projects.rs` |
 | Discussions | `discussions.rs` | `discussions.rs`, `discussions/change.rs` | `discussions/` | `discussions.rs` | `discussions.rs` |
 | Wikis | | `wiki/` | `wiki/` | `wiki.rs` | `wiki.rs`, `wiki_write.rs` |
+| Packages | `packages.rs` | `packages.rs` | `packages/` | `packages.rs` | `packages.rs` |
 | Gists | `gists.rs` | `gists.rs` | `gists/` | `gists.rs` | `gists.rs` |
 | Insights | `insights.rs` | `insights.rs` | `insights/` | `insights.rs` | `insights.rs` |
 | Security | `security.rs` | `security.rs`, `advisories.rs` | `security/` | `security.rs` | `security.rs` |
@@ -214,7 +217,7 @@ Shared by all pages:
 
 `state_box` for loading, empty and failed is in `code/mod.rs`, with `format_bytes`, `format_count` and `short_sha`.
 
-Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`, `gists`, `insights`, `local`, `profile`, `project`,
+Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`, `gists`, `insights`, `local`, `packages`, `profile`, `project`,
 `releases`, `repo_list`, `repo_settings`, `repos`, `security`, `settings_page`, `thread`, `wiki`. In the larger ones:
 
 - **`thread/`**: `mod.rs` holds the page, `model.rs` what it shows, `draw.rs` how. `top.rs` is the head, `side.rs` the sidebar,

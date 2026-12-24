@@ -396,6 +396,8 @@ pub struct CodePage {
     languages: Languages,
     contributors: Vec<Contributor>,
     /// Where it runs now.
+    packages: Vec<github::packages::Package>,
+    package_requests: crate::packages::Requests,
     deployed: Option<github::activity::DeploymentsAnswer>,
     latest_release: Option<Release>,
     /// GitHub still fills this repository, which was just made.
@@ -508,6 +510,8 @@ impl CodePage {
             folds: HashSet::new(),
             languages: Languages::new(),
             contributors: vec![],
+            packages: vec![],
+            package_requests: Default::default(),
             deployed: None,
             latest_release: None,
             making: None,
@@ -810,6 +814,14 @@ impl CodePage {
             let contrib_key = wants::contributors(&self.repo).key();
             if let Ok(Some(list)) = store.page_as::<Vec<Contributor>>(self.account, &contrib_key) {
                 self.contributors = list;
+            }
+            if hub(cx).read(cx).engine.has_scope(self.account, "read:packages") == Some(true)
+                && let Some((login, _)) = self.repo.split_once('/')
+            {
+                self.packages = self.package_requests.lists(self.account, login, None, Some(&self.repo), 3600, cx);
+                self.keys.extend(self.package_requests.keys.iter().cloned());
+            } else {
+                self.packages.clear();
             }
             let rel_key = wants::releases(&self.repo).key();
             if let Ok(Some(rels)) = store.list::<Release>(self.account, &rel_key) {
