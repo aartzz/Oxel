@@ -232,6 +232,9 @@ fn handle_request(
     if let Some(answer) = profile::handle_rest(&mut st, rec.method.as_str(), &segs, &rec.body) {
         return Some(answer);
     }
+    if let ("GET", ["repos", owner, name]) = (rec.method.as_str(), segs.as_slice()) {
+        return security::get_repo(&st, &format!("{owner}/{name}"));
+    }
     match (rec.method.as_str(), segs.as_slice()) {
         ("GET", ["user"]) => Some((200, user)),
         ("GET", ["notifications"]) => {

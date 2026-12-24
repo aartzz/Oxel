@@ -75,7 +75,9 @@ pub use route::{GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, Pu
 pub use wiki::{WikiEditPage, WikiHistoryPage, WikiPage};
 
 pub use search::SearchView;
-pub use security::{AlertPage, SecurityPage};
+pub use security::{
+    AdvisoryDatabasePage, AdvisoryFormPage, AdvisoryPage, AlertPage, KnownAdvisoryPage, MyAlertsPage, SecurityPage,
+};
 pub use settings_page::SettingsPage;
 pub use sign_in::{SignInAgain, SignInView, SignedIn};
 pub use thread::{ThreadPage, state_icon};

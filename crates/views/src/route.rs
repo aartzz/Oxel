@@ -76,6 +76,20 @@ pub enum Route {
         kind: AlertKind,
         number: u64,
     },
+    Advisory {
+        repo: String,
+        ghsa: String,
+    },
+    NewAdvisory {
+        repo: String,
+    },
+    Advisories {
+        query: String,
+    },
+    KnownAdvisory {
+        ghsa: String,
+    },
+    MyAlerts,
     /// Where a repository was deployed.
     Deployments {
         repo: String,
@@ -731,6 +745,12 @@ impl Route {
                 format!("{at}/{repo}/security{}{filter}", page.path())
             }
             Self::Alert { repo, kind, number } => format!("{at}/{repo}/security/{}/{number}", kind.path()),
+            Self::Advisory { repo, ghsa } => format!("{at}/{repo}/security/advisories/{ghsa}"),
+            Self::NewAdvisory { repo } => format!("{at}/{repo}/security/advisories/new"),
+            Self::Advisories { query } if query.is_empty() => format!("{at}/advisories"),
+            Self::Advisories { query } => format!("{at}/advisories?query={}", encode(query)),
+            Self::KnownAdvisory { ghsa } => format!("{at}/advisories/{ghsa}"),
+            Self::MyAlerts => at.into(),
             Self::Deployments { repo, environment: None } => format!("{at}/{repo}/deployments"),
             Self::Deployments { repo, environment: Some(name) } => {
                 format!("{at}/{repo}/deployments/{}", encode(name).replace('+', "%20"))
@@ -889,7 +909,10 @@ impl Route {
             }
             Self::Projects { repo, .. } => (repo.clone(), Section::Projects),
             Self::Insights { repo, .. } => (repo.clone(), Section::Insights),
-            Self::Security { repo, .. } | Self::Alert { repo, .. } => (repo.clone(), Section::Security),
+            Self::Security { repo, .. }
+            | Self::Alert { repo, .. }
+            | Self::Advisory { repo, .. }
+            | Self::NewAdvisory { repo } => (repo.clone(), Section::Security),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
             Self::Automations(repo) | Self::NewAutomation(repo) | Self::Automation { repo, .. } => {
@@ -1050,6 +1073,8 @@ impl Route {
                 Some(Self::NewRepo { template: template.map(|(owner, name)| format!("{owner}/{name}")) })
             }
             ["new", "import"] => Some(Self::Import),
+            ["advisories"] => Some(Self::Advisories { query: param("query").unwrap_or_default() }),
+            ["advisories", ghsa] => Some(Self::KnownAdvisory { ghsa: decode_name(ghsa) }),
             [owner, ..] if is_reserved_owner(owner) => None,
             // Apps have a page of another kind.
             [login] if !login.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') => {
@@ -1181,6 +1206,12 @@ impl Route {
                 let page = InsightsTab::ALL.into_iter().find(|t| t.path() == path)?;
                 Some(Self::insights(format!("{owner}/{repo}"), page))
             }
+            [owner, repo, "security", "advisories", "new"] => {
+                Some(Self::NewAdvisory { repo: format!("{owner}/{repo}") })
+            }
+            [owner, repo, "security", "advisories", ghsa] if ghsa.to_ascii_uppercase().starts_with("GHSA-") => {
+                Some(Self::Advisory { repo: format!("{owner}/{repo}"), ghsa: (*ghsa).into() })
+            }
             [owner, repo, "security", kind, number] if AlertKind::from_path(kind).is_some() => {
                 let kind = AlertKind::from_path(kind)?;
                 Some(Self::Alert { repo: format!("{owner}/{repo}"), kind, number: number.parse().ok()? })
@@ -1291,7 +1322,10 @@ impl Route {
             Self::Forks(_) => Octicon::RepoForked,
             Self::Activity { .. } => Octicon::Pulse,
             Self::Insights { .. } => Octicon::Graph,
-            Self::Security { .. } | Self::Alert { .. } => Octicon::Shield,
+            Self::Security { .. } | Self::Alert { .. } | Self::MyAlerts => Octicon::Shield,
+            Self::Advisory { .. } | Self::NewAdvisory { .. } | Self::Advisories { .. } | Self::KnownAdvisory { .. } => {
+                Octicon::Megaphone
+            }
             Self::Deployments { .. } => Octicon::Rocket,
             Self::Discussions { .. } | Self::Discussion { .. } | Self::NewDiscussion { .. } => {
                 Octicon::CommentDiscussion
@@ -1361,6 +1395,11 @@ impl Route {
             Self::Alert { repo, kind, number } => {
                 format!("{} alert {number} · {}", SecurityTab::of(*kind).name(), short_repo(repo))
             }
+            Self::Advisory { repo, ghsa } => format!("{ghsa} · {}", short_repo(repo)),
+            Self::NewAdvisory { repo } => format!("New advisory · {}", short_repo(repo)),
+            Self::Advisories { .. } => "Advisory database".into(),
+            Self::KnownAdvisory { ghsa } => ghsa.clone(),
+            Self::MyAlerts => "Security alerts".into(),
             Self::Deployments { repo, environment: None } => format!("Deployments · {}", short_repo(repo)),
             Self::Deployments { repo, environment: Some(name) } => format!("{name} · {}", short_repo(repo)),
             Self::Discussions { repo, .. } => format!("Discussions · {}", short_repo(repo)),
@@ -1477,6 +1516,11 @@ mod tests {
             Route::security(repo(), SecurityTab::Dependabot),
             Route::Security { repo: repo(), page: SecurityTab::CodeScanning, query: "is:closed rule:a/b".into() },
             Route::Alert { repo: repo(), kind: AlertKind::Secret, number: 3 },
+            Route::Advisory { repo: repo(), ghsa: "GHSA-35jh-r3h4-6jhm".into() },
+            Route::NewAdvisory { repo: repo() },
+            Route::Advisories { query: String::new() },
+            Route::Advisories { query: "ecosystem:rust severity:high".into() },
+            Route::KnownAdvisory { ghsa: "GHSA-35jh-r3h4-6jhm".into() },
             Route::insights(repo(), InsightsTab::Pulse),
             Route::Insights { repo: repo(), page: InsightsTab::Pulse, period: "monthly".into() },
             Route::insights(repo(), InsightsTab::Traffic),

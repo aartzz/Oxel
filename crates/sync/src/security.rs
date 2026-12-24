@@ -218,6 +218,38 @@ impl Engine {
     }
 }
 
+/// Why a secret may be pushed after all: GitHub's name, what people read, and what follows from it.
+pub const LET_THROUGH: [(&str, &str, &str); 3] = [
+    ("used_in_tests", "It's used in tests", "The secret poses no risk. If anyone finds it, they can't do any damage."),
+    ("false_positive", "It's a false positive", "The detected text isn't a secret."),
+    (
+        "will_fix_later",
+        "I'll fix it later",
+        "The secret is real and will be in the history. GitHub opens an alert and tells the repository's admins.",
+    ),
+];
+
+impl Engine {
+    /// Lets one secret through GitHub's push protection. Not through the outbox: the push that
+    /// follows needs the answer.
+    pub fn let_secret_through(
+        &self,
+        account: u64,
+        repo: &str,
+        placeholder: &str,
+        reason: &str,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let path = format!("/repos/{repo}/secret-scanning/push-protection-bypasses");
+        let body = json!({ "reason": reason, "placeholder_id": placeholder });
+        self.spawn(move |inner| {
+            let Some(client) = inner.client(account) else { return };
+            let _ = tx.try_send(client.write(Method::POST, &path, Some(&body)).map(drop).map_err(|e| e.to_string()));
+        });
+        rx
+    }
+}
+
 /// The page on github.com for a place where a secret was found.
 pub fn web_address(repo: &str, at: &SecretLocation) -> Option<String> {
     match (at.path(), at.commit()) {
