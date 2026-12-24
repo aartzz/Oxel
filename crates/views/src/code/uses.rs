@@ -161,7 +161,7 @@ fn family(language: &str) -> &str {
 }
 
 /// What the page shows, as the clone calls it. Only a guess: the first that exists is searched.
-fn revs(rev: &str) -> Vec<String> {
+pub(super) fn revs(rev: &str) -> Vec<String> {
     if rev.is_empty() || rev == "HEAD" {
         return ["origin/HEAD", "origin/main", "origin/master"].map(String::from).to_vec();
     }
@@ -180,7 +180,7 @@ fn marked(file: FoundFile, name: &str, parse: bool) -> InFile {
     InFile { path: file.path.clone(), found: Some(file), lines }
 }
 
-fn symbols_of(file: &FoundFile) -> Vec<ui::Symbol> {
+pub(super) fn symbols_of(file: &FoundFile) -> Vec<ui::Symbol> {
     let Some(language) = ui::language(&file.path).filter(|l| ui::has_symbols(l)) else { return vec![] };
     let bytes = match &file.rev {
         Some(rev) => Repo::open(&file.place.path).and_then(|repo| repo.blob(rev, &file.path)).ok(),

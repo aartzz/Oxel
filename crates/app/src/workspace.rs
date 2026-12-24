@@ -352,7 +352,8 @@ impl Workspace {
             self.show(self.active, window, cx);
             return;
         }
-        let palette = cx.new(|cx| Palette::new(window, cx));
+        let place = self.tabs[self.active].place.clone();
+        let palette = cx.new(|cx| Palette::new(window, cx).at(place));
         self.show_palette(palette, window, cx);
     }
 

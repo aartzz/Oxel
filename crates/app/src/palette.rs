@@ -3,7 +3,7 @@
 use gpui_kit::{component::IndexPath, prelude::*, *};
 use store::{Item, ItemState};
 use ui::{ActiveLook, Command, CommandGroup, CommandItem, CommandState, Octicon, color, octicon};
-use views::{GistTab, Route, hub};
+use views::{GistTab, NamedSymbol, Place, Route, best_symbols, hub, symbols_in_clone, symbols_in_file};
 
 use crate::workspace::*;
 
@@ -28,14 +28,33 @@ enum Pick {
     Go(Route),
     Run(Box<dyn Action>),
     ChooseRepo(CreateKind),
+    FindSymbol,
 }
 
 pub struct Palette {
     state: Entity<CommandState>,
     /// When set, the palette is picking a repository to create an issue or pull request in.
     creating: Option<CreateKind>,
+    /// The page below the palette, whose symbols can be found.
+    here: Option<Place>,
+    symbols: Symbols,
     /// One list per group, in the order they are drawn.
     groups: Vec<(SharedString, Vec<(CommandItem, Pick)>)>,
+}
+
+/// Going to a symbol, which starts with `$`.
+#[derive(Default)]
+struct Symbols {
+    /// Chosen from the actions, so that no `$` is needed.
+    asked: bool,
+    /// Whether symbols are listed right now.
+    only: bool,
+    typed: String,
+    /// The symbols of the page's file, once they were asked for.
+    file: Option<Vec<NamedSymbol>>,
+    clone: Vec<NamedSymbol>,
+    reading_file: Option<Task<()>>,
+    searching: Option<Task<()>>,
 }
 
 pub enum PaletteEvent {
@@ -55,6 +74,7 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ("New gist from the clipboard", Octicon::Paste, Pick::Run(Box::new(GistFromClipboard))),
         ("Import a repository", Octicon::RepoPush, Pick::Go(Route::Import)),
         ("Publish a folder…", Octicon::FileDirectory, Pick::Run(Box::new(PublishFolder))),
+        ("Go to symbol…", Octicon::CodeSquare, Pick::FindSymbol),
         ("New tab", Octicon::Plus, Pick::Run(Box::new(NewTab))),
         ("Go home", Octicon::Home, Pick::Run(Box::new(GoHome))),
         ("Go to inbox", Octicon::Inbox, Pick::Run(Box::new(GoToInbox))),
@@ -108,9 +128,14 @@ fn row(icon: Octicon, tint: u32, text: SharedString, detail: SharedString) -> Co
 impl Palette {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| CommandState::new(window, cx));
-        let mut this = Self { state, creating: None, groups: vec![] };
+        let mut this = Self { state, creating: None, here: None, symbols: Symbols::default(), groups: vec![] };
         this.search("", cx);
         this
+    }
+
+    /// Says which page is below the palette.
+    pub fn at(self, place: Place) -> Self {
+        Self { here: Some(place), ..self }
     }
 
     /// Only asks for a repository, to create something in it.
@@ -124,7 +149,78 @@ impl Palette {
         self.state.clone().update(cx, |state, cx| state.focus(window, cx));
     }
 
+    fn search_symbols(&mut self, typed: &str, cx: &mut Context<Self>) {
+        self.symbols.typed = typed.trim().to_string();
+        let Some(here) = self.here.clone() else { return self.list_symbols(cx) };
+        if self.symbols.file.is_none() && self.symbols.reading_file.is_none() {
+            self.symbols.reading_file = symbols_in_file(here.account, &here.route, cx).map(|found| {
+                cx.spawn(async move |this, cx| {
+                    let found = found.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.symbols.file = Some(found);
+                        this.list_symbols(cx);
+                    });
+                })
+            });
+        }
+        // A new search ends the one before. What that one found stays until there is something new.
+        self.symbols.searching = symbols_in_clone(&here.route, &self.symbols.typed, cx).map(|found| {
+            cx.spawn(async move |this, cx| {
+                let found = found.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.symbols.clone = found;
+                    this.symbols.searching = None;
+                    this.list_symbols(cx);
+                });
+            })
+        });
+        self.list_symbols(cx);
+    }
+
+    fn list_symbols(&mut self, cx: &mut Context<Self>) {
+        if !self.symbols.only {
+            return;
+        }
+        let p = cx.palette();
+        let typed = &self.symbols.typed;
+        let file = best_symbols(self.symbols.file.as_deref().unwrap_or_default(), typed);
+        let mut clone = if typed.is_empty() { vec![] } else { best_symbols(&self.symbols.clone, typed) };
+        clone.retain(|symbol| !file.iter().any(|f| f.path == symbol.path));
+        let rows = |symbols: Vec<NamedSymbol>, in_file: bool| -> Vec<_> {
+            let row = |s: NamedSymbol| {
+                let place = if in_file { format!("line {}", s.line) } else { format!("{}:{}", s.path, s.line) };
+                let detail = format!("{}  {place}", s.kind.word());
+                let glyph = if s.kind.word().is_empty() { Octicon::Hash } else { Octicon::Code };
+                (row(glyph, s.tint(p), s.name.into(), detail.trim().to_string().into()), Pick::Go(s.route))
+            };
+            symbols.into_iter().take(100).map(row).collect()
+        };
+        self.groups =
+            vec![("In this file".into(), rows(file, true)), ("In this repository".into(), rows(clone, false))];
+        self.groups.retain(|(_, rows)| !rows.is_empty());
+        cx.notify();
+    }
+
+    /// What the palette says when it has no rows.
+    fn nothing(&self) -> &'static str {
+        let has_repo = self.here.as_ref().is_some_and(|here| here.route.section().is_some());
+        match () {
+            _ if !self.symbols.only => "Nothing in the cache matches that.",
+            _ if !has_repo => "Open a file or a repository to go to its symbols.",
+            _ if self.symbols.searching.is_some() => "Searching…",
+            _ if self.symbols.typed.chars().count() < 2 => "Type at least two letters of a symbol's name.",
+            _ => "No symbol here has that name. Others are only found in clones on this Mac.",
+        }
+    }
+
     fn search(&mut self, text: &str, cx: &mut Context<Self>) {
+        let after = text.trim_start().strip_prefix('$');
+        if self.creating.is_none() && (after.is_some() || self.symbols.asked) {
+            self.symbols.only = true;
+            return self.search_symbols(after.unwrap_or(text), cx);
+        }
+        self.symbols.only = false;
+        self.symbols.searching = None;
         let p = cx.palette();
         let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
         let fits = |name: &str| words.iter().all(|w| name.to_lowercase().contains(w));
@@ -221,7 +317,11 @@ impl Palette {
         let acts: Vec<_> = actions()
             .into_iter()
             .filter(|(name, ..)| fits(name))
-            .map(|(name, icon, pick)| (row(icon, p.fg_muted, name.into(), "".into()), pick))
+            .map(|(name, icon, pick)| {
+                // The sign that does the same.
+                let sign = if matches!(pick, Pick::FindSymbol) { "$" } else { "" };
+                (row(icon, p.fg_muted, name.into(), sign.into()), pick)
+            })
             .collect();
         // Typing the start of an action's name means the action, not a pull request that
         // happens to contain the word.
@@ -273,6 +373,12 @@ impl Palette {
         match pick {
             Pick::Go(route) => cx.emit(PaletteEvent::Go(route.clone())),
             Pick::Run(action) => cx.emit(PaletteEvent::Run(action.boxed_clone())),
+            Pick::FindSymbol => {
+                self.symbols.asked = true;
+                self.state = cx.new(|cx| CommandState::new(window, cx));
+                self.state.clone().update(cx, |s, cx| s.focus(window, cx));
+                self.search("", cx);
+            }
             Pick::ChooseRepo(kind) => {
                 self.creating = Some(*kind);
                 self.state = cx.new(|cx| CommandState::new(window, cx));
@@ -288,9 +394,11 @@ impl Render for Palette {
         let p = cx.palette();
         let view = cx.weak_entity();
         let (query, confirm, cancel) = (view.clone(), view.clone(), view);
+        let nothing = self.nothing();
         let placeholder = match self.creating {
             Some(CreateKind::Issue) => "Choose a repository for the new issue…",
             Some(CreateKind::Pull) => "Choose a repository for the new pull request…",
+            None if self.symbols.asked => "Go to a symbol of this file or repository",
             None => "Search pull requests, issues, repositories and actions",
         };
         let mut command = Command::new(&self.state)
@@ -309,7 +417,7 @@ impl Render for Palette {
             .on_cancel(move |_, cx| {
                 let _ = cancel.update(cx, |_, cx| cx.emit(PaletteEvent::Close));
             })
-            .empty(|_, _, _| div().p(px(24.)).text_center().child("Nothing in the cache matches that."));
+            .empty(move |_, _, _| div().p(px(24.)).text_center().child(nothing));
         for (name, rows) in &self.groups {
             command =
                 command.group(CommandGroup::new().label(name.clone()).items(rows.iter().map(|(item, _)| item.clone())));

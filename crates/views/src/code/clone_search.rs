@@ -176,7 +176,7 @@ fn same_line(text: &str, line: usize, wanted: &str) -> usize {
 }
 
 /// The page on GitHub for a line that was found in a clone. `None` if GitHub doesn't have the file.
-fn on_github(file: &FoundFile, line: usize) -> Option<Route> {
+pub(super) fn on_github(file: &FoundFile, line: usize) -> Option<Route> {
     let name = file.place.repo.clone()?;
     let repo = Repo::open(&file.place.path).ok()?;
     let branches = repo.branches().ok()?;

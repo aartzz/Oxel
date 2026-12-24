@@ -47,7 +47,7 @@ pub use agents::{
 };
 pub use code::{
     ActivityPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
-    DeploymentsPage, PeoplePage, TagsPage,
+    DeploymentsPage, NamedSymbol, PeoplePage, TagsPage, best_symbols, symbols_in_clone, symbols_in_file,
 };
 pub use create::{NewIssuePage, NewPullPage};
 pub use drafts_page::DraftsPage;

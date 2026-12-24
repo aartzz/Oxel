@@ -32,6 +32,7 @@ mod outline;
 mod people;
 mod refs;
 mod save;
+mod symbol_search;
 #[cfg(test)]
 mod testing;
 mod title;
@@ -80,6 +81,7 @@ pub use deployments::DeploymentsPage;
 pub(crate) use deployments::pull_line as deployed_line;
 pub use people::PeoplePage;
 pub use refs::{BranchesPage, TagsPage};
+pub use symbol_search::{NamedSymbol, best_symbols, symbols_in_clone, symbols_in_file};
 pub use title::page_heading;
 pub(crate) use title::releases_or_tags;
 use title::repo_title;

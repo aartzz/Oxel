@@ -122,7 +122,8 @@ impl Sheet {
         let row = if self.wrap {
             self.list.logical_scroll_top().item_ix
         } else {
-            (f32::from(-self.scroll.0.borrow().base_handle.offset().y) / line_height).max(0.) as usize
+            // A line that begins at the top can be a rounding error away from it.
+            (f32::from(-self.scroll.0.borrow().base_handle.offset().y) / line_height + 0.01).max(0.) as usize
         };
         self.rows.get(row).map_or(0, |row| row.line)
     }
