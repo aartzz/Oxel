@@ -152,8 +152,13 @@ impl Many {
         })
     }
 
-    pub fn has_refused(&self) -> bool {
-        self.bulks.iter().any(|b| b.parts.iter().any(|p| matches!(p.step, Step::Refused(_))))
+    /// About how much higher the question and the refusals make the box around the list.
+    pub fn extra_height(&self, cx: &App) -> Pixels {
+        let reasons = self.wish.as_ref().map_or(0, |wish| question::reasons(wish, &self.planned(wish, cx).0).len());
+        let refused = (0..self.choice.rows.len())
+            .filter(|&row| self.parts(row).any(|p| matches!(p.step, Step::Refused(_))))
+            .count();
+        px(24. * reasons as f32 + 36. * refused as f32)
     }
 
     pub fn refusal(&self, index: usize, cx: &App) -> Option<Div> {

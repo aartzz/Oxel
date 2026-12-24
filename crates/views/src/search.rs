@@ -916,9 +916,7 @@ impl Render for SearchView {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .when(!self.many.read(cx).asking() && !self.many.read(cx).has_refused(), |d| {
-                                d.max_h(tallest)
-                            })
+                            .max_h(tallest + self.many.read(cx).extra_height(cx))
                             .flex()
                             .flex_col()
                             .rounded(px(6.))
