@@ -30,6 +30,8 @@ const TRIES: u32 = 4;
 
 #[derive(Default)]
 pub(crate) struct Watches {
+    /// The user wants it. Listening makes a subscription on their account.
+    on: bool,
     last: u64,
     /// The oldest first.
     all: Vec<Watch>,
@@ -120,12 +122,29 @@ impl Pending {
 }
 
 impl Engine {
-    /// Listens to a pull request until the guard is dropped, if the user's `gh` can.
+    /// Follows the settings: whether Oxel may listen at all. Without that no `gh` starts, and
+    /// those that run end.
+    pub fn set_live(&self, on: bool) {
+        let mut state = self.inner.state();
+        state.live.on = on;
+        if !on {
+            state.live.all.clear();
+        }
+        drop(state);
+        self.inner.wake.notify_all();
+    }
+
+    /// Listens to a pull request until the guard is dropped, if the user wants that and their
+    /// `gh` can.
     pub fn watch_live(&self, account: u64, repo: &str, number: u64) -> LiveGuard {
         let mut state = self.inner.state();
         let live = &mut state.live;
         live.last += 1;
         let id = live.last;
+        if !live.on {
+            drop(state);
+            return LiveGuard { inner: self.inner.clone(), id };
+        }
         live.all.push(Watch { id, place: (account, repo.into(), number), attached: false });
         if live.all.len() > MOST {
             live.all.remove(0);

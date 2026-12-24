@@ -50,6 +50,7 @@ impl World {
         (config.web, config.api) = (github.url(), github.url());
         config.gh = Some(dir.path().join("gh").display().to_string());
         let engine = Engine::start(store.clone(), vault, config);
+        engine.set_live(true);
         for want in wants::thread(REPO, 42, true) {
             engine.want(1, want, Priority::Now, 0);
         }
@@ -187,6 +188,37 @@ fn after_sleep_it_starts_again_and_quitting_ends_it() {
     let file = dir.path().join("events").display().to_string();
     let found = Command::new("pgrep").args(["-f", &file]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&found.stdout), "");
+}
+
+#[test]
+fn nothing_starts_unless_the_user_wants_it() {
+    let world = World::new(None);
+    // As an engine is by itself: `World` switches it on.
+    let vault = Arc::new(MemoryVault::default());
+    let tokens =
+        Tokens { access: "demo-1".into(), refresh: None, expires_at: Some(now() + 9999), scopes: "repo".into() };
+    vault.save(1, &tokens).unwrap();
+    let mut config = Config::new(world.dir.path().into());
+    (config.web, config.api) = (world.github.url(), world.github.url());
+    config.gh = Some(world.dir.path().join("gh").display().to_string());
+    let engine = Engine::start(world.store.clone(), vault, config);
+    let _guard = engine.watch_live(1, REPO, 42);
+    thread::sleep(Duration::from_millis(3000));
+    assert_eq!((world.started(), world.running(), engine.is_live(1, REPO, 42)), (0, 0, false));
+}
+
+#[test]
+fn switching_it_off_ends_a_listener() {
+    let world = World::new(None);
+    let _guard = world.engine.watch_live(1, REPO, 42);
+    until("it listens", || world.live());
+    world.engine.set_live(false);
+    assert!(!world.live());
+    until("the process ended", || world.running() == 0);
+    // Not even for a page that is opened later.
+    let _other = world.engine.watch_live(1, REPO, 42);
+    thread::sleep(Duration::from_millis(2600));
+    assert_eq!((world.started(), world.running()), (1, 0));
 }
 
 #[test]

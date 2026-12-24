@@ -53,6 +53,10 @@ fn links_take_the_accent_only_when_asked() {
 #[test]
 fn gh_is_used_unless_told_otherwise() {
     assert!(Settings::default().gh.enabled);
+    assert!(!Settings::default().gh.events, "it makes a subscription on GitHub");
+    let (s, problems) = Settings::parse("[gh]\nevents = \"yes\"");
+    assert!(!s.gh.events && problems.len() == 1);
+    assert!(Settings::parse("[gh]\nevents = true").0.gh.events);
     let (s, problems) = Settings::parse("[gh]\nenabled = false\npath = \"~/bin/gh\"");
     assert!(!s.gh.enabled && s.gh.path == "~/bin/gh" && problems.is_empty());
     let (s, problems) = Settings::parse("[gh]\nenabled = \"no\"");

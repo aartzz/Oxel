@@ -12,6 +12,7 @@ use super::{
     model::{Entry, Model},
 };
 use crate::{
+    SettingsChanged,
     bits::hstack,
     hub,
     pace::{self, FrontChanged, Pace},
@@ -59,12 +60,15 @@ impl ThreadPage {
         pace::keep_looking(|_, _| Pace::Open, Self::look, cx);
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, _: &FrontChanged, cx| this.listen(cx)).detach();
+        cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| this.listen(cx)).detach();
     }
 
     /// Listens while the pull request is on screen and can still change.
     pub(super) fn listen(&mut self, cx: &mut Context<Self>) {
         let open = self.model.pull.as_ref().is_some_and(|pull| pull.state == "open");
-        if !(open && self.subject.is_pull && pace::is_front(cx)) {
+        let gh = &hub(cx).read(cx).settings.gh;
+        let wanted = gh.enabled && gh.events;
+        if !(wanted && open && self.subject.is_pull && pace::is_front(cx)) {
             self.live.guard = None;
         } else if self.live.guard.is_none() {
             let engine = &hub(cx).read(cx).engine;
