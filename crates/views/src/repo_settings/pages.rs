@@ -111,6 +111,8 @@ pub(super) struct Pages {
     /// It isn't in the field yet.
     unshown: bool,
     sent: Sent,
+    /// `sent` is about building again, so it shows there.
+    building: bool,
     tries: Tries,
 }
 
@@ -118,7 +120,8 @@ impl Pages {
     pub fn new(account: u64, repo: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let domain = field("www.example.com", String::new(), window, cx);
         let (known, tries) = (String::new(), Tries::default());
-        let mut this = Self { account, repo, from: None, domain, known, unshown: false, sent: Sent::Idle, tries };
+        let mut this =
+            Self { account, repo, from: None, domain, known, unshown: false, sent: Sent::Idle, building: false, tries };
         start(&mut this, cx);
         this
     }
@@ -138,6 +141,7 @@ impl Pages {
 
     /// Asks if something follows from it, and saves.
     fn save(&mut self, before: Setup, after: Setup, window: &mut Window, cx: &mut Context<Self>) {
+        self.building = false;
         let asks = question(&before, &after, self.private(cx));
         let change = self.change(SiteChange::Save { before, after });
         let Some((title, lines, yes)) = asks else {
@@ -305,7 +309,7 @@ impl Pages {
             .child(hstack(0.).child(save))
             .children(checked)
             .child(hstack(16.).child(words).child(https))
-            .children(self.sent.shown(cx))
+            .children(self.sent.shown(cx).filter(|_| !self.building))
     }
 
     /// Whether the DNS entries lead to GitHub.
@@ -362,13 +366,14 @@ impl Pages {
         let none = rows.is_empty().then(|| small_note("There are none yet.", cx));
         let again = Button::new("pages-build").label("Build again").disabled(self.sent.busy());
         let again = again.on_click(cx.listener(|this, _, _, cx| {
+            this.building = true;
             let change = this.change(SiteChange::Build);
             send(this, this.account, change, "GitHub builds it again", |_, _, _| {}, cx);
         }));
         card("Last builds", "Each push to the source makes one.", cx)
             .children(none)
             .children(rows)
-            .child(hstack(0.).child(again))
+            .child(hstack(8.).flex_wrap().child(again).children(self.sent.shown(cx).filter(|_| self.building)))
             .into_any_element()
     }
 }
