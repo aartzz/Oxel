@@ -29,6 +29,7 @@ mod inbox;
 pub mod insights;
 pub mod issue_fate;
 pub mod issue_links;
+pub mod packages;
 pub mod lists;
 mod live;
 mod pages;

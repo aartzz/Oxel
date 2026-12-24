@@ -19,6 +19,7 @@ pub mod insights;
 pub mod issue_fields;
 pub mod lists;
 pub mod models;
+pub mod packages;
 pub mod profile;
 pub mod projects;
 pub mod properties;
