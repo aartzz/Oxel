@@ -576,7 +576,8 @@ impl Ruleset {
         let save = Button::new("ruleset-save").primary().label(if new { "Create" } else { "Save changes" });
         let save = save.disabled(busy || nameless || conflict.is_some() || (!new && changes.is_empty()));
         let save = save.on_click(cx.listener(|this, _, window, cx| this.ask_save(window, cx)));
-        let undo = (!new && !changes.is_empty()).then(|| {
+        // The conflict box has its own way back.
+        let undo = (!new && conflict.is_none() && !changes.is_empty()).then(|| {
             Button::new("ruleset-undo")
                 .label("Undo all")
                 .on_click(cx.listener(|this, _, _, cx| this.take(this.before.clone(), cx)))

@@ -124,6 +124,8 @@ pub(crate) struct ErrorBar {
     pub rewritten: bool,
     /// Secrets because of which GitHub stopped a push.
     pub secrets: Vec<git::BlockedSecret>,
+    /// The rules of a branch because of which GitHub stopped a push.
+    pub refused: Option<git::RefusedPush>,
 }
 
 #[derive(PartialEq)]
@@ -363,7 +365,12 @@ impl LocalPage {
         if !secrets.is_empty() {
             summary = protection::summary(secrets.len());
         }
-        self.error = Some(ErrorBar { summary, details, show_details: false, push_rejected, rewritten, secrets });
+        let refused = details.as_deref().and_then(git::refused_push);
+        if let Some(refused) = refused.as_ref().filter(|_| secrets.is_empty()) {
+            summary = protection::refused_summary(refused);
+        }
+        let show_details = false;
+        self.error = Some(ErrorBar { summary, details, show_details, push_rejected, rewritten, secrets, refused });
         cx.notify();
     }
 
@@ -375,6 +382,7 @@ impl LocalPage {
             push_rejected: false,
             rewritten: false,
             secrets: vec![],
+            refused: None,
         });
         cx.notify();
     }
@@ -1062,6 +1070,7 @@ impl LocalPage {
                         ),
                 )
                 .children(self.blocked_secrets(cx))
+                .children(self.refused_push(cx))
                 .when(show, |d| {
                     d.children(err.details.as_ref().map(|det| {
                         div()

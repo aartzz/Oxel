@@ -9,7 +9,10 @@ use ui::{
 };
 
 use super::{MergeForm, ThreadPage, checks::summary, model::Outcome};
-use crate::bits::{hstack, vstack};
+use crate::{
+    bits::{hstack, vstack},
+    branch_rules::{self, Why},
+};
 
 fn method_name(method: &str) -> &'static str {
     match method {
@@ -264,7 +267,16 @@ impl ThreadPage {
                 },
             ))
         });
-        parts.push(section(icon, tint, title.into(), text.into()).children(update_btn).into_any_element());
+        let base = self.model.pull.as_ref().map(|pull| pull.base.name.clone());
+        let blocked = !draft && merge_state == "BLOCKED" && !extra.is_in_merge_queue;
+        let why = base.filter(|_| blocked).map(|base| {
+            let (account, repo) = (self.subject.account, self.subject.repo.clone());
+            Button::new("why-blocked").label("Show the rules").on_click(move |_, window, cx| {
+                branch_rules::open(account, &repo, &base, Why::Merge, window, cx);
+            })
+        });
+        let state = section(icon, tint, title.into(), text.into()).children(why).children(update_btn);
+        parts.push(state.into_any_element());
 
         parts.extend(self.watch_part(cx));
 

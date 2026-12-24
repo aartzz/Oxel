@@ -61,7 +61,7 @@ pub(crate) fn in_words<'a>(rules: impl IntoIterator<Item = &'a Value>, cx: &App)
         let from = rule["ruleset_source"].as_str().map(|from| small_note(format!("From {from}"), cx));
         let details = details.into_iter().map(|line| small_note(line, cx));
         let words = vstack(2.).flex_1().min_w_0().child(says).children(details).children(from);
-        hstack(8.).items_start().child(octicon(Octicon::Shield, muted)).child(words)
+        hstack(8.).items_start().child(octicon(Octicon::Shield, muted).flex_none().mt(px(2.))).child(words)
     }))
 }
 

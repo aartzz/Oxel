@@ -24,6 +24,17 @@ pub struct DemoRules {
 }
 
 fn seeds(repo: &str) -> Vec<Value> {
+    if repo == "acme/website" {
+        // Its merge box says "blocked", and has a queue.
+        return vec![json!({ "id": 110, "name": "Merge queue", "target": "branch", "enforcement": "active",
+            "source_type": "Repository", "source": repo, "node_id": "RRS_110", "bypass_actors": [],
+            "created_at": "2026-10-02T08:00:00Z", "updated_at": "2026-10-02T08:00:00Z",
+            "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+            "rules": [
+                { "type": "pull_request", "parameters": { "required_approving_review_count": 1 } },
+                { "type": "merge_queue", "parameters": { "merge_method": "SQUASH" } },
+            ] })];
+    }
     if !SEEDED.contains(&repo) {
         return vec![];
     }
@@ -267,7 +278,38 @@ fn answer(
     }
 }
 
+fn to_update_rule(old: &Value) -> Value {
+    let approvals =
+        if old["requiresApprovingReviews"] == true { old["requiredApprovingReviewCount"].clone() } else { Value::Null };
+    let checks =
+        if old["requiresStatusChecks"] == true { old["requiredStatusCheckContexts"].clone() } else { json!([]) };
+    json!({
+        "pattern": old["pattern"],
+        "viewerCanPush": true,
+        "allowsForcePushes": old["allowsForcePushes"],
+        "allowsDeletions": old["allowsDeletions"],
+        "blocksCreations": old["blocksCreations"],
+        "requiredApprovingReviewCount": approvals,
+        "requiresCodeOwnerReviews": old["requiresCodeOwnerReviews"],
+        "requiresConversationResolution": old["requiresConversationResolution"],
+        "requiresLinearHistory": old["requiresLinearHistory"],
+        "requiresSignatures": old["requiresCommitSignatures"],
+        "requiredStatusCheckContexts": checks,
+    })
+}
+
 pub fn handle_graphql(st: &mut DemoState, query: &str, vars: &Value) -> Option<Value> {
+    if query.contains("refUpdateRule") && query.contains("allowsForcePushes") {
+        let repo = format!("{}/{}", vars["owner"].as_str()?, vars["name"].as_str()?);
+        let branch = vars["ref"].as_str()?.trim_start_matches("refs/heads/");
+        let rule = st
+            .rules
+            .old(&repo)
+            .iter()
+            .find(|p| p["pattern"].as_str().is_some_and(|pat| catches(pat, branch)))
+            .map(to_update_rule);
+        return Some(json!({ "data": { "repository": { "ref": { "refUpdateRule": rule } } } }));
+    }
     if query.contains("branchProtectionRules(") {
         let repo = format!("{}/{}", vars["owner"].as_str()?, vars["name"].as_str()?);
         let nodes = st.rules.old(&repo).clone();

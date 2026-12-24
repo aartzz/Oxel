@@ -1,6 +1,7 @@
-//! A push that GitHub stopped because of a secret: which one, where, and letting it through.
+//! A push that GitHub stopped. Because of a secret: which one, where, and letting it through. Because of
+//! the rules of a branch: which ones.
 
-use git::BlockedSecret;
+use git::{BlockedSecret, RefusedPush};
 use gpui_kit::{prelude::*, *};
 use sync::security::LET_THROUGH;
 use ui::{ActiveLook, Button, ButtonVariants, Disableable, Octicon, WindowExt, color, octicon};
@@ -8,6 +9,7 @@ use ui::{ActiveLook, Button, ButtonVariants, Disableable, Octicon, WindowExt, co
 use super::LocalPage;
 use crate::{
     bits::{hstack, strong, vstack},
+    branch_rules::{self, Why},
     hub,
     repos::{small_note, trouble},
 };
@@ -17,7 +19,32 @@ pub(super) fn summary(count: usize) -> String {
     format!("GitHub stopped this push because it found {what} in it. Nothing was pushed.")
 }
 
+pub(super) fn refused_summary(refused: &RefusedPush) -> String {
+    format!("GitHub refused this push because of the rules of {}. Nothing was pushed.", refused.branch)
+}
+
 impl LocalPage {
+    pub(super) fn refused_push(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let refused = self.error.as_ref()?.refused.clone()?;
+        let p = cx.palette();
+        let reasons = refused.reasons.iter().map(|why| {
+            let why = div().flex_1().min_w_0().child(why.clone());
+            hstack(8.).items_start().child(octicon(Octicon::Shield, p.fg_muted).flex_none().mt(px(2.))).child(why)
+        });
+        let reasons: Vec<_> = reasons.collect();
+        let why = self.github_repo().map(|repo| {
+            Button::new("why-refused").small().label("Why can't I push?").on_click(cx.listener(
+                move |_, _, window, cx| {
+                    let account = hub(cx).read(cx).main_account().map_or(0, |a| a.id);
+                    branch_rules::open(account, &repo, &refused.branch, Why::Push(refused.reasons.clone()), window, cx);
+                },
+            ))
+        });
+        let advice = "Your commits are still here. A new branch can usually be pushed, for a pull request.";
+        let foot = hstack(12.).child(div().flex_1().min_w_0().child(small_note(advice, cx))).children(why);
+        Some(vstack(8.).p(px(12.)).rounded(px(6.)).bg(color(p.bg_default)).children(reasons).child(foot))
+    }
+
     pub(super) fn blocked_secrets(&self, cx: &mut Context<Self>) -> Option<Div> {
         let secrets = &self.error.as_ref()?.secrets;
         if secrets.is_empty() {
