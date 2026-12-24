@@ -40,6 +40,7 @@ pub struct CloneInfo {
 }
 
 pub struct Hub {
+    pub(crate) rounds: HashMap<u64, crate::review_queue::Round>,
     pub store: Arc<Store>,
     pub engine: Arc<Engine>,
     /// The page on screen, `None` while the window can't be seen.
@@ -136,6 +137,7 @@ impl Hub {
                 settings: Settings::default(),
                 settings_problems: vec![],
                 settings_file,
+                rounds: HashMap::new(),
                 accounts,
                 scope: None,
                 clones: vec![],
@@ -177,6 +179,7 @@ impl Hub {
                                 Change::Accounts => hub.reload_accounts(),
                                 Change::Page(account, key) => {
                                     hub.parsed.get_mut().remove(&(*account, key.clone()));
+                                    hub.review_changed(*account, key, cx);
                                     if let Some(repo) = crate::autolink::repo_of_key(key) {
                                         crate::autolink::ask(hub, *account, repo);
                                     }

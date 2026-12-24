@@ -22,7 +22,7 @@ use crate::{
     bits::{hstack, strong, vstack},
     hub,
     hub::IssueMoved,
-    outside,
+    leave, outside,
     repos::{small_note, trouble},
 };
 
@@ -211,11 +211,17 @@ impl ThreadPage {
                 let _ = view.update(cx, |this, cx| this.ask_fate(ask, window, cx));
             })
         };
+        let page = format!("https://github.com/{}/issues/{}", self.subject.repo, self.subject.number);
         let button = Button::new("issue-menu").small().icon(Octicon::KebabHorizontal).accessibility_label("More");
         Some(
             button
                 .dropdown_menu(move |menu, _, _| {
-                    let menu = if may_move { menu.item(item("Transfer issue…", Ask::Transfer)) } else { menu };
+                    let url = page.clone();
+                    // GitHub's API can't do this one.
+                    let convert = PopupMenuItem::new("Convert to discussion on github.com…")
+                        .on_click(move |_, _, cx| leave(&url, Gap::SamePage, cx));
+                    let menu =
+                        if may_move { menu.item(item("Transfer issue…", Ask::Transfer)).item(convert) } else { menu };
                     if may_delete { menu.item(item("Delete issue…", Ask::Delete).danger()) } else { menu }
                 })
                 .into_any_element(),
@@ -294,9 +300,11 @@ impl ThreadPage {
     /// While it's on its way.
     pub(super) fn leaving(&self, cx: &App) -> Option<Div> {
         let p = cx.palette();
-        let words = match self.model.leaving.as_ref()? {
-            IssueFate::Delete { .. } => "Deleting this issue…".to_string(),
-            IssueFate::Transfer { to, .. } => format!("Transferring this issue to {to}…"),
+        let words = match (&self.model.leaving, self.model.converting.first()) {
+            (Some(IssueFate::Delete { .. }), _) => "Deleting this issue…".to_string(),
+            (Some(IssueFate::Transfer { to, .. }), _) => format!("Transferring this issue to {to}…"),
+            (None, Some(title)) => format!("Making a sub-issue of “{title}”…"),
+            (None, None) => return None,
         };
         let line = hstack(8.).py(px(8.)).text_color(color(p.fg_muted));
         Some(line.child(ui::Spinner::new()).child(words))

@@ -5,7 +5,10 @@
 
 use std::time::Duration;
 
-use github::{ApiError, Client};
+use github::{
+    ApiError, Client,
+    models::{Issue, Repository},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{OutboxEntry, OutboxState, Store};
@@ -154,6 +157,31 @@ impl Inner {
             Answer::Unknown => drop(self.store.fail(account, id, UNKNOWN)),
         }
         PAUSE
+    }
+
+    /// Notices that somebody moved an issue. GitHub then answers with the one in the new place.
+    /// Runs before the answer is saved, so whoever hears of that finds the new address.
+    pub(crate) fn follow_issue(&self, client: &Client, account: u64, path: &str, body: &str) {
+        let mut parts = path.trim_start_matches('/').split('/');
+        let (Some("repos"), Some(owner), Some(name), Some("issues"), Some(number), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return;
+        };
+        let (repo, Ok(number)) = (format!("{owner}/{name}"), number.parse::<u64>()) else { return };
+        let Ok(issue) = serde_json::from_str::<Issue>(body) else { return };
+        let Some(there) = issue.repo_full_name().filter(|there| !there.eq_ignore_ascii_case(&repo)) else { return };
+        // The same happens to every issue of a repository with a new name, which is no move.
+        let Ok(now) = client.get::<Repository>(&format!("/repos/{repo}")) else { return };
+        if now.full_name.eq_ignore_ascii_case(there) || issue.node_id.is_empty() {
+            return;
+        }
+        let before = self.store.page_as::<Issue>(account, &wants::issue(&repo, number).key()).ok().flatten();
+        if let Some(before) = before.filter(|before| !before.node_id.is_empty()) {
+            let _ = self.forget_issue(account, &repo, number, &before.node_id);
+        }
+        let to = Created { number: issue.number, repo: there.into(), is_pr: false };
+        let _ = self.store.set_setting(&key(&repo, number), &Left { id: issue.node_id.clone(), to: Some(to) });
     }
 
     /// Takes an issue out of what is saved, and out of every saved list.

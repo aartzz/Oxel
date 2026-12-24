@@ -127,6 +127,18 @@ impl FakeGitHub {
     {
         self.state.lock().unwrap().on_any = Some(Arc::new(f));
     }
+    /// Asked first. What it has no answer for goes to who answered until now, such as the demo.
+    pub fn before<F>(&self, f: F)
+    where
+        F: Fn(&Recorded) -> Option<(u16, Value)> + Send + Sync + 'static,
+    {
+        let mut st = self.state.lock().unwrap();
+        let rest = st.on_any.clone();
+        st.on_any = Some(Arc::new(move |request| {
+            let first = f(request).map(|(status, body)| (status, Vec::new(), body));
+            first.or_else(|| rest.as_ref().and_then(|answer| answer(request)))
+        }));
+    }
     /// Answers nothing until the guard is dropped, so a test can look at what shows before the answer.
     #[must_use]
     pub fn hold(&self) -> mpsc::Sender<()> {

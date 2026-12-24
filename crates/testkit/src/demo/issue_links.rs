@@ -31,6 +31,8 @@ pub struct IssueLinks {
     pub field_values: HashMap<String, Vec<Value>>,
     /// `issue_node_id -> status id`.
     pub statuses: HashMap<String, String>,
+    /// Where transferred issues are now.
+    pub moved: HashMap<(String, u64), (String, u64)>,
 }
 
 impl Default for IssueLinks {
@@ -62,6 +64,7 @@ impl Default for IssueLinks {
                 ],
             )]),
             statuses: HashMap::from([("I_acme_rocket_38".into(), "PS_progress".into())]),
+            moved: HashMap::new(),
         }
     }
 }
@@ -187,6 +190,7 @@ pub fn handle(st: &mut DemoState, query: &str, vars: &Value) -> Option<(u16, Val
         moved.issue["milestone"] = Value::Null;
         st.sub_issues.extend(kids.map(|kids| ((to.clone(), number), kids)));
         st.issues.insert((to.clone(), number), moved);
+        st.issue_links.moved.insert(at, (to.clone(), number));
         let issue = json!({ "number": number, "repository": { "nameWithOwner": to } });
         return done("transferIssue", json!({ "issue": issue }));
     }

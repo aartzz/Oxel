@@ -51,6 +51,7 @@ pub mod security;
 pub mod site;
 pub mod spaces;
 pub mod suggest;
+pub mod task_issue;
 pub mod tasks;
 pub mod transfers;
 mod video;

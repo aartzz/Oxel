@@ -124,6 +124,7 @@ pub fn set_menus(cx: &mut App) {
                 MenuItem::separator(),
                 MenuItem::action("Home", GoHome),
                 MenuItem::action("Inbox", GoToInbox),
+                MenuItem::action("Next review", NextReview),
             ],
         ),
     ]);

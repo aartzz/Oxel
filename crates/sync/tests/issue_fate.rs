@@ -141,6 +141,47 @@ fn a_moved_issue_says_where_it_is() {
 }
 
 #[test]
+fn an_issue_that_somebody_else_moved_is_followed() {
+    let github = testkit::demo::start_on(0);
+    let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (store, theirs) = (open(dir.path()), open(elsewhere.path()));
+    let (mine, other) = (engine(&store, dir.path(), &github.url()), engine(&theirs, elsewhere.path(), &github.url()));
+    let old = wants::issue(REPO, NUMBER);
+    mine.want(1, old.clone(), Priority::Now, 0);
+    until("the issue", || store.page(1, &old.key()).unwrap().is_some());
+    assert_eq!(issue_fate::left(&store, REPO, NUMBER), None);
+    let fate = IssueFate::Transfer { id: ID.into(), to: "acme/website".into(), to_id: "R_102".into() };
+    other.decide_issue(1, REPO, NUMBER, fate).unwrap();
+    until("their move", || answered(&theirs));
+    mine.want(1, old, Priority::Now, 0);
+    until("the new place", || issue_fate::left(&store, REPO, NUMBER).is_some());
+    let left = |store| issue_fate::left(store, REPO, NUMBER).unwrap().to;
+    assert_eq!(left(&store), left(&theirs));
+}
+
+#[test]
+fn a_repository_with_a_new_name_is_not_a_move() {
+    let (github, dir) = (testkit::demo::start_on(0), tempfile::tempdir().unwrap());
+    let store = open(dir.path());
+    github.before(|request| {
+        let api = "https://api.github.com/repos/acme/shuttle";
+        match request.path.as_str() {
+            "/repos/acme/rocket" => Some((200, json!({ "id": 101, "name": "shuttle", "full_name": "acme/shuttle" }))),
+            "/repos/acme/rocket/issues/38" => {
+                Some((200, json!({ "id": 38, "node_id": ID, "number": 38, "title": "T", "repository_url": api })))
+            }
+            _ => None,
+        }
+    });
+    let engine = engine(&store, dir.path(), &github.url());
+    let want = wants::issue(REPO, NUMBER);
+    engine.want(1, want.clone(), Priority::Now, 0);
+    until("the issue", || store.page(1, &want.key()).unwrap().is_some());
+    assert!(github.requests().iter().any(|r| r.path == "/repos/acme/rocket"));
+    assert_eq!(issue_fate::left(&store, REPO, NUMBER), None);
+}
+
+#[test]
 fn a_refusal_changes_nothing_and_is_not_retried() {
     let (github, dir) = (testkit::demo::start_on(0), tempfile::tempdir().unwrap());
     let store = open(dir.path());

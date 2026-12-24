@@ -82,8 +82,9 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         (
             "Pull requests waiting for my review",
             Octicon::Eye,
-            Pick::Go(Route::Pulls("is:open review-requested:@me".into())),
+            Pick::Go(Route::Pulls(views::review_queue::QUERY.into())),
         ),
+        ("Next review", Octicon::Eye, Pick::Run(Box::new(NextReview))),
         ("Issues assigned to me", Octicon::IssueOpened, Pick::Go(Route::Issues(views::MY_ISSUES.into()))),
         ("Agents", Octicon::Agent, Pick::Go(Route::Agents { repo: None })),
         ("Copilot spaces", Octicon::Stack, Pick::Go(Route::Spaces)),

@@ -149,6 +149,14 @@ pub fn issue_fields(repo: &str, number: u64) -> Want {
     issue_query("IssueFields", include_str!("issue_fields.graphql"), repo, number)
 }
 
+pub fn issue_suggestions(repo: &str, number: u64) -> Want {
+    issue_query("IssueSuggestions", include_str!("issue_suggestions.graphql"), repo, number)
+}
+
+pub fn issue_documents(repo: &str, number: u64) -> Want {
+    Want::rest(format!("/repos/{repo}/issues/{number}/artifacts?per_page=100"))
+}
+
 fn issue_query(name: &str, query: &str, repo: &str, number: u64) -> Want {
     let (owner, repo) = repo.split_once('/').unwrap_or((repo, ""));
     let variables = serde_json::json!({ "owner": owner, "name": repo, "number": number }).to_string();

@@ -73,6 +73,8 @@ pub struct Model {
     pub merging: bool,
     /// It is being deleted or moved.
     pub leaving: Option<sync::issue_fate::IssueFate>,
+    /// Task list items that are becoming sub-issues.
+    pub converting: Vec<String>,
     /// Whether Copilot watches this. The outer one is `None` where it can't, or while nobody knows.
     pub watched: Option<Option<AgentMerge>>,
     /// Comments whose suggestion is on its way to GitHub.
@@ -631,6 +633,7 @@ impl Loader<'_> {
             }
             _ if failed => model.refused.push(entry),
             Edit::Fate(fate) => model.leaving = Some(fate),
+            Edit::Task { title } => model.converting.push(title),
             Edit::ChangeComment { on, body } => {
                 for post in posts(model).filter(|p| p.on == Some(on)) {
                     post.blocks = Arc::new(plain(&body));
