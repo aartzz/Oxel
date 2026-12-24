@@ -1,12 +1,12 @@
 //! The toolbar above the Files changed tab.
 
 use gpui_kit::{prelude::*, *};
-use ui::{ActiveLook, Button, ButtonVariants, Octicon, color};
+use ui::{ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, color};
 
 use crate::{
     bits::{counter, gutter, hstack, icon_button},
     hub,
-    thread::ThreadPage,
+    thread::{ThreadPage, model::LineThread},
 };
 
 /// Height of the bar above the files.
@@ -17,33 +17,8 @@ impl ThreadPage {
         let p = cx.palette();
         let state = self.files.as_ref().expect("drawing files");
         let total = state.files.len();
-        let viewed = state.files.iter().filter(|f| self.model.viewed.contains(&f.info.filename)).count();
+        let viewed = state.viewed;
         let drafts = state.drafts.len();
-        let mode = |id: &'static str, split: bool, name: &'static str| {
-            let on = state.split == split;
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(name)
-                .aria_selected(on)
-                .px(px(12.))
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .rounded(px(5.))
-                .text_size(px(12.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(color(p.bg_default)).font_weight(FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(color(p.fg_muted)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(state) = &mut this.files {
-                        state.split = split;
-                        let _ = hub(cx).read(cx).store.set_setting("split_diff", &split);
-                    }
-                    this.arrange_files(cx);
-                }))
-                .child(name)
-        };
         hstack(12.)
             .absolute()
             .top(self.covered())
@@ -64,16 +39,18 @@ impl ThreadPage {
                     cx.notify();
                 }),
             ))
-            .child(div().text_color(color(p.fg_muted)).child(format!("{viewed} of {total} viewed")))
+            .child(self.commits_menu(cx))
+            .child(self.filter_menu(cx))
             .child(div().flex_1())
+            .children(self.conversations_menu(cx))
             .child(
-                hstack(2.)
-                    .p(px(2.))
-                    .rounded(px(6.))
-                    .bg(color(p.bg_neutral_muted))
-                    .child(mode("unified", false, "Unified"))
-                    .child(mode("split", true, "Split")),
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_muted))
+                    .child(format!("{viewed} of {total} viewed")),
             )
+            .child(self.look_menu(cx))
             .child(
                 hstack(6.).children((drafts > 0).then(|| counter(drafts, p))).child(
                     Button::new("review-changes")
@@ -82,5 +59,78 @@ impl ThreadPage {
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_review(window, cx))),
                 ),
             )
+    }
+    /// Every conversation on lines, the open ones first.
+    fn conversations_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let threads = &self.model.threads;
+        let mut order: Vec<usize> = (0..threads.len()).filter(|&t| !threads[t].posts.is_empty()).collect();
+        if order.is_empty() {
+            return None;
+        }
+        order.sort_by_key(|&t| (threads[t].resolved, threads[t].outdated));
+        let open = order.iter().filter(|&&t| !threads[t].resolved).count();
+        let item = |&t: &usize| {
+            let (thread, post) = (&threads[t], &threads[t].posts[0]);
+            let name = thread.path.rsplit('/').next().unwrap_or_default();
+            let place = thread.line.map(|line| format!("{name}:{line}")).unwrap_or(name.into());
+            let said = post.source.lines().next().unwrap_or_default();
+            let state = match thread {
+                LineThread { resolved: true, .. } => " (resolved)",
+                LineThread { outdated: true, .. } => " (outdated)",
+                _ => "",
+            };
+            (thread.root, format!("{place}{state}  {}: {said}", post.user.login))
+        };
+        let items: Vec<(u64, String)> = order.iter().map(item).collect();
+        let view = cx.entity().downgrade();
+        let label = if open == 0 { "Conversations".to_string() } else { format!("Conversations {open}") };
+        Some(Button::new("conversations-menu").small().label(label).dropdown_caret(true).dropdown_menu(
+            move |menu, _, _| {
+                items.iter().fold(menu.scrollable(true).max_h(px(420.)).max_w(px(480.)), |menu, (root, label)| {
+                    let (view, root) = (view.clone(), *root);
+                    menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if let Some(thread) = this.model.threads.iter().position(|t| t.root == root) {
+                                this.go_to_line(thread, window, cx);
+                            }
+                        });
+                    }))
+                })
+            },
+        ))
+    }
+
+    fn look_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let state = self.files.as_ref().expect("drawing files");
+        let (split, quiet, busy) = (state.split, state.quiet, self.is_on_lines());
+        let view = cx.entity().downgrade();
+        Button::new("diff-settings").small().icon(Octicon::Gear).tooltip("Diff settings").dropdown_menu(
+            move |menu, _, _| {
+                let mode = |name: &'static str, to: bool| {
+                    let view = view.clone();
+                    PopupMenuItem::new(name).checked(split == to).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.set_split(to, cx));
+                    })
+                };
+                let view = view.clone();
+                menu.item(mode("Unified", false))
+                    .item(mode("Split", true))
+                    .separator()
+                    // Lines being written about would lose their place.
+                    .item(PopupMenuItem::new("Hide whitespace changes").checked(quiet).disabled(busy).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| this.set_quiet(!quiet, cx));
+                        },
+                    ))
+            },
+        )
+    }
+
+    fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        if let Some(state) = &mut self.files {
+            state.split = split;
+            let _ = hub(cx).read(cx).store.set_setting("split_diff", &split);
+        }
+        self.arrange_files(cx);
     }
 }

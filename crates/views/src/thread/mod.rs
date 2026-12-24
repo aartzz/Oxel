@@ -45,6 +45,8 @@ gpui_kit::actions!(
         NextFile,
         PreviousFile,
         ToggleViewed,
+        NextConversation,
+        PreviousConversation,
         Leave,
         PickLabels,
         PickAssignees,
@@ -65,6 +67,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("j", NextFile, reading),
         KeyBinding::new("k", PreviousFile, reading),
         KeyBinding::new("v", ToggleViewed, reading),
+        KeyBinding::new("n", NextConversation, reading),
+        KeyBinding::new("p", PreviousConversation, reading),
         KeyBinding::new("l", PickLabels, reading),
         KeyBinding::new("a", PickAssignees, reading),
         KeyBinding::new("m", PickMilestone, reading),
@@ -211,10 +215,17 @@ impl ThreadPage {
         let subject = Subject { account, repo, number, is_pull: tab.is_some() };
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
-            Change::Page(account, key) if *account == this.subject.account && this.keys.contains(key) => {
+            Change::Page(account, key) if *account == this.subject.account && this.text_arrived(key, cx) => {}
+            Change::Page(account, key)
+                if *account == this.subject.account && (this.keys.contains(key) || this.is_files_key(key)) =>
+            {
                 if this.is_files_key(key) {
                     this.load_files(cx);
                 } else {
+                    // The menu with the commits.
+                    if *key == wants::commits(&this.subject.repo, this.subject.number).key() {
+                        this.load_files(cx);
+                    }
                     this.reload(cx);
                     this.refresh_picker(cx);
                     this.resolve_pending_sub_issue(cx);
@@ -295,7 +306,7 @@ impl ThreadPage {
         let model = Model::load(&hub.read(cx).store, &this.subject, &this.me(cx), None);
         this.set_model(model, cx);
         if this.tab == Tab::Files {
-            this.open_files(cx);
+            this.open_files(window, cx);
         }
         this.ask(FRESH, cx);
         this
@@ -326,8 +337,9 @@ impl ThreadPage {
         if is_pull {
             if self.files.is_some() {
                 self.want(wants::files(&repo, number), max_age, cx);
+                self.ask_file_rules(cx);
             }
-            if self.tab == Tab::Commits {
+            if self.tab == Tab::Commits || self.files.is_some() {
                 self.want(wants::commits(&repo, number), max_age, cx);
             }
             self.ask_checks(max_age, cx);
@@ -484,6 +496,12 @@ impl ThreadPage {
         self.list.splice(same..self.rows.len() - tail, rows.len() - tail - same);
         self.list.remeasure();
         self.rows = rows;
+        // The lines that can take comments depend on the newest commit, the owners on the base branch.
+        let known = self.model.pull.as_ref().map(|p| (p.head.sha.clone(), p.base.name.clone()));
+        if let Some(files) = self.files.as_mut().filter(|f| known.is_some() && f.ends != known) {
+            files.ends = known;
+            self.load_files(cx);
+        }
         self.arrange_files(cx);
         cx.notify();
     }
@@ -528,7 +546,7 @@ impl ThreadPage {
         }
         self.tab = tab;
         if tab == Tab::Files {
-            self.open_files(cx);
+            self.open_files(window, cx);
         }
         self.ask(FRESH, cx);
         self.focus.clone().focus(window, cx);

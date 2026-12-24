@@ -3,9 +3,9 @@
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
 
 use gpui_kit::{prelude::*, *};
-use ui::{ActiveLook, Octicon, color, octicon};
+use ui::{ActiveLook, Input, Octicon, color, octicon};
 
-use super::{File, bar::BAR};
+use super::bar::BAR;
 use crate::{
     bits::{gutter, hstack, row_height},
     thread::ThreadPage,
@@ -20,7 +20,7 @@ pub(super) enum Branch {
 }
 
 /// Folders first, and folders with a single folder inside on one line, as on github.com.
-pub(super) fn tree(files: &[File]) -> Vec<Branch> {
+pub(super) fn tree<'a>(files: impl Iterator<Item = (usize, &'a str)>) -> Vec<Branch> {
     #[derive(Default)]
     struct Folder<'a> {
         folders: BTreeMap<&'a str, Folder<'a>>,
@@ -41,8 +41,8 @@ pub(super) fn tree(files: &[File]) -> Vec<Branch> {
         out.extend(folder.files.iter().map(|(name, file)| Branch::Leaf { file: *file, name: (*name).into(), depth }));
     }
     let mut root = Folder::default();
-    for (i, file) in files.iter().enumerate() {
-        let (folders, name) = file.info.filename.rsplit_once('/').unwrap_or(("", &file.info.filename));
+    for (i, path) in files {
+        let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
         let mut at = &mut root;
         for part in folders.split('/').filter(|p| !p.is_empty()) {
             at = at.folders.entry(part).or_default();
@@ -64,6 +64,7 @@ impl ThreadPage {
     ) -> impl IntoElement + use<> {
         let p = cx.palette();
         let count = tree.len();
+        let field = self.files.as_ref().map(|s| s.name.clone());
         let rows = cx.processor(move |this, range: Range<usize>, _, cx: &mut Context<Self>| {
             let p = cx.palette();
             range
@@ -86,6 +87,8 @@ impl ThreadPage {
                             let file = *file;
                             let info = this.files.as_ref().and_then(|s| s.files.get(file)).map(|f| &f.info);
                             let status = info.map_or("", |i| i.status.as_str());
+                            let comments =
+                                this.files.as_ref().and_then(|s| s.comments.get(file).copied()).unwrap_or_default();
                             let viewed = info.is_some_and(|i| this.model.viewed.contains(&i.filename));
                             let (icon, tint) = match status {
                                 "added" => (Octicon::FileAdded, p.fg_success),
@@ -103,7 +106,15 @@ impl ThreadPage {
                                 .when(current == Some(file), |d| d.bg(color(p.control_transparent_bg_selected)))
                                 .on_click(cx.listener(move |this, _, _, cx| this.go_to_file(file, cx)))
                                 .child(octicon(icon, tint))
-                                .child(div().min_w_0().truncate().child(name.clone()))
+                                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                .children((comments > 0).then(|| {
+                                    hstack(4.)
+                                        .flex_none()
+                                        .text_size(px(12.))
+                                        .text_color(color(p.fg_muted))
+                                        .child(octicon(Octicon::Comment, p.fg_muted).size(px(12.)))
+                                        .child(comments.to_string())
+                                }))
                                 .into_any_element()
                         }
                     }
@@ -122,7 +133,14 @@ impl ThreadPage {
             .pr(px(8.))
             .border_r_1()
             .border_color(color(p.border_default))
-            .child(uniform_list("file-tree", count, rows).size_full())
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .children(field.map(|field| {
+                // Escape gives the keyboard back to the page.
+                div().flex_none().child(Input::new(&field).aria_label("Filter files by name").cleanable(true))
+            }))
+            .child(uniform_list("file-tree", count, rows).flex_1().min_h_0().w_full())
     }
 }
 
@@ -130,22 +148,13 @@ impl ThreadPage {
 mod tests {
     // GPUI has a `test` of its own.
     use core::prelude::v1::test;
-    use std::sync::Arc;
-
-    use github::models::PullFile;
-    use render::diff::FileDiff;
 
     use super::*;
 
-    fn file(name: &str) -> File {
-        let info = PullFile { filename: name.into(), ..Default::default() };
-        File { info, diff: Arc::new(FileDiff::parse("".into())), pairs: vec![], colors: None, asked: false }
-    }
-
     #[test]
     fn folders_with_one_folder_share_a_line() {
-        let files = ["a/b/c/x.rs", "a/b/c/y.rs", "z.md", "a/d.rs"].map(file);
-        let lines: Vec<_> = tree(&files)
+        let files = ["a/b/c/x.rs", "a/b/c/y.rs", "z.md", "a/d.rs"];
+        let lines: Vec<_> = tree(files.into_iter().enumerate())
             .iter()
             .map(|b| match b {
                 Branch::Folder { name, depth } => format!("{depth} {name}/"),

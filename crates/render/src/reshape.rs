@@ -246,6 +246,18 @@ impl FileDiff {
         before..after.unwrap_or(before).max(before)
     }
 
+    /// Whether the last hunk goes to the end of the file. Git shows fewer lines after a change only there.
+    pub fn reaches_end(&self) -> bool {
+        let after = self.rows.iter().rev().take_while(|r| r.kind == RowKind::Context).count();
+        after < AROUND
+    }
+
+    /// Whether no line of the file is left out.
+    pub fn is_whole(&self) -> bool {
+        let hunks = (0..self.rows.len()).filter(|&i| self.rows[i].kind == RowKind::Hunk);
+        self.reaches_end() && hunks.map(|i| self.gap(i)).all(|gap| gap.is_empty())
+    }
+
     /// The first line of the new file below the last hunk.
     pub fn end(&self) -> u32 {
         self.rows.iter().rev().find_map(|r| r.new).map_or(1, |n| n + 1)
@@ -297,6 +309,9 @@ mod tests {
     fn more_lines_keep_both_numbers() {
         let diff = FileDiff::parse(PATCH.into());
         assert_eq!((diff.gap(0), diff.end()), (1..4, 8));
+        assert!(!diff.is_whole());
+        assert!(FileDiff::parse("@@ -1,2 +1,2 @@\n-a\n+b\n c".into()).is_whole());
+        assert!(!FileDiff::parse("@@ -1,4 +1,4 @@\n-a\n+b\n c\n d\n e".into()).reaches_end());
         let wide = diff.widen(NEW, &[2..4, 10..12]).unwrap();
         let expected = [
             "@@ -2,5 +2,6 @@ fn four()",

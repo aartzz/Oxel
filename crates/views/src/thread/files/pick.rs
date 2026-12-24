@@ -1,7 +1,6 @@
 //! Picking diff lines and turning them into line comments or suggestions.
 
 use gpui_kit::{prelude::*, *};
-use render::diff::RowKind;
 use sync::{Edit, LineComment, Verdict};
 
 use super::{FileRow, Lines};
@@ -46,17 +45,27 @@ impl ThreadPage {
         }
     }
 
-    /// What GitHub needs to know about picked lines.
-    fn line_comment(&self, lines: Lines, body: String) -> Option<LineComment> {
+    /// The first and the last picked line that can take a comment.
+    fn commented(&self, lines: Lines) -> Option<(u32, u32)> {
         let file = self.files.as_ref()?.files.get(lines.file)?;
-        let number = |row: usize| {
+        let around = |row: usize| {
             let row = file.diff.rows.get(row)?;
-            if lines.old_side { row.old } else { row.new }
+            let number = if lines.old_side { row.old } else { row.new }?;
+            Some((number, file.limits.around(lines.old_side, number)?))
         };
         let (first, last) = (lines.from.min(lines.to), lines.from.max(lines.to));
         // A pick can start or end on a line that isn't on this side.
-        let line = (first..=last).rev().find_map(number)?;
-        let start = (first..=last).find_map(number).filter(|s| *s < line);
+        let (line, run) = (first..=last).rev().find_map(around)?;
+        // GitHub wants all lines from one part of its diff.
+        let start = (first..=last).find_map(|row| around(row).filter(|(n, _)| run.contains(n)))?.0;
+        Some((start, line))
+    }
+
+    /// What GitHub needs to know about picked lines.
+    pub(in crate::thread) fn line_comment(&self, lines: Lines, body: String) -> Option<LineComment> {
+        let file = self.files.as_ref()?.files.get(lines.file)?;
+        let (start, line) = self.commented(lines)?;
+        let start = Some(start).filter(|s| *s < line);
         let side = if lines.old_side { "LEFT" } else { "RIGHT" };
         Some(LineComment {
             path: file.info.filename.clone(),
@@ -73,15 +82,11 @@ impl ThreadPage {
         if lines.old_side {
             return None;
         }
-        let file = self.files.as_ref()?.files.get(lines.file)?;
+        let (start, line) = self.commented(lines)?;
+        let diff = &self.files.as_ref()?.files.get(lines.file)?.diff;
         let (first, last) = (lines.from.min(lines.to), lines.from.max(lines.to));
-        let mut out = Vec::new();
-        for row in first..=last {
-            let Some(meta) = file.diff.rows.get(row) else { continue };
-            if meta.new.is_some() && meta.kind != RowKind::Removed {
-                out.push(file.diff.line(row));
-            }
-        }
+        let picked = |row: &usize| diff.rows.get(*row).is_some_and(|r| r.new.is_some_and(|n| start <= n && n <= line));
+        let out: Vec<&str> = (first..=last).filter(picked).map(|row| diff.line(row)).collect();
         (!out.is_empty()).then(|| out.join("\n"))
     }
 
@@ -89,12 +94,14 @@ impl ThreadPage {
         let Some(Writing { on: on @ Target::Lines(lines), editor, .. }) = &self.writing else { return };
         let body = editor.read(cx).value(cx).trim().to_string();
         let on = *on;
+        // Lines of an older commit can't wait for a review of the newest one.
+        let now = now || !self.is_at_head();
         let Some(comment) = self.line_comment(*lines, body).filter(|c| !c.body.is_empty()) else { return };
         self.forget_writing(on, cx);
         self.writing = None;
         self.focus.clone().focus(window, cx);
         if now {
-            let commit = self.model.sha().to_string();
+            let commit = self.shown_commit();
             let review =
                 Edit::Review { verdict: Verdict::Comment, body: String::new(), commit, comments: vec![comment] };
             self.act(review, cx);

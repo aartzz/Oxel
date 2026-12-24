@@ -62,6 +62,8 @@ pub struct Model {
     pub committing: HashSet<u64>,
     /// The user's id.
     pub me: u64,
+    /// The commit that the user reviewed last.
+    pub reviewed: Option<String>,
     /// Everything with reactions, by GraphQL id, and how many it has. Without waiting edits.
     pub reacted: Vec<(String, Reactions)>,
     parsed: HashMap<u64, (u64, Arc<Vec<Block>>)>,
@@ -164,6 +166,9 @@ pub struct LineThread {
     pub can_resolve: bool,
     pub hunk: FileDiff,
     pub posts: Vec<Post>,
+    /// Where it was started: the commit, and the line in that commit's file.
+    pub first_commit: String,
+    pub first_line: Option<u32>,
     review: Option<u64>,
 }
 
@@ -403,6 +408,8 @@ impl Loader<'_> {
                 can_resolve: false,
                 hunk: FileDiff::parse(c.diff_hunk.into()),
                 posts: vec![post],
+                first_commit: c.original_commit_id,
+                first_line: c.original_line.map(|l| l as u32),
                 review: c.pull_request_review_id,
             });
         }
@@ -451,7 +458,12 @@ impl Loader<'_> {
                         when: event.when().into(),
                     });
                 }
-                "reviewed" => self.review(event),
+                "reviewed" => {
+                    if event.user.as_ref().is_some_and(|u| u.id == self.model.me) && event.commit_id.is_some() {
+                        self.model.reviewed.clone_from(&event.commit_id);
+                    }
+                    self.review(event);
+                }
                 _ => {
                     let entries = &mut self.model.entries;
                     let Some(note) = note(event, subject) else { continue };

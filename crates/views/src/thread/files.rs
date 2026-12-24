@@ -3,37 +3,102 @@
 mod bar;
 mod color;
 mod draw;
+mod filter;
+mod load;
 mod pick;
 mod review;
+mod span;
 mod tree;
+mod wide;
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     rc::Rc,
     sync::Arc,
 };
 
-use github::models::PullFile;
+use github::models::{CommitItem, PullFile};
 use gpui_kit::{prelude::*, *};
-use render::diff::{FileDiff, RowKind};
-use sync::{Edit, LineComment, wants};
-use ui::{ActiveLook, Scrollbar, TextBetween, color, keep_selection};
+use render::{
+    diff::{FileDiff, RowKind},
+    paths::Dull,
+    reshape::Limits,
+};
+use sync::{Edit, LineComment};
+use ui::{ActiveLook, InputEvent, InputState, Scrollbar, TextBetween, color, keep_selection};
 
-use super::{At, Row, Target, ThreadPage, Writing, model::LineThread};
+use super::{At, Row, Target, ThreadPage, Writing};
 use crate::{bits::gutter, hub};
 use bar::BAR;
 use color::{Colors, Words};
+use filter::Filter;
 use review::{ReviewForm, review_key};
+use span::Span;
 use tree::{Branch, TREE, tree};
+use wide::can_widen;
 
+/// GitHub's API has no more files of a pull request than this.
+const MOST_FILES: usize = 3000;
+/// Height of the line with a file's name.
+const HEAD: f32 = 44.;
+
+#[derive(Clone)]
 struct File {
     info: PullFile,
+    /// GitHub's diff.
+    sent: Arc<FileDiff>,
+    /// The diff as it shows, which can have other lines around the changes.
     diff: Arc<FileDiff>,
     /// Rows next to each other in the split view.
-    pairs: Vec<(Option<u32>, Option<u32>)>,
+    pairs: Arc<Vec<(Option<u32>, Option<u32>)>>,
+    /// Nothing is left out of GitHub's diff.
+    whole: bool,
+    /// Lines that can take comments.
+    limits: Arc<Limits>,
     /// Syntax colors and changed words, once worked out.
     colors: Option<Arc<(Colors, Words)>>,
     asked: bool,
+    /// Lines around the changes that the user wants to see, by their number in the new file.
+    shown: Vec<Range<u32>>,
+    /// The new file, once it was needed, and how many lines it has.
+    text: Option<Arc<str>>,
+    length: Option<u32>,
+    /// The new file isn't the one that the diff is about.
+    stuck: bool,
+    /// Why it starts closed.
+    dull: Option<Dull>,
+    owners: Vec<String>,
+    /// Whether the user is one of them.
+    mine: bool,
+}
+
+impl File {
+    fn new(sent: Arc<FileDiff>, diff: Arc<FileDiff>) -> Self {
+        Self {
+            info: PullFile::default(),
+            pairs: Arc::new(diff.split()),
+            whole: sent.is_whole(),
+            sent,
+            diff,
+            limits: Arc::default(),
+            colors: None,
+            asked: false,
+            shown: vec![],
+            text: None,
+            length: None,
+            stuck: false,
+            dull: None,
+            owners: vec![],
+            mine: false,
+        }
+    }
+
+    /// Takes over how a file shows, from the same diff.
+    fn keep(&mut self, now: Self) {
+        (self.diff, self.pairs, self.colors) = (now.diff, now.pairs, now.colors);
+        (self.shown, self.text, self.length, self.stuck) = (now.shown, now.text, now.length, now.stuck);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,14 +108,22 @@ enum FileRow {
     Head(usize),
     Line(usize, usize),
     Pair(usize, usize),
+    /// The end of the file, with lines below that don't show.
+    More(usize),
     /// Why there is nothing to see.
     Message(usize),
+    /// A file that nobody writes by hand, not opened yet.
+    Closed(usize),
     /// A thread about the line above, drawn as in the conversation.
     Thread(Row),
     /// A comment that is part of the review being written.
     Draft(usize),
     Write,
     End(usize),
+    /// The filter leaves nothing.
+    Nothing,
+    /// GitHub doesn't send more files.
+    Cut,
 }
 
 /// Lines being commented on: rows of one file, on one side.
@@ -80,10 +153,38 @@ pub(super) struct Files {
     picking: Option<Lines>,
     drafts: Vec<LineComment>,
     review: Option<ReviewForm>,
+    span: Span,
+    /// Without changes in whitespace.
+    quiet: bool,
+    /// The newest commit and the base branch, as they were when the files were loaded.
+    pub(super) ends: Option<(String, String)>,
+    /// What `files` was made for.
+    made_for: (Span, bool),
+    /// The commits of the pull request, the oldest first.
+    commits: Rc<[CommitItem]>,
+    filter: Filter,
+    /// The field for part of a name.
+    name: Entity<InputState>,
+    /// Types of files, and how many there are.
+    kinds: Rc<[(String, usize)]>,
+    has_owners: bool,
+    /// Files that pass the filter. `None` when the tree has to be made anew.
+    order: Option<Vec<usize>>,
+    /// How many files are viewed, and how many comments each has.
+    viewed: usize,
+    comments: Vec<usize>,
+    /// Files opened although they start closed.
+    opened: HashSet<String>,
+    /// Saved answers that only this tab needs.
+    aside: HashSet<String>,
+    /// Files whose text was asked for, by the key of the answer.
+    texts: HashMap<String, String>,
+    /// The conversation that a key led to, until the user scrolls. Near the end several share one screen.
+    visited: Option<FileRow>,
 }
 
 impl Files {
-    fn new() -> Self {
+    fn new(name: Entity<InputState>) -> Self {
         Self {
             files: vec![],
             loaded: false,
@@ -99,6 +200,22 @@ impl Files {
             picking: None,
             drafts: vec![],
             review: None,
+            span: Span::All,
+            quiet: false,
+            ends: None,
+            made_for: Default::default(),
+            commits: [].into(),
+            filter: Filter::default(),
+            name,
+            kinds: [].into(),
+            has_owners: false,
+            order: None,
+            viewed: 0,
+            comments: vec![],
+            opened: HashSet::new(),
+            aside: HashSet::new(),
+            texts: HashMap::new(),
+            visited: None,
         }
     }
 
@@ -110,105 +227,137 @@ impl Files {
     fn file_at(&self, row: usize) -> Option<usize> {
         let row = row.min(self.rows.len().checked_sub(1)?).max(1);
         self.rows.get(..=row)?.iter().rev().find_map(|r| match r {
-            FileRow::Head(f) | FileRow::Line(f, _) | FileRow::Pair(f, _) | FileRow::End(f) | FileRow::Message(f) => {
-                Some(*f)
-            }
+            FileRow::Head(f)
+            | FileRow::Line(f, _)
+            | FileRow::Pair(f, _)
+            | FileRow::End(f)
+            | FileRow::More(f)
+            | FileRow::Closed(f)
+            | FileRow::Message(f) => Some(*f),
             _ => None,
         })
     }
 }
 
 impl ThreadPage {
-    fn files_key(&self) -> String {
-        wants::files(&self.subject.repo, self.subject.number).key()
-    }
-
-    pub(super) fn open_files(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files.is_some() {
             return;
         }
-        let mut files = Files::new();
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files by name"));
+        cx.subscribe(&name, |this, name, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let name = name.read(cx).value().trim().to_lowercase();
+                this.change_filter(|filter| filter.name = name, cx);
+            }
+        })
+        .detach();
+        let mut files = Files::new(name);
         let store = hub(cx).read(cx).store.clone();
         files.drafts = store.setting(&review_key(&self.subject)).ok().flatten().unwrap_or_default();
         files.split = store.setting("split_diff").ok().flatten().unwrap_or(false);
+        files.quiet = store.setting("diff_without_whitespace").ok().flatten().unwrap_or(false);
         self.files = Some(files);
         self.load_files(cx);
     }
 
-    /// Whether a saved answer is the list of files, which only this tab uses.
-    pub(super) fn is_files_key(&self, key: &str) -> bool {
-        key == self.files_key()
+    /// Whether a comment on lines is being written. Then the lines have to stay.
+    fn is_on_lines(&self) -> bool {
+        matches!(&self.writing, Some(Writing { on: Target::Lines(_), .. }))
     }
 
-    pub(super) fn load_files(&mut self, cx: &mut Context<Self>) {
-        let (store, account, key) = (hub(cx).read(cx).store.clone(), self.subject.account, self.files_key());
-        let load = cx.background_spawn(async move {
-            let files: Vec<PullFile> = store.list(account, &key).ok().flatten()?;
-            let files = files.into_iter().map(|mut info| {
-                let diff = FileDiff::parse(info.patch.take().unwrap_or_default().into());
-                File { pairs: diff.split(), diff: Arc::new(diff), info, colors: None, asked: false }
-            });
-            let files: Vec<_> = files.collect();
-            let tree = tree(&files);
-            Some((files, tree))
-        });
-        cx.spawn(async move |this, cx| {
-            let Some((mut files, tree)) = load.await else { return };
-            let _ = this.update(cx, |this, cx| {
-                let Some(state) = &mut this.files else { return };
-                for file in &mut files {
-                    let same =
-                        state.files.iter().find(|f| f.info.filename == file.info.filename && f.diff == file.diff);
-                    file.colors = same.and_then(|f| f.colors.clone());
-                    file.asked = file.colors.is_some();
-                }
-                state.queue.clear();
-                (state.files, state.tree, state.loaded) = (files, Rc::new(tree), true);
-                this.arrange_files(cx);
-            });
-        })
-        .detach();
+    fn set_quiet(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        if let Some(state) = &mut self.files {
+            state.quiet = quiet;
+            let _ = hub(cx).read(cx).store.set_setting("diff_without_whitespace", &quiet);
+            self.load_files(cx);
+        }
+    }
+
+    /// The files that pass the filter, and the tree of them.
+    fn choose_files(&mut self) {
+        let Some(state) = &mut self.files else { return };
+        let viewed: Vec<bool> = state.files.iter().map(|f| self.model.viewed.contains(&f.info.filename)).collect();
+        state.viewed = viewed.iter().filter(|v| **v).count();
+        let passes = |&f: &usize| state.filter.passes(&state.files[f], viewed[f]);
+        let order: Vec<usize> = (0..state.files.len()).filter(passes).collect();
+        if state.order.as_ref() != Some(&order) {
+            state.tree = Rc::new(tree(order.iter().map(|&f| (f, state.files[f].info.filename.as_str()))));
+            state.order = Some(order);
+        }
     }
 
     pub(super) fn arrange_files(&mut self, cx: &mut Context<Self>) {
+        self.choose_files();
         let Some(state) = &self.files else { return };
         let writing = match &self.writing {
             Some(Writing { on: Target::Lines(lines), .. }) => Some(*lines),
             _ => None,
         };
+        let (head, all) = (self.model.sha(), state.span == Span::All);
+        // A review is about the newest commit.
+        let with_drafts = state.span.end(head) == head;
+        let mut on_file: HashMap<&str, (Vec<usize>, Vec<usize>)> = HashMap::new();
+        for (t, thread) in self.model.threads.iter().enumerate() {
+            on_file.entry(&thread.path).or_default().0.push(t);
+        }
+        for (d, draft) in state.drafts.iter().enumerate().filter(|_| with_drafts) {
+            on_file.entry(&draft.path).or_default().1.push(d);
+        }
+        let mut comments = vec![0; state.files.len()];
         let mut rows = if state.files.is_empty() { vec![] } else { vec![FileRow::Top] };
+        let order = state.order.as_deref().unwrap_or_default();
+        if order.is_empty() && !state.files.is_empty() {
+            rows.push(FileRow::Nothing);
+        }
         for (f, file) in state.files.iter().enumerate() {
+            let path = &file.info.filename;
+            let (threads, drafts) = on_file.remove(path.as_str()).unwrap_or_default();
+            // A thread that has no place in these commits belongs to others, except where all of them show.
+            let threads: Vec<_> = threads
+                .into_iter()
+                .map(|t| (t, state.span.place(head, &self.model.threads[t])))
+                .filter(|(_, place)| all || place.is_some())
+                .collect();
+            let posts = |t: usize| self.model.threads[t].posts.len();
+            comments[f] = threads.iter().map(|(t, _)| posts(*t)).sum::<usize>() + drafts.len();
+            // Both lists go in the same order.
+            if order.binary_search(&f).is_err() {
+                continue;
+            }
             rows.push(FileRow::Head(f));
-            if state.is_folded(&file.info.filename, &self.model.viewed) {
+            if state.is_folded(path, &self.model.viewed) {
                 rows.push(FileRow::End(f));
+                continue;
+            }
+            if file.dull.is_some() && !file.diff.rows.is_empty() && !state.opened.contains(path) {
+                rows.extend([FileRow::Closed(f), FileRow::End(f)]);
                 continue;
             }
             if file.diff.rows.is_empty() {
                 rows.push(FileRow::Message(f));
             }
-            let path = &file.info.filename;
-            let threads: Vec<_> =
-                (0..self.model.threads.len()).filter(|&t| self.model.threads[t].path == *path).collect();
-            let drafts: Vec<_> = (0..state.drafts.len()).filter(|&d| state.drafts[d].path == *path).collect();
+            let mut left_over = threads.clone();
             // What hangs under a row of the diff.
-            let below = |rows: &mut Vec<FileRow>, row: usize| {
+            let mut below = |rows: &mut Vec<FileRow>, row: usize| {
                 let line = &file.diff.rows[row];
-                let here = |old_side: bool, at: Option<u32>| {
+                let here = |old_side: bool, at: u32| {
                     let number = if old_side { line.old } else { line.new };
                     let side = if old_side { line.kind != RowKind::Added } else { line.kind != RowKind::Removed };
-                    at.is_some() && number == at && side
+                    number == Some(at) && side
                 };
                 if writing.is_some_and(|w| w.file == f && w.from.max(w.to) == row) {
                     rows.push(FileRow::Write);
                 }
-                for &t in &threads {
-                    let thread: &LineThread = &self.model.threads[t];
-                    if !thread.outdated && here(thread.old_side, thread.line) {
+                left_over.retain(|&(t, place)| {
+                    let found = place.is_some_and(|(old_side, line)| here(old_side, line));
+                    if found {
                         rows.extend(self.thread_rows(t, false).into_iter().map(FileRow::Thread));
                     }
-                }
+                    !found
+                });
                 for &d in &drafts {
-                    if here(state.drafts[d].side == "LEFT", Some(state.drafts[d].line)) {
+                    if here(state.drafts[d].side == "LEFT", state.drafts[d].line) {
                         rows.push(FileRow::Draft(d));
                     }
                 }
@@ -225,7 +374,21 @@ impl ThreadPage {
                     below(&mut rows, row);
                 }
             }
+            let more = match file.length {
+                Some(length) => file.diff.end() <= length,
+                None => !file.whole && !file.diff.reaches_end(),
+            };
+            if more && !file.stuck && !file.diff.rows.is_empty() && can_widen(&file.info.status) {
+                rows.push(FileRow::More(f));
+            }
+            // Their lines are gone, or don't show without the changes in whitespace.
+            for (t, _) in left_over {
+                rows.extend(self.thread_rows(t, true).into_iter().map(FileRow::Thread));
+            }
             rows.push(FileRow::End(f));
+        }
+        if all && state.files.len() >= MOST_FILES {
+            rows.push(FileRow::Cut);
         }
         let Some(state) = &mut self.files else { return };
         let same = state.rows.iter().zip(&rows).take_while(|(a, b)| a == b).count();
@@ -233,7 +396,7 @@ impl ThreadPage {
         let tail = state.rows.iter().rev().zip(rows.iter().rev()).take(max).take_while(|(a, b)| a == b).count();
         state.list.splice(same..state.rows.len() - tail, rows.len() - tail - same);
         state.list.remeasure();
-        state.rows = rows;
+        (state.rows, state.comments) = (rows, comments);
         cx.notify();
     }
 
@@ -266,7 +429,8 @@ impl ThreadPage {
     }
 
     fn go_to_file(&mut self, file: usize, cx: &mut Context<Self>) {
-        let Some(state) = &self.files else { return };
+        let Some(state) = &mut self.files else { return };
+        state.visited = None;
         if let Some(row) = state.rows.iter().position(|r| *r == FileRow::Head(file)) {
             state.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
             cx.notify();
@@ -280,11 +444,51 @@ impl ThreadPage {
         let inside = state.rows.get(top.item_ix) != Some(&FileRow::Head(at)) || top.offset_in_item > px(1.);
         let to = match (forward, inside) {
             _ if top.item_ix == 0 => at,
-            (true, _) => (at + 1).min(state.files.len() - 1),
             (false, true) => at,
-            (false, false) => at.saturating_sub(1),
+            _ => {
+                let order = state.order.as_deref().unwrap_or_default();
+                let place = order.partition_point(|f| *f < at);
+                let place = if forward { place + 1 } else { place.saturating_sub(1) };
+                order.get(place).copied().unwrap_or(at)
+            }
         };
         self.go_to_file(to, cx);
+    }
+
+    fn open_closed(&mut self, file: usize, cx: &mut Context<Self>) {
+        let Some(state) = &mut self.files else { return };
+        state.opened.insert(state.files[file].info.filename.clone());
+        self.arrange_files(cx);
+    }
+
+    /// Goes to the next conversation, or the one before.
+    pub(super) fn step_conversation(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(state) = self.files.as_ref().filter(|_| self.tab == super::Tab::Files) else { return };
+        let is_one = |r: &FileRow| matches!(r, FileRow::Thread(Row::ThreadHead(_)) | FileRow::Draft(_));
+        let mut found = (0..state.rows.len()).filter(|&row| is_one(&state.rows[row]));
+        let visited = state.visited.and_then(|v| state.rows.iter().position(|r| *r == v));
+        let at = visited.unwrap_or(state.list.logical_scroll_top().item_ix);
+        let next = match forward {
+            true => found.find(|&row| row > at || visited.is_none() && row == at),
+            false => found.take_while(|&row| row < at).last(),
+        };
+        if let Some(row) = next {
+            self.show_conversation(row, cx);
+        }
+    }
+
+    fn show_conversation(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(state) = &mut self.files else { return };
+        // A few lines of the code before it show too, but nothing of another file.
+        let lines = state.rows[..row].iter().rev().take(4);
+        let lines = lines.take_while(|r| matches!(r, FileRow::Line(..) | FileRow::Pair(..))).count();
+        state.list.scroll_to(ListOffset { item_ix: row - lines, offset_in_item: px(0.) });
+        if lines < 4 {
+            // The name of the file stays over the top.
+            state.list.scroll_by(-px(HEAD));
+        }
+        state.visited = Some(state.rows[row]);
+        cx.notify();
     }
 
     pub(super) fn view_current(&mut self, cx: &mut Context<Self>) {
@@ -301,9 +505,10 @@ impl ThreadPage {
         let row = state.rows.iter().position(|r| *r == FileRow::Thread(Row::ThreadHead(thread)));
         let path = &self.model.threads[thread].path;
         let head = state.files.iter().position(|f| f.info.filename == *path);
-        let head = head.and_then(|f| state.rows.iter().position(|r| *r == FileRow::Head(f)));
-        if let Some(row) = row.map(|r| r.saturating_sub(4)).or(head) {
-            state.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+        match (row, head) {
+            (Some(row), _) => self.show_conversation(row, cx),
+            (None, Some(head)) => self.go_to_file(head, cx),
+            _ => {}
         }
     }
 
@@ -356,6 +561,11 @@ impl ThreadPage {
             .min_h_0()
             .w_full()
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.finish_pick(window, cx)))
+            .on_scroll(cx.listener(|this, _, _, _| {
+                if let Some(state) = &mut this.files {
+                    state.visited = None;
+                }
+            }))
             .child(
                 div()
                     .absolute()
@@ -388,5 +598,16 @@ impl ThreadPage {
         }
         rows.push(Row::ThreadFoot(t));
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(super) fn file(name: &str) -> File {
+        let info = PullFile { filename: name.into(), ..Default::default() };
+        let diff = Arc::new(FileDiff::parse("".into()));
+        File { info, ..File::new(diff.clone(), diff) }
     }
 }

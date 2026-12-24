@@ -58,6 +58,11 @@ pub fn files(repo: &str, number: u64) -> Want {
     Want::rest(format!("/repos/{repo}/pulls/{number}/files?per_page=100"))
 }
 
+/// Teams the user is in, in every organization.
+pub fn my_teams() -> Want {
+    Want::rest("/user/teams?per_page=100".to_string())
+}
+
 pub fn commits(repo: &str, number: u64) -> Want {
     Want::rest(format!("/repos/{repo}/pulls/{number}/commits?per_page=100"))
 }

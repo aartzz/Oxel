@@ -1,10 +1,10 @@
 //! Drawing file headers, diff rows, and inline line-comment editors.
 
 use gpui_kit::{prelude::*, *};
-use render::diff::RowKind;
-use ui::{ActiveLook, Button, ButtonVariants, Disableable, Octicon, color, octicon};
+use render::{diff::RowKind, paths::Dull};
+use ui::{ActiveLook, Button, ButtonVariants, Disableable, Octicon, Tooltip, color, octicon};
 
-use super::FileRow;
+use super::{FileRow, HEAD, wide::can_widen};
 use crate::{
     Route,
     bits::{diff_colors, gutter, hstack, icon_button, line_counts, shown_text, tag, vstack},
@@ -47,7 +47,7 @@ impl ThreadPage {
         };
         let hunk = line.kind == RowKind::Hunk;
         let group = SharedString::from(format!("line-{f}-{row}-{old_side}"));
-        let add = (!hunk && line.kind != RowKind::NoNewline).then(|| {
+        let add = self.takes_comments(f, row, old_side).then(|| {
             div()
                 .id(("add", (f as u64) << 32 | (row as u64) << 1 | u64::from(old_side)))
                 .role(Role::Button)
@@ -85,8 +85,11 @@ impl ThreadPage {
                     this.extend_pick(f, row, cx);
                 }
             }))
-            .when(both, |d| d.child(number(line.old)).child(number(line.new)))
-            .when(!both, |d| d.child(number(if old_side { line.old } else { line.new })))
+            .map(|d| match (hunk, both) {
+                (true, _) => d.child(self.arrows(f, Some(row), if both { 96. } else { 48. }, cx)),
+                (_, true) => d.child(number(line.old)).child(number(line.new)),
+                (_, false) => d.child(number(if old_side { line.old } else { line.new })),
+            })
             .child(
                 div()
                     .relative()
@@ -136,6 +139,23 @@ impl ThreadPage {
                 let (rev, path) = (pull.head.name.clone(), info.filename.clone());
                 (!repo.is_empty() && !rev.is_empty()).then_some(Route::EditFile { repo, rev, path })
             });
+        let file = &state.files[f];
+        let whole = !folded
+            && !file.stuck
+            && !file.diff.rows.is_empty()
+            && can_widen(&info.status)
+            && !file.whole
+            && !file.shown.iter().any(|s| s.start == 1 && s.end == u32::MAX);
+        let owners = (!file.owners.is_empty()).then(|| {
+            let names = file.owners.join(", ");
+            let text = if file.mine { format!("Owned by you, as one of {names}") } else { format!("Owned by {names}") };
+            let tint = if file.mine { p.fg_accent } else { p.fg_muted };
+            div()
+                .id("owners")
+                .flex_none()
+                .child(octicon(Octicon::ShieldLock, tint))
+                .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+        });
         let account = self.subject.account;
         let mark = div()
             .size(px(13.))
@@ -154,7 +174,7 @@ impl ThreadPage {
         hstack(8.)
             .id(("file", f as u64 | u64::from(stuck) << 32))
             .w_full()
-            .h(px(44.))
+            .h(px(HEAD))
             .px(px(8.))
             .bg(color(p.bg_muted))
             .border_1()
@@ -182,6 +202,12 @@ impl ThreadPage {
                     hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                 })
             }))
+            .children(whole.then(|| {
+                icon_button("whole-file", Octicon::Unfold, "Show the whole file", p)
+                    .tooltip(|window, cx| Tooltip::new("Show the whole file").build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_whole_file(f, cx)))
+            }))
+            .children(owners)
             .children(status.map(|s| tag(s, p.fg_muted, p.border_default)))
             .child(div().flex_1())
             .child(line_counts(info.additions, info.deletions, p))
@@ -281,9 +307,50 @@ impl ThreadPage {
                         .into_any_element()
                 }
             }
+            FileRow::More(f) => {
+                let width = if self.files.as_ref().is_some_and(|s| s.split) { 48. } else { 96. };
+                let arrows = self.arrows(f, None, width, cx);
+                let bar = div().flex().h(look.code_size * 1.667).bg(color(p.diff_blob_hunk_line_bg)).child(arrows);
+                code(div()).child(bar).into_any_element()
+            }
+            FileRow::Closed(f) => {
+                let text = match self.files.as_ref().and_then(|s| s.files[f].dull) {
+                    Some(Dull::Lock) => "Lock files start closed.",
+                    Some(Dull::Vendored) => "Code from elsewhere starts closed.",
+                    _ => "Generated files start closed.",
+                };
+                sides(div().w_full())
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_color(color(p.fg_muted))
+                    .child(
+                        Button::new(("load-diff", f))
+                            .label("Load diff")
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_closed(f, cx))),
+                    )
+                    .child(text)
+                    .into_any_element()
+            }
+            FileRow::Cut => div()
+                .py(px(24.))
+                .text_center()
+                .text_color(color(p.fg_muted))
+                .child("GitHub sends only the first 3,000 files of a pull request.")
+                .into_any_element(),
+            FileRow::Nothing => div()
+                .pt(px(48.))
+                .text_center()
+                .text_color(color(p.fg_muted))
+                .child("No files match the filter.")
+                .into_any_element(),
             FileRow::Message(f) => {
-                let info = self.files.as_ref().map(|s| &s.files[f].info);
-                let text = match info {
+                let file = self.files.as_ref().map(|s| &s.files[f]);
+                let quiet = file.is_some_and(|f| !f.sent.rows.is_empty());
+                let text = match file.map(|f| &f.info) {
+                    _ if quiet => "Only whitespace changed.",
                     Some(i) if i.status == "renamed" && i.changes == 0 => "Renamed without changes.",
                     Some(i) if i.changes == 0 => "This file has no text changes to show.",
                     _ => "This diff is too large for GitHub to send. Open the pull request in the browser to see it.",
@@ -350,6 +417,7 @@ impl ThreadPage {
         let p = cx.palette();
         let Some(writing) = &self.writing else { return div().into_any_element() };
         let empty = writing.editor.read(cx).value(cx).trim().is_empty();
+        let at_head = self.is_at_head();
         let started = self.files.as_ref().is_some_and(|s| !s.drafts.is_empty());
         let buttons = hstack(8.)
             .justify_end()
@@ -364,13 +432,13 @@ impl ThreadPage {
                     .disabled(empty)
                     .on_click(cx.listener(|this, _, window, cx| this.finish_line_comment(true, window, cx))),
             )
-            .child(
+            .children(at_head.then(|| {
                 Button::new("add-to-review")
                     .primary()
                     .label(if started { "Add to review" } else { "Start a review" })
                     .disabled(empty)
-                    .on_click(cx.listener(|this, _, window, cx| this.finish_line_comment(false, window, cx))),
-            );
+                    .on_click(cx.listener(|this, _, window, cx| this.finish_line_comment(false, window, cx)))
+            }));
         let card = vstack(8.)
             .max_w(px(760.))
             .p(px(12.))

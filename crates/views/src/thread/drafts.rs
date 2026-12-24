@@ -46,8 +46,14 @@ impl ThreadPage {
             Target::Edit(Remark::Description) => "edit".into(),
             Target::Edit(Remark::Comment(id)) => format!("edit:{id}"),
             Target::Edit(Remark::ReviewComment(id)) => format!("edit-review:{id}"),
-            // Lines have other places after a push.
-            Target::Lines(lines) => format!("lines:{}:{lines:?}", self.model.sha()),
+            // Lines have other places after a push. Rows don't do as a name: they move when more lines show.
+            Target::Lines(lines) => match self.line_comment(lines, String::new()) {
+                Some(at) => {
+                    let start = at.start_line.unwrap_or(at.line);
+                    format!("lines:{}:{}:{}:{start}-{}", self.shown_commit(), at.path, at.side, at.line)
+                }
+                None => format!("lines:{}:{lines:?}", self.model.sha()),
+            },
         };
         format!("{}:{place}", draft_key(&self.subject))
     }

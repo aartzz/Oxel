@@ -24,7 +24,7 @@ fn after_tabs(line: &str, at: usize) -> usize {
     at + 3 * line.as_bytes()[..at.min(line.len())].iter().filter(|b| **b == b'\t').count()
 }
 
-fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette) -> (Colors, Words) {
+pub(super) fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette) -> (Colors, Words) {
     let lines: Vec<String> = (0..diff.rows.len()).map(|i| shown_text(diff, i)).collect();
     let mut colors: Colors = vec![vec![]; lines.len()];
     if let Some(language) = ui::language(path).filter(|_| lines.len() <= MAX_COLORED) {
