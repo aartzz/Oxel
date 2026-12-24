@@ -280,7 +280,7 @@ impl ThreadPage {
     }
 
     /// Gets both versions of a file that came into sight.
-    fn want_rich(&mut self, f: usize, cx: &mut Context<Self>) {
+    pub(super) fn want_rich(&mut self, f: usize, cx: &mut Context<Self>) {
         let end = self.shown_commit();
         let Some(state) = &mut self.files else { return };
         let path = state.files[f].info.filename.clone();

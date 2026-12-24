@@ -421,3 +421,47 @@ fn single_commit_reads_second_page_of_files_and_handles_missing_page(cx: &mut Te
         })
         .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_table_shows_as_what_it_is_and_as_its_source(cx: &mut TestAppContext) {
+    const PATH: &str = "data/readings.csv";
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    window
+        .update(cx, |page, _, cx| {
+            let store = crate::hub(cx).read(cx).store.clone();
+            let files = json!([{
+                "filename": PATH, "status": "modified", "additions": 1, "deletions": 1,
+                "patch": "@@ -1,2 +1,2 @@\n a,b\n-1,2\n+1,3",
+            }]);
+            store.save_page(ACCOUNT, &wants::files(REPO, NUMBER).key(), &files.to_string(), None, None).unwrap();
+            // The commits follow each other, so the first one's parent is where the changes start.
+            for (rev, text) in [(BASE, "a,b\n1,2\n"), (HEAD, "a,b\n1,3\n")] {
+                store.save_page(ACCOUNT, &code::blob_raw(REPO, rev, PATH).key(), text, None, None).unwrap();
+            }
+            page.load_files(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window.update(cx, |page, _, cx| page.switch_rich(0, cx)).unwrap();
+    cx.run_until_parked();
+
+    let rich = |page: &ThreadPage| {
+        page.files.as_ref().unwrap().rows.iter().filter(|r| matches!(r, FileRow::Rich(0, _))).count()
+    };
+    window
+        .update(cx, |page, _, cx| {
+            assert_eq!(page.files.as_ref().unwrap().from.as_deref(), Some(BASE));
+            page.want_rich(0, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |page, _, cx| {
+            // The head, the old row and the new one.
+            assert_eq!(rich(page), 3);
+            page.switch_rich(0, cx);
+            assert_eq!(rich(page), 0);
+        })
+        .unwrap();
+}
