@@ -105,6 +105,8 @@ struct Setup {
     outsiders: Option<ForkApproval>,
     access: Option<ActionsAccess>,
     days: Option<Retention>,
+    cache_days: Option<u64>,
+    cache_size: Option<u64>,
 }
 
 /// Takes GitHub's value wherever nothing was changed here.
@@ -125,7 +127,13 @@ fn step<T: Clone + PartialEq>(before: &Option<T>, draft: &Option<T>, make: fn(T)
     Some((before.clone().map(make), make(after.clone())))
 }
 
+const BILLING: &str = "More than 10 GB is billed to the owner.";
+
 impl Setup {
+    fn cache(&self) -> [Option<u64>; 2] {
+        [self.cache_days, self.cache_size]
+    }
+
     fn reach(&self) -> Option<Reach> {
         self.allowed.as_ref().map(Reach::of)
     }
@@ -145,6 +153,8 @@ impl Setup {
         follow(&mut self.outsiders, &mut draft.outsiders, &theirs.outsiders);
         follow(&mut self.access, &mut draft.access, &theirs.access);
         follow(&mut self.days, &mut draft.days, &theirs.days);
+        follow(&mut self.cache_size, &mut draft.cache_size, &theirs.cache_size);
+        follow(&mut self.cache_days, &mut draft.cache_days, &theirs.cache_days);
     }
 
     fn clashes(&self, draft: &Self, theirs: &Self) -> bool {
@@ -156,6 +166,8 @@ impl Setup {
             || clash(&self.outsiders, &draft.outsiders, &theirs.outsiders)
             || clash(&self.access, &draft.access, &theirs.access)
             || clash(&self.days, &draft.days, &theirs.days)
+            || clash(&self.cache_size, &draft.cache_size, &theirs.cache_size)
+            || clash(&self.cache_days, &draft.cache_days, &theirs.cache_days)
     }
 
     /// What to send. The kind of actions goes before the picked ones, which need it.
@@ -169,6 +181,8 @@ impl Setup {
             step(&self.outsiders, &after.outsiders, Permit::Outsiders),
             step(&self.access, &after.access, Permit::Access),
             step(&self.days, &after.days, days),
+            step(&self.cache_size, &after.cache_size, Permit::CacheSize),
+            step(&self.cache_days, &after.cache_days, Permit::CacheDays),
         ]
         .into_iter()
         .flatten()
@@ -252,6 +266,21 @@ impl Setup {
         {
             all.push((format!("Logs and artifacts stay for {}, instead of {}", days(is.days), days(was.days)), false));
         }
+        if let (Some(was), Some(is)) = (self.cache_days, after.cache_days)
+            && was != is
+        {
+            all.push((format!("Caches stay for {}, instead of {}", days(is), days(was)), false));
+        }
+        if let (Some(was), Some(is)) = (self.cache_size, after.cache_size)
+            && was != is
+        {
+            let mut words = format!("Cache storage changes from {was} GB to {is} GB.");
+            if is > 10 {
+                words.push(' ');
+                words.push_str(BILLING);
+            }
+            all.push((words, is > 10));
+        }
         all
     }
 }
@@ -294,7 +323,13 @@ fn is_pattern(typed: &str) -> bool {
     name.chars().all(plain) && name.split_once('/').is_some_and(|(owner, rest)| !owner.is_empty() && !rest.is_empty())
 }
 
+fn limit(text: &str) -> Option<u64> {
+    text.trim().parse().ok().filter(|n| *n > 0)
+}
+
 pub(super) struct Actions {
+    cache: [Entity<InputState>; 2],
+    show_cache: [bool; 2],
     account: u64,
     repo: String,
     before: Setup,
@@ -320,6 +355,22 @@ impl Actions {
             }
         })
         .detach();
+        let cache = std::array::from_fn(|i| {
+            let field = cx.new(|cx| InputState::new(window, cx));
+            cx.subscribe(&field, move |this, field, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let draft = if i == 0 { &mut this.draft.cache_days } else { &mut this.draft.cache_size };
+                    if draft.is_some()
+                        && let Some(n) = limit(&field.read(cx).value())
+                    {
+                        *draft = Some(n);
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+            field
+        });
         let pattern = cx.new(|cx| InputState::new(window, cx).placeholder("Such as acme/deploy@v2 or acme/*"));
         let mut this = Self {
             account,
@@ -328,6 +379,8 @@ impl Actions {
             draft: Setup::default(),
             days,
             unshown: false,
+            cache,
+            show_cache: [false; 2],
             pattern: pattern.clone(),
             sent: Sent::Idle,
             tries: Tries::default(),
@@ -358,7 +411,22 @@ impl Actions {
         let allowed: Option<ActionsPermissions> = get(self, permits::Part::Allowed, cx);
         // An older answer may still be there from when actions were picked.
         let picks = allowed.as_ref().map(Reach::of) == Some(Reach::Picked);
+        let denied = [permits::Part::CacheDays, permits::Part::CacheSize].iter().any(|part| {
+            let state = hub(cx).read(cx).engine.page_state(self.account, &part.want(&self.repo).key());
+            state.error.is_some_and(|e| e.contains("answered 403") || e.starts_with("not found"))
+        });
+        let cache = if !denied
+            && let (Some(days), Some(size)) = (
+                get::<permits::CacheDays>(self, permits::Part::CacheDays, cx),
+                get::<permits::CacheSize>(self, permits::Part::CacheSize, cx),
+            ) {
+            (Some(days.max_cache_retention_days), Some(size.max_cache_size_gb))
+        } else {
+            (None, None)
+        };
         Setup {
+            cache_days: cache.0,
+            cache_size: cache.1,
             picked: picks.then(|| get(self, permits::Part::Picked, cx)).flatten(),
             token: get(self, permits::Part::Token, cx),
             outsiders: (public == Some(true)).then(|| get(self, permits::Part::Outsiders, cx)).flatten(),
@@ -407,7 +475,7 @@ impl Actions {
         let go = move |_: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |this, cx| this.save(cx));
         };
-        confirm(format!("Let workflows do more in {}?", self.repo), opens, "Save anyway", go, window, cx);
+        confirm(format!("Save Actions changes in {}?", self.repo), opens, "Save anyway", go, window, cx);
     }
 
     /// A button with a menu. `set` gets the place of what was chosen.
@@ -636,6 +704,19 @@ impl Actions {
         card("Days that logs and artifacts stay", about, cx).child(input).children(wrong).into_any_element()
     }
 
+    fn cache_card(&self, cx: &App) -> Option<Div> {
+        self.draft.cache_days?;
+        let mut part = card("Cache limits", "How long caches stay and how much space they can use.", cx);
+        for (field, label) in self.cache.iter().zip(["Days", "Storage in GB"]) {
+            let input = div().w(px(120.)).child(Input::new(field).aria_label(label));
+            let wrong =
+                limit(&field.read(cx).value()).is_none().then(|| trouble("Enter a whole number of 1 or more.", cx));
+            part = part.child(hstack(8.).child(input).child(label)).children(wrong);
+        }
+        let billed = limit(&self.cache[1].read(cx).value()).is_some_and(|gb| gb > 10);
+        Some(part.children(billed.then(|| trouble(BILLING, cx))))
+    }
+
     fn save_card(&self, cx: &mut Context<Self>) -> Div {
         let (p, changes) = (cx.palette(), self.before.differences(&self.draft));
         let lines: Vec<_> = changes
@@ -653,12 +734,15 @@ impl Actions {
                     this.before = this.theirs(cx);
                     this.draft = this.before.clone();
                     this.unshown = true;
+                    this.show_cache = [true; 2];
                     cx.notify();
                 }));
             let words = "Somebody else changed these settings in the meantime, so yours can't be saved over them.";
             vstack(8.).child(trouble(words, cx)).child(hstack(0.).child(take))
         });
-        let unread = self.before.days.is_some() && parse_days(&self.days.read(cx).value(), self.most_days()).is_none();
+        let unread = (self.draft.cache_days.is_some()
+            && self.cache.iter().any(|f| limit(&f.read(cx).value()).is_none()))
+            || self.before.days.is_some() && parse_days(&self.days.read(cx).value(), self.most_days()).is_none();
         let none = self.before.steps(&self.draft).is_empty();
         let save = Button::new("actions-save").primary().label("Save changes").loading(self.sent.busy());
         let save = save.disabled(none || clash || unread || self.draft.lacks_picked() || self.sent.busy());
@@ -668,6 +752,7 @@ impl Actions {
                 |this, _, _, cx| {
                     this.draft = this.before.clone();
                     this.unshown = true;
+                    this.show_cache = [true; 2];
                     cx.notify();
                 },
             ))
@@ -699,7 +784,7 @@ impl Part for Actions {
 
     fn wants(&self, cx: &App) -> Vec<Want> {
         use permits::Part::{Access, Allowed, Days, Outsiders, Picked, Token};
-        let mut parts = vec![Allowed, Token, Days];
+        let mut parts = vec![Allowed, Token, Days, permits::Part::CacheDays, permits::Part::CacheSize];
         // GitHub refuses to say it otherwise.
         parts.extend((self.theirs(cx).reach() == Some(Reach::Picked)).then_some(Picked));
         parts.extend(self.public(cx).map(|public| if public { Outsiders } else { Access }));
@@ -710,7 +795,15 @@ impl Part for Actions {
         // While something is on its way, the older answer isn't news.
         if !self.sent.busy() {
             let (theirs, days) = (self.theirs(cx), self.draft.days.clone());
+            let cache = self.draft.cache();
+            if theirs.cache_days.is_none() {
+                self.draft.cache_days = self.before.cache_days;
+                self.draft.cache_size = self.before.cache_size;
+            }
             self.before.follow(&mut self.draft, &theirs);
+            for (i, now) in self.draft.cache().into_iter().enumerate() {
+                self.show_cache[i] |= cache[i] != now;
+            }
             self.unshown |= self.draft.days != days;
         }
         cx.notify();
@@ -729,6 +822,13 @@ impl Render for Actions {
             let now = keep.days.to_string();
             self.days.update(cx, |days, cx| days.set_value(now, window, cx));
         }
+        for (i, n) in self.draft.cache().into_iter().enumerate() {
+            if std::mem::take(&mut self.show_cache[i])
+                && let Some(n) = n
+            {
+                self.cache[i].update(cx, |field, cx| field.set_value(n.to_string(), window, cx));
+            }
+        }
         let allowed = self.allowed(cx);
         if self.draft.allowed.is_none() {
             return allowed;
@@ -737,7 +837,13 @@ impl Render for Actions {
         let token = self.token(cx);
         let others = public.map(|public| if public { self.outsiders(cx) } else { self.access(cx) });
         let keep = self.keep(cx);
-        let body = vstack(24.).child(allowed).child(token).children(others).child(keep).child(self.save_card(cx));
+        let body = vstack(24.)
+            .child(allowed)
+            .child(token)
+            .children(others)
+            .child(keep)
+            .children(self.cache_card(cx))
+            .child(self.save_card(cx));
         scrolled("actions-settings", body)
     }
 }
@@ -762,6 +868,8 @@ mod tests {
             }),
             outsiders: Some(ForkApproval { approval_policy: "first_time_contributors".into() }),
             access: Some(ActionsAccess { access_level: "none".into() }),
+            cache_days: Some(7),
+            cache_size: Some(10),
             days: Some(Retention { days: 30, maximum_allowed_days: Some(90) }),
         }
     }
@@ -773,6 +881,27 @@ mod tests {
         change(&mut after);
         let flags = |a: &Setup, b: &Setup| a.differences(b).into_iter().map(|(_, opens)| opens).collect();
         (flags(&before, &after), flags(&after, &before))
+    }
+
+    #[test]
+    fn cache_changes_follow_only_untouched_fields() {
+        let mut before = setup(Reach::Picked);
+        let mut draft = before.clone();
+        draft.cache_size = Some(10001);
+        assert_eq!(before.steps(&draft), vec![(Some(Permit::CacheSize(10)), Permit::CacheSize(10001))]);
+        let changes = before.differences(&draft);
+        assert!(changes[0].1 && changes[0].0.contains(BILLING));
+        assert!(!draft.differences(&before)[0].1);
+        let mut theirs = before.clone();
+        theirs.cache_days = Some(91);
+        theirs.cache_size = Some(20);
+        before.follow(&mut draft, &theirs);
+        assert_eq!(draft.cache(), [Some(91), Some(10001)]);
+        assert!(before.clashes(&draft, &theirs));
+        assert_eq!(limit("10001"), Some(10001));
+        for bad in ["", "0", "-1", "1.2"] {
+            assert_eq!(limit(bad), None);
+        }
     }
 
     #[test]

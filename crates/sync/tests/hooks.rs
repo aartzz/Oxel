@@ -309,3 +309,57 @@ fn properties_are_checked_and_saved_together() {
     assert!(why.contains("meanwhile"), "{why}");
     assert_eq!(world.count("PATCH", path), 2);
 }
+
+#[test]
+fn replacing_runner_labels_keeps_the_machine_labels() {
+    use sync::permits::{runners, saved_runners};
+    let w = World::new();
+    w.load(runners(REPO));
+    let first = || saved_runners(&w.store, 1, REPO).unwrap().remove(0);
+    let id = first().id;
+    let path = format!("/repos/{REPO}/actions/runners/{id}/labels");
+    for names in [vec!["gpu", "fast"], vec![]] {
+        let change = Change::Hook {
+            repo: REPO.into(),
+            change: HookChange::SetRunnerLabels(id, names.iter().map(|s| s.to_string()).collect()),
+        };
+        assert_eq!(change.touches(), vec![runners(REPO)]);
+        let before = w.count("PUT", &path);
+        w.engine.automate(1, change).recv_blocking().unwrap().unwrap();
+        assert_eq!(w.count("PUT", &path), before + 1);
+        let put = w.github.requests().into_iter().rev().find(|r| r.method == "PUT" && r.path == path).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&put.body).unwrap(), serde_json::json!({"labels":names}));
+        w.engine.renew(1, runners(REPO));
+        let mut expected = vec!["self-hosted", "Linux", "X64"];
+        expected.extend(names);
+        until("the new labels", || first().labels.iter().map(|l| l.name.as_str()).eq(expected.iter().copied()));
+    }
+    assert!(w.hook(REPO, HookChange::SetRunnerLabels(id, vec!["a,b".into()])).unwrap_err().contains("422"));
+}
+
+#[test]
+fn cache_limits_are_saved_and_refusals_reach_the_page() {
+    use sync::permits::Permit::{CacheDays, CacheSize};
+    let w = World::new();
+    for (suffix, key, old, new, bad, n) in [
+        ("retention-limit", "max_cache_retention_days", CacheDays(7), CacheDays(20), CacheDays(91), 20),
+        ("storage-limit", "max_cache_size_gb", CacheSize(10), CacheSize(15), CacheSize(10001), 15),
+    ] {
+        let path = format!("/repos/{REPO}/actions/cache/{suffix}");
+        let want = new.part().want(REPO);
+        w.load(want.clone());
+        let change = Change::Hook { repo: REPO.into(), change: HookChange::Permits(vec![(Some(old), new.clone())]) };
+        assert_eq!(change.touches(), vec![want.clone()]);
+        w.engine.automate(1, change).recv_blocking().unwrap().unwrap();
+        assert_eq!(w.count("PUT", &path), 1);
+        let put = w.github.requests().into_iter().find(|r| r.method == "PUT" && r.path == path).unwrap();
+        let expected = serde_json::json!({(key):n});
+        assert_eq!(serde_json::from_str::<Value>(&put.body).unwrap(), expected);
+        w.engine.renew(1, want.clone());
+        until("the new cache limit", || {
+            serde_json::from_str::<Value>(&w.store.page(1, &want.key()).unwrap().unwrap().body).unwrap() == expected
+        });
+        let why = w.hook(REPO, HookChange::Permits(vec![(Some(new), bad)])).unwrap_err();
+        assert!(why.contains("422") && why.contains(key), "{why}");
+    }
+}

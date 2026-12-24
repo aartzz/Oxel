@@ -18,6 +18,7 @@ pub struct DemoHooks {
     workflow_permissions: HashMap<String, Value>,
     actions_access: HashMap<String, Value>,
     retention: HashMap<String, Value>,
+    cache: HashMap<String, HashMap<String, u64>>,
     fork_approval: HashMap<String, Value>,
 }
 
@@ -422,6 +423,7 @@ impl Default for DemoHooks {
             workflow_permissions,
             actions_access,
             retention,
+            cache: HashMap::new(),
             fork_approval,
         }
     }
@@ -451,7 +453,12 @@ pub fn handle(st: &mut DemoState, (method, segs, _, body): (&str, &[&str], &str,
         ("GET", ["actions", "runners", "downloads"]) => Some(runner_downloads(st, &repo)),
         ("DELETE", ["actions", "runners", id]) => Some(delete_runner(st, &repo, id)),
         ("POST", ["actions", "runners", "registration-token"]) => Some(registration_token(st, &repo)),
-        ("POST", ["actions", "runners", id, "labels"]) => Some(add_runner_labels(st, &repo, id, body)),
+        ("POST" | "PUT", ["actions", "runners", id, "labels"]) => {
+            Some(runner_labels(st, &repo, id, body, method == "PUT"))
+        }
+        ("GET" | "PUT", ["actions", "cache", limit @ ("retention-limit" | "storage-limit")]) => {
+            Some(cache_limit(st, &repo, limit, (method == "PUT").then_some(body)))
+        }
         ("DELETE", ["actions", "runners", id, "labels", label]) => {
             Some(delete_runner_label(st, &repo, id, &pct_decode(label)))
         }
@@ -911,7 +918,25 @@ fn registration_token(st: &DemoState, repo: &str) -> (u16, Value) {
     (201, json!({ "token": "DEMO-REGISTRATION-TOKEN", "expires_at": from_now_iso(3600) }))
 }
 
-fn add_runner_labels(st: &mut DemoState, repo: &str, id_str: &str, body: &str) -> (u16, Value) {
+fn cache_limit(st: &mut DemoState, repo: &str, limit: &str, body: Option<&str>) -> (u16, Value) {
+    if let Err(e) = check_admin(st, repo) {
+        return e;
+    }
+    let (key, default, max) =
+        if limit == "retention-limit" { ("max_cache_retention_days", 7, 90) } else { ("max_cache_size_gb", 10, 10000) };
+    let limits = st.hooks.cache.entry(repo.into()).or_default();
+    if let Some(body) = body {
+        let Ok(payload) = serde_json::from_str::<Value>(body) else { return validation_error("Invalid JSON") };
+        let Some(n) = payload[key].as_u64().filter(|n| (1..=max).contains(n)) else {
+            return validation_error(&format!("{key} must be between 1 and {max}"));
+        };
+        limits.insert(key.into(), n);
+        return (204, Value::Null);
+    }
+    (200, json!({(key):limits.get(key).copied().unwrap_or(default)}))
+}
+
+fn runner_labels(st: &mut DemoState, repo: &str, id_str: &str, body: &str, replace: bool) -> (u16, Value) {
     if let Err(e) = check_admin(st, repo) {
         return e;
     }
@@ -927,34 +952,34 @@ fn add_runner_labels(st: &mut DemoState, repo: &str, id_str: &str, body: &str) -
     let to_add: Vec<String> =
         names.iter().filter_map(Value::as_str).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
 
-    let exists = st.hooks.runners.get(repo).is_some_and(|l| l.iter().any(|r| r["id"].as_u64() == Some(id)));
-    if !exists {
-        return not_found();
+    if replace && (names.len() != to_add.len() || to_add.iter().any(|n| n.contains(',') || n.chars().count() > 256)) {
+        return validation_error("Invalid label");
     }
-
-    let mut new_entries = Vec::new();
+    let Some(mut out) = st
+        .hooks
+        .runners
+        .get(repo)
+        .and_then(|l| l.iter().find(|r| r["id"].as_u64() == Some(id)))
+        .and_then(|r| r["labels"].as_array())
+        .cloned()
+    else {
+        return not_found();
+    };
+    if replace {
+        out.retain(|l| l["type"] == "read-only");
+    }
     for name in to_add {
-        let already = st
-            .hooks
-            .runners
-            .get(repo)
-            .and_then(|l| l.iter().find(|r| r["id"].as_u64() == Some(id)))
-            .and_then(|r| r["labels"].as_array())
-            .is_some_and(|arr| arr.iter().any(|l| l["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&name))));
-        if !already {
-            new_entries.push(json!({ "id": st.next_id(), "name": name, "type": "custom" }));
+        if !out.iter().any(|l| l["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&name))) {
+            out.push(json!({"id":st.next_id(),"name":name,"type":"custom"}));
         }
     }
-
     let runner = st
         .hooks
         .runners
         .get_mut(repo)
         .and_then(|l| l.iter_mut().find(|r| r["id"].as_u64() == Some(id)))
         .expect("checked above");
-    let labels = runner["labels"].as_array_mut().expect("runner labels is array");
-    labels.extend(new_entries);
-    let out = labels.clone();
+    runner["labels"] = json!(out);
     (200, json!({ "total_count": out.len(), "labels": out }))
 }
 
@@ -1375,6 +1400,38 @@ mod tests {
         // Delete key -> 204.
         assert_eq!(delete(&a, &format!("{site}/keys/{id}")).0, 204);
         assert_eq!(delete(&a, &format!("{site}/keys/{id}")).0, 404);
+    }
+
+    #[test]
+    fn runner_labels_and_cache_limits_round_trip() {
+        let mut st = super::super::data::build_state();
+        super::super::repos::add_repos(&mut st);
+        super::super::settings::fill_all(&mut st);
+        let mut request = |method: &str, path: &[&str], body: Value| {
+            super::handle(&mut st, (method, path, "", &body.to_string())).unwrap()
+        };
+        let labels = ["repos", "mona-dev", "website", "actions", "runners", "1001", "labels"];
+        for names in [vec!["gpu", "fast"], vec!["fast"], vec![]] {
+            let (status, answer) = request("PUT", &labels, json!({"labels":names}));
+            assert_eq!(status, 200);
+            let mut expected = vec!["self-hosted", "Linux", "X64"];
+            expected.extend(names);
+            assert_eq!(
+                answer["labels"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        for (suffix, key, default, max) in
+            [("retention-limit", "max_cache_retention_days", 7, 90), ("storage-limit", "max_cache_size_gb", 10, 10000)]
+        {
+            let path = ["repos", "mona-dev", "website", "actions", "cache", suffix];
+            assert_eq!(request("GET", &path, Value::Null), (200, json!({(key):default})));
+            assert_eq!(request("PUT", &path, json!({(key):max})).0, 204);
+            for bad in [0, max + 1] {
+                assert_eq!(request("PUT", &path, json!({(key):bad})).0, 422);
+            }
+            assert_eq!(request("GET", &path, Value::Null), (200, json!({(key):max})));
+        }
     }
 
     #[test]

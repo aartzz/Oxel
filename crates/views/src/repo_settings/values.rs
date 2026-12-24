@@ -337,7 +337,7 @@ fn edit(account: u64, place: Place, kind: Kind, known: Known, window: &mut Windo
 }
 
 /// A dialog that a stray click or the Return key doesn't close.
-fn show<V: Render>(title: String, view: Entity<V>, busy: fn(&V) -> bool, window: &mut Window, cx: &mut App) {
+pub(super) fn show<V: Render>(title: String, view: Entity<V>, busy: fn(&V) -> bool, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let busy = busy(view.read(cx));
         let dialog = dialog.on_ok(|_, _, _| false).close_button(!busy).overlay_closable(false).keyboard(!busy);
@@ -345,7 +345,7 @@ fn show<V: Render>(title: String, view: Entity<V>, busy: fn(&V) -> bool, window:
     });
 }
 
-fn cancel(busy: bool) -> Button {
+pub(super) fn cancel(busy: bool) -> Button {
     Button::new("value-cancel").label("Cancel").disabled(busy).on_click(|_, window, cx| window.close_dialog(cx))
 }
 

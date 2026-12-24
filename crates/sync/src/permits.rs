@@ -11,10 +11,6 @@ use zeroize::Zeroizing;
 
 use crate::{Engine, Want, automation::Hidden};
 
-fn base(repo: &str) -> String {
-    format!("/repos/{repo}/actions/permissions")
-}
-
 /// One of the settings, as GitHub keeps them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
@@ -28,22 +24,27 @@ pub enum Part {
     /// Who else may use the workflows here. Only for private repositories.
     Access,
     Days,
+    CacheSize,
+    CacheDays,
 }
 
 impl Part {
-    fn path(self) -> &'static str {
-        match self {
+    fn path(self, repo: &str) -> String {
+        let suffix = match self {
             Self::Allowed => "",
             Self::Picked => "/selected-actions",
             Self::Token => "/workflow",
             Self::Outsiders => "/fork-pr-contributor-approval",
             Self::Access => "/access",
             Self::Days => "/artifact-and-log-retention",
-        }
+            Self::CacheDays => return format!("/repos/{repo}/actions/cache/retention-limit"),
+            Self::CacheSize => return format!("/repos/{repo}/actions/cache/storage-limit"),
+        };
+        format!("/repos/{repo}/actions/permissions{suffix}")
     }
 
     pub fn want(self, repo: &str) -> Want {
-        Want::One(format!("{}{}", base(repo), self.path()))
+        Want::One(self.path(repo))
     }
 
     fn words(self) -> &'static str {
@@ -54,8 +55,22 @@ impl Part {
             Self::Outsiders => "the approval for people from outside",
             Self::Access => "who else may use the workflows",
             Self::Days => "how long logs stay",
+            Self::CacheSize => "cache storage",
+            Self::CacheDays => "how long caches stay",
         }
     }
+}
+
+/// How long caches stay that nobody uses.
+#[derive(Clone, Deserialize)]
+pub struct CacheDays {
+    pub max_cache_retention_days: u64,
+}
+
+/// How much all caches together may hold before the oldest go.
+#[derive(Clone, Deserialize)]
+pub struct CacheSize {
+    pub max_cache_size_gb: u64,
 }
 
 /// One setting with its value.
@@ -67,6 +82,8 @@ pub enum Permit {
     Outsiders(ForkApproval),
     Access(ActionsAccess),
     Days(u64),
+    CacheSize(u64),
+    CacheDays(u64),
 }
 
 impl Permit {
@@ -78,12 +95,14 @@ impl Permit {
             Self::Outsiders(_) => Part::Outsiders,
             Self::Access(_) => Part::Access,
             Self::Days(_) => Part::Days,
+            Self::CacheSize(_) => Part::CacheSize,
+            Self::CacheDays(_) => Part::CacheDays,
         }
     }
 
     /// As GitHub has it now.
     fn read(client: &Client, repo: &str, part: Part) -> Result<Self, ApiError> {
-        let path = format!("{}{}", base(repo), part.path());
+        let path = part.path(repo);
         Ok(match part {
             Part::Allowed => Self::Allowed(client.get(&path)?),
             Part::Picked => Self::Picked(client.get(&path)?),
@@ -91,6 +110,8 @@ impl Permit {
             Part::Outsiders => Self::Outsiders(client.get(&path)?),
             Part::Access => Self::Access(client.get(&path)?),
             Part::Days => Self::Days(client.get::<Retention>(&path)?.days),
+            Part::CacheSize => Self::CacheSize(client.get::<CacheSize>(&path)?.max_cache_size_gb),
+            Part::CacheDays => Self::CacheDays(client.get::<CacheDays>(&path)?.max_cache_retention_days),
         })
     }
 
@@ -112,6 +133,8 @@ impl Permit {
             Self::Outsiders(outsiders) => json!(outsiders),
             Self::Access(access) => json!(access),
             Self::Days(days) => json!({ "days": days }),
+            Self::CacheSize(n) => json!({ "max_cache_size_gb": n }),
+            Self::CacheDays(n) => json!({ "max_cache_retention_days": n }),
         }
     }
 }
@@ -134,7 +157,7 @@ pub(crate) fn save(client: &Client, repo: &str, steps: &[Step]) -> Result<(), Ap
     }
     let mut saved: Vec<&str> = vec![];
     for (_, after) in steps {
-        let path = format!("{}{}", base(repo), after.part().path());
+        let path = after.part().path(repo);
         client.write(Method::PUT, &path, Some(&after.body())).map_err(|e| match saved.as_slice() {
             [] => e,
             _ => refuse(format!("{} was saved, but not {}: {e}", saved.join(", "), after.part().words())),

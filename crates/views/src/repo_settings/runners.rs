@@ -11,9 +11,17 @@ use sync::{
     hooks::HookChange,
     permits::{self, Download, Invitation},
 };
-use ui::{ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Octicon, PopupMenuItem, color, octicon};
+use ui::{
+    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputState, Octicon, PopupMenuItem,
+    WindowExt, color, octicon,
+};
 
-use super::{meta, rules::confirm, values::ask};
+use super::{
+    direct::Sent,
+    meta,
+    rules::confirm,
+    values::{ask, cancel, renew, show},
+};
 use crate::{
     bits::{hstack, strong, tag, vstack},
     hub,
@@ -214,6 +222,11 @@ impl Runners {
         let words = words.child(small_note(format!("Labels: {}", labels.join(", ")), cx));
         let (account, name, busy) = (self.account, runner.name.clone(), runner.busy);
         let change = Change::Hook { repo: self.repo.clone(), change: HookChange::DropRunner(runner.id) };
+        let (repo, one) = (self.repo.clone(), runner.clone());
+        let edit = Button::new(("runner-labels", runner.id)).label("Edit labels").on_click(move |_, window, cx| {
+            let view = cx.new(|cx| Labels::new(account, repo.clone(), &one, window, cx));
+            show(format!("Edit labels for {}", one.name), view, |labels| labels.sent.busy(), window, cx);
+        });
         let away = Button::new(("runner-away", runner.id)).icon(Octicon::Trash).ghost();
         let away = away.accessibility_label(format!("Remove {name}")).on_click(move |_, window, cx| {
             let mut lines: Vec<String> = vec![];
@@ -223,7 +236,122 @@ impl Runners {
             ask(format!("Remove {name}?"), lines, "Remove", account, change.clone(), None, window, cx);
         });
         let row = hstack(12.).py(px(10.)).border_t_1().border_color(color(p.border_muted));
-        row.child(octicon(Octicon::Server, p.fg_muted).flex_none()).child(words).child(away)
+        row.child(octicon(Octicon::Server, p.fg_muted).flex_none()).child(words).child(edit).child(away)
+    }
+}
+
+struct Labels {
+    account: u64,
+    repo: String,
+    id: u64,
+    fixed: Vec<String>,
+    before: Vec<String>,
+    custom: Vec<String>,
+    field: Entity<InputState>,
+    sent: Sent,
+}
+
+fn wrong_label(name: &str, fixed: &[String], custom: &[String]) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("Enter a label.")
+    } else if name.chars().count() > 256 {
+        Some("Use at most 256 characters.")
+    } else if name.contains(',') {
+        Some("Leave out commas.")
+    } else if fixed.iter().chain(custom).any(|s| s.to_lowercase() == name.to_lowercase()) {
+        Some("This label is already here.")
+    } else {
+        None
+    }
+}
+
+impl Labels {
+    fn new(account: u64, repo: String, runner: &Runner, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("New label"));
+        cx.observe(&field, |_, _, cx| cx.notify()).detach();
+        let (mut fixed, mut custom) = (vec![], vec![]);
+        for label in &runner.labels {
+            if label.kind == "custom" {
+                custom.push(label.name.clone());
+            } else {
+                fixed.push(label.name.clone());
+            }
+        }
+        Self { account, repo, id: runner.id, fixed, before: custom.clone(), custom, field, sent: Sent::Idle }
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let account = self.account;
+        let change =
+            Change::Hook { repo: self.repo.clone(), change: HookChange::SetRunnerLabels(self.id, self.custom.clone()) };
+        let touches = change.touches();
+        let answer = hub(cx).read(cx).engine.automate(account, change);
+        self.sent = Sent::Busy;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = answer.recv().await.unwrap_or_else(|_| Err("Oxel stopped before GitHub answered".into()));
+            let _ = cx.update(|_, cx| renew(account, touches, cx));
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => window.close_dialog(cx),
+                Err(why) => {
+                    this.sent = Sent::Refused(why);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for Labels {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.sent.busy();
+        let p = cx.palette();
+        let fixed = self.fixed.iter().map(|name| tag(name.clone(), p.fg_muted, p.border_default));
+        let mut chips = hstack(6.).flex_wrap().children(fixed);
+        for (i, name) in self.custom.iter().enumerate() {
+            let remove = Button::new(("remove-label", i))
+                .ghost()
+                .icon(Octicon::X)
+                .disabled(busy)
+                .accessibility_label(format!("Remove {name}"));
+            let remove = remove.on_click(cx.listener(move |this, _, _, cx| {
+                this.custom.remove(i);
+                cx.notify();
+            }));
+            chips = chips.child(
+                hstack(4.)
+                    .border_1()
+                    .rounded(px(12.))
+                    .border_color(color(p.border_default))
+                    .pl(px(8.))
+                    .child(name.clone())
+                    .child(remove),
+            );
+        }
+        let text = self.field.read(cx).value();
+        let name = text.trim().to_owned();
+        let wrong = wrong_label(&name, &self.fixed, &self.custom);
+        let add = Button::new("add-label").label("Add").disabled(busy || wrong.is_some()).on_click(cx.listener(
+            move |this, _, window, cx| {
+                this.custom.push(name.clone());
+                this.field.update(cx, |field, cx| field.set_value("", window, cx));
+                cx.notify();
+            },
+        ));
+        let input = Input::new(&self.field).aria_label("New label").disabled(busy);
+        let same = self.custom.len() == self.before.len() && self.custom.iter().all(|s| self.before.contains(s));
+        let save = Button::new("save-labels")
+            .primary()
+            .label("Save")
+            .disabled(busy || same || !text.trim().is_empty())
+            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
+        vstack(12.)
+            .child(chips)
+            .child(hstack(8.).child(div().flex_1().child(input)).child(add))
+            .children(wrong.filter(|_| !text.is_empty()).map(|why| trouble(why, cx)))
+            .children(self.sent.shown(cx))
+            .child(hstack(8.).justify_end().child(cancel(busy)).child(save))
     }
 }
 
@@ -271,6 +399,15 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn labels_are_checked_against_both_kinds() {
+        let check = |s: &str| wrong_label(s, &["Linux".into()], &["Gpu".into()]);
+        for bad in ["", "a,b", "linux", "GPU", &"a".repeat(257)] {
+            assert!(check(bad).is_some());
+        }
+        assert_eq!(check(&"é".repeat(256)), None);
+    }
 
     #[test]
     fn a_download_cannot_add_to_the_commands() {
