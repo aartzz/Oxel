@@ -71,6 +71,11 @@ pub enum Route {
         /// Filters as on github.com, such as `is:open severity:high`.
         query: String,
     },
+    /// What people who administer a repository can change about it.
+    RepoSettings {
+        repo: String,
+        page: SettingsTab,
+    },
     Alert {
         repo: String,
         kind: AlertKind,
@@ -394,6 +399,36 @@ pub enum Section {
     Insights,
     Wiki,
     Agents,
+    Settings,
+}
+
+/// The pages of the tab "Settings".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Access,
+    Limits,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 3] = [Self::General, Self::Access, Self::Limits];
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::General => "",
+            Self::Access => "/access",
+            Self::Limits => "/interaction_limits",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Access => "Collaborators and teams",
+            Self::Limits => "Moderation limits",
+        }
+    }
 }
 
 /// The pages of the tab "Insights".
@@ -744,6 +779,7 @@ impl Route {
                 let filter = if plain { String::new() } else { format!("?q={}", encode(query)) };
                 format!("{at}/{repo}/security{}{filter}", page.path())
             }
+            Self::RepoSettings { repo, page } => format!("{at}/{repo}/settings{}", page.path()),
             Self::Alert { repo, kind, number } => format!("{at}/{repo}/security/{}/{number}", kind.path()),
             Self::Advisory { repo, ghsa } => format!("{at}/{repo}/security/advisories/{ghsa}"),
             Self::NewAdvisory { repo } => format!("{at}/{repo}/security/advisories/new"),
@@ -913,6 +949,7 @@ impl Route {
             | Self::Alert { repo, .. }
             | Self::Advisory { repo, .. }
             | Self::NewAdvisory { repo } => (repo.clone(), Section::Security),
+            Self::RepoSettings { repo, .. } => (repo.clone(), Section::Settings),
             Self::Agents { repo } => (repo.clone()?, Section::Agents),
             Self::AgentTask { repo, .. } if !repo.is_empty() => (repo.clone(), Section::Agents),
             Self::Automations(repo) | Self::NewAutomation(repo) | Self::Automation { repo, .. } => {
@@ -970,6 +1007,43 @@ impl Route {
     pub fn security(repo: impl Into<String>, page: SecurityTab) -> Self {
         let query = if page.alerts().is_some() { OPEN_ALERTS } else { "" };
         Self::Security { repo: repo.into(), page, query: query.into() }
+    }
+
+    /// The same page after a repository got another name or owner, if it's about that repository.
+    pub fn moved(&self, from: &str, to: &str) -> Option<Self> {
+        fn walk(value: &mut serde_json::Value, from: &str, to: &str) -> bool {
+            use serde_json::Value;
+            match value {
+                Value::String(text) if text.eq_ignore_ascii_case(from) => {
+                    *text = to.into();
+                    true
+                }
+                Value::String(text) => {
+                    let mut found = false;
+                    let words = text.split(' ').map(|word| match word.split_once("repo:") {
+                        Some((before @ ("" | "-"), name)) if name.eq_ignore_ascii_case(from) => {
+                            found = true;
+                            format!("{before}repo:{to}")
+                        }
+                        _ => word.to_string(),
+                    });
+                    let words = words.collect::<Vec<_>>().join(" ");
+                    if found {
+                        *text = words;
+                    }
+                    found
+                }
+                Value::Array(all) => all.iter_mut().filter_map(|v| walk(v, from, to).then_some(())).count() > 0,
+                Value::Object(all) => all.values_mut().filter_map(|v| walk(v, from, to).then_some(())).count() > 0,
+                _ => false,
+            }
+        }
+        // A folder on this Mac isn't a repository's name.
+        if matches!(self, Self::Local { .. }) {
+            return None;
+        }
+        let mut value = serde_json::to_value(self).ok()?;
+        walk(&mut value, from, to).then(|| serde_json::from_value(value).ok()).flatten()
     }
 
     /// Whether both are the same page, maybe with another tab of it in front.
@@ -1224,6 +1298,12 @@ impl Route {
                 let query = param("q").unwrap_or_else(|| usual.into());
                 Some(Self::Security { repo: format!("{owner}/{repo}"), page, query })
             }
+            // Settings that Oxel doesn't have stay with the browser.
+            [owner, repo, "settings", ref rest @ ..] if rest.len() < 2 => {
+                let path = rest.first().map(|p| format!("/{p}")).unwrap_or_default();
+                let page = SettingsTab::ALL.into_iter().find(|t| t.path() == path)?;
+                Some(Self::RepoSettings { repo: format!("{owner}/{repo}"), page })
+            }
             [owner, repo, "deployments", ref rest @ ..] => Some(Self::Deployments {
                 repo: format!("{owner}/{repo}"),
                 environment: match rest {
@@ -1326,6 +1406,7 @@ impl Route {
             Self::Advisory { .. } | Self::NewAdvisory { .. } | Self::Advisories { .. } | Self::KnownAdvisory { .. } => {
                 Octicon::Megaphone
             }
+            Self::RepoSettings { .. } => Octicon::Gear,
             Self::Deployments { .. } => Octicon::Rocket,
             Self::Discussions { .. } | Self::Discussion { .. } | Self::NewDiscussion { .. } => {
                 Octicon::CommentDiscussion
@@ -1392,6 +1473,8 @@ impl Route {
             Self::Insights { repo, page, .. } => format!("{} · {}", page.name(), short_repo(repo)),
             Self::Security { repo, page: SecurityTab::Overview, .. } => format!("Security · {}", short_repo(repo)),
             Self::Security { repo, page, .. } => format!("{} · {}", page.name(), short_repo(repo)),
+            Self::RepoSettings { repo, page: SettingsTab::General } => format!("Settings · {}", short_repo(repo)),
+            Self::RepoSettings { repo, page } => format!("{} · {}", page.name(), short_repo(repo)),
             Self::Alert { repo, kind, number } => {
                 format!("{} alert {number} · {}", SecurityTab::of(*kind).name(), short_repo(repo))
             }
@@ -1497,6 +1580,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pages_follow_a_repository_to_its_new_name() {
+        let moved = |route: Route| route.moved("acme/rocket", "acme/ship");
+        let page = |repo: &str| Route::RepoSettings { repo: repo.into(), page: SettingsTab::General };
+        assert_eq!(moved(page("Acme/Rocket")), Some(page("acme/ship")));
+        assert_eq!(moved(page("acme/rocket-2")), None);
+        let list = |repo: &str| Route::Issues(format!("is:open repo:{repo} label:bug"));
+        assert_eq!(moved(list("acme/rocket")), Some(list("acme/ship")));
+        assert_eq!(moved(list("acme/rocket-2")), None);
+        assert_eq!(moved(Route::Home), None);
+    }
+
+    #[test]
+    fn settings_that_oxel_lacks_open_in_the_browser() {
+        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/hooks"), None);
+        assert_eq!(Route::from_url("https://github.com/acme/rocket/settings/hooks/3"), None);
+    }
+
+    #[test]
     fn addresses_round_trip() {
         let repo = || "rust-lang/rust".to_string();
         for route in [
@@ -1515,6 +1616,9 @@ mod tests {
             Route::security(repo(), SecurityTab::Overview),
             Route::security(repo(), SecurityTab::Dependabot),
             Route::Security { repo: repo(), page: SecurityTab::CodeScanning, query: "is:closed rule:a/b".into() },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::General },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Access },
+            Route::RepoSettings { repo: repo(), page: SettingsTab::Limits },
             Route::Alert { repo: repo(), kind: AlertKind::Secret, number: 3 },
             Route::Advisory { repo: repo(), ghsa: "GHSA-35jh-r3h4-6jhm".into() },
             Route::NewAdvisory { repo: repo() },
