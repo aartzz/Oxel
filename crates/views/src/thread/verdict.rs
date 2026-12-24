@@ -162,3 +162,29 @@ impl ThreadPage {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn only_suggestions_for_the_same_lines_of_a_file_clash() {
+        let item = |path: &str, from, to| Suggestion {
+            comment: 1,
+            thread: None,
+            repo: "o/r".into(),
+            branch: "b".into(),
+            path: path.into(),
+            commit: "c".into(),
+            from,
+            to,
+            text: None,
+            message: String::new(),
+        };
+        let first = item("a", 3, 5);
+        assert!(overlap(&first, &item("a", 5, 9)) && overlap(&item("a", 1, 3), &first));
+        assert!(!overlap(&first, &item("a", 6, 6)) && !overlap(&first, &item("b", 3, 5)));
+    }
+}

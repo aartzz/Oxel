@@ -13,6 +13,8 @@ mod projects;
 pub(crate) mod side;
 mod top;
 mod verdict;
+#[cfg(test)]
+mod verdict_checks;
 
 pub(crate) use draw::role_name;
 pub(crate) use model::REACTIONS;
