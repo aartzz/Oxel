@@ -159,6 +159,10 @@ impl FakeGitHub {
         let entry = (method.to_ascii_uppercase(), parse_pat(path), status, to_hdrs(headers), body);
         self.state.lock().unwrap().fails.push(entry);
     }
+    /// Refuses the next GraphQL mutation. Queries go to the same address, so `fail_next` could hit one.
+    pub fn refuse_next_change(&self, message: &str) {
+        self.fail_next(MUTATION, "/graphql", 200, &[], json!({ "data": null, "errors": [{ "message": message }] }));
+    }
     pub fn on_write(&self, method: &str, path: &str, status: u16, body: Value) {
         let (mut st, m, pat) = (self.state.lock().unwrap(), method.to_ascii_uppercase(), parse_pat(path));
         if let Some(r) = st.writes.iter_mut().find(|r| r.0 == m && r.1 == pat) {
@@ -401,7 +405,7 @@ fn answer(request: Request, state: &Mutex<State>) -> Reply {
     let hook = {
         let st = state.lock().unwrap();
         let (base, query) = path.split_once('?').map_or((path.as_str(), Vec::new()), |(b, q)| (b, parse_query(q)));
-        let has_fail = st.fails.iter().any(|f| f.0 == method && pat_matches(&f.1, base, &query));
+        let has_fail = st.fails.iter().any(|f| fails(&f.0, &method, &body) && pat_matches(&f.1, base, &query));
         let authed =
             auth.as_deref().and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|t| st.access_tokens.contains_key(t));
         if !has_fail && !base.starts_with("/login/") && authed { st.on_any.clone() } else { None }
@@ -477,7 +481,7 @@ fn etag_reply(resp_body: String, mut hdrs: Headers, inm: Option<&str>) -> Reply 
 
 fn route(st: &mut State, method: &str, path: &str, inm: Option<&str>, auth: Option<&str>, body: &str) -> Reply {
     let (base, query) = path.split_once('?').map_or((path, Vec::new()), |(b, q)| (b, parse_query(q)));
-    if let Some(i) = st.fails.iter().position(|f| f.0 == method && pat_matches(&f.1, base, &query)) {
+    if let Some(i) = st.fails.iter().position(|f| fails(&f.0, method, body) && pat_matches(&f.1, base, &query)) {
         let (_, _, status, hdrs, val) = st.fails.remove(i);
         return (status, hdrs, val.to_string());
     }
@@ -589,6 +593,13 @@ fn to_hdrs(h: &[(&str, &str)]) -> Headers {
 fn parse_pat(raw: &str) -> Pattern {
     raw.split_once('?').map_or((raw.into(), None), |(b, q)| (b.into(), Some(parse_query(q))))
 }
+/// The method of a refusal that only takes GraphQL's mutations.
+const MUTATION: &str = "MUTATION";
+
+fn fails(wanted: &str, method: &str, body: &str) -> bool {
+    wanted == method || (wanted == MUTATION && method == "POST" && body.contains("\"mutation"))
+}
+
 fn pat_matches(pat: &Pattern, base: &str, query: &[(String, String)]) -> bool {
     pat.0 == base && pat.1.as_deref().is_none_or(|q| q == query)
 }

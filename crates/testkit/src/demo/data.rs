@@ -191,6 +191,7 @@ pub fn build_state() -> DemoState {
         issue_types,
         templates,
         sub_issues,
+        issue_links: super::issue_links::IssueLinks::default(),
         code: super::code::build_code(),
         actions: super::actions::build_actions(),
         automation: super::automation::DemoAutomation::default(),
@@ -277,6 +278,36 @@ const SUGGESTION_HTML: &str = r#"<p dir="auto">Something like this?</p>
           <tr class="border-0">
             <td class="blob-num blob-num-addition" data-line-number="38"></td>
             <td class="border-0 px-2 py-1 blob-code-inner blob-code-addition js-blob-code-addition blob-code-marker-addition">    <span class="pl-en">debug_assert!</span>(smoothed.<span class="pl-en">is_finite</span>());</td>
+          </tr>
+      </tbody></table>
+    </div>
+    <div class="js-apply-changes"></div>
+  </div>"#;
+
+const SUGGESTION_2_HTML: &str = r#"<p dir="auto">Skip the event when nothing burns:</p>
+  <div class="my-2 border rounded-2 js-suggested-changes-blob diff-view js-check-hidden-unicode" id="">
+    <div class="f6 p-2 lh-condensed border-bottom d-flex">
+      <div class="flex-auto flex-items-center color-fg-muted">
+        Suggested change
+      </div>
+    </div>
+    <div itemprop="text" class="blob-wrapper data file rounded-0">
+      <table class="d-table tab-size mb-0 width-full" data-paste-markdown-skip="">
+          <tbody><tr class="border-0">
+            <td class="blob-num blob-num-deletion" data-line-number="39"></td>
+            <td class="border-0 px-2 py-1 blob-code-inner blob-code-deletion js-blob-code-deletion blob-code-marker-deletion">    <span class="pl-smi">self</span>.<span class="pl-en">emit</span>(<span class="pl-s">"burn"</span>, smoothed);</td>
+          </tr>
+          <tr class="border-0">
+            <td class="blob-num blob-num-addition" data-line-number="39"></td>
+            <td class="border-0 px-2 py-1 blob-code-inner blob-code-addition js-blob-code-addition blob-code-marker-addition">    <span class="pl-k">if</span> smoothed &gt; <span class="pl-c1">0.0</span> {</td>
+          </tr>
+          <tr class="border-0">
+            <td class="blob-num blob-num-addition" data-line-number="40"></td>
+            <td class="border-0 px-2 py-1 blob-code-inner blob-code-addition js-blob-code-addition blob-code-marker-addition">        <span class="pl-smi">self</span>.<span class="pl-en">emit</span>(<span class="pl-s">"burn"</span>, smoothed);</td>
+          </tr>
+          <tr class="border-0">
+            <td class="blob-num blob-num-addition" data-line-number="41"></td>
+            <td class="border-0 px-2 py-1 blob-code-inner blob-code-addition js-blob-code-addition blob-code-marker-addition">    }</td>
           </tr>
       </tbody></table>
     </div>
@@ -603,6 +634,17 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
             "author_association": "COLLABORATOR", "reactions": empty_reactions(), "subject_type": "line",
         }),
         json!({
+            "id": 1006, "node_id": "PRRC_1006", "pull_request_review_id": 901, "in_reply_to_id": null,
+            "user": linus(),
+            "body": "Skip the event when nothing burns:\r\n```suggestion\r\n    if smoothed > 0.0 {\r\n        self.emit(\"burn\", smoothed);\r\n    }\r\n```",
+            "body_html": SUGGESTION_2_HTML,
+            "path": "src/engine.rs", "line": 39, "original_line": 39, "side": "RIGHT",
+            "diff_hunk": ENGINE_HUNK_2, "commit_id": PR42_HEAD, "original_commit_id": PR42_HEAD,
+            "created_at": hours_ago(2), "updated_at": hours_ago(2),
+            "html_url": "https://github.com/acme/rocket/pull/42#discussion_r1006",
+            "author_association": "COLLABORATOR", "reactions": empty_reactions(), "subject_type": "line",
+        }),
+        json!({
             "id": 1004, "node_id": "PRRC_1004", "pull_request_review_id": 901, "in_reply_to_id": null,
             "user": linus(),
             "body": "Nice bump to `STREAM_VERSION = 2`.",
@@ -732,6 +774,7 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
         ],
         threads: vec![
             ThreadState { id: "PRRT_1001".into(), resolved: false, comment_ids: vec![1001, 1002, 1003] },
+            ThreadState { id: "PRRT_1006".into(), resolved: false, comment_ids: vec![1006] },
             ThreadState { id: "PRRT_1004".into(), resolved: true, comment_ids: vec![1004] },
         ],
         viewed,

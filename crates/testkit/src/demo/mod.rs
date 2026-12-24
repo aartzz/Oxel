@@ -15,6 +15,7 @@ mod files;
 mod gists;
 mod hooks;
 mod insights;
+mod issue_links;
 mod lists;
 mod profile;
 mod projects;
@@ -61,6 +62,7 @@ pub struct DemoState {
     pub(crate) issue_types: HashMap<String, Vec<Value>>,
     pub(crate) templates: HashMap<String, Value>,
     pub(crate) sub_issues: HashMap<(String, u64), Vec<u64>>,
+    pub(crate) issue_links: issue_links::IssueLinks,
     pub(crate) code: code::DemoCode,
     pub(crate) actions: actions::DemoActions,
     pub(crate) automation: automation::DemoAutomation,
@@ -193,6 +195,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     wiki::install(gh, &mut state);
     changes::install(&mut state);
     rich_changes::install(&mut state);
+    issue_links::install(&mut state);
     let _ = content.set((Mutex::new(state), Mutex::new(activity::build_activity())));
 }
 
@@ -595,6 +598,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(answer) = issue_links::handle(st, query, &vars) {
+        return Some(answer);
+    }
     if let Some(answer) = automation::handle_graphql(st, query, &vars) {
         return Some((200, answer));
     }

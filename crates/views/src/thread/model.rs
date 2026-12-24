@@ -10,7 +10,7 @@ use std::{
 use github::{
     agents::AgentMerge,
     editing::{Branch, OrgIssueType, RepoTemplates, RepoTemplatesAnswer},
-    graph::{PullExtraAnswer, PullExtraRepo, Reacted},
+    graph::{IssueExtra, IssueExtraAnswer, PullExtraAnswer, PullExtraRepo, Reacted},
     lists::CheckState,
     models::{
         CheckRuns, CombinedStatus, Issue, Label, Milestone, PullRequest, Reactions, ReviewComment, TimelineEvent, User,
@@ -50,6 +50,8 @@ pub struct Model {
     pub issue_types: Vec<OrgIssueType>,
     pub parent_issue: Option<Issue>,
     pub sub_issues: Vec<Issue>,
+    /// What only GraphQL says about an issue.
+    pub links: Option<IssueExtra>,
     pub branches: Option<Vec<Branch>>,
     pub entries: Vec<Entry>,
     /// Comments on lines, in the order GitHub lists them.
@@ -717,6 +719,7 @@ impl Loader<'_> {
             | Edit::UpdateBranch { .. }
             | Edit::DeleteBranch { .. }
             | Edit::RestoreBranch { .. }
+            | Edit::Link(_)
             | Edit::Pin { .. } => {}
         }
     }
@@ -944,6 +947,9 @@ impl Model {
                 store.page_as(account, &editing::issue_types(org).key()).ok().flatten().unwrap_or_default();
             loader.model.parent_issue =
                 store.page_as(account, &editing::parent_issue(repo, number).key()).ok().flatten();
+            let links: Option<IssueExtraAnswer> =
+                store.page_as(account, &wants::issue_extra(repo, number).key()).ok().flatten();
+            loader.model.links = links.and_then(|a| a.repository).and_then(|r| r.issue);
             loader.model.sub_issues =
                 store.list(account, &editing::sub_issues(repo, number).key()).ok().flatten().unwrap_or_default();
         }

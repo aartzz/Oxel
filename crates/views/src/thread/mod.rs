@@ -372,6 +372,7 @@ impl ThreadPage {
             self.want(editing::issue_types(org), 300, cx);
             self.want(editing::parent_issue(&repo, number), max_age, cx);
             self.want(editing::sub_issues(&repo, number), max_age, cx);
+            self.want(wants::issue_extra(&repo, number), max_age, cx);
         }
         self.ask_projects(max_age, cx);
         self.want(wants::timeline(&repo, number), max_age, cx);

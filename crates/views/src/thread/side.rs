@@ -961,6 +961,9 @@ impl ThreadPage {
         if let Some(pull) = &self.model.extra.pull_request {
             return pull.viewer_subscription.as_deref() == Some("SUBSCRIBED");
         }
+        if let Some(issue) = &self.model.links {
+            return issue.viewer_subscription.as_deref() == Some("SUBSCRIBED");
+        }
         // A refused choice leaves things as they were.
         let refused = |id| self.model.refused.iter().any(|entry| entry.id == id);
         self.subscribed.is_some_and(|(id, on)| on != refused(id))

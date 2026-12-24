@@ -374,6 +374,8 @@ pub enum Edit {
     Pin {
         pinned: bool,
     },
+    /// Changes what an issue is tied to.
+    Link(crate::issue_links::LinkChange),
 }
 
 /// Something with text and reactions.
@@ -582,6 +584,11 @@ impl Edit {
                         pr["viewerSubscription"] = json!(state);
                     }
                 })?;
+                pages.patch(&wants::issue_extra(repo, number), |doc| {
+                    if let Some(issue) = doc.pointer_mut("/repository/issue").filter(|issue| issue.is_object()) {
+                        issue["viewerSubscription"] = json!(state);
+                    }
+                })?;
             }
             Self::AddSubIssue { id } => {
                 pages.patch(&editing::sub_issues(repo, number), |doc| {
@@ -648,6 +655,7 @@ impl Edit {
                     }
                 })?;
             }
+            Self::Link(change) => change.apply(pages, repo, number)?,
             Self::Pin { pinned } => {
                 pages.patch(&issue, |doc| doc["pinned"] = json!(pinned))?;
             }
@@ -859,6 +867,7 @@ impl Edit {
                 &format!("/repos/{repo}/git/refs"),
                 json!({ "ref": format!("refs/heads/{name}"), "sha": sha }),
             ),
+            Self::Link(change) => change.send(account, store, repo, number, client),
             Self::Pin { pinned } => {
                 let id = resolve_node_id(account, store, repo, number, client)?;
                 let input = json!({ "issueId": id });
@@ -894,12 +903,13 @@ impl Edit {
             Self::Pending(crate::reviews::PendingChange::Add { .. }) => vec![extra],
             Self::Review { .. } | Self::FileComment { .. } | Self::Pending(_) => vec![lines, extra, pull, timeline],
             Self::Resolve { .. } | Self::Viewed { .. } => vec![extra],
+            Self::Link(change) => change.touches(repo, number),
             Self::State { .. }
             | Self::Title { .. }
             | Self::Merge { .. }
             | Self::Draft { .. }
             | Self::Queue { .. }
-            | Self::AutoMerge { .. } => vec![extra, pull, issue, timeline],
+            | Self::AutoMerge { .. } => vec![extra, pull, issue, wants::issue_extra(repo, number), timeline],
             Self::Labels { .. } | Self::Assignees { .. } | Self::Milestone { .. } | Self::Lock { .. } => {
                 vec![issue, pull, timeline]
             }
@@ -908,7 +918,7 @@ impl Edit {
             }
             Self::AgentMerge { .. } => vec![agents::agent_merge(repo, number)],
             Self::Type { .. } | Self::Pin { .. } => vec![issue, timeline],
-            Self::Subscribe { .. } => vec![extra, issue, pull],
+            Self::Subscribe { .. } => vec![extra, issue, pull, wants::issue_extra(repo, number)],
             Self::AddSubIssue { .. } | Self::RemoveSubIssue { .. } => {
                 vec![issue, editing::sub_issues(repo, number), timeline]
             }
@@ -1249,6 +1259,9 @@ impl Action {
         if let Self::Edit { edit: Edit::Pending(change), .. } = self {
             return change.repeatable();
         }
+        if let Self::Edit { edit: Edit::Link(change), .. } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1290,6 +1303,9 @@ impl Action {
             return change.fine_if_gone();
         }
         if let Self::Edit { edit: Edit::Pending(change), .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Edit { edit: Edit::Link(change), .. } = self {
             return change.fine_if_gone();
         }
         matches!(
