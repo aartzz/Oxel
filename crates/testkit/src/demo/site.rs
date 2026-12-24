@@ -145,7 +145,7 @@ pub fn handle(st: &mut DemoState, (method, segs, _, body): (&str, &[&str], &str,
         ("DELETE", ["autolinks", id]) => {
             let links = sites.links(&repo);
             let before = links.len();
-            links.retain(|link| link["id"].to_string() != *id);
+            links.retain(|link| link["id"].as_u64() != id.parse().ok());
             if links.len() == before { not_found() } else { (204, Value::Null) }
         }
         _ => return None,
