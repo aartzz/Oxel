@@ -9,6 +9,7 @@ pub mod automation;
 pub mod automations;
 pub mod changes;
 pub mod code;
+pub mod codespaces;
 pub mod discussions;
 pub mod editing;
 pub mod gists;

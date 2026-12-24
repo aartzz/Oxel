@@ -275,6 +275,14 @@ impl ThreadPage {
                         .on_click(cx.listener(|this, _, window, cx| this.checkout_pull(window, cx))),
                 )
             })
+            .when(is_pull, |d| {
+                let (account, repo, number) = (self.subject.account, self.subject.repo.clone(), self.subject.number);
+                let new = Button::new("pr-codespace").small().icon(Octicon::Codespaces).tooltip("New codespace");
+                let new = new.accessibility_label("New codespace");
+                d.child(new.on_click(move |_, window, cx| {
+                    crate::new_codespace(account, repo.clone(), Some(number), String::new(), window, cx);
+                }))
+            })
             .when(!is_pull, |d| {
                 let (account, repo) = (self.subject.account, self.subject.repo.clone());
                 d.child(Button::new("new-issue").primary().small().label("New issue").on_click(move |e, _, cx| {

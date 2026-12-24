@@ -16,6 +16,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Writing** | Preview (GitHub Markdown with local fallback), saved replies, slash commands, continuing lists and quotes, pasting links on words and spreadsheet cells as tables, drafts that survive closing the app and a page that lists them, writing in your own editor, completions for people, teams, issues, pull requests and discussions, also of other repositories |
 | **Discussions** | A repository's list with categories, pinned ones, search, sorting and filters, answers, polls and replies. Starting and editing them, commenting, marking answers, voting, upvotes, reactions, labels, closing, locking, hiding and deleting |
 | **Wikis** | Reading pages with their sidebar, footer and contents, the history, comparing versions, old versions. Also offline. Writing new pages, editing, renaming and deleting them, pasting pictures, reverting changes |
+| **Codespaces** | See yours by repository, with their unsaved work. Create one from a branch or a pull request with a machine, region, dev container and the time after which it stops. Start, stop, rename, rebuild, change the machine, export changes to a branch, delete. Open in the browser, VS Code or the terminal. Ports, and your secrets for codespaces |
 | **Packages** | Browse by person, organization or repository. Filter by name, type and visibility. View versions, container tags and digests, installation commands and the repository README. Delete and restore packages and versions. Tidy up untagged container versions |
 | **Gists** | Lists (mine, starred, public), searching loaded gists, viewing with Code, Revisions and Forks tabs, writing, editing, starring, forking, commenting, deleting, cloning, embed code, creating from selected file lines, job logs or the clipboard |
 | **Actions** | Runs, jobs, logs, also step by step while a job runs, starting a workflow by hand, re-running, cancelling, approving deployments, switching workflows on or off, deleting artifacts, graph of a run, looking inside artifacts, downloading them, test results, caches, comparing two runs, starter workflows, checks and completions for workflow files |
@@ -56,7 +57,6 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Organizations** | Teams, managing people, settings |
 | **Repository settings** | Teams and apps that may bypass a rule, labels of runners |
 | **Insights and security** | What a change does to the dependencies, a note about open alerts above the files, choosing who sees a draft advisory |
-| **Codespaces** | Creating, starting, stopping, opening in an editor or terminal |
 | **Git client** | Managing remotes, submodules, LFS, bisect, reflog, searching the history, commit signing options |
 | **The app** | Full-text search offline, sending changes made offline when you say so, all of GitHub's keyboard shortcuts, finding text on every page, cards when you point at people and links, your own themes, several windows, a menu bar item, Spotlight, VoiceOver, signed releases with updates |
 | **Platforms** | Linux and Windows, then GitHub Enterprise Server and `ghe.com` |

@@ -181,6 +181,7 @@ pub fn build_state() -> DemoState {
         next_id: 10_000,
         next_number,
         users,
+        codespaces: super::codespaces::build(&repos),
         repos,
         issues,
         notifications,

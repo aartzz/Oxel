@@ -717,6 +717,7 @@ impl Workspace {
             }
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
             Route::Drafts => wrap(cx.new(DraftsPage::new), cx),
+            Route::Codespaces => wrap(cx.new(|cx| views::CodespacesPage::new(place.account, cx)), cx),
             Route::Gists { login, tab } => {
                 wrap(cx.new(|cx| GistsPage::new(place.account, login.clone(), *tab, window, cx)), cx)
             }

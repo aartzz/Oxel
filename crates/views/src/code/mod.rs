@@ -1185,7 +1185,9 @@ impl CodePage {
                 let head = hub(cx).read(cx).repo_head(account, &self.repo);
                 let template = head.is_some_and(|h| h.is_template);
                 d.when(template, |d| d.child(title::use_template(account, &self.repo))).child(title::code_button(
+                    account,
                     &self.repo,
+                    self.effective_rev().to_string(),
                     !template,
                     zip.clone(),
                     cx,

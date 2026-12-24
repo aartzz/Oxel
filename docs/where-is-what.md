@@ -123,6 +123,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Automation` | `AutomationPage` | `agents/automation.rs` |
 | `Spaces`, `NewSpace` | `SpacesPage`, `NewSpacePage` | `agents/spaces.rs` |
 | `Space` | `SpacePage` | `agents/space.rs` |
+| `Codespaces` | `CodespacesPage` | `codespaces/list.rs`, `codespaces/secrets.rs`, dialogs in `codespaces/create.rs`, `codespaces/work.rs` and `codespaces/ports.rs` |
 | `RepoPackages`, profile Packages tab | `PackageList` | `packages/list.rs` |
 | `Package` | `PackagePage` | `packages/page.rs`, `packages/install.rs`, dialogs in `packages/fate.rs` and `packages/tidy.rs` |
 | `Gists` | `GistsPage` | `gists/list.rs` |
@@ -157,6 +158,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Projects | `projects.rs` | `projects.rs`, `projects/` | `project/`, `thread/projects.rs` | `projects.rs`, `projects/` | `projects.rs`, `project_setup.rs`, `thread_projects.rs` |
 | Discussions | `discussions.rs` | `discussions.rs`, `discussions/change.rs` | `discussions/` | `discussions.rs` | `discussions.rs` |
 | Wikis | | `wiki/` | `wiki/` | `wiki.rs` | `wiki.rs`, `wiki_write.rs` |
+| Codespaces | `codespaces.rs` | `codespaces.rs`, `codespace_work.rs`, `codespace_ports.rs` (through `gh`), `codespace_secrets.rs` | `codespaces/` | `codespaces.rs` | `codespaces.rs`, `codespace_work.rs` |
 | Packages | `packages.rs` | `packages.rs`, `package_fate.rs`, `package_tidy.rs` | `packages/` | `packages.rs` | `packages.rs`, `package_fate.rs` |
 | Gists | `gists.rs` | `gists.rs` | `gists/` | `gists.rs` | `gists.rs` |
 | Insights | `insights.rs` | `insights.rs` | `insights/` | `insights.rs` | `insights.rs` |
@@ -330,6 +332,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `extra_scopes:<account>` | Permissions beyond the usual ones | `crates/sync/src/lib.rs` |
+| `asked-codespaces:<account>` | Codespaces that were asked for without a clear answer. Each holds back a second one | `crates/sync/src/codespace_work.rs` |
 | `deleted-packages:<account>` | Packages that Oxel deleted, for restoring. GitHub has no list of them | `crates/sync/src/package_fate.rs` |
 | `gh_owners:<account>` | Owners that are reached through `gh` | `crates/sync/src/gh.rs` |
 | `live_events:<account>` | Since when `gh event listen` doesn't work | `crates/sync/src/live.rs` |
