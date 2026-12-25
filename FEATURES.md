@@ -1,6 +1,6 @@
 # Features
 
-What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't have yet opens in your browser.
+What GitHub offers, and where [Oxel](README.md) stands on a Mac. [Windows and Linux](README.md#platforms) are in progress. Anything Oxel doesn't have yet opens in your browser.
 
 ## ✅ Available
 
@@ -59,7 +59,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Insights and security** | What a change does to the dependencies, a note about open alerts above the files, choosing who sees a draft advisory |
 | **Git client** | LFS |
 | **The app** | Full-text search offline, sending changes made offline when you say so, all of GitHub's keyboard shortcuts, finding text on every page, cards when you point at people and links, your own themes, several windows, a menu bar item, Spotlight, VoiceOver, signed releases with updates |
-| **Platforms** | Linux and Windows, then GitHub Enterprise Server and `ghe.com` |
+| **Platforms** | Windows and Linux, both with 0.1.0-rc1, then GitHub Enterprise Server and `ghe.com` |
 
 ## ❌ Not planned
 

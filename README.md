@@ -4,40 +4,64 @@
 
 # Oxel
 
-**A fast, native Mac app for GitHub, with a full git client built in.**
+**A fast, native desktop app for GitHub, with a full git client built in.**
 
 [![CI](https://github.com/froziiik/Oxel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/froziiik/Oxel/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
-![macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-black?logo=apple)
+[![macOS, Windows and Linux](https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-black)](#platforms)
 ![Written in Rust](https://img.shields.io/badge/Rust-GPUI-d9512c?logo=rust)
 
-[Features](FEATURES.md) · [Build it](#build-it) · [Privacy](#privacy) · [Contributing](#contributing)
+[Features](FEATURES.md) · [Platforms](#platforms) · [Build it](#build-it) · [Privacy](#privacy) · [Contributing](#contributing)
 
 </div>
 
 Oxel replaces the browser tab you keep open for GitHub. It looks and works like github.com, but pages come from a
-cache on your Mac, so they open at once and stay readable offline. It's written in Rust with
+cache on your computer, so they open at once and stay readable offline. It's written in Rust with
 [GPUI](https://www.gpui.rs) and has no webview.
 
 - **Quick.** With ten tabs open on an M2 Pro: 0.2 seconds to launch, 23 ms to open a cached page, 110 MB of memory.
-- **One inbox** for all your accounts, with rules, snoozing and Mac alerts.
+- **One inbox** for all your accounts, with rules, snoozing and desktop alerts.
 - **From issue to merged pull request** without leaving the app, apart from your editor.
 
 **[See all features](FEATURES.md):** what's available, what's coming and what isn't planned.
 
+## Platforms
+
+There's nothing to download yet. The first public version will be **0.1.0-rc1**, for all three systems.
+
+| | Today |
+|---|---|
+| **macOS** 13 or later | Works. Oxel is developed and used here |
+| **Linux** | In progress. It can't save a sign-in yet, so only the demo below is of use |
+| **Windows** | In progress. It doesn't build at the moment |
+
 ## Build it
 
-There's nothing to download yet. To build Oxel you need macOS 13 or later, [stable Rust](https://rustup.rs), git, and
-Apple's command line tools (`xcode-select --install`).
+You need [stable Rust](https://rustup.rs) and git, and on
+
+- **macOS:** Apple's command line tools (`xcode-select --install`).
+- **Linux:** a C compiler, CMake, pkg-config and some development packages. [ci.yml](.github/workflows/ci.yml) has their
+  names for Ubuntu.
+- **Windows:** the Visual Studio Build Tools with "Desktop development with C++".
 
 ```bash
 git clone https://github.com/froziiik/Oxel.git
 cd Oxel
+```
+
+On a Mac, this builds the app, signs it for your computer and starts it:
+
+```bash
 tools/run.sh --release
 ```
 
-That builds the app, signs it for your Mac and starts it. You sign in through github.com with a code, so Oxel never sees
-your password.
+On Linux, and on Windows once it builds again:
+
+```bash
+cargo run --release -p oxel
+```
+
+You sign in through github.com with a code, so Oxel never sees your password.
 
 **To look around without an account,** start the fake GitHub server with its demo content:
 
@@ -51,12 +75,22 @@ Then start Oxel in a second terminal, with a cache of its own:
 OXEL_HOME=/tmp/oxel-demo OXEL_GITHUB=http://127.0.0.1:4810 OXEL_FAKE_TOKENS=1:demo-1 tools/run.sh
 ```
 
+On Linux, put `cargo run -p oxel` in place of `tools/run.sh`. For Windows, in PowerShell:
+
+```powershell
+$env:OXEL_HOME = "$env:TEMP\oxel-demo"
+$env:OXEL_GITHUB = "http://127.0.0.1:4810"
+$env:OXEL_FAKE_TOKENS = "1:demo-1"
+cargo run -p oxel
+```
+
 `OXEL_READ_ONLY=1` blocks every change to GitHub, if you'd rather try your real account that way first.
 
 ## Privacy
 
 Oxel has no server and no telemetry. It talks to GitHub directly, and loads the images that pages contain. Your sign-in
-is kept in the macOS Keychain, and the cache stays on your Mac. Signing out deletes that account's cache.
+is kept in the macOS Keychain, and will be in the system's own password store on Windows and Linux. The cache stays on your
+computer. Signing out deletes that account's cache.
 
 ## Contributing
 
