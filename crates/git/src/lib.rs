@@ -1,8 +1,10 @@
 mod ask;
+mod bisect;
 mod branches;
 mod changelist;
 mod checks;
 mod clones;
+mod compare;
 mod discard;
 mod extent;
 mod file_history;
@@ -36,9 +38,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 
+pub use bisect::{Bisect, BisectRun, Verdict};
 pub use branches::{Branch, Tag};
 pub use checks::{Check, Finding, Findings};
 pub use clones::{Watcher, find_clones};
+pub use compare::Compared;
 pub use discard::Discarded;
 pub use extent::{CloneOptions, Extent};
 pub use find::{HistorySearch, InChanges, SearchEnd};

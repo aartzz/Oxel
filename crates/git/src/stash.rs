@@ -47,7 +47,7 @@ impl Repo {
     }
 
     /// Where a stash is now. Another program may have added or dropped one since it was listed.
-    fn stash_selector(&self, oid: &str) -> Result<String> {
+    pub(crate) fn stash_selector(&self, oid: &str) -> Result<String> {
         let stash = self.stashes()?.into_iter().find(|s| s.oid == oid);
         let stash = stash.ok_or_else(gone)?;
         Ok(format!("stash@{{{}}}", stash.index))

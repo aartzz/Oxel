@@ -8,6 +8,7 @@ mod changes;
 mod clean;
 mod clones;
 mod commit_form;
+mod compare;
 mod conflicts;
 mod edit;
 mod extent;
@@ -381,6 +382,7 @@ impl LocalPage {
                         let moved = this.status.as_ref().map(head) != Some(head(&snap.status))
                             || this.branches != snap.branches
                             || this.tags != snap.tags;
+                        let stashes_moved = this.stashes != snap.stashes;
                         let branch = |s: &Status| s.head.branch.clone();
                         if this.status.as_ref().is_some_and(|old| branch(old) != branch(&snap.status)) {
                             this.submodules.left_behind = true;
@@ -411,7 +413,14 @@ impl LocalPage {
                         }
                         this.sync_changes_selection(cx);
                         this.sync_conflict(cx);
-                        if this.history.loaded_once && moved {
+                        if this
+                            .history
+                            .compare
+                            .as_ref()
+                            .is_some_and(|c| moved || stashes_moved || c.uses_working_copy())
+                        {
+                            this.reload_compare(cx);
+                        } else if this.history.loaded_once && moved {
                             this.reload_history(cx);
                         }
                         this.tell_hub(cx);
@@ -1452,6 +1461,10 @@ impl Render for LocalPage {
                     this.branch_picker_open = false;
                     this.focus.clone().focus(window, cx);
                     cx.notify();
+                } else if this.history.compare.as_ref().is_some_and(|c| c.has_open_chooser()) {
+                    this.close_compare_chooser(window, cx);
+                } else if this.history.compare.is_some() {
+                    this.close_compare(window, cx);
                 } else if this.history.new_branch_at.take().is_some() || this.rebase.take().is_some() {
                     this.focus.clone().focus(window, cx);
                     cx.notify();

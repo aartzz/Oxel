@@ -11,7 +11,9 @@ use ui::{
     Octicon, PopupMenuItem, Scrollbar, Spinner, WindowExt, color, menu_item, octicon,
 };
 
-use super::{BusyOp, LocalPage, file::FileView, find::Find, signing::signature_tag, util::ago_unix};
+use super::{
+    BusyOp, LocalPage, compare::CompareView, file::FileView, find::Find, signing::signature_tag, util::ago_unix,
+};
 use crate::{
     bits::{hstack, row_height, strong, tag, vstack},
     patch::PatchList,
@@ -41,6 +43,7 @@ pub(crate) struct HistoryState {
     pub(super) checking: bool,
     pub(super) file: Option<FileView>,
     pub(super) find: Option<Find>,
+    pub(super) compare: Option<CompareView>,
     pub(super) seq: u64,
     detail_seq: u64,
 }
@@ -73,6 +76,7 @@ impl HistoryState {
             checking: false,
             file: None,
             find: None,
+            compare: None,
             seq: 0,
             detail_seq: 0,
         }
@@ -174,7 +178,12 @@ impl LocalPage {
         self.history.seq += 1;
         let Some(repo) = self.repo.clone() else { return };
         if self.history.file.is_some() {
+            self.history.compare = None;
             self.reload_file(repo, cx);
+            return;
+        }
+        if self.history.compare.is_some() {
+            self.reload_compare(cx);
             return;
         }
         if let Some(find) = &mut self.history.find {
@@ -398,6 +407,7 @@ impl LocalPage {
                 let oid_rm = oid.clone();
                 let oid_rh = oid.clone();
                 let oid_rb = oid.clone();
+                let oid_cmp = oid.clone();
                 let subj_rh = subject.clone();
                 let v_br = view.clone();
                 let v_co = view.clone();
@@ -407,9 +417,13 @@ impl LocalPage {
                 let v_rm = view.clone();
                 let v_rh = view.clone();
                 let v_rb = view.clone();
+                let v_cmp = view.clone();
 
                 menu.item(menu_item("Copy SHA", Octicon::Copy).on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(oid_copy.clone()));
+                }))
+                .item(menu_item("Compare with…", Octicon::GitCompare).on_click(move |_, window, cx| {
+                    let _ = v_cmp.update(cx, |this, cx| this.open_compare_with(oid_cmp.clone(), window, cx));
                 }))
                 .item(menu_item("New branch here…", Octicon::GitBranch).on_click(move |_, window, cx| {
                     let _ = v_br.update(cx, |this, cx| this.start_new_branch_at(oid_br.clone(), window, cx));
@@ -463,6 +477,9 @@ impl LocalPage {
     pub(crate) fn render_history(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(rebase_el) = self.render_rebase_editor(cx) {
             return rebase_el;
+        }
+        if let Some(compare_el) = self.render_compare(cx) {
+            return compare_el;
         }
         if !self.history.loaded_once && self.repo.is_some() {
             self.reload_history(cx);
@@ -652,6 +669,12 @@ impl LocalPage {
                                     .small()
                                     .label("File…")
                                     .on_click(cx.listener(|this, _, window, cx| this.ask_file(window, cx))),
+                            )
+                            .child(
+                                Button::new("hist-compare")
+                                    .small()
+                                    .label("Compare…")
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_compare(window, cx))),
                             )
                             .when(self.history.loading, |d| d.child(Spinner::new()))
                     }),

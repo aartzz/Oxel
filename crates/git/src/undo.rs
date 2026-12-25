@@ -254,7 +254,7 @@ impl Repo {
 
     /// Files on disk that git doesn't track, ignored ones too, where `to` has a file. Git replaces ignored ones
     /// without a word, and no snapshot has them.
-    fn in_the_way(&self, now: &str, to: &str) -> Result<Vec<String>> {
+    pub(crate) fn in_the_way(&self, now: &str, to: &str) -> Result<Vec<String>> {
         let args = ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", now, to, "--"];
         let new = self.git_read(args)?.stdout_string();
         let tracked = self.git_read(["ls-files", "-z"])?.stdout_string();
