@@ -20,6 +20,8 @@ pub(crate) enum RefsSubTab {
     Tags,
     Remotes,
     Worktrees,
+    Submodules,
+    Positions,
 }
 
 pub(crate) struct RefsState {
@@ -121,6 +123,14 @@ fn split_patch_to_pull_files(full_patch: &str) -> Vec<PullFile> {
 }
 
 impl LocalPage {
+    pub(super) fn read_refs_tab(&mut self, cx: &mut Context<Self>) {
+        match self.refs.sub {
+            RefsSubTab::Worktrees => self.read_worktrees(cx),
+            RefsSubTab::Positions => self.read_positions(cx),
+            _ => {}
+        }
+    }
+
     fn create_new_branch_from_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.refs.new_branch.read(cx).value().trim().to_string();
         if name.is_empty() {
@@ -441,7 +451,7 @@ impl LocalPage {
         let p = cx.palette();
         let busy = self.busy.is_some();
 
-        let sub_btn = |id: &'static str, sub: RefsSubTab, label: &'static str, count: usize| {
+        let sub_btn = |id: &'static str, sub: RefsSubTab, label: &'static str, count: Option<usize>| {
             let active = self.refs.sub == sub;
             hstack(6.)
                 .id(id)
@@ -461,13 +471,11 @@ impl LocalPage {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.refs.sub = sub;
-                    if sub == RefsSubTab::Worktrees {
-                        this.read_worktrees(cx);
-                    }
+                    this.read_refs_tab(cx);
                     cx.notify();
                 }))
                 .child(label)
-                .child(counter(count, p))
+                .children(count.map(|n| counter(n, p)))
         };
 
         let sub_bar = hstack(6.)
@@ -476,10 +484,17 @@ impl LocalPage {
             .border_b_1()
             .border_color(color(p.border_default))
             .bg(color(p.bg_default))
-            .child(sub_btn("refs-sub-branches", RefsSubTab::Branches, "Branches", self.branches.len()))
-            .child(sub_btn("refs-sub-tags", RefsSubTab::Tags, "Tags", self.tags.len()))
-            .child(sub_btn("refs-sub-remotes", RefsSubTab::Remotes, "Remotes", self.remotes.len()))
-            .child(sub_btn("refs-sub-worktrees", RefsSubTab::Worktrees, "Worktrees", self.worktrees.len()));
+            .child(sub_btn("refs-sub-branches", RefsSubTab::Branches, "Branches", Some(self.branches.len())))
+            .child(sub_btn("refs-sub-tags", RefsSubTab::Tags, "Tags", Some(self.tags.len())))
+            .child(sub_btn("refs-sub-remotes", RefsSubTab::Remotes, "Remotes", Some(self.remotes.len())))
+            .child(sub_btn("refs-sub-worktrees", RefsSubTab::Worktrees, "Worktrees", Some(self.worktrees.len())))
+            .child(sub_btn(
+                "refs-sub-submodules",
+                RefsSubTab::Submodules,
+                "Submodules",
+                Some(self.submodules.list.len()),
+            ))
+            .child(sub_btn("refs-sub-positions", RefsSubTab::Positions, "Recent positions", None));
 
         let content: AnyElement = match self.refs.sub {
             RefsSubTab::Branches => {
@@ -608,6 +623,8 @@ impl LocalPage {
             }
             RefsSubTab::Remotes => self.render_remotes(cx),
             RefsSubTab::Worktrees => self.render_worktrees(cx),
+            RefsSubTab::Submodules => self.render_submodules(cx),
+            RefsSubTab::Positions => self.render_positions(cx),
         };
 
         vstack(0.).size_full().child(sub_bar).child(content).into_any_element()

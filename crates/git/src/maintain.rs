@@ -42,6 +42,7 @@ pub struct LostCommit {
     pub author: String,
     pub time: i64,
     pub subject: String,
+    pub stash: bool,
 }
 
 impl Repo {
@@ -107,9 +108,11 @@ impl Repo {
         if oids.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let args = ["log", "--no-walk=sorted", "--no-show-signature", "--format=%H%x00%an%x00%ct%x00%s", "--stdin"];
+        let args =
+            ["log", "--no-walk=sorted", "--no-show-signature", "--format=%H%x00%an%x00%ct%x00%P%x00%s", "--stdin"];
         let log = self.git_write_env(args, &[], Some(oids.as_bytes()))?.stdout_string();
-        Ok(Some(log.lines().filter_map(parse_lost).take(most).collect()))
+        let repo = self.open_gix()?;
+        Ok(Some(log.lines().filter_map(|line| parse_lost(&repo, line)).take(most).collect()))
     }
 
     /// Runs git until it ends or is stopped, with everything it starts.
@@ -150,12 +153,20 @@ fn parse_space(text: &str) -> Space {
     }
 }
 
-fn parse_lost(line: &str) -> Option<LostCommit> {
-    let mut parts = line.splitn(4, '\0');
+fn parse_lost(repo: &gix::Repository, line: &str) -> Option<LostCommit> {
+    let mut parts = line.splitn(5, '\0');
     Some(LostCommit {
         oid: parts.next()?.to_owned(),
         author: parts.next()?.to_owned(),
         time: parts.next()?.parse().ok()?,
+        stash: match parts.next()?.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [_, index] | [_, index, _] => index
+                .parse::<gix::ObjectId>()
+                .ok()
+                .and_then(|id| repo.find_commit(id).ok())
+                .is_some_and(|commit| commit.message_raw().is_ok_and(|msg| msg.starts_with(b"index on "))),
+            _ => false,
+        },
         subject: parts.next()?.to_owned(),
     })
 }

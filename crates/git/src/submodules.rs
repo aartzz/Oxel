@@ -83,9 +83,11 @@ impl Repo {
                 changed: 0,
                 apart: None,
             };
-            if let Some(there) = self.inside(&sub.path) {
-                let head = there.head()?;
-                sub.changed = there.changed_files()?.len();
+            // One that is being fetched can't be read yet. The others still can.
+            if let Some(there) = self.inside(&sub.path)
+                && let (Ok(head), Ok(changed)) = (there.head(), there.changed_files())
+            {
+                sub.changed = changed.len();
                 sub.apart = head.oid.as_ref().and_then(|now| there.apart(&sub.wanted, now));
                 (sub.present, sub.branch) = (head.oid, head.branch);
             }

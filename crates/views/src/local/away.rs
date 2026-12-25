@@ -16,7 +16,8 @@ use gpui_kit::{prelude::*, *};
 use std::path::{Path, PathBuf};
 use ui::{Button, ButtonVariants, Disableable, DropdownMenu, Octicon, WindowExt, menu_item, trash::move_to_trash};
 
-fn losses(seen: &OnlyHere) -> String {
+/// `whose` stands above the list.
+pub(super) fn losses(seen: &OnlyHere, whose: &str) -> String {
     if !seen.worktrees.is_empty() {
         let folders = seen.worktrees.iter().map(|p| display_path(p)).collect::<Vec<_>>();
         return format!("These worktrees need this folder:\n{}", folders.join("\n"));
@@ -41,7 +42,7 @@ fn losses(seen: &OnlyHere) -> String {
     if lines.is_empty() {
         lines.push("Nothing was found only here.".into());
     } else {
-        lines.insert(0, "Only in this clone:".into());
+        lines.insert(0, whose.into());
     }
     if seen.submodules {
         lines.push("Submodules aren't looked into".into());
@@ -228,7 +229,9 @@ impl TrashClone {
 impl Render for TrashClone {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         vstack(12.)
-            .child(div().id("losses").max_h(px(320.)).overflow_y_scroll().child(losses(&self.seen)))
+            .child(
+                div().id("losses").max_h(px(320.)).overflow_y_scroll().child(losses(&self.seen, "Only in this clone:")),
+            )
             .children(self.error.clone())
             .child(
                 hstack(8.)
@@ -269,7 +272,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            losses(&seen),
+            losses(&seen, "Only in this clone:"),
             "Only in this clone:\nmain: 1 commit\ncommits on no branch: 2 commits\nTags: v1\n2 stashes\nChanged files: f0, f1, f2, f3, f4, f5, f6, f7 and 2 more\nIgnored files: cache\nSubmodules aren't looked into"
         );
     }
@@ -277,6 +280,6 @@ mod tests {
     #[test]
     fn worktrees_leave_only_the_reason_to_stop() {
         let seen = OnlyHere { worktrees: vec!["/code/fix".into()], stashes: 1, ..Default::default() };
-        assert_eq!(losses(&seen), "These worktrees need this folder:\n/code/fix");
+        assert_eq!(losses(&seen, "Only in this clone:"), "These worktrees need this folder:\n/code/fix");
     }
 }

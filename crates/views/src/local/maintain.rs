@@ -4,7 +4,6 @@ use super::{BusyOp, LocalPage, util::ago_unix};
 use crate::{
     bits::{grouped, hstack, one_line, strong, vstack},
     code::format_bytes,
-    releases::{Field, ask_for},
 };
 use git::{LostCommit, Space, Stop, Upkeep};
 use gpui_kit::{prelude::*, *};
@@ -75,7 +74,7 @@ impl LocalPage {
         });
     }
 
-    fn find_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn find_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -98,37 +97,22 @@ impl LocalPage {
         );
     }
 
-    fn bring_back_lost(&mut self, oid: String, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        let go = move |values: &[String], cx: &mut App| {
-            let name = values.first().cloned().unwrap_or_default();
-            if name.is_empty() {
-                return Some("Give the branch a name.");
-            }
-            let oid = oid.clone();
-            let _ = view.update(cx, |this, cx| {
-                this.run_mutation(BusyOp::Branch, false, move |repo| repo.create_branch(&name, Some(&oid), false), cx)
-            });
-            None
-        };
-        let field = Field { label: "New branch", hint: "found-again", value: String::new() };
-        ask_for("Bring this commit back on a branch", "Create branch", vec![field], go, window, cx);
+    pub(super) fn stop_tidying(&self, cx: &Context<Self>) -> Div {
+        let asked = self.tidying.stop.is_asked();
+        hstack(8.).child(if asked { "Stopping…" } else { self.tidying.doing }).child(
+            Button::new("stop-tidying").small().label("Stop").disabled(asked).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.tidying.stop.stop();
+                    cx.notify();
+                },
+            )),
+        )
     }
 
     pub(super) fn tidy_rows(&self, space: &Space, busy: bool, cx: &Context<Self>) -> Div {
-        let p = cx.palette();
-        let muted = |text: String| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(text);
         let rows = vstack(8.).child(strong("Space on this Mac")).child(space_words(space, self.tidying.before)).child(
             if self.busy == Some(BusyOp::Upkeep) {
-                let asked = self.tidying.stop.is_asked();
-                hstack(8.).child(if asked { "Stopping…" } else { self.tidying.doing }).child(
-                    Button::new("stop-tidying").small().label("Stop").disabled(asked).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.tidying.stop.stop();
-                            cx.notify();
-                        },
-                    )),
-                )
+                self.stop_tidying(cx)
             } else {
                 hstack(8.)
                     .flex_wrap()
@@ -157,15 +141,24 @@ impl LocalPage {
                     )
             },
         );
-        let Some(lost) = &self.tidying.lost else { return rows };
-        // Those that are back on a branch by now aren't lost.
-        let lost: Vec<_> = lost.iter().filter(|c| !self.branches.iter().any(|b| b.oid == c.oid)).collect();
+        rows.children(self.lost_rows(busy, cx))
+    }
+
+    /// What the last search found, once there was one.
+    pub(super) fn lost_rows(&self, busy: bool, cx: &Context<Self>) -> Option<Div> {
+        let p = cx.palette();
+        let muted = |text: String| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(text);
+        // Those that are back by now aren't lost.
+        let back =
+            |oid: &String| self.branches.iter().any(|b| b.oid == *oid) || self.stashes.iter().any(|s| s.oid == *oid);
+        let lost: Vec<_> = self.tidying.lost.as_ref()?.iter().filter(|c| !back(&c.oid)).cloned().collect();
+        let rows = vstack(8.);
         if lost.is_empty() {
-            return rows.child(muted("No commit is lost.".into()));
+            return Some(rows.child(muted("No commit and no stash is lost.".into())));
         }
-        let about = "Lost commits, the newest first. Each also brings back those before it.";
-        rows.child(muted(about.into())).children(lost.into_iter().enumerate().map(|(i, commit)| {
-            let oid = commit.oid.clone();
+        let about = "Lost commits and closed stashes, the newest first. A commit also brings back those before it.";
+        Some(rows.child(muted(about.into())).children(lost.into_iter().enumerate().map(|(i, commit)| {
+            let kind = if commit.stash { "Closed stash" } else { &commit.author };
             let short = &commit.oid[..commit.oid.len().min(7)];
             hstack(8.)
                 .child(
@@ -173,14 +166,22 @@ impl LocalPage {
                         .flex_1()
                         .min_w_0()
                         .child(div().truncate().child(one_line(&commit.subject)))
-                        .child(muted(format!("{short} · {} · {}", commit.author, ago_unix(commit.time)))),
+                        .child(muted(format!("{short} · {kind} · {}", ago_unix(commit.time)))),
                 )
                 .child(
-                    Button::new(("bring-back-lost", i)).small().label("Bring back…").disabled(busy).on_click(
-                        cx.listener(move |this, _, window, cx| this.bring_back_lost(oid.clone(), window, cx)),
-                    ),
+                    Button::new(("bring-back-lost", i))
+                        .small()
+                        .label(if commit.stash { "Back to stashes" } else { "Bring back…" })
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| match commit.stash {
+                            true => this.reopen_stash(&commit, cx),
+                            false => {
+                                let title = "Bring this commit back on a branch";
+                                this.ask_branch_at(commit.oid.clone(), title, window, cx)
+                            }
+                        })),
                 )
-        }))
+        })))
     }
 }
 
