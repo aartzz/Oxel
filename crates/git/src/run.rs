@@ -38,6 +38,7 @@ impl Output {
 pub(crate) fn base_command(cwd: &Path, read_only: bool) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").env("LC_ALL", "C");
+    crate::signing::never_ask(&mut cmd);
     if read_only {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
@@ -235,6 +236,9 @@ fn describe_args(args: &[OsString]) -> String {
 
 pub(crate) fn classify_error(what: String, stderr: &str, stdout: &str) -> GitError {
     let combined = if stderr.is_empty() { stdout } else { stderr };
+    if let Some(why) = crate::signing::signing_problem(combined) {
+        return GitError::Signing { why: why.into(), said: combined.to_owned() };
+    }
     let lower = combined.to_lowercase();
     if lower.contains("authentication failed")
         || lower.contains("could not read username")

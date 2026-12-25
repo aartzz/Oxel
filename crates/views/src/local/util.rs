@@ -261,6 +261,7 @@ pub fn describe_git_error(err: &GitError) -> (String, Option<String>) {
             ("Git authentication failed. Check your SSH keys or credentials.".into(), Some(detail.clone()))
         }
         GitError::HookFailed(detail) => ("A git hook stopped this operation.".into(), Some(detail.clone())),
+        GitError::Signing { why, said } => (format!("The commit isn't signed. {why}"), Some(said.clone())),
         GitError::InvalidInput(detail) => (detail.clone(), None),
         GitError::UndoBlocked(detail) => (format!("Cannot undo: {detail}"), None),
         GitError::Command { what, stderr } => {

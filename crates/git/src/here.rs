@@ -165,7 +165,7 @@ impl Repo {
         self.set_own("pull.rebase", rebase)
     }
 
-    fn set_own(&self, key: &str, value: Option<&str>) -> Result<()> {
+    pub(crate) fn set_own(&self, key: &str, value: Option<&str>) -> Result<()> {
         if let Some(value) = value {
             return self.git_write(["config", "--local", "--replace-all", key, value]).map(drop);
         }

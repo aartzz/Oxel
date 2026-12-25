@@ -1,6 +1,6 @@
 //! Ignoring untracked files and moving picked ones to the Trash.
 
-use super::{BusyOp, LocalPage, remotes::counted};
+use super::{BusyOp, LocalPage, changelists::move_menu, remotes::counted};
 use crate::{
     bits::{hstack, vstack},
     code::format_bytes,
@@ -47,12 +47,14 @@ impl LocalPage {
         let page = cx.weak_entity();
         row.context_menu(move |menu, window, cx| {
             let (page, path) = (page.clone(), path.clone());
-            ignores(menu, &path, IgnoreFor::Everyone, &page).submenu(
+            let (own_page, own_path) = (page.clone(), path.clone());
+            let menu = ignores(menu, &path, IgnoreFor::Everyone, &page).submenu(
                 "Only on this Mac",
                 window,
                 cx,
-                move |menu, _, _| ignores(menu, &path, IgnoreFor::Me, &page),
-            )
+                move |menu, _, _| ignores(menu, &own_path, IgnoreFor::Me, &own_page),
+            );
+            move_menu(menu, page, path, window, cx)
         })
         .into_any_element()
     }

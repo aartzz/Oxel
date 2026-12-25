@@ -6,18 +6,21 @@ use ui::{ActiveLook, Button, ButtonVariants, Checkbox, Disableable, Input, Input
 use super::{BusyOp, LocalPage};
 use crate::bits::{hstack, vstack};
 
-enum Prompt {
+pub(super) enum Prompt {
     Stash(String),
     Branch,
+    NewList,
+    RenameList(String),
 }
 
-fn ask_name(
+pub(super) fn ask_name(
     prompt: Prompt,
     go: impl FnOnce(&mut LocalPage, String, &mut Context<LocalPage>) + 'static,
     window: &mut Window,
     cx: &mut Context<LocalPage>,
 ) {
-    let required = matches!(prompt, Prompt::Branch);
+    let required = !matches!(prompt, Prompt::Stash(_));
+    let old = if let Prompt::RenameList(old) = &prompt { old.clone() } else { String::new() };
     let (title, words, action, hint) = match prompt {
         Prompt::Stash(words) => ("Stash changes", words, "Stash", "Name (optional)"),
         Prompt::Branch => (
@@ -28,8 +31,15 @@ fn ask_name(
             "Create branch",
             "Branch name",
         ),
+        Prompt::NewList => (
+            "New changelist",
+            "A group of changed files that you commit on its own. It's kept on this Mac.".into(),
+            "Create",
+            "Name",
+        ),
+        Prompt::RenameList(old) => ("Rename changelist", format!("“{old}” gets another name."), "Rename", "Name"),
     };
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(old));
     let page = cx.weak_entity();
     let go = RefCell::new(Some(go));
     let submit = Rc::new(

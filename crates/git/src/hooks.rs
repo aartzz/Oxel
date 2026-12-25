@@ -2,6 +2,7 @@
 
 use crate::run::{base_command, classify_error, map_spawn_error};
 use crate::{CommitOptions, GitError, Repo, Result};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -42,6 +43,9 @@ pub enum Committed {
     Stopped { put_back: Vec<String> },
 }
 
+/// The files that `commit_group` commits, and the environment with their index.
+pub(crate) type Only<'a> = (&'a HashSet<String>, &'a [(&'a str, OsString)]);
+
 struct Before {
     head: Option<String>,
     index: Option<(Vec<u8>, SystemTime)>,
@@ -65,6 +69,17 @@ impl Repo {
         stop: &Stop,
         output: &mut dyn FnMut(&str),
     ) -> Result<Committed> {
+        self.commit_with(opts, without_hooks, stop, output, None)
+    }
+
+    pub(crate) fn commit_with(
+        &self,
+        opts: &CommitOptions,
+        without_hooks: bool,
+        stop: &Stop,
+        output: &mut dyn FnMut(&str),
+        only: Option<Only<'_>>,
+    ) -> Result<Committed> {
         let branch = self.current_branch_oid();
         let index = self.git_dir().join("index");
         let before = Before {
@@ -83,21 +98,34 @@ impl Repo {
             args.push("--no-verify".into());
         }
 
-        let ended = self.run_group(&args, stop, output)?;
+        let ended = self.run_group(&args, only.map_or(&[], |(_, env)| env), stop, output)?;
         let head = self.head()?.oid;
         if let Some(oid) = head.clone().filter(|_| head != before.head) {
             self.record_branch_move(if opts.amend { "amend" } else { "commit" }, branch);
             return Ok(Committed::Done(oid));
         }
         if stop.is_asked() {
-            return Ok(Committed::Stopped { put_back: self.put_back(&before)? });
+            self.put_back_index(&before)?;
+            return Ok(Committed::Stopped { put_back: self.put_back_files(&before, |_| true)? });
         }
         match ended {
             // An amend that changes nothing within the same second makes the same commit.
             Some((status, _)) if status.success() => {
                 head.map(Committed::Done).ok_or_else(|| GitError::Gix("HEAD has no commit after commit".into()))
             }
-            Some((_, said)) => Err(classify_error("commit".into(), said.trim(), "")),
+            Some((_, mut said)) => {
+                if let Some((paths, _)) = only {
+                    let back = self.put_back_files(&before, |path| !paths.contains(path))?;
+                    if !back.is_empty() {
+                        said = format!(
+                            "{}\nThe hooks also changed files outside of the changelist. They are back as they were: {}",
+                            said.trim(),
+                            back.join(", ")
+                        );
+                    }
+                }
+                Err(classify_error("commit".into(), said.trim(), ""))
+            }
             None => Err(GitError::Gix("the commit didn't start".into())),
         }
     }
@@ -106,6 +134,7 @@ impl Repo {
     fn run_group(
         &self,
         args: &[OsString],
+        env: &[(&str, OsString)],
         stop: &Stop,
         output: &mut dyn FnMut(&str),
     ) -> Result<Option<(ExitStatus, String)>> {
@@ -114,6 +143,7 @@ impl Repo {
         }
         // Git sends what hooks print to stderr. Its own summary goes to stdout.
         let mut command = base_command(self.path(), false);
+        command.envs(env.iter().map(|(k, v)| (k, v)));
         command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
         // Threads of the app block signals, and git and its hooks would take that over and not hear `SIGTERM`.
         // SAFETY: both calls are allowed between fork and exec, and only touch a value on the stack.
@@ -210,7 +240,7 @@ impl Repo {
         Ok(self.git_read(["ls-files", "--stage", "-z"])?.stdout)
     }
 
-    fn put_back(&self, before: &Before) -> Result<Vec<String>> {
+    fn put_back_index(&self, before: &Before) -> Result<()> {
         if self.staged_entries()? != before.staged
             && let Some((index, time)) = &before.index
         {
@@ -224,6 +254,11 @@ impl Repo {
                 return Err(e.into());
             }
         }
+        Ok(())
+    }
+
+    /// Puts tracked files back that changed while the hooks ran, if `which` wants them.
+    fn put_back_files(&self, before: &Before, which: impl Fn(&str) -> bool) -> Result<Vec<String>> {
         if before.files.is_empty() {
             return Ok(vec![]);
         }
@@ -231,7 +266,8 @@ impl Repo {
         let changed = self
             .git_read(["diff-tree", "-r", "-z", "--name-only", "--no-renames", &before.files, &now])?
             .stdout_string();
-        let changed: Vec<String> = changed.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect();
+        let changed: Vec<String> =
+            changed.split('\0').filter(|p| !p.is_empty() && which(p)).map(str::to_owned).collect();
         if !changed.is_empty() {
             // Some of it may be what somebody wrote meanwhile.
             self.take_snapshot("before putting back files after a stopped hook")?;

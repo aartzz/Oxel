@@ -11,11 +11,11 @@ use git::{FileStatus, Kind};
 use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
 use ui::{
-    ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, Octicon, Palette, RichText, Scrollbar, Spinner,
-    TextBetween, WindowExt, color, keep_selection, octicon,
+    ActiveLook, Button, ButtonVariant, ButtonVariants, ContextMenuExt, Disableable, Octicon, Palette, RichText,
+    Scrollbar, Spinner, TextBetween, WindowExt, color, keep_selection, octicon,
 };
 
-use super::{BusyOp, LocalPage, util::open_in_editor};
+use super::{BusyOp, LocalPage, changelists::move_menu, util::open_in_editor};
 use crate::{
     bits::{counter, diff_colors, hstack, icon_button, shown_text, tag, vstack},
     hub,
@@ -37,6 +37,8 @@ pub struct FileEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GroupedFiles {
     pub conflicts: Vec<FileEntry>,
+    /// Changelists with their names, in their order.
+    pub lists: Vec<(String, Vec<FileEntry>)>,
     pub staged: Vec<FileEntry>,
     pub unstaged: Vec<FileEntry>,
 }
@@ -298,12 +300,18 @@ impl ChangesState {
 
 impl LocalPage {
     pub(crate) fn grouped_files(&self) -> GroupedFiles {
-        self.status.as_ref().map_or_default(|s| group_files(&s.files))
+        let grouped = self.status.as_ref().map_or_default(|s| group_files(&s.files));
+        if self.lists_enabled() { self.changelists.sort_out(grouped) } else { grouped }
     }
 
     fn flat_entries(&self) -> Vec<FileEntry> {
         let g = self.grouped_files();
-        g.conflicts.into_iter().chain(g.staged).chain(g.unstaged).collect()
+        g.conflicts
+            .into_iter()
+            .chain(g.lists.into_iter().flat_map(|(_, files)| files))
+            .chain(g.staged)
+            .chain(g.unstaged)
+            .collect()
     }
 
     pub(crate) fn sync_changes_selection(&mut self, cx: &mut Context<Self>) {
@@ -644,6 +652,10 @@ impl LocalPage {
             });
         if entry.kind == Kind::Untracked {
             self.ignore_menu(row, entry.path.clone(), cx)
+        } else if !entry.conflicted && self.lists_enabled() {
+            let (page, path) = (cx.weak_entity(), entry.path.clone());
+            row.context_menu(move |menu, window, cx| move_menu(menu, page.clone(), path.clone(), window, cx))
+                .into_any_element()
         } else {
             row.into_any_element()
         }
@@ -833,6 +845,24 @@ impl LocalPage {
             }
         }
 
+        for (i, (name, files)) in grouped.lists.iter().enumerate() {
+            sections = sections.child(self.list_header(i, name, files, cx));
+            for entry in files {
+                sections = sections.child(self.render_file_row(row_idx, entry, cx));
+                row_idx += 1;
+            }
+            if files.is_empty() {
+                sections = sections.child(
+                    div()
+                        .px(px(16.))
+                        .py(px(6.))
+                        .text_size(px(12.))
+                        .text_color(color(p.fg_muted))
+                        .child("No changes in this list"),
+                );
+            }
+        }
+
         sections = sections.child(
             hstack(6.)
                 .px(px(16.))
@@ -843,11 +873,14 @@ impl LocalPage {
                 .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Staged"))
                 .child(counter(grouped.staged.len(), p))
                 .when(!grouped.staged.is_empty(), |d| {
-                    d.child(Button::new("unstage-all").xsmall().ghost().label("Unstage all").disabled(busy).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.run_mutation(BusyOp::Stage, false, |repo| repo.unstage_all(), cx);
-                        }),
-                    ))
+                    d.child(
+                        Button::new("unstage-all")
+                            .xsmall()
+                            .ghost()
+                            .label("Unstage all")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.stage_shown(true, cx))),
+                    )
                 }),
         );
         for entry in &grouped.staged {
@@ -865,6 +898,12 @@ impl LocalPage {
                 .border_color(color(p.border_muted))
                 .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Changes"))
                 .child(counter(grouped.unstaged.len(), p))
+                .when(self.lists_enabled(), |d| {
+                    d.child(
+                        icon_button("new-changelist", Octicon::Plus, "New changelist", p)
+                            .on_click(cx.listener(|this, _, window, cx| this.new_list(None, window, cx))),
+                    )
+                })
                 .when(grouped.unstaged.iter().any(|f| f.kind == Kind::Untracked), |d| {
                     d.child(
                         Button::new("clean")
@@ -875,11 +914,14 @@ impl LocalPage {
                     )
                 })
                 .when(!grouped.unstaged.is_empty(), |d| {
-                    d.child(Button::new("stage-all").xsmall().ghost().label("Stage all").disabled(busy).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.run_mutation(BusyOp::Stage, false, |repo| repo.stage_all(), cx);
-                        }),
-                    ))
+                    d.child(
+                        Button::new("stage-all")
+                            .xsmall()
+                            .ghost()
+                            .label("Stage all")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.stage_shown(false, cx))),
+                    )
                 }),
         );
         for entry in &grouped.unstaged {
@@ -894,7 +936,7 @@ impl LocalPage {
             .border_r_1()
             .border_color(color(p.border_default))
             .child(sections)
-            .child(self.render_commit_form(!grouped.staged.is_empty(), cx));
+            .child(self.render_commit_form(&grouped, cx));
 
         let right: AnyElement = match self.changes.selected.clone() {
             None => vstack(8.)
