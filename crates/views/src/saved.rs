@@ -129,6 +129,8 @@ impl Options {
             return menu;
         };
         let name = self.name.clone();
+        // On the left an icon, also an empty one, takes the place of the check mark.
+        let menu = menu.check_side(component::Side::Right);
         let mut menu =
             menu.item(menu_item("Rename…", None).on_click(move |_, window, cx| rename(name.clone(), window, cx)));
         for (title, values, current) in
@@ -136,7 +138,8 @@ impl Options {
         {
             let name = self.name.clone();
             let icons = title == "Icon";
-            menu = menu.submenu(title, window, cx, move |mut menu, _, _| {
+            menu = menu.submenu(title, window, cx, move |menu, _, _| {
+                let mut menu = menu.check_side(component::Side::Right);
                 for value in (!icons).then_some("").into_iter().chain(values.iter().copied()) {
                     let mut label = if value.is_empty() { "Default".to_string() } else { value.to_string() };
                     label[..1].make_ascii_uppercase();
