@@ -34,13 +34,15 @@ impl Repo {
     pub fn watch(&self, callback: Box<dyn Fn() + Send + Sync>) -> Result<Watcher> {
         let (events, incoming) = mpsc::channel::<Option<Vec<PathBuf>>>();
         let sender = events.clone();
+        // The system tells of files by their real names.
+        let own = [self.git_dir().to_owned(), fs::canonicalize(self.git_dir()).unwrap_or_default()];
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             // Linux also tells of files being opened. Looking at the change would then count as
             // the next change, without end.
             if let Ok(mut event) = res
                 && !event.kind.is_access()
             {
-                event.paths.retain(|p| !is_ignored_watch_path(p));
+                event.paths.retain(|p| !is_ignored_watch_path(p, &own));
                 if !event.paths.is_empty() {
                     let _ = sender.send(Some(event.paths));
                 }
@@ -148,23 +150,38 @@ fn should_skip_dir(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "node_modules" | "target" | "Library")
 }
 
-fn is_ignored_watch_path(path: &Path) -> bool {
+/// What git and Oxel write for themselves in a git folder. `own` is the clone's, whose name can be anything.
+fn is_ignored_watch_path(path: &Path, own: &[PathBuf]) -> bool {
     if path.extension().and_then(|e| e.to_str()) == Some("lock") {
         return true;
     }
-    let comps: Vec<&str> = path
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => s.to_str(),
-            _ => None,
-        })
-        .collect();
-    // What git and Oxel write for themselves, also for a linked working copy (`.git/worktrees/x/oxel`) or a submodule.
-    // A branch may be called `oxel` too.
-    if let Some(at) = comps.iter().position(|c| *c == ".git") {
-        let inside = &comps[at + 1..];
-        let own = inside.iter().position(|c| matches!(*c, "objects" | "oxel"));
-        return own.is_some_and(|own| !inside[..own].iter().any(|c| matches!(*c, "refs" | "logs")));
+    let root = own.iter().find(|dir| !dir.as_os_str().is_empty() && path.starts_with(dir)).cloned();
+    // Another clone inside this one.
+    let nested = || Some(path.ancestors().filter(|dir| dir.ends_with(".git")).last()?.to_owned());
+    let Some(mut folder) = root.or_else(nested) else { return false };
+    let Ok(inside) = path.strip_prefix(&folder) else { return false };
+    let mut parts = inside.components().map(Component::as_os_str);
+    // Linked working copies and submodules have a git folder of their own in it, and may be called `oxel` themselves.
+    while let Some(part) = parts.next() {
+        match part.to_str() {
+            Some("objects" | "oxel") => return true,
+            Some("worktrees") => {
+                let Some(name) = parts.next() else { return false };
+                folder.extend([part, name]);
+            }
+            Some("modules") => {
+                folder.push(part);
+                // The name of a submodule can have slashes.
+                loop {
+                    let Some(name) = parts.next() else { return false };
+                    folder.push(name);
+                    if folder.join("HEAD").is_file() {
+                        break;
+                    }
+                }
+            }
+            _ => return false,
+        }
     }
     false
 }
@@ -175,13 +192,41 @@ mod tests {
 
     #[test]
     fn own_files_are_not_a_change() {
-        for path in ["/a/.git/oxel/undo.json", "/a/.git/worktrees/x/oxel/i", "/a/.git/modules/m/objects/1", "/a/x.lock"]
-        {
-            assert!(is_ignored_watch_path(Path::new(path)), "{path}");
+        let dir = tempfile::tempdir().unwrap();
+        let clone = dir.path().join("a");
+        // Two submodules, one with a slash and a tricky name.
+        for module in ["m", "libs/objects"] {
+            let folder = clone.join(".git/modules").join(module);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("HEAD"), "").unwrap();
         }
-        for path in ["/a/oxel/objects", "/a/.git/refs/heads/oxel", "/a/.git/worktrees/x/HEAD", "/a/.git/logs/refs/oxel"]
-        {
-            assert!(!is_ignored_watch_path(Path::new(path)), "{path}");
+        let ignored = |path: &str, own: &str| is_ignored_watch_path(&dir.path().join(path), &[dir.path().join(own)]);
+        for path in [
+            "a/.git/oxel/undo.json",
+            "a/.git/worktrees/x/oxel/i",
+            "a/.git/worktrees/logs/oxel/i",
+            "a/.git/worktrees/oxel/oxel/i",
+            "a/.git/modules/m/objects/1",
+            "a/.git/modules/libs/objects/objects/1",
+            "a/x.lock",
+            "a/nested/.git/objects/1",
+        ] {
+            assert!(ignored(path, "a/.git"), "{path}");
         }
+        for path in [
+            "a/oxel/objects",
+            "a/.git/refs/heads/oxel",
+            "a/.git/refs/remotes/origin/oxel",
+            "a/.git/logs/refs/oxel",
+            "a/.git/worktrees/x/HEAD",
+            "a/.git/worktrees/oxel/HEAD",
+            "a/.git/worktrees/objects/index",
+            "a/.git/modules/libs/objects/HEAD",
+        ] {
+            assert!(!ignored(path, "a/.git"), "{path}");
+        }
+        // A linked working copy of a bare repository.
+        assert!(ignored("b.git/worktrees/wt/oxel/snap-index-1", "b.git/worktrees/wt"));
+        assert!(!ignored("b.git/worktrees/wt/HEAD", "b.git/worktrees/wt"));
     }
 }

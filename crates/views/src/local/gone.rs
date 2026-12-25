@@ -15,8 +15,10 @@ pub(crate) enum Gone {
     Pruned(RemovedRemote),
     Worktree(RemovedWorktree),
     Stash(git::Stash),
+    Tag(git::Tag),
     Changes(git::Discarded),
     Edited(git::Discarded),
+    Applied(git::AppliedChanges),
 }
 
 impl Gone {
@@ -25,12 +27,20 @@ impl Gone {
             Self::Remote(removed) => gone_words(removed, true),
             Self::Pruned(removed) => gone_words(removed, false),
             Self::Stash(s) => format!("Dropped the stash \"{}\".", s.message),
+            Self::Tag(t) => format!("Deleted the tag {}.", t.name),
             Self::Changes(gone) => {
                 let paths: Vec<&str> = gone.paths().collect();
                 format!("Discarded changes in {}.", paths.join(", "))
             }
             Self::Edited(gone) => format!("Edited {}.", gone.paths().collect::<Vec<_>>().join(", ")),
             Self::Worktree(removed) => format!("Removed the worktree {}.", display_path(&removed.path)),
+            Self::Applied(applied) => {
+                if applied.conflicts {
+                    "The patch is applied. Some files have conflicts.".into()
+                } else {
+                    "The patch is applied.".into()
+                }
+            }
         }
     }
 
@@ -38,8 +48,10 @@ impl Gone {
         match self {
             Self::Remote(removed) | Self::Pruned(removed) => repo.restore_remote(removed),
             Self::Stash(s) => repo.stash_restore(s),
+            Self::Tag(t) => repo.restore_tag(t),
             Self::Changes(gone) | Self::Edited(gone) => repo.undo_discard(gone),
             Self::Worktree(removed) => repo.restore_worktree(removed),
+            Self::Applied(applied) => repo.take_back_changes(applied),
         }
     }
 }
@@ -73,6 +85,14 @@ impl LocalPage {
             Ok(())
         };
         self.run_mutation(BusyOp::Undo, false, run, cx);
+    }
+
+    /// An applied patch can only be taken back while nothing else happened. Everything else stays until it's dismissed.
+    pub(super) fn forget_applied(&self, op: &BusyOp) {
+        let mut last = self.gone.lock().unwrap();
+        if *op != BusyOp::Undo && matches!(*last, Some(Gone::Applied(_))) {
+            *last = None;
+        }
     }
 
     /// Reads something in the background before a question can be asked.
@@ -142,5 +162,18 @@ mod tests {
     fn banner_names_the_dropped_stash() {
         let stash = git::Stash { index: 2, oid: "abc".into(), message: "draft".into(), time: 0 };
         assert_eq!(Gone::Stash(stash).words(), "Dropped the stash \"draft\".");
+    }
+
+    #[test]
+    fn banner_names_the_deleted_tag() {
+        let tag = git::Tag {
+            name: "v1".into(),
+            oid: "1234567".into(),
+            object: "abcdef0".into(),
+            message: None,
+            signed: false,
+            time: 0,
+        };
+        assert_eq!(Gone::Tag(tag).words(), "Deleted the tag v1.");
     }
 }

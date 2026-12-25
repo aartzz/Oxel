@@ -23,6 +23,7 @@ pub mod labels;
 pub mod lists;
 pub mod models;
 pub mod packages;
+pub mod patches;
 pub mod profile;
 pub mod projects;
 pub mod properties;

@@ -98,6 +98,9 @@ impl LocalPage {
     fn fetched_quietly(&mut self, done: Option<git::Result<QuietFetch>>, cx: &mut Context<Self>) {
         // Failing is no news: there may be no network, and nobody asked. The page's watcher sees new commits.
         let Some(Ok(done)) = done else { return };
+        if !done.fetched.is_empty() {
+            self.refs.tags.forget_remote_tags();
+        }
         self.needs_password = done.needs_you.clone();
         if done.fetched.is_empty() && !done.needs_you.is_empty() {
             self.note_fetch(true, cx);
@@ -114,6 +117,7 @@ impl LocalPage {
     /// The user reached the server, so the wait starts anew.
     pub(super) fn reached_server(&mut self, op: &BusyOp, cx: &mut Context<Self>) {
         if matches!(op, BusyOp::Fetch | BusyOp::Pull) {
+            self.refs.tags.forget_remote_tags();
             self.needs_password.clear();
             self.note_fetch(false, cx);
         }

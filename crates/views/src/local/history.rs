@@ -12,7 +12,8 @@ use ui::{
 };
 
 use super::{
-    BusyOp, LocalPage, compare::CompareView, file::FileView, find::Find, signing::signature_tag, util::ago_unix,
+    BusyOp, LocalPage, apply_patch::ApplyPatchView, compare::CompareView, file::FileView, find::Find,
+    signing::signature_tag, util::ago_unix,
 };
 use crate::{
     bits::{hstack, row_height, strong, tag, vstack},
@@ -44,6 +45,8 @@ pub(crate) struct HistoryState {
     pub(super) file: Option<FileView>,
     pub(super) find: Option<Find>,
     pub(super) compare: Option<CompareView>,
+    pub(super) apply_patch: Option<ApplyPatchView>,
+    pub(super) notes: super::notes::NotesState,
     pub(super) seq: u64,
     detail_seq: u64,
 }
@@ -77,6 +80,8 @@ impl HistoryState {
             file: None,
             find: None,
             compare: None,
+            apply_patch: None,
+            notes: Default::default(),
             seq: 0,
             detail_seq: 0,
         }
@@ -179,11 +184,15 @@ impl LocalPage {
         let Some(repo) = self.repo.clone() else { return };
         if self.history.file.is_some() {
             self.history.compare = None;
+            self.history.apply_patch = None;
             self.reload_file(repo, cx);
             return;
         }
         if self.history.compare.is_some() {
             self.reload_compare(cx);
+            return;
+        }
+        if self.history.apply_patch.is_some() {
             return;
         }
         if let Some(find) = &mut self.history.find {
@@ -291,6 +300,7 @@ impl LocalPage {
 
     pub(super) fn show_commit(&mut self, oid: String, window: &mut Window, cx: &mut Context<Self>) {
         self.history.compare = None;
+        self.history.apply_patch = None;
         self.history.find = None;
         self.history.file = None;
         self.bisect.form = None;
@@ -312,6 +322,7 @@ impl LocalPage {
         self.history.detail_oid = None;
         self.history.detail_loading = false;
         self.history.detail_seq += 1;
+        self.history.notes.clear();
         self.history.patch_list.update(cx, |list, cx| list.set_files(vec![], cx));
     }
 
@@ -326,6 +337,7 @@ impl LocalPage {
         self.history.detail_loading = true;
         self.history.detail_seq += 1;
         let seq = self.history.detail_seq;
+        self.load_commit_notes(oid.clone(), cx);
 
         let work = cx.background_spawn(async move {
             let changes = repo.diff_commit(&oid)?;
@@ -409,6 +421,13 @@ impl LocalPage {
         let subject = commit.subject.clone();
         let busy = self.busy.is_some();
         let in_op = self.operation.is_some();
+        let can_fixup = super::fixup::can_add_to_commit(
+            super::fixup::has_staged(self.status.as_ref()),
+            in_op,
+            commit.parents.len(),
+        );
+
+        let commit_for_patch = commit.clone();
 
         Button::new(id)
             .xsmall()
@@ -419,6 +438,7 @@ impl LocalPage {
             .dropdown_menu(move |menu, _, _| {
                 let oid_copy = oid.clone();
                 let oid_br = oid.clone();
+                let oid_tag = oid.clone();
                 let oid_co = oid.clone();
                 let oid_cp = oid.clone();
                 let oid_rv = oid.clone();
@@ -426,11 +446,15 @@ impl LocalPage {
                 let oid_rm = oid.clone();
                 let oid_rh = oid.clone();
                 let oid_rb = oid.clone();
+                let oid_fx = oid.clone();
                 let oid_cmp = oid.clone();
                 let oid_good = oid[..oid.len().min(7)].to_owned();
                 let oid_bad = oid_good.clone();
                 let subj_rh = subject.clone();
+                let subj_tag = subject.clone();
+                let subj_fx = subject.clone();
                 let v_br = view.clone();
+                let v_tag = view.clone();
                 let v_co = view.clone();
                 let v_cp = view.clone();
                 let v_rv = view.clone();
@@ -438,6 +462,7 @@ impl LocalPage {
                 let v_rm = view.clone();
                 let v_rh = view.clone();
                 let v_rb = view.clone();
+                let v_fx = view.clone();
                 let v_cmp = view.clone();
                 let v_good = view.clone();
                 let v_bad = view.clone();
@@ -452,6 +477,7 @@ impl LocalPage {
                             this.open_compare_with(oid_cmp.clone(), window, cx);
                         });
                     }));
+                let menu = Self::commit_patch_items(menu, &view, &commit_for_patch);
                 let menu = if in_op {
                     menu
                 } else {
@@ -468,48 +494,69 @@ impl LocalPage {
                         },
                     ))
                 };
-                menu.item(menu_item("New branch here…", Octicon::GitBranch).on_click(move |_, window, cx| {
-                    let _ = v_br.update(cx, |this, cx| this.start_new_branch_at(oid_br.clone(), window, cx));
-                }))
-                .item(menu_item("Check out commit", Octicon::GitCommit).on_click(move |_, _, cx| {
-                    let oid = oid_co.clone();
-                    let _ = v_co.update(cx, |this, cx| {
-                        this.run_mutation(BusyOp::History, false, move |repo| repo.switch_detached(&oid), cx);
-                    });
-                }))
-                .separator()
-                .item(menu_item("Cherry-pick", Octicon::GitPullRequest).on_click(move |_, _, cx| {
-                    let oid = oid_cp.clone();
-                    let _ = v_cp.update(cx, |this, cx| {
-                        this.run_mutation(BusyOp::History, true, move |repo| repo.cherry_pick(&[oid.as_str()]), cx);
-                    });
-                }))
-                .item(menu_item("Revert", Octicon::History).on_click(move |_, _, cx| {
-                    let oid = oid_rv.clone();
-                    let _ = v_rv.update(cx, |this, cx| {
-                        this.run_mutation(BusyOp::History, true, move |repo| repo.revert(&oid), cx);
-                    });
-                }))
-                .separator()
-                .item(PopupMenuItem::new("Reset branch here (soft)").on_click(move |_, _, cx| {
-                    let oid = oid_rs.clone();
-                    let _ = v_rs.update(cx, |this, cx| {
-                        this.run_mutation(BusyOp::History, true, move |repo| repo.reset(&oid, ResetMode::Soft), cx);
-                    });
-                }))
-                .item(PopupMenuItem::new("Reset branch here (mixed)").on_click(move |_, _, cx| {
-                    let oid = oid_rm.clone();
-                    let _ = v_rm.update(cx, |this, cx| {
-                        this.run_mutation(BusyOp::History, true, move |repo| repo.reset(&oid, ResetMode::Mixed), cx);
-                    });
-                }))
-                .item(PopupMenuItem::new("Reset branch here (hard)…").on_click(move |_, window, cx| {
-                    let _ = v_rh.update(cx, |this, cx| {
-                        this.confirm_hard_reset(oid_rh.clone(), subj_rh.clone(), window, cx);
-                    });
-                }))
-                .separator()
-                .item(menu_item("Rebase commits after this…", Octicon::GitCompare).on_click(
+                let menu = menu
+                    .item(menu_item("New branch here…", Octicon::GitBranch).on_click(move |_, window, cx| {
+                        let _ = v_br.update(cx, |this, cx| this.start_new_branch_at(oid_br.clone(), window, cx));
+                    }))
+                    .item(menu_item("Tag this commit…", Octicon::Tag).on_click(move |_, window, cx| {
+                        let _ = v_tag
+                            .update(cx, |this, cx| this.open_tag_at(oid_tag.clone(), subj_tag.clone(), window, cx));
+                    }))
+                    .item(menu_item("Check out commit", Octicon::GitCommit).on_click(move |_, _, cx| {
+                        let oid = oid_co.clone();
+                        let _ = v_co.update(cx, |this, cx| {
+                            this.run_mutation(BusyOp::History, false, move |repo| repo.switch_detached(&oid), cx);
+                        });
+                    }))
+                    .separator()
+                    .item(menu_item("Cherry-pick", Octicon::GitPullRequest).on_click(move |_, _, cx| {
+                        let oid = oid_cp.clone();
+                        let _ = v_cp.update(cx, |this, cx| {
+                            this.run_mutation(BusyOp::History, true, move |repo| repo.cherry_pick(&[oid.as_str()]), cx);
+                        });
+                    }))
+                    .item(menu_item("Revert", Octicon::History).on_click(move |_, _, cx| {
+                        let oid = oid_rv.clone();
+                        let _ = v_rv.update(cx, |this, cx| {
+                            this.run_mutation(BusyOp::History, true, move |repo| repo.revert(&oid), cx);
+                        });
+                    }))
+                    .separator()
+                    .item(PopupMenuItem::new("Reset branch here (soft)").on_click(move |_, _, cx| {
+                        let oid = oid_rs.clone();
+                        let _ = v_rs.update(cx, |this, cx| {
+                            this.run_mutation(BusyOp::History, true, move |repo| repo.reset(&oid, ResetMode::Soft), cx);
+                        });
+                    }))
+                    .item(PopupMenuItem::new("Reset branch here (mixed)").on_click(move |_, _, cx| {
+                        let oid = oid_rm.clone();
+                        let _ = v_rm.update(cx, |this, cx| {
+                            this.run_mutation(
+                                BusyOp::History,
+                                true,
+                                move |repo| repo.reset(&oid, ResetMode::Mixed),
+                                cx,
+                            );
+                        });
+                    }))
+                    .item(PopupMenuItem::new("Reset branch here (hard)…").on_click(move |_, window, cx| {
+                        let _ = v_rh.update(cx, |this, cx| {
+                            this.confirm_hard_reset(oid_rh.clone(), subj_rh.clone(), window, cx);
+                        });
+                    }))
+                    .separator();
+                let menu = if can_fixup {
+                    menu.item(menu_item("Add staged changes to this commit…", Octicon::DiffAdded).on_click(
+                        move |_, window, cx| {
+                            let _ = v_fx.update(cx, |this, cx| {
+                                this.ask_add_to_commit(oid_fx.clone(), subj_fx.clone(), window, cx);
+                            });
+                        },
+                    ))
+                } else {
+                    menu
+                };
+                menu.item(menu_item("Rebase commits after this…", Octicon::GitCompare).on_click(
                     move |_, window, cx| {
                         let _ = v_rb.update(cx, |this, cx| this.open_interactive_rebase(oid_rb.clone(), window, cx));
                     },
@@ -523,6 +570,9 @@ impl LocalPage {
         }
         if let Some(compare_el) = self.render_compare(cx) {
             return compare_el;
+        }
+        if let Some(apply_el) = self.render_apply_patch(cx) {
+            return apply_el;
         }
         if !self.history.loaded_once && self.repo.is_some() {
             self.reload_history(cx);
@@ -719,6 +769,12 @@ impl LocalPage {
                                     this.open_compare(window, cx);
                                 },
                             )))
+                            .child(Button::new("hist-apply-patch").small().label("Apply a patch…").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.bisect.form = None;
+                                    this.open_apply_patch(window, cx);
+                                }),
+                            ))
                             .child(
                                 Button::new("hist-bisect")
                                     .small()
@@ -772,7 +828,8 @@ impl LocalPage {
                     )
                     .when(!body_text.is_empty(), |d| {
                         d.child(div().pt(px(4.)).text_size(px(12.)).text_color(color(p.fg_default)).child(body_text))
-                    });
+                    })
+                    .children(self.render_notes(&c.oid, cx));
 
                 let diff_area: AnyElement = if self.history.detail_loading {
                     vstack(8.).flex_1().items_center().justify_center().child(Spinner::new()).into_any_element()

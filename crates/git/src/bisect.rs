@@ -5,7 +5,6 @@ use crate::hooks::watch;
 use crate::run::validate_name;
 use crate::{GitError, Operation, Repo, Result, Stop};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -194,28 +193,13 @@ impl Repo {
         Ok(())
     }
 
-    /// A file on disk that git doesn't track, ignored ones too, and that some commit after `base` up to `bad` has.
+    /// A file on disk that git doesn't track, ignored ones too, and that some commit after `base` up to `bad` replaces.
     fn replaced_between(&self, base: &str, bad: &str) -> Result<Option<String>> {
-        let untracked = self.git_read(["ls-files", "-o", "-z"])?.stdout_string();
-        let untracked: HashSet<&str> = untracked.split('\0').filter(|p| !p.is_empty()).collect();
-        if untracked.is_empty() {
-            return Ok(None);
-        }
-        // Also what stands where a commit has a folder.
-        let hit = |path: &str| {
-            let above = path.match_indices('/').map(|(i, _)| &path[..i]);
-            above.chain([path]).find(|p| untracked.contains(p)).map(str::to_owned)
-        };
         let tree = self.git_read(["ls-tree", "-r", "-z", "--name-only", "--full-tree", bad])?.stdout_string();
-        if let Some(file) = tree.split('\0').find_map(hit) {
+        if let Some(file) = self.untracked_among(tree.split('\0'))?.into_iter().next() {
             return Ok(Some(file));
         }
-        let range = format!("{base}..{bad}");
-        // What a commit in between has and the last one doesn't was removed on the way.
-        let args = ["log", "--no-show-signature", "--format=", "--name-only", "-z", "-m", "--no-renames"];
-        let args = args.into_iter().chain(["--diff-filter=D", &range, "--"]);
-        let removed = self.git_read(args)?.stdout_string();
-        Ok(removed.split('\0').map(|p| p.trim_start_matches('\n')).find_map(hit))
+        Ok(self.in_the_way_of(&format!("{base}..{bad}"))?.into_iter().next())
     }
 
     /// Answers for the commit `seen`, and checks out the next one. Refuses if another one is checked out by now.

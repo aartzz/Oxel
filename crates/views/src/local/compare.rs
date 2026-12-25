@@ -6,7 +6,11 @@ use git::{Branch, Compared, GitError, Head, Stash, Tag};
 use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, Button, Checkbox, Input, InputEvent, InputState, Octicon, Scrollbar, Spinner, color, octicon};
 
-use super::{LocalPage, LocalTab, history::to_pull_files, util::describe_git_error};
+use super::{
+    LocalPage, LocalTab,
+    history::to_pull_files,
+    util::{describe_git_error, next_question},
+};
 use crate::{
     bits::{hstack, icon_button, vstack},
     patch::PatchList,
@@ -239,6 +243,7 @@ impl LocalPage {
     fn show_compare(&mut self, from: Side, to: Side, window: &mut Window, cx: &mut Context<Self>) {
         self.history.find = None;
         self.history.file = None;
+        self.history.apply_patch = None;
         self.clear_find_results(cx);
         let since_split = from.is_branch() && to.is_branch();
         let patch_list = cx.new(|_| PatchList::new(None));
@@ -280,7 +285,7 @@ impl LocalPage {
     fn run_compare(&mut self, clear: bool, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else { return };
         let Some(cmp) = &mut self.history.compare else { return };
-        cmp.seq += 1;
+        cmp.seq = next_question();
         let seq = cmp.seq;
         let from = cmp.from.target.clone();
         let to = cmp.to.target.clone();
@@ -674,7 +679,14 @@ mod tests {
     #[test]
     fn choices_filter_and_full_ref_names() {
         let branches = vec![branch("main", None, true), branch("feature", Some("origin"), false)];
-        let tags = vec![Tag { name: "v1.0".into(), oid: "2222".into(), message: None, time: 0 }];
+        let tags = vec![Tag {
+            name: "v1.0".into(),
+            oid: "2222".into(),
+            object: "2222".into(),
+            message: None,
+            signed: false,
+            time: 0,
+        }];
         let stashes = vec![Stash { index: 0, oid: "3333aaaa".into(), message: "WIP: draft".into(), time: 0 }];
 
         let all = filter_choices("", &branches, &tags, &stashes);

@@ -106,6 +106,7 @@ impl Repo {
             Some(Operation::Rebase { .. }) => {
                 self.rebase_step("--continue")?;
             }
+            Some(Operation::Patches { .. }) => self.am_step("--continue")?,
             Some(Operation::CherryPick) => {
                 self.git_write(["cherry-pick", "--continue"])?;
                 self.record_branch_move("cherry-pick", before);
@@ -129,6 +130,7 @@ impl Repo {
             Some(Operation::Rebase { .. }) => {
                 self.rebase_step("--skip")?;
             }
+            Some(Operation::Patches { .. }) => self.am_step("--skip")?,
             Some(Operation::CherryPick) => {
                 self.git_write(["cherry-pick", "--skip"])?;
             }
@@ -152,9 +154,13 @@ impl Repo {
         };
         let branch = read("head-name").and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned));
         let before = branch.zip(read("orig-head"));
+        let fixup = self.fixup_under_way();
         let result = self.git_write(["rebase", flag]);
         self.clean_rebase_files();
         result?;
+        if let Some(fixup) = fixup.filter(|_| matches!(self.operation(), Ok(None))) {
+            return self.fixup_done(fixup);
+        }
         self.record_branch_move("rebase", before);
         Ok(())
     }
@@ -187,9 +193,14 @@ impl Repo {
                 self.git_write(["merge", "--abort"])?;
             }
             Some(Operation::Rebase { .. }) => {
+                let fixup = self.fixup_under_way();
                 self.git_write(["rebase", "--abort"])?;
                 self.clean_rebase_files();
+                if let Some(fixup) = fixup {
+                    self.fixup_given_up(&fixup)?;
+                }
             }
+            Some(Operation::Patches { .. }) => self.am_abort()?,
             Some(Operation::CherryPick) => {
                 self.git_write(["cherry-pick", "--abort"])?;
             }
@@ -227,12 +238,39 @@ impl Repo {
     /// Executes an interactive rebase plan by writing the todo list to a file and passing `cp <file>`
     /// as `GIT_SEQUENCE_EDITOR`.
     pub fn run_rebase(&self, onto: &str, steps: &[RebaseStep]) -> Result<()> {
-        validate_name(onto, "onto revision")?;
+        let before = self.current_branch_oid();
+        self.rebase_with(Some(onto), steps, None)?;
+        self.record_branch_move(&format!("interactive rebase onto {onto}"), before);
+        Ok(())
+    }
+
+    /// Without `onto` it starts with the first commit of all. With `along`, these branches move with their commits, and
+    /// changes that aren't committed are put aside meanwhile.
+    pub(crate) fn rebase_with(
+        &self,
+        onto: Option<&str>,
+        steps: &[RebaseStep],
+        along: Option<&[(String, String)]>,
+    ) -> Result<()> {
+        if let Some(onto) = onto {
+            validate_name(onto, "onto revision")?;
+        }
         for step in steps {
             validate_name(&step.oid, "step oid")?;
         }
         if self.operation()?.is_some() {
             return Err(GitError::InvalidInput("Finish or abort what is under way first.".into()));
+        }
+        // The commits are checked out one after the other, and git replaces ignored files without a word.
+        let mut replaced = match onto {
+            Some(onto) => self.in_the_way("HEAD", onto)?,
+            None => Vec::new(),
+        };
+        replaced.extend(self.in_the_way_of(&onto.map_or("HEAD".into(), |onto| format!("{onto}..HEAD")))?);
+        if let Some(first) = replaced.first() {
+            return Err(GitError::InvalidInput(format!(
+                "{first} would be overwritten, and git doesn't know this file. Move it first."
+            )));
         }
 
         let oxel_dir = self.oxel_dir()?;
@@ -242,6 +280,10 @@ impl Repo {
 
         let mut todo = String::new();
         for (idx, step) in steps.iter().enumerate() {
+            // Behind what is melted into the commit.
+            if idx > 0 && !matches!(step.action, RebaseAction::Squash | RebaseAction::Fixup) {
+                todo.push_str(&move_along(&steps[..idx], along.unwrap_or_default()));
+            }
             match &step.action {
                 RebaseAction::Pick => {
                     todo.push_str(&format!("pick {}\n", step.oid));
@@ -264,18 +306,20 @@ impl Repo {
                 }
             }
         }
+        todo.push_str(&move_along(steps, along.unwrap_or_default()));
         fs::write(&todo_path, todo)?;
 
         let seq_editor = format!("cp {}", shell_single_quote(&todo_path.to_string_lossy()));
-        let before = self.current_branch_oid();
-        let res =
-            self.git_write_env(["rebase", "-i", onto], &[("GIT_SEQUENCE_EDITOR", OsString::from(seq_editor))], None);
+        let mut args = vec!["rebase", "-i"];
+        if along.is_some() {
+            args.extend(["--update-refs", "--autostash"]);
+        }
+        args.push(onto.unwrap_or("--root"));
+        let res = self.git_write_env(args, &[("GIT_SEQUENCE_EDITOR", OsString::from(seq_editor))], None);
 
         // After a conflict, git still needs the new messages.
         self.clean_rebase_files();
-        res?;
-        self.record_branch_move(&format!("interactive rebase onto {onto}"), before);
-        Ok(())
+        res.map(|_| ())
     }
 
     /// Returns unmerged files with their base (stage 1), ours (stage 2), and theirs (stage 3) blobs.
@@ -327,7 +371,7 @@ impl Repo {
             fs::create_dir_all(parent)?;
         }
         fs::write(&full, content)?;
-        self.stage(&[path])
+        self.git_settle(&["--literal-pathspecs", "add", "--", path])
     }
 
     /// Settles a conflicted file with one side as it is, which may mean deleting the file.
@@ -340,11 +384,10 @@ impl Repo {
             Side::Theirs => (conflict.theirs.is_some(), "--theirs"),
         };
         if exists {
-            self.git_write(["--literal-pathspecs", "checkout", flag, "--", path])?;
-            self.stage(&[path])
+            self.git_settle(&["--literal-pathspecs", "checkout", flag, "--", path])?;
+            self.git_settle(&["--literal-pathspecs", "add", "--", path])
         } else {
-            self.git_write(["--literal-pathspecs", "rm", "-q", "-f", "--", path])?;
-            Ok(())
+            self.git_settle(&["--literal-pathspecs", "rm", "-q", "-f", "--", path])
         }
     }
 
@@ -364,6 +407,14 @@ impl Repo {
         self.record_branch_move(&format!("reset {flag} {oid}"), before);
         Ok(())
     }
+}
+
+/// The lines that move branches to the commit that the last of these steps made.
+fn move_along(done: &[RebaseStep], along: &[(String, String)]) -> String {
+    let melted = |s: &&RebaseStep| matches!(s.action, RebaseAction::Squash | RebaseAction::Fixup);
+    let Some(last) = done.iter().rev().find(|s| !melted(s)) else { return String::new() };
+    let here = along.iter().filter(|(_, oid)| *oid == last.oid);
+    here.map(|(name, _)| format!("update-ref refs/heads/{name}\n")).collect()
 }
 
 fn shell_single_quote(s: &str) -> String {

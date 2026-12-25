@@ -12,7 +12,7 @@ use ui::{
 use super::{
     BusyOp, LocalPage, LocalTab,
     commit_form::{add_output, plain},
-    util::describe_git_error,
+    util::{describe_git_error, next_question},
 };
 use crate::bits::{hstack, vstack};
 
@@ -115,6 +115,7 @@ impl LocalPage {
         }
         self.set_tab(LocalTab::History, window, cx);
         self.history.compare = None;
+        self.history.apply_patch = None;
         self.history.find = None;
         self.history.file = None;
 
@@ -139,10 +140,14 @@ impl LocalPage {
         let subs = [&bad_input, &good_input]
             .into_iter()
             .map(|input| {
-                cx.subscribe(input, |this, _, event: &InputEvent, cx| match event {
+                cx.subscribe(input, |this, input, event: &InputEvent, cx| match event {
                     InputEvent::Change => {
                         if let Some(form) = &mut this.bisect.form {
                             form.hint_error = None;
+                            // What is typed counts more than an answer that is still to come.
+                            if input == form.good {
+                                form.before_seq = next_question();
+                            }
                         }
                         cx.notify();
                     }
@@ -167,7 +172,7 @@ impl LocalPage {
     fn fill_good_before(&mut self, days: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else { return };
         let Some(form) = &mut self.bisect.form else { return };
-        form.before_seq += 1;
+        form.before_seq = next_question();
         form.hint_error = None;
         let seq = form.before_seq;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);

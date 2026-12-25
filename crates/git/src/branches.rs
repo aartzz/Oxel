@@ -19,8 +19,12 @@ pub struct Branch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tag {
     pub name: String,
+    /// The commit that it leads to.
     pub oid: String,
+    /// What the name itself points to: an object with the message, or the commit.
+    pub object: String,
     pub message: Option<String>,
+    pub signed: bool,
     pub time: i64,
 }
 
@@ -179,7 +183,6 @@ impl Repo {
         Ok(())
     }
 
-    /// Lists tags using `gix`, including annotated tag messages when present.
     /// Tags that contain a commit, the newest version first.
     pub fn tags_with(&self, oid: &str) -> Result<Vec<String>> {
         validate_name(oid, "commit oid")?;
@@ -187,6 +190,7 @@ impl Repo {
         Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
     }
 
+    /// Lists tags using `gix`, including annotated tag messages when present.
     pub fn tags(&self) -> Result<Vec<Tag>> {
         let repo = self.open_gix()?;
         let platform = repo.references().map_err(|e| GitError::Gix(e.to_string()))?;
@@ -204,15 +208,20 @@ impl Repo {
                 if obj.kind == gix::object::Kind::Tag {
                     let tag = obj.into_tag();
                     let tag_ref = tag.decode().ok();
-                    let message =
-                        tag_ref.as_ref().map(|t| String::from_utf8_lossy(t.message.as_ref()).trim_end().to_owned());
+                    let text = tag_ref.as_ref().map(|t| String::from_utf8_lossy(t.message.as_ref()).into_owned());
+                    // Gix only takes PGP signatures off the message.
+                    let ssh = text.as_ref().and_then(|t| t.find("-----BEGIN SSH SIGNATURE-----"));
+                    let signed = ssh.is_some() || tag_ref.as_ref().is_some_and(|t| t.signature.is_some());
+                    let message = text.map(|t| t[..ssh.unwrap_or(t.len())].trim_end().to_owned());
                     let tagger_time = tag.tagger().ok().flatten().map(|sig| sig.seconds());
                     let oid = r.peel_to_id().ok().map(|id| id.detach()).unwrap_or(direct_oid);
                     let time = tagger_time.unwrap_or_else(|| commit_summary(&repo, oid).0);
-                    out.push(Tag { name, oid: oid.to_string(), message, time });
+                    let (oid, object) = (oid.to_string(), direct_oid.to_string());
+                    out.push(Tag { name, oid, object, message, signed, time });
                 } else {
                     let (time, _) = commit_summary(&repo, direct_oid);
-                    out.push(Tag { name, oid: direct_oid.to_string(), message: None, time });
+                    let oid = direct_oid.to_string();
+                    out.push(Tag { name, object: oid.clone(), oid, message: None, signed: false, time });
                 }
             }
         }

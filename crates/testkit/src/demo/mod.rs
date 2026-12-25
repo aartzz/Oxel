@@ -107,6 +107,24 @@ pub struct DemoState {
 }
 
 /// REST's and GraphQL's name for each reaction.
+/// Fits every clone, because it only adds a file.
+const SAMPLE_PATCH: &str = "From 0123456789012345678901234567890123456789 Mon Sep 17 00:00:00 2001
+From: Mina Solberg <mina@example.invalid>
+Date: Fri, 25 Dec 2026 10:00:00 +0000
+Subject: [PATCH] Say where the parts came from
+
+---
+diff --git a/SOURCES.txt b/SOURCES.txt
+new file mode 100644
+--- /dev/null
++++ b/SOURCES.txt
+@@ -0,0 +1 @@
++The nozzle is from the attic.
+-- 
+2.54.0
+
+";
+
 const REACTIONS: [(&str, &str); 8] = [
     ("+1", "THUMBS_UP"),
     ("-1", "THUMBS_DOWN"),
@@ -450,6 +468,11 @@ fn handle_request(
         }
         ("GET", ["repos", owner, name, "issues"]) => Some((200, list_issues(&st, &format!("{owner}/{name}"), query))),
         ("GET", ["repos", owner, name, "pulls"]) => Some((200, list_pulls(&st, &format!("{owner}/{name}"), query))),
+        // `DEMO_PATCH` names a file, to try any patch in a clone.
+        ("GET", ["repos", _, _, "pulls", _]) if rec.accept.as_deref().is_some_and(|a| a.contains("github.patch")) => {
+            let file = std::env::var_os("DEMO_PATCH").and_then(|file| std::fs::read_to_string(file).ok());
+            Some((200, serde_json::Value::String(file.unwrap_or_else(|| SAMPLE_PATCH.into()))))
+        }
         ("GET", ["repos", owner, name, "pulls", num]) => {
             let n: u64 = num.parse().ok()?;
             st.issues.get(&(format!("{owner}/{name}"), n)).and_then(|d| d.pr.clone()).map(|v| (200, v))

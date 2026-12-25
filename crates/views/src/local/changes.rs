@@ -983,7 +983,8 @@ impl LocalPage {
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.stage_shown(false, cx))),
                     )
-                }),
+                })
+                .child(self.changes_patch_menu(self.status.as_ref().is_some_and(|s| !s.files.is_empty()), cx)),
         );
         for entry in &grouped.unstaged {
             sections = sections.child(self.render_file_row(row_idx, entry, cx));
