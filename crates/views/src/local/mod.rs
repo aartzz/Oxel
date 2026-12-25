@@ -11,6 +11,8 @@ mod commit_form;
 mod conflicts;
 mod edit;
 mod extent;
+mod file;
+mod find;
 mod gone;
 mod here;
 mod history;
@@ -1445,6 +1447,8 @@ impl Render for LocalPage {
                 } else if this.history.new_branch_at.take().is_some() || this.rebase.take().is_some() {
                     this.focus.clone().focus(window, cx);
                     cx.notify();
+                } else if this.history.find.is_some() || this.history.file.is_some() {
+                    this.close_find(window, cx);
                 }
             }))
             .child(self.render_header(cx))

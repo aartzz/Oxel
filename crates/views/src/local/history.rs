@@ -11,7 +11,7 @@ use ui::{
     Octicon, PopupMenuItem, Scrollbar, Spinner, WindowExt, color, menu_item, octicon,
 };
 
-use super::{BusyOp, LocalPage, signing::signature_tag, util::ago_unix};
+use super::{BusyOp, LocalPage, file::FileView, find::Find, signing::signature_tag, util::ago_unix};
 use crate::{
     bits::{hstack, row_height, strong, tag, vstack},
     patch::PatchList,
@@ -39,7 +39,9 @@ pub(crate) struct HistoryState {
     pub(super) signatures: HashMap<String, git::Signature>,
     pub(super) checked: HashSet<String>,
     pub(super) checking: bool,
-    seq: u64,
+    pub(super) file: Option<FileView>,
+    pub(super) find: Option<Find>,
+    pub(super) seq: u64,
     detail_seq: u64,
 }
 
@@ -69,6 +71,8 @@ impl HistoryState {
             signatures: HashMap::new(),
             checked: HashSet::new(),
             checking: false,
+            file: None,
+            find: None,
             seq: 0,
             detail_seq: 0,
         }
@@ -167,13 +171,25 @@ fn graph_canvas(row: GraphRow, max_lanes: usize, p: &ui::Palette) -> AnyElement 
 
 impl LocalPage {
     pub(crate) fn reload_history(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else { return };
         self.history.seq += 1;
+        let Some(repo) = self.repo.clone() else { return };
+        if self.history.file.is_some() {
+            self.reload_file(repo, cx);
+            return;
+        }
+        if let Some(find) = &mut self.history.find {
+            find.reset();
+            let query = find.query(cx);
+            if !query.is_empty() {
+                self.start_find(repo, query, cx);
+                return;
+            }
+        }
         let seq = self.history.seq;
         self.history.loading = true;
         self.history.loaded_once = true;
         let q = self.history.filter.read(cx).value().trim().to_string();
-        let search = (!q.is_empty()).then_some(q);
+        let search = (self.history.find.is_none() && !q.is_empty()).then_some(q);
         let limit = self.history.commits.len().max(PAGE_SIZE);
         let chosen = self.history.selected.and_then(|i| self.history.commits.get(i)).map(|c| c.oid.clone());
 
@@ -194,6 +210,9 @@ impl LocalPage {
                     Ok((commits, graph)) => {
                         this.history.has_more = commits.len() >= limit;
                         let same = commits.iter().position(|c| Some(&c.oid) == chosen.as_ref());
+                        if same.is_none() {
+                            this.clear_history_detail(cx);
+                        }
                         this.history.selected = same.or((!commits.is_empty()).then_some(0));
                         this.history.commits = commits;
                         this.history.graph = graph;
@@ -211,7 +230,10 @@ impl LocalPage {
     }
 
     fn load_more_history(&mut self, cx: &mut Context<Self>) {
-        if self.history.loading || !self.history.has_more {
+        if self.history.loading
+            || !self.history.has_more
+            || self.history.find.as_ref().is_some_and(|f| !f.query(cx).is_empty())
+        {
             return;
         }
         let Some(repo) = self.repo.clone() else { return };
@@ -219,7 +241,7 @@ impl LocalPage {
         let skip = self.history.commits.len();
         self.history.loading = true;
         let q = self.history.filter.read(cx).value().trim().to_string();
-        let search = (!q.is_empty()).then_some(q);
+        let search = (self.history.find.is_none() && !q.is_empty()).then_some(q);
 
         let work = cx.background_spawn(async move {
             let opts = LogOptions { from: vec![], all: true, path: None, skip, limit: PAGE_SIZE, search };
@@ -258,7 +280,15 @@ impl LocalPage {
         cx.notify();
     }
 
-    fn load_commit_detail(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(super) fn clear_history_detail(&mut self, cx: &mut Context<Self>) {
+        self.history.selected = None;
+        self.history.detail_oid = None;
+        self.history.detail_loading = false;
+        self.history.detail_seq += 1;
+        self.history.patch_list.update(cx, |list, cx| list.set_files(vec![], cx));
+    }
+
+    pub(super) fn load_commit_detail(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(commit) = self.history.commits.get(ix) else { return };
         let oid = commit.oid.clone();
         if self.history.detail_oid.as_deref() == Some(oid.as_str()) {
@@ -285,7 +315,10 @@ impl LocalPage {
                     Ok(files) => {
                         this.history.patch_list.update(cx, |list, cx| list.set_files(files, cx));
                     }
-                    Err(err) => this.set_git_error(err, cx),
+                    Err(err) => {
+                        this.history.patch_list.update(cx, |list, cx| list.set_files(vec![], cx));
+                        this.set_git_error(err, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -471,14 +504,21 @@ impl LocalPage {
                 )))
         });
 
-        let list_body: AnyElement = if count == 0 {
+        let blame = self.history.file.as_ref().filter(|f| f.blame);
+        let list_body: AnyElement = if let Some(file) = blame {
+            file.render_blame(cx)
+        } else if count == 0 {
             vstack(8.)
                 .flex_1()
                 .items_center()
                 .justify_center()
                 .when(self.history.loading, |d| d.child(Spinner::new()))
                 .child(div().text_color(color(p.fg_muted)).child(if self.history.loading {
-                    "Loading commits…"
+                    if self.history.find.as_ref().is_some_and(Find::searching) {
+                        "Searching…"
+                    } else {
+                        "Loading commits…"
+                    }
                 } else {
                     "No commits found."
                 }))
@@ -497,8 +537,7 @@ impl LocalPage {
                             let Some(c) = this.history.commits.get(i) else {
                                 return Empty.into_any_element();
                             };
-                            let grow =
-                                this.history.graph.get(i).cloned().unwrap_or(GraphRow { lane: 0, lanes: vec![] });
+                            let grow = this.history.graph.get(i);
                             let active = this.history.selected == Some(i);
                             let short = &c.oid[..c.oid.len().min(7)];
                             let when = ago_unix(c.time);
@@ -531,7 +570,8 @@ impl LocalPage {
                                     this.load_commit_detail(i, cx);
                                     cx.notify();
                                 }))
-                                .child(graph_canvas(grow, max_lanes, p))
+                                .when(grow.is_none(), |d| d.pl(px(16.)))
+                                .children(grow.map(|row| graph_canvas(row.clone(), max_lanes, p)))
                                 .children(pills)
                                 .child(div().flex_1().min_w_0().truncate().child(c.subject.clone()))
                                 .children(
@@ -559,8 +599,9 @@ impl LocalPage {
                                 )
                                 .child(
                                     div()
-                                        .w(px(86.))
+                                        .w(px(104.))
                                         .flex_none()
+                                        .whitespace_nowrap()
                                         .text_right()
                                         .text_size(px(12.))
                                         .text_color(color(p.fg_muted))
@@ -595,12 +636,32 @@ impl LocalPage {
                     .bg(color(p.bg_default))
                     .border_b_1()
                     .border_color(color(p.border_muted))
-                    .child(div().flex_1().max_w(px(360.)).child(Input::new(&self.history.filter)))
-                    .when(self.history.loading, |d| d.child(Spinner::new())),
+                    .when_some(self.history.find.as_ref(), |d, find| d.child(find.render(cx)))
+                    .when_some(self.history.file.as_ref(), |d, file| d.child(file.render(cx)))
+                    .when(self.history.find.is_none() && self.history.file.is_none(), |d| {
+                        d.child(div().flex_1().max_w(px(360.)).child(Input::new(&self.history.filter)))
+                            .child(
+                                Button::new("hist-find")
+                                    .small()
+                                    .icon(Octicon::Search)
+                                    .label("Search")
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
+                            )
+                            .child(
+                                Button::new("hist-file")
+                                    .small()
+                                    .label("File…")
+                                    .on_click(cx.listener(|this, _, window, cx| this.ask_file(window, cx))),
+                            )
+                            .when(self.history.loading, |d| d.child(Spinner::new()))
+                    }),
             )
             .children(new_branch_bar)
             .child(list_body);
 
+        if blame.is_some() {
+            return vstack(0.).size_full().child(top_pane).into_any_element();
+        }
         let detail_pane: AnyElement = match self.history.selected.and_then(|i| self.history.commits.get(i)) {
             None => div().into_any_element(),
             Some(c) => {
