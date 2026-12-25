@@ -22,6 +22,7 @@ mod issue_links;
 mod issue_suggestions;
 mod labels;
 mod lists;
+pub mod long;
 mod many;
 mod packages;
 mod profile;
@@ -223,6 +224,9 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
         if let Some(answer) = changes::handle_paged(state, &base_url, rec) {
             return Some(answer);
         }
+        if let Some(answer) = handle_timeline(state, &base_url, rec) {
+            return Some(answer);
+        }
         handle_request(state, act, rec).map(|(status, val)| (status, Vec::new(), val))
     });
     gh.add_user_with_token(1, "mona-dev", "demo-1");
@@ -244,9 +248,51 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     wiki::install(gh, &mut state);
     changes::install(&mut state);
     rich_changes::install(&mut state);
+    long::install(&mut state);
     issue_links::install(&mut state);
     inbox::install(&mut state);
     let _ = content.set((Mutex::new(state), Mutex::new(activity::build_activity())));
+}
+
+/// Status, headers and body.
+type Paged = (u16, Vec<(String, String)>, Value);
+
+/// Pages an issue timeline with `per_page`, `page`, and a `Link` header when more pages remain.
+fn handle_timeline(state: &Mutex<DemoState>, base_url: &str, rec: &Recorded) -> Option<Paged> {
+    if rec.method != "GET" {
+        return None;
+    }
+    let (base, query) = rec.path.split_once('?').unwrap_or((&rec.path, ""));
+    let segs: Vec<&str> = base.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    if walled::refuse(rec, &segs, query).is_some() {
+        return None;
+    }
+    let ["repos", owner, name, "issues", num, "timeline"] = segs.as_slice() else { return None };
+    let n: u64 = num.parse().ok()?;
+    let st = state.lock().unwrap();
+    let _ = st.user_for(rec.authorization.as_deref())?;
+    let timeline = &st.issues.get(&(format!("{owner}/{name}"), n))?.timeline;
+
+    let param = |key: &str| {
+        query.split('&').find_map(|p| p.strip_prefix(key)?.strip_prefix('=')).and_then(|v| v.parse::<usize>().ok())
+    };
+    let per_page = param("per_page").unwrap_or(30).clamp(1, 100);
+    let page = param("page").unwrap_or(1).max(1);
+    let start = (page - 1).saturating_mul(per_page);
+    let end = start.saturating_add(per_page).min(timeline.len());
+    let slice = if start < timeline.len() { timeline[start..end].to_vec() } else { Vec::new() };
+
+    let mut headers = Vec::new();
+    if end < timeline.len() {
+        let next = page + 1;
+        let last = timeline.len().div_ceil(per_page);
+        let link = format!(
+            "<{base_url}/repos/{owner}/{name}/issues/{n}/timeline?per_page={per_page}&page={next}>; rel=\"next\", \
+             <{base_url}/repos/{owner}/{name}/issues/{n}/timeline?per_page={per_page}&page={last}>; rel=\"last\""
+        );
+        headers.push(("Link".into(), link));
+    }
+    Some((200, headers, Value::Array(slice)))
 }
 
 fn handle_request(
@@ -453,10 +499,6 @@ fn handle_request(
         }
         ("GET", ["repos", owner, name, "issues", num, "parent"]) => {
             get_parent_issue(&st, &format!("{owner}/{name}"), num.parse().ok()?)
-        }
-        ("GET", ["repos", owner, name, "issues", num, "timeline"]) => {
-            let n: u64 = num.parse().ok()?;
-            st.issues.get(&(format!("{owner}/{name}"), n)).map(|d| (200, Value::Array(d.timeline.clone())))
         }
         ("GET", ["repos", owner, name, "pulls", num, "comments"]) => {
             let n: u64 = num.parse().ok()?;

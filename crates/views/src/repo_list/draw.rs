@@ -19,6 +19,7 @@ use crate::{
     saved, saved_news,
     search::{FocusList, FocusSearch, Next, Open, OpenBackground, Previous, Refresh},
     terms,
+    thread::peek::{ClosePeek, PeekDown, PeekUp, TogglePeek},
     thread::role_name,
 };
 
@@ -1061,6 +1062,7 @@ impl Render for RepoList {
             }
             self.drafts = (found, Some(std::time::Instant::now()));
         }
+        self.look_ahead(cx);
         let p = cx.palette();
         let sidebar = !self.embedded && self.has_sidebar(window);
         let room = f32::from(window.viewport_size().width - gutter(window) * 2.) - if sidebar { SIDEBAR } else { 0. };
@@ -1092,9 +1094,33 @@ impl Render for RepoList {
             .child(self.body(window, cx));
         Many::keys(&self.many, div().id("repo-list"), self.selected, cx)
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .bg(color(p.bg_default))
+            .on_action(cx.listener(|this, _: &TogglePeek, window, cx| {
+                if !this.focus.is_focused(window) {
+                    return cx.propagate();
+                }
+                this.selected = this.selected.or((!this.items.is_empty()).then_some(0));
+                let at = this.selected.map(|at| (this.account, this.route_of(at, PullTab::Conversation)));
+                this.peek.toggle(at, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ClosePeek, _, cx| match this.peek.close() {
+                true => cx.notify(),
+                false => cx.propagate(),
+            }))
+            .on_action(cx.listener(|this, _: &PeekDown, _, cx| {
+                if !this.peek.scroll(true, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PeekUp, _, cx| {
+                if !this.peek.scroll(false, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Open, _, cx| {
@@ -1115,6 +1141,7 @@ impl Render for RepoList {
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.load(Some(0), cx)))
             .when(sidebar, |d| d.child(self.sidebar(cx)))
             .child(main)
+            .children(self.peek.view())
     }
 }
 

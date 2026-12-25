@@ -34,6 +34,10 @@ impl Live {
     pub(super) fn new() -> Self {
         Self { guard: None, all: Instant::now(), opened: time::now(), news: vec![], at: None }
     }
+
+    pub(super) fn is_news(&self, key: u64) -> bool {
+        self.news.contains(&key)
+    }
 }
 
 /// Posts of others in `now` that aren't in `old` and were written after `since`, and those of `news`

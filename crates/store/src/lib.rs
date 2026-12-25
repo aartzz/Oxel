@@ -197,6 +197,11 @@ impl Store {
 
     /// A list that GitHub split into pages, put back together. `None` until the first page is here.
     pub fn list<T: DeserializeOwned>(&self, account: u64, key: &str) -> Result<Option<Vec<T>>> {
+        Ok(self.list_so_far(account, key)?.map(|(all, _)| all))
+    }
+
+    /// As `list`, and whether all its pages are here.
+    pub fn list_so_far<T: DeserializeOwned>(&self, account: u64, key: &str) -> Result<Option<(Vec<T>, bool)>> {
         let Some(mut page) = self.page(account, key)? else { return Ok(None) };
         let mut all: Vec<T> = serde_json::from_str(&page.body)?;
         for n in 2.. {
@@ -204,11 +209,11 @@ impl Store {
                 break;
             }
             // Later pages may still be loading. Show what is here.
-            let Some(more) = self.page(account, &format!("{key}#{n}"))? else { break };
+            let Some(more) = self.page(account, &format!("{key}#{n}"))? else { return Ok(Some((all, false))) };
             all.extend(serde_json::from_str::<Vec<T>>(&more.body)?);
             page = more;
         }
-        Ok(Some(all))
+        Ok(Some((all, true)))
     }
 
     /// Drops answers that weren't refreshed for a long time. They can be fetched again.

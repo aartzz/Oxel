@@ -12,7 +12,9 @@ use ui::{
 };
 
 use crate::{
-    Page, Route, SettingsChanged, avatar,
+    Page, Route, SettingsChanged,
+    ahead::Ahead,
+    avatar,
     bits::{counter, grouped, heading, hstack, label_chip, page_column, row_height, vstack},
     export::Export,
     hub,
@@ -20,6 +22,7 @@ use crate::{
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     route::single_repo,
     saved, saved_news, terms,
+    thread::peek::{ClosePeek, PeekDown, PeekUp, Peeking, TogglePeek},
 };
 
 gpui_kit::actions!(search, [Next, Previous, Open, OpenBackground, FocusSearch, FocusList, Refresh]);
@@ -187,6 +190,8 @@ pub struct SearchView {
     keys: Vec<String>,
     pub(crate) many: Entity<Many>,
     selected: Option<usize>,
+    peek: Peeking,
+    ahead: Ahead,
     scroll: ListState,
     export: Entity<Export>,
     repo_picker: Option<Entity<Picker>>,
@@ -249,6 +254,8 @@ impl SearchView {
             exhausted: false,
             keys: Vec::new(),
             selected: None,
+            peek: Default::default(),
+            ahead: Default::default(),
             scroll: ListState::new(0, ListAlignment::Top, px(400.)),
             repo_picker: None,
             export: cx.new(|cx| Export::new(account, cx)),
@@ -426,6 +433,7 @@ impl SearchView {
         };
         self.selected = Some(next);
         self.preload(next, cx);
+        self.peek.follow(self.account, self.route_of(next), cx);
         self.scroll.scroll_to_reveal_item(next);
         cx.notify();
     }
@@ -438,6 +446,12 @@ impl SearchView {
             true => Route::pull(repo, number),
             false => Route::Issue { repo, number },
         })
+    }
+
+    fn look_ahead(&mut self, cx: &mut Context<Self>) {
+        let mut ahead = std::mem::take(&mut self.ahead);
+        ahead.look(self.account, &self.scroll, |at| self.route_of(at), cx);
+        self.ahead = ahead;
     }
 
     fn preload(&self, index: usize, cx: &mut Context<Self>) {
@@ -861,6 +875,7 @@ impl Page for SearchView {
 
 impl Render for SearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.look_ahead(cx);
         let p = cx.palette();
         let picker_overlay = self.repo_picker.as_ref().map(|picker| {
             let place = page_column(window).flex().justify_end().child(picker.clone());
@@ -874,6 +889,29 @@ impl Render for SearchView {
             .relative()
             .size_full()
             .bg(color(p.bg_default))
+            .on_action(cx.listener(|this, _: &TogglePeek, window, cx| {
+                if !this.focus.is_focused(window) {
+                    return cx.propagate();
+                }
+                this.selected = this.selected.or((!this.items.is_empty()).then_some(0));
+                let at = this.selected.map(|at| (this.account, this.route_of(at)));
+                this.peek.toggle(at, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ClosePeek, _, cx| match this.peek.close() {
+                true => cx.notify(),
+                false => cx.propagate(),
+            }))
+            .on_action(cx.listener(|this, _: &PeekDown, _, cx| {
+                if !this.peek.scroll(true, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PeekUp, _, cx| {
+                if !this.peek.scroll(false, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Open, _, cx| {
@@ -924,6 +962,7 @@ impl Render for SearchView {
                     ),
             )
             .children(picker_overlay)
+            .children(self.peek.view())
     }
 }
 

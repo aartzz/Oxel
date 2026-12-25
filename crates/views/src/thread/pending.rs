@@ -101,7 +101,7 @@ pub(super) fn load(
     subject: &Subject,
     model: &mut Model,
     me: &github::models::User,
-    mut blocks: impl FnMut(&mut Model, u64, Option<&str>, &str) -> std::sync::Arc<Vec<render::html::Block>>,
+    mut blocks: impl FnMut(&mut Model, u64, Option<&str>, &str) -> std::sync::Arc<super::model::Text>,
 ) {
     let names = reviews::names(store, &subject.repo, subject.number);
     let known: HashMap<&str, &str> = names.iter().map(|(key, id)| (id.as_str(), key.as_str())).collect();

@@ -4,7 +4,8 @@
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
-    sync::Arc,
+    ops::Deref,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use github::{
@@ -66,6 +67,8 @@ pub struct Model {
     pub fields: Option<IssueFields>,
     pub branches: Option<Vec<Branch>>,
     pub entries: Vec<Entry>,
+    /// The key of each entry.
+    pub keys: Vec<u64>,
     /// Comments on lines, in the order GitHub lists them.
     pub threads: Vec<LineThread>,
     pub checks: Vec<Check>,
@@ -99,7 +102,12 @@ pub struct Model {
     pub reacted: Vec<(String, Reactions)>,
     /// Comments that REST doesn't call hidden even if they are, by GraphQL id.
     pub maybe_hidden: Vec<String>,
-    parsed: HashMap<u64, (u64, Arc<Vec<Block>>)>,
+    /// Comments and threads that a change is about which GitHub hasn't confirmed, or refused.
+    pub busy: HashSet<Remark>,
+    pub busy_threads: HashSet<String>,
+    /// Every page of the timeline is here.
+    pub whole: bool,
+    parsed: HashMap<u64, (u64, Arc<Text>)>,
 }
 
 pub enum Entry {
@@ -132,7 +140,7 @@ pub struct Post {
     pub role: String,
     pub when: String,
     pub edited: bool,
-    pub blocks: Arc<Vec<Block>>,
+    pub blocks: Arc<Text>,
     /// The Markdown it was written in.
     pub source: String,
     pub reactions: Reactions,
@@ -142,8 +150,6 @@ pub struct Post {
     pub mine: Vec<&'static str>,
     /// What a suggestion in it would replace.
     pub lines: Option<Lines>,
-    /// Its boxes are the ones in `source`, so a click on one can change it there.
-    pub tickable: bool,
     pub url: String,
     /// The edit that brings it to GitHub, if it isn't there yet.
     pub waiting: Option<OutboxEntry>,
@@ -151,6 +157,50 @@ pub struct Post {
     pub hidden: Option<String>,
     /// Who pinned it to the issue.
     pub pinned: Option<String>,
+}
+
+/// A text that is taken apart when it is first looked at. Most of a long conversation never is.
+pub struct Text {
+    html: Mutex<Option<String>>,
+    blocks: OnceLock<Vec<Block>>,
+}
+
+impl Text {
+    fn later(html: &str) -> Self {
+        Self { html: Mutex::new(Some(html.into())), blocks: OnceLock::new() }
+    }
+
+    fn read(&self) {
+        let _ = &**self;
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_read(&self) -> bool {
+        self.blocks.get().is_some()
+    }
+}
+
+impl From<Vec<Block>> for Text {
+    fn from(blocks: Vec<Block>) -> Self {
+        Self { html: Mutex::default(), blocks: blocks.into() }
+    }
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        vec![].into()
+    }
+}
+
+impl Deref for Text {
+    type Target = Vec<Block>;
+
+    fn deref(&self) -> &Vec<Block> {
+        self.blocks.get_or_init(|| {
+            let html = self.html.lock().ok().and_then(|mut html| html.take());
+            parse(&html.unwrap_or_default())
+        })
+    }
 }
 
 /// Lines of the new version of a file.
@@ -309,12 +359,22 @@ impl Post {
     fn waiting(entry: &OutboxEntry, body: &str, me: &User) -> Self {
         Self {
             user: me.clone(),
-            blocks: Arc::new(plain(body)),
+            blocks: Arc::new(plain(body).into()),
             waiting: Some(entry.clone()),
             hidden: None,
             pinned: None,
             ..Self::own(1 << 60 | entry.id as u64, body.into())
         }
+    }
+
+    /// Whether its boxes are the ones in `source`, so that a click on one can change it there. A text
+    /// whose files are still on their way goes to GitHub in another way, so it has to wait.
+    pub fn tickable(&self) -> bool {
+        if matches!(self.on, None | Some(Remark::Review(_))) || self.waiting.is_some() {
+            return false;
+        }
+        let drawn = tasks::drawn(&self.blocks);
+        !drawn.is_empty() && attachments(&self.source).is_empty() && drawn == tasks::ticked(&self.source)
     }
 
     /// Something of the user's that nobody else sees yet.
@@ -332,7 +392,6 @@ impl Post {
             node: String::new(),
             mine: vec![],
             lines: None,
-            tickable: false,
             url: String::new(),
             waiting: None,
             hidden: None,
@@ -368,15 +427,15 @@ struct Loader<'a> {
 
 impl Loader<'_> {
     /// Parsing is skipped for text that is still the same as last time.
-    fn blocks(&mut self, key: u64, html: Option<&str>, source: &str) -> Arc<Vec<Block>> {
+    fn blocks(&mut self, key: u64, html: Option<&str>, source: &str) -> Arc<Text> {
         let mut hasher = DefaultHasher::new();
         (html, source).hash(&mut hasher);
         let hash = hasher.finish();
         let known = self.old.and_then(|m| m.parsed.get(&key)).filter(|(h, _)| *h == hash);
         let blocks = known.map(|(_, blocks)| blocks.clone()).unwrap_or_else(|| {
             Arc::new(match html {
-                Some(html) => parse(html),
-                None => plain(source),
+                Some(html) => Text::later(html),
+                None => plain(source).into(),
             })
         });
         self.model.parsed.insert(key, (hash, blocks.clone()));
@@ -430,7 +489,6 @@ impl Loader<'_> {
             node: self.model.issue.as_ref().map(|i| i.node_id.clone()).unwrap_or_default(),
             mine: vec![],
             lines: None,
-            tickable: false,
             url,
             waiting: None,
             hidden: None,
@@ -455,7 +513,6 @@ impl Loader<'_> {
             node: event.node_id.clone().unwrap_or_default(),
             mine: vec![],
             lines: None,
-            tickable: false,
             url: event.html_url.clone().unwrap_or_default(),
             waiting: None,
             hidden: event.minimized.as_ref().map(why_hidden),
@@ -488,7 +545,6 @@ impl Loader<'_> {
                 node: c.node_id,
                 mine: vec![],
                 lines,
-                tickable: false,
                 url: c.html_url,
                 waiting: None,
                 hidden: None,
@@ -536,7 +592,7 @@ impl Loader<'_> {
             match event.event.as_str() {
                 "commented" => {
                     let id = event.id.unwrap_or_default();
-                    let post = self.event_post(event, 1 << 61 | id, Some(Remark::Comment(id)));
+                    let post = self.event_post(event, 5 << 60 | id, Some(Remark::Comment(id)));
                     self.model.entries.push(Entry::Post(post.into()));
                 }
                 "committed" => {
@@ -665,17 +721,18 @@ impl Loader<'_> {
             Edit::Task { title } => model.converting.push(title),
             Edit::ChangeComment { on, body, .. } => {
                 for post in posts(model).filter(|p| p.on == Some(on)) {
-                    post.blocks = Arc::new(plain(&body));
+                    post.blocks = Arc::new(plain(&body).into());
                     post.source.clone_from(&body);
                 }
             }
             Edit::Tick(tick) => {
                 for post in posts(model).filter(|p| p.on == Some(tick.on)) {
-                    let blocks = Arc::make_mut(&mut post.blocks).as_mut_slice();
+                    let mut blocks = post.blocks.to_vec();
                     match tick.to {
-                        Some(to) => tasks::move_drawn(blocks, tick.index, to),
-                        None => tasks::toggle_drawn(blocks, tick.index),
+                        Some(to) => tasks::move_drawn(&mut blocks, tick.index, to),
+                        None => tasks::toggle_drawn(&mut blocks, tick.index),
                     }
+                    post.blocks = Arc::new(blocks.into());
                     post.source.clone_from(&tick.after);
                 }
             }
@@ -777,21 +834,47 @@ impl Loader<'_> {
 }
 
 impl Model {
+    /// What each entry is known by while others come and go around it.
+    fn find_keys(&self) -> Vec<u64> {
+        let mut seen: HashMap<u64, u32> = HashMap::new();
+        let keys = self.entries.iter().map(|entry| {
+            let mut hasher = DefaultHasher::new();
+            match entry {
+                Entry::Post(post) => return post.key,
+                // A bit that no post has: its first comment has a key of its own.
+                Entry::Thread(t) => return 1 << 62 | self.threads[*t].root,
+                Entry::Commit { sha, .. } => sha.hash(&mut hasher),
+                Entry::Note(note) => {
+                    (&note.event, &note.when, note.review, note.user.as_ref().map(|u| u.id)).hash(&mut hasher);
+                }
+            }
+            // Someone who assigns three people does so three times in the same second.
+            let twins = seen.entry(hasher.finish()).or_default();
+            twins.hash(&mut hasher);
+            *twins += 1;
+            hasher.finish() | 1 << 63
+        });
+        keys.collect()
+    }
+
+    /// Reads the texts that will show, so that the page doesn't have to while it is drawn.
+    pub(super) fn read_ahead(&self, mut hidden: super::gap::Hidden) {
+        hidden.follow(&self.keys, self.whole);
+        for (entry, _) in self.entries.iter().zip(&self.keys).filter(|(_, key)| !hidden.has(**key)) {
+            match entry {
+                Entry::Post(post) => post.blocks.read(),
+                Entry::Thread(t) => self.threads[*t].posts.iter().for_each(|post| post.blocks.read()),
+                _ => {}
+            }
+        }
+    }
+
     pub fn post(&self, on: Remark) -> Option<&Post> {
         let entries = self.entries.iter().filter_map(|e| match e {
             Entry::Post(post) => Some(&**post),
             _ => None,
         });
         entries.chain(self.threads.iter().flat_map(|t| &t.posts)).find(|p| p.on == Some(on))
-    }
-}
-
-/// A text whose files are still on their way goes to GitHub in another way, so it has to wait.
-fn find_tickable(model: &mut Model) {
-    for post in posts(model).filter(|p| !matches!(p.on, None | Some(Remark::Review(_))) && p.waiting.is_none()) {
-        let drawn = tasks::drawn(&post.blocks);
-        post.tickable =
-            !drawn.is_empty() && attachments(&post.source).is_empty() && drawn == tasks::ticked(&post.source);
     }
 }
 
@@ -804,6 +887,24 @@ fn posts(model: &mut Model) -> impl Iterator<Item = &mut Post> {
 }
 
 impl Loader<'_> {
+    fn note_busy(&mut self, edit: &Edit) {
+        let model = &mut self.model;
+        match edit {
+            Edit::ChangeComment { on, .. }
+            | Edit::Hide { on, .. }
+            | Edit::DeleteComment { on }
+            | Edit::React { on, .. } => drop(model.busy.insert(*on)),
+            Edit::Tick(tick) => drop(model.busy.insert(tick.on)),
+            Edit::PinComment { comment, .. } => drop(model.busy.insert(Remark::Comment(*comment))),
+            Edit::Suggest(suggestion) => drop(model.busy.insert(Remark::ReviewComment(suggestion.comment))),
+            Edit::SuggestAll { items, .. } => {
+                model.busy.extend(items.iter().map(|item| Remark::ReviewComment(item.comment)));
+            }
+            Edit::Resolve { thread, .. } => drop(model.busy_threads.insert(thread.clone())),
+            _ => {}
+        }
+    }
+
     fn hidden_code_comments(&mut self, store: &Store, subject: &Subject) {
         let Subject { account, repo, number, .. } = subject;
         let saved: Option<HashMap<String, Vec<Option<Minimized>>>> =
@@ -1081,8 +1182,10 @@ impl Model {
         if let Some(post) = loader.description() {
             loader.model.entries.push(Entry::Post(post.into()));
         }
-        let events = store.list(account, &wants::timeline(repo, number).key()).ok().flatten();
-        loader.timeline(events.unwrap_or_default(), subject);
+        let (events, whole) =
+            store.list_so_far(account, &wants::timeline(repo, number).key()).ok().flatten().unwrap_or_default();
+        loader.model.whole = whole;
+        loader.timeline(events, subject);
         loader.name_original(subject);
         loader.model.reacted = posts(&mut loader.model)
             .filter(|p| !p.node.is_empty() && p.reactions.total_count > 0)
@@ -1104,6 +1207,7 @@ impl Model {
         for entry in store.outbox(Some(account)).unwrap_or_default() {
             match serde_json::from_str(&entry.action) {
                 Ok(Action::Edit { repo: r, number: n, edit }) if (&r, n) == (repo, number) => {
+                    loader.note_busy(&edit);
                     loader.waiting(entry, edit, me);
                 }
                 Ok(Action::Run { repo: r, change: RunChange::RerequestCheck { sha, .. } })
@@ -1114,7 +1218,7 @@ impl Model {
                 _ => {}
             }
         }
-        find_tickable(&mut loader.model);
+        loader.model.keys = loader.model.find_keys();
         loader.model
     }
 
@@ -1313,7 +1417,7 @@ mod tests {
 
     fn model(html: &str, source: &str) -> Model {
         let mut post = Post::waiting(&entry(OutboxState::Waiting), source, &User::default());
-        (post.on, post.waiting, post.blocks) = (Some(Remark::Comment(5)), None, Arc::new(parse(html)));
+        (post.on, post.waiting, post.blocks) = (Some(Remark::Comment(5)), None, Arc::new(parse(html).into()));
         Model { entries: vec![Entry::Post(post.into())], ..Default::default() }
     }
 
@@ -1330,13 +1434,44 @@ mod tests {
             ("- [ ] a\n- [x] ![cat](oxel://0123456789abcdef/cat.png)", true),
         ] {
             let mut model = model(HTML, source);
-            find_tickable(&mut model);
-            let tickable = posts(&mut model).next().unwrap().tickable;
+            let tickable = posts(&mut model).next().unwrap().tickable();
             assert_eq!(tickable, expected && attachments(source).is_empty(), "{source}");
         }
         let mut none = model("<p>Text</p>", "Text");
-        find_tickable(&mut none);
-        assert!(!posts(&mut none).next().unwrap().tickable);
+        assert!(!posts(&mut none).next().unwrap().tickable());
+    }
+
+    #[test]
+    fn every_entry_has_a_key_of_its_own_that_a_reload_keeps() {
+        let events = || -> Vec<TimelineEvent> {
+            let assigned = |who: &str| {
+                serde_json::json!({
+                    "event": "assigned", "created_at": "2026-12-20T00:00:00Z",
+                    "actor": {"id": 1, "login": "mona", "avatar_url": ""},
+                    "assignee": {"id": 2, "login": who, "avatar_url": ""},
+                })
+            };
+            let comment = serde_json::json!({"event": "commented", "id": 7, "body": "Hi"});
+            let review = serde_json::json!({"event": "reviewed", "id": 9, "state": "commented"});
+            let events = [assigned("a"), assigned("b"), assigned("c"), comment, review];
+            serde_json::from_value(events.into()).unwrap()
+        };
+        let keys = || {
+            let mut loader = Loader { old: None, model: Model::default() };
+            // Its first comment has the number of the comment in the conversation.
+            let on_code =
+                serde_json::json!([{"id": 7, "pull_request_review_id": 9, "body": "On code", "path": "a.rs"}]);
+            loader.threads(serde_json::from_value(on_code).unwrap());
+            loader.timeline(events(), &Subject { account: 1, repo: "o/r".into(), number: 7, is_pull: true });
+            let mut posts: Vec<u64> = posts(&mut loader.model).map(|post| post.key).collect();
+            posts.dedup();
+            assert_eq!(posts.len(), 2);
+            loader.model.find_keys()
+        };
+        let first = keys();
+        assert_eq!(first.len(), 6);
+        assert_eq!(first.iter().collect::<HashSet<_>>().len(), 6);
+        assert_eq!(first, keys());
     }
 
     #[test]
@@ -1373,12 +1508,11 @@ mod tests {
         for (state, expected) in [(OutboxState::Waiting, [true, true]), (OutboxState::Failed, [false, true])] {
             let mut loader = Loader { old: None, model: model(HTML, SOURCE) };
             loader.waiting(entry(state), Edit::Tick(tick.clone()), &User::default());
-            find_tickable(&mut loader.model);
             assert_eq!(loader.model.refused.len(), usize::from(state == OutboxState::Failed));
             let post = posts(&mut loader.model).next().unwrap();
             assert_eq!(tasks::drawn(&post.blocks), expected);
             assert_eq!(tasks::ticked(&post.source), expected);
-            assert!(post.tickable);
+            assert!(post.tickable());
         }
     }
 }

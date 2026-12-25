@@ -222,6 +222,8 @@ Shared by all pages:
 |---|---|
 | `review_queue.rs` | Next review, shared Home search and review rounds per account. Strip in `thread/top.rs` |
 | `hub.rs` | Store, engine, settings and clones for every page. Opening pages, avatars |
+| `ahead.rs` | Fetches the first ten threads of a list that was still for a second |
+| `thread/peek.rs` | The space bar's look at a thread beside a list, `Peeking` in the three lists. Tests of both: `peek_checks.rs` |
 | `page.rs`, `route.rs`, `nav.rs` | What a page offers, places and addresses, the row of tabs |
 | `bits.rs` | `hstack`, `page_column`, `list_box`, `heading`, `label_chip`, `leads_to`, `icon_button` and more |
 | `pace.rs` | When a page looks for news |
@@ -248,7 +250,8 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
 
 - **`thread/`**: `mod.rs` holds the page, `model.rs` what it shows, `draw.rs` how. `top.rs` is the head, `side.rs` the sidebar,
   `merge.rs` the merge box, `checks.rs` and `commits.rs` their tabs, `drafts.rs` unsent text, `pending.rs` the review being
-  written, `verdict.rs` finished reviews, `live.rs` news while the page is open.
+  written, `verdict.rs` finished reviews, `live.rs` news while the page is open, `gap.rs` the hidden middle of a long conversation.
+  A `Text` in `model.rs` is only parsed when something looks at it.
 - **`thread/files/`**: `load.rs` reads the changes off the main thread, `draw.rs` draws them, `tree.rs` and `filter.rs` choose files,
   `pick.rs` and `review.rs` write comments, `rich.rs` shows pictures and tables, `span.rs` picks commits, `news.rs` handles a push while
   someone reads. The files ending in `checks.rs` are tests in a window, except `thread/checks.rs`.
