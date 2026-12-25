@@ -2,6 +2,7 @@
 
 mod away;
 mod background;
+mod changelists;
 mod changes;
 mod clean;
 mod clones;
@@ -185,6 +186,11 @@ pub struct LocalPage {
     pub(crate) undo_banner: Option<UndoEntry>,
     pub(crate) last_seen_undo: Option<UndoEntry>,
     form: commit_form::Form,
+    changelists: changelists::Changelists,
+    /// The changelist that the form commits. `None` is what is staged.
+    target: Option<String>,
+    /// The banner after a commit offers it.
+    next_list: Option<String>,
     /// Opens when the running push has worked.
     after_push: Option<Route>,
     pub(crate) changes: changes::ChangesState,
@@ -241,6 +247,9 @@ impl LocalPage {
             last_seen_undo: None,
             changes,
             form: commit_form::Form::new(&path, window, cx),
+            changelists: changelists::load(&path, cx),
+            target: None,
+            next_list: None,
             after_push: None,
             history,
             rebase: None,
@@ -348,6 +357,9 @@ impl LocalPage {
                         this.status = Some(snap.status);
                         this.form.pending = Some(snap.info);
                         this.operation = snap.operation;
+                        if !this.lists_enabled() {
+                            this.target = None;
+                        }
                         this.remotes = snap.remotes;
                         this.branches = snap.branches;
                         this.merged_branches = snap.merged_branches;
@@ -1181,6 +1193,7 @@ impl LocalPage {
         let pushed = head.is_some_and(|h| h.upstream.is_some() && h.ahead == 0);
         let next = committed && here && !self.remotes.is_empty();
         let pull = self.new_pull(&entry.branch).filter(|_| next);
+        let next_list = self.next_list.clone().filter(|_| entry.what == "commit" && self.lists_enabled());
         Some(
             hstack(8.)
                 .px(px(16.))
@@ -1190,6 +1203,12 @@ impl LocalPage {
                 .border_color(color(p.border_accent_muted))
                 .child(octicon(Octicon::History, p.fg_accent))
                 .child(div().flex_1().child(format!("Completed {} on {}.", short_ids(&entry.what), entry.branch)))
+                .children(next_list.map(|name| {
+                    let label = format!("Next: {}", changelists::short(&name));
+                    Button::new("local-next-list").small().label(label).disabled(busy).on_click(
+                        cx.listener(move |this, _, window, cx| this.set_target(Some(name.clone()), window, cx)),
+                    )
+                }))
                 .when(next && !pushed, |d| {
                     d.child(
                         Button::new("local-push-commit")

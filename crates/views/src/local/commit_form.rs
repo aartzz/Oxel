@@ -1,6 +1,6 @@
 //! The commit message, branch drafts and checks before committing.
 
-use super::{BusyOp, LocalPage, LocalTab};
+use super::{BusyOp, LocalPage, LocalTab, changes::GroupedFiles};
 use crate::{
     bits::{hstack, vstack},
     hub,
@@ -122,6 +122,15 @@ struct Picker {
 fn sign_key(path: &Path) -> String {
     format!("commit-sign-off:{}", path.display())
 }
+
+/// A changelist isn't tied to a branch, so neither is its message.
+fn draft_key(path: &Path, branch: &str, list: Option<&str>) -> String {
+    match list {
+        Some(list) => format!("commit-draft:{}\n\n{list}", path.display()),
+        None => format!("commit-draft:{}\n{branch}", path.display()),
+    }
+}
+
 fn save_draft(message: &str, template: &str, amend: bool) -> bool {
     !amend && written(message, template)
 }
@@ -242,21 +251,45 @@ fn warning(who: Option<&CommitAs>, counts: impl IntoIterator<Item = Counts>) -> 
 
 impl LocalPage {
     pub(super) fn sync_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let f = &mut self.form;
-        let Some(info) = f.pending.take() else { return };
         let branch = self.status.as_ref().and_then(|s| s.head.branch.as_deref()).unwrap_or("HEAD");
-        let key = format!("commit-draft:{}\n{branch}", self.path.display());
+        let key = draft_key(&self.path, branch, self.target.as_deref());
+        let f = &mut self.form;
+        let info = f.pending.take();
+        if info.is_none() && f.key.as_ref().is_none_or(|k| *k == key) {
+            return;
+        }
         let switched = f.key.as_ref() != Some(&key);
         let replace = !f.amend
-            && info.template.text != f.info.template.text
+            && info.as_ref().is_some_and(|info| info.template.text != f.info.template.text)
             && !written(&f.input.read(cx).value(), &f.info.template.text);
         if switched || replace {
             f.flush(cx);
         }
-        f.info = info;
+        if let Some(info) = info {
+            f.info = info;
+        }
         if switched || replace {
             f.key = Some(key);
             f.restore(window, cx);
+        }
+    }
+
+    /// The draft of a changelist goes with its new name, or away with the list.
+    pub(super) fn move_list_draft(&mut self, old: &str, new: Option<&str>, cx: &mut Context<Self>) {
+        let old = draft_key(&self.path, "", Some(old));
+        let new = new.map(|new| draft_key(&self.path, "", Some(new)));
+        let f = &mut self.form;
+        let open = f.key.as_ref() == Some(&old);
+        if open {
+            f.flush(cx);
+        }
+        let store = &hub(cx).read(cx).store;
+        if let (Some(new), Ok(Some(draft))) = (&new, store.setting::<Draft>(&old)) {
+            let _ = store.set_setting(new, &draft);
+        }
+        let _ = store.forget_setting(&old);
+        if open && new.is_some() {
+            f.key = new;
         }
     }
 
@@ -319,21 +352,29 @@ impl LocalPage {
                 }
             }
         }
+        let group = self.grouped_files().commit_paths(self.target.as_deref(), self.form.amend);
+        let f = &mut self.form;
+        f.flush(cx);
+        let group = match group {
+            Ok(group) => group,
+            Err(e) => {
+                self.set_plain_error(e.into(), cx);
+                return;
+            }
+        };
         let request = Request {
+            group,
+            list: self.target.clone(),
             message: git::with_trailers(message.trim(), &trailers),
             amend: f.amend,
             push,
             without_hooks,
             key: f.key.clone(),
         };
-        f.flush(cx);
-        if self.grouped_files().staged.is_empty() && !request.amend {
-            self.set_plain_error("Stage at least one file before committing.".into(), cx);
-            return;
-        }
         self.busy = Some(BusyOp::Commit);
         self.error = None;
         self.form.stopped = None;
+        self.next_list = None;
         cx.notify();
         self.check_commit(request, None, window, cx);
     }
@@ -352,11 +393,18 @@ impl LocalPage {
         let settings = &hub(cx).read(cx).settings.git.checks;
         let checks = Check::ALL.into_iter().filter(|&c| check_info(c, settings).2).collect::<Vec<_>>();
         let branch = self.status.as_ref().and_then(|s| s.head.branch.clone());
+        let group = request.group.clone();
         // Checked again after "Commit anyway": the same file may hold something else by now.
         let work = cx.background_spawn(async move {
             match repo.status() {
                 Ok(s) if s.head.branch != branch => None,
-                Ok(_) => Some(repo.check_staged(&checks).map_err(|e| e.to_string())),
+                Ok(_) => Some(
+                    match &group {
+                        Some(group) => repo.check_group(&strs(group), &checks),
+                        None => repo.check_staged(&checks),
+                    }
+                    .map_err(|e| e.to_string()),
+                ),
                 Err(e) => Some(Err(e.to_string())),
             }
         });
@@ -473,7 +521,7 @@ impl LocalPage {
     }
 
     fn finish_commit(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        let Request { message, amend, push: also_push, without_hooks, key } = request;
+        let Request { message, amend, push: also_push, without_hooks, key, group, list } = request;
         let Some(repo) = self.repo.clone() else {
             self.busy = None;
             return;
@@ -484,10 +532,17 @@ impl LocalPage {
         let (tx, rx) = async_channel::unbounded::<String>();
         let work = cx.background_spawn(async move {
             let opts = CommitOptions { message, amend, sign: None, all: false };
-            let done = repo.commit_watched(&opts, without_hooks, &stop, &mut |text| {
+            let mut hear = |text: &str| {
                 let _ = tx.try_send(text.to_owned());
-            })?;
-            Ok::<_, git::GitError>((done, repo.undo_log().ok().and_then(|v| v.into_iter().last())))
+            };
+            let done = match &group {
+                Some(group) => repo.commit_group(&opts, &strs(group), without_hooks, &stop, &mut hear)?,
+                None => repo.commit_watched(&opts, without_hooks, &stop, &mut hear)?,
+            };
+            let left = list.filter(|_| matches!(done, Committed::Done(_))).and_then(|list| {
+                Some((list, repo.status().ok()?.files.into_iter().map(|f| f.path).collect::<Vec<_>>()))
+            });
+            Ok::<_, git::GitError>((done, left, repo.undo_log().ok().and_then(|v| v.into_iter().last())))
         });
         cx.spawn(async move |this, cx| {
             while let Ok(mut text) = rx.recv().await {
@@ -514,11 +569,11 @@ impl LocalPage {
                 this.busy = None;
                 this.form.running = None;
                 match res {
-                    Ok((Committed::Stopped { put_back }, _)) => {
+                    Ok((Committed::Stopped { put_back }, ..)) => {
                         this.form.stopped = Some(stopped_text(&put_back));
                         this.refresh(cx);
                     }
-                    Ok((Committed::Done(_), new_undo)) => {
+                    Ok((Committed::Done(_), left, new_undo)) => {
                         // What is written for the next commit stays after an amend.
                         if let Some(key) = key.as_ref().filter(|_| !amend) {
                             let _ = hub(cx).read(cx).store.forget_setting(key);
@@ -526,6 +581,9 @@ impl LocalPage {
                         if this.form.key == key {
                             this.form.save = None;
                             this.form.restore(window, cx);
+                        }
+                        if let Some((list, changed)) = left {
+                            this.committed_list(&list, &changed, cx);
                         }
                         if new_undo.is_some() && new_undo != prev_undo {
                             this.undo_banner = new_undo.clone();
@@ -729,13 +787,16 @@ impl LocalPage {
         )
     }
 
-    pub(super) fn render_commit_form(&self, staged: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_commit_form(&self, grouped: &GroupedFiles, cx: &mut Context<Self>) -> AnyElement {
         let f = &self.form;
         let p = cx.palette();
         let busy = self.busy.is_some();
         let msg = f.input.read(cx).value();
         let subj_len = msg.lines().next().unwrap_or_default().chars().count();
-        let can_commit = !busy && f.info.who.is_some() && written(&msg, &f.info.template.text) && (f.amend || staged);
+        let can_commit = !busy
+            && f.info.who.is_some()
+            && written(&msg, &f.info.template.text)
+            && grouped.commit_paths(self.target.as_deref(), f.amend).is_ok();
         let issue =
             self.status.as_ref().and_then(|s| s.head.branch.as_deref()).and_then(|branch| missing_issue(branch, &msg));
         let view = cx.weak_entity();
@@ -792,6 +853,7 @@ impl LocalPage {
             .px(px(12.))
             .py(px(10.))
             .text_size(px(12.))
+            .children(self.render_target(grouped, cx))
             .child(hstack(6.).justify_between().child(muted("Commit message (⌘↩)".into())).when(subj_len > 0, |d| {
                 d.child(
                     div()
@@ -841,6 +903,7 @@ impl LocalPage {
             );
         }
         let at_once = hub(cx).read(cx).settings.git.push_after_commit;
+        let listed = self.target.is_some();
         // Outside of the part that scrolls, so that it can always be reached.
         let buttons = vstack(8.)
             .flex_none()
@@ -872,6 +935,8 @@ impl LocalPage {
                             .small()
                             .primary()
                             .label(match (f.amend, at_once) {
+                                (false, false) if listed => "Commit list",
+                                (false, true) if listed => "Commit list & push",
                                 (false, false) => "Commit",
                                 (false, true) => "Commit & push",
                                 (true, false) => "Amend",
@@ -887,6 +952,7 @@ impl LocalPage {
                         Button::new("commit-push-btn")
                             .small()
                             .label(match (f.amend, at_once) {
+                                (false, false) if listed => "Commit list & push",
                                 (false, false) => "Commit & push",
                                 (false, true) => "Only commit",
                                 (true, false) => "Amend & push",
@@ -929,6 +995,14 @@ struct Request {
     push: bool,
     without_hooks: bool,
     key: Option<String>,
+    /// Only these files, instead of everything that is staged.
+    group: Option<Vec<String>>,
+    /// The changelist they are from.
+    list: Option<String>,
+}
+
+pub(super) fn strs(paths: &[String]) -> Vec<&str> {
+    paths.iter().map(String::as_str).collect()
 }
 
 fn check_info(check: Check, s: &settings::Checks) -> (&'static str, &'static str, bool) {
