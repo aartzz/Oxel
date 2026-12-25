@@ -274,6 +274,8 @@ In `views` and `app` the main thread draws. Git, parsing of long files and highl
 `gix`. Everything that writes runs the user's `git` without a shell (`run.rs`), so hooks, signing and credentials work as
 in the terminal. Before something is thrown away, `undo.rs` takes a snapshot. Its list is in `.git/oxel/undo.json`, and the
 commits are under `refs/oxel/snapshots/`.
+Undoing a commit or an amend only moves the branch, so its changes are staged again. It is offered on the branch that it was
+made on. Undoing anything else moves the files too, after a snapshot, and refuses when a file that git doesn't track is in the way.
 
 Wikis have no API. `crates/git/src/wiki.rs` and `crates/sync/src/wiki/` keep a clone of the wiki without files and
 work on git's objects.

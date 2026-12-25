@@ -1223,9 +1223,17 @@ impl LocalPage {
         let entry = self.undo_banner.as_ref()?;
         let p = cx.palette();
         let busy = self.busy.is_some();
-        let committed = matches!(entry.what.as_str(), "commit" | "amend");
+        let committed = entry.keeps_changes();
         let head = self.status.as_ref().map(|s| &s.head);
         let here = head.is_some_and(|h| h.branch.as_ref() == Some(&entry.branch));
+        if committed && !here {
+            return None;
+        }
+        let said = match entry.what.as_str() {
+            "commit" => format!("Committed on {}. Undo keeps your changes staged.", entry.branch),
+            "amend" => format!("Amended on {}. Undo keeps your changes staged.", entry.branch),
+            what => format!("Completed {} on {}.", short_ids(what), entry.branch),
+        };
         let pushed = head.is_some_and(|h| h.upstream.is_some() && h.ahead == 0);
         let next = committed && here && !self.remotes.is_empty();
         let pull = self.new_pull(&entry.branch).filter(|_| next);
@@ -1238,7 +1246,7 @@ impl LocalPage {
                 .border_b_1()
                 .border_color(color(p.border_accent_muted))
                 .child(octicon(Octicon::History, p.fg_accent))
-                .child(div().flex_1().child(format!("Completed {} on {}.", short_ids(&entry.what), entry.branch)))
+                .child(div().flex_1().min_w_0().child(said))
                 .children(next_list.map(|name| {
                     let label = format!("Next: {}", changelists::short(&name));
                     Button::new("local-next-list").small().label(label).disabled(busy).on_click(

@@ -87,10 +87,9 @@ impl CommitOptions {
 impl Repo {
     /// Creates a commit and records the branch move in the undo log. Returns the new commit OID.
     pub fn commit(&self, opts: &CommitOptions) -> Result<String> {
-        let before = self.current_branch_oid();
+        let before = self.branch_to_commit_on();
         self.git_write(opts.args())?;
-        let what = if opts.amend { "amend" } else { "commit" };
-        self.record_branch_move(what, before);
+        self.record_commit(opts.amend, before);
 
         let head = self.head()?;
         head.oid.ok_or_else(|| GitError::Gix("HEAD has no commit after commit".into()))
