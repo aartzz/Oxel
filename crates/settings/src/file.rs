@@ -69,35 +69,129 @@ impl SettingsFile {
     }
 
     pub fn add_rule(&self, rule: &Rule) -> Result<(), SettingsError> {
-        self.change_doc(|doc| {
-            match doc.entry("rules").or_insert(Item::ArrayOfTables(ArrayOfTables::new())) {
-                Item::ArrayOfTables(rules) => rules.push(rule_table(rule)),
-                Item::Value(Value::Array(rules)) => rules.push(rule_table(rule).into_inline_table()),
-                _ => return Err(SettingsError::NotATable("rules".into())),
+        self.change(|text, doc| {
+            let table = rule_table(rule);
+            let nl = newline(text);
+            if let Some(array) = doc.get("rules").and_then(Item::as_array) {
+                let at = array
+                    .iter()
+                    .last()
+                    .and_then(Value::span)
+                    .map(|s| s.end)
+                    .or_else(|| array.span().map(|s| s.start + 1))
+                    .ok_or(SettingsError::RuleChanged)?;
+                if !array.is_empty() && inline_tail(text, at).end > at {
+                    let comma = if text[at..].trim_start().starts_with(',') { "" } else { "," };
+                    let out = append_line(text, at, &table.into_inline_table().to_string());
+                    return Ok(replace(&out, at..at, comma));
+                }
+                let sep = if array.is_empty() { "" } else { ", " };
+                return Ok(replace(text, at..at, &format!("{sep}{}", table.into_inline_table())));
             }
-            Ok(())
+            if doc.get("rules").is_some_and(|v| !v.is_array_of_tables()) {
+                return Err(SettingsError::NotATable("rules".into()));
+            }
+            let mut rules = ArrayOfTables::new();
+            rules.push(table);
+            let mut new = DocumentMut::new();
+            new.insert("rules", Item::ArrayOfTables(rules));
+            let mut sep = if text.is_empty() || text.ends_with(nl) { String::new() } else { nl.to_owned() };
+            if text.lines().last().is_some_and(|s| s.trim_start().starts_with('#')) {
+                sep.push_str(nl)
+            }
+            Ok(format!("{text}{sep}{}", new.to_string().replace('\n', nl)))
         })
     }
 
-    /// Switches the rule at `index` on or off, counted as in the file. `None` removes it.
-    pub fn change_rule(&self, index: usize, enabled: Option<bool>) -> Result<(), SettingsError> {
-        self.change_doc(|doc| {
-            match (doc.get_mut("rules"), enabled) {
-                (Some(Item::ArrayOfTables(rules)), None) if index < rules.len() => rules.remove(index),
-                (Some(Item::Value(Value::Array(rules))), None) if index < rules.len() => _ = rules.remove(index),
-                (Some(Item::ArrayOfTables(rules)), Some(on)) => {
-                    if let Some(rule) = rules.get_mut(index) {
-                        rule.insert("enabled", Item::Value(on.into()));
-                    }
-                }
-                (Some(Item::Value(Value::Array(rules))), Some(on)) => {
-                    if let Some(rule) = rules.get_mut(index).and_then(Value::as_inline_table_mut) {
-                        rule.insert("enabled", on.into());
-                    }
-                }
-                _ => {}
+    pub fn set_rule_enabled(&self, index: usize, expected: &Rule, on: bool) -> Result<(), SettingsError> {
+        self.replace_rule(index, expected, &Rule { enabled: on, ..expected.clone() })
+    }
+
+    /// Writes only what differs, so comments and unknown keys stay.
+    pub fn replace_rule(&self, index: usize, expected: &Rule, new: &Rule) -> Result<(), SettingsError> {
+        self.change(|text, doc| {
+            let (raw, _) = locate(text, &doc, index, expected)?;
+            let (old, mut next) = (rule_table(expected), rule_table(new));
+            if expected.enabled != new.enabled {
+                next.insert("enabled", Item::Value(new.enabled.into()));
             }
-            Ok(())
+            let mut doc = doc.into_mut();
+            let rule = doc["rules"].get_mut(raw).and_then(Item::as_table_like_mut).ok_or(SettingsError::RuleChanged)?;
+            write_changed(rule, &old, &next, &["name", "enabled", "then"]);
+            if expected.when != new.when {
+                let (Some(old), Some(next)) = (old["when"].as_table(), next["when"].as_table()) else {
+                    return Err(SettingsError::RuleChanged);
+                };
+                if rule.get("when").and_then(Item::as_table_like).is_none() {
+                    rule.insert("when", Item::Value(InlineTable::new().into()));
+                }
+                if let Some(when) = rule.get_mut("when").and_then(Item::as_table_like_mut) {
+                    write_changed(
+                        when,
+                        old,
+                        next,
+                        &["repo", "reason", "author", "kind", "state", "label", "checks", "title"],
+                    );
+                }
+            }
+            // Writing the document again ends every line with a plain `\n`.
+            Ok(doc.to_string().replace("\r\n", "\n").replace('\n', newline(text)))
+        })
+    }
+
+    pub fn remove_rule(&self, index: usize, expected: &Rule) -> Result<(), SettingsError> {
+        self.change(|text, doc| {
+            let (raw, _) = locate(text, &doc, index, expected)?;
+            let rules = &doc["rules"];
+            let mut span = rule_span(text, &rules[raw])?;
+            if !rules.is_array() {
+                return Ok(remove_line(text, span));
+            }
+            let after = &text[span.end..];
+            if text[line_start(text, span.start)..span.start].trim().is_empty()
+                && matches!(
+                    text[span.end..line_end(text, span.end)].split('#').next().unwrap_or_default().trim(),
+                    "" | ","
+                )
+            {
+                return Ok(remove_line(text, span));
+            }
+            if after.trim_start().starts_with(',') {
+                span.end += after.len() - after.trim_start().len() + 1;
+                if text[span.end..].starts_with(' ') {
+                    span.end += 1
+                }
+            } else if raw > 0 {
+                let comma = text[..span.start].rfind(',').ok_or(SettingsError::RuleChanged)?;
+                if text[comma + 1..span.start].trim().is_empty() {
+                    span.start = comma
+                }
+            }
+            Ok(replace(text, span, ""))
+        })
+    }
+
+    pub fn move_rule(&self, index: usize, expected: &Rule, before: Option<usize>) -> Result<(), SettingsError> {
+        self.change(|text, doc| {
+            let (_, slots) = locate(text, &doc, index, expected)?;
+            let to = before.unwrap_or(slots.len());
+            if to > slots.len() {
+                return Err(SettingsError::RuleChanged);
+            }
+            let tails: Vec<_> = slots
+                .iter()
+                .map(|s| if doc["rules"].is_array() { inline_tail(text, s.end) } else { s.end..s.end })
+                .collect();
+            let mut values: Vec<_> =
+                slots.iter().zip(&tails).map(|(s, t)| (&text[s.clone()], &text[t.clone()])).collect();
+            let moved = values.remove(index);
+            values.insert(if to > index { to - 1 } else { to }, moved);
+            let mut out = text.to_owned();
+            for ((span, tail), (value, comment)) in slots.into_iter().zip(tails).zip(values).rev() {
+                out.replace_range(tail, comment);
+                out.replace_range(span, value)
+            }
+            Ok(out)
         })
     }
 
@@ -169,6 +263,108 @@ fn parse(text: &str) -> Result<ImDocument<&str>, SettingsError> {
         message: e.message().into(),
     })
 }
+fn write_changed(into: &mut dyn TableLike, old: &Table, new: &Table, keys: &[&str]) {
+    let text = |t: &Table, key: &str| t.get(key).map(|v| v.to_string());
+    for &key in keys.iter().filter(|key| text(old, key) != text(new, key)) {
+        let Some(mut value) = new.get(key).and_then(Item::as_value).cloned() else {
+            into.remove(key);
+            continue;
+        };
+        value.decor_mut().clear();
+        match into.get_mut(key).and_then(Item::as_value_mut) {
+            Some(there) => rewrite(there, value),
+            None => {
+                into.insert(key, Item::Value(value));
+            }
+        }
+    }
+}
+
+/// Puts a value in the place of another and leaves the spaces and comments around it, also inside lists.
+fn rewrite(there: &mut Value, mut value: Value) {
+    match (&mut *there, &value) {
+        (Value::Array(old), Value::Array(new)) if old.len() == new.len() => {
+            old.iter_mut().zip(new.iter()).filter(|(a, b)| a.as_str() != b.as_str()).for_each(|(a, b)| {
+                let mut b = b.clone();
+                b.decor_mut().clear();
+                rewrite(a, b);
+            });
+        }
+        // One pattern can stand without a list.
+        (Value::String(_), Value::Array(new)) if new.len() == 1 => {
+            if let Some(mut one) = new.get(0).cloned() {
+                one.decor_mut().clear();
+                rewrite(there, one);
+            }
+        }
+        (Value::InlineTable(old), Value::InlineTable(new))
+            if old.len() == new.len() && new.iter().all(|(key, _)| old.contains_key(key)) =>
+        {
+            for (key, new) in new.iter() {
+                if let Some(old) = old.get_mut(key) {
+                    let mut new = new.clone();
+                    new.decor_mut().clear();
+                    rewrite(old, new);
+                }
+            }
+        }
+        _ => {
+            *value.decor_mut() = there.decor().clone();
+            *there = value;
+        }
+    }
+}
+
+// Count only entries the settings reader can show. Invalid entries keep their slots.
+fn locate(
+    text: &str,
+    doc: &ImDocument<&str>,
+    index: usize,
+    expected: &Rule,
+) -> Result<(usize, Vec<Span>), SettingsError> {
+    let mut ctx = crate::Ctx { text, problems: Vec::new() };
+    let rules = doc.get("rules").ok_or(SettingsError::RuleChanged)?;
+    let mut slots = Vec::new();
+    let mut found = None;
+    for (raw, item) in (0usize..).map_while(|i| rules.get(i).map(|item| (i, item))) {
+        let Some(rule) = item.as_table_like().and_then(|t| ctx.rule(t, item.span(), raw)) else { continue };
+        if slots.len() == index && &rule == expected {
+            found = Some(raw)
+        }
+        slots.push(rule_span(text, item)?);
+    }
+    Ok((found.ok_or(SettingsError::RuleChanged)?, slots))
+}
+
+// Move end comments with their values, but keep the array commas in place.
+fn inline_tail(text: &str, at: usize) -> Span {
+    let end = text[..line_end(text, at)].trim_end_matches('\r').len();
+    let rest = &text[at..end];
+    let start = if rest.trim_start().starts_with(',') { at + rest.find(',').unwrap_or_default() + 1 } else { at };
+    if text[start..end].trim_start().starts_with('#') { start..end } else { at..at }
+}
+
+fn rule_span(text: &str, item: &Item) -> Result<Span, SettingsError> {
+    let mut span = item.span().ok_or(SettingsError::RuleChanged)?;
+    if item.is_inline_table() {
+        if text[line_start(text, span.start)..span.start].trim().is_empty() {
+            let start = block(text, span.clone()).start;
+            if start < line_start(text, span.start) {
+                span.start = start
+            }
+        }
+        return Ok(span);
+    }
+    if let Some(table) = item.as_table() {
+        for (_, child) in table.iter().filter(|(_, v)| explicit(v)) {
+            if let Some(s) = child.span() {
+                span.end = span.end.max(s.end)
+            }
+        }
+    }
+    Ok(block(text, span))
+}
+
 fn rule_table(rule: &Rule) -> Table {
     let w = &rule.when;
     let mut when = Table::new();
@@ -188,6 +384,7 @@ fn rule_table(rule: &Rule) -> Table {
         when.insert("title", Item::Value(title.as_str().into()));
     }
     let then: Value = match rule.then {
+        Then::Group(ref group) => InlineTable::from_iter([("group", Value::from(group.as_str()))]).into(),
         Then::Archive => "archive".into(),
         Then::Highlight => "highlight".into(),
         Then::Alert => "alert".into(),
@@ -198,7 +395,12 @@ fn rule_table(rule: &Rule) -> Table {
         }
     };
     let mut table = Table::new();
-    table.insert("name", Item::Value(rule.name.as_str().into()));
+    if !rule.name.is_empty() {
+        table.insert("name", Item::Value(rule.name.as_str().into()));
+    }
+    if !rule.enabled {
+        table.insert("enabled", Item::Value(false.into()));
+    }
     table.insert("then", Item::Value(then));
     table.insert("when", Item::Table(when));
     table

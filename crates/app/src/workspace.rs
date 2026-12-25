@@ -21,13 +21,13 @@ use views::{
     ActionsPage, ActivityPage, AdvisoryDatabasePage, AdvisoryFormPage, AdvisoryPage, AgentsPage, AlertPage, AnyPage,
     AppSettings, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, CloneGone,
     ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage,
-    DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm,
-    GistPage, GistsPage, HomePage, How, ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage,
-    Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage,
-    Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage,
-    RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage,
-    SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage,
-    TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
+    DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, FocusStep, ForksPage,
+    GistForm, GistPage, GistsPage, HomePage, How, ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage,
+    LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage,
+    NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage,
+    ReleasesPage, RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage,
+    SeekPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage,
+    TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -419,6 +419,13 @@ impl Workspace {
         cx.notify();
     }
 
+    fn focus_step(&self, step: FocusStep, cx: &mut Context<Self>) {
+        let place = &self.tabs[self.active].place;
+        if !hub(cx).clone().update(cx, |hub, cx| hub.focus_step(place, step, cx)) {
+            cx.propagate();
+        }
+    }
+
     fn next_review(&self, cx: &mut Context<Self>) {
         let place = &self.tabs[self.active].place;
         hub(cx).clone().update(cx, |hub, cx| {
@@ -744,6 +751,10 @@ impl Workspace {
             }
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
             Route::Drafts => wrap(cx.new(DraftsPage::new), cx),
+            Route::InboxRules => wrap(cx.new(views::RulesPage::new), cx),
+            Route::InboxRule { index, from } => {
+                wrap(cx.new(|cx| views::RuleForm::new(*index, from.clone(), window, cx)), cx)
+            }
             Route::Codespaces => wrap(cx.new(|cx| views::CodespacesPage::new(place.account, cx)), cx),
             Route::Gists { login, tab } => {
                 wrap(cx.new(|cx| GistsPage::new(place.account, login.clone(), *tab, window, cx)), cx)
@@ -840,6 +851,8 @@ impl Workspace {
         for tab in &mut self.tabs {
             if let Some(route) = tab.page.as_ref().and_then(|p| p.route(cx)).filter(|r| *r != tab.place.route) {
                 let old = std::mem::replace(&mut tab.place.route, route);
+                let before = Place { account: tab.place.account, route: old.clone() };
+                hub(cx).clone().update(cx, |hub, _| hub.focus_moved(&before, &tab.place));
                 // A branch name with slashes is worked out later, at the same address. The sections of
                 // the settings have no addresses of their own.
                 if old.url() != tab.place.route.url() || matches!(old, Route::Settings(_)) {
@@ -1031,6 +1044,7 @@ impl Workspace {
                 self.show(self.active, window, cx);
             }
             How::Replace => {
+                hub(cx).clone().update(cx, |hub, _| hub.focus_moved(&here.place, &place));
                 here.place = place;
                 (here.page, here._observe) = (None, None);
                 here.mark = mark;
@@ -1132,7 +1146,16 @@ impl Workspace {
 
 /// Pages that aren't places on github.com. They keep to their own tab.
 fn has_own_tab(route: &Route) -> bool {
-    matches!(route, Route::Inbox | Route::Settings(_) | Route::Clones | Route::Local { .. } | Route::Drafts)
+    matches!(
+        route,
+        Route::Inbox
+            | Route::Settings(_)
+            | Route::Clones
+            | Route::Local { .. }
+            | Route::Drafts
+            | Route::InboxRules
+            | Route::InboxRule { .. }
+    )
 }
 
 /// Which tab a number key stands for.
@@ -1143,6 +1166,14 @@ fn numbered(key: usize, tabs: usize) -> Option<usize> {
 /// A click stays in the tab, unless one of the two pages has a tab of its own. An empty tab
 /// becomes whatever is opened from it. `pinned` is where the first tab starts, if that's the one.
 fn how_to_get(how: How, pinned: Option<&Route>, from: &Route, to: &Route) -> How {
+    if how == How::Here
+        && matches!(
+            (from, to),
+            (Route::InboxRules, Route::InboxRule { .. }) | (Route::InboxRule { .. }, Route::InboxRules)
+        )
+    {
+        return How::Replace;
+    }
     let keeps = has_own_tab(from) || pinned.is_some_and(|first| !first::stays(first, to));
     let apart = has_own_tab(to) && *from != Route::Home;
     match how {
@@ -1204,6 +1235,7 @@ impl Render for Workspace {
                     .border_color(color(p.border_default))
                     .child(self.header(window, cx))
                     .children(page_nav(&self.tabs[self.active].place, cx))
+                    .children(views::focus_bar(&self.tabs[self.active].place, cx))
             });
         div()
             .size_full()
@@ -1234,6 +1266,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PublishFolder, _, cx| {
                 views::repos::setup::choose_folder(this.tabs[this.active].place.account, None, cx);
             }))
+            .on_action(cx.listener(|this, _: &views::FocusDone, _, cx| this.focus_step(FocusStep::Done, cx)))
+            .on_action(cx.listener(|this, _: &views::FocusSnooze, _, cx| this.focus_step(FocusStep::Snooze, cx)))
+            .on_action(cx.listener(|this, _: &views::FocusNext, _, cx| this.focus_step(FocusStep::Next, cx)))
             .on_action(cx.listener(|this, _: &NextReview, _, cx| this.next_review(cx)))
             .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.go(Route::Inbox, false, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))

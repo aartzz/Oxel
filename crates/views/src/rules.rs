@@ -13,6 +13,7 @@ pub struct Effect {
     pub muted: bool,
     pub highlighted: bool,
     pub alerts: bool,
+    pub group: Option<String>,
 }
 
 /// GitHub's names as rules write them: `CheckSuite` is `check_suite`.
@@ -25,6 +26,30 @@ pub fn snake(name: &str) -> String {
         out.extend(c.to_lowercase());
     }
     out
+}
+
+/// GitHub's reasons and its words for them. What waits for the user comes first.
+pub const REASONS: [(&str, &str); 15] = [
+    ("review_requested", "review requested"),
+    ("approval_requested", "approval requested"),
+    ("assign", "assigned"),
+    ("mention", "mention"),
+    ("team_mention", "team mentioned"),
+    ("security_alert", "security alert"),
+    ("author", "author"),
+    ("comment", "comment"),
+    ("state_change", "state change"),
+    ("manual", "manual"),
+    ("invitation", "invitation"),
+    ("member_feature_requested", "feature requested"),
+    ("security_advisory_credit", "advisory credit"),
+    ("ci_activity", "ci activity"),
+    ("subscribed", "subscribed"),
+];
+
+/// GitHub's own words for why a thread is in the inbox.
+pub fn reason(reason: &str) -> &str {
+    REASONS.iter().find(|(key, _)| *key == reason).map_or(reason, |(_, words)| words)
 }
 
 pub fn matches(rule: &Rule, t: &Thread) -> bool {
@@ -48,6 +73,7 @@ pub fn action(then: &Then) -> String {
         Then::Highlight => "Highlight".into(),
         Then::Alert => "Alert me".into(),
         Then::Mute => "Mute".into(),
+        Then::Group(name) => format!(r#"Put in the group "{name}""#),
         Then::Snooze { hours: 24 } => "Snooze for a day".into(),
         Then::Snooze { hours } => format!("Snooze for {hours} hours"),
     }
@@ -84,6 +110,9 @@ pub fn effect(rules: &[Rule], t: &Thread, now: i64) -> Effect {
                     effect.skipped_by = effect.skipped_by.or_else(name);
                 }
             }
+            Then::Group(ref group) => {
+                effect.group.get_or_insert_with(|| group.clone());
+            }
             Then::Mute => effect.muted = true,
             Then::Highlight => effect.highlighted = true,
             Then::Alert => effect.alerts = true,
@@ -93,6 +122,8 @@ pub fn effect(rules: &[Rule], t: &Thread, now: i64) -> Effect {
     if t.saved {
         effect.skipped_by = None;
     }
+    // What the user muted by hand stays muted, saved or not.
+    effect.muted |= t.muted;
     effect
 }
 
@@ -140,6 +171,13 @@ mod tests {
     }
 
     #[test]
+    fn first_matching_group_wins() {
+        let rules = ["Releases", "Other"].map(|s| rule(Then::Group(s.into()), When::default()));
+        assert_eq!(effect(&rules, &thread(), 0).group.as_deref(), Some("Releases"));
+        assert_eq!(action(&rules[0].then), r#"Put in the group "Releases""#);
+    }
+
+    #[test]
     fn rules_combine_and_snooze_ends() {
         let start = time::parse("2026-01-01T00:00:00Z").unwrap();
         let bots = When { author: vec!["dependabot*".into()], ..Default::default() };
@@ -165,6 +203,7 @@ mod tests {
         let other = Thread { reason: "subscribed".into(), ..thread() };
         assert_eq!(alert(&[], &on, &other, 0), None);
         assert_eq!(alert(&[rule(Then::Alert, all)], &on, &other, 0), Some("Matches your rule"));
+        assert_eq!(alert(&[], &on, &Thread { muted: true, saved: true, ..thread() }, 0), None);
         let ci = |title: &str| Thread { reason: "ci_activity".into(), title: title.into(), ..thread() };
         assert_eq!(alert(&[], &on, &ci("CI run failed for main"), 0), Some("Checks failed"));
         assert_eq!(alert(&[], &on, &ci("CI run succeeded for main"), 0), None);

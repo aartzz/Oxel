@@ -355,6 +355,11 @@ pub enum Route {
         id: String,
     },
     Drafts,
+    InboxRules,
+    InboxRule {
+        index: Option<usize>,
+        from: String,
+    },
     Clones,
     Local {
         path: PathBuf,
@@ -1155,6 +1160,7 @@ impl Route {
             Self::NewGist => format!("{GIST}/"),
             Self::EditGist { owner, id } => format!("{GIST}/{owner}/{id}/edit"),
             Self::Drafts => at.into(),
+            Self::InboxRules | Self::InboxRule { .. } => at.into(),
             Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
             Self::Settings(_) => format!("{at}/settings"),
         }
@@ -1764,6 +1770,7 @@ impl Route {
             Self::Spaces | Self::NewSpace | Self::Space { .. } => Octicon::Stack,
             Self::Gists { .. } | Self::Gist { .. } | Self::NewGist | Self::EditGist { .. } => Octicon::CodeSquare,
             Self::Drafts => Octicon::Pencil,
+            Self::InboxRules | Self::InboxRule { .. } => Octicon::Filter,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings(_) => Octicon::Gear,
@@ -1909,6 +1916,9 @@ impl Route {
             Self::NewGist => "New gist".into(),
             Self::EditGist { .. } => "Edit gist".into(),
             Self::Drafts => "Drafts".into(),
+            Self::InboxRules => "Inbox rules".into(),
+            Self::InboxRule { index: None, .. } => "New rule".into(),
+            Self::InboxRule { index: Some(_), .. } => "Edit rule".into(),
             Self::Clones => "Local repositories".into(),
             Self::Local { path } => path
                 .file_name()
@@ -1953,6 +1963,17 @@ mod tests {
             Route::from_url("https://github.com/orgs/o/packages").unwrap().url(),
             "https://github.com/o?tab=packages"
         );
+    }
+
+    #[test]
+    fn rule_pages_are_local() {
+        for route in [
+            Route::InboxRules,
+            Route::InboxRule { index: None, from: "reason:mention".into() },
+            Route::InboxRule { index: Some(2), from: String::new() },
+        ] {
+            assert_eq!(route.url(), "https://github.com");
+        }
     }
 
     #[test]

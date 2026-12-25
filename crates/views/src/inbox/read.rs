@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::*;
+use settings::GroupBy;
 use store::{OutboxEntry, OutboxState, Store};
 use sync::Action;
 use ui::{Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, WindowExt};
@@ -16,7 +17,10 @@ pub(super) enum Scope {
     Everything,
     Repo(String),
     /// What the list shows below a heading, or in all. GitHub has no request for this.
-    These(String),
+    These {
+        heading: String,
+        row: Option<usize>,
+    },
 }
 
 /// The threads as they were when the dialog opened, each with the time of its newest news.
@@ -36,7 +40,9 @@ impl Count {
         let mut count = Self::default();
         for e in entries {
             count.all += 1;
-            if e.snoozed {
+            if e.thread.muted {
+                count.muted += 1;
+            } else if e.snoozed {
                 count.snoozed += 1;
             } else if e.effect.skipped_by.is_some() {
                 count.skipped += 1;
@@ -64,7 +70,7 @@ impl Count {
 fn plan(scope: &Scope, seen: &[(String, String)], newest: &str) -> Vec<Action> {
     let one = |id: &String| Action::MarkRead { thread: id.clone() };
     let repo = match scope {
-        Scope::These(_) => return seen.iter().map(|(id, _)| one(id)).collect(),
+        Scope::These { .. } => return seen.iter().map(|(id, _)| one(id)).collect(),
         Scope::Everything => None,
         Scope::Repo(repo) => Some(repo.clone()),
     };
@@ -107,11 +113,11 @@ impl InboxView {
         match scope {
             Scope::Everything => Box::new(self.entries.iter().filter(unread)),
             Scope::Repo(repo) => Box::new(self.entries.iter().filter(move |e| e.thread.repo == *repo).filter(unread)),
-            Scope::These(heading) => {
-                let mut inside = heading.is_empty();
-                let rows = self.rows.iter().filter_map(move |row| match row {
-                    Row::Heading(name) => {
-                        inside = heading.is_empty() || **name == **heading;
+            Scope::These { row: at, .. } => {
+                let mut inside = at.is_none();
+                let rows = self.rows.iter().enumerate().filter_map(move |(i, row)| match row {
+                    Row::Heading(_) => {
+                        inside = at.is_none_or(|at| at == i);
                         None
                     }
                     Row::Thread(i) => inside.then(|| &self.entries[*i]),
@@ -148,8 +154,8 @@ impl InboxView {
         let title = match &scope {
             Scope::Everything => "Mark everything as read?".to_string(),
             Scope::Repo(repo) => format!("Mark everything in {repo} as read?"),
-            Scope::These(heading) if heading.is_empty() => "Mark this list as read?".into(),
-            Scope::These(heading) => format!("Mark \"{heading}\" as read?"),
+            Scope::These { row: None, .. } => "Mark this list as read?".into(),
+            Scope::These { heading, .. } => format!("Mark \"{heading}\" as read?"),
         };
         let (view, words) = (cx.weak_entity(), count.words());
         window.open_alert_dialog(cx, move |dialog, _, _| {
@@ -190,7 +196,7 @@ impl InboxView {
     pub(super) fn read_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut choices = vec![];
         if self.narrowed(cx) {
-            choices.push(("This list".to_string(), Scope::These(String::new())));
+            choices.push(("This list".to_string(), Scope::These { heading: String::new(), row: None }));
         }
         if let Some(repo) = &self.repo {
             choices.push((format!("Everything in {repo}"), Scope::Repo(repo.clone())));
@@ -223,9 +229,13 @@ impl InboxView {
     /// The button at the end of a heading.
     pub(super) fn read_group(&self, index: usize, name: &SharedString, cx: &mut Context<Self>) -> Option<Button> {
         // Only with everything of a repository in view is its own request the same.
-        let scope = match self.entries.iter().any(|e| *e.thread.repo == **name) && !self.narrowed(cx) {
+        let whole = hub(cx).read(cx).settings.inbox.group_by == GroupBy::Repository
+            && self.entries.iter().any(|e| *e.thread.repo == **name)
+            && !self.entries.iter().any(|e| *e.thread.repo == **name && e.effect.group.is_some())
+            && !matches!(self.rows.get(index + 1), Some(Row::Thread(i)) if self.entries[*i].effect.group.is_some());
+        let scope = match whole && !self.narrowed(cx) {
             true => Scope::Repo(name.to_string()),
-            false => Scope::These(name.to_string()),
+            false => Scope::These { heading: name.to_string(), row: Some(index) },
         };
         self.unread_in(&scope).next()?;
         let button = Button::new(("read-group", index)).ghost().small().icon(Octicon::Read);
@@ -250,7 +260,10 @@ mod tests {
         let all = |repo| Action::MarkAllRead { repo, up_to: "2026-03".into(), threads: vec!["2".into()] };
         assert_eq!(plan(&Scope::Everything, &seen, "2026-03"), [all(None), read("1")]);
         assert_eq!(plan(&Scope::Repo("o/r".into()), &seen, "2026-03"), [all(Some("o/r".into())), read("1")]);
-        assert_eq!(plan(&Scope::These("Today".into()), &seen, "2026-03"), [read("1"), read("2")]);
+        assert_eq!(
+            plan(&Scope::These { heading: "Today".into(), row: Some(0) }, &seen, "2026-03"),
+            [read("1"), read("2")]
+        );
         assert_eq!(plan(&Scope::Everything, &[], "2026-03"), []);
     }
 
