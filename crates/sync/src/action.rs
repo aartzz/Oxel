@@ -254,6 +254,10 @@ pub enum Edit {
         node: String,
         reason: Option<String>,
     },
+    /// Blocks someone for the user's own account. Part of the conversation where it was chosen, which shows a refusal.
+    Block {
+        login: String,
+    },
     /// Keeps a comment above the others of an issue, or no longer.
     PinComment {
         comment: u64,
@@ -766,6 +770,7 @@ impl Edit {
                 Ok(())
             }
             Self::Hide { node, reason, .. } => comment_tools::send_hide(client, node, reason.as_deref()),
+            Self::Block { login } => client.write(Method::PUT, &format!("/user/blocks/{login}"), None).map(drop),
             Self::PinComment { comment, pinned } => {
                 let method = if *pinned { Method::PUT } else { Method::DELETE };
                 client.write(method, &format!("/repos/{repo}/issues/comments/{comment}/pin"), None).map(drop)
@@ -982,6 +987,7 @@ impl Edit {
                 Remark::Review(_) => vec![timeline],
             },
             Self::PinComment { .. } => vec![timeline],
+            Self::Block { .. } => vec![],
             Self::Reply { .. } => vec![lines, timeline],
             Self::Suggest(_) | Self::SuggestAll { .. } => {
                 vec![extra, pull, lines, timeline, wants::commits(repo, number), wants::files(repo, number)]
@@ -1373,6 +1379,7 @@ impl Action {
                     | Edit::SuggestAll { .. }
                     | Edit::AskCopilot { .. }
                     | Edit::Fate(_)
+                    | Edit::Block { .. }
                     | Edit::Task { .. },
                 ..
             } | Self::Agent { .. }

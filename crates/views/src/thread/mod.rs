@@ -15,6 +15,9 @@ mod pending;
 mod projects;
 pub(crate) mod side;
 mod suggestions;
+mod tools;
+#[cfg(test)]
+mod tools_checks;
 mod top;
 mod verdict;
 #[cfg(test)]
@@ -117,6 +120,8 @@ enum Row {
     Top,
     Head(At),
     Block(At, usize),
+    /// Above the timeline: the head of the comment that is pinned to the issue.
+    Pinned(usize),
     /// The whole post as a text field.
     Editor(At),
     Foot(At),
@@ -179,6 +184,12 @@ pub struct ThreadPage {
     checked: String,
     /// What the user's own reactions were last asked for: how many there were, and of what.
     reacted: Option<(Vec<(String, Reactions)>, usize)>,
+    /// The comments on code and reviews that were last asked about, in case they are hidden.
+    maybe_hidden: Vec<String>,
+    /// Comments folded by their header, by key.
+    folded: HashSet<u64>,
+    /// Hidden comments the user opened, by key.
+    shown: HashSet<u64>,
     rows: Vec<Row>,
     list: ListState,
     /// Projects whose other fields are shown, by the item's id.
@@ -303,6 +314,9 @@ impl ThreadPage {
             model: Arc::default(),
             keys: HashSet::new(),
             checked: String::new(),
+            maybe_hidden: vec![],
+            folded: HashSet::new(),
+            shown: HashSet::new(),
             reacted: None,
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -374,6 +388,7 @@ impl ThreadPage {
         self.want(editing::assignees(&repo), 300, cx);
         self.want(wants::issue(&repo, number), max_age, cx);
         self.ask_reactions(Some(max_age), cx);
+        self.ask_hidden(Some(max_age), cx);
         if is_pull {
             if self.files.is_some() {
                 self.want(wants::files(&repo, number), max_age, cx);
@@ -471,6 +486,7 @@ impl ThreadPage {
         self.note_news(&old, cx);
         self.listen(cx);
         self.ask_reactions(None, cx);
+        self.ask_hidden(None, cx);
         self.ask_fields(cx);
         if self.model.watched.is_none() {
             self.ask_watched(FRESH, cx);
@@ -529,6 +545,9 @@ impl ThreadPage {
             if i == 0 && !self.subject.is_pull && self.show_sub_issues(cx) {
                 rows.push(Row::SubIssues);
             }
+            if i == 0 {
+                rows.extend(self.pinned_rows());
+            }
         }
         if !rows.is_empty() {
             for i in (0..self.model.pending.len()).filter(|&i| self.is_apart(i)) {
@@ -566,6 +585,9 @@ impl ThreadPage {
         };
         if written {
             return vec![Row::Head(at), Row::Editor(at)];
+        }
+        if self.is_closed(post) {
+            return vec![Row::Head(at)];
         }
         let blocks = (0..post.blocks.len()).map(|b| Row::Block(at, b));
         std::iter::once(Row::Head(at)).chain(blocks).chain([Row::Foot(at)]).collect()
@@ -742,7 +764,7 @@ impl ThreadPage {
                 // While a review is being written, GitHub takes comments on code only as part of it.
                 Target::Reply(to) if self.has_review(cx) => self.reply_in_review(to, body, cx),
                 Target::Reply(to) => self.act(Edit::Reply { to, body }, cx),
-                Target::Edit(on) => self.act(Edit::ChangeComment { on, body }, cx),
+                Target::Edit(on) => self.act(Edit::ChangeComment { on, body, before: Some(writing.source) }, cx),
                 Target::Pending(key) => self.change_pending(key, body, cx),
                 Target::Lines(_) => return,
             }

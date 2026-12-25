@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{base::TextSelection, prelude::*, *};
 use store::{ItemState, OutboxEntry, OutboxState};
 use sync::{Edit, Remark};
 use ui::{
@@ -16,6 +16,7 @@ use super::{
     links::Relation,
     model::{Note, Piece, Post, REACTIONS, Tone, short},
     side::{PickerKind, SIDE_GAP, SIDEBAR, has_sidebar},
+    tools,
     top::SLIM,
 };
 use crate::{
@@ -100,7 +101,7 @@ fn pointer(border: u32, background: u32, p: &Palette) -> impl IntoElement {
 }
 
 impl ThreadPage {
-    fn post(&self, at: At) -> &Post {
+    pub(super) fn post(&self, at: At) -> &Post {
         match at {
             At::Entry(i) => match &self.model.entries[i] {
                 Entry::Post(post) => post,
@@ -136,6 +137,7 @@ impl ThreadPage {
         let content = match row {
             Row::Top => return div().w_full().h(self.room()).into_any_element(),
             Row::Head(at) => self.head(at, cx),
+            Row::Pinned(entry) => self.pinned_head(entry, cx),
             Row::Block(at, block) => self.block(index, at, block, width, window, cx),
             Row::Editor(at) => self.editor(at, width, cx),
             Row::Foot(at) => self.foot(at, width, cx),
@@ -220,14 +222,21 @@ impl ThreadPage {
             .overflow_hidden()
             .child(login(self.subject.account, &post.user.login))
             .child(when)
-            .when(post.edited, |d| d.child(div().text_color(color(p.fg_muted)).child("· edited")));
+            .children(self.edited(post, cx))
+            .children(post.hidden.as_ref().map(|why| {
+                div().text_color(color(p.fg_muted)).truncate().child(format!("· This comment was marked as {why}"))
+            }))
+            // A click beside the names folds the comment.
+            .child(self.fold_area(post, cx));
         let bar = hstack(8.)
             .w_full()
             .min_h(px(38.))
             .child(name)
             .when(author && entry && at != At::Entry(0), |d| d.child(tag("Author", p.fg_muted, p.border_default)))
             .children(role_name(&post.role).map(|name| tag(name, p.fg_muted, p.border_default)))
-            .children(post.on.is_some().then(|| self.post_menu(at, cx)));
+            .children(post.on.is_some().then(|| self.post_menu(at, cx)))
+            .children(self.fold_button(post, cx));
+        let closed = self.is_closed(post);
         let border = if mine { p.border_accent_muted } else { p.border_default };
         let background = if mine { p.bg_accent_muted } else { p.bg_muted };
         if !entry {
@@ -258,6 +267,7 @@ impl ThreadPage {
                     .min_w_0()
                     .relative()
                     .rounded_t(px(6.))
+                    .when(closed, |d| d.rounded_b(px(6.)))
                     // The accent color is see-through, and the timeline runs behind it.
                     .bg(color(p.bg_default))
                     .child(
@@ -265,6 +275,7 @@ impl ThreadPage {
                             .pl(px(16.))
                             .pr(px(6.))
                             .rounded_t(px(6.))
+                            .when(closed, |d| d.rounded_b(px(6.)))
                             .border_1()
                             .border_color(color(border))
                             .bg(color(background))
@@ -279,11 +290,8 @@ impl ThreadPage {
         let p = cx.palette();
         let post = self.post(at);
         let Some(on) = post.on else { return div().into_any_element() };
-        let mine = post.user.id == self.subject.account;
-        let can_edit = mine || self.can_write();
-        let (view, source, url) = (cx.weak_entity(), post.source.clone(), post.url.clone());
         let react = {
-            let (view, mine) = (view.clone(), post.mine.clone());
+            let (view, mine) = (cx.weak_entity(), post.mine.clone());
             Button::new(("react", post.key))
                 .ghost()
                 .small()
@@ -301,40 +309,13 @@ impl ThreadPage {
                     menu
                 })
         };
+        let menu = self.tools_menu(at, on, cx);
         let more = Button::new(("more", post.key))
             .ghost()
             .small()
             .icon(Octicon::KebabHorizontal)
             .tooltip("More")
-            .dropdown_menu(move |menu, _, _| {
-                let copy = |label: &'static str, text: String| {
-                    PopupMenuItem::new(label)
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
-                };
-                let quote: String = source.lines().map(|l| format!("> {l}\n")).collect();
-                let menu = menu.item(copy("Copy link", url.clone())).item(copy("Copy Markdown", source.clone())).item(
-                    PopupMenuItem::new("Quote reply").on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            let quote = format!("{quote}\n");
-                            let _ = view.update(cx, |this, cx| this.quote(&quote, window, cx));
-                        }
-                    }),
-                );
-                if !can_edit {
-                    return menu;
-                }
-                let (edit, delete, source) = (view.clone(), view.clone(), source.clone());
-                let menu = menu.separator().item(PopupMenuItem::new("Edit").on_click(move |_, window, cx| {
-                    let _ = edit.update(cx, |this, cx| this.write(Target::Edit(on), &source, window, cx));
-                }));
-                if matches!(on, Remark::Description | Remark::Review(_)) {
-                    return menu;
-                }
-                menu.item(PopupMenuItem::new("Delete").danger().on_click(move |_, window, cx| {
-                    let _ = delete.update(cx, |this, cx| this.confirm_delete(on, window, cx));
-                }))
-            });
+            .dropdown_menu(menu);
         // Reactions to a review aren't read yet.
         let react = (!matches!(on, Remark::Review(_))).then_some(react);
         hstack(0.).flex_none().text_color(color(p.fg_muted)).children(react).child(more).into_any_element()
@@ -543,6 +524,7 @@ impl ThreadPage {
                     .cursor_pointer()
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.react(on, content, cx)))
+                    .tooltip(self.who_reacted(post, content))
                     .child(emoji)
                     .child(n.to_string()),
             );
@@ -584,6 +566,9 @@ impl ThreadPage {
     fn refusal(&self, what: &'static str, entry: &OutboxEntry, cx: &mut Context<Self>) -> Div {
         if let Some(fate) = self.fate_refused(entry, cx) {
             return fate;
+        }
+        if let Some(both) = self.both_texts(entry, cx) {
+            return both;
         }
         let p = cx.palette();
         let why = crate::refused::why(entry.error.as_deref().unwrap_or_default());
@@ -1317,7 +1302,10 @@ impl Render for ThreadPage {
             .on_action(cx.listener(|this, _: &super::ToggleViewed, _, cx| this.view_current(cx)))
             .on_action(cx.listener(|this, _: &super::NextConversation, _, cx| this.step_conversation(true, cx)))
             .on_action(cx.listener(|this, _: &super::PreviousConversation, _, cx| this.step_conversation(false, cx)))
-            .on_action(cx.listener(|this, _: &super::Comment, window, cx| this.quote("", window, cx)))
+            .on_action(cx.listener(|this, _: &super::Comment, window, cx| {
+                let selected = tools::quoted(&TextSelection::selected_text(window, cx));
+                this.quote(&selected, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &PickLabels, window, cx| this.open_picker(PickerKind::Labels, window, cx)))
             .on_action(
                 cx.listener(|this, _: &PickAssignees, window, cx| this.open_picker(PickerKind::Assignees, window, cx)),
