@@ -6,7 +6,11 @@ use git::{Branch, Compared, GitError, Head, Stash, Tag};
 use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, Button, Checkbox, Input, InputEvent, InputState, Octicon, Scrollbar, Spinner, color, octicon};
 
-use super::{LocalPage, LocalTab, history::to_pull_files, util::describe_git_error};
+use super::{
+    LocalPage, LocalTab,
+    history::to_pull_files,
+    util::{describe_git_error, next_question},
+};
 use crate::{
     bits::{hstack, icon_button, vstack},
     patch::PatchList,
@@ -281,7 +285,7 @@ impl LocalPage {
     fn run_compare(&mut self, clear: bool, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else { return };
         let Some(cmp) = &mut self.history.compare else { return };
-        cmp.seq += 1;
+        cmp.seq = next_question();
         let seq = cmp.seq;
         let from = cmp.from.target.clone();
         let to = cmp.to.target.clone();

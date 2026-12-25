@@ -1,10 +1,10 @@
 use crate::run::validate_name;
 use crate::{GitError, Repo, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -297,21 +297,56 @@ impl Repo {
     pub(crate) fn in_the_way(&self, now: &str, to: &str) -> Result<Vec<String>> {
         let args = ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", now, to, "--"];
         let new = self.git_read(args)?.stdout_string();
-        self.untracked_among(new.split('\0').filter(|p| !p.is_empty()))
+        self.untracked_among(new.split('\0'))
     }
 
-    /// Which of these paths are files on disk that git doesn't track, or lie below one.
+    /// The same for commits that are checked out one after the other: whatever one of them adds or removes.
+    pub(crate) fn in_the_way_of(&self, range: &str) -> Result<Vec<String>> {
+        let args = ["log", "--no-show-signature", "--format=", "--name-only", "-z", "-m", "--no-renames"];
+        let args = args.into_iter().chain(["--root", "--diff-filter=AD", range, "--"]);
+        let changed = self.git_read(args)?.stdout_string();
+        self.untracked_among(changed.split('\0').map(|p| p.trim_start_matches('\n')))
+    }
+
+    /// Files on disk that git doesn't track, ignored ones too, and that writing these paths would replace: the file
+    /// itself, a file where a folder has to be, or files in a folder where a file has to be.
     pub(crate) fn untracked_among<'a>(&self, paths: impl Iterator<Item = &'a str>) -> Result<Vec<String>> {
+        // Where `Foo` and `foo` are one file, git may know it by the other name.
+        let one = self.git_read_raw(["config", "--type=bool", "core.ignorecase"])?.stdout_string().trim() == "true";
+        let name = |path: &str| if one { path.to_lowercase() } else { path.to_owned() };
         let tracked = self.git_read(["ls-files", "-z"])?.stdout_string();
-        let tracked: HashSet<&str> = tracked.split('\0').collect();
-        let blocked = |path: &str| {
-            // A file can also stand where the commit has a folder.
-            let mut above = path.match_indices('/').map(|(i, _)| &path[..i]);
-            let file = |p: &str| fs::symlink_metadata(self.path().join(p)).ok().filter(|m| !m.is_dir()).is_some();
-            let there = fs::symlink_metadata(self.path().join(path)).is_ok() && !tracked.contains(path);
-            there || above.any(|p| file(p) && !tracked.contains(p))
-        };
-        Ok(paths.filter(|p| blocked(p)).map(str::to_owned).collect())
+        let exact: HashSet<&str> = tracked.split('\0').collect();
+        let tracked: HashSet<String> = tracked.split('\0').map(name).collect();
+        let known = |path: &str| tracked.contains(&name(path));
+
+        let mut folders: HashMap<&str, bool> = HashMap::new();
+        let mut found = Vec::new();
+        for path in paths.filter(|p| !p.is_empty() && !exact.contains(p)) {
+            let mut below_a_file = false;
+            for above in path.match_indices('/').map(|(i, _)| &path[..i]) {
+                let folder = *folders
+                    .entry(above)
+                    .or_insert_with(|| !fs::symlink_metadata(self.path().join(above)).is_ok_and(|m| !m.is_dir()));
+                if !folder {
+                    below_a_file = true;
+                    if !known(above) {
+                        found.push(above.to_owned());
+                    }
+                    break;
+                }
+            }
+            let Some(there) = fs::symlink_metadata(self.path().join(path)).ok().filter(|_| !below_a_file) else {
+                continue;
+            };
+            if there.is_dir() {
+                found.extend(first_unknown(self.path(), path, &known)?);
+            } else if !known(path) {
+                found.push(path.to_owned());
+            }
+        }
+        let mut seen = HashSet::new();
+        found.retain(|path| seen.insert(path.clone()));
+        Ok(found)
     }
 
     fn add_undo(&self, what: &str, branch: &str, old: &str, new: &str) -> Result<()> {
@@ -440,6 +475,22 @@ impl Repo {
         self.git_write(["--literal-pathspecs", "restore", &source_arg, "--worktree", "--", "."])?;
         Ok(())
     }
+}
+
+/// A file below this folder that git doesn't know. What Finder leaves everywhere doesn't count.
+fn first_unknown(root: &Path, folder: &str, known: &dyn Fn(&str) -> bool) -> Result<Option<String>> {
+    for entry in fs::read_dir(root.join(folder))? {
+        let entry = entry?;
+        let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
+        if entry.file_type()?.is_dir() {
+            if let Some(found) = first_unknown(root, &path, known)? {
+                return Ok(Some(found));
+            }
+        } else if entry.file_name() != ".DS_Store" && !known(&path) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 fn now_secs() -> i64 {

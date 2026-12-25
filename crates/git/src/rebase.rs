@@ -261,6 +261,17 @@ impl Repo {
         if self.operation()?.is_some() {
             return Err(GitError::InvalidInput("Finish or abort what is under way first.".into()));
         }
+        // The commits are checked out one after the other, and git replaces ignored files without a word.
+        let mut replaced = match onto {
+            Some(onto) => self.in_the_way("HEAD", onto)?,
+            None => Vec::new(),
+        };
+        replaced.extend(self.in_the_way_of(&onto.map_or("HEAD".into(), |onto| format!("{onto}..HEAD")))?);
+        if let Some(first) = replaced.first() {
+            return Err(GitError::InvalidInput(format!(
+                "{first} would be overwritten, and git doesn't know this file. Move it first."
+            )));
+        }
 
         let oxel_dir = self.oxel_dir()?;
         let seq = REBASE_SEQ.fetch_add(1, Ordering::Relaxed);

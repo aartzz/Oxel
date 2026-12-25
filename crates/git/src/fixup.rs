@@ -69,16 +69,6 @@ impl Repo {
         let after = self.git_read(["rev-list", "--reverse", "--topo-order", &range, "--"])?.stdout_string();
         let others = self.branches_in(&range, &branch)?;
 
-        // The commits are checked out one after the other, and git replaces ignored files without a word.
-        let args = ["log", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=A", &range, "--"];
-        let added = self.git_read(args)?.stdout_string();
-        let added = added.split('\0').map(str::trim_start).filter(|p| !p.is_empty());
-        if let Some(first) = self.untracked_among(added)?.first() {
-            return Err(GitError::InvalidInput(format!(
-                "{first} would be overwritten, and git doesn't know this file. Move it first."
-            )));
-        }
-
         self.take_snapshot("before adding to a commit")?;
         let tree = self.git_write(["write-tree"])?.stdout_string().trim().to_owned();
         let subject =

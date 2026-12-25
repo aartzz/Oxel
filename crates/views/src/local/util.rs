@@ -7,6 +7,12 @@ use std::{
 
 use git::GitError;
 
+/// A number for a question, to know a late answer. It never comes twice, also not after the page was closed and opened.
+pub(super) fn next_question() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 pub const EDITOR_PRESETS: &[(&str, &str)] = &[
     ("Default text editor", ""),
     ("Zed", "zed {file}:{line}"),
@@ -296,6 +302,12 @@ pub fn display_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_never_has_the_number_of_another() {
+        let first = next_question();
+        assert!(next_question() > first);
+    }
 
     #[test]
     fn splits_commands_with_quotes_and_escapes() {

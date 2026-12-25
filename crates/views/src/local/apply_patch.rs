@@ -17,7 +17,11 @@ use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Spinner, color, octicon,
 };
 
-use super::{BusyOp, LocalPage, LocalTab, gone::Gone, util::describe_git_error};
+use super::{
+    BusyOp, LocalPage, LocalTab,
+    gone::Gone,
+    util::{describe_git_error, next_question},
+};
 use crate::{
     bits::{hstack, icon_button, strong, tag, vstack},
     hub,
@@ -261,7 +265,7 @@ impl LocalPage {
 
     fn reset_apply_patch(&mut self, cx: &mut Context<Self>) {
         let Some(view) = &mut self.history.apply_patch else { return };
-        view.seq += 1;
+        view.seq = next_question();
         view.loading = false;
         view.error = None;
         view.patch = None;
@@ -288,7 +292,7 @@ impl LocalPage {
             }
             let seq = match this.update(cx, |this, cx| {
                 let view = this.history.apply_patch.as_mut()?;
-                view.seq += 1;
+                view.seq = next_question();
                 view.loading = true;
                 view.loading_label = "Reading patch…";
                 view.error = None;
@@ -337,7 +341,7 @@ impl LocalPage {
             return;
         }
         let Some(view) = &mut self.history.apply_patch else { return };
-        view.seq += 1;
+        view.seq = next_question();
         let seq = view.seq;
         view.loading = true;
         view.loading_label = "Reading patch…";
@@ -370,7 +374,7 @@ impl LocalPage {
     fn fetch_patch_url(&mut self, url: String, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else { return };
         let Some(view) = &mut self.history.apply_patch else { return };
-        view.seq += 1;
+        view.seq = next_question();
         let seq = view.seq;
         view.loading = true;
         view.loading_label = "Getting patch…";
