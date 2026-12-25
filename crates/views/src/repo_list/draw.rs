@@ -3,8 +3,8 @@
 use github::lists::{Linked, ListItem};
 use gpui_kit::{prelude::*, *};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, Octicon, Palette, PopupMenu, PopupMenuItem,
-    Scrollbar, Spinner, Tooltip, color, menu_item, octicon, time,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, Octicon, Palette, PopupMenu, PopupMenuItem, Scrollbar,
+    Spinner, Tooltip, color, menu_item, octicon, time,
 };
 
 use super::{Many, RepoList, View, filters::Filter, views};
@@ -16,6 +16,7 @@ use crate::{
     },
     hub, open_link,
     route::{OPEN, PullTab},
+    saved, saved_news,
     search::{FocusList, FocusSearch, Next, Open, OpenBackground, Previous, Refresh},
     terms,
     thread::role_name,
@@ -168,11 +169,11 @@ impl RepoList {
     }
 
     /// The user's own searches that are about this list.
-    fn saved_searches(&self, cx: &App) -> Vec<(SharedString, String)> {
+    fn saved_searches(&self, cx: &App) -> Vec<(String, settings::SavedSearch)> {
         let all = hub(cx).read(cx).settings.searches.clone().into_iter();
-        all.filter_map(|(name, search)| {
-            let query = self.query_in(&Route::list(&search.query, self.pulls))?;
-            Some((name.into(), query))
+        all.filter_map(|(name, mut search)| {
+            search.query = self.query_in(&Route::list(&search.query, self.pulls))?;
+            Some((name, search))
         })
         .collect()
     }
@@ -182,7 +183,7 @@ impl RepoList {
         let menu = (!self.has_sidebar(window)).then(|| {
             let saved = self.saved_searches(cx);
             let (pulls, at) = (self.pulls, self.query.clone());
-            Button::new("filters").label("Filters").dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+            Button::new("filters").label("Filters").dropdown_caret(true).dropdown_menu(move |mut menu, _, cx| {
                 let go = |query: String| {
                     let view = view.clone();
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -197,9 +198,9 @@ impl RepoList {
                 if !saved.is_empty() {
                     menu = menu.separator().label("Your searches");
                 }
-                for (name, query) in &saved {
-                    let item = menu_item(name.clone(), Octicon::Bookmark).checked(*query == at);
-                    menu = menu.item(item.on_click(go(query.clone())));
+                for (name, search) in &saved {
+                    let item = saved::filter(name.clone(), search, cx.palette()).checked(search.query == at);
+                    menu = menu.item(item.on_click(go(search.query.clone())));
                 }
                 menu
             })
@@ -258,15 +259,8 @@ impl RepoList {
 
     /// Keeps the search under a name, or takes it away again.
     fn keep_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(input) = &self.naming {
-            let done = input.clone();
-            let save = Button::new("save-named").primary().label("Save").on_click(move |_, _, cx| {
-                done.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: false }));
-            });
-            let cancel = Button::new("cancel-name").ghost().label("Cancel");
-            let cancel = cancel.on_click(cx.listener(|this, _, window, cx| this.stop_typing(window, cx)));
-            let field = Input::new(input).aria_label("Name of this search");
-            return Some(hstack(8.).child(div().w(px(200.)).child(field)).child(save).child(cancel).into_any_element());
+        if let Some(form) = &self.naming {
+            return Some(form.clone().into_any_element());
         }
         if self.query.is_empty() || views(self.pulls).iter().any(|v| v.query == self.query) {
             return None;
@@ -280,11 +274,7 @@ impl RepoList {
                 .icon(Octicon::BookmarkSlash)
                 .accessibility_label("Remove this saved search")
                 .tooltip("Remove this saved search")
-                .on_click(move |_, _, cx| {
-                    hub(cx).clone().update(cx, |hub, cx| {
-                        hub.change_settings(|file| file.remove_search(&name), cx);
-                    });
-                })
+                .on_click(move |_, window, cx| saved::delete(name.clone(), window, cx))
                 .into_any_element(),
             None => button
                 .icon(Octicon::Bookmark)
@@ -353,7 +343,7 @@ impl RepoList {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
-        let row = |id: ElementId, icon: Octicon, name: SharedString, here: bool| {
+        let row = |id: ElementId, icon: Octicon, tint: u32, name: SharedString, here: bool| {
             hstack(8.)
                 .id(id)
                 .aria_label(name.clone())
@@ -370,7 +360,7 @@ impl RepoList {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(bar.bg(color(p.border_accent_emphasis)))
                 })
-                .child(octicon(icon, p.fg_muted))
+                .child(octicon(icon, tint))
                 .child(div().flex_1().min_w_0().truncate().child(name))
         };
         let line = || div().h(px(1.)).my(px(8.)).bg(color(p.border_muted));
@@ -381,24 +371,34 @@ impl RepoList {
         for (i, (icon, name, query)) in own.enumerate() {
             let here = query == self.query;
             items.push(
-                row(("view", i).into(), icon, name, here)
+                row(("view", i).into(), icon, p.fg_muted, name, here)
                     .role(Role::Link)
                     .on_click(cx.listener(move |this, _, window, cx| this.show(query.clone(), window, cx))),
             );
         }
         let mut kept = vec![];
-        for (i, (name, query)) in saved.into_iter().enumerate() {
+        for (i, (name, search)) in saved.iter().enumerate() {
+            let query = search.query.clone();
+            let (icon, tint) = saved::look(search, p);
             let here = query == self.query;
-            kept.push(
-                row(("saved", i).into(), Octicon::Bookmark, name, here)
+            // The list writes the search without its repository.
+            let whole = hub(cx).read(cx).settings.searches.iter().find(|(n, _)| n == name).map(|(_, s)| &s.query);
+            let count = whole.and_then(|q| saved_news::count(self.account, q, self.pulls, cx));
+            kept.push(saved::controls(
+                row(("saved", i).into(), icon, tint, name.clone().into(), here)
+                    .children(count.map(|n| counter(grouped(n), p)))
                     .role(Role::Link)
                     .on_click(cx.listener(move |this, _, window, cx| this.show(query.clone(), window, cx))),
-            );
+                &saved,
+                i,
+                here,
+                false,
+            ));
         }
         let above = self.above.as_ref();
         let site = |icon, name: &'static str, path: &'static str, count: Option<u64>| {
             let (account, repo) = (self.account, self.repo.clone());
-            row(path.into(), icon, name.into(), false)
+            row(path.into(), icon, p.fg_muted, name.into(), false)
                 .role(Role::Link)
                 .when(path != "labels", |d| d.tooltip(|window, cx| Tooltip::new("Opens github.com").build(window, cx)))
                 .children(count.map(|n| counter(grouped(n), p)))
@@ -418,7 +418,7 @@ impl RepoList {
             .child(site(Octicon::Tag, "Labels", "labels", above.map(|a| a.labels.total_count)))
             .child(div().flex_1())
             .child(
-                row("collapse-sidebar".into(), Octicon::SidebarExpand, "Collapse sidebar".into(), false)
+                row("collapse-sidebar".into(), Octicon::SidebarExpand, p.fg_muted, "Collapse sidebar".into(), false)
                     .role(Role::Button)
                     .on_click(cx.listener(|this, _, _, cx| this.set_sidebar(false, cx))),
             )
@@ -1148,5 +1148,32 @@ mod tests {
         assert_eq!(event(&item("OPEN")), ("opened", "1"));
         assert_eq!(event(&item("CLOSED")), ("closed", "2"));
         assert_eq!(event(&item("MERGED")), ("merged", "3"));
+    }
+}
+
+#[cfg(test)]
+mod saved_checks {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn move_past_next_visible_search(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let head = "# keep this\n[searches]\n";
+        let a = "a = 'repo:a/b first'\n";
+        let b = "b = 'repo:c/d hidden'\n";
+        let c = "c = 'repo:a/b second'\n";
+        let d = "d = 'repo:c/d last'\n";
+        std::fs::write(&file, format!("{head}{a}{b}{c}{d}")).unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        let page = cx.add_window(|window, cx| RepoList::new(1, "a/b".into(), "first", false, window, cx));
+        page.update(cx, |page, _, cx| {
+            let list = page.saved_searches(cx);
+            assert_eq!(list.len(), 2);
+            saved::move_past(&list[0].0, &list[1].0, true, cx);
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), format!("{head}{b}{c}{a}{d}"));
     }
 }

@@ -73,7 +73,7 @@ pub struct RepoList {
     query: String,
     input: Entity<InputState>,
     /// Asks for the name of a search that is about to be saved.
-    naming: Option<Entity<InputState>>,
+    naming: Option<Entity<crate::saved::Naming>>,
     items: Vec<ListItem>,
     extras: HashMap<u64, Extra>,
     /// How many are open and closed, whatever state the list shows.
@@ -194,6 +194,7 @@ impl RepoList {
             },
             cx,
         );
+        crate::saved_news::follow(cx);
         let store = hub.read(cx).store.clone();
         let mut this = Self {
             account,
@@ -471,19 +472,7 @@ impl RepoList {
     }
 
     fn name_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.whole_search();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name this search"));
-        cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                let typed = input.read(cx).value().trim().to_string();
-                let name = if typed.is_empty() { query.clone() } else { typed };
-                hub(cx).clone().update(cx, |hub, cx| hub.change_settings(|file| file.save_search(&name, &query), cx));
-                this.stop_typing(window, cx);
-            }
-        })
-        .detach();
-        input.update(cx, |input, cx| input.focus(window, cx));
-        self.naming = Some(input);
+        self.naming = Some(crate::saved::Naming::save(self.whole_search(), Self::stop_typing, window, cx));
         cx.notify();
     }
 

@@ -46,6 +46,8 @@ pub mod repos;
 pub mod review_queue;
 mod route;
 pub mod rules;
+mod saved;
+pub mod saved_news;
 mod search;
 mod security;
 mod settings_page;

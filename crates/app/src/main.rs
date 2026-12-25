@@ -178,6 +178,7 @@ fn main() {
         keys::set_menus(cx);
         workspace::open(cx).detach_and_log_err(cx);
         run_alerts::watch(cx);
+        views::saved_news::watch(cx);
         alerts::watch(cx, |place, cx| {
             workspace::come_back(cx, move |_, cx| {
                 hub(cx).clone().update(cx, |hub, cx| hub.open(place.account, place.route, false, cx));
