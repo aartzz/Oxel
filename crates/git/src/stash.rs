@@ -235,7 +235,7 @@ impl Repo {
         // Checked first, because git makes the branch before it finds out.
         let status = self.status()?;
         if status.files.iter().any(|f| f.unstaged != Some(Kind::Untracked)) {
-            return Err(GitError::InvalidInput("commit or stash your changes first".into()));
+            return Err(GitError::InvalidInput("Commit or stash your changes first.".into()));
         }
         for file in self.stash_files_in(oid)? {
             if file.kind == Kind::Added && self.path().join(&file.path).symlink_metadata().is_ok() {

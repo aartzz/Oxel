@@ -554,7 +554,117 @@ fn apply(base: &[u8], patch: &Patch, pick: &Pick, reverse: bool, on_disk: bool) 
     Ok(out)
 }
 
+/// What a hunk shows of the file on disk, to be edited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HunkText {
+    /// Counted from 1.
+    pub first_line: usize,
+    /// Without carriage returns at the ends of lines, and without the last line feed.
+    pub text: String,
+}
+
+/// The lines of the hunk at `row` as they are now. `None` if a text field couldn't give them back unchanged.
+pub fn hunk_text(patch: &str, row: usize) -> Option<HunkText> {
+    let patch = Patch::parse(patch).ok().filter(|p| !p.is_gone())?;
+    let hunk = patch.hunks.iter().find(|h| h.row == row)?;
+    let lines: Vec<&str> = hunk.lines.iter().filter(|l| l.sign != Sign::Old).map(|l| shown(l.text)).collect();
+    let text = lines.join("\n");
+    let odd = |c: char| c == char::REPLACEMENT_CHARACTER || c.is_control() && !matches!(c, '\n' | '\t');
+    (!lines.is_empty() && !text.contains(odd)).then_some(HunkText { first_line: hunk.new.start + 1, text })
+}
+
+fn shown(line: &str) -> &str {
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// `there` with another text. Lines that stay keep their ends, and new ones end like those that they replace.
+fn retype(before: Option<&[u8]>, there: &[&[u8]], text: &str) -> Result<Vec<u8>> {
+    let end_of = |line: &[u8]| match line {
+        [.., b'\r', b'\n'] => "\r\n",
+        [.., b'\n'] => "\n",
+        _ => "",
+    };
+    let old = there.iter().map(|line| std::str::from_utf8(line).map(|l| shown(l.strip_suffix('\n').unwrap_or(l))));
+    let old: Vec<&str> = old.collect::<std::result::Result<_, _>>().map_err(|_| whole_only())?;
+    let new: Vec<&str> = match text {
+        "" if old != [""] => vec![],
+        _ => text.split('\n').map(shown).collect(),
+    };
+    if old == new {
+        return Err(GitError::InvalidInput("Nothing was changed.".into()));
+    }
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (olds, news) = (head..old.len() - tail, head..new.len() - tail);
+    let mut same: Vec<(usize, usize)> = (0..head).map(|i| (i, i)).collect();
+    if olds.len().saturating_mul(news.len()) <= MOST_PAIRED {
+        let pairs = align(olds.len(), news.len(), |i, j| u32::from(old[head + i] == new[head + j]));
+        same.extend(pairs.into_iter().map(|(i, j)| (head + i, head + j)));
+    }
+    same.extend((0..tail).map(|k| (olds.end + k, news.end + k)));
+
+    let mut end = before.into_iter().chain(there.iter().copied()).map(end_of).find(|e| !e.is_empty()).unwrap_or("\n");
+    let mut same = same.into_iter().peekable();
+    let (mut at, mut out) = (0, Vec::with_capacity(text.len()));
+    for (j, line) in new.iter().enumerate() {
+        let next = same.peek().copied();
+        let from = match next {
+            Some((i, to)) if to == j => {
+                same.next();
+                at = i;
+                Some(i)
+            }
+            Some((i, _)) => (at < i).then_some(at),
+            None => (at < old.len()).then_some(at),
+        };
+        if let Some(i) = from {
+            at = i + 1;
+            end = Some(end_of(there[i])).filter(|e| !e.is_empty()).unwrap_or(end);
+        }
+        // The last line of a file may have none, and that stays so.
+        let last = j + 1 == new.len() && there.last().is_some_and(|l| end_of(l).is_empty());
+        out.extend_from_slice(line.as_bytes());
+        out.extend_from_slice(if last { "" } else { end }.as_bytes());
+    }
+    Ok(out)
+}
+
 impl Repo {
+    /// Writes another text in the place of a hunk of an unstaged `patch`, saving a snapshot first. Refuses if anything
+    /// in the file changed since the patch was made.
+    pub fn edit_hunk(&self, path: &str, patch: &str, row: usize, text: &str) -> Result<Discarded> {
+        let parsed = Patch::parse(patch)?;
+        let hunk = parsed.hunks.iter().find(|h| h.row == row).ok_or_else(whole_only)?;
+        if hunk_text(patch, row).is_none() {
+            return Err(whole_only());
+        }
+        self.take_snapshot("before editing lines")?;
+        let before = self.keep(path)?.ok_or_else(moved_on)?;
+        if before.is_link() {
+            return Err(whole_only());
+        }
+        let bytes = self.kept_bytes(&before)?;
+        // Git names the content that it compared, as it would be stored.
+        let named = parsed.header.iter().find_map(|l| l.strip_prefix("index ")?.split(' ').next()?.split_once(".."));
+        let named = named.map(|(_, new)| new).filter(|new| new.len() >= 40).ok_or_else(whole_only)?;
+        let path_arg = format!("--path={path}");
+        let stored = self.git_write_env(["hash-object", "--stdin", &path_arg], &[], Some(&bytes))?.stdout_string();
+        if !stored.starts_with(named) && !before.is(named) {
+            return Err(moved_on());
+        }
+        let there = split_lines(&bytes);
+        let lines: Vec<&Line> = hunk.lines.iter().filter(|l| l.sign != Sign::Old).collect();
+        let part = there.get(hunk.new.clone()).filter(|part| part.len() == lines.len()).ok_or_else(moved_on)?;
+        if !part.iter().zip(&lines).all(|(raw, line)| found(raw, line, true).is_some()) {
+            return Err(moved_on());
+        }
+        let previous = hunk.new.start.checked_sub(1).map(|i| there[i]);
+        let content =
+            [there[..hunk.new.start].concat(), retype(previous, part, text)?, there[hunk.new.end..].concat()].concat();
+        self.write_file(path, &content, None)?;
+        Ok(Discarded::one(path, Some(before), self.keep(path)?))
+    }
+
     /// Stages the chosen part of an unstaged `patch`, or takes it out of the index again when `reverse` is set and
     /// the patch is the staged one.
     pub fn stage_pick(&self, path: &str, patch: &str, pick: &Pick, reverse: bool) -> Result<()> {

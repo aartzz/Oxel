@@ -8,7 +8,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use git::{GitError, Kind, Pick, Piece, Repo, split_hunk, whitespace_rows, with_words, word_pair};
+use git::{GitError, Kind, Pick, Piece, Repo, hunk_text, split_hunk, whitespace_rows, with_words, word_pair};
 use tempfile::TempDir;
 
 fn command(dir: &Path, args: &[&str]) -> Command {
@@ -446,4 +446,126 @@ fn any_part_and_the_rest_make_the_whole_3() {
 #[test]
 fn any_part_and_the_rest_make_the_whole_4() {
     any_part_and_the_rest(300_003);
+}
+
+#[test]
+fn unstaging_everything_leaves_files_that_are_only_tracked() {
+    let w = World::new(b"one\n", b"two\n");
+    let at = w.dir.path();
+    fs::write(at.join("tracked [1].txt"), "tracked\n").unwrap();
+    fs::write(at.join("staged.txt"), "staged\n").unwrap();
+    git(at, &["add", FILE, "staged.txt"]);
+    git(at, &["--literal-pathspecs", "add", "-N", "tracked [1].txt"]);
+    w.repo.unstage_all().unwrap();
+    let status = String::from_utf8(git(at, &["status", "--porcelain", "-z"])).unwrap();
+    assert_eq!(status, " M a file.txt\0 A tracked [1].txt\0?? staged.txt\0");
+}
+
+/// Replaces `from` in the hunk that holds the row `at`.
+#[track_caller]
+fn retype(w: &World, header: &str, from: &str, to: &str) -> git::Result<git::Discarded> {
+    let patch = w.patch(false);
+    let row = patch.split('\n').position(|l| l.starts_with(header)).unwrap();
+    let text = hunk_text(&patch, row).unwrap().text;
+    assert!(text.contains(from), "{text:?}");
+    w.repo.edit_hunk(FILE, &patch, row, &text.replacen(from, to, 1))
+}
+
+#[test]
+fn a_hunk_is_edited_and_brought_back() {
+    let new = b"1\n2\nthree\n4\n5\n6\n7\n8\n9\n10\n11\ntwelve\n13\n";
+    let w = World::new(b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n", new);
+    let full = w.at().join(FILE);
+    fs::set_permissions(&full, fs::Permissions::from_mode(0o750)).unwrap();
+    let index = w.index();
+    let patch = w.patch(false);
+    let second = patch.split('\n').position(|l| l.starts_with("@@ -9")).unwrap();
+    let shown = hunk_text(&patch, second).unwrap();
+    assert_eq!((shown.first_line, shown.text.as_str()), (9, "9\n10\n11\ntwelve\n13"));
+    let gone = retype(&w, "@@ -9", "twelve", "zwölf\n\n\tand more").unwrap();
+    same(&w.file(), "1\n2\nthree\n4\n5\n6\n7\n8\n9\n10\n11\nzwölf\n\n\tand more\n13\n".as_bytes());
+    same(&w.index(), &index);
+    assert_eq!(fs::metadata(&full).unwrap().permissions().mode() & 0o777, 0o750);
+    assert_eq!(w.repo.snapshots().unwrap().len(), 1);
+    w.repo.undo_discard(&gone).unwrap();
+    same(&w.file(), new);
+    assert_eq!(fs::metadata(&full).unwrap().permissions().mode() & 0o777, 0o750);
+
+    // Lines go too, all of them if somebody wants that.
+    let row = patch.split('\n').position(|l| l.starts_with("@@ -1")).unwrap();
+    w.repo.edit_hunk(FILE, &patch, row, "").unwrap();
+    same(&w.file(), b"7\n8\n9\n10\n11\ntwelve\n13\n");
+}
+
+#[test]
+fn editing_keeps_line_ends() {
+    // Mixed ends, and none at the last line. In one hunk, lines are added in one place and changed in another.
+    let w = World::with(&[("core.autocrlf", "false")], b"a\r\nb\nc\r\nd\ne", b"a\r\nb\nC\r\nd\ne");
+    let gone = retype(&w, "@@", "b\nC\nd\ne", "new\nb\nC2\nd\ne2").unwrap();
+    same(&w.file(), b"a\r\nnew\r\nb\nC2\r\nd\ne2");
+    w.repo.undo_discard(&gone).unwrap();
+    retype(&w, "@@", "d\ne", "d\ne\nf").unwrap();
+    same(&w.file(), b"a\r\nb\nC\r\nd\ne\nf");
+
+    // Git hides these from the patch.
+    let w = World::with(&[("core.autocrlf", "true")], b"a\r\nb\r\n", b"a\r\nB\r\n");
+    retype(&w, "@@", "B", "B2\r\nc").unwrap();
+    same(&w.file(), b"a\r\nB2\r\nc\r\n");
+}
+
+#[test]
+fn editing_refuses_a_file_that_changed_anywhere() {
+    let w = World::new(b"a\nb\nc\n", b"a\nB\nc\n");
+    let patch = w.patch(false);
+    let row = rows(&patch, &["@@ -1,3 +1,3 @@"])[0];
+    // The hunk is still in its place.
+    let later: &[u8] = b"a\nB\nc\nd\n";
+    fs::write(w.at().join(FILE), later).unwrap();
+    assert!(matches!(w.repo.edit_hunk(FILE, &patch, row, "x"), Err(GitError::Changed(_))));
+    same(&w.file(), later);
+    fs::remove_file(w.at().join(FILE)).unwrap();
+    assert!(matches!(w.repo.edit_hunk(FILE, &patch, row, "x"), Err(GitError::Changed(_))));
+    assert!(!w.at().join(FILE).exists());
+
+    let w = World::new(b"a\n", b"b\n");
+    assert!(matches!(retype(&w, "@@", "b", "b"), Err(GitError::InvalidInput(_))));
+    let patch = w.patch(false);
+    fs::remove_file(w.at().join(FILE)).unwrap();
+    std::os::unix::fs::symlink("other.txt", w.at().join(FILE)).unwrap();
+    assert!(w.repo.edit_hunk(FILE, &patch, 4, "x").is_err());
+    same(&fs::read(w.at().join("other.txt")).unwrap(), b"other\n");
+}
+
+#[test]
+fn new_files_are_edited_and_odd_ones_are_not() {
+    let w = World::new(b"a\n", b"a\n");
+    for tracked in [false, true] {
+        fs::write(w.at().join("new.txt"), "one\ntwo\n").unwrap();
+        if tracked {
+            git(w.at(), &["add", "-N", "new.txt"]);
+        }
+        let patch = w.repo.diff_file("new.txt", None, false).unwrap();
+        let row = rows(&patch, &["@@ -0,0 +1,2 @@"])[0];
+        w.repo.edit_hunk("new.txt", &patch, row, "one\n2").unwrap();
+        same(&fs::read(w.at().join("new.txt")).unwrap(), b"one\n2\n");
+    }
+    for odd in [&b"a\rb\n"[..], b"\xff\xfe\n", b"bell \x07\n"] {
+        fs::write(w.at().join(FILE), odd).unwrap();
+        let patch = w.patch(false);
+        let row = patch.split('\n').position(|l| l.starts_with("@@")).unwrap();
+        assert_eq!(hunk_text(&patch, row), None, "{odd:?}");
+        assert!(w.repo.edit_hunk(FILE, &patch, row, "x").is_err());
+        same(&w.file(), odd);
+    }
+    // What the file holds isn't what git compares.
+    fs::write(w.at().join(FILE), "$Id$\nx\n").unwrap();
+    fs::write(w.at().join(".gitattributes"), "*.txt ident\n").unwrap();
+    git(w.at(), &["add", "-A"]);
+    git(w.at(), &["commit", "-qm", "ident"]);
+    fs::remove_file(w.at().join(FILE)).unwrap();
+    git(w.at(), &["checkout", "--", FILE]);
+    let there = [&w.file()[..], b"y\n"].concat();
+    fs::write(w.at().join(FILE), &there).unwrap();
+    assert!(matches!(retype(&w, "@@", "y", "z"), Err(GitError::Changed(_))));
+    same(&w.file(), &there);
 }

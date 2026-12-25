@@ -8,6 +8,7 @@ mod clean;
 mod clones;
 mod commit_form;
 mod conflicts;
+mod edit;
 mod extent;
 mod gone;
 mod here;

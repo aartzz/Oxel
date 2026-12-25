@@ -16,6 +16,7 @@ pub(crate) enum Gone {
     Worktree(RemovedWorktree),
     Stash(git::Stash),
     Changes(git::Discarded),
+    Edited(git::Discarded),
 }
 
 impl Gone {
@@ -28,6 +29,7 @@ impl Gone {
                 let paths: Vec<&str> = gone.paths().collect();
                 format!("Discarded changes in {}.", paths.join(", "))
             }
+            Self::Edited(gone) => format!("Edited {}.", gone.paths().collect::<Vec<_>>().join(", ")),
             Self::Worktree(removed) => format!("Removed the worktree {}.", display_path(&removed.path)),
         }
     }
@@ -36,7 +38,7 @@ impl Gone {
         match self {
             Self::Remote(removed) | Self::Pruned(removed) => repo.restore_remote(removed),
             Self::Stash(s) => repo.stash_restore(s),
-            Self::Changes(gone) => repo.undo_discard(gone),
+            Self::Changes(gone) | Self::Edited(gone) => repo.undo_discard(gone),
             Self::Worktree(removed) => repo.restore_worktree(removed),
         }
     }

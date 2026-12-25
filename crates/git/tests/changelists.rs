@@ -264,3 +264,24 @@ fn checks_look_only_at_the_group() {
     assert_eq!(found.list.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["in.txt"]);
     assert_eq!(picture(&w, &[]), before);
 }
+
+#[test]
+fn a_file_that_is_only_tracked() {
+    let w = world();
+    let write = |name: &str, text: &str| fs::write(w.work.join(name), text).unwrap();
+    write("intent.txt", "intent\n");
+    // Its blob is the one that git notes for a file without content yet.
+    write("blank.txt", "");
+    fs::rename(w.work.join("out.txt"), w.work.join("renamed.txt")).unwrap();
+    git(&w.work, &["add", "-N", "intent.txt", "blank.txt", "renamed.txt"]);
+    let group = ["intent.txt", "blank.txt"];
+    let before = picture(&w, &group);
+    assert!(matches!(commit(&w, &group, false, None).unwrap(), Committed::Done(_)));
+    assert_eq!(committed(&w), ["A\tblank.txt", "A\tintent.txt"]);
+    assert_eq!(git(&w.work, &["show", "HEAD:intent.txt"]), "intent");
+    assert_eq!(picture(&w, &group), before);
+    assert_eq!(git(&w.work, &["status", "--porcelain", "--", "intent.txt", "blank.txt"]), "");
+    // Still only tracked.
+    assert_eq!(git(&w.work, &["diff", "--cached", "--name-only", "--", "later.txt"]), "");
+    no_leftovers(&w);
+}
