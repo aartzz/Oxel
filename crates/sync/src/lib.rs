@@ -33,6 +33,7 @@ pub mod hooks;
 mod images;
 mod inbox;
 pub mod insights;
+pub mod invitations;
 pub mod issue_fate;
 pub mod issue_links;
 pub mod labels;
@@ -221,6 +222,8 @@ struct State {
     blocked: HashMap<(u64, String), (Want, String)>,
     /// Threads that were fetched before anyone opened them.
     loaded_ahead: HashSet<(u64, String)>,
+    /// Invitations that are being answered right now.
+    answering: HashSet<(u64, String)>,
     outbox_version: u64,
     epochs: u64,
     images: images::Images,

@@ -64,6 +64,8 @@ pub struct DemoState {
     pub(crate) repos: HashMap<String, Value>,
     pub(crate) issues: HashMap<(String, u64), IssueData>,
     pub(crate) notifications: HashMap<u64, Vec<Value>>,
+    /// Invitations of the first account, to repositories and to organizations.
+    pub(crate) invited: (Vec<Value>, Vec<Value>),
     pub(crate) inbox_items: HashMap<(String, u64), Value>,
     pub(crate) labels: HashMap<String, Vec<Value>>,
     pub(crate) milestones: HashMap<String, Vec<Value>>,
@@ -341,6 +343,13 @@ fn handle_request(
             let uid = user["id"].as_u64().unwrap_or(1);
             let list = st.notifications.get(&uid).cloned().unwrap_or_default();
             Some((200, Value::Array(list)))
+        }
+        (method, ["user", "repository_invitations" | "memberships", ..]) => {
+            inbox::invitations(&mut st, method, &segs[1..], &user)
+        }
+        ("PUT", ["notifications"]) => Some(inbox::mark_all(&mut st, &user, None, &rec.body)),
+        ("PUT", ["repos", owner, name, "notifications"]) => {
+            Some(inbox::mark_all(&mut st, &user, Some(&format!("{owner}/{name}")), &rec.body))
         }
         ("PATCH", ["notifications", "threads", tid]) => {
             let uid = user["id"].as_u64().unwrap_or(1);

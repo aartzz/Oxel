@@ -4,7 +4,7 @@ use std::{collections::HashSet, rc::Rc, time::Duration};
 
 use gpui_kit::{prelude::*, *};
 use settings::{GroupBy, Rule, Then};
-use store::{Change, ItemState, Thread};
+use store::{Change, ItemState, OutboxEntry, Thread};
 use sync::{Action, Health};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenu,
@@ -20,6 +20,9 @@ use crate::{
     rules::{self, Effect},
     seek::Sought,
 };
+
+mod invitations;
+mod read;
 
 gpui_kit::actions!(
     inbox,
@@ -269,6 +272,9 @@ pub struct InboxView {
     list: ListState,
     focus: FocusHandle,
     snoozed: Option<Snoozed>,
+    /// Changes that GitHub refused, and what they were.
+    refused: Vec<(OutboxEntry, String)>,
+    invitations: invitations::Invitations,
 }
 
 /// What was just snoozed, so that it can be taken back.
@@ -291,8 +297,18 @@ impl InboxView {
         .detach();
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
-            Change::Inbox(_) | Change::Items(_) | Change::Accounts => this.reload(cx),
+            Change::Inbox(_) | Change::Items(_) | Change::Accounts | Change::Outbox(_) => this.reload(cx),
             Change::Image(_) | Change::Status(_) => cx.notify(),
+            Change::Page(_, key) if Self::is_invitations(key) => this.load_invitations(cx),
+            _ => {}
+        })
+        .detach();
+        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
+            Change::Inbox(_) => this.fetch_invitations(true, false, cx),
+            Change::Accounts => {
+                this.load_invitations(cx);
+                this.fetch_invitations(false, false, cx);
+            }
             _ => {}
         })
         .detach();
@@ -325,8 +341,13 @@ impl InboxView {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
             snoozed: None,
+            refused: vec![],
+            invitations: Default::default(),
         };
         this.reload(cx);
+        this.load_invitations(cx);
+        this.fetch_invitations(false, false, cx);
+        this.settle_invitations(cx);
         this
     }
 
@@ -339,6 +360,9 @@ impl InboxView {
             thread,
         };
         self.entries = hub.store.inbox(hub.scope).unwrap_or_default().into_iter().map(entry).collect();
+        self.refused = read::refused(&hub.store, hub.scope, &self.entries);
+        // The next ones show when these are put away.
+        self.refused.truncate(3);
         self.arrange(cx);
     }
 
@@ -611,6 +635,7 @@ impl InboxView {
     fn open(&mut self, t: &Thread, background: bool, cx: &mut Context<Self>) {
         self.selected = Some((t.account, t.id.clone()));
         match target(t) {
+            _ if t.kind == "RepositoryInvitation" && self.point_at_invitation(t.account, &t.repo, &t.title) => {}
             Ok(route) => hub(cx).clone().update(cx, |hub, cx| hub.open(t.account, route, background, cx)),
             Err((url, gap)) => crate::leave(&url, gap, cx),
         }
@@ -803,7 +828,9 @@ impl InboxView {
             } else {
                 format!("{total} notifications")
             };
-            return bar.child(div().text_color(color(p.fg_muted)).child(label));
+            return bar
+                .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_muted)).child(label))
+                .child(self.read_menu(cx));
         }
         let read = picked.clone();
         let save = picked.clone();
@@ -1036,7 +1063,8 @@ impl InboxView {
                 .border_b_1()
                 .border_color(color(p.border_default))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(name.clone())
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .children(self.read_group(index, name, cx))
                 .into_any_element(),
             None => Empty.into_any_element(),
         }
@@ -1111,7 +1139,8 @@ impl Render for InboxView {
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.search.read(cx).focus_handle(cx).focus(window, cx);
             }))
-            .on_action(cx.listener(|_, _: &Refresh, _, cx| {
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.fetch_invitations(true, true, cx);
                 let hub = hub(cx).read(cx);
                 hub.accounts.iter().for_each(|a| hub.engine.refresh(a.id));
             }))
@@ -1150,6 +1179,8 @@ impl Render for InboxView {
                                     }),
                             ),
                     )
+                    .children(crate::refused::banners(&self.refused, cx).map(|b| b.flex_none()))
+                    .children(self.invitation_cards(cx))
                     .child(
                         list_box(self.height(cx), p).child(self.toolbar(cx)).child(
                             div()

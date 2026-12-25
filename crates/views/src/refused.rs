@@ -105,7 +105,8 @@ pub fn copy_command(id: impl Into<ElementId>, command: String) -> Button {
 
 /// Why something was refused, to go inside a sentence.
 pub fn why(error: &str) -> String {
-    explain(error).map_or_else(|| error.into(), |refusal| refusal.text.trim_end_matches('.').into())
+    explain(error)
+        .map_or_else(|| error.trim_end_matches('.').into(), |refusal| refusal.text.trim_end_matches('.').into())
 }
 
 /// `not found` → `Not found.`

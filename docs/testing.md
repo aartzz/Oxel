@@ -138,6 +138,7 @@ For the demo:
 | `DEMO_LOG=1` or `all` | Prints every change that arrives, or everything, also what is read |
 | `DEMO_SCOPES="repo gist"` | Without `project` in it, projects answer that the permission is missing |
 | `DEMO_COPILOT=none`, `personal` or `business` | What kind of Copilot the user has |
+| `DEMO_REFUSE="PUT /notifications"` | Refuses that change. Several are separated by commas. `PUT /notifications=502` answers with that status, as if nobody knew |
 | `OXEL_DEMO_UPDATE=v9.0.0` | A newer version of Oxel, to see how it's offered |
 
 For the tools: `OXEL_POWER_SAVE=1` (or the file `/tmp/oxel-power-save`) makes `careful.sh` run one command at a time and stop on a low battery.

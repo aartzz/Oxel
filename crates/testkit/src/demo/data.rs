@@ -185,6 +185,7 @@ pub fn build_state() -> DemoState {
         repos,
         issues,
         notifications,
+        invited: super::inbox::invited(),
         inbox_items,
         labels,
         milestones,

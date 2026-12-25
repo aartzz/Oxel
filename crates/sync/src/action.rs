@@ -68,6 +68,14 @@ pub enum Action {
     MarkRead {
         thread: String,
     },
+    /// Everything in the inbox, or in one repository, up to a time.
+    MarkAllRead {
+        repo: Option<String>,
+        /// GitHub leaves out what is newer.
+        up_to: String,
+        /// What was unread here before, so that a refusal brings back exactly that.
+        threads: Vec<String>,
+    },
     MarkDone {
         thread: String,
     },
@@ -1035,6 +1043,7 @@ impl Action {
     pub(crate) fn apply(&self, account: u64, store: &Store) -> store::Result<()> {
         match self {
             Self::MarkRead { thread } => store.set_unread(account, thread, false),
+            Self::MarkAllRead { threads, up_to, .. } => store.set_read_up_to(account, threads, up_to),
             Self::MarkDone { thread } => store.set_archived(account, thread, true),
             _ => self.patch(&mut Pages::saved(account, store)),
         }
@@ -1088,6 +1097,7 @@ impl Action {
             Self::Label { repo, change } => change.apply(pages, repo),
             Self::Milestone { repo, change } => change.apply(pages, repo),
             Self::MarkRead { .. }
+            | Self::MarkAllRead { .. }
             | Self::MarkDone { .. }
             | Self::Unsubscribe { .. }
             | Self::Agent { .. }
@@ -1100,6 +1110,7 @@ impl Action {
     fn undo(&self, account: u64, store: &Store) -> store::Result<()> {
         match self {
             Self::MarkRead { thread } => store.set_unread(account, thread, true),
+            Self::MarkAllRead { threads, .. } => store.set_all_unread(account, threads),
             Self::MarkDone { thread } => store.set_archived(account, thread, false),
             Self::Unsubscribe { .. }
             | Self::Edit { .. }
@@ -1140,6 +1151,10 @@ impl Action {
         };
         match self {
             Self::MarkRead { thread: id } => thread(Method::PATCH, id, "", None),
+            Self::MarkAllRead { repo, up_to, .. } => {
+                let path = repo.as_ref().map_or("/notifications".into(), |r| format!("/repos/{r}/notifications"));
+                client.write(Method::PUT, &path, Some(&json!({ "last_read_at": up_to, "read": true }))).map(|_| None)
+            }
             Self::MarkDone { thread: id } => thread(Method::DELETE, id, "", None),
             Self::Unsubscribe { thread: id } => {
                 thread(Method::PUT, id, "/subscription", Some(&json!({ "ignored": true })))
@@ -1570,7 +1585,7 @@ impl Inner {
     /// need this: `save_answer` does it for them.
     pub(crate) fn reapply_to_inbox(&self, account: u64) -> store::Result<()> {
         for entry in self.shown_changes(account)? {
-            if let Ok(action @ (Action::MarkRead { .. } | Action::MarkDone { .. })) =
+            if let Ok(action @ (Action::MarkRead { .. } | Action::MarkAllRead { .. } | Action::MarkDone { .. })) =
                 serde_json::from_str(&entry.action)
             {
                 action.apply(account, &self.store)?;

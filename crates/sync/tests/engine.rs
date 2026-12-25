@@ -240,6 +240,38 @@ fn changes_show_at_once_and_a_refusal_undoes_them() {
 }
 
 #[test]
+fn everything_is_read_at_once_and_a_refusal_brings_back_what_was_unread() {
+    let world = World::signed_in();
+    let mut read = note(1, "2026-01-01T00:00:00Z");
+    read["unread"] = json!(false);
+    let (old, new) = (note(2, "2026-02-01T00:00:00Z"), note(3, "2026-03-01T00:00:00Z"));
+    world.github.set("/notifications", json!([new, old, read]));
+    world.github.on_write("PUT", "/notifications", 403, json!({ "message": "No." }));
+    world.github.on_write("PUT", "/repos/o/r/notifications", 202, json!({ "message": "Later." }));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("the inbox", || store.inbox(None).unwrap().len() == 3);
+    let unread =
+        || -> Vec<String> { store.inbox(None).unwrap().into_iter().filter(|t| t.unread).map(|t| t.id).collect() };
+    // 3 has news from after the list was shown.
+    let all = |repo: Option<&str>| Action::MarkAllRead {
+        repo: repo.map(Into::into),
+        up_to: "2026-02-15T00:00:00Z".into(),
+        threads: vec!["2".into(), "3".into()],
+    };
+    engine.act(1, all(None)).unwrap();
+    until("the refusal", || store.outbox(None).unwrap().first().is_some_and(|e| e.state == OutboxState::Failed));
+    assert_eq!(unread(), ["3", "2"], "1 was read before");
+
+    engine.act(1, all(Some("o/r"))).unwrap();
+    assert_eq!(unread(), ["3"], "visible before GitHub answers");
+    until("sent", || store.outbox(None).unwrap().len() == 1);
+    assert_eq!(unread(), ["3"]);
+    let sent = world.github.requests().into_iter().find(|r| r.path == "/repos/o/r/notifications").unwrap();
+    assert!(sent.body.contains("2026-02-15T00:00:00Z"));
+}
+
+#[test]
 fn read_only_mode_never_writes() {
     let world = World::signed_in();
     world.github.set("/notifications", json!([note(1, "2026-01-01T00:00:00Z")]));
@@ -328,4 +360,52 @@ fn signing_out_forgets_everything() {
     until("an empty store", || store.accounts().unwrap().is_empty());
     assert!(store.inbox(None).unwrap().is_empty());
     assert!(world.vault.load(1).unwrap().is_none());
+}
+
+#[test]
+fn an_invitation_is_answered_once_also_without_a_clear_reply_or_after_a_restart() {
+    use sync::invitations::{Answer, Outcome, Sent};
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([]));
+    let list =
+        json!([{ "id": 7, "repository": { "full_name": "o/r" } }, { "id": 8, "repository": { "full_name": "o/s" } }]);
+    let at = |id: u64| format!("/user/repository_invitations/{id}");
+    world.github.on_write("PATCH", &at(7), 502, json!({ "message": "Oops." }));
+    world.github.on_write("DELETE", &at(8), 204, json!(null));
+    world.github.on_write("PATCH", &at(9), 403, json!({ "message": "No." }));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    let answer = |engine: &Engine, answer| engine.answer_invitation(1, answer).recv_blocking().unwrap();
+    let sent = |method: &str, id| world.count(method, &at(id));
+    until("the account", || engine.status(1).synced_at.is_some());
+
+    // No clear reply, and the list can't be read: it stays unsure, and nothing is sent again.
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Unknown);
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Already);
+    assert_eq!(answer(&engine, Answer::DeclineRepo(7)), Outcome::Already);
+    drop(engine);
+    let engine = world.engine(&store, |_| {});
+    // Looking right after the start waits for the account. The list still can't be read.
+    engine.settle_invitations(1).recv_blocking().unwrap();
+    assert_eq!(engine.answered_invitations(1).get("repo:7"), Some(&Sent::Unsure));
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Already);
+    assert_eq!((sent("PATCH", 7), sent("DELETE", 7)), (1, 0));
+
+    // GitHub still lists it, so it may be answered again. Looking sends nothing.
+    world.github.set("/user/repository_invitations", list);
+    engine.settle_invitations(1).recv_blocking().unwrap();
+    assert!(engine.answered_invitations(1).is_empty());
+    assert_eq!(sent("PATCH", 7), 1);
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::NotDone);
+
+    // It left the list although the reply was unclear: it was done.
+    world.github.set("/user/repository_invitations", json!([]));
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Done);
+    assert_eq!(sent("PATCH", 7), 3);
+
+    assert_eq!(answer(&engine, Answer::DeclineRepo(8)), Outcome::Done);
+    assert_eq!(answer(&engine, Answer::DeclineRepo(8)), Outcome::Already);
+    assert_eq!(sent("DELETE", 8), 1);
+    assert!(matches!(answer(&engine, Answer::AcceptRepo(9)), Outcome::Refused(why) if why.contains("No.")));
+    assert!(!engine.answered_invitations(1).contains_key("repo:9"), "a refusal may be tried again");
 }
