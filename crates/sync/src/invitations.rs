@@ -246,6 +246,13 @@ impl Engine {
         unsure.retain(|_, sent| *sent == Sent::Unsure);
         if !unsure.is_empty() {
             self.spawn(move |inner| {
+                // Right after the start the account may not be connected yet.
+                for _ in 0..50 {
+                    if inner.client(account).is_some() || inner.state().stop {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
                 if let Some(client) = inner.client(account) {
                     for invitation in unsure.keys() {
                         inner.with_invitation(account, invitation, || {

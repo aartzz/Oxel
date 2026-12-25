@@ -377,6 +377,7 @@ fn an_invitation_is_answered_once_also_without_a_clear_reply_or_after_a_restart(
     let engine = world.engine(&store, |_| {});
     let answer = |engine: &Engine, answer| engine.answer_invitation(1, answer).recv_blocking().unwrap();
     let sent = |method: &str, id| world.count(method, &at(id));
+    until("the account", || engine.status(1).synced_at.is_some());
 
     // No clear reply, and the list can't be read: it stays unsure, and nothing is sent again.
     assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Unknown);
@@ -384,6 +385,8 @@ fn an_invitation_is_answered_once_also_without_a_clear_reply_or_after_a_restart(
     assert_eq!(answer(&engine, Answer::DeclineRepo(7)), Outcome::Already);
     drop(engine);
     let engine = world.engine(&store, |_| {});
+    // Looking right after the start waits for the account. The list still can't be read.
+    engine.settle_invitations(1).recv_blocking().unwrap();
     assert_eq!(engine.answered_invitations(1).get("repo:7"), Some(&Sent::Unsure));
     assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Already);
     assert_eq!((sent("PATCH", 7), sent("DELETE", 7)), (1, 0));
