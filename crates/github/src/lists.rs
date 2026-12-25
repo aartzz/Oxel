@@ -27,6 +27,8 @@ pub struct ListPage {
     pub issue_count: u64,
     pub page_info: PageInfo,
     pub nodes: Vec<Option<ListItem>>,
+    #[serde(deserialize_with = "or_default")]
+    pub lexical_fallback_reason: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
@@ -88,6 +90,7 @@ pub struct ListItem {
     pub state_reason: Option<String>,
     pub is_draft: bool,
     pub created_at: String,
+    pub updated_at: String,
     pub closed_at: Option<String>,
     pub merged_at: Option<String>,
     /// Such as `MEMBER`, or `NONE`.
@@ -145,10 +148,11 @@ impl ListItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ListMilestone {
     pub number: u64,
     pub title: String,
+    pub due_on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -184,13 +188,28 @@ pub struct ChecksAnswer {
     pub list: Nodes<PullChecks>,
 }
 
+/// Review, size and checks of pull requests looked up by node id.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct DetailsAnswer {
+    #[serde(deserialize_with = "or_default")]
+    pub nodes: Vec<Option<PullChecks>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PullChecks {
+    #[serde(deserialize_with = "or_default")]
+    pub id: String,
     pub number: u64,
+    #[serde(deserialize_with = "or_default")]
     pub body: String,
+    pub review_decision: Option<String>,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
     pub stack_entry: Option<StackEntry>,
     /// Only the last one.
+    #[serde(deserialize_with = "or_default")]
     pub commits: Nodes<LastCommit>,
 }
 
@@ -411,13 +430,64 @@ mod tests {
     #[test]
     fn reads_what_github_leaves_out() {
         let item: ListItem = serde_json::from_value(json!({
-            "number": 3, "state": "OPEN", "author": null, "labels": null, "milestone": null,
+            "number": 3, "state": "OPEN", "updatedAt": "2026-04-01T00:00:00Z",
+            "author": null, "labels": null, "milestone": {"number": 5, "title": "v2.5", "dueOn": "2026-05-01T00:00:00Z"},
             "totalCommentsCount": 4, "closingIssuesReferences": {"totalCount": 2, "nodes": [null, {"number": 9}]},
         }))
         .unwrap();
+        assert_eq!(item.updated_at, "2026-04-01T00:00:00Z");
+        assert_eq!(item.milestone.as_ref().and_then(|m| m.due_on.as_deref()), Some("2026-05-01T00:00:00Z"));
         assert_eq!((item.comment_count(), item.links().total_count), (4, 2));
         assert_eq!(item.links().nodes.iter().flatten().map(|l| l.number).collect::<Vec<_>>(), [9]);
         let bot = Author { kind: "Bot".into(), login: "dependabot".into(), ..Default::default() };
         assert_eq!(bot.name(), "dependabot[bot]");
+    }
+
+    #[test]
+    fn reads_details_with_null_and_empty_nodes() {
+        let answer: DetailsAnswer = serde_json::from_value(json!({
+            "nodes": [
+                {"id": "PR_1", "number": 42, "reviewDecision": "APPROVED", "additions": 35, "deletions": 14},
+                null,
+                {},
+            ]
+        }))
+        .unwrap();
+        assert_eq!(answer.nodes.len(), 3);
+        let first = answer.nodes[0].as_ref().unwrap();
+        assert_eq!(first.id, "PR_1");
+        assert_eq!(first.review_decision.as_deref(), Some("APPROVED"));
+        assert_eq!((first.additions, first.deletions), (Some(35), Some(14)));
+        assert!(answer.nodes[1].is_none());
+        assert_eq!(answer.nodes[2], Some(PullChecks::default()));
+        let empty: DetailsAnswer = serde_json::from_value(json!({"nodes": null})).unwrap();
+        assert!(empty.nodes.is_empty());
+    }
+
+    #[test]
+    fn reads_lexical_fallback_reason_when_present_null_or_missing() {
+        let with: ListAnswer = serde_json::from_value(json!({
+            "list": {"lexicalFallbackReason": ["NO_TEXT_TERMS"]}
+        }))
+        .unwrap();
+        assert_eq!(with.list.lexical_fallback_reason, ["NO_TEXT_TERMS"]);
+        let nulled: ListAnswer = serde_json::from_value(json!({
+            "list": {"lexicalFallbackReason": null}
+        }))
+        .unwrap();
+        assert!(nulled.list.lexical_fallback_reason.is_empty());
+        let missing: ListAnswer = serde_json::from_value(json!({"list": {}})).unwrap();
+        assert!(missing.list.lexical_fallback_reason.is_empty());
+
+        let page: crate::models::SearchPage<serde_json::Value> = serde_json::from_value(json!({
+            "total_count": 1, "items": [], "lexical_fallback_reason": ["no_text_terms"]
+        }))
+        .unwrap();
+        assert_eq!(page.lexical_fallback_reason, ["no_text_terms"]);
+        let nulled_rest: crate::models::SearchPage<serde_json::Value> = serde_json::from_value(json!({
+            "total_count": 0, "items": [], "lexical_fallback_reason": null
+        }))
+        .unwrap();
+        assert!(nulled_rest.lexical_fallback_reason.is_empty());
     }
 }

@@ -116,6 +116,12 @@ pub fn search(text: &str, sort: &str, page: u64) -> Want {
     Want::One(format!("/search/issues?q={text}{order}&per_page=50&page={page}{advanced}"))
 }
 
+/// Issues that match GitHub's hybrid search, 50 at a time, best match first.
+pub fn search_similar(text: &str, page: u64) -> Want {
+    let text = encode(text);
+    Want::One(format!("/search/issues?q={text}&per_page=50&page={page}&search_type=hybrid"))
+}
+
 /// Text as it goes into the query of an address.
 pub fn encode(text: &str) -> String {
     let mut out = String::new();

@@ -182,7 +182,7 @@ pub(super) fn follow(st: &DemoState, mut answer: Value) -> Value {
                 .into_iter()
                 .flatten()
                 .find(|m| m["number"] == number)
-                .cloned()
+                .map(|m| json!({"number": m["number"], "title": m["title"], "dueOn": m["due_on"]}))
                 .unwrap_or_default();
         }
     }

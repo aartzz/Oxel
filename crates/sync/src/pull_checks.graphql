@@ -4,6 +4,8 @@ query PullChecks($text: String!, $after: String) {
     nodes {
       ... on PullRequest {
         number
+        additions
+        deletions
         body
         stackEntry { position stack { size } }
         commits(last: 1) {

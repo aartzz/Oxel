@@ -793,6 +793,8 @@ pub struct SearchPage<T> {
     pub incomplete_results: bool,
     #[serde(deserialize_with = "null_default")]
     pub items: Vec<T>,
+    #[serde(deserialize_with = "null_default")]
+    pub lexical_fallback_reason: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

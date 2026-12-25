@@ -422,7 +422,7 @@ fn handle_request(
         ("PUT", ["notifications", "threads", _, "subscription"]) => {
             Some((200, json!({"subscribed": false, "ignored": true})))
         }
-        ("GET", ["search", "issues"]) => Some((200, handle_search(&st, query))),
+        ("GET", ["search", "issues"]) => Some(handle_search(&st, query)),
         ("POST", ["graphql"]) => pending_review(&mut st, &rec.body, &user)
             .or_else(|| projects::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| profile::handle_graphql(&st, &rec.body, &user))
@@ -666,14 +666,35 @@ fn handle_request(
     }
 }
 
-fn handle_search(st: &DemoState, query: &str) -> Value {
+fn handle_search(st: &DemoState, query: &str) -> (u16, Value) {
     let params = query_map(query);
     let asked = |name: &str| params.get(name).map(String::as_str);
     let q = asked("q").unwrap_or_default();
     let sort = asked("sort");
     let up = asked("order") == Some("asc");
+    let hybrid = asked("search_type") == Some("hybrid");
+    if hybrid && lists::refused_text(q) {
+        return (422, json!({"message": lists::REFUSAL}));
+    }
+    let size = asked("per_page").and_then(|s| s.parse::<usize>().ok()).unwrap_or(30).clamp(1, 100);
+    let page = asked("page").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+    if hybrid {
+        let (items, no_text_terms) = lists::rest_search_hybrid(st, q);
+        let start = page.saturating_sub(1).saturating_mul(size).min(items.len());
+        let end = (start + size).min(items.len());
+        return (
+            200,
+            json!({
+                "total_count": items.len(),
+                "incomplete_results": false,
+                "items": items[start..end],
+                "search_type": if no_text_terms { "lexical" } else { "hybrid" },
+                "lexical_fallback_reason": if no_text_terms { json!(["no_text_terms"]) } else { json!([]) },
+            }),
+        );
+    }
     // The plain search below knows only the kind, the state and the repository.
-    let fields = ["label:", "-label:", "no:", "milestone:", "type:"];
+    let fields = ["label:", "-label:", "no:", "milestone:", "type:", "repo:moonbase/api"];
     let by_field = q.split_whitespace().any(|word| fields.iter().any(|f| word.starts_with(f)));
     let items = if asked("advanced_search") == Some("true") || (by_field && !lists::advanced(q)) {
         lists::rest_search(st, q, sort, up)
@@ -682,11 +703,9 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
     } else {
         simple_search(st, q, sort.unwrap_or("updated"), up)
     };
-    let size = asked("per_page").and_then(|s| s.parse::<usize>().ok()).unwrap_or(30).clamp(1, 100);
-    let page = asked("page").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
     let start = page.saturating_sub(1).saturating_mul(size).min(items.len());
     let end = (start + size).min(items.len());
-    json!({"total_count": items.len(), "incomplete_results": false, "items": items[start..end]})
+    (200, json!({"total_count": items.len(), "incomplete_results": false, "items": items[start..end]}))
 }
 
 fn simple_search(st: &DemoState, q: &str, sort: &str, up: bool) -> Vec<Value> {
