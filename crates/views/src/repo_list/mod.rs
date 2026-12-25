@@ -19,7 +19,9 @@ use sync::{
 use ui::{ActiveLook, InputEvent, InputState, Octicon};
 
 use crate::{
-    Page, Route, SettingsChanged, hub,
+    Page, Route, SettingsChanged,
+    export::Export,
+    hub,
     many::{Finished, Many, plan::Target},
     picker::Picker,
     route::{OPEN, PullTab, single_repo},
@@ -77,6 +79,8 @@ pub struct RepoList {
     /// How many are open and closed, whatever state the list shows.
     open: Option<u64>,
     closed: Option<u64>,
+    active: Option<u64>,
+    export: Entity<Export>,
     /// Labels, milestones and pinned issues.
     above: Option<ListRepo>,
     /// Pages wanted, and how many of them are here.
@@ -204,6 +208,8 @@ impl RepoList {
             extras: HashMap::new(),
             open: None,
             closed: None,
+            active: None,
+            export: cx.new(|cx| Export::new(account, cx)),
             above: None,
             pages: 1,
             loaded: 0,
@@ -252,12 +258,18 @@ impl RepoList {
                 format!("repo:{} {} {text}", self.repo, self.kind())
             }
         };
-        let sorted = !terms::values(&self.query, "sort").is_empty();
-        let unsorted = terms::without_sort(&self.query);
+        let unsorted = terms::guarded(&terms::without_sort(&self.query));
+        let order = match terms::values(&self.query, "sort").pop() {
+            Some(best) if best.starts_with("relevance") => String::new(),
+            Some(order) => format!(" sort:{order}"),
+            None => " sort:created-desc".into(),
+        };
+        let active = if self.pulls || self.embedded { String::new() } else { terms::with_state(&unsorted, "active") };
         Search {
-            text: if sorted { about(&self.query) } else { about(&format!("{unsorted} sort:created-desc")) },
+            text: about(&format!("{unsorted}{order}")),
             open: about(&terms::with_state(&unsorted, "open")),
             closed: about(&terms::with_state(&unsorted, "closed")),
+            active: if active.is_empty() { active } else { about(&active) },
         }
     }
 
@@ -268,6 +280,10 @@ impl RepoList {
         self.picker = None;
         let shown = self.shown();
         self.input.update(cx, |input, cx| input.set_value(shown, window, cx));
+        let rest = terms::guarded(&terms::without_sort(&self.query));
+        let sort = terms::values(&self.query, "sort").pop().unwrap_or("created".into());
+        let text = format!("repo:{} {} {rest}", self.repo, self.kind());
+        self.export.update(cx, |export, cx| export.about(text, sort.trim_end_matches("-desc").into(), cx));
         self.pages = 1;
         self.keys.clear();
         self.many.update(cx, |m, _| m.clear());
@@ -355,6 +371,7 @@ impl RepoList {
             if page == 0 {
                 self.open = answer.open.map(|n| n.issue_count);
                 self.closed = answer.closed.map(|n| n.issue_count);
+                self.active = answer.active.map(|n| n.issue_count);
                 self.above = answer.repository.clone();
             }
             // Rows move to the next page when something new comes in.
@@ -460,7 +477,7 @@ impl RepoList {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let typed = input.read(cx).value().trim().to_string();
                 let name = if typed.is_empty() { query.clone() } else { typed };
-                hub(cx).clone().update(cx, |hub, cx| hub.set(&["searches", &name], &*query, cx));
+                hub(cx).clone().update(cx, |hub, cx| hub.change_settings(|file| file.save_search(&name, &query), cx));
                 this.stop_typing(window, cx);
             }
         })

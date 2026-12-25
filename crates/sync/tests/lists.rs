@@ -62,7 +62,12 @@ impl World {
 
 fn search(what: &str) -> lists::Search {
     let text = |state: &str| format!("repo:{REPO} {what} {state} sort:created-desc");
-    lists::Search { text: text("state:open"), open: text("state:open"), closed: text("state:closed") }
+    lists::Search {
+        text: text("state:open"),
+        open: text("state:open"),
+        closed: text("state:closed"),
+        ..Default::default()
+    }
 }
 
 #[test]

@@ -26,14 +26,20 @@ const HEAD: f32 = 48.;
 const SIDEBAR: f32 = 256.;
 /// Narrower lists put some of the menus into one.
 const ALL_MENUS: f32 = 900.;
+/// The room that "Active" takes, which only issues of organizations have.
+const ACTIVE_TAB: f32 = 88.;
 /// The room that the menu for projects takes, which not everyone has.
 const PROJECTS_MENU: f32 = 96.;
 
+/// The order that has no direction.
+const BEST: &str = "relevance";
+
 /// Orders, by GitHub's word for them: what is compared, then the words for down and up.
-const SORTS: [(&str, &str, [&str; 2]); 3] = [
+const SORTS: [(&str, &str, [&str; 2]); 4] = [
     ("created", "Created on", ["Newest", "Oldest"]),
     ("updated", "Last updated", ["Recently updated", "Least recently updated"]),
     ("comments", "Total comments", ["Most commented", "Least commented"]),
+    (BEST, "Best match", ["Best match"; 2]),
 ];
 
 const REVIEWS: [(&str, &str); 4] = [
@@ -53,6 +59,9 @@ fn order(query: &str) -> (usize, bool) {
 /// Newest first needs no words.
 fn with_order(query: &str, by: usize, up: bool) -> String {
     let rest = terms::without_sort(query);
+    if SORTS[by].0 == BEST {
+        return format!("{rest} sort:{BEST}").trim().into();
+    }
     if (by, up) == (0, false) {
         return rest;
     }
@@ -161,8 +170,8 @@ impl RepoList {
     /// The user's own searches that are about this list.
     fn saved_searches(&self, cx: &App) -> Vec<(SharedString, String)> {
         let all = hub(cx).read(cx).settings.searches.clone().into_iter();
-        all.filter_map(|(name, text)| {
-            let query = self.query_in(&Route::list(&text, self.pulls))?;
+        all.filter_map(|(name, search)| {
+            let query = self.query_in(&Route::list(&search.query, self.pulls))?;
             Some((name.into(), query))
         })
         .collect()
@@ -200,6 +209,7 @@ impl RepoList {
             .children(menu)
             .child(div().flex_1().min_w_0().child(self.search_field(window, cx)))
             .children(self.keep_search(cx))
+            .child(self.export.clone())
     }
 
     /// The kit's field has one color for all its text, so github.com's blue values are drawn in
@@ -263,7 +273,7 @@ impl RepoList {
         }
         let known = |text: &str| self.query_in(&Route::list(text, self.pulls)).is_some_and(|q| q == self.query);
         let searches = &hub(cx).read(cx).settings.searches;
-        let saved = searches.iter().find(|(_, text)| known(text)).map(|(name, _)| name.clone());
+        let saved = searches.iter().find(|(_, search)| known(&search.query)).map(|(name, _)| name.clone());
         let button = Button::new("keep-search");
         Some(match saved {
             Some(name) => button
@@ -272,7 +282,7 @@ impl RepoList {
                 .tooltip("Remove this saved search")
                 .on_click(move |_, _, cx| {
                     hub(cx).clone().update(cx, |hub, cx| {
-                        hub.change_settings(|file| file.remove(&["searches", &name]), cx);
+                        hub.change_settings(|file| file.remove_search(&name), cx);
                     });
                 })
                 .into_any_element(),
@@ -498,6 +508,9 @@ impl RepoList {
                 for (i, sort) in SORTS.iter().enumerate() {
                     menu = menu.item(item(sort.1, i == by, i, up));
                 }
+                if SORTS[by].0 == BEST {
+                    return menu;
+                }
                 menu = menu.separator().label("Order");
                 for (i, label) in SORTS[by].2.into_iter().enumerate() {
                     menu = menu.item(item(label, (i == 1) == up, by, i == 1));
@@ -559,12 +572,16 @@ impl RepoList {
                 .child(label)
                 .children(count.map(|n| counter(grouped(n), p).text_color(color(p.fg_default))))
         };
-        let states = hstack(4.).flex_none().child(state("open", "Open", self.open, now == Some("open"))).child(state(
-            "closed",
-            "Closed",
-            self.closed,
-            matches!(now, Some("closed" | "merged")),
-        ));
+        let on = now == Some("active");
+        let organization = self.above.as_ref().is_some_and(|repo| repo.is_in_organization);
+        let active =
+            (!self.pulls && !self.embedded && (organization || on)).then(|| state("active", "Active", self.active, on));
+        let room = if active.is_some() { room - ACTIVE_TAB } else { room };
+        let states = hstack(4.)
+            .flex_none()
+            .child(state("open", "Open", self.open, now == Some("open")))
+            .children(active)
+            .child(state("closed", "Closed", self.closed, matches!(now, Some("closed" | "merged"))));
         let (labels, people) = if self.pulls { ("Label", "Assignee") } else { ("Labels", "Assignees") };
         let projects = hub(cx).read(cx).engine.has_scope(self.account, "project") == Some(true);
         let mut menus = vec![
@@ -1112,9 +1129,10 @@ mod tests {
         });
         assert_eq!(order("sort:sideways"), (0, false));
         assert_eq!(with_order("a sort:updated-desc", 0, false), "a");
+        assert_eq!((with_order("a", 3, true), order("sort:relevance-desc").0), ("a sort:relevance".into(), 3));
         assert_eq!(with_order("a sort:updated-desc b", 2, true), "a b sort:comments-asc");
-        for by in 0..SORTS.len() {
-            assert_eq!(order(&with_order("a", by, true)), (by, true));
+        for (by, sort) in SORTS.iter().enumerate() {
+            assert_eq!(order(&with_order("a", by, true)), (by, sort.0 != BEST));
         }
     }
 

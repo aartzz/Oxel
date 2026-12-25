@@ -163,7 +163,12 @@ fn a_rename_only_reaches_issues_here() {
         lists::page(
             repo,
             false,
-            &lists::Search { text: format!("repo:{repo} is:issue"), open: String::new(), closed: String::new() },
+            &lists::Search {
+                text: format!("repo:{repo} is:issue"),
+                open: String::new(),
+                closed: String::new(),
+                ..Default::default()
+            },
             None,
         )
     };

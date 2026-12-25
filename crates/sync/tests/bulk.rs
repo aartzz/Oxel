@@ -90,8 +90,12 @@ fn only(engine: &Engine) -> Bulk {
 
 fn open_issues() -> Want {
     let about = |state: &str| format!("repo:{REPO} is:issue {state}");
-    let search =
-        Search { text: about("is:open sort:created-desc"), open: about("is:open"), closed: about("is:closed") };
+    let search = Search {
+        text: about("is:open sort:created-desc"),
+        open: about("is:open"),
+        closed: about("is:closed"),
+        ..Default::default()
+    };
     lists::page(REPO, false, &search, None)
 }
 

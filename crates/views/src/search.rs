@@ -14,10 +14,12 @@ use ui::{
 use crate::{
     Page, Route, SettingsChanged, avatar,
     bits::{grouped, heading, hstack, label_chip, page_column, row_height, vstack},
+    export::Export,
     hub,
     many::{Finished, Many, plan::Target},
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     route::single_repo,
+    terms,
 };
 
 gpui_kit::actions!(search, [Next, Previous, Open, OpenBackground, FocusSearch, FocusList, Refresh]);
@@ -77,47 +79,24 @@ const SORTS: &[SortOption] = &[
     SortOption { id: "updated", label: "Recently updated" },
     SortOption { id: "updated-asc", label: "Least recently updated" },
     SortOption { id: "comments", label: "Most commented" },
+    SortOption { id: "comments-asc", label: "Least commented" },
+    SortOption { id: "relevance", label: "Best match" },
 ];
 
 fn presets_for(pulls: bool) -> &'static [Preset] {
     if pulls { PULL_PRESETS } else { ISSUE_PRESETS }
 }
 
-/// Replaces an existing `is:open`/`is:closed`/`state:open`/`state:closed` token, or appends `is:{state}`.
+/// Replaces what the search says about the state, or adds it.
 fn with_state(query: &str, state: &str) -> String {
-    let replacement = format!("is:{state}");
-    let mut out = Vec::new();
-    let mut replaced = false;
-    for token in query.split_whitespace() {
-        let is_state = token.eq_ignore_ascii_case("is:open")
-            || token.eq_ignore_ascii_case("is:closed")
-            || token.eq_ignore_ascii_case("state:open")
-            || token.eq_ignore_ascii_case("state:closed");
-        if is_state {
-            if !replaced {
-                out.push(replacement.as_str());
-                replaced = true;
-            }
-        } else {
-            out.push(token);
-        }
-    }
-    if !replaced {
-        out.push(replacement.as_str());
-    }
-    out.join(" ")
+    terms::replace(query, |term| terms::state_of(term).is_some(), &[format!("is:{state}")])
 }
 
 /// The search without its `sort:`, and what that asks for. Newest first when there is none.
 fn split_sort(query: &str) -> (String, &'static str) {
-    let mut sort = SORTS[0].id;
-    let is_sort = |token: &&str| token.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("sort:"));
-    let rest: Vec<_> = query.split_whitespace().filter(|token| !is_sort(token)).collect();
-    if let Some(token) = query.split_whitespace().rfind(is_sort) {
-        let wanted = token[5..].trim_end_matches("-desc");
-        sort = SORTS.iter().find(|s| s.id == wanted).map_or(sort, |s| s.id);
-    }
-    (rest.join(" "), sort)
+    let wanted = terms::values(query, "sort").pop().unwrap_or_default();
+    let sort = SORTS.iter().find(|s| s.id == wanted.trim_end_matches("-desc")).unwrap_or(&SORTS[0]);
+    (terms::without_sort(query), sort.id)
 }
 
 /// Puts the order into the search, the way github.com writes it.
@@ -125,22 +104,18 @@ fn with_sort(query: &str, sort: &str) -> String {
     let (rest, _) = split_sort(query);
     match sort {
         _ if sort == SORTS[0].id => rest,
-        _ if sort.ends_with("-asc") => format!("{rest} sort:{sort}").trim().into(),
+        _ if sort.ends_with("-asc") || sort == "relevance" => format!("{rest} sort:{sort}").trim().into(),
         _ => format!("{rest} sort:{sort}-desc").trim().into(),
     }
 }
 
 /// Which state filter (`"open"` or `"closed"`) is active in `query`, if any.
 fn query_state(query: &str) -> Option<&'static str> {
-    for token in query.split_whitespace() {
-        if token.eq_ignore_ascii_case("is:open") || token.eq_ignore_ascii_case("state:open") {
-            return Some("open");
-        }
-        if token.eq_ignore_ascii_case("is:closed") || token.eq_ignore_ascii_case("state:closed") {
-            return Some("closed");
-        }
+    match terms::state(query)? {
+        "open" => Some("open"),
+        "closed" | "merged" => Some("closed"),
+        _ => None,
     }
-    None
 }
 
 /// Repository `"owner/name"` from a GitHub API `repository_url`.
@@ -151,7 +126,7 @@ pub fn repo_of(repository_url: &str) -> &str {
 /// Prepends `is:pr ` or `is:issue ` before sending the query to GitHub.
 pub fn api_query(query: &str, pulls: bool) -> String {
     let prefix = if pulls { "is:pr" } else { "is:issue" };
-    let (text, _) = split_sort(query);
+    let text = terms::guarded(&split_sort(query).0);
     if text.is_empty() { prefix.into() } else { format!("{prefix} {text}") }
 }
 
@@ -213,6 +188,7 @@ pub struct SearchView {
     pub(crate) many: Entity<Many>,
     selected: Option<usize>,
     scroll: ListState,
+    export: Entity<Export>,
     repo_picker: Option<Entity<Picker>>,
     focus: FocusHandle,
 }
@@ -274,10 +250,11 @@ impl SearchView {
             selected: None,
             scroll: ListState::new(0, ListAlignment::Top, px(400.)),
             repo_picker: None,
+            export: cx.new(|cx| Export::new(account, cx)),
             focus,
             many,
         };
-        this.reset_keys();
+        this.reset_keys(cx);
         this.reload(cx);
         this.ask_page(1, FRESH, cx);
         this
@@ -287,7 +264,9 @@ impl SearchView {
         wants::search(&api_query(&self.query, self.pulls), split_sort(&self.query).1, page)
     }
 
-    fn reset_keys(&mut self) {
+    fn reset_keys(&mut self, cx: &mut Context<Self>) {
+        let (text, sort) = (api_query(&self.query, self.pulls), split_sort(&self.query).1);
+        self.export.update(cx, |export, cx| export.about(text, sort.into(), cx));
         self.keys = (1..=self.pages).map(|p| self.want_for(p).key()).collect();
     }
 
@@ -382,7 +361,7 @@ impl SearchView {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let typed = input.read(cx).value().trim().to_string();
                 let name = if typed.is_empty() { query.clone() } else { typed };
-                hub(cx).clone().update(cx, |hub, cx| hub.set(&["searches", &name], &*query, cx));
+                hub(cx).clone().update(cx, |hub, cx| hub.change_settings(|file| file.save_search(&name, &query), cx));
                 this.stop_naming(window, cx);
             }
         })
@@ -406,7 +385,7 @@ impl SearchView {
         self.exhausted = false;
         self.many.update(cx, |m, _| m.clear());
         self.selected = None;
-        self.reset_keys();
+        self.reset_keys(cx);
         self.scroll.reset(0);
         self.reload(cx);
         self.ask_page(1, FRESH, cx);
@@ -481,7 +460,7 @@ impl SearchView {
         let own = hub(cx).read(cx).settings.searches.clone();
         let mut searches: Vec<(SharedString, String)> =
             presets_for(self.pulls).iter().map(|p| (p.label.into(), p.query.into())).collect();
-        searches.extend(own.into_iter().map(|(name, query)| (name.into(), query)));
+        searches.extend(own.into_iter().map(|(name, search)| (name.into(), search.query)));
         let tabs: Vec<_> = searches
             .into_iter()
             .enumerate()
@@ -549,12 +528,18 @@ impl SearchView {
         if query.is_empty() || presets_for(self.pulls).iter().any(|p| p.query == query) {
             return None;
         }
-        let saved = hub(cx).read(cx).settings.searches.iter().find(|(_, q)| **q == query).map(|(name, _)| name.clone());
+        let saved = hub(cx)
+            .read(cx)
+            .settings
+            .searches
+            .iter()
+            .find(|(_, search)| search.query == query)
+            .map(|(name, _)| name.clone());
         let button = Button::new("keep-search").ghost();
         let button = match saved {
             Some(name) => button.icon(Octicon::BookmarkSlash).label("Remove search").on_click(move |_, _, cx| {
                 hub(cx).clone().update(cx, |hub, cx| {
-                    hub.change_settings(|file| file.remove(&["searches", &name]), cx);
+                    hub.change_settings(|file| file.remove_search(&name), cx);
                 });
             }),
             None => button.icon(Octicon::Bookmark).label("Save search").on_click(cx.listener(|this, _, window, cx| {
@@ -625,6 +610,7 @@ impl SearchView {
                 ),
             )
             .child(sort_menu)
+            .child(self.export.clone())
     }
 
     fn box_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -964,6 +950,8 @@ mod tests {
         assert_eq!(with_sort("is:open", "created-asc"), "is:open sort:created-asc");
         assert_eq!(with_sort("is:open sort:updated-desc", "created"), "is:open");
         assert_eq!(api_query("is:open sort:updated-desc", true), "is:pr is:open");
+        assert_eq!(api_query("a OR b sort:updated-desc", false), "is:issue (a OR b)");
+        assert_eq!(with_sort("a OR label:\"b  c\"", "relevance"), "a OR label:\"b  c\" sort:relevance");
         assert!(SORTS.iter().all(|s| split_sort(&with_sort("a", s.id)) == ("a".into(), s.id)));
     }
 

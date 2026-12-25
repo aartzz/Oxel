@@ -552,6 +552,129 @@ fn reviews_keep_drafts_local_is_parsed_validated_and_edited() {
 }
 
 #[test]
+fn searches_in_file_order() {
+    let (s, p) = Settings::parse(
+        "[searches]\nz='first'\na={query='x',icon='bug',color='red',alert=true}\nb.icon='bad'\nb.query='b'\nc=42\nd={color='blue'}\n[searches.e]\nquery=false\nextra=1\nalert='yes'\ncolor='pink'\n",
+    );
+    assert_eq!(s.searches.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["z", "a", "b"]);
+    let a = &s.searches[1].1;
+    assert_eq!((a.query.as_str(), a.icon.as_str(), a.color.as_str(), a.alert), ("x", "bug", "red", true));
+    assert!(s.searches[2].1.icon.is_empty());
+    assert_eq!(p.iter().map(|p| p.line).collect::<Vec<_>>(), [4, 6, 7, 9, 10, 11, 12], "{p:?}");
+}
+
+#[test]
+fn search_edits_keep_the_rest_of_the_file() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = TempDir::new("search");
+    let path = dir.path().join("settings.toml");
+    let file = SettingsFile::open(path.clone());
+    let read = || fs::read_to_string(&path).unwrap();
+    file.remove_search("").unwrap();
+    file.rename_search("a", "b").unwrap();
+    file.move_search("a", None).unwrap();
+    file.style_search("a", Some("eye"), None, None).unwrap();
+    assert!(!path.exists());
+    file.save_search("", "x").unwrap();
+    assert_eq!(read(), format!("{}\n\n[searches]\n\"\" = \"x\"\n", TEMPLATE.trim_end()));
+    let before = "density='compact'\r\n\r\n[searches]\r\n# first\r\n'a.b'  ='one' # tail\r\n\r\n# two\r\nb = '2'\r\n[font]\r\nsize=12";
+    fs::write(&path, before).unwrap();
+    let ino = || fs::metadata(&path).unwrap().ino();
+    let initial = ino();
+    file.move_search("a.b", Some("a.b")).unwrap();
+    file.save_search("a.b", "one").unwrap();
+    file.style_search("a.b", Some(""), None, Some(false)).unwrap();
+    assert!(matches!(file.rename_search("a.b","b"),Err(SettingsError::NameTaken(k)) if k=="b"));
+    assert_eq!(initial, ino());
+    file.move_search("a.b", None).unwrap();
+    assert_eq!(
+        read(),
+        "density='compact'\r\n\r\n[searches]\r\n# two\r\nb = '2'\r\n\r\n# first\r\n'a.b'  ='one' # tail\r\n[font]\r\nsize=12"
+    );
+    file.move_search("a.b", Some("b")).unwrap();
+    assert_eq!(read(), before);
+    file.style_search("a.b", Some("bug"), Some("red"), Some(true)).unwrap();
+    let styled = before.replace("'one'", "{ query = 'one', icon = \"bug\", color = \"red\", alert = true }");
+    assert_eq!(read(), styled);
+    file.save_search("a.b", "new").unwrap();
+    assert_eq!(read(), styled.replace("'one'", "\"new\""));
+    file.style_search("a.b", Some(""), Some(""), Some(false)).unwrap();
+    let plain = before.replace("'one'", "\"new\"");
+    assert_eq!(read(), plain);
+    file.rename_search("a.b", "ü.\"").unwrap();
+    assert_eq!(read(), plain.replace("'a.b'", r#"'ü."'"#));
+    file.remove_search("ü.\"").unwrap();
+    assert_eq!(read(), "density='compact'\r\n\r\n[searches]\r\n\r\n# two\r\nb = '2'\r\n[font]\r\nsize=12");
+}
+
+#[test]
+fn search_tables_and_inline_searches() {
+    let dir = TempDir::new("tables");
+    let path = dir.path().join("settings.toml");
+    let file = SettingsFile::open(path.clone());
+    let read = || fs::read_to_string(&path).unwrap();
+    fs::write(&path, "searches = { a = \"x\" } # end\n").unwrap();
+    file.save_search("b", "y").unwrap();
+    assert_eq!(read(), "searches = { a = \"x\", b = \"y\" } # end\n");
+    file.move_search("b", Some("a")).unwrap();
+    assert_eq!(read(), "searches = { b = \"y\", a = \"x\" } # end\n");
+    file.remove_search("b").unwrap();
+    assert_eq!(read(), "searches = { a = \"x\" } # end\n");
+    let a = "# A\n[searches.'a'] # keep\nquery='1' # one";
+    let b = "# B\n[searches.b]\nquery='2'";
+    let before = format!("[searches]\nz='x'\ny='y'\n\n{a}\n\n{b}\n");
+    fs::write(&path, &before).unwrap();
+    file.move_search("b", Some("z")).unwrap();
+    assert_eq!(read(), format!("[searches]\nz='x'\ny='y'\n\n{b}\n\n{a}\n"));
+    file.move_search("b", None).unwrap();
+    assert_eq!(read(), before);
+    file.move_search("z", None).unwrap();
+    let moved = before.replace("z='x'\ny='y'", "y='y'\nz='x'");
+    assert_eq!(read(), moved);
+    file.rename_search("a", "abc").unwrap();
+    file.style_search("abc", None, None, Some(true)).unwrap();
+    assert_eq!(read(), moved.replace("'a'", "abc").replace("# one", "# one\nalert = true"));
+    file.remove_search("abc").unwrap();
+    assert_eq!(read(), moved.replace(&format!("{a}\n"), ""));
+    fs::write(&path, "searches.'q'.query = 'x'\nsearches.q.alert=true\n").unwrap();
+    file.rename_search("q", "new").unwrap();
+    file.style_search("new", Some("eye"), None, Some(false)).unwrap();
+    assert_eq!(read(), "searches.new.query = 'x'\nsearches.new.icon = \"eye\"\n");
+}
+
+#[test]
+fn dotted_searches_can_share_a_section() {
+    let dir = TempDir::new("dotted");
+    let path = dir.path().join("settings.toml");
+    let file = SettingsFile::open(path.clone());
+    let read = || fs::read_to_string(&path).unwrap();
+    let before = "[searches]\n# one\na.query='x'\nb='y'\na.color='red' # keep\n";
+    fs::write(&path, before).unwrap();
+    file.move_search("a", None).unwrap();
+    assert_eq!(read(), "[searches]\nb='y'\n# one\na.query='x'\na.color='red' # keep\n");
+    fs::write(&path, before).unwrap();
+    file.remove_search("a").unwrap();
+    assert_eq!(read(), "[searches]\nb='y'\n");
+    fs::write(&path, "# table\n[searches.a]\nquery='x'\n").unwrap();
+    file.save_search("new", "q").unwrap();
+    assert_eq!(read(), "[searches]\nnew = \"q\"\n\n# table\n[searches.a]\nquery='x'\n");
+    file.save_search("a", "changed").unwrap();
+    assert_eq!(read(), "[searches]\nnew = \"q\"\n\n# table\n[searches.a]\nquery=\"changed\"\n");
+}
+
+#[test]
+fn dotted_fields_inside_inline_searches() {
+    let dir = TempDir::new("inline-dotted");
+    let path = dir.path().join("settings.toml");
+    let file = SettingsFile::open(path.clone());
+    fs::write(&path, "searches = { a.query='x', a.icon='bug', b='y' }\n").unwrap();
+    file.rename_search("a", "c").unwrap();
+    file.style_search("c", Some(""), Some("red"), None).unwrap();
+    file.move_search("c", None).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "searches = { b='y', c.query='x', c.color = \"red\" }\n");
+}
+
+#[test]
 fn hidden_clones_are_separate_from_scan_folders() {
     let (s, problems) = Settings::parse("[git]\nfolders = ['/code']\nhidden = ['/code/old']");
     assert!(problems.is_empty());
