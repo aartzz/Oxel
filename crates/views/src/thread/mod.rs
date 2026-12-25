@@ -8,8 +8,11 @@ mod drafts;
 mod draw;
 mod fate;
 mod files;
+mod gap;
 mod links;
 mod live;
+#[cfg(test)]
+mod long_checks;
 mod merge;
 mod model;
 mod pending;
@@ -130,6 +133,8 @@ enum Row {
     /// Where several commits in a row start, and how many they are.
     Commits(usize, usize),
     Commit(usize),
+    /// Entries that are hidden: the first one, and how many.
+    Gap(usize, usize),
     ThreadHead(usize),
     Hunk(usize),
     ThreadFoot(usize),
@@ -194,6 +199,9 @@ pub struct ThreadPage {
     /// The comment that a link points to, while it is looked for, and its key once it was found.
     aim: crate::aim::Aim,
     marked: Option<u64>,
+    /// The middle of a long conversation, and the key of each entry.
+    hidden: gap::Hidden,
+    entry_keys: Vec<u64>,
     rows: Vec<Row>,
     list: ListState,
     /// Projects whose other fields are shown, by the item's id.
@@ -324,6 +332,8 @@ impl ThreadPage {
             reacted: None,
             aim: Default::default(),
             marked: None,
+            hidden: Default::default(),
+            entry_keys: vec![],
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             side_scroll: ScrollHandle::new(),
@@ -462,8 +472,12 @@ impl ThreadPage {
             return;
         }
         let (store, subject) = (hub(cx).read(cx).store.clone(), self.subject.clone());
-        let (me, old) = (self.me(cx), self.model.clone());
-        let load = cx.background_spawn(async move { Model::load(&store, &subject, &me, Some(&old)) });
+        let (me, old, hidden) = (self.me(cx), self.model.clone(), self.hidden.clone());
+        let load = cx.background_spawn(async move {
+            let model = Model::load(&store, &subject, &me, Some(&old));
+            model.read_ahead(hidden);
+            model
+        });
         self.reload = Some(cx.spawn(async move |this, cx| {
             let model = load.await;
             let _ = this.update(cx, |this, cx| {
@@ -533,10 +547,15 @@ impl ThreadPage {
     /// Works out the rows, keeping the place the reader is at.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let aimed = self.open_aimed();
+        self.follow_gap();
         let entries = &self.model.entries;
         let mut rows = if entries.is_empty() { vec![] } else { vec![Row::Top] };
-        let is_commit = |i: usize| matches!(entries.get(i), Some(Entry::Commit { .. }));
+        let is_commit = |i: usize| matches!(entries.get(i), Some(Entry::Commit { .. })) && !self.is_in_gap(i);
         for (i, entry) in entries.iter().enumerate() {
+            if self.is_in_gap(i) {
+                rows.extend(self.gap_row(i));
+                continue;
+            }
             match entry {
                 Entry::Post(post) => rows.extend(self.post_rows(At::Entry(i), post)),
                 Entry::Note(_) => rows.push(Row::Note(i)),
@@ -618,7 +637,7 @@ impl ThreadPage {
     }
 
     fn tick(&mut self, on: Remark, index: usize, to: Option<usize>, cx: &mut Context<Self>) {
-        let Some(post) = self.model.post(on).filter(|post| post.tickable) else { return };
+        let Some(post) = self.model.post(on).filter(|post| post.tickable()) else { return };
         let before = post.source.clone();
         let after = match to {
             Some(to) => render::tasks::move_task(&before, index, to),
@@ -881,7 +900,7 @@ impl ThreadPage {
     /// Makes a sub-issue of a task list item. One that only names an issue adds that one.
     /// The item stays in the text, so a second click leads to the sub-issue.
     fn convert_task(&mut self, on: Remark, index: usize, cx: &mut Context<Self>) {
-        let Some(post) = self.model.post(on).filter(|post| post.tickable) else { return };
+        let Some(post) = self.model.post(on).filter(|post| post.tickable()) else { return };
         let Some(text) = render::tasks::task_text(&post.source, index) else { return };
         match parse_issue_ref(&text, &self.subject.repo) {
             Some((repo, number)) => self.tie_or_open(repo, number, cx),

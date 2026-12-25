@@ -248,7 +248,8 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
 
 - **`thread/`**: `mod.rs` holds the page, `model.rs` what it shows, `draw.rs` how. `top.rs` is the head, `side.rs` the sidebar,
   `merge.rs` the merge box, `checks.rs` and `commits.rs` their tabs, `drafts.rs` unsent text, `pending.rs` the review being
-  written, `verdict.rs` finished reviews, `live.rs` news while the page is open.
+  written, `verdict.rs` finished reviews, `live.rs` news while the page is open, `gap.rs` the hidden middle of a long conversation.
+  A `Text` in `model.rs` is only parsed when something looks at it.
 - **`thread/files/`**: `load.rs` reads the changes off the main thread, `draw.rs` draws them, `tree.rs` and `filter.rs` choose files,
   `pick.rs` and `review.rs` write comments, `rich.rs` shows pictures and tables, `span.rs` picks commits, `news.rs` handles a push while
   someone reads. The files ending in `checks.rs` are tests in a window, except `thread/checks.rs`.

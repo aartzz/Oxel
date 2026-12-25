@@ -34,6 +34,7 @@ impl ThreadPage {
             _ => false,
         });
         if let Some(i) = entry {
+            self.open_entry(i);
             return Some(match &model.entries[i] {
                 Entry::Post(post) => self.open_post(post.key, Row::Head(At::Entry(i))),
                 _ => Row::Note(i),
@@ -44,6 +45,9 @@ impl ThreadPage {
             .iter()
             .enumerate()
             .find_map(|(t, thread)| Some((t, thread.posts.iter().position(|p| p.on == Some(on))?)))?;
+        if let Some(entry) = model.entries.iter().position(|e| matches!(e, Entry::Thread(at) if *at == t)) {
+            self.open_entry(entry);
+        }
         self.unfolded.insert(model.threads[t].root);
         Some(self.open_post(model.threads[t].posts[n].key, Row::Head(At::Reply(t, n))))
     }

@@ -32,6 +32,8 @@ OXEL_HOME=/tmp/oxel-demo OXEL_GITHUB=http://127.0.0.1:4810 OXEL_FAKE_TOKENS=1:de
 - Most of the content is in `acme/rocket`. Pull request 43 is there to test diffs, 45 to test files that are more than text.
 - **To see a refusal,** write `fail422` in a comment or another text field called `body`. **To see something slow,** write `slow`: the answer
   takes five seconds.
+- `demo/long.rs` is `moonbase/api#109`, an issue with 1,000 comments. `thread/long_checks.rs` measures how long it takes to open
+  (run it with `--nocapture`).
 - `demo/walled.rs` is an organization that keeps Oxel out. Reaching it through `gh` needs the stand-in `crates/gh/tests/fake_gh.sh`: set
   `path` in the `[gh]` part of the settings to it.
 - `POST /demo/push/OWNER/REPO/NUMBER` to the demo is a force push to that pull request.

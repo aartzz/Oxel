@@ -144,6 +144,7 @@ impl ThreadPage {
             Row::Note(i) => self.note(i, cx),
             Row::Commits(i, count) => self.commits_head(i, count, cx),
             Row::Commit(i) => self.commit(i, cx),
+            Row::Gap(start, len) => self.gap(start, len, cx),
             Row::ThreadHead(t) => self.thread_head(t, cx),
             Row::Hunk(t) => self.hunk(t, cx),
             Row::ThreadFoot(t) => self.thread_foot(t, cx),
@@ -417,9 +418,9 @@ impl ThreadPage {
             .autolinks(crate::autolink::of(self.subject.account, &self.subject.repo, cx))
             .at(block, index as u64 | NEW_SIDE >> PART)
             .jumps(self.on_jump(at, cx));
-        if post.tickable
-            && let Some(on) = post.on
+        if let Some(on) = post.on
             && (post.user.id == self.subject.account || self.can_write())
+            && post.tickable()
         {
             let before = render::tasks::drawn(&post.blocks[..block]).len();
             let view = cx.weak_entity();
