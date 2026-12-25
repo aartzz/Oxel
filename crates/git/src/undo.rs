@@ -1,6 +1,7 @@
 use crate::run::validate_name;
 use crate::{GitError, Repo, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
@@ -122,6 +123,89 @@ impl Repo {
         entries.pop();
         self.save_undo_log(&entries)?;
         Ok(entry)
+    }
+
+    /// Puts a branch back on a commit where it was. A snapshot of the working copy comes first, and what isn't
+    /// committed stays. `now` is where the user saw the branch: if it moved since, this refuses.
+    pub fn go_back(&self, branch: &str, now: &str, to: &str) -> Result<()> {
+        validate_name(branch, "branch")?;
+        validate_name(to, "commit")?;
+        let refuse = |why: String| Err(GitError::InvalidInput(why));
+        if self.local_branch_oid(branch).as_deref() != Some(now) {
+            return Err(GitError::Changed(branch.to_owned()));
+        }
+        if !self.git_read_raw(["cat-file", "-e", &format!("{to}^{{commit}}")])?.status.success() {
+            return refuse("Git has cleaned up this commit, so nothing leads back to it.".into());
+        }
+        let here = self.head()?.branch.as_deref() == Some(branch);
+        if !here {
+            let there = self.worktrees()?.into_iter().find(|t| t.branch.as_deref() == Some(branch));
+            if let Some(there) = there {
+                return refuse(format!("{branch} is checked out in {}. Go back there.", there.path.display()));
+            }
+            let name = format!("refs/heads/{branch}");
+            self.git_write(["update-ref", "-m", &format!("reset: moving to {to}"), &name, to, now])?;
+            return self.add_undo("going back", branch, now, to);
+        }
+        if self.operation()?.is_some() {
+            return refuse("Finish or abort what is in progress first.".into());
+        }
+        // Resetting drops what is staged. If the file on disk is the same, nothing is lost by that.
+        if let Some(file) = self.status()?.files.iter().find(|f| f.staged.is_some() && f.unstaged.is_some()) {
+            return refuse(format!("{} is staged and was changed again since. Commit or stash it first.", file.path));
+        }
+        let in_the_way = self.in_the_way(now, to)?;
+        if let [first, rest @ ..] = &in_the_way[..] {
+            let more = if rest.is_empty() { String::new() } else { format!(" and {} more", rest.len()) };
+            return refuse(format!(
+                "{first}{more} would be overwritten, and git doesn't know this file. Move it first."
+            ));
+        }
+        self.take_snapshot("before going back")?;
+        let args = ["-c", "submodule.recurse=false", "reset", "-q", "--keep", to, "--"];
+        self.git_write(args).map_err(|err| match err {
+            GitError::Command { stderr, .. } if stderr.contains("not uptodate") || stderr.contains("overwritten") => {
+                GitError::InvalidInput(
+                    "Files that you changed are different in that commit. Commit or stash them first.".into(),
+                )
+            }
+            err => err,
+        })?;
+        self.add_undo("going back", branch, now, to)
+    }
+
+    /// The subjects of the commits that a branch loses when it moves, the newest first.
+    pub fn leaves(&self, now: &str, to: &str) -> Result<Vec<String>> {
+        validate_name(now, "commit")?;
+        validate_name(to, "commit")?;
+        let range = format!("{to}..{now}");
+        let log = self.git_read(["log", "--no-show-signature", "--format=%s", &range, "--"])?.stdout_string();
+        Ok(log.lines().map(str::to_owned).collect())
+    }
+
+    /// Files on disk that git doesn't track, ignored ones too, where `to` has a file. Git replaces ignored ones
+    /// without a word, and no snapshot has them.
+    fn in_the_way(&self, now: &str, to: &str) -> Result<Vec<String>> {
+        let args = ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", now, to, "--"];
+        let new = self.git_read(args)?.stdout_string();
+        let tracked = self.git_read(["ls-files", "-z"])?.stdout_string();
+        let tracked: HashSet<&str> = tracked.split('\0').collect();
+        let blocked = |path: &str| {
+            // A file can also stand where the commit has a folder.
+            let mut above = path.match_indices('/').map(|(i, _)| &path[..i]);
+            let file = |p: &str| fs::symlink_metadata(self.path().join(p)).ok().filter(|m| !m.is_dir()).is_some();
+            let there = fs::symlink_metadata(self.path().join(path)).is_ok() && !tracked.contains(path);
+            there || above.any(|p| file(p) && !tracked.contains(p))
+        };
+        Ok(new.split('\0').filter(|p| !p.is_empty() && blocked(p)).map(str::to_owned).collect())
+    }
+
+    fn add_undo(&self, what: &str, branch: &str, old: &str, new: &str) -> Result<()> {
+        let mut entries = self.undo_log()?;
+        let (what, branch) = (what.to_owned(), branch.to_owned());
+        entries.push(UndoEntry { what, branch, old_oid: old.to_owned(), new_oid: new.to_owned(), time: now_secs() });
+        entries.drain(..entries.len().saturating_sub(MAX_UNDO_ENTRIES));
+        self.save_undo_log(&entries)
     }
 
     /// Captures the working tree (including untracked files) into `refs/oxel/snapshots/<id>`

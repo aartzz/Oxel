@@ -1,6 +1,7 @@
 //! Local git client pages: clones list and per-repository workspace.
 
 mod away;
+mod back;
 mod background;
 mod changelists;
 mod changes;
@@ -15,12 +16,14 @@ mod here;
 mod history;
 mod maintain;
 mod parts;
+mod positions;
 mod protection;
 mod rebase;
 mod refs;
 mod remotes;
 mod signing;
 mod stashes;
+mod submodules;
 pub mod util;
 mod worktrees;
 
@@ -137,6 +140,7 @@ pub(crate) enum BusyOp {
     Clean,
     Edit,
     Upkeep,
+    Submodule,
 }
 
 pub(crate) struct ErrorBar {
@@ -164,6 +168,7 @@ struct RepoSnapshot {
     stashes: Vec<Stash>,
     assumed: Vec<String>,
     worktrees: Vec<Worktree>,
+    submodules: Vec<git::Submodule>,
     snapshots: Vec<Snapshot>,
     last_undo: Option<UndoEntry>,
 }
@@ -185,6 +190,8 @@ pub struct LocalPage {
     pub(crate) assumed: Vec<String>,
     pub(crate) snapshots: Vec<Snapshot>,
     pub(crate) worktrees: Vec<Worktree>,
+    positions: positions::Positions,
+    submodules: submodules::Submodules,
     pub(crate) tree_facts: Vec<worktrees::TreeFacts>,
     reading_trees: Option<Task<()>>,
     pub(crate) gone: gone::LastGone,
@@ -248,6 +255,8 @@ impl LocalPage {
             assumed: vec![],
             snapshots: vec![],
             worktrees: vec![],
+            positions: Default::default(),
+            submodules: Default::default(),
             tree_facts: vec![],
             reading_trees: None,
             gone: gone::LastGone::default(),
@@ -341,6 +350,7 @@ impl LocalPage {
             let stashes = repo.stashes().unwrap_or_default();
             let assumed = repo.assumed_unchanged().unwrap_or_default();
             let worktrees = repo.worktrees().unwrap_or_default();
+            let submodules = repo.submodules().unwrap_or_default();
             let snapshots = repo.snapshots().unwrap_or_default();
             let last_undo = repo.undo_log().ok().and_then(|v| v.into_iter().last());
             Ok::<_, GitError>(RepoSnapshot {
@@ -354,6 +364,7 @@ impl LocalPage {
                 stashes,
                 assumed,
                 worktrees,
+                submodules,
                 snapshots,
                 last_undo,
             })
@@ -368,6 +379,10 @@ impl LocalPage {
                         let moved = this.status.as_ref().map(head) != Some(head(&snap.status))
                             || this.branches != snap.branches
                             || this.tags != snap.tags;
+                        let branch = |s: &Status| s.head.branch.clone();
+                        if this.status.as_ref().is_some_and(|old| branch(old) != branch(&snap.status)) {
+                            this.submodules.left_behind = true;
+                        }
                         this.status = Some(snap.status);
                         this.form.pending = Some(snap.info);
                         this.operation = snap.operation;
@@ -381,8 +396,9 @@ impl LocalPage {
                         this.stashes = snap.stashes;
                         this.assumed = snap.assumed;
                         this.worktrees = snap.worktrees;
-                        if this.refs.sub == refs::RefsSubTab::Worktrees && this.tab == LocalTab::Branches {
-                            this.read_worktrees(cx);
+                        this.submodules.list = snap.submodules;
+                        if this.tab == LocalTab::Branches {
+                            this.read_refs_tab(cx);
                         }
                         this.snapshots = snap.snapshots;
                         this.last_seen_undo = snap.last_undo;
@@ -752,6 +768,9 @@ impl LocalPage {
             self.here.reload();
         }
         self.tab = tab;
+        if tab == LocalTab::Branches && self.refs.sub == refs::RefsSubTab::Positions {
+            self.read_positions(cx);
+        }
         self.branch_picker_open = false;
         self.focus.clone().focus(window, cx);
         cx.notify();
@@ -1434,6 +1453,7 @@ impl Render for LocalPage {
             .children(self.render_error_banner(cx))
             .children(self.render_undo_banner(cx))
             .children(self.render_gone_banner(cx))
+            .children(self.render_left_behind(cx))
             .child(div().flex_1().min_h_0().w_full().child(body))
             .children(self.render_branch_picker(cx))
     }

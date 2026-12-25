@@ -252,7 +252,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
   `away.rs` making, hiding and moving clones to the Trash, `clean.rs` untracked files and ignore rules.
   `here.rs` the This Mac tab with identity, pull, hooks and ignored files, `extent.rs` history and folders.
   `background.rs` fetching open clones by itself (`git.fetch_every`).
-  `parts.rs` words of a line, splitting a hunk, selecting only spaces and the menu of a changed file, `stashes.rs` the dialogs for stashes, `remotes.rs` and `worktrees.rs` lists beside the branches, `gone.rs` the banner that brings one back, `edit.rs` editing the lines of a hunk in the file (`Repo::edit_hunk`).
+  `parts.rs` words of a line, splitting a hunk, selecting only spaces and the menu of a changed file, `stashes.rs` the dialogs for stashes, `remotes.rs`, `worktrees.rs`, `submodules.rs` and `positions.rs` lists beside the branches, `back.rs` the question before a branch goes back, `gone.rs` the banner that brings one back, `edit.rs` editing the lines of a hunk in the file (`Repo::edit_hunk`).
 - **`settings_page/`**: a file per section: `general.rs`, `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
   `advanced.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
@@ -306,8 +306,10 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `pick.rs` | Lines, words and halves of a hunk, into the index or out of a file. The new content is worked out byte by byte, and nothing is written when the file isn't as drawn (`GitError::Changed`). `edit_hunk` puts another text in a hunk's place, and refuses if anything in the file changed: the patch names the object that was compared |
 | `discard.rs` | Discarding with a way back (`Discarded`, `undo_discard`), files only marked as to be added or assumed unchanged |
 | `history.rs`, `graph.rs` | Log, trees, files at a commit, blame, committing. The lines of the graph |
-| `submodules.rs` | Repositories inside a clone: list, update, newest, sync, add, remove. Refuses to touch one with changes, and keeps git's rules for addresses. No page uses it yet |
-| `maintain.rs` | The space a clone takes, `git gc` and the tasks of `git maintenance` that throw nothing away, commits that nothing names. Git's own waiting times can't be shortened by a setting |
+| `submodules.rs` | Repositories inside a clone: list, update, newest, sync, add, remove. Refuses to touch one with changes, and keeps git's rules for addresses. Its page is `views/src/local/submodules.rs` |
+| `positions.rs` | Where a branch or HEAD was, from the reflog, in words |
+| `find.rs` | Searching the history by words, person, dates, path and in the changes, with results as they come. No page uses it yet |
+| `maintain.rs` | The space a clone takes, `git gc` and the tasks of `git maintenance` that throw nothing away, commits that nothing names, closed stashes among them. Git's own waiting times can't be shortened by a setting |
 | `ask.rs` | A commit message from the user's own command: it gets the staged diff, runs only on a click, has a time limit, and nothing it started stays |
 | `hooks.rs` | Committing while the hooks' output is read, stopping it with everything a hook started, and putting back what it changed |
 | `branches.rs` | Branches and tags |
@@ -315,11 +317,12 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `remote.rs` | Fetch, pull, push, checking out a pull request, reading GitHub addresses |
 | `remotes.rs` | Adding, changing, removing and pruning remotes, and bringing them back. Fetching in the background, without ever asking |
 | `worktrees.rs` | Worktrees from a branch or a pull request, what would be lost with one, removing and bringing back |
+| `positions.rs` | Recent positions of a branch or HEAD, going back and starting a branch there |
 | `extent.rs` | Clones without history, contents or some folders, and getting the rest later |
 | `here.rs` | What is set for one clone: who commits, pull, hooks, ignoring |
 | `tidy.rs` | Untracked files and whole clones to the Trash, what exists only here, a folder into a repository |
 | `rebase.rs` | Merge, rebase, cherry-pick, revert, conflicts, reset |
-| `undo.rs` | What can be undone, snapshots |
+| `undo.rs` | What can be undone, snapshots, putting a branch back on an earlier commit |
 | `clones.rs` | Cloning, finding and watching clones |
 | `publish.rs` | A folder's first commit and push, copying from another server |
 | `protection.rs` | What GitHub says when it stops a push |

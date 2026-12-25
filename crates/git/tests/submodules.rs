@@ -227,3 +227,16 @@ fn a_clone_without_submodules_and_one_that_lies() {
     assert!(!w.repo.update_submodules(&w.repo.submodules().unwrap(), false, &stop, &mut |_| {}).unwrap());
     assert!(only(&w).present.is_none());
 }
+
+#[test]
+fn a_half_made_one_does_not_hide_the_others() {
+    let (w, _) = world();
+    git(&w.work, &["submodule", "add", "-q", "../lib", "other"]);
+    let lib = w.work.join("deps/lib");
+    git(&lib, &["init", "-q", "--separate-git-dir", w.root.join("half").to_str().unwrap()]);
+    let list = w.repo.submodules().unwrap();
+    assert_eq!(
+        list.iter().map(|s| (&*s.path, s.present.is_some())).collect::<Vec<_>>(),
+        [("deps/lib", false), ("other", true)]
+    );
+}

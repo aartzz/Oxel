@@ -260,7 +260,7 @@ fn is_shown(name: &str) -> bool {
     ["refs/heads/", "refs/remotes/", "refs/tags/"].iter().any(|prefix| name.starts_with(prefix))
 }
 
-fn collect_ref_labels(repo: &gix::Repository) -> HashMap<ObjectId, Vec<String>> {
+pub(crate) fn collect_ref_labels(repo: &gix::Repository) -> HashMap<ObjectId, Vec<String>> {
     let mut map: HashMap<ObjectId, Vec<String>> = HashMap::new();
     if let Ok(head_id) = repo.head_id() {
         map.entry(head_id.detach()).or_default().push("HEAD".into());
