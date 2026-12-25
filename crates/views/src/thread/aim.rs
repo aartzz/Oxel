@@ -27,14 +27,16 @@ impl ThreadPage {
             Mark::Discussion(_) => return None,
         };
         let model = self.model.clone();
-        let entry = model.entries.iter().position(|e| match (e, on) {
+        let is_it = |e: &Entry| match (e, on) {
             (Entry::Post(post), _) => post.on == Some(on),
             // A review without a text has only this line.
             (Entry::Note(note), Remark::Review(id)) => note.review == Some(id),
             _ => false,
-        });
-        if let Some(i) = entry {
-            self.open_entry(i);
+        };
+        if let Some(i) = model.entries.iter().position(is_it) {
+            // A review with a text has a line and a post.
+            let both = (i..model.entries.len()).take(2).filter(|i| is_it(&model.entries[*i]));
+            both.for_each(|i| self.open_entry(i));
             return Some(match &model.entries[i] {
                 Entry::Post(post) => self.open_post(post.key, Row::Head(At::Entry(i))),
                 _ => Row::Note(i),

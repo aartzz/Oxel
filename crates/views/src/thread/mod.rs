@@ -134,8 +134,8 @@ enum Row {
     /// Where several commits in a row start, and how many they are.
     Commits(usize, usize),
     Commit(usize),
-    /// Entries that are hidden: the first one, and how many.
-    Gap(usize, usize),
+    /// Entries that are hidden: the first one, how many, and what they are.
+    Gap(usize, usize, gap::Count),
     ThreadHead(usize),
     Hunk(usize),
     ThreadFoot(usize),
@@ -200,9 +200,8 @@ pub struct ThreadPage {
     /// The comment that a link points to, while it is looked for, and its key once it was found.
     aim: crate::aim::Aim,
     marked: Option<u64>,
-    /// The middle of a long conversation, and the key of each entry.
+    /// The middle of a long conversation.
     hidden: gap::Hidden,
-    entry_keys: Vec<u64>,
     rows: Vec<Row>,
     list: ListState,
     /// Projects whose other fields are shown, by the item's id.
@@ -334,7 +333,6 @@ impl ThreadPage {
             aim: Default::default(),
             marked: None,
             hidden: Default::default(),
-            entry_keys: vec![],
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             side_scroll: ScrollHandle::new(),
@@ -501,6 +499,7 @@ impl ThreadPage {
             self.reload(cx);
             return;
         }
+        self.keep_reading();
         let old = std::mem::replace(&mut self.model, Arc::new(model));
         self.follow_pending(&old, cx);
         self.check_left(cx);

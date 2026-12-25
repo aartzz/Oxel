@@ -67,6 +67,8 @@ pub struct Model {
     pub fields: Option<IssueFields>,
     pub branches: Option<Vec<Branch>>,
     pub entries: Vec<Entry>,
+    /// The key of each entry.
+    pub keys: Vec<u64>,
     /// Comments on lines, in the order GitHub lists them.
     pub threads: Vec<LineThread>,
     pub checks: Vec<Check>,
@@ -590,7 +592,7 @@ impl Loader<'_> {
             match event.event.as_str() {
                 "commented" => {
                     let id = event.id.unwrap_or_default();
-                    let post = self.event_post(event, 1 << 61 | id, Some(Remark::Comment(id)));
+                    let post = self.event_post(event, 5 << 60 | id, Some(Remark::Comment(id)));
                     self.model.entries.push(Entry::Post(post.into()));
                 }
                 "committed" => {
@@ -831,32 +833,34 @@ impl Loader<'_> {
     }
 }
 
-/// The key of a thread about lines, by its first comment.
-pub(super) fn thread_key(root: u64) -> u64 {
-    2 << 60 | root
-}
-
 impl Model {
-    /// What an entry is known by while others come and go around it.
-    pub(super) fn key(&self, entry: &Entry) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        match entry {
-            Entry::Post(post) => return post.key,
-            Entry::Thread(t) => return thread_key(self.threads[*t].root),
-            Entry::Commit { sha, .. } => sha.hash(&mut hasher),
-            Entry::Note(note) => {
-                (&note.event, &note.when, note.review, note.user.as_ref().map(|u| u.id)).hash(&mut hasher);
+    /// What each entry is known by while others come and go around it.
+    fn find_keys(&self) -> Vec<u64> {
+        let mut seen: HashMap<u64, u32> = HashMap::new();
+        let keys = self.entries.iter().map(|entry| {
+            let mut hasher = DefaultHasher::new();
+            match entry {
+                Entry::Post(post) => return post.key,
+                // A bit that no post has: its first comment has a key of its own.
+                Entry::Thread(t) => return 1 << 62 | self.threads[*t].root,
+                Entry::Commit { sha, .. } => sha.hash(&mut hasher),
+                Entry::Note(note) => {
+                    (&note.event, &note.when, note.review, note.user.as_ref().map(|u| u.id)).hash(&mut hasher);
+                }
             }
-        }
-        // No post has the highest bit.
-        hasher.finish() | 1 << 63
+            // Someone who assigns three people does so three times in the same second.
+            let twins = seen.entry(hasher.finish()).or_default();
+            twins.hash(&mut hasher);
+            *twins += 1;
+            hasher.finish() | 1 << 63
+        });
+        keys.collect()
     }
 
     /// Reads the texts that will show, so that the page doesn't have to while it is drawn.
     pub(super) fn read_ahead(&self, mut hidden: super::gap::Hidden) {
-        let keys: Vec<u64> = self.entries.iter().map(|entry| self.key(entry)).collect();
-        hidden.follow(&keys, self.whole);
-        for (entry, _) in self.entries.iter().zip(&keys).filter(|(_, key)| !hidden.has(**key)) {
+        hidden.follow(&self.keys, self.whole);
+        for (entry, _) in self.entries.iter().zip(&self.keys).filter(|(_, key)| !hidden.has(**key)) {
             match entry {
                 Entry::Post(post) => post.blocks.read(),
                 Entry::Thread(t) => self.threads[*t].posts.iter().for_each(|post| post.blocks.read()),
@@ -1214,6 +1218,7 @@ impl Model {
                 _ => {}
             }
         }
+        loader.model.keys = loader.model.find_keys();
         loader.model
     }
 
@@ -1434,6 +1439,39 @@ mod tests {
         }
         let mut none = model("<p>Text</p>", "Text");
         assert!(!posts(&mut none).next().unwrap().tickable());
+    }
+
+    #[test]
+    fn every_entry_has_a_key_of_its_own_that_a_reload_keeps() {
+        let events = || -> Vec<TimelineEvent> {
+            let assigned = |who: &str| {
+                serde_json::json!({
+                    "event": "assigned", "created_at": "2026-12-20T00:00:00Z",
+                    "actor": {"id": 1, "login": "mona", "avatar_url": ""},
+                    "assignee": {"id": 2, "login": who, "avatar_url": ""},
+                })
+            };
+            let comment = serde_json::json!({"event": "commented", "id": 7, "body": "Hi"});
+            let review = serde_json::json!({"event": "reviewed", "id": 9, "state": "commented"});
+            let events = [assigned("a"), assigned("b"), assigned("c"), comment, review];
+            serde_json::from_value(events.into()).unwrap()
+        };
+        let keys = || {
+            let mut loader = Loader { old: None, model: Model::default() };
+            // Its first comment has the number of the comment in the conversation.
+            let on_code =
+                serde_json::json!([{"id": 7, "pull_request_review_id": 9, "body": "On code", "path": "a.rs"}]);
+            loader.threads(serde_json::from_value(on_code).unwrap());
+            loader.timeline(events(), &Subject { account: 1, repo: "o/r".into(), number: 7, is_pull: true });
+            let mut posts: Vec<u64> = posts(&mut loader.model).map(|post| post.key).collect();
+            posts.dedup();
+            assert_eq!(posts.len(), 2);
+            loader.model.find_keys()
+        };
+        let first = keys();
+        assert_eq!(first.len(), 6);
+        assert_eq!(first.iter().collect::<HashSet<_>>().len(), 6);
+        assert_eq!(first, keys());
     }
 
     #[test]

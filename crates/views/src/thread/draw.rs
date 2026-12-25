@@ -175,7 +175,7 @@ impl ThreadPage {
             Row::Note(i) => self.note(i, cx),
             Row::Commits(i, count) => self.commits_head(i, count, cx),
             Row::Commit(i) => self.commit(i, cx),
-            Row::Gap(start, len) => self.gap(start, len, cx),
+            Row::Gap(start, _, count) => self.gap(start, count, cx),
             Row::ThreadHead(t) => self.thread_head(t, cx),
             Row::Hunk(t) => self.hunk(t, cx),
             Row::ThreadFoot(t) => self.thread_foot(t, cx),
