@@ -131,6 +131,17 @@ fn an_upload_stops_when_told_to() {
 }
 
 #[test]
+fn nothing_stops_a_file_that_is_all_there() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().set_len(1 << 20).unwrap();
+    let (url, server) = server();
+    let to = format!("{url}/uploads/repos/a/b/releases/1/assets");
+    let result = client(&url).upload(&upload(&to, file.path()), &|sent| sent < 1 << 20);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(server.join().unwrap().length, 1 << 20);
+}
+
+#[test]
 fn a_file_that_gets_shorter_is_an_error() {
     let file = tempfile::NamedTempFile::new().unwrap();
     file.as_file().set_len(20 << 20).unwrap();

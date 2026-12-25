@@ -216,6 +216,17 @@ fn half_a_file_is_cleared_away() {
 }
 
 #[test]
+fn a_file_whose_answer_got_lost_shows_in_its_release() {
+    let world = World::new();
+    let file = world.file("lost.bin", b"all of it");
+    world.engine().upload_files(1, REPO, "v1.4.0", 9001, &[file]);
+    until("the failure", || matches!(world.transfer("lost.bin").stage, Stage::Failed { taken: false, .. }));
+    // The release is fetched before the row changes.
+    let release = world.release("v1.4.0").unwrap();
+    assert!(release.assets.iter().any(|a| a.name == "lost.bin"), "{:?}", release.assets);
+}
+
+#[test]
 fn a_canceled_upload_leaves_a_draft_alone() {
     let world = World::new();
     let missing = NewFile { path: world.dir.path().join("gone.zip"), name: "gone.zip".into(), label: None };
