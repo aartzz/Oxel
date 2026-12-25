@@ -361,3 +361,48 @@ fn signing_out_forgets_everything() {
     assert!(store.inbox(None).unwrap().is_empty());
     assert!(world.vault.load(1).unwrap().is_none());
 }
+
+#[test]
+fn an_invitation_is_answered_once_also_without_a_clear_reply_or_after_a_restart() {
+    use sync::invitations::{Answer, Outcome, Sent};
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([]));
+    let list =
+        json!([{ "id": 7, "repository": { "full_name": "o/r" } }, { "id": 8, "repository": { "full_name": "o/s" } }]);
+    let at = |id: u64| format!("/user/repository_invitations/{id}");
+    world.github.on_write("PATCH", &at(7), 502, json!({ "message": "Oops." }));
+    world.github.on_write("DELETE", &at(8), 204, json!(null));
+    world.github.on_write("PATCH", &at(9), 403, json!({ "message": "No." }));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    let answer = |engine: &Engine, answer| engine.answer_invitation(1, answer).recv_blocking().unwrap();
+    let sent = |method: &str, id| world.count(method, &at(id));
+
+    // No clear reply, and the list can't be read: it stays unsure, and nothing is sent again.
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Unknown);
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Already);
+    assert_eq!(answer(&engine, Answer::DeclineRepo(7)), Outcome::Already);
+    drop(engine);
+    let engine = world.engine(&store, |_| {});
+    assert_eq!(engine.answered_invitations(1).get("repo:7"), Some(&Sent::Unsure));
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Already);
+    assert_eq!((sent("PATCH", 7), sent("DELETE", 7)), (1, 0));
+
+    // GitHub still lists it, so it may be answered again. Looking sends nothing.
+    world.github.set("/user/repository_invitations", list);
+    engine.settle_invitations(1).recv_blocking().unwrap();
+    assert!(engine.answered_invitations(1).is_empty());
+    assert_eq!(sent("PATCH", 7), 1);
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::NotDone);
+
+    // It left the list although the reply was unclear: it was done.
+    world.github.set("/user/repository_invitations", json!([]));
+    assert_eq!(answer(&engine, Answer::AcceptRepo(7)), Outcome::Done);
+    assert_eq!(sent("PATCH", 7), 3);
+
+    assert_eq!(answer(&engine, Answer::DeclineRepo(8)), Outcome::Done);
+    assert_eq!(answer(&engine, Answer::DeclineRepo(8)), Outcome::Already);
+    assert_eq!(sent("DELETE", 8), 1);
+    assert!(matches!(answer(&engine, Answer::AcceptRepo(9)), Outcome::Refused(why) if why.contains("No.")));
+    assert!(!engine.answered_invitations(1).contains_key("repo:9"), "a refusal may be tried again");
+}

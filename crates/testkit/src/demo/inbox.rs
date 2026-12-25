@@ -59,6 +59,41 @@ pub(super) fn mark_all(st: &mut DemoState, user: &Value, repo: Option<&str>, bod
     (205, json!({}))
 }
 
+/// Two repositories, one invitation that ran out, and an organization.
+pub(super) fn invited() -> (Vec<Value>, Vec<Value>) {
+    let ada = data::user(21, "ada", "Ada", "User");
+    let repo = |id: u64, name: &str, role: &str, expired: bool| {
+        json!({
+            "id": id, "inviter": ada, "invitee": data::user(1, "mona-dev", "Mona Dev", "User"),
+            "permissions": role, "expired": expired, "created_at": data::days_ago(if expired { 9 } else { 2 }),
+            "repository": { "id": id, "full_name": name, "private": true, "owner": ada },
+        })
+    };
+    let moon = json!({ "state": "pending", "role": "member", "organization": { "login": "moonwalkers" } });
+    (vec![repo(7001, "acme/probe", "write", false), repo(7002, "ada/old-notes", "read", true)], vec![moon])
+}
+
+/// Lists and answers invitations. Joining an organization needs a permission that Oxel doesn't ask for.
+pub(super) fn invitations(st: &mut DemoState, method: &str, at: &[&str], user: &Value) -> Option<(u16, Value)> {
+    if user["id"] != 1 {
+        return (method == "GET").then(|| (200, json!([])));
+    }
+    let (repos, orgs) = &mut st.invited;
+    match (method, at) {
+        ("GET", ["repository_invitations"]) => Some((200, json!(repos))),
+        ("GET", ["memberships", "orgs"]) => Some((200, json!(orgs))),
+        ("PATCH" | "DELETE", ["repository_invitations", id]) => {
+            let before = repos.len();
+            repos.retain(|i| i["id"].as_u64() != id.parse().ok());
+            Some(if repos.len() < before { (204, Value::Null) } else { (404, json!({ "message": "Not Found" })) })
+        }
+        ("PATCH", ["memberships", "orgs", _]) => {
+            Some((403, json!({ "message": "This API operation needs the \"write:org\" scope." })))
+        }
+        _ => None,
+    }
+}
+
 fn text(n: &Value) -> &str {
     n["updated_at"].as_str().unwrap_or_default()
 }

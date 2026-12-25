@@ -35,6 +35,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | What opens for an address or a link | `Route::from_url` in `crates/views/src/route.rs` |
 | Going to the comment that a link points to | `Mark` in `crates/views/src/route.rs`, `crates/views/src/aim.rs`, `thread/aim.rs`, `Page::point` |
 | What "Mark all as read" sends, and the inbox's refusals | `crates/views/src/inbox/read.rs`, `Action::MarkAllRead` |
+| Invitations: the cards, and sending an answer once | `crates/views/src/inbox/invitations.rs`, `crates/sync/src/invitations.rs` |
 | Where a notification leads | `target` in `crates/views/src/inbox.rs`, and `seek.rs` where GitHub gives no address |
 | Which page a route shows | `Workspace::build` in `crates/app/src/workspace.rs` |
 | Cmd-K | `crates/app/src/palette.rs` |
@@ -153,7 +154,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 
 | Area | Types in `github` | Wants and changes in `sync` | Page in `views` | `demo` | Tests |
 |---|---|---|---|---|---|
-| Inbox | `models.rs`, `graph.rs` | `inbox.rs`, `notices.rs`, `action.rs` | `inbox.rs`, `inbox/read.rs`, `seek.rs`, `rules.rs`, `query.rs` | `inbox.rs`, `mod.rs`, `data.rs` | `engine.rs` |
+| Inbox | `models.rs`, `graph.rs` | `inbox.rs`, `notices.rs`, `action.rs` | `inbox.rs`, `inbox/`, `seek.rs`, `rules.rs`, `query.rs` | `inbox.rs`, `mod.rs`, `data.rs` | `engine.rs` |
 | Issues and pull requests | `models.rs`, `graph.rs` | `wants.rs`, `action.rs` | `thread/` | `mod.rs`, `data.rs` | `writes.rs`, `remarks.rs`, `waiting.rs` |
 | Files changed, reviews | `changes.rs`, `graph.rs` | `wants.rs`, `reviews.rs`, `suggest.rs` | `thread/files.rs`, `thread/files/`, `thread/pending.rs` | `changes.rs`, `rich_changes.rs`, `reviews.rs` | `reviews.rs`, `finished_reviews.rs` |
 | The menu of a comment: hiding, pinning, versions, who reacted, blocking | `models.rs` | `comment_tools.rs`, `action.rs` | `thread/tools.rs` | `comment_tools.rs` | `remarks.rs` |
@@ -269,6 +270,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
 | `wants.rs` | Wants of issues, pull requests and searches |
 | `bulk.rs` | One change to many issues: queueing, how far it is, stopping |
 | `inbox.rs` | Polling notifications |
+| `invitations.rs` | Invitations to repositories and organizations. Answers don't go through the outbox: `invitation:<account>:<which>` in the settings table says what was sent |
 | `notices.rs` | Finding what a notification is about by its title |
 | `images.rs`, `video.rs`, `drawings.rs` | Pictures, first frames of videos, formulas and diagrams |
 | `transfers.rs` | Files of releases and artifacts, up and down |
