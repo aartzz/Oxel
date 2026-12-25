@@ -159,11 +159,11 @@ mod tests {
 
     #[test]
     fn a_step_cut_off_in_the_middle_starts_over() {
-        for steps in 1..STEPS.len() {
+        for (steps, next) in STEPS.iter().enumerate().skip(1) {
             let mut conn = old(steps);
             // Oxel ends with the step done but not committed: SQLite takes it all back.
             let tx = conn.transaction().unwrap();
-            tx.execute_batch(STEPS[steps]).unwrap();
+            tx.execute_batch(next).unwrap();
             drop(tx);
             let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
             assert_eq!(version, steps as i64);

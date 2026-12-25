@@ -105,7 +105,10 @@ impl InboxView {
                 let (t, view) = (t.clone(), view.clone());
                 Button::new(name).label(label).on_click(move |_, window, cx| {
                     window.close_dialog(cx);
-                    let _ = view.update(cx, |this, cx| act(this, std::slice::from_ref(&t), cx));
+                    let _ = view.update(cx, |this, cx| {
+                        this.focus.clone().focus(window, cx);
+                        act(this, std::slice::from_ref(&t), cx);
+                    });
                 })
             };
             let choice = |button: Button, words: &'static str| {

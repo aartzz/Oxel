@@ -772,7 +772,10 @@ impl InboxView {
         let item = |slot: usize, filter: Filter, cx: &mut Context<Self>| {
             let active = self.filter == filter && self.repo.is_none();
             self.nav_item(("filter", slot), Some(filter.icon()), filter.label().into(), self.counts[slot], active, cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, None, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus.clone().focus(window, cx);
+                    this.set_filter(filter, None, cx);
+                }))
         };
         // These only show up when there is something in them.
         let shows = |f: Filter, n: usize| {
@@ -823,8 +826,12 @@ impl InboxView {
             .map(|(i, (repo, n))| {
                 let active = self.repo.as_ref() == Some(repo);
                 let pick = (!active).then(|| repo.clone());
-                self.nav_item(("repo", i), None, repo.clone().into(), *n, active, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(this.filter, pick.clone(), cx)))
+                self.nav_item(("repo", i), None, repo.clone().into(), *n, active, cx).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.focus.clone().focus(window, cx);
+                        this.set_filter(this.filter, pick.clone(), cx);
+                    },
+                ))
             })
             .collect();
         div()
