@@ -301,6 +301,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `pick.rs` | Lines, words and halves of a hunk, into the index or out of a file. The new content is worked out byte by byte, and nothing is written when the file isn't as drawn (`GitError::Changed`). `edit_hunk` puts another text in a hunk's place, and refuses if anything in the file changed: the patch names the object that was compared |
 | `discard.rs` | Discarding with a way back (`Discarded`, `undo_discard`), files only marked as to be added or assumed unchanged |
 | `history.rs`, `graph.rs` | Log, trees, files at a commit, blame, committing. The lines of the graph |
+| `submodules.rs` | Repositories inside a clone: list, update, newest, sync, add, remove. Refuses to touch one with changes, and keeps git's rules for addresses. No page uses it yet |
 | `maintain.rs` | The space a clone takes, `git gc` and the tasks of `git maintenance` that throw nothing away, commits that nothing names. Git's own waiting times can't be shortened by a setting |
 | `ask.rs` | A commit message from the user's own command: it gets the staged diff, runs only on a click, has a time limit, and nothing it started stays |
 | `hooks.rs` | Committing while the hooks' output is read, stopping it with everything a hook started, and putting back what it changed |

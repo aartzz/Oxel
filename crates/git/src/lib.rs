@@ -23,6 +23,7 @@ mod search;
 mod signing;
 mod stash;
 mod status;
+mod submodules;
 mod tidy;
 mod undo;
 mod wiki;
@@ -59,6 +60,7 @@ pub use signing::{
 };
 pub use stash::Stash;
 pub use status::{FileStatus, Head, Kind, Operation, Status};
+pub use submodules::Submodule;
 pub use tidy::{Cleaned, OnlyHere, Trash, Untracked};
 pub use undo::{Snapshot, UndoEntry};
 pub use wiki::{Author, Login, Wiki, WikiCommit, WikiFile};
