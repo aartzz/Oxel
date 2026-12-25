@@ -461,6 +461,10 @@ mod tests {
         assert_eq!(page["total_count"], 3);
         assert_eq!(page["items"].as_array().unwrap().len(), 1);
         assert_eq!(page["items"][0]["number"], 396);
+        let bugs = run("q=is:open+label:bug");
+        let bugs = bugs["items"].as_array().unwrap();
+        let is_bug = |item: &Value| item["labels"].as_array().unwrap().iter().any(|l| l["name"] == "bug");
+        assert!(!bugs.is_empty() && bugs.iter().all(is_bug));
         assert_eq!(run("q=repo:acme/rocket+is:pr+category:started&advanced_search=true")["total_count"], 0);
     }
 }

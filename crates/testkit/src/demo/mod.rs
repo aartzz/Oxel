@@ -602,7 +602,10 @@ fn handle_search(st: &DemoState, query: &str) -> Value {
     let q = asked("q").unwrap_or_default();
     let sort = asked("sort");
     let up = asked("order") == Some("asc");
-    let items = if asked("advanced_search") == Some("true") {
+    // The plain search below knows only the kind, the state and the repository.
+    let fields = ["label:", "-label:", "no:", "milestone:", "type:"];
+    let by_field = q.split_whitespace().any(|word| fields.iter().any(|f| word.starts_with(f)));
+    let items = if asked("advanced_search") == Some("true") || (by_field && !lists::advanced(q)) {
         lists::rest_search(st, q, sort, up)
     } else if lists::advanced(q) {
         Vec::new()

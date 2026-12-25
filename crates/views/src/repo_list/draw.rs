@@ -183,7 +183,9 @@ impl RepoList {
         let menu = (!self.has_sidebar(window)).then(|| {
             let saved = self.saved_searches(cx);
             let (pulls, at) = (self.pulls, self.query.clone());
-            Button::new("filters").label("Filters").dropdown_caret(true).dropdown_menu(move |mut menu, _, cx| {
+            Button::new("filters").label("Filters").dropdown_caret(true).dropdown_menu(move |menu, _, cx| {
+                // Beside an icon the check mark shows only on the right.
+                let mut menu = menu.check_side(component::Side::Right);
                 let go = |query: String| {
                     let view = view.clone();
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
