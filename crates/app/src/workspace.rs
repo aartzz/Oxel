@@ -23,11 +23,11 @@ use views::{
     ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage,
     DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ForksPage, GistForm,
     GistPage, GistsPage, HomePage, How, ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage,
-    MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open,
-    Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage,
-    RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SettingsChanged,
-    SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage,
-    ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
+    Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage,
+    Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage,
+    RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage,
+    SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage,
+    TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -129,6 +129,8 @@ struct Tab {
     place: Place,
     /// Built when the tab is first shown, so restoring many tabs costs nothing.
     page: Option<Rc<dyn AnyPage>>,
+    /// The comment to go to when the tab is shown.
+    mark: Option<Mark>,
     _observe: Option<Subscription>,
     back: Vec<Visit>,
     forward: Vec<Visit>,
@@ -148,7 +150,7 @@ impl Tab {
     fn new(place: Place) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self { id, place, page: None, _observe: None, back: vec![], forward: vec![] }
+        Self { id, place, page: None, mark: None, _observe: None, back: vec![], forward: vec![] }
     }
 
     fn visit(&mut self, place: Place, page: Option<(Rc<dyn AnyPage>, Option<Subscription>)>) -> Visit {
@@ -583,6 +585,14 @@ impl Workspace {
                 wrap(cx.new(|cx| ProfilePage::new(place.account, login.clone(), *tab, window, cx)), cx)
             }
             Route::Settings(section) => wrap(cx.new(|cx| SettingsPage::new(*section, window, cx)), cx),
+            Route::Seek { repo, sought } => {
+                wrap(cx.new(|cx| SeekPage::new(place.account, repo.clone(), sought.clone(), cx)), cx)
+            }
+            // Never a tab's place: `open` takes the comment off.
+            Route::Comment { on, .. } => {
+                let place = Place { account: place.account, route: (**on).clone() };
+                self.build(&place, window, cx)
+            }
             Route::Pull { repo, number, tab } => {
                 wrap(cx.new(|cx| ThreadPage::new(place.account, repo.clone(), *number, Some(*tab), window, cx)), cx)
             }
@@ -877,8 +887,12 @@ impl Workspace {
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index.min(self.tabs.len() - 1);
         self.build_tab(self.active, window, cx);
+        let mark = self.tabs[self.active].mark.take();
         if let Some(page) = &self.tabs[self.active].page {
             page.focus(window, cx);
+            if let Some(mark) = mark {
+                page.point(mark, window, cx);
+            }
         }
         self.strip.scroll_to_item(self.active);
         hub(cx).read(cx).ask_around(&self.tabs[self.active].place);
@@ -990,7 +1004,10 @@ impl Workspace {
     }
 
     /// Goes somewhere the way a browser does: in this tab, with a way back.
-    fn open(&mut self, mut place: Place, how: How, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, place: Place, how: How, window: &mut Window, cx: &mut Context<Self>) {
+        // A link to a comment is a link to its page, and something to do there.
+        let (route, mark) = place.route.split();
+        let mut place = Place { account: place.account, route };
         if place.route == Route::Inbox {
             place = first::inbox();
             if let Some(index) = self.tabs.iter().position(|t| t.place.route == Route::Inbox) {
@@ -1010,11 +1027,13 @@ impl Workspace {
                 if here.place != place {
                     here.go(place);
                 }
+                here.mark = mark;
                 self.show(self.active, window, cx);
             }
             How::Replace => {
                 here.place = place;
                 (here.page, here._observe) = (None, None);
+                here.mark = mark;
                 self.show(self.active, window, cx);
             }
             How::Tab => {
@@ -1035,10 +1054,12 @@ impl Workspace {
                     self.insert(self.active + 1, place);
                     self.active + 1
                 });
+                self.tabs[index].mark = mark;
                 self.show(index, window, cx);
             }
             How::Background => {
                 self.insert(self.tabs.len(), place);
+                self.tabs.last_mut().expect("just added").mark = mark;
                 self.save(cx);
                 cx.notify();
             }

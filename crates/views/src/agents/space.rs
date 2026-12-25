@@ -670,7 +670,7 @@ fn read_link(text: &str) -> Result<NewResource, &'static str> {
     let text = text.trim();
     let short = text.split('/').count() == 2 && !text.contains([':', '#', ' ']);
     let route = if short { Route::from_url(&format!("https://github.com/{text}")) } else { Route::from_url(text) };
-    match route {
+    match route.map(|r| r.split().0) {
         Some(Route::Repo(repo)) => Ok(NewResource::Repository { repo }),
         Some(Route::Code { repo, path, .. }) if path.is_empty() => Ok(NewResource::Repository { repo }),
         Some(Route::Code { repo, path, .. } | Route::Lines { repo, path, .. }) => {

@@ -240,7 +240,11 @@ impl ThreadPage {
             .children(post.on.is_some().then(|| self.post_menu(at, cx)))
             .children(self.fold_button(post, cx));
         let closed = self.is_closed(post);
-        let border = if mine { p.border_accent_muted } else { p.border_default };
+        let border = match mine {
+            _ if self.marked == Some(post.key) => p.border_accent_emphasis,
+            true => p.border_accent_muted,
+            false => p.border_default,
+        };
         let background = if mine { p.bg_accent_muted } else { p.bg_muted };
         if !entry {
             return div()
@@ -251,10 +255,10 @@ impl ThreadPage {
                         .max_w(px(self.thread_width()))
                         .px(px(16.))
                         .pt(px(8.))
-                        .bg(color(p.bg_default))
+                        .bg(color(if self.marked == Some(post.key) { p.bg_accent_muted } else { p.bg_default }))
                         .border_l_1()
                         .border_r_1()
-                        .border_color(color(p.border_default))
+                        .border_color(color(border))
                         .child(avatar(account, &post.user.avatar_url, 24., cx))
                         .child(bar),
                 )
@@ -330,14 +334,17 @@ impl ThreadPage {
     fn body_box(&self, at: At, cx: &App) -> Div {
         let p = cx.palette();
         let mine = self.post(at).user.id == self.subject.account && matches!(at, At::Entry(_));
+        // A reply has no box of its own that could show the mark.
+        let tinted = matches!(at, At::Reply(..)) && self.marked == Some(self.post(at).key);
         div()
             .w_full()
             .when(!matches!(at, At::Entry(_)), |d| d.max_w(px(self.thread_width())))
             .px(px(16.))
-            .bg(color(p.bg_default))
+            .bg(color(if tinted { p.bg_accent_muted } else { p.bg_default }))
             .border_l_1()
             .border_r_1()
             .border_color(color(match at {
+                _ if self.marked == Some(self.post(at).key) => p.border_accent_emphasis,
                 _ if mine => p.border_accent_muted,
                 At::Pending(i) if self.is_apart(i) => p.border_attention_muted,
                 _ => p.border_default,
@@ -1324,6 +1331,11 @@ impl Render for ThreadPage {
             .on_action(cx.listener(|this, _: &CheckoutPull, window, cx| this.checkout_pull(window, cx)))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
             .child(div().absolute().top(SLIM).bottom_0().left_0().right_0().flex().flex_col().child(body))
+            .children(
+                crate::Page::route(self)
+                    .filter(|_| !self.model.entries.is_empty())
+                    .and_then(|here| self.aim.notice(&here.url(), Self::aim, cx)),
+            )
             .children(news.map(|(first, count)| self.news_button(first, count, cx)))
             .child(self.whole_top(refused, window, cx))
             .child(self.slim_top(window, cx))

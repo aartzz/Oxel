@@ -79,3 +79,57 @@ fn a_change_that_met_another_shows_both_texts(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_link_opens_the_comment_it_points_to(cx: &mut TestAppContext) {
+    use crate::{Page as _, route::Mark};
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(dir.path(), None, cx);
+    window
+        .update(cx, |page, window, cx| {
+            let top = |page: &ThreadPage| page.rows[page.list.logical_scroll_top().item_ix];
+            let one = page.post(At::Entry(1)).key;
+            page.fold(one, false, cx);
+            page.point(Mark::Comment(1), window, cx);
+            assert!(page.rows.contains(&Row::Block(At::Entry(1), 0)), "folded before");
+            assert_eq!((top(page), page.marked), (Row::Head(At::Entry(1)), Some(one)));
+
+            page.point(Mark::Comment(3), window, cx);
+            assert!(page.rows.contains(&Row::Block(At::Entry(3), 0)), "hidden before");
+            assert_eq!(top(page), Row::Head(At::Entry(3)));
+
+            page.point(Mark::Comment(9), window, cx);
+            assert_eq!(page.marked, None);
+            assert_eq!(page.aim.mark, Some(Mark::Comment(9)), "looks on, because it may still arrive");
+        })
+        .unwrap();
+    let late = json!([{
+        "event": "commented", "id": 9, "node_id": "IC_9", "body": "Late", "body_html": "<p>Late</p>",
+        "created_at": "2026-12-21T00:00:00Z", "user": {"id": 2, "login": "ada", "avatar_url": ""},
+    }]);
+    window
+        .update(cx, |_, _, cx| {
+            let store = crate::hub(cx).read(cx).store.clone();
+            store.save_page(1, &wants::timeline(REPO, 38).key(), &late.to_string(), None, None).unwrap();
+        })
+        .unwrap();
+    crate::code::testing::until(cx, "the late comment", |cx| {
+        window.update(cx, |page, _, _| page.marked.is_some() && page.aim.mark.is_none()).unwrap()
+    });
+}
+
+#[gpui_kit::test]
+fn a_link_to_a_comment_that_is_gone_says_so(cx: &mut TestAppContext) {
+    use crate::{Page as _, route::Mark};
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(dir.path(), None, cx);
+    window.update(cx, |page, window, cx| page.point(Mark::Comment(9), window, cx)).unwrap();
+    cx.executor().advance_clock(std::time::Duration::from_secs(16));
+    cx.run_until_parked();
+    window
+        .update(cx, |page, _, cx| {
+            assert_eq!(page.aim.mark, None);
+            assert!(page.aim.notice("https://github.com/acme/rocket/issues/38", ThreadPage::aim, cx).is_some());
+        })
+        .unwrap();
+}

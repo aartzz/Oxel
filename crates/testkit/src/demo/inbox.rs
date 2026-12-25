@@ -1,0 +1,51 @@
+//! The inbox beyond issues and pull requests.
+
+use serde_json::{Value, json};
+
+use super::{DemoState, data};
+
+const REPO: &str = "acme/rocket";
+pub(super) const OTHER_KINDS: usize = 9;
+
+/// Kind, title, reason, and where the API has it. A gist's and a commit's address is filled in.
+const KINDS: [(&str, &str, &str, &str); OTHER_KINDS] = [
+    ("Discussion", "Ideas for the next release", "subscribed", ""),
+    ("Discussion", "A title from before it was renamed", "mention", ""),
+    ("WorkflowRun", "ada requested your review to deploy to an environment", "approval_requested", ""),
+    ("Commit", "Stream telemetry", "author", "commit"),
+    ("Gist", "Notes about valves", "comment", "gist"),
+    ("RepositoryVulnerabilityAlert", "Your repository has a vulnerable dependency", "security_alert", ""),
+    ("RepositoryDependabotAlertsThread", "Alerts for acme/rocket", "security_alert", ""),
+    ("RepositoryInvitation", "Invitation to join acme/probe from ada", "invitation", ""),
+    ("TeamDiscussion", "Welcome to the team", "team_mention", ""),
+];
+
+/// Adds one of every other kind that GitHub has, below everything else.
+pub(super) fn install(st: &mut DemoState) {
+    let repo = st.repos[REPO].clone();
+    let gist = st.gists.first_id();
+    let run = st.actions.last_failure("CI", "main");
+    let Some(list) = st.notifications.get_mut(&1) else { return };
+    // GitHub tells about a run moments after its end.
+    if let (Some(n), Some(at)) = (list.iter_mut().find(|n| n["id"] == "104"), run) {
+        n["updated_at"] = json!(at);
+    }
+    for (i, (kind, title, reason, about)) in KINDS.into_iter().enumerate() {
+        let at = data::ago(16 * 86400 + i as u64 * 60);
+        let mut n = data::notif(&(150 + i).to_string(), &repo, kind, None, title, reason, false, at);
+        let path = match about {
+            "commit" => format!("repos/{REPO}/commits/{}", super::code::SHA_HEAD),
+            "gist" => format!("gists/{gist}"),
+            _ => String::new(),
+        };
+        if !path.is_empty() {
+            n["subject"]["url"] = json!(format!("https://api.github.com/{path}"));
+        }
+        list.push(n);
+    }
+    list.sort_by(|a, b| text(b).cmp(text(a)));
+}
+
+fn text(n: &Value) -> &str {
+    n["updated_at"].as_str().unwrap_or_default()
+}

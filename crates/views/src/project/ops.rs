@@ -54,7 +54,9 @@ pub fn parse_add_input(raw: &str, single_repo: Option<&str>) -> Option<AddTarget
     if trimmed.is_empty() {
         return None;
     }
-    if let Some(Route::Issue { repo, number } | Route::Pull { repo, number, .. }) = Route::from_url(trimmed) {
+    if let Some(Route::Issue { repo, number } | Route::Pull { repo, number, .. }) =
+        Route::from_url(trimmed).map(|r| r.split().0)
+    {
         return Some(AddTarget::Issue { repo, number });
     }
     if let Some((repo_part, num_part)) = trimmed.split_once('#')

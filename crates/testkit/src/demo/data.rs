@@ -1218,7 +1218,7 @@ fn issue_website_3() -> IssueData {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn notif(
+pub(super) fn notif(
     id: &str,
     repo: &Value,
     kind: &str,
@@ -1352,7 +1352,7 @@ fn notifications_user_1(repos: &HashMap<String, Value>) -> (Vec<Value>, HashMap<
             "107",
             "acme/rocket",
             "Release",
-            Some(240),
+            Some(9001),
             "v2.4.0 — Streaming Telemetry",
             "subscribed",
             false,
@@ -1636,6 +1636,12 @@ fn notifications_user_1(repos: &HashMap<String, Value>) -> (Vec<Value>, HashMap<
                 })
             };
             items.insert((repo_name.into(), n), gql);
+        }
+    }
+    // GitHub says where the newest comment is.
+    for (id, comment) in [("101", "acme/rocket/issues/comments/808"), ("102", "acme/website/issues/comments/701")] {
+        if let Some(n) = list.iter_mut().find(|n| n["id"] == id) {
+            n["subject"]["latest_comment_url"] = json!(format!("https://api.github.com/repos/{comment}"));
         }
     }
     (list, items)

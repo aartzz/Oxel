@@ -518,6 +518,13 @@ impl DemoActions {
         Some(())
     }
 
+    /// When the last run of this workflow that failed ended.
+    pub(super) fn last_failure(&self, workflow: &str, branch: &str) -> Option<String> {
+        let runs = self.runs.iter().map(|r| self.show(r, None));
+        let failed = |r: &Value| r["name"] == workflow && r["head_branch"] == branch && r["conclusion"] == "failure";
+        runs.filter(failed).filter_map(|r| r["updated_at"].as_str().map(str::to_string)).max()
+    }
+
     pub fn handle(&mut self, rec: &Recorded, segs: &[&str], query: &str, who: &Value) -> Option<(u16, Value)> {
         let ["repos", "acme", "rocket", rest @ ..] = segs else { return None };
         let param = |name: &str| {

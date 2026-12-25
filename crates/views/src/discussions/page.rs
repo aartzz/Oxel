@@ -38,6 +38,7 @@ use crate::{
     content::{Draw, OnFold, text_between},
     document::Fold,
     hub,
+    route::Mark,
     search::Refresh,
     thread::role_name,
 };
@@ -158,6 +159,9 @@ pub struct DiscussionPage {
     shown: HashSet<String>,
     pub(super) keys: HashSet<String>,
     pub(super) list: ListState,
+    /// The comment that a link points to, while it is looked for, and its id once it was found.
+    aim: crate::aim::Aim,
+    marked: Option<String>,
     pub(super) talk: Talking,
     focus: FocusHandle,
     seen: Instant,
@@ -198,6 +202,8 @@ impl DiscussionPage {
             shown: HashSet::new(),
             keys: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
+            aim: Default::default(),
+            marked: None,
             talk,
             focus: cx.focus_handle(),
             seen: Instant::now(),
@@ -347,7 +353,34 @@ impl DiscussionPage {
         self.list.splice(same..self.lines.len(), lines.len() - same);
         self.list.remeasure();
         self.lines = lines;
+        self.look_for_aimed(cx);
         cx.notify();
+    }
+
+    fn aim(&mut self) -> &mut crate::aim::Aim {
+        &mut self.aim
+    }
+
+    /// Goes to the comment that a link points to, and loads more of them until it is there.
+    fn look_for_aimed(&mut self, cx: &mut Context<Self>) {
+        let Some(Mark::Discussion(id)) = self.aim.mark else { return };
+        let end = format!("#discussioncomment-{id}");
+        let found = self.posts.iter().find(|p| p.kind != Kind::Answer && p.comment.url.ends_with(&end));
+        let Some(id) = found.map(|p| p.comment.id.clone()) else {
+            // After the page has settled, because loading arranges it again.
+            if self.next.as_ref().is_some_and(|next| !self.after.contains(next)) {
+                cx.spawn(async move |this, cx| drop(this.update(cx, |this, cx| this.load_more(cx)))).detach();
+            }
+            return;
+        };
+        let go = self.aim.found(&self.list);
+        self.marked = Some(id.clone());
+        if self.shown.insert(id.clone()) {
+            self.load(None, cx);
+        }
+        if go {
+            self.jump(&id, cx);
+        }
     }
 
     fn set_order(&mut self, order: Order, cx: &mut Context<Self>) {
@@ -579,11 +612,18 @@ impl DiscussionPage {
             .w_full()
             .when(reply, |d| d.pl(px(16. + INDENT)))
             .when(reply && matches!(line, Line::Head(_)), |d| d.border_t_1().border_color(color(p.border_muted)));
+        let marked = match line {
+            Line::Head(at) | Line::Block(at, _) | Line::Foot(at) => {
+                self.posts[at].kind != Kind::Answer && self.marked.as_ref() == Some(&self.posts[at].comment.id)
+            }
+            _ => false,
+        };
         let content = match post {
             Some(_) => vstack(0.)
                 .w_full()
                 .border_x_1()
-                .border_color(color(p.border_default))
+                .border_color(color(if marked { p.border_accent_emphasis } else { p.border_default }))
+                .when(marked, |d| d.bg(color(p.bg_accent_muted)))
                 .when(first, |d| d.border_t_1().rounded_t(px(6.)))
                 .child(inner.min_w_0()),
             None => inner,
@@ -739,6 +779,13 @@ impl Page for DiscussionPage {
         Some(Route::Discussion { repo: self.repo.clone(), number: self.number })
     }
 
+    fn point(&mut self, mark: Mark, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        let list = self.list.clone();
+        self.aim.start(mark, &list, Self::aim, cx);
+        self.load(None, cx);
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match &self.discussion {
             Some(d) => d.title.clone().into(),
@@ -762,10 +809,12 @@ impl Render for DiscussionPage {
         if away {
             cx.defer_in(window, |this, _, cx| this.load(Some(FRESH), cx));
         }
+        let page = Route::Discussion { repo: self.repo.clone(), number: self.number }.url();
         div()
             .id("discussion-page")
             .key_context("Search Discussion")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -773,6 +822,7 @@ impl Render for DiscussionPage {
             .on_action(cx.listener(|this, _: &SendComment, window, cx| this.send_focused(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.load(Some(0), cx)))
             .child(self.body(window, cx))
+            .children(self.discussion.as_ref().and_then(|_| self.aim.notice(&page, Self::aim, cx)))
     }
 }
 

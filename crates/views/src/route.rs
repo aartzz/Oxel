@@ -12,10 +12,20 @@ use sync::{
 };
 use ui::Octicon;
 
-use crate::terms;
+use crate::{seek::Sought, terms};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Route {
+    /// What a notification is about, while Oxel finds out its address. Then that page takes its place.
+    Seek {
+        repo: String,
+        sought: Sought,
+    },
+    /// A comment in a conversation. Only a way to get there: the tab keeps `on` as its place.
+    Comment {
+        on: Box<Route>,
+        mark: Mark,
+    },
     Package {
         owner: String,
         repo: Option<String>,
@@ -351,6 +361,48 @@ pub enum Route {
     },
     /// Oxel's own settings. Those of a repository are `RepoSettings`.
     Settings(AppSettings),
+}
+
+/// What a link to a part of a conversation points to, by GitHub's number for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Mark {
+    Comment(u64),
+    /// On lines of a pull request.
+    ReviewComment(u64),
+    Review(u64),
+    Discussion(u64),
+}
+
+impl Mark {
+    /// From what follows the `#` in an address.
+    fn from_fragment(text: &str) -> Option<Self> {
+        let after = |prefix: &str| text.strip_prefix(prefix)?.parse().ok();
+        after("issuecomment-")
+            .map(Self::Comment)
+            .or_else(|| after("discussion_r").or_else(|| after("r")).map(Self::ReviewComment))
+            .or_else(|| after("pullrequestreview-").map(Self::Review))
+            .or_else(|| after("discussioncomment-").map(Self::Discussion))
+    }
+
+    /// From where the API has a comment.
+    pub fn from_api(url: &str) -> Option<Self> {
+        let (before, id) = url.rsplit_once('/')?;
+        let id = id.parse().ok()?;
+        match before {
+            _ if before.ends_with("/issues/comments") => Some(Self::Comment(id)),
+            _ if before.ends_with("/pulls/comments") => Some(Self::ReviewComment(id)),
+            _ => None,
+        }
+    }
+
+    pub fn fragment(self) -> String {
+        match self {
+            Self::Comment(id) => format!("issuecomment-{id}"),
+            Self::ReviewComment(id) => format!("discussion_r{id}"),
+            Self::Review(id) => format!("pullrequestreview-{id}"),
+            Self::Discussion(id) => format!("discussioncomment-{id}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -876,6 +928,24 @@ fn list_url(query: &str, page: &str, kind: &str) -> String {
 const GIST: &str = "https://gist.github.com";
 
 impl Route {
+    /// This page, at a comment in it.
+    pub fn at(self, mark: Mark) -> Self {
+        let on = match self {
+            Self::Pull { repo, number, .. } => Self::pull(repo, number),
+            on @ (Self::Issue { .. } | Self::Discussion { .. }) => on,
+            other => return other,
+        };
+        Self::Comment { on: on.into(), mark }
+    }
+
+    /// The page, and the place in it to go to.
+    pub fn split(self) -> (Self, Option<Mark>) {
+        match self {
+            Self::Comment { on, mark } => (*on, Some(mark)),
+            page => (page, None),
+        }
+    }
+
     pub fn url(&self) -> String {
         let at = "https://github.com";
         match self {
@@ -889,6 +959,8 @@ impl Route {
             },
             Self::Pulls(q) => list_url(q, "pulls", "is:pr"),
             Self::Issues(q) => list_url(q, "issues", "is:issue"),
+            Self::Seek { repo, sought } => sought.list(repo, None).url(),
+            Self::Comment { on, mark } => format!("{}#{}", on.url(), mark.fragment()),
             Self::Pull { repo, number, tab } => format!("{at}/{repo}/pull/{number}{}", tab.path()),
             Self::Issue { repo, number } => format!("{at}/{repo}/issues/{number}"),
             Self::IssueDocument { repo, number, document } => {
@@ -1091,6 +1163,8 @@ impl Route {
     /// The repository this page is in, and where in it.
     pub fn section(&self) -> Option<(String, Section)> {
         let (repo, section) = match self {
+            Self::Comment { on, .. } => return on.section(),
+            Self::Seek { repo, sought } => return sought.list(repo, None).section(),
             Self::Pull { repo, .. } | Self::NewPull { repo, .. } => (repo.clone(), Section::Pulls),
             Self::IssueDocument { repo, .. } => (repo.clone(), Section::Issues),
             Self::Milestones { repo, .. } | Self::Milestone { repo, .. } => (repo.clone(), Section::Issues),
@@ -1270,6 +1344,14 @@ impl Route {
 
     /// The page for a github.com address, if Oxel can show it.
     pub fn from_url(url: &str) -> Option<Self> {
+        let page = Self::page_from_url(url)?;
+        Some(match url.trim().split_once('#').and_then(|(_, fragment)| Mark::from_fragment(fragment)) {
+            Some(mark) => page.at(mark),
+            None => page,
+        })
+    }
+
+    fn page_from_url(url: &str) -> Option<Self> {
         let rest = url.trim().strip_prefix("https://").or(url.trim().strip_prefix("http://")).unwrap_or(url.trim());
         if let Some(rest) = rest.strip_prefix("gist.github.com") {
             return Self::from_gist_path(rest);
@@ -1633,6 +1715,8 @@ impl Route {
             Self::Home => Octicon::Home,
             Self::Profile { .. } => Octicon::Person,
             Self::Inbox => Octicon::Inbox,
+            Self::Comment { on, .. } => on.icon(),
+            Self::Seek { repo, sought } => sought.list(repo, None).icon(),
             Self::Pulls(_) | Self::Pull { .. } | Self::NewPull { .. } => Octicon::GitPullRequest,
             Self::IssueDocument { .. } => Octicon::File,
             Self::Issues(_) | Self::Issue { .. } | Self::NewIssue(_) => Octicon::IssueOpened,
@@ -1703,6 +1787,8 @@ impl Route {
             Self::Pulls(query) => list("Pull requests", query),
             Self::Issues(query) => list("Issues", query),
             Self::Settings(_) => "Settings".into(),
+            Self::Comment { on, .. } => on.title(),
+            Self::Seek { repo, sought } => sought.list(repo, None).title(),
             Self::Pull { repo, number, .. } | Self::Issue { repo, number } => {
                 format!("{} #{number}", short_repo(repo))
             }
@@ -2254,6 +2340,32 @@ mod tests {
         let p2 = Route::Project { owner: "acme".into(), org: true, number: 1, view: Some(2) };
         let p3 = Route::Project { owner: "acme".into(), org: true, number: 2, view: Some(1) };
         assert!(p1.same_page(&p2) && !p1.same_page(&p3));
+    }
+
+    #[test]
+    fn links_lead_to_one_comment() {
+        let (issue, pull) = (Route::Issue { repo: "o/r".into(), number: 5 }, Route::pull("o/r", 5));
+        let talk = Route::Discussion { repo: "o/r".into(), number: 5 };
+        for (path, page, mark) in [
+            ("issues/5#issuecomment-12", &issue, Mark::Comment(12)),
+            ("pull/5#issuecomment-12", &pull, Mark::Comment(12)),
+            ("pull/5#discussion_r12", &pull, Mark::ReviewComment(12)),
+            ("pull/5/files#r12", &pull, Mark::ReviewComment(12)),
+            ("pull/5#pullrequestreview-12", &pull, Mark::Review(12)),
+            ("discussions/5#discussioncomment-12", &talk, Mark::Discussion(12)),
+        ] {
+            let route = Route::from_url(&format!("https://github.com/o/r/{path}")).unwrap();
+            assert_eq!(route, page.clone().at(mark), "{path}");
+            assert_eq!(Route::from_url(&route.url()), Some(route.clone()), "{path}");
+            assert_eq!(route.split(), (page.clone(), Some(mark)));
+        }
+        for other in ["issues/5#", "issues/5#issuecomment-", "issues/5#event-3", "issues/5#issuecomment-new"] {
+            assert_eq!(Route::from_url(&format!("https://github.com/o/r/{other}")), Some(issue.clone()), "{other}");
+        }
+        let api = |path: &str| Mark::from_api(&format!("https://api.github.com/repos/o/r/{path}"));
+        assert_eq!(api("issues/comments/7"), Some(Mark::Comment(7)));
+        assert_eq!(api("pulls/comments/7"), Some(Mark::ReviewComment(7)));
+        assert_eq!(api("issues/7"), None);
     }
 
     #[test]

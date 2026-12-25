@@ -16,6 +16,7 @@ mod discussions;
 mod files;
 mod gists;
 mod hooks;
+mod inbox;
 mod insights;
 mod issue_links;
 mod issue_suggestions;
@@ -222,6 +223,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     changes::install(&mut state);
     rich_changes::install(&mut state);
     issue_links::install(&mut state);
+    inbox::install(&mut state);
     let _ = content.set((Mutex::new(state), Mutex::new(activity::build_activity())));
 }
 
@@ -2095,7 +2097,7 @@ mod tests {
 
         let (s1, notifs) = get_json(&a, &format!("{base}/notifications?all=true&per_page=50"), "demo-1");
         assert_eq!(s1, 200);
-        assert_eq!(notifs.as_array().unwrap().len(), 25);
+        assert_eq!(notifs.as_array().unwrap().len(), 25 + inbox::OTHER_KINDS);
 
         let (s2, pr) = get_json(&a, &format!("{base}/repos/acme/rocket/pulls/42"), "demo-1");
         assert_eq!(s2, 200);

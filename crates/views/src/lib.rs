@@ -2,6 +2,7 @@
 
 mod actions;
 mod agents;
+mod aim;
 mod autolink;
 mod bits;
 mod branch_rules;
@@ -30,6 +31,8 @@ mod export;
 mod local;
 mod many;
 mod nav;
+mod seek;
+pub use seek::{SeekPage, Sought};
 pub mod pace;
 mod packages;
 mod page;
@@ -93,8 +96,8 @@ pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
 pub use route::{
-    AppSettings, GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Place, ProfileTab, PullTab, Route, Section, SecurityTab,
-    SettingsTab,
+    AppSettings, GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Mark, Place, ProfileTab, PullTab, Route, Section,
+    SecurityTab, SettingsTab,
 };
 pub use wiki::{WikiEditPage, WikiHistoryPage, WikiPage};
 
