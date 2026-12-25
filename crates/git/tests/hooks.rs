@@ -142,18 +142,17 @@ fn stopping_ends_the_whole_group_and_leaves_everything_as_it_was() {
 #[test]
 fn a_thread_that_blocks_signals_can_still_stop_a_hook() {
     let w = world();
-    hook(&w, "pre-commit", "echo ready; sleep 60");
+    hook(&w, "pre-commit", "trap 'touch .git/heard; exit 1' TERM; echo ready; sleep 60 & wait");
     // SAFETY: only the mask of this test's thread changes, and it ends with the test.
     unsafe {
         let mut all = std::mem::zeroed();
         libc::sigfillset(&mut all);
         assert_eq!(libc::pthread_sigmask(libc::SIG_SETMASK, &all, std::ptr::null_mut()), 0);
     }
-    let start = Instant::now();
     let (res, _) = commit(&w, false, Some("ready"));
     assert_eq!(res.unwrap(), Committed::Stopped { put_back: vec![] });
-    // Without having to be killed, so git takes its own locks away.
-    assert!(start.elapsed() < Duration::from_millis(1900), "{:?}", start.elapsed());
+    // It was asked, not only killed later, so git takes its own locks away too.
+    assert!(w.work.join(".git/heard").exists());
 }
 
 #[test]
