@@ -55,7 +55,7 @@ impl Bulk {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Record {
     id: i64,
     name: String,
@@ -112,12 +112,20 @@ impl Engine {
     /// The changes of many that are on their way or ended since the last one, oldest first.
     pub fn bulks(&self, account: u64) -> store::Result<Vec<Bulk>> {
         let store = &self.inner.store;
-        // Read before the outbox: what leaves it in between was sent.
-        let records = records(store, account)?;
-        if records.is_empty() {
-            return Ok(vec![]);
-        }
-        let entries = store.outbox(Some(account))?;
+        // An entry leaves the outbox when it was sent and when it was taken back, and only the records tell which.
+        // So both have to be of the same moment.
+        let mut records = self::records(store, account)?;
+        let entries = loop {
+            if records.is_empty() {
+                return Ok(vec![]);
+            }
+            let entries = store.outbox(Some(account))?;
+            let after = self::records(store, account)?;
+            if after == records {
+                break entries;
+            }
+            records = after;
+        };
         let step = |id: i64, cut: &[i64]| match entries.iter().find(|entry| entry.id == id) {
             None if cut.contains(&id) => Step::TakenBack,
             None => Step::Sent,

@@ -147,16 +147,21 @@ fn a_refused_one_can_be_sent_again() {
 #[test]
 fn stopping_leaves_the_rest_alone_also_after_a_restart() {
     let (github, dir) = (github(None), tempfile::tempdir().unwrap());
-    let (engine, _store) = start(&github, dir.path(), 60);
+    let (engine, _store) = start(&github, dir.path(), 1);
+    let third = github.hold_answer("PATCH", &format!("/repos/{REPO}/issues/{}", FIRST - 4));
     engine.bulk(1, "Close", each((0..30).map(|i| FIRST - i * 2), &close())).unwrap();
-    until("the first three", || changed(&github).len() >= 3);
+    third.wait_until_made();
     engine.stop_bulk(1, only(&engine).id).unwrap();
+    let bulk = only(&engine);
+    assert_eq!(bulk.parts[2].step, Step::Sending);
+    assert_eq!(bulk.count(|step| *step == Step::TakenBack), 27);
+    drop(third);
     until("the one on its way", || !only(&engine).is_running());
     let bulk = only(&engine);
     let sent = changed(&github);
-    assert!(sent.len() < 10, "{sent:?}");
-    assert_eq!(bulk.count(|step| *step == Step::Sent), sent.len());
-    assert_eq!(bulk.count(|step| *step == Step::TakenBack), 30 - sent.len());
+    assert_eq!(sent, [FIRST, FIRST - 2, FIRST - 4]);
+    assert_eq!(bulk.count(|step| *step == Step::Sent), 3);
+    assert_eq!(bulk.count(|step| *step == Step::TakenBack), 27);
     drop(engine);
     let (_engine, _) = start(&github, dir.path(), 1);
     thread::sleep(Duration::from_millis(300));

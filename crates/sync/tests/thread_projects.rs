@@ -214,6 +214,7 @@ fn add_and_delete_update_thread_projects_immediately_and_after_send() {
     world.fetch("thread projects for acme/website#9", projects::thread_projects("acme/website", 9));
     assert_eq!(world.thread_projects("acme/website", 9).items().count(), 0);
 
+    let held = world.github.hold();
     world.act_project(
         "acme",
         1,
@@ -226,6 +227,7 @@ fn add_and_delete_update_thread_projects_immediately_and_after_send() {
     assert_eq!(pending[0].project.title, "Rocket launch plan");
     assert!(pending[0].id.starts_with("pending:"), "expected pending id, got {}", pending[0].id);
 
+    drop(held);
     world.wait_outbox_empty("add acme/website#9 to acme/1");
 
     let added: Vec<_> = world.thread_projects("acme/website", 9).items().cloned().collect();
@@ -234,9 +236,11 @@ fn add_and_delete_update_thread_projects_immediately_and_after_send() {
     assert!(!added[0].id.starts_with("pending:"), "expected real id, got {}", added[0].id);
     let real_id = added[0].id.clone();
 
+    let held = world.github.hold();
     world.act_project("acme", 1, "PVT_acme_1", ProjectChange::Delete { item: real_id });
     assert_eq!(world.thread_projects("acme/website", 9).items().count(), 0);
 
+    drop(held);
     world.wait_outbox_empty("delete acme/website#9 from acme/1");
     assert_eq!(world.thread_projects("acme/website", 9).items().count(), 0);
 }
