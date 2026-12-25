@@ -264,6 +264,7 @@ pub fn describe_git_error(err: &GitError) -> (String, Option<String>) {
         GitError::Signing { why, said } => {
             (format!("Nothing was committed, because signing failed. {why}"), Some(said.clone()))
         }
+        GitError::Program { what, said } => (format!("{what} failed."), Some(said.clone())),
         GitError::InvalidInput(detail) => (detail.clone(), None),
         GitError::Changed(_) => {
             ("This file changed since it was shown, so nothing was done. Look at it again.".into(), None)

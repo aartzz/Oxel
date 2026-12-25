@@ -119,6 +119,7 @@ pub(crate) enum BusyOp {
     Pull,
     Push,
     Commit,
+    Message,
     Stage,
     Discard,
     Branch,

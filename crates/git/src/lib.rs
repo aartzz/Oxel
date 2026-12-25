@@ -1,3 +1,4 @@
+mod ask;
 mod branches;
 mod changelist;
 mod checks;
@@ -78,6 +79,8 @@ pub enum GitError {
     Auth(String),
     #[error("git hook failed: {0}")]
     HookFailed(String),
+    #[error("{what} failed: {said}")]
+    Program { what: String, said: String },
     #[error("signing failed: {why}")]
     Signing { why: String, said: String },
     #[error("invalid input: {0}")]
