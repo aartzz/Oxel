@@ -67,7 +67,14 @@ impl Repo {
                 args.push("gc".into());
             }
         }
-        Ok(self.run_until(&args, false, stop)?.is_some())
+        if self.run_until(&args, false, stop)?.is_none() {
+            return Ok(false);
+        }
+        if how == Upkeep::Full {
+            return Ok(true);
+        }
+        // Git would leave the loose copies of what it just packed until the next run. This takes only those.
+        Ok(self.run_until(&["prune-packed".into(), "-q".into()], false, stop)?.is_some())
     }
 
     /// Whether the settings make git wait less than these days.
@@ -116,7 +123,7 @@ impl Repo {
         if stop.is_asked() {
             return Ok(None);
         }
-        let what = args.iter().find(|a| ["gc", "maintenance", "fsck"].contains(&a.as_str())).cloned();
+        let what = args.iter().find(|a| ["gc", "maintenance", "prune-packed", "fsck"].contains(&a.as_str())).cloned();
         Err(match classify_error(what.unwrap_or_default(), &ended.said, &ended.printed) {
             // "gc is already running on machine … pid … (use --force if not)": nobody should.
             GitError::Command { stderr, .. } if stderr.contains("already running") => {

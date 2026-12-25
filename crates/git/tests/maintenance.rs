@@ -157,6 +157,9 @@ fn the_space_shrinks_and_a_second_run_waits() {
     }
     let before = w.repo.space().unwrap();
     assert!(before.loose >= 60 && before.packs == 0 && before.bytes > 0, "{before:?}");
+    assert!(w.repo.tidy_up(Upkeep::Quick, &Stop::default()).unwrap());
+    let quick = w.repo.space().unwrap();
+    assert!(quick.loose == 0 && quick.packs == 1 && quick.bytes < before.bytes, "{quick:?}");
     assert!(w.repo.tidy_up(Upkeep::Full, &Stop::default()).unwrap());
     let after = w.repo.space().unwrap();
     assert!(after.loose == 0 && after.packs == 1 && after.bytes < before.bytes, "{after:?}");
