@@ -26,6 +26,7 @@ pub const HTML: &str = "application/vnd.github.html+json";
 pub const RAW: &str = "application/vnd.github.raw+json";
 pub const TEXT_MATCH: &str = "application/vnd.github.text-match+json";
 const BYTES: &str = "application/octet-stream";
+const PATCH: &str = "application/vnd.github.patch";
 /// Where GitHub takes the files of releases. Besides the API, the only place that may see a token.
 const UPLOADS: &str = "https://uploads.github.com";
 pub const API_VERSION: &str = "2022-11-28";
@@ -247,6 +248,9 @@ pub trait Way: Send + Sync {
     /// Reads the bytes of a release's file, or of its code as an archive.
     fn stream_file(&self, path: &str, each: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<(), ApiError>;
 
+    /// Reads a pull request, a commit or a comparison as a patch of at most `most` bytes.
+    fn patch(&self, path: &str, most: usize) -> Result<Vec<u8>, ApiError>;
+
     /// Sends a file to a release, piece by piece.
     fn upload(&self, upload: &Upload<'_>, progress: &Progress<'_>) -> Result<Answer, ApiError>;
 }
@@ -262,7 +266,7 @@ pub struct Direct {
 /// Talks to GitHub as one account. Cheap to clone.
 #[derive(Clone)]
 pub struct Client {
-    way: Arc<dyn Way>,
+    pub(crate) way: Arc<dyn Way>,
     budgets: Arc<Mutex<Budgets>>,
     read_only: bool,
 }
@@ -427,6 +431,53 @@ impl Way for Direct {
             _ => BYTES,
         };
         self.stream_as(path, accept, VERY_LONG, each)
+    }
+
+    /// Follows a renamed repository by itself, so that no other server is ever asked.
+    fn patch(&self, path: &str, most: usize) -> Result<Vec<u8>, ApiError> {
+        let mut token = self.session.token()?;
+        let mut url = format!("{}{path}", self.base);
+        let (mut renewed, mut hops) = (false, 0);
+        loop {
+            if !url.strip_prefix(&*self.base).is_some_and(|rest| rest.starts_with('/')) {
+                return Err(ApiError::elsewhere());
+            }
+            let request = Request::builder()
+                .uri(&url)
+                .header("Accept", PATCH)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("X-GitHub-Api-Version", API_VERSION)
+                .body(())
+                .map_err(|e| offline(e.into()))?;
+            let request = self.agent.configure_request(request).max_redirects(0).timeout_global(Some(LONG)).build();
+            let mut reply = self.agent.run(request).map_err(offline)?;
+            let status = reply.status().as_u16();
+            match status {
+                401 if !renewed => {
+                    token = self.session.renew_if_still(&token)?;
+                    renewed = true;
+                }
+                301 | 302 | 307 | 308 if hops < 3 => {
+                    let to = reply.headers().get("location").and_then(|to| to.to_str().ok()).unwrap_or_default();
+                    url = if to.starts_with('/') { format!("{}{to}", self.base) } else { to.to_owned() };
+                    hops += 1;
+                }
+                200..=299 => {
+                    let mut bytes = vec![];
+                    let body = reply.body_mut().with_config().limit(u64::MAX).reader();
+                    body.take(most as u64 + 1).read_to_end(&mut bytes).map_err(|e| offline(e.into()))?;
+                    if bytes.len() > most {
+                        let message = format!("the patch is larger than {} MB", most >> 20);
+                        return Err(ApiError::Status { status: 0, message });
+                    }
+                    return Ok(bytes);
+                }
+                _ => {
+                    let body = reply.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default();
+                    return Err(Answer { status, headers: reply.headers().clone(), body, elsewhere: false }.refusal());
+                }
+            }
+        }
     }
 
     fn upload(&self, upload: &Upload<'_>, progress: &Progress<'_>) -> Result<Answer, ApiError> {

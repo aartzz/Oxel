@@ -8,7 +8,7 @@ use ui::{
     Octicon, Spinner, WindowExt, color, menu_item, octicon,
 };
 
-use super::{BusyOp, LocalPage, gone::Gone, history::to_pull_files, util::ago_unix};
+use super::{BusyOp, LocalPage, gone::Gone, history::to_pull_files, tags::TagsState, util::ago_unix};
 use crate::{
     bits::{counter, hstack, strong, tag, vstack},
     patch::PatchList,
@@ -30,6 +30,7 @@ pub(crate) struct RefsState {
     pub renaming: Option<(String, Entity<InputState>)>,
     pub new_tag_name: Entity<InputState>,
     pub new_tag_msg: Entity<InputState>,
+    pub tags: TagsState,
     pub stash_msg: Entity<InputState>,
     /// The stash or snapshot whose changes show.
     pub selected_stash: Option<String>,
@@ -50,7 +51,19 @@ impl RefsState {
         .detach();
 
         let new_tag_name = cx.new(|cx| InputState::new(window, cx).placeholder("Tag name (e.g. v1.0.0)"));
+        cx.subscribe_in(&new_tag_name, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.create_tag(cx);
+            }
+        })
+        .detach();
         let new_tag_msg = cx.new(|cx| InputState::new(window, cx).placeholder("Optional tag message…"));
+        cx.subscribe_in(&new_tag_msg, window, |this, _, event: &InputEvent, _, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => this.create_tag(cx),
+            _ => {}
+        })
+        .detach();
         let stash_msg = cx.new(|cx| InputState::new(window, cx).placeholder("Stash message (optional)…"));
         cx.subscribe_in(&stash_msg, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -66,6 +79,7 @@ impl RefsState {
             renaming: None,
             new_tag_name,
             new_tag_msg,
+            tags: TagsState::default(),
             stash_msg,
             selected_stash: None,
             stash_diff_loading: false,
@@ -190,39 +204,6 @@ impl LocalPage {
                     let name = name.clone();
                     let _ = view.update(cx, |this, cx| {
                         this.run_mutation(BusyOp::Branch, false, move |repo| repo.delete_branch(&name, !merged), cx);
-                    });
-                    true
-                })
-        });
-    }
-
-    fn create_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.refs.new_tag_name.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        let msg = self.refs.new_tag_msg.read(cx).value().trim().to_string();
-        let msg_opt = (!msg.is_empty()).then_some(msg);
-        self.refs.new_tag_name.update(cx, |i, cx| i.set_value("", window, cx));
-        self.refs.new_tag_msg.update(cx, |i, cx| i.set_value("", window, cx));
-        self.run_mutation(BusyOp::Tag, false, move |repo| repo.create_tag(&name, "HEAD", msg_opt.as_deref()), cx);
-    }
-
-    fn confirm_delete_tag(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let view = view.clone();
-            let name = name.clone();
-            dialog
-                .title(format!("Delete tag {name}?"))
-                .description("This removes the local tag reference. The underlying commit is kept.")
-                .show_cancel(true)
-                .ok_text("Delete tag")
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    let name = name.clone();
-                    let _ = view.update(cx, |this, cx| {
-                        this.run_mutation(BusyOp::Tag, false, move |repo| repo.delete_tag(&name), cx);
                     });
                     true
                 })
@@ -552,75 +533,7 @@ impl LocalPage {
                 }
                 div().id("branches-scroll").flex_1().min_h_0().overflow_y_scroll().child(rows).into_any_element()
             }
-            RefsSubTab::Tags => {
-                let tags = self.tags.clone();
-                let mut rows = vstack(0.).child(
-                    hstack(8.)
-                        .px(px(16.))
-                        .py(px(10.))
-                        .border_b_1()
-                        .border_color(color(p.border_muted))
-                        .child(div().w(px(180.)).child(Input::new(&self.refs.new_tag_name)))
-                        .child(div().flex_1().max_w(px(300.)).child(Input::new(&self.refs.new_tag_msg)))
-                        .child(
-                            Button::new("refs-create-tag")
-                                .primary()
-                                .icon(Octicon::Tag)
-                                .label("Create tag at HEAD")
-                                .loading(self.busy == Some(BusyOp::Tag))
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, window, cx| this.create_tag(window, cx))),
-                        ),
-                );
-                if tags.is_empty() {
-                    rows =
-                        rows.child(div().p(px(24.)).text_color(color(p.fg_muted)).child("No tags in this repository."));
-                } else {
-                    for (i, t) in tags.iter().enumerate() {
-                        let short = &t.oid[..t.oid.len().min(7)];
-                        let del_name = t.name.clone();
-                        rows = rows.child(
-                            hstack(10.)
-                                .id(("tag-row", i))
-                                .px(px(16.))
-                                .py(px(8.))
-                                .border_b_1()
-                                .border_color(color(p.border_muted))
-                                .child(octicon(Octicon::Tag, p.fg_attention))
-                                .child(
-                                    vstack(2.)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            hstack(8.).child(strong(t.name.clone())).child(
-                                                div()
-                                                    .font_family(cx.look().code_font.clone())
-                                                    .text_size(px(12.))
-                                                    .text_color(color(p.fg_muted))
-                                                    .child(short.to_string()),
-                                            ),
-                                        )
-                                        .children(t.message.clone().filter(|m| !m.is_empty()).map(|m| {
-                                            div().truncate().text_size(px(12.)).text_color(color(p.fg_muted)).child(m)
-                                        })),
-                                )
-                                .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(ago_unix(t.time)))
-                                .child(
-                                    Button::new(("tag-del", i))
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(Octicon::Trash)
-                                        .accessibility_label(format!("Delete tag {}", t.name))
-                                        .disabled(busy)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.confirm_delete_tag(del_name.clone(), window, cx);
-                                        })),
-                                ),
-                        );
-                    }
-                }
-                div().id("tags-scroll").flex_1().min_h_0().overflow_y_scroll().child(rows).into_any_element()
-            }
+            RefsSubTab::Tags => self.render_tags(cx),
             RefsSubTab::Remotes => self.render_remotes(cx),
             RefsSubTab::Worktrees => self.render_worktrees(cx),
             RefsSubTab::Submodules => self.render_submodules(cx),

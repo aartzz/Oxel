@@ -16,7 +16,15 @@ pub struct Head {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
     Merge,
-    Rebase { done: usize, total: usize },
+    Rebase {
+        done: usize,
+        total: usize,
+    },
+    /// `git am`: patches become commits.
+    Patches {
+        done: usize,
+        total: usize,
+    },
     CherryPick,
     Revert,
     Bisect,
@@ -83,6 +91,9 @@ impl Repo {
         if dir.join("rebase-apply").is_dir() {
             let done = read_usize(&dir.join("rebase-apply/next")).unwrap_or(0);
             let total = read_usize(&dir.join("rebase-apply/last")).unwrap_or(0);
+            if self.patches_under_way() {
+                return Ok(Some(Operation::Patches { done, total }));
+            }
             return Ok(Some(Operation::Rebase { done, total }));
         }
         if dir.join("MERGE_HEAD").exists() {

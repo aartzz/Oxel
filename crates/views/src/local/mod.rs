@@ -1,5 +1,6 @@
 //! Local git client pages: clones list and per-repository workspace.
 
+mod apply_patch;
 mod away;
 mod back;
 mod background;
@@ -15,10 +16,13 @@ mod edit;
 mod extent;
 mod file;
 mod find;
+mod fixup;
 mod gone;
 mod here;
 mod history;
 mod maintain;
+mod make_patch;
+mod notes;
 mod parts;
 mod positions;
 mod protection;
@@ -28,6 +32,7 @@ mod remotes;
 mod signing;
 mod stashes;
 mod submodules;
+mod tags;
 pub mod util;
 mod worktrees;
 
@@ -78,6 +83,7 @@ gpui_kit::actions!(
         RebaseSquash,
         RebaseFixup,
         RebaseDrop,
+        PastePatch,
         EscapeLocal
     ]
 );
@@ -106,6 +112,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("s", RebaseSquash, nav),
         KeyBinding::new("f", RebaseFixup, nav),
         KeyBinding::new("d", RebaseDrop, nav),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, PastePatch, nav),
         KeyBinding::new("cmd-enter", CommitNow, page),
         KeyBinding::new("cmd-r", RefreshRepo, page),
         KeyBinding::new("escape", EscapeLocal, page),
@@ -146,6 +153,7 @@ pub(crate) enum BusyOp {
     Edit,
     Upkeep,
     Submodule,
+    Patch,
 }
 
 pub(crate) struct ErrorBar {
@@ -496,11 +504,26 @@ impl LocalPage {
     where
         F: FnOnce(&Repo) -> git::Result<()> + Send + 'static,
     {
+        self.run_mutation_then(op, may_move_branch, f, |_, _, _| false, cx);
+    }
+
+    pub(crate) fn run_mutation_then<F, T>(
+        &mut self,
+        op: BusyOp,
+        may_move_branch: bool,
+        f: F,
+        then: T,
+        cx: &mut Context<Self>,
+    ) where
+        F: FnOnce(&Repo) -> git::Result<()> + Send + 'static,
+        T: FnOnce(&mut Self, Result<(), &GitError>, &mut Context<Self>) -> bool + 'static,
+    {
         if self.busy.is_some() {
             return;
         }
         let Some(repo) = self.repo.clone() else { return };
         let prev_undo = self.last_seen_undo.clone();
+        self.forget_applied(&op);
         self.busy = Some(op);
         self.error = None;
         cx.notify();
@@ -516,6 +539,9 @@ impl LocalPage {
                 if res.is_ok() && matches!(this.busy, Some(BusyOp::Here | BusyOp::Upkeep)) {
                     this.here.reload();
                 }
+                if this.busy == Some(BusyOp::Tag) {
+                    this.finish_tag_op(res.is_ok());
+                }
                 this.busy = None;
                 this.progress = None;
                 match res {
@@ -525,9 +551,13 @@ impl LocalPage {
                         }
                         this.last_seen_undo = new_undo;
                         this.refresh(cx);
+                        then(this, Ok(()), cx);
                     }
                     Err(err) => {
-                        this.set_git_error(err, cx);
+                        let handled = then(this, Err(&err), cx);
+                        if !handled {
+                            this.set_git_error(err, cx);
+                        }
                         this.refresh(cx);
                     }
                 }
@@ -547,6 +577,7 @@ impl LocalPage {
         }
         let Some(repo) = self.repo.clone() else { return };
         let prev_undo = self.last_seen_undo.clone();
+        self.forget_applied(&op);
         self.busy = Some(op.clone());
         self.progress = None;
         self.error = None;
@@ -1114,6 +1145,7 @@ impl LocalPage {
         let (label, can_continue, can_skip) = match op {
             Operation::Merge => ("Merge in progress".to_string(), true, false),
             Operation::Rebase { done, total } => (format!("Rebase in progress ({done}/{total})"), true, true),
+            Operation::Patches { done, total } => (format!("Applying patches ({done}/{total})"), true, true),
             Operation::CherryPick => ("Cherry-pick in progress".to_string(), true, true),
             Operation::Revert => ("Revert in progress".to_string(), true, true),
             Operation::Bisect => ("Bisect in progress".to_string(), false, false),
@@ -1256,11 +1288,15 @@ impl LocalPage {
         let said = match entry.what.as_str() {
             "commit" => format!("Committed on {}. Undo keeps your changes staged.", entry.branch),
             "amend" => format!("Amended on {}. Undo keeps your changes staged.", entry.branch),
+            "fixup" => fixup::undo_banner_text(entry),
             what => format!("Completed {} on {}.", short_ids(what), entry.branch),
         };
-        let pushed = head.is_some_and(|h| h.upstream.is_some() && h.ahead == 0);
+        let has_upstream = head.is_some_and(|h| h.upstream.is_some());
+        let ahead = head.map_or(0, |h| h.ahead);
+        let pushed = has_upstream && ahead == 0;
         let next = committed && here && !self.remotes.is_empty();
-        let pull = self.new_pull(&entry.branch).filter(|_| next);
+        let show_push = fixup::show_undo_push(&entry.what, next, has_upstream, ahead);
+        let pull = self.new_pull(&entry.branch).filter(|_| fixup::show_undo_pull(&entry.what, next));
         let next_list = self.next_list.clone().filter(|_| entry.what == "commit" && self.lists_enabled());
         Some(
             hstack(8.)
@@ -1277,7 +1313,7 @@ impl LocalPage {
                         cx.listener(move |this, _, window, cx| this.set_target(Some(name.clone()), window, cx)),
                     )
                 }))
-                .when(next && !pushed, |d| {
+                .when(show_push, |d| {
                     d.child(
                         Button::new("local-push-commit")
                             .small()
@@ -1389,6 +1425,7 @@ impl Page for LocalPage {
 impl Render for LocalPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_form(window, cx);
+        self.sync_tags(window, cx);
         if std::mem::take(&mut self.stale) {
             self.refresh(cx);
         }
@@ -1471,6 +1508,11 @@ impl Render for LocalPage {
                 this.refresh(cx);
                 cx.notify()
             }))
+            .on_action(cx.listener(|this, _: &PastePatch, _, cx| {
+                if this.tab == LocalTab::History && this.history.apply_patch.is_some() {
+                    this.paste_patch_from_clipboard(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &EscapeLocal, window, cx| {
                 if this.branch_picker_open {
                     this.branch_picker_open = false;
@@ -1480,6 +1522,8 @@ impl Render for LocalPage {
                     this.close_compare_chooser(window, cx);
                 } else if this.history.compare.is_some() {
                     this.close_compare(window, cx);
+                } else if this.history.apply_patch.is_some() {
+                    this.close_apply_patch(window, cx);
                 } else if this.bisect.form.is_some() {
                     this.close_bisect_form(window, cx);
                 } else if this.history.new_branch_at.take().is_some() || this.rebase.take().is_some() {

@@ -61,6 +61,7 @@ fn losses(unsaved: &Unsaved) -> String {
     let unfinished = unsaved.operation.as_ref().map(|operation| match operation {
         Operation::Merge => "A merge",
         Operation::Rebase { .. } => "A rebase",
+        Operation::Patches { .. } => "Applying patches",
         Operation::CherryPick => "A cherry-pick",
         Operation::Revert => "A revert",
         Operation::Bisect => "A search for a bad commit",

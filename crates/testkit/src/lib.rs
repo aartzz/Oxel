@@ -480,7 +480,10 @@ fn answer(request: Request, state: &Mutex<State>) -> Reply {
         h(&rec)
     });
     let is_file = path.ends_with("/logs") || path.ends_with("/zip");
-    let raw_accept = is_file || accept.as_deref().is_some_and(|a| a.contains(".html+json") || a.contains(".raw+json"));
+    let raw_accept = is_file
+        || accept
+            .as_deref()
+            .is_some_and(|a| a.contains(".html+json") || a.contains(".raw+json") || a.contains("github.patch"));
     let mut st = state.lock().unwrap();
     let (status, hdrs, resp_body) = match hook_reply {
         Some((200, hdrs, Value::String(raw))) if method == "GET" && raw_accept => etag_reply(raw, hdrs, inm.as_deref()),

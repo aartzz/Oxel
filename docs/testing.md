@@ -136,6 +136,7 @@ For the demo:
 | Variable | What |
 |---|---|
 | `DEMO_LOG=1` or `all` | Prints every change that arrives, or everything, also what is read |
+| `DEMO_PATCH=FILE` | What the demo sends as the patch of any pull request, for "Apply a patch…" in a clone |
 | `DEMO_SCOPES="repo gist"` | Without `project` in it, projects answer that the permission is missing |
 | `DEMO_COPILOT=none`, `personal` or `business` | What kind of Copilot the user has |
 | `DEMO_REFUSE="PUT /notifications"` | Refuses that change. Several are separated by commas. `PUT /notifications=502` answers with that status, as if nobody knew |

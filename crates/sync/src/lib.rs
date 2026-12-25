@@ -45,6 +45,7 @@ pub mod package_tidy;
 pub mod packages;
 mod pages;
 mod patch;
+pub mod patches;
 pub mod permits;
 pub mod profile;
 pub mod projects;

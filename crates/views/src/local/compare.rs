@@ -239,6 +239,7 @@ impl LocalPage {
     fn show_compare(&mut self, from: Side, to: Side, window: &mut Window, cx: &mut Context<Self>) {
         self.history.find = None;
         self.history.file = None;
+        self.history.apply_patch = None;
         self.clear_find_results(cx);
         let since_split = from.is_branch() && to.is_branch();
         let patch_list = cx.new(|_| PatchList::new(None));
@@ -674,7 +675,14 @@ mod tests {
     #[test]
     fn choices_filter_and_full_ref_names() {
         let branches = vec![branch("main", None, true), branch("feature", Some("origin"), false)];
-        let tags = vec![Tag { name: "v1.0".into(), oid: "2222".into(), message: None, time: 0 }];
+        let tags = vec![Tag {
+            name: "v1.0".into(),
+            oid: "2222".into(),
+            object: "2222".into(),
+            message: None,
+            signed: false,
+            time: 0,
+        }];
         let stashes = vec![Stash { index: 0, oid: "3333aaaa".into(), message: "WIP: draft".into(), time: 0 }];
 
         let all = filter_choices("", &branches, &tags, &stashes);

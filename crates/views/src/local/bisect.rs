@@ -115,6 +115,7 @@ impl LocalPage {
         }
         self.set_tab(LocalTab::History, window, cx);
         self.history.compare = None;
+        self.history.apply_patch = None;
         self.history.find = None;
         self.history.file = None;
 

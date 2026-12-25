@@ -294,6 +294,10 @@ impl Way for Detour {
         self.direct.stream_file(path, each)
     }
 
+    fn patch(&self, path: &str, most: usize) -> Result<Vec<u8>, ApiError> {
+        self.direct.patch(path, most)
+    }
+
     /// gh can't say how far it is, so files always go with Oxel's own login.
     fn upload(&self, upload: &Upload<'_>, progress: &Progress<'_>) -> Result<Answer, ApiError> {
         self.direct.upload(upload, progress)

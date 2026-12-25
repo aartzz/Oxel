@@ -20,7 +20,7 @@ pub(super) struct Info {
     unreadable: bool,
     messages: Vec<String>,
     hooks: bool,
-    signed: Option<git::SignWith>,
+    pub(super) signed: Option<git::SignWith>,
     /// The branch that pull requests go to, usually.
     pub(super) default_branch: Option<String>,
 }
@@ -377,6 +377,7 @@ impl LocalPage {
             without_hooks,
             key: f.key.clone(),
         };
+        self.forget_applied(&BusyOp::Commit);
         self.busy = Some(BusyOp::Commit);
         self.error = None;
         self.form.stopped = None;

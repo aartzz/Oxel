@@ -70,6 +70,15 @@ impl Repo {
         run_git(self.path(), args, None, &[], false, true)
     }
 
+    /// Like `git_write`, but a refusal is no error.
+    pub(crate) fn git_write_raw<I, S>(&self, args: I) -> Result<Output>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        run_git(self.path(), args, None, &[], false, false)
+    }
+
     pub(crate) fn git_write_env<I, S>(&self, args: I, env: &[(&str, OsString)], stdin: Option<&[u8]>) -> Result<Output>
     where
         I: IntoIterator<Item = S>,
