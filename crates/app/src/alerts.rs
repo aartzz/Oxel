@@ -88,7 +88,7 @@ fn wake_up(from: i64, cx: &mut App) {
     }
     let ended = from + 1..=time::now();
     let threads = hub.store.inbox(None).unwrap_or_default();
-    for t in threads.iter().filter(|t| t.snoozed_until.is_some_and(|at| ended.contains(&(at as i64)))) {
+    for t in threads.iter().filter(|t| !t.muted && t.snoozed_until.is_some_and(|at| ended.contains(&(at as i64)))) {
         show(t, "Snoozed until now", cx);
     }
 }
@@ -169,7 +169,10 @@ impl Alerts {
             let text = comment.map(|c| c["body"].to_string().to_lowercase()).unwrap_or_default();
             t.reason == "mention" && mentions(&text, &me)
         };
-        if is_for_me && cx.active_window().is_none() {
+        // It may have been muted while GitHub was asked.
+        let threads = hub.store.inbox(Some(t.account)).unwrap_or_default();
+        let muted = threads.iter().any(|now| now.id == t.id && now.muted);
+        if is_for_me && !muted && cx.active_window().is_none() {
             show(&t, why, cx);
         }
     }

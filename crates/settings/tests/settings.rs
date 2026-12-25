@@ -491,8 +491,8 @@ fn rules_and_filters_are_edited_in_place() {
     let rules = [rule("one", Then::Snooze { hours: 24 }), rule("two", Then::Mute), rule("three", Then::Archive)];
     rules.iter().for_each(|r| file.add_rule(r).unwrap());
     assert_eq!(file.current().0.rules, rules);
-    file.change_rule(1, Some(false)).unwrap();
-    file.change_rule(0, None).unwrap();
+    file.set_rule_enabled(1, &rules[1], false).unwrap();
+    file.remove_rule(0, &rules[0]).unwrap();
     let (settings, problems) = file.current();
     assert!(problems.is_empty());
     let left: Vec<_> = settings.rules.iter().map(|r| (&*r.name, r.enabled)).collect();
@@ -700,4 +700,159 @@ fn git_checks_keep_defaults_for_bad_values_and_round_trip() {
     let file = SettingsFile::open(dir.path().join("settings.toml"));
     file.edit(&["git", "checks", "todo"], true).unwrap();
     assert!(file.current().0.git.checks.todo);
+}
+
+#[test]
+fn rule_edits_keep_the_rest_of_the_file() {
+    for inline in [false, true] {
+        let dir = TempDir::new("rule-text");
+        let path = dir.path().join("settings.toml");
+        let (a, b) = if inline {
+            (
+                "{then='mute'}",
+                r#"{name="B", extra=4, enabled=true, then={ group = "Releases" }, when={repo=["acme/*"]}}"#,
+            )
+        } else {
+            (
+                "[[rules]] # first\nthen='mute'",
+                r#"[[rules]] # second
+name="B" # name
+extra=4
+# keep
+enabled=true # on
+then={ group = "Releases" } # effect
+[rules.when] # match
+repo=["acme/*"] # pattern"#,
+            )
+        };
+        let file_text = |a: &str, b: &str| {
+            if inline {
+                format!("font={{}}\nrules = [\n# A\n{a},\n{{then=4}},\n# B\n{b}\n]\n[filters]\n")
+            } else {
+                format!("[font]\n\n# A\n{a}\n\n[[rules]]\nthen=4\n\n# B\n{b}\n\n[filters]\n")
+            }
+        };
+        let original = file_text(a, b);
+        fs::write(&path, &original).unwrap();
+        let file = SettingsFile::open(path.clone());
+        let read = || fs::read_to_string(&path).unwrap();
+        let rules = file.current().0.rules;
+        let r = &rules[1];
+        assert_eq!(r.then, Then::Group("Releases".into()));
+        assert!(matches!(file.remove_rule(0, r), Err(SettingsError::RuleChanged)));
+        file.set_rule_enabled(1, r, false).unwrap();
+        assert_eq!(read(), original.replace("true", "false"));
+        file.set_rule_enabled(1, &file.current().0.rules[1], true).unwrap();
+        let mut edit = r.clone();
+        edit.name = "C".into();
+        edit.when.repo = vec!["org/*".into()];
+        file.replace_rule(1, r, &edit).unwrap();
+        assert_eq!(read(), original.replace("\"B\"", "\"C\"").replace("acme", "org"));
+        file.replace_rule(1, &edit, r).unwrap();
+        assert_eq!(read(), original);
+        file.move_rule(1, r, Some(0)).unwrap();
+        assert_eq!(read(), file_text(b, a).replace("# A", "# temp").replace("# B", "# A").replace("# temp", "# B"));
+        file.move_rule(0, r, None).unwrap();
+        assert_eq!(read(), original);
+        file.remove_rule(1, r).unwrap();
+        assert_eq!(read(), original.replace(&format!("# B\n{b}\n"), ""));
+        file.add_rule(r).unwrap();
+        assert_eq!(file.current().0.rules, rules);
+    }
+}
+
+#[test]
+fn inline_rule_comments_and_additions() {
+    let dir = TempDir::new("inline-rule");
+    let path = dir.path().join("settings.toml");
+    let original =
+        "font={}\nrules=[\n# one\n{then='alert'}, # first\n{then=4},\n# two\n{then='mute'} # last\n]\n[filters]\n";
+    fs::write(&path, original).unwrap();
+    let file = SettingsFile::open(path.clone());
+    let read = || fs::read_to_string(&path).unwrap();
+    let first = &file.current().0.rules[0];
+    file.move_rule(0, first, None).unwrap();
+    assert_eq!(
+        read(),
+        "font={}\nrules=[\n# two\n{then='mute'}, # last\n{then=4},\n# one\n{then='alert'} # first\n]\n[filters]\n"
+    );
+    file.move_rule(1, first, Some(0)).unwrap();
+    assert_eq!(read(), original);
+    file.add_rule(first).unwrap();
+    assert_eq!(read(), original.replace("} # last", "}, # last\n{ then = \"alert\", when = {} }"));
+}
+
+#[test]
+fn add_group_and_reject_bad_names() {
+    let dir = TempDir::new("add-group");
+    let path = dir.path().join("settings.toml");
+    let original = "[font]\n\n# old\n[[rules]] # unreadable\nthen=4\n[filters]\n";
+    fs::write(&path, original).unwrap();
+    let file = SettingsFile::open(path.clone());
+    let hand = "[[rules]]\nname = \"News\"\nenabled = false\nthen = { group = \"Releases\" }\n\n[rules.when]\nrepo = [\"acme/*\"]\n";
+    let rules = Settings::parse(hand).0.rules;
+    file.add_rule(&rules[0]).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), format!("{original}{hand}"));
+    assert_eq!(file.current().0.rules, rules);
+    for value in ["''", "'  '", "1"] {
+        let (s, p) = Settings::parse(&format!("rules=[{{then={{ group={value} }} }}]"));
+        assert!(s.rules.is_empty());
+        assert_eq!(p.len(), 1);
+    }
+}
+
+/// Whatever the form changes, the file then says exactly that, however the rule was written.
+#[test]
+fn every_change_of_a_rule_is_read_back() {
+    let hand = [
+        "[[rules]]\nname = 'a' # x\nthen = 'mute'\n[rules.when]\nrepo = 'a/b'\nlabel = ['x', 'y'] # l\n",
+        "[[rules]]\nwhen.repo = ['a/b'] # r\nwhen.title = 'bump'\nthen.snooze.hours = 3\n",
+        "[[rules]]\nthen = { snooze = { hours = 3 } }\nwhen = { repo = ['a/b'], reason = ['mention'] }\n",
+        "[[rules]]\nwhen = {}\nthen = 'mute'\n",
+        "[[rules]]\nthen = 'mute'\n",
+        "[[rules]]\n[rules.then.snooze]\nhours = 9\n[rules.when]\nrepo = [\n  'a/b', # one\n  'c/d',\n]\n",
+        "rules = [{ then = 'mute' }]\n",
+        "rules = [\n  { then = { group = 'G' }, when = { repo = 'a/b', title = 't' } }, # c\n]\n",
+        "rules = [{ name = 'n', enabled = false, when.repo = ['a/b'], then = 'alert' }]\n",
+    ];
+    let full = When {
+        repo: vec!["o/*".into(), "p/\"q\"".into()],
+        label: vec!["x".into()],
+        title: Some("it's".into()),
+        checks: vec!["failing".into()],
+        ..Default::default()
+    };
+    let when = [When::default(), When { repo: vec!["o/r".into()], ..Default::default() }, full];
+    let then = [Then::Archive, Then::Snooze { hours: 5 }, Then::Group("a \"b\"".into())];
+    let mut wrong = vec![];
+    for (i, text) in hand.iter().enumerate() {
+        for (when, then) in when.iter().flat_map(|w| then.iter().map(move |t| (w.clone(), t.clone()))) {
+            for name in ["", "new"] {
+                let dir = TempDir::new("read-back");
+                let path = dir.path().join("settings.toml");
+                fs::write(&path, format!("# top\n{text}\n# end\n")).unwrap();
+                let file = SettingsFile::open(path.clone());
+                let old = file.current().0.rules[0].clone();
+                let new = Rule { name: name.into(), enabled: !old.enabled, when: when.clone(), then: then.clone() };
+                let result = file.replace_rule(0, &old, &new);
+                let now = fs::read_to_string(&path).unwrap();
+                let read = Settings::parse(&now);
+                if result.is_err() || read.0.rules != [new.clone()] || !read.1.is_empty() || !now.ends_with("# end\n") {
+                    wrong.push(format!("{i}: {result:?} {new:?}\n{now}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong, such as\n{}", wrong.len(), wrong[..wrong.len().min(4)].join("\n---\n"));
+}
+
+#[test]
+fn switching_a_rule_keeps_windows_line_ends() {
+    let dir = TempDir::new("rule-crlf");
+    let path = dir.path().join("settings.toml");
+    let text = "# top\r\n[[rules]] # one\r\nenabled = true # on\r\nthen = 'mute'\r\n\r\n# end\r\n";
+    fs::write(&path, text).unwrap();
+    let file = SettingsFile::open(path.clone());
+    file.set_rule_enabled(0, &file.current().0.rules[0], false).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text.replace("true", "false"));
 }

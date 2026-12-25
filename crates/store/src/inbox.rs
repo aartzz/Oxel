@@ -86,6 +86,8 @@ pub struct Thread {
     pub comment_url: String,
     /// What the thread is about, as an address of the API.
     pub subject_url: String,
+    /// Muted by the user, until they say otherwise.
+    pub muted: bool,
 }
 
 /// One page of GitHub's list, newest first, and where it sits in the whole.
@@ -99,7 +101,7 @@ pub struct InboxPage<'a> {
 const THREAD: &str = "SELECT t.account, t.id, t.repo, t.kind, t.number, t.title, t.reason, t.unread, t.updated_at,
         t.private, t.avatar_url, coalesce(i.state, ''), coalesce(i.author, ''), coalesce(m.saved, 0), m.snoozed_until,
         coalesce(i.labels, '[]'), coalesce(i.checks, ''), coalesce(t.comment_url, ''),
-        coalesce(t.subject_url, '')
+        coalesce(t.subject_url, ''), coalesce(m.muted, 0)
      FROM thread t
      LEFT JOIN item i ON i.account = t.account AND i.repo = t.repo AND i.number = t.number
      LEFT JOIN thread_mark m ON m.account = t.account AND m.id = t.id";
@@ -125,6 +127,7 @@ fn thread(r: &Row) -> rusqlite::Result<Thread> {
         checks: r.get(16)?,
         comment_url: r.get(17)?,
         subject_url: r.get(18)?,
+        muted: r.get(19)?,
     })
 }
 
@@ -138,6 +141,15 @@ impl Store {
              ORDER BY t.updated_at DESC, t.id"
         ))?;
         let rows = q.query_map([account.map(|a| a as i64)], thread)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every thread with news after `since`, newest first, also those that are done.
+    pub fn threads_since(&self, since: &str) -> Result<Vec<Thread>> {
+        let conn = self.reader();
+        let mut q =
+            conn.prepare_cached(&format!("{THREAD} WHERE t.updated_at >= ?1 ORDER BY t.updated_at DESC, t.id"))?;
+        let rows = q.query_map([since], thread)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -231,6 +243,17 @@ impl Store {
              ON CONFLICT (account, id) DO UPDATE SET saved = ?3",
             thread,
             saved,
+        )
+    }
+
+    /// Keeps a thread out of the inbox, whatever happens in it, until this is taken back.
+    pub fn set_muted(&self, account: u64, thread: &str, muted: bool) -> Result<()> {
+        self.edit_thread(
+            account,
+            "INSERT INTO thread_mark (account, id, muted) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account, id) DO UPDATE SET muted = ?3",
+            thread,
+            muted,
         )
     }
 
@@ -484,6 +507,27 @@ mod tests {
         assert!(ids(&store).is_empty());
         save(&store, &[note("1", "2026-02")], None, true);
         assert_eq!(ids(&store), ["1"]);
+    }
+
+    #[test]
+    fn a_muted_thread_stays_muted_until_it_is_taken_back() {
+        let (_dir, store) = open();
+        save(&store, &[note("1", "2026-01")], None, true);
+        store.set_muted(1, "1", true).unwrap();
+        let muted = || store.inbox(None).unwrap().iter().map(|t| t.muted).collect::<Vec<_>>();
+        // News doesn't bring it back, and neither does leaving GitHub's list for a while.
+        save(&store, &[note("1", "2026-02")], None, true);
+        assert_eq!(muted(), [true]);
+        save(&store, &[], None, true);
+        save(&store, &[note("1", "2026-03")], None, true);
+        store.snooze(1, "1", Some(5)).unwrap();
+        assert_eq!(muted(), [true]);
+        store.set_muted(1, "1", false).unwrap();
+        assert_eq!(muted(), [false]);
+        store.set_archived(1, "1", true).unwrap();
+        assert!(ids(&store).is_empty());
+        assert_eq!(store.threads_since("2026-03").unwrap().len(), 1, "also what is done");
+        assert!(store.threads_since("2026-04").unwrap().is_empty());
     }
 
     #[test]

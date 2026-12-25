@@ -17,12 +17,16 @@ use crate::{
     hub,
     query::Query,
     route::{Mark, SecurityTab},
-    rules::{self, Effect},
+    rules::{self, Effect, REASONS, reason},
     seek::Sought,
 };
 
+mod focus;
 mod invitations;
 mod read;
+mod why;
+
+pub use focus::{Done as FocusDone, Focusing, Next as FocusNext, Snooze as FocusSnooze, Step as FocusStep, focus_bar};
 
 gpui_kit::actions!(
     inbox,
@@ -34,6 +38,8 @@ gpui_kit::actions!(
         MarkRead,
         Save,
         Unsubscribe,
+        Mute,
+        Focus,
         Snooze,
         UndoSnooze,
         Check,
@@ -44,6 +50,7 @@ gpui_kit::actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    focus::bind_keys(cx);
     let list = Some("InboxList");
     cx.bind_keys([
         KeyBinding::new("j", Next, list),
@@ -56,6 +63,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-i", MarkRead, list),
         KeyBinding::new("s", Save, list),
         KeyBinding::new("shift-m", Unsubscribe, list),
+        KeyBinding::new("m", Mute, list),
+        KeyBinding::new("f", Focus, list),
         KeyBinding::new("h", Snooze, list),
         KeyBinding::new("z", UndoSnooze, list),
         KeyBinding::new("x", Check, list),
@@ -74,6 +83,8 @@ enum Filter {
     Snoozed,
     /// Kept out of the inbox by a rule.
     Skipped,
+    /// Muted by hand.
+    Muted,
     Assigned,
     Participating,
     Mentioned,
@@ -82,10 +93,10 @@ enum Filter {
 }
 
 /// How many filters there are.
-const FILTERS: usize = 10;
+const FILTERS: usize = 11;
 
 impl Filter {
-    const MAIN: [Self; 5] = [Self::All, Self::Unread, Self::Saved, Self::Snoozed, Self::Skipped];
+    const MAIN: [Self; 6] = [Self::All, Self::Unread, Self::Saved, Self::Snoozed, Self::Skipped, Self::Muted];
     const REASONS: [Self; 5] =
         [Self::Assigned, Self::Participating, Self::Mentioned, Self::TeamMentioned, Self::ReviewRequested];
 
@@ -96,6 +107,7 @@ impl Filter {
             Self::Saved => "Saved",
             Self::Snoozed => "Snoozed",
             Self::Skipped => "Skipped by rules",
+            Self::Muted => "Muted",
             Self::Assigned => "Assigned",
             Self::Participating => "Participating",
             Self::Mentioned => "Mentioned",
@@ -111,6 +123,7 @@ impl Filter {
             Self::Saved => Octicon::Bookmark,
             Self::Snoozed => Octicon::Clock,
             Self::Skipped => Octicon::Filter,
+            Self::Muted => Octicon::Mute,
             Self::Assigned => Octicon::Person,
             Self::Participating => Octicon::Comment,
             Self::Mentioned => Octicon::Mention,
@@ -123,6 +136,8 @@ impl Filter {
         let t = &e.thread;
         match self {
             Self::Saved => return t.saved,
+            Self::Muted => return t.muted,
+            _ if t.muted => return false,
             Self::Snoozed => return e.snoozed,
             _ if e.snoozed => return false,
             Self::Skipped => return e.effect.skipped_by.is_some(),
@@ -132,7 +147,7 @@ impl Filter {
         match self {
             Self::All => true,
             Self::Unread => e.unread(),
-            Self::Saved | Self::Snoozed | Self::Skipped => unreachable!("handled above"),
+            Self::Saved | Self::Snoozed | Self::Skipped | Self::Muted => unreachable!("handled above"),
             Self::Assigned => t.reason == "assign",
             Self::Participating => !matches!(&*t.reason, "subscribed" | "ci_activity"),
             Self::Mentioned => t.reason == "mention",
@@ -142,19 +157,18 @@ impl Filter {
     }
 }
 
-/// GitHub's own words for why a thread is in the inbox.
-fn reason(reason: &str) -> &str {
-    match reason {
-        "assign" => "assigned",
-        "ci_activity" => "ci activity",
-        "review_requested" => "review requested",
-        "team_mention" => "team mentioned",
-        "state_change" => "state change",
-        "security_alert" => "security alert",
-        "approval_requested" => "approval requested",
-        "member_feature_requested" => "feature requested",
-        other => other,
-    }
+const GROUPS: [(&str, &str, GroupBy); 4] = [
+    ("Date", "date", GroupBy::Date),
+    ("Repository", "repository", GroupBy::Repository),
+    ("Reason", "reason", GroupBy::Reason),
+    ("None", "none", GroupBy::None),
+];
+
+/// With a capital letter.
+fn sentence(words: &str) -> String {
+    let words = words.replace('_', " ");
+    let mut letters = words.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 /// The icon and color github.com shows for a thread.
@@ -271,17 +285,24 @@ pub struct InboxView {
     checked: HashSet<Id>,
     list: ListState,
     focus: FocusHandle,
-    snoozed: Option<Snoozed>,
+    undo: Option<Undo>,
     /// Changes that GitHub refused, and what they were.
     refused: Vec<(OutboxEntry, String)>,
     invitations: invitations::Invitations,
 }
 
-/// What was just snoozed, so that it can be taken back.
-struct Snoozed {
+/// What a thread was before it was snoozed or muted.
+#[derive(Debug, Clone, Copy)]
+enum Before {
+    Snoozed(Option<u64>),
+    Muted(bool),
+}
+
+/// What was just snoozed or muted, so that it can be taken back.
+struct Undo {
+    icon: Octicon,
     text: SharedString,
-    /// Until when each was snoozed before.
-    before: Vec<(Id, Option<u64>)>,
+    before: Vec<(Id, Before)>,
     /// Takes the offer away again.
     _timer: Task<()>,
 }
@@ -340,7 +361,7 @@ impl InboxView {
             checked: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
-            snoozed: None,
+            undo: None,
             refused: vec![],
             invitations: Default::default(),
         };
@@ -394,8 +415,21 @@ impl InboxView {
             .collect();
         let group = hub(cx).read(cx).settings.inbox.group_by;
         let (now, offset) = (time::now(), time::local_offset());
-        let heading = |t: &Thread| -> SharedString {
+        // A rule's own groups come first, however the rest is grouped.
+        let own: Vec<&str> = hub(cx)
+            .read(cx)
+            .settings
+            .rules
+            .iter()
+            .filter_map(|r| if let Then::Group(name) = &r.then { Some(&**name) } else { None })
+            .collect();
+        let grouped = shown.iter().any(|&i| self.entries[i].effect.group.is_some());
+        let heading = |e: &Entry| -> SharedString {
+            let t = &e.thread;
             match group {
+                _ if e.effect.group.is_some() => e.effect.group.clone().unwrap_or_default().into(),
+                GroupBy::Reason => sentence(reason(&t.reason)).into(),
+                GroupBy::None if grouped => "Everything else".into(),
                 GroupBy::Date => time::day_group(&t.updated_at, now, offset).into(),
                 GroupBy::Repository => t.repo.clone().into(),
                 GroupBy::None => SharedString::default(),
@@ -405,13 +439,25 @@ impl InboxView {
             let place = |repo: &str| self.entries.iter().position(|e| e.thread.repo == repo);
             shown.sort_by_key(|&i| (place(&self.entries[i].thread.repo), i));
         }
+        if group == GroupBy::Reason {
+            let place = |why: &str| REASONS.iter().position(|r| r.0 == why).unwrap_or(REASONS.len());
+            shown.sort_by_key(|&i| {
+                let why = &*self.entries[i].thread.reason;
+                (place(why), why, i)
+            });
+        }
+        shown.sort_by_key(|&i| match &self.entries[i].effect.group {
+            Some(name) => own.iter().position(|o| o == name).unwrap_or(own.len()),
+            None => own.len() + 1,
+        });
         let mut rows = Vec::with_capacity(shown.len() + 8);
-        let mut last = SharedString::default();
+        let mut last = (false, SharedString::default());
         for i in shown {
-            let name = heading(&self.entries[i].thread);
-            if name != last {
-                rows.push(Row::Heading(name.clone()));
-                last = name;
+            // A group may have the name of a day or a repository.
+            let next = (self.entries[i].effect.group.is_some(), heading(&self.entries[i]));
+            if next != last {
+                rows.push(Row::Heading(next.1.clone()));
+                last = next;
             }
             rows.push(Row::Thread(i));
         }
@@ -522,39 +568,53 @@ impl InboxView {
             let _ = store.snooze(t.account, &t.id, until.map(|t| t as u64));
         }
         self.checked.clear();
-        self.snoozed = until.map(|at| {
-            let when = time::until(at, time::now(), time::local_offset());
-            let text = match threads {
-                [_] => format!("Snoozed until {when}"),
-                _ => format!("{} threads snoozed until {when}", threads.len()),
-            };
-            let timer = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(8)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.snoozed = None;
-                    cx.notify();
-                });
+        let Some(at) = until else {
+            self.undo = None;
+            return cx.notify();
+        };
+        let when = time::until(at, time::now(), time::local_offset());
+        let text = match threads {
+            [_] => format!("Snoozed until {when}"),
+            _ => format!("{} threads snoozed until {when}", threads.len()),
+        };
+        let before = threads.iter().map(|t| ((t.account, t.id.clone()), Before::Snoozed(t.snoozed_until))).collect();
+        self.offer_undo(text, before, cx);
+    }
+
+    /// Says what was just done, and takes it back on request.
+    fn offer_undo(&mut self, text: String, before: Vec<(Id, Before)>, cx: &mut Context<Self>) {
+        let icon = match before.first() {
+            Some((_, Before::Muted(_))) => Octicon::Mute,
+            _ => Octicon::Clock,
+        };
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(8)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.undo = None;
+                cx.notify();
             });
-            let before = threads.iter().map(|t| ((t.account, t.id.clone()), t.snoozed_until)).collect();
-            Snoozed { text: text.into(), before, _timer: timer }
         });
+        self.undo = Some(Undo { icon, text: text.into(), before, _timer: timer });
         cx.notify();
     }
 
-    fn undo_snooze(&mut self, cx: &mut Context<Self>) {
-        let Some(snoozed) = self.snoozed.take() else { return };
+    fn take_back(&mut self, cx: &mut Context<Self>) {
+        let Some(undo) = self.undo.take() else { return };
         let store = hub(cx).read(cx).store.clone();
-        for ((account, id), until) in &snoozed.before {
-            let _ = store.snooze(*account, id, *until);
+        for ((account, id), before) in &undo.before {
+            let _ = match before {
+                Before::Snoozed(until) => store.snooze(*account, id, *until),
+                Before::Muted(muted) => store.set_muted(*account, id, *muted),
+            };
         }
-        self.selected = snoozed.before.into_iter().next().map(|(id, _)| id);
+        self.selected = undo.before.into_iter().next().map(|(id, _)| id);
         cx.notify();
     }
 
-    /// Says what was snoozed, for a moment.
-    fn snoozed_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// Says what was snoozed or muted, for a moment.
+    fn undo_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let p = cx.palette();
-        let text = self.snoozed.as_ref()?.text.clone();
+        let Undo { icon, text, .. } = self.undo.as_ref()?;
         let undo = Button::new("undo-snooze").small().label("Undo").tooltip("Undo (z)");
         let note = div()
             .flex()
@@ -569,9 +629,9 @@ impl InboxView {
             .bg(color(p.overlay_bg))
             .shadow_lg()
             .occlude()
-            .child(octicon(Octicon::Clock, p.fg_muted))
-            .child(text)
-            .child(undo.on_click(cx.listener(|this, _, _, cx| this.undo_snooze(cx))));
+            .child(octicon(*icon, p.fg_muted))
+            .child(text.clone())
+            .child(undo.on_click(cx.listener(|this, _, _, cx| this.take_back(cx))));
         Some(div().absolute().bottom(px(32.)).left_0().right_0().flex().justify_center().child(note))
     }
 
@@ -714,8 +774,10 @@ impl InboxView {
             self.nav_item(("filter", slot), Some(filter.icon()), filter.label().into(), self.counts[slot], active, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, None, cx)))
         };
-        // These two only show up when there is something in them.
-        let shows = |f: Filter, n: usize| !matches!(f, Filter::Snoozed | Filter::Skipped) || n > 0 || self.filter == f;
+        // These only show up when there is something in them.
+        let shows = |f: Filter, n: usize| {
+            !matches!(f, Filter::Snoozed | Filter::Skipped | Filter::Muted) || n > 0 || self.filter == f
+        };
         let mut main = vec![];
         for (i, f) in Filter::MAIN.into_iter().enumerate().filter(|&(i, f)| shows(f, self.counts[i])) {
             main.push(item(i, f, cx));
@@ -834,6 +896,7 @@ impl InboxView {
         }
         let read = picked.clone();
         let save = picked.clone();
+        let mute = picked.clone();
         let (snooze, view) = (picked.clone(), cx.weak_entity());
         bar.child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} selected", picked.len())))
             .child(
@@ -863,6 +926,13 @@ impl InboxView {
                     .label("Snooze")
                     .icon(Octicon::Clock)
                     .dropdown_menu(move |menu, _, _| Self::snooze_menu(&view, &snooze, menu)),
+            )
+            .child(
+                Button::new("mute-all")
+                    .small()
+                    .label(if mute.iter().all(|t| t.muted) { "Unmute" } else { "Mute" })
+                    .icon(Octicon::Mute)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_mute(&mute, cx))),
             )
     }
 
@@ -962,9 +1032,11 @@ impl InboxView {
                         .dropdown_menu(move |menu, _, _| Self::snooze_menu(&view, std::slice::from_ref(&t), menu)),
                 )
             })
-            .child(button("unsubscribe", Octicon::BellSlash, "Unsubscribe").on_click(on(Self::unsubscribe)));
+            .child(button("unsubscribe", Octicon::BellSlash, "Unsubscribe").on_click(on(Self::unsubscribe)))
+            .child(self.more_menu(t, cx));
         // Why it is in this list, in one or two words.
         let why = match (&effect.skipped_by, t.snoozed_until) {
+            _ if t.muted => "muted".into(),
             (_, Some(until)) if *snoozed => time::until(until as i64, time::now(), time::local_offset()),
             (Some(rule), _) => rule.clone(),
             _ if effect.muted => "muted".into(),
@@ -1131,7 +1203,7 @@ impl Render for InboxView {
         let p = cx.palette();
         let view = cx.entity();
         let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
-        let by_date = hub(cx).read(cx).settings.inbox.group_by == GroupBy::Date;
+        let group = hub(cx).read(cx).settings.inbox.group_by;
         div()
             .size_full()
             .flex()
@@ -1172,12 +1244,23 @@ impl Render for InboxView {
                             .children(self.keep_search(cx))
                             .child(
                                 Button::new("group")
-                                    .label(if by_date { "Group by: Date" } else { "Group by: Repository" })
-                                    .on_click(move |_, _, cx| {
-                                        let next = if by_date { "repository" } else { "date" };
-                                        hub(cx).clone().update(cx, |hub, cx| hub.set(&["inbox", "group_by"], next, cx));
+                                    .label(format!(
+                                        "Group by: {}",
+                                        GROUPS.iter().find(|g| g.2 == group).map_or("", |g| g.0)
+                                    ))
+                                    .dropdown_caret(true)
+                                    .dropdown_menu(move |menu, _, _| {
+                                        GROUPS.iter().fold(menu, |menu, (label, key, it)| {
+                                            menu.item(PopupMenuItem::new(*label).checked(*it == group).on_click(
+                                                move |_, _, cx| {
+                                                    let hub = hub(cx).clone();
+                                                    hub.update(cx, |hub, cx| hub.set(&["inbox", "group_by"], *key, cx));
+                                                },
+                                            ))
+                                        })
                                     }),
-                            ),
+                            )
+                            .child(self.focus_button(cx)),
                     )
                     .children(crate::refused::banners(&self.refused, cx).map(|b| b.flex_none()))
                     .children(self.invitation_cards(cx))
@@ -1219,12 +1302,17 @@ impl Render for InboxView {
                                     let threads = this.targets();
                                     this.unsubscribe(&threads, cx);
                                 }))
+                                .on_action(cx.listener(|this, _: &Focus, _, cx| this.start_focus(cx)))
+                                .on_action(cx.listener(|this, _: &Mute, _, cx| {
+                                    let threads = this.targets();
+                                    this.toggle_mute(&threads, cx);
+                                }))
                                 .on_action(cx.listener(|this, _: &Snooze, _, cx| {
                                     let threads = this.targets();
                                     let at = time::next_morning(time::now(), time::local_offset(), false);
                                     this.snooze(&threads, Some(at), cx);
                                 }))
-                                .on_action(cx.listener(|this, _: &UndoSnooze, _, cx| this.undo_snooze(cx)))
+                                .on_action(cx.listener(|this, _: &UndoSnooze, _, cx| this.take_back(cx)))
                                 .on_action(cx.listener(|this, _: &Check, _, cx| {
                                     if let Some(id) = this.selected.clone() {
                                         this.toggle_check(id, cx);
@@ -1245,7 +1333,7 @@ impl Render for InboxView {
                                 }),
                         ),
                     )
-                    .children(self.snoozed_note(cx)),
+                    .children(self.undo_note(cx)),
             )
     }
 }

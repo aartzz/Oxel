@@ -33,7 +33,7 @@ pub const TEMPLATE: &str = "\
 # size = 14.0 # 10..=24
 # code_size = 12.0 # 9..=24
 # [inbox]
-# group_by = \"date\" # \"date\", \"repository\" or \"none\"
+# group_by = \"date\" # \"date\", \"repository\", \"reason\" or \"none\"
 # mark_read_on_open = true
 # [reviews]
 # keep_drafts_local = false
@@ -75,7 +75,7 @@ pub const TEMPLATE: &str = "\
 # [[rules]]
 # name = \"Mute bot PRs\"
 # enabled = true
-# then = \"mute\" # \"archive\", \"highlight\", \"alert\", \"mute\" or { snooze = { hours = 4 } }
+# then = \"mute\" # \"archive\", \"highlight\", \"alert\", \"mute\", { group = \"Releases\" } or { snooze = { hours = 4 } }
 # [rules.when]
 # repo = [\"rust-lang/*\"]
 # reason = [\"subscribed\"]
@@ -96,6 +96,8 @@ pub struct Problem {
 pub enum SettingsError {
     #[error("key path cannot be empty")]
     EmptyKey,
+    #[error("This rule was changed in the settings file. Look at it again.")]
+    RuleChanged,
     #[error(r#"there is already a search named "{0}""#)]
     NameTaken(String),
     #[error("setting \"{0}\" is not a table")]
@@ -127,7 +129,7 @@ cfg_enum! {
     Mode { System, Light, Dark }
     Graph { Github, Gitlab }
     Density { Comfortable, Compact }
-    GroupBy { Date, Repository, None }
+    GroupBy { Date, Repository, Reason, None }
     PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
@@ -219,6 +221,7 @@ fn default_true() -> bool {
 pub enum Then {
     /// Skips the inbox.
     Archive,
+    Group(String),
     Highlight,
     Alert,
     /// Stays in the inbox, but never counts as unread and never alerts.
@@ -290,8 +293,12 @@ impl Settings {
         const MODES: &[(&str, Mode)] = &[("system", Mode::System), ("light", Mode::Light), ("dark", Mode::Dark)];
         const GRAPHS: &[(&str, Graph)] = &[("github", Graph::Github), ("gitlab", Graph::Gitlab)];
         const DENS: &[(&str, Density)] = &[("comfortable", Density::Comfortable), ("compact", Density::Compact)];
-        const GRPS: &[(&str, GroupBy)] =
-            &[("date", GroupBy::Date), ("repository", GroupBy::Repository), ("none", GroupBy::None)];
+        const GRPS: &[(&str, GroupBy)] = &[
+            ("date", GroupBy::Date),
+            ("repository", GroupBy::Repository),
+            ("reason", GroupBy::Reason),
+            ("none", GroupBy::None),
+        ];
         const PULLS: &[(&str, PullMode)] =
             &[("merge", PullMode::Merge), ("rebase", PullMode::Rebase), ("ff", PullMode::Ff)];
         let doc = match ImDocument::parse(text) {
@@ -331,7 +338,7 @@ impl Settings {
                     "global_shortcut must be a string.",
                 ),
                 "inbox" => walk!(c, "inbox", item, sp, |c, k, v, sp|
-                    "group_by" => c.en(&mut s.inbox.group_by, "inbox.group_by", v, sp, "\"date\", \"repository\" or \"none\"", GRPS),
+                    "group_by" => c.en(&mut s.inbox.group_by, "inbox.group_by", v, sp, "\"date\", \"repository\", \"reason\" or \"none\"", GRPS),
                     "mark_read_on_open" => c.bool(&mut s.inbox.mark_read_on_open, "inbox.mark_read_on_open", v, sp)),
                 "reviews" => walk!(c, "reviews", item, sp, |c, k, v, sp|
                     "keep_drafts_local" => c.bool(&mut s.reviews.keep_drafts_local, "reviews.keep_drafts_local", v, sp)),
@@ -527,7 +534,8 @@ impl Ctx<'_> {
         then.map(|then| Rule { name, enabled, when, then })
     }
     fn then(&mut self, p: &str, item: &Item, sp: Span) -> Option<Then> {
-        const H: &str = "\"archive\", \"highlight\", \"alert\", \"mute\" or { snooze = { hours = N } }";
+        const H: &str =
+            "\"archive\", \"highlight\", \"alert\", \"mute\", { group = \"Releases\" } or { snooze = { hours = N } }";
         let s = item.span().or(sp);
         if let Some(v) = item.as_str() {
             let mut out = None;
@@ -545,6 +553,13 @@ impl Ctx<'_> {
             self.push(s, format!("{p} must be {H}."));
             return None;
         };
+        if let Some(group) = t.get("group") {
+            if let Some(name) = group.as_str().filter(|s| !s.trim().is_empty()) {
+                return Some(Then::Group(name.into()));
+            }
+            self.push(group.span().or(s), format!("{p}.group must be a non-empty string."));
+            return None;
+        }
         let mut hours = None;
         walk!(self, p, item, s.clone(), |c, k, v, sp|
             "snooze" => walk!(c, &format!("{p}.snooze"), v, sp, |c, sk, sv, ss|

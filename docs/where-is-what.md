@@ -80,6 +80,8 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Comment` | The page of the conversation, then `Page::point` | `aim.rs` |
 | `Profile` | `ProfilePage` | `profile.rs` |
 | `Settings` | `SettingsPage` | `settings_page.rs` |
+| `InboxRules` | `RulesPage` | `rules_page.rs` |
+| `InboxRule` | `RuleForm` | `rules_page/form.rs` |
 | `Drafts` | `DraftsPage` | `drafts_page.rs` |
 | `Pulls`, `Issues` | `RepoList` if the search names one repository | `repo_list/mod.rs` |
 | | `SearchView` otherwise | `search.rs` |

@@ -89,6 +89,7 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ("Agents", Octicon::Agent, Pick::Go(Route::Agents { repo: None })),
         ("Copilot spaces", Octicon::Stack, Pick::Go(Route::Spaces)),
         ("Gists", Octicon::CodeSquare, Pick::Go(Route::Gists { login: String::new(), tab: GistTab::All })),
+        ("Inbox rules", Octicon::Filter, Pick::Go(Route::InboxRules)),
         ("Drafts", Octicon::Pencil, Pick::Go(Route::Drafts)),
         ("Security alerts", Octicon::Shield, Pick::Go(Route::MyAlerts)),
         ("Advisory database", Octicon::Megaphone, Pick::Go(Route::Advisories { query: String::new() })),
