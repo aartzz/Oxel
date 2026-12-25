@@ -11,7 +11,7 @@ use ui::{
     Octicon, PopupMenuItem, Scrollbar, Spinner, WindowExt, color, menu_item, octicon,
 };
 
-use super::{BusyOp, LocalPage, find::Find, signing::signature_tag, util::ago_unix};
+use super::{BusyOp, LocalPage, file::FileView, find::Find, signing::signature_tag, util::ago_unix};
 use crate::{
     bits::{hstack, row_height, strong, tag, vstack},
     patch::PatchList,
@@ -39,6 +39,7 @@ pub(crate) struct HistoryState {
     pub(super) signatures: HashMap<String, git::Signature>,
     pub(super) checked: HashSet<String>,
     pub(super) checking: bool,
+    pub(super) file: Option<FileView>,
     pub(super) find: Option<Find>,
     pub(super) seq: u64,
     detail_seq: u64,
@@ -70,6 +71,7 @@ impl HistoryState {
             signatures: HashMap::new(),
             checked: HashSet::new(),
             checking: false,
+            file: None,
             find: None,
             seq: 0,
             detail_seq: 0,
@@ -171,6 +173,10 @@ impl LocalPage {
     pub(crate) fn reload_history(&mut self, cx: &mut Context<Self>) {
         self.history.seq += 1;
         let Some(repo) = self.repo.clone() else { return };
+        if self.history.file.is_some() {
+            self.reload_file(repo, cx);
+            return;
+        }
         if let Some(find) = &mut self.history.find {
             find.reset();
             let query = find.query(cx);
@@ -498,7 +504,10 @@ impl LocalPage {
                 )))
         });
 
-        let list_body: AnyElement = if count == 0 {
+        let blame = self.history.file.as_ref().filter(|f| f.blame);
+        let list_body: AnyElement = if let Some(file) = blame {
+            file.render_blame(cx)
+        } else if count == 0 {
             vstack(8.)
                 .flex_1()
                 .items_center()
@@ -628,7 +637,8 @@ impl LocalPage {
                     .border_b_1()
                     .border_color(color(p.border_muted))
                     .when_some(self.history.find.as_ref(), |d, find| d.child(find.render(cx)))
-                    .when(self.history.find.is_none(), |d| {
+                    .when_some(self.history.file.as_ref(), |d, file| d.child(file.render(cx)))
+                    .when(self.history.find.is_none() && self.history.file.is_none(), |d| {
                         d.child(div().flex_1().max_w(px(360.)).child(Input::new(&self.history.filter)))
                             .child(
                                 Button::new("hist-find")
@@ -637,12 +647,21 @@ impl LocalPage {
                                     .label("Search")
                                     .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
                             )
+                            .child(
+                                Button::new("hist-file")
+                                    .small()
+                                    .label("File…")
+                                    .on_click(cx.listener(|this, _, window, cx| this.ask_file(window, cx))),
+                            )
                             .when(self.history.loading, |d| d.child(Spinner::new()))
                     }),
             )
             .children(new_branch_bar)
             .child(list_body);
 
+        if blame.is_some() {
+            return vstack(0.).size_full().child(top_pane).into_any_element();
+        }
         let detail_pane: AnyElement = match self.history.selected.and_then(|i| self.history.commits.get(i)) {
             None => div().into_any_element(),
             Some(c) => {

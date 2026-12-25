@@ -27,12 +27,22 @@ impl Drop for Running {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Results {
+    pub running: Option<Running>,
+    pub found: usize,
+    pub end: Option<Result<SearchEnd, String>>,
+}
+
+pub(super) enum Query {
+    Search(HistorySearch),
+    File(String, Option<(usize, usize)>),
+}
+
 pub(super) struct Find {
     inputs: [Entity<InputState>; 6],
     lines: bool,
-    running: Option<Running>,
-    found: usize,
-    end: Option<Result<SearchEnd, String>>,
+    results: Results,
     debounce: Option<Task<()>>,
     /// The search that the list shows or waits for.
     asked: Option<HistorySearch>,
@@ -54,19 +64,23 @@ fn search([words, person, since, until, path, text]: [&str; 6], lines: bool) -> 
 
 fn feed(
     repo: &Repo,
-    query: &HistorySearch,
+    query: &Query,
     most: usize,
     stop: &Stop,
     tx: async_channel::Sender<Commit>,
 ) -> git::Result<SearchEnd> {
-    repo.search_history(query, most, stop, &mut |commit| {
+    let mut found = |commit| {
         if tx.send_blocking(commit).is_err() {
             stop.stop();
         }
-    })
+    };
+    match query {
+        Query::Search(q) => repo.search_history(q, most, stop, &mut found),
+        Query::File(path, lines) => repo.file_history(path, *lines, most, stop, &mut found),
+    }
 }
 
-fn status(found: usize, end: Option<&Result<SearchEnd, String>>) -> String {
+pub(super) fn status(found: usize, end: Option<&Result<SearchEnd, String>>) -> String {
     let noun = if found == 1 { "commit" } else { "commits" };
     match end {
         // The list may still show what was there before.
@@ -83,14 +97,12 @@ fn status(found: usize, end: Option<&Result<SearchEnd, String>>) -> String {
 
 impl Find {
     pub(super) fn reset(&mut self) {
-        self.running = None;
+        self.results = Results::default();
         self.debounce = None;
-        self.end = None;
-        self.found = 0;
     }
 
     pub(super) fn searching(&self) -> bool {
-        self.running.is_some()
+        self.results.running.is_some()
     }
 
     pub(super) fn query(&self, cx: &App) -> HistorySearch {
@@ -127,12 +139,7 @@ impl Find {
             .when(self.searching(), |row| {
                 row.child(Button::new("hist-find-stop").small().label("Stop").on_click(cx.listener(
                     |this, _, _, cx| {
-                        if let Some(find) = &mut this.history.find {
-                            find.running = None;
-                            find.end = Some(Ok(SearchEnd::Stopped));
-                            this.history.loading = false;
-                            cx.notify();
-                        }
+                        this.stop_find(cx);
                     },
                 )))
             })
@@ -142,13 +149,13 @@ impl Find {
                     .label("Close")
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
             );
-        vstack(6.).w_full().child(row).when(self.searching() || self.end.is_some(), |d| {
-            let danger = matches!(self.end, Some(Err(_)));
+        vstack(6.).w_full().child(row).when(self.searching() || self.results.end.is_some(), |d| {
+            let danger = matches!(self.results.end, Some(Err(_)));
             d.child(
                 div()
                     .text_size(px(12.))
                     .text_color(color(if danger { p.fg_danger } else { p.fg_muted }))
-                    .child(status(self.found, self.end.as_ref())),
+                    .child(status(self.results.found, self.results.end.as_ref())),
             )
         })
     }
@@ -156,6 +163,7 @@ impl Find {
 
 impl LocalPage {
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.history.file.take().is_some();
         let words = self.history.filter.read(cx).value();
         let inputs = std::array::from_fn(|i| {
             let value = if i == 0 { words.to_string() } else { String::new() };
@@ -175,20 +183,19 @@ impl LocalPage {
         self.history.find = Some(Find {
             inputs,
             lines: false,
-            running: None,
-            found: 0,
-            end: None,
+            results: Results::default(),
             debounce: None,
             asked: None,
             _subscriptions: subscriptions,
         });
-        if !words.trim().is_empty() {
+        if file || !words.trim().is_empty() {
             self.reload_history(cx);
         }
         cx.notify();
     }
 
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.file = None;
         self.history.find = None;
         self.reload_history(cx);
         self.focus.clone().focus(window, cx);
@@ -210,12 +217,42 @@ impl LocalPage {
 
     pub(super) fn start_find(&mut self, repo: Arc<Repo>, query: HistorySearch, cx: &mut Context<Self>) {
         let Some(find) = &mut self.history.find else { return };
-        let stop = Stop::default();
-        find.running = Some(Running(stop.clone()));
-        // The same search runs again when a branch moves, for example after a cherry-pick from this list.
+        // Keep the selection when a branch moves.
         let again = find.asked.replace(query.clone()).as_ref() == Some(&query);
-        let chosen = self.history.selected.and_then(|i| self.history.commits.get(i)).map(|c| c.oid.clone());
-        let mut chosen = chosen.filter(|_| again);
+        let chosen = self.selected_oid().filter(|_| again);
+        self.start_log(repo, Query::Search(query), chosen, cx);
+    }
+
+    pub(super) fn selected_oid(&self) -> Option<String> {
+        self.history.selected.and_then(|i| self.history.commits.get(i)).map(|c| c.oid.clone())
+    }
+
+    fn results(&mut self) -> Option<&mut Results> {
+        if let Some(file) = &mut self.history.file {
+            return Some(&mut file.results);
+        }
+        self.history.find.as_mut().map(|find| &mut find.results)
+    }
+
+    pub(super) fn stop_find(&mut self, cx: &mut Context<Self>) {
+        if let Some(results) = self.results() {
+            results.running = None;
+            results.end = Some(Ok(SearchEnd::Stopped));
+            self.history.loading = false;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_log(
+        &mut self,
+        repo: Arc<Repo>,
+        query: Query,
+        mut chosen: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(results) = self.results() else { return };
+        let stop = Stop::default();
+        *results = Results { running: Some(Running(stop.clone())), ..Results::default() };
         self.history.has_more = false;
         self.history.loading = true;
         self.history.loaded_once = true;
@@ -242,8 +279,9 @@ impl LocalPage {
                             first = false;
                         }
                         this.history.commits.extend(batch);
-                        if let Some(find) = &mut this.history.find {
-                            find.found = this.history.commits.len();
+                        let count = this.history.commits.len();
+                        if let Some(results) = this.results() {
+                            results.found = count;
                         }
                         // Another selection by now is the user's.
                         let untouched = matches!(this.history.selected, None | Some(0));
@@ -276,7 +314,7 @@ impl LocalPage {
                     this.clear_find_results(cx);
                 }
                 this.history.loading = false;
-                let Some(find) = &mut this.history.find else { return };
+                let Some(find) = this.results() else { return };
                 if find.running.take().is_some() {
                     match end {
                         Ok(end) => find.end = Some(Ok(end)),
@@ -290,7 +328,7 @@ impl LocalPage {
         .detach();
     }
 
-    fn clear_find_results(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_find_results(&mut self, cx: &mut Context<Self>) {
         self.history.commits.clear();
         self.history.graph.clear();
         self.clear_history_detail(cx);
@@ -299,7 +337,7 @@ impl LocalPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{HistorySearch, InChanges, MOST, Repo, Running, SearchEnd, Stop, feed, search, status};
+    use super::{HistorySearch, InChanges, MOST, Query, Repo, Running, SearchEnd, Stop, feed, search, status};
     use std::{process::Command, thread};
 
     #[test]
@@ -362,7 +400,7 @@ mod tests {
             git(&["commit", "--allow-empty", "-qm", subject]);
         }
         let repo = Repo::open(dir.path()).unwrap();
-        let query = search(["", "Ada", "", "", "", ""], false);
+        let query = Query::Search(search(["", "Ada", "", "", "", ""], false));
         for (most, expected, end) in [
             (MOST, vec!["third", "second", "first"], SearchEnd::Complete),
             (2, vec!["third", "second"], SearchEnd::Limit),

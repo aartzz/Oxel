@@ -91,7 +91,7 @@ impl HistorySearch {
     }
 }
 
-fn check(value: &str) -> Result<()> {
+pub(crate) fn check(value: &str) -> Result<()> {
     if value.contains(['\0', '\r', '\n']) {
         return Err(GitError::InvalidInput("Search values cannot contain NUL or line breaks.".into()));
     }
@@ -136,12 +136,24 @@ impl Repo {
         if stop.is_asked() {
             return Ok(SearchEnd::Stopped);
         }
-        let args = what.args()?;
+        self.run_log(what.args()?, most, stop, found)
+    }
+
+    pub(crate) fn run_log(
+        &self,
+        args: Vec<String>,
+        most: usize,
+        stop: &Stop,
+        found: &mut dyn FnMut(Commit),
+    ) -> Result<SearchEnd> {
+        let options = args.iter().take_while(|a| a.as_str() != "--").collect::<Vec<_>>();
+        let all = options.iter().any(|a| a.as_str() == "--all");
+        let regex = options.iter().any(|a| a.starts_with("-G"));
         if most == 0 {
             return Ok(SearchEnd::Limit);
         }
         let repo = self.open_gix()?;
-        if !what.all && repo.head().map_err(|e| GitError::Gix(e.to_string()))?.is_unborn() {
+        if !all && repo.head().map_err(|e| GitError::Gix(e.to_string()))?.is_unborn() {
             return Ok(SearchEnd::Complete);
         }
         let mut labels = collect_ref_labels(&repo);
@@ -219,7 +231,7 @@ impl Repo {
         reader.join().unwrap()?;
         let said = stderr.join().unwrap()?;
         if end == SearchEnd::Complete && !status.success() {
-            if matches!(what.changes, Some(InChanges::Lines(_))) && said.contains("regex") {
+            if regex && said.contains("regex") {
                 return Err(GitError::InvalidInput(said.trim().trim_start_matches("fatal: ").into()));
             }
             return Err(classify_error("log".into(), &said, ""));

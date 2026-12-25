@@ -5,6 +5,7 @@ mod checks;
 mod clones;
 mod discard;
 mod extent;
+mod file_history;
 mod find;
 mod graph;
 mod here;

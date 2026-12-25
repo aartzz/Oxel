@@ -1098,6 +1098,17 @@ impl LocalPage {
                         )
                     })
                     .when_some(file.filter(|_| picked_count == 0), |d, file| {
+                        let new = [file.staged, file.unstaged]
+                            .iter()
+                            .any(|kind| matches!(kind, Some(Kind::Added | Kind::Untracked)));
+                        let d = d.when(!new, |d| {
+                            d.children([(false, "History"), (true, "Blame")].map(|(blame, label)| {
+                                let path = file.path.clone();
+                                Button::new(label).small().ghost().label(label).on_click(cx.listener(
+                                    move |this, _, window, cx| this.open_file_history(path.clone(), blame, window, cx),
+                                ))
+                            }))
+                        });
                         // The source of a copy stays out of it.
                         let renamed = [file.staged, file.unstaged].contains(&Some(Kind::Renamed));
                         let (path, old) = (file.path.clone(), file.old_path.clone().filter(|_| renamed));

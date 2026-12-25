@@ -55,6 +55,8 @@ pub struct TreeEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlameLine {
+    pub subject: String,
+    pub committed: bool,
     pub oid: String,
     pub author: String,
     pub time: i64,
@@ -206,10 +208,11 @@ impl Repo {
 
     /// Line-by-line blame via `git blame --porcelain`.
     pub fn blame(&self, path: &str, rev: &str) -> Result<Vec<BlameLine>> {
+        crate::find::check(path)?;
         let rev_arg = if rev.is_empty() { "HEAD" } else { rev };
         validate_name(rev_arg, "revision")?;
         let out = self.git_read(["--literal-pathspecs", "blame", "--porcelain", rev_arg, "--", path])?;
-        Ok(parse_blame_porcelain(&out.stdout_string()))
+        Ok(parse_blame_porcelain(&out.stdout))
     }
 }
 
@@ -342,38 +345,50 @@ fn commit_touches_path(repo: &gix::Repository, commit: &gix::Commit<'_>, path: &
     false
 }
 
-fn parse_blame_porcelain(output: &str) -> Vec<BlameLine> {
-    let mut meta: HashMap<String, (String, i64)> = HashMap::new();
+pub(crate) fn parse_blame_porcelain(output: &[u8]) -> Vec<BlameLine> {
+    let mut meta: HashMap<String, (String, i64, String)> = HashMap::new();
     let mut lines = Vec::new();
     let mut cur_oid = String::new();
     let mut cur_line = 0usize;
     let mut cur_author = String::new();
     let mut cur_time = 0i64;
 
-    for raw in output.lines() {
+    let mut subject = String::new();
+    for raw in String::from_utf8_lossy(output).lines() {
         if let Some(content) = raw.strip_prefix('\t') {
             if !cur_author.is_empty() {
-                meta.insert(cur_oid.clone(), (cur_author.clone(), cur_time));
+                meta.insert(cur_oid.clone(), (cur_author.clone(), cur_time, subject.clone()));
             }
-            let (author, time) = meta.get(&cur_oid).cloned().unwrap_or_else(|| (cur_author.clone(), cur_time));
-            lines.push(BlameLine { oid: cur_oid.clone(), author, time, line: cur_line, text: content.to_owned() });
+            let (author, time, subject) = meta.get(&cur_oid).cloned().unwrap_or_default();
+            lines.push(BlameLine {
+                subject,
+                committed: cur_oid.bytes().any(|b| b != b'0'),
+                oid: cur_oid.clone(),
+                author,
+                time,
+                line: cur_line,
+                text: content.to_owned(),
+            });
             continue;
         }
 
         if let Some(a) = raw.strip_prefix("author ") {
             cur_author = a.to_owned();
+        } else if let Some(s) = raw.strip_prefix("summary ") {
+            subject = s.to_owned();
         } else if let Some(t) = raw.strip_prefix("author-time ") {
             cur_time = t.parse().unwrap_or(0);
         } else {
             let mut parts = raw.split_whitespace();
             if let (Some(oid), Some(_orig), Some(final_line)) = (parts.next(), parts.next(), parts.next())
-                && oid.len() == 40
+                && matches!(oid.len(), 40 | 64)
                 && oid.bytes().all(|b| b.is_ascii_hexdigit())
                 && let Ok(num) = final_line.parse::<usize>()
             {
                 cur_oid = oid.to_owned();
                 cur_line = num;
                 cur_author.clear();
+                subject.clear();
                 cur_time = 0;
             }
         }
