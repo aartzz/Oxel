@@ -3,11 +3,13 @@
 mod away;
 mod back;
 mod background;
+mod bisect;
 mod changelists;
 mod changes;
 mod clean;
 mod clones;
 mod commit_form;
+mod compare;
 mod conflicts;
 mod edit;
 mod extent;
@@ -133,6 +135,7 @@ pub(crate) enum BusyOp {
     Undo,
     History,
     Rebase,
+    Bisect,
     Stash,
     Tag,
     Worktree,
@@ -163,6 +166,7 @@ struct RepoSnapshot {
     status: Status,
     info: commit_form::Info,
     operation: Option<Operation>,
+    bisect: Option<git::Bisect>,
     remotes: Vec<Remote>,
     branches: Vec<Branch>,
     merged_branches: HashSet<String>,
@@ -215,6 +219,7 @@ pub struct LocalPage {
     pub(crate) changes: changes::ChangesState,
     pub(crate) history: history::HistoryState,
     pub(crate) rebase: Option<rebase::RebaseEditor>,
+    bisect: bisect::BisectState,
     pub(crate) refs: refs::RefsState,
     pub(crate) conflicts: conflicts::ConflictState,
     branch_picker_open: bool,
@@ -240,6 +245,7 @@ impl LocalPage {
 
         let changes = changes::ChangesState::new();
         let history = history::HistoryState::new(window, cx);
+        let bisect = bisect::BisectState::new(window, cx);
         let refs = refs::RefsState::new(window, cx);
         let mut this = Self {
             path: path.clone(),
@@ -276,6 +282,7 @@ impl LocalPage {
             after_push: None,
             history,
             rebase: None,
+            bisect,
             refs,
             conflicts: conflicts::ConflictState::new(),
             branch_picker_open: false,
@@ -339,9 +346,11 @@ impl LocalPage {
             return;
         }
         self.refreshing = true;
+        let known_bisect = self.bisect.now.clone();
         let work = cx.background_spawn(async move {
             let status = repo.status()?;
             let operation = repo.operation()?;
+            let bisect = repo.bisect(known_bisect.as_ref()).ok().flatten();
             let remotes = repo.remotes().unwrap_or_default();
             let mut branches = repo.branches().unwrap_or_default();
             // Recent first, local before remote.
@@ -359,6 +368,7 @@ impl LocalPage {
                 status,
                 info: commit_form::Info::read(&repo),
                 operation,
+                bisect,
                 remotes,
                 branches,
                 merged_branches,
@@ -381,6 +391,7 @@ impl LocalPage {
                         let moved = this.status.as_ref().map(head) != Some(head(&snap.status))
                             || this.branches != snap.branches
                             || this.tags != snap.tags;
+                        let stashes_moved = this.stashes != snap.stashes;
                         let branch = |s: &Status| s.head.branch.clone();
                         if this.status.as_ref().is_some_and(|old| branch(old) != branch(&snap.status)) {
                             this.submodules.left_behind = true;
@@ -388,6 +399,7 @@ impl LocalPage {
                         this.status = Some(snap.status);
                         this.form.pending = Some(snap.info);
                         this.operation = snap.operation;
+                        this.bisect.sync(snap.bisect);
                         if !this.lists_enabled() {
                             this.target = None;
                         }
@@ -411,7 +423,14 @@ impl LocalPage {
                         }
                         this.sync_changes_selection(cx);
                         this.sync_conflict(cx);
-                        if this.history.loaded_once && moved {
+                        if this
+                            .history
+                            .compare
+                            .as_ref()
+                            .is_some_and(|c| moved || stashes_moved || c.uses_working_copy())
+                        {
+                            this.reload_compare(cx);
+                        } else if this.history.loaded_once && moved {
                             this.reload_history(cx);
                         }
                         this.tell_hub(cx);
@@ -1086,6 +1105,11 @@ impl LocalPage {
 
     fn render_operation_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let op = self.operation.as_ref()?;
+        if matches!(op, Operation::Bisect)
+            && let Some(banner) = self.render_bisect_banner(cx)
+        {
+            return Some(banner);
+        }
         let p = cx.palette();
         let (label, can_continue, can_skip) = match op {
             Operation::Merge => ("Merge in progress".to_string(), true, false),
@@ -1223,9 +1247,17 @@ impl LocalPage {
         let entry = self.undo_banner.as_ref()?;
         let p = cx.palette();
         let busy = self.busy.is_some();
-        let committed = matches!(entry.what.as_str(), "commit" | "amend");
+        let committed = entry.keeps_changes();
         let head = self.status.as_ref().map(|s| &s.head);
         let here = head.is_some_and(|h| h.branch.as_ref() == Some(&entry.branch));
+        if committed && !here {
+            return None;
+        }
+        let said = match entry.what.as_str() {
+            "commit" => format!("Committed on {}. Undo keeps your changes staged.", entry.branch),
+            "amend" => format!("Amended on {}. Undo keeps your changes staged.", entry.branch),
+            what => format!("Completed {} on {}.", short_ids(what), entry.branch),
+        };
         let pushed = head.is_some_and(|h| h.upstream.is_some() && h.ahead == 0);
         let next = committed && here && !self.remotes.is_empty();
         let pull = self.new_pull(&entry.branch).filter(|_| next);
@@ -1238,7 +1270,7 @@ impl LocalPage {
                 .border_b_1()
                 .border_color(color(p.border_accent_muted))
                 .child(octicon(Octicon::History, p.fg_accent))
-                .child(div().flex_1().child(format!("Completed {} on {}.", short_ids(&entry.what), entry.branch)))
+                .child(div().flex_1().min_w_0().child(said))
                 .children(next_list.map(|name| {
                     let label = format!("Next: {}", changelists::short(&name));
                     Button::new("local-next-list").small().label(label).disabled(busy).on_click(
@@ -1444,6 +1476,12 @@ impl Render for LocalPage {
                     this.branch_picker_open = false;
                     this.focus.clone().focus(window, cx);
                     cx.notify();
+                } else if this.history.compare.as_ref().is_some_and(|c| c.has_open_chooser()) {
+                    this.close_compare_chooser(window, cx);
+                } else if this.history.compare.is_some() {
+                    this.close_compare(window, cx);
+                } else if this.bisect.form.is_some() {
+                    this.close_bisect_form(window, cx);
                 } else if this.history.new_branch_at.take().is_some() || this.rebase.take().is_some() {
                     this.focus.clone().focus(window, cx);
                     cx.notify();

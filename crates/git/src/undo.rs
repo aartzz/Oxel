@@ -18,6 +18,7 @@ static SNAP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct UndoEntry {
     pub what: String,
     pub branch: String,
+    /// Empty for the first commit of a branch.
     pub old_oid: String,
     pub new_oid: String,
     pub time: i64,
@@ -29,6 +30,13 @@ pub struct Snapshot {
     pub oid: String,
     pub time: i64,
     pub message: String,
+}
+
+impl UndoEntry {
+    /// Undoing it only moves the branch: the files and what is staged stay.
+    pub fn keeps_changes(&self) -> bool {
+        matches!(self.what.as_str(), "commit" | "amend")
+    }
 }
 
 impl Repo {
@@ -45,6 +53,29 @@ impl Repo {
     pub(crate) fn current_branch_oid(&self) -> Option<(String, String)> {
         let head = self.head().ok()?;
         Some((head.branch?, head.oid?))
+    }
+
+    /// Where a commit will go. The commit is empty on a branch that has none yet.
+    pub(crate) fn branch_to_commit_on(&self) -> Option<(String, String)> {
+        let head = self.head().ok()?;
+        Some((head.branch?, head.oid.unwrap_or_default()))
+    }
+
+    /// Records a commit. One that ended a merge counts as a merge: without its second parent, the staged changes
+    /// would become an ordinary commit.
+    pub(crate) fn record_commit(&self, amend: bool, before: Option<(String, String)>) {
+        let merged =
+            !amend && self.git_read_raw(["rev-parse", "-q", "--verify", "HEAD^2"]).is_ok_and(|o| o.status.success());
+        self.record_branch_move(
+            if amend {
+                "amend"
+            } else if merged {
+                "merge"
+            } else {
+                "commit"
+            },
+            before,
+        );
     }
 
     /// Records a branch move if HEAD stayed on the same branch and its OID changed.
@@ -89,8 +120,8 @@ impl Repo {
         Ok(entries)
     }
 
-    /// Moves the branch back to `old_oid` only if it still points at `new_oid` and working tree
-    /// changes can be preserved with `git reset --keep`.
+    /// Moves the branch back to `old_oid`, only if it still points at `new_oid`. After a commit or an amend the files
+    /// and what is staged stay as they are. After anything else the files go back too, and what isn't committed stays.
     pub fn undo_last(&self) -> Result<UndoEntry> {
         let mut entries = self.undo_log()?;
         let Some(entry) = entries.last().cloned() else {
@@ -107,16 +138,34 @@ impl Repo {
             )));
         }
 
-        let head = self.head()?;
-        if head.branch.as_deref() == Some(entry.branch.as_str()) {
-            self.git_write(["reset", "--keep", &entry.old_oid]).map_err(|err| {
-                GitError::UndoBlocked(format!(
-                    "working tree changes would be overwritten by undoing '{}': {err}",
-                    entry.what
-                ))
-            })?;
+        let blocked = |err: GitError| match err {
+            GitError::InvalidInput(why) => GitError::UndoBlocked(why),
+            err => err,
+        };
+        let here = self.head()?.branch.as_deref() == Some(entry.branch.as_str());
+        let ref_name = format!("refs/heads/{}", entry.branch);
+        if entry.keeps_changes() {
+            if !here {
+                return Err(GitError::UndoBlocked(format!(
+                    "the {} is on {}, which isn't checked out. Switch to it first.",
+                    entry.what, entry.branch
+                )));
+            }
+            if self.operation()?.is_some() {
+                return Err(GitError::UndoBlocked("finish or abort what is in progress first.".into()));
+            }
+            // Moving only the branch is what `git reset --soft` does, but this also checks that it didn't move meanwhile.
+            let why = format!("undo: {}", entry.what);
+            if entry.old_oid.is_empty() {
+                self.git_write(["update-ref", "-m", &why, "-d", &ref_name, &entry.new_oid])?;
+            } else {
+                self.git_write(["update-ref", "-m", &why, &ref_name, &entry.old_oid, &entry.new_oid])?;
+            }
+        } else if here {
+            self.check_move(&entry.new_oid, &entry.old_oid).map_err(blocked)?;
+            self.keep_reset("before undoing", &entry.old_oid).map_err(blocked)?;
         } else {
-            let ref_name = format!("refs/heads/{}", entry.branch);
+            self.not_elsewhere(&entry.branch).map_err(blocked)?;
             self.git_write(["update-ref", &ref_name, &entry.old_oid, &entry.new_oid])?;
         }
 
@@ -139,14 +188,30 @@ impl Repo {
         }
         let here = self.head()?.branch.as_deref() == Some(branch);
         if !here {
-            let there = self.worktrees()?.into_iter().find(|t| t.branch.as_deref() == Some(branch));
-            if let Some(there) = there {
-                return refuse(format!("{branch} is checked out in {}. Go back there.", there.path.display()));
-            }
+            self.not_elsewhere(branch)?;
             let name = format!("refs/heads/{branch}");
             self.git_write(["update-ref", "-m", &format!("reset: moving to {to}"), &name, to, now])?;
             return self.add_undo("going back", branch, now, to);
         }
+        self.check_move(now, to)?;
+        self.keep_reset("before going back", to)?;
+        self.add_undo("going back", branch, now, to)
+    }
+
+    /// Refuses if the branch is checked out in another working copy, whose files would no longer fit.
+    fn not_elsewhere(&self, branch: &str) -> Result<()> {
+        match self.worktrees()?.into_iter().find(|t| t.branch.as_deref() == Some(branch)) {
+            Some(there) => Err(GitError::InvalidInput(format!(
+                "{branch} is checked out in {}. Go back there.",
+                there.path.display()
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuses if moving the branch and the files from `now` to `to` would lose something.
+    fn check_move(&self, now: &str, to: &str) -> Result<()> {
+        let refuse = |why: String| Err(GitError::InvalidInput(why));
         if self.operation()?.is_some() {
             return refuse("Finish or abort what is in progress first.".into());
         }
@@ -161,17 +226,21 @@ impl Repo {
                 "{first}{more} would be overwritten, and git doesn't know this file. Move it first."
             ));
         }
-        self.take_snapshot("before going back")?;
+        Ok(())
+    }
+
+    /// Moves the checked out branch and its files after a snapshot. What isn't committed stays, or git refuses.
+    fn keep_reset(&self, reason: &str, to: &str) -> Result<()> {
+        self.take_snapshot(reason)?;
         let args = ["-c", "submodule.recurse=false", "reset", "-q", "--keep", to, "--"];
-        self.git_write(args).map_err(|err| match err {
+        self.git_write(args).map(|_| ()).map_err(|err| match err {
             GitError::Command { stderr, .. } if stderr.contains("not uptodate") || stderr.contains("overwritten") => {
                 GitError::InvalidInput(
                     "Files that you changed are different in that commit. Commit or stash them first.".into(),
                 )
             }
             err => err,
-        })?;
-        self.add_undo("going back", branch, now, to)
+        })
     }
 
     /// The subjects of the commits that a branch loses when it moves, the newest first.
@@ -185,7 +254,7 @@ impl Repo {
 
     /// Files on disk that git doesn't track, ignored ones too, where `to` has a file. Git replaces ignored ones
     /// without a word, and no snapshot has them.
-    fn in_the_way(&self, now: &str, to: &str) -> Result<Vec<String>> {
+    pub(crate) fn in_the_way(&self, now: &str, to: &str) -> Result<Vec<String>> {
         let args = ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", now, to, "--"];
         let new = self.git_read(args)?.stdout_string();
         let tracked = self.git_read(["ls-files", "-z"])?.stdout_string();

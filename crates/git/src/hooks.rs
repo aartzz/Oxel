@@ -82,7 +82,7 @@ impl Repo {
         output: &mut dyn FnMut(&str),
         only: Option<Only<'_>>,
     ) -> Result<Committed> {
-        let branch = self.current_branch_oid();
+        let branch = self.branch_to_commit_on();
         let index = self.git_dir().join("index");
         let before = Before {
             head: self.head()?.oid,
@@ -103,7 +103,7 @@ impl Repo {
         let ended = self.run_group(&args, only.map_or(&[], |(_, env)| env), stop, output)?;
         let head = self.head()?.oid;
         if let Some(oid) = head.clone().filter(|_| head != before.head) {
-            self.record_branch_move(if opts.amend { "amend" } else { "commit" }, branch);
+            self.record_commit(opts.amend, branch);
             return Ok(Committed::Done(oid));
         }
         if stop.is_asked() {

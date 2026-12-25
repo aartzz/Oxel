@@ -11,7 +11,9 @@ use ui::{
     Octicon, PopupMenuItem, Scrollbar, Spinner, WindowExt, color, menu_item, octicon,
 };
 
-use super::{BusyOp, LocalPage, file::FileView, find::Find, signing::signature_tag, util::ago_unix};
+use super::{
+    BusyOp, LocalPage, compare::CompareView, file::FileView, find::Find, signing::signature_tag, util::ago_unix,
+};
 use crate::{
     bits::{hstack, row_height, strong, tag, vstack},
     patch::PatchList,
@@ -41,6 +43,7 @@ pub(crate) struct HistoryState {
     pub(super) checking: bool,
     pub(super) file: Option<FileView>,
     pub(super) find: Option<Find>,
+    pub(super) compare: Option<CompareView>,
     pub(super) seq: u64,
     detail_seq: u64,
 }
@@ -73,6 +76,7 @@ impl HistoryState {
             checking: false,
             file: None,
             find: None,
+            compare: None,
             seq: 0,
             detail_seq: 0,
         }
@@ -174,7 +178,12 @@ impl LocalPage {
         self.history.seq += 1;
         let Some(repo) = self.repo.clone() else { return };
         if self.history.file.is_some() {
+            self.history.compare = None;
             self.reload_file(repo, cx);
+            return;
+        }
+        if self.history.compare.is_some() {
+            self.reload_compare(cx);
             return;
         }
         if let Some(find) = &mut self.history.find {
@@ -280,6 +289,24 @@ impl LocalPage {
         cx.notify();
     }
 
+    pub(super) fn show_commit(&mut self, oid: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.compare = None;
+        self.history.find = None;
+        self.history.file = None;
+        self.bisect.form = None;
+        self.set_tab(super::LocalTab::History, window, cx);
+        if let Some(ix) = self.history.commits.iter().position(|c| c.oid == oid) {
+            self.history.selected = Some(ix);
+            self.history.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            self.load_commit_detail(ix, cx);
+            cx.notify();
+            return;
+        }
+        let short = oid[..oid.len().min(7)].to_owned();
+        self.history.filter.update(cx, |i, cx| i.set_value(short, window, cx));
+        self.reload_history(cx);
+    }
+
     pub(super) fn clear_history_detail(&mut self, cx: &mut Context<Self>) {
         self.history.selected = None;
         self.history.detail_oid = None;
@@ -381,6 +408,7 @@ impl LocalPage {
         let oid = commit.oid.clone();
         let subject = commit.subject.clone();
         let busy = self.busy.is_some();
+        let in_op = self.operation.is_some();
 
         Button::new(id)
             .xsmall()
@@ -398,6 +426,9 @@ impl LocalPage {
                 let oid_rm = oid.clone();
                 let oid_rh = oid.clone();
                 let oid_rb = oid.clone();
+                let oid_cmp = oid.clone();
+                let oid_good = oid[..oid.len().min(7)].to_owned();
+                let oid_bad = oid_good.clone();
                 let subj_rh = subject.clone();
                 let v_br = view.clone();
                 let v_co = view.clone();
@@ -407,11 +438,37 @@ impl LocalPage {
                 let v_rm = view.clone();
                 let v_rh = view.clone();
                 let v_rb = view.clone();
+                let v_cmp = view.clone();
+                let v_good = view.clone();
+                let v_bad = view.clone();
 
-                menu.item(menu_item("Copy SHA", Octicon::Copy).on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(oid_copy.clone()));
-                }))
-                .item(menu_item("New branch here…", Octicon::GitBranch).on_click(move |_, window, cx| {
+                let menu = menu
+                    .item(menu_item("Copy SHA", Octicon::Copy).on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(oid_copy.clone()));
+                    }))
+                    .item(menu_item("Compare with…", Octicon::GitCompare).on_click(move |_, window, cx| {
+                        let _ = v_cmp.update(cx, |this, cx| {
+                            this.bisect.form = None;
+                            this.open_compare_with(oid_cmp.clone(), window, cx);
+                        });
+                    }));
+                let menu = if in_op {
+                    menu
+                } else {
+                    menu.item(menu_item("It worked here…", Octicon::Check).on_click(move |_, window, cx| {
+                        let _ = v_good.update(cx, |this, cx| {
+                            this.open_bisect_form(None, Some(oid_good.clone()), window, cx);
+                        });
+                    }))
+                    .item(menu_item("It is broken here…", Octicon::X).on_click(
+                        move |_, window, cx| {
+                            let _ = v_bad.update(cx, |this, cx| {
+                                this.open_bisect_form(Some(oid_bad.clone()), None, window, cx);
+                            });
+                        },
+                    ))
+                };
+                menu.item(menu_item("New branch here…", Octicon::GitBranch).on_click(move |_, window, cx| {
                     let _ = v_br.update(cx, |this, cx| this.start_new_branch_at(oid_br.clone(), window, cx));
                 }))
                 .item(menu_item("Check out commit", Octicon::GitCommit).on_click(move |_, _, cx| {
@@ -463,6 +520,9 @@ impl LocalPage {
     pub(crate) fn render_history(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(rebase_el) = self.render_rebase_editor(cx) {
             return rebase_el;
+        }
+        if let Some(compare_el) = self.render_compare(cx) {
+            return compare_el;
         }
         if !self.history.loaded_once && self.repo.is_some() {
             self.reload_history(cx);
@@ -653,9 +713,25 @@ impl LocalPage {
                                     .label("File…")
                                     .on_click(cx.listener(|this, _, window, cx| this.ask_file(window, cx))),
                             )
+                            .child(Button::new("hist-compare").small().label("Compare…").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.bisect.form = None;
+                                    this.open_compare(window, cx);
+                                },
+                            )))
+                            .child(
+                                Button::new("hist-bisect")
+                                    .small()
+                                    .label("Find a bad commit…")
+                                    .disabled(self.operation.is_some())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_bisect_form(None, None, window, cx);
+                                    })),
+                            )
                             .when(self.history.loading, |d| d.child(Spinner::new()))
                     }),
             )
+            .children(self.render_bisect_form(cx))
             .children(new_branch_bar)
             .child(list_body);
 

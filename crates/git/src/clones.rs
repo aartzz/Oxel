@@ -159,10 +159,29 @@ fn is_ignored_watch_path(path: &Path) -> bool {
             _ => None,
         })
         .collect();
-    for pair in comps.windows(2) {
-        if pair[0] == ".git" && matches!(pair[1], "objects" | "oxel") {
-            return true;
-        }
+    // What git and Oxel write for themselves, also for a linked working copy (`.git/worktrees/x/oxel`) or a submodule.
+    // A branch may be called `oxel` too.
+    if let Some(at) = comps.iter().position(|c| *c == ".git") {
+        let inside = &comps[at + 1..];
+        let own = inside.iter().position(|c| matches!(*c, "objects" | "oxel"));
+        return own.is_some_and(|own| !inside[..own].iter().any(|c| matches!(*c, "refs" | "logs")));
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_files_are_not_a_change() {
+        for path in ["/a/.git/oxel/undo.json", "/a/.git/worktrees/x/oxel/i", "/a/.git/modules/m/objects/1", "/a/x.lock"]
+        {
+            assert!(is_ignored_watch_path(Path::new(path)), "{path}");
+        }
+        for path in ["/a/oxel/objects", "/a/.git/refs/heads/oxel", "/a/.git/worktrees/x/HEAD", "/a/.git/logs/refs/oxel"]
+        {
+            assert!(!is_ignored_watch_path(Path::new(path)), "{path}");
+        }
+    }
 }

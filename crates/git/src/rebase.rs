@@ -176,6 +176,9 @@ impl Repo {
 
     /// Gives up the operation under way. Keeps a snapshot, since resolved conflicts are lost.
     pub fn abort_operation(&self) -> Result<()> {
+        if self.operation()? == Some(Operation::Bisect) {
+            return self.bisect_end();
+        }
         if self.operation()?.is_some() {
             self.take_snapshot("before aborting")?;
         }
@@ -193,10 +196,7 @@ impl Repo {
             Some(Operation::Revert) => {
                 self.git_write(["revert", "--abort"])?;
             }
-            Some(Operation::Bisect) => {
-                self.git_write(["bisect", "reset"])?;
-            }
-            None => {
+            Some(Operation::Bisect) | None => {
                 return Err(GitError::InvalidInput("no git operation in progress".into()));
             }
         }

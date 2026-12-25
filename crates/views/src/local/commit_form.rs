@@ -75,7 +75,7 @@ const WRITING: Duration = Duration::from_secs(120);
 const KEPT_OUTPUT: usize = 20_000;
 
 /// Adds what a hook printed. Without colors, and only the last of a long output.
-fn add_output(said: &mut String, more: &str) {
+pub(super) fn add_output(said: &mut String, more: &str) {
     said.push_str(more);
     if said.len() > KEPT_OUTPUT * 2 {
         let from = said.ceil_char_boundary(said.len() - KEPT_OUTPUT);
@@ -85,7 +85,7 @@ fn add_output(said: &mut String, more: &str) {
 }
 
 /// Terminals take codes such as `ESC [ 31 m` for colors. A line that is written again only shows its last text.
-fn plain(said: &str) -> String {
+pub(super) fn plain(said: &str) -> String {
     let mut out = String::with_capacity(said.len());
     let mut chars = said.chars().peekable();
     while let Some(c) = chars.next() {
