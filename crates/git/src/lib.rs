@@ -9,6 +9,7 @@ mod graph;
 mod here;
 mod history;
 mod hooks;
+mod maintain;
 mod message;
 mod patch;
 mod pick;
@@ -40,6 +41,7 @@ pub use graph::{GraphRow, Line, graph};
 pub use here::{HOOKS, Hook, HookState, Hooks, Identity, Ignore, IgnoreFor, PullWay};
 pub use history::{BlameLine, Commit, CommitOptions, LogOptions, TreeEntry, TreeEntryKind};
 pub use hooks::{COMMIT_HOOKS, Committed, Stop};
+pub use maintain::{LostCommit, Space, Upkeep};
 pub use message::{CommitAs, Counts, Person, Template, email_counts, issue_in_branch, with_trailers};
 pub use patch::FileChange;
 pub use pick::{

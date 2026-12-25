@@ -13,6 +13,7 @@ mod extent;
 mod gone;
 mod here;
 mod history;
+mod maintain;
 mod parts;
 mod protection;
 mod rebase;
@@ -135,6 +136,7 @@ pub(crate) enum BusyOp {
     Here,
     Clean,
     Edit,
+    Upkeep,
 }
 
 pub(crate) struct ErrorBar {
@@ -171,6 +173,7 @@ pub struct LocalPage {
     pub(crate) repo: Option<Arc<Repo>>,
     pub(crate) tab: LocalTab,
     here: here::Here,
+    tidying: maintain::Tidying,
     pub(crate) status: Option<Status>,
     pub(crate) operation: Option<Operation>,
     pub(crate) remotes: Vec<Remote>,
@@ -234,6 +237,7 @@ impl LocalPage {
             repo: None,
             tab: LocalTab::Changes,
             here: Default::default(),
+            tidying: Default::default(),
             status: None,
             operation: None,
             remotes: vec![],
@@ -472,7 +476,7 @@ impl LocalPage {
         cx.spawn(async move |this, cx| {
             let (res, new_undo) = work.await;
             let _ = this.update(cx, |this, cx| {
-                if res.is_ok() && this.busy == Some(BusyOp::Here) {
+                if res.is_ok() && matches!(this.busy, Some(BusyOp::Here | BusyOp::Upkeep)) {
                     this.here.reload();
                 }
                 this.busy = None;
