@@ -95,15 +95,21 @@ pub struct Signature {
     pub key: String,
 }
 
+impl SignWith {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Gpg => "GPG",
+            Self::Ssh => "SSH",
+            Self::X509 => "S/MIME",
+        }
+    }
+}
+
 impl Repo {
     pub fn signing(&self) -> Result<Signing> {
         let on = self.setting(&["--type=bool"], "commit.gpgsign")?.as_deref() == Some("true");
         let only_here = self.setting(&["--local"], "commit.gpgsign")?.is_some();
-        let with = match self.setting(&[], "gpg.format")?.as_deref() {
-            Some("ssh") => SignWith::Ssh,
-            Some("x509") => SignWith::X509,
-            _ => SignWith::Gpg,
-        };
+        let with = self.sign_format()?;
         let key = self.setting(&[], "user.signingkey")?;
         let public = match &key {
             Some(key) if with == SignWith::Ssh => match key.strip_prefix("key::").unwrap_or(key) {
@@ -113,6 +119,22 @@ impl Repo {
             _ => None,
         };
         Ok(Signing { on, with, key, public, only_here })
+    }
+
+    /// What every commit is signed with. `None` if they aren't.
+    pub fn signs_with(&self) -> Result<Option<SignWith>> {
+        if self.setting(&["--type=bool"], "commit.gpgsign")?.as_deref() != Some("true") {
+            return Ok(None);
+        }
+        self.sign_format().map(Some)
+    }
+
+    fn sign_format(&self) -> Result<SignWith> {
+        Ok(match self.setting(&[], "gpg.format")?.as_deref() {
+            Some("ssh") => SignWith::Ssh,
+            Some("x509") => SignWith::X509,
+            _ => SignWith::Gpg,
+        })
     }
 
     /// Turns signing on or off for this clone. `None` goes back to what holds for all of them.

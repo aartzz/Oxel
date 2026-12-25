@@ -9,7 +9,7 @@ use crate::{
     bits::{hstack, strong, vstack},
     hub,
 };
-use git::{HOOKS, HookState, Hooks, Identity, PullWay, Repo};
+use git::{HOOKS, HookState, Hooks, Identity, PullWay, Repo, Signing};
 use gpui_kit::{prelude::*, *};
 use std::path::PathBuf;
 use ui::{ActiveLook, Button, ButtonVariants, Disableable, Input, InputState, WindowExt};
@@ -24,6 +24,7 @@ pub(super) struct Here {
 pub(super) struct Data {
     identity: Identity,
     way: Option<PullWay>,
+    signing: Signing,
     hooks: Hooks,
     pub(super) contents: Contents,
     ignored: Vec<String>,
@@ -35,6 +36,7 @@ impl Data {
         Ok(Self {
             identity: repo.identity()?,
             way: repo.pull_way()?,
+            signing: repo.signing()?,
             hooks: repo.hooks()?,
             contents: Contents::read(repo)?,
             ignored: repo.ignored_files()?,
@@ -131,6 +133,7 @@ impl LocalPage {
                         .child(save),
                 ),
             )
+            .child(self.signing_rows(&data.signing, busy, cx))
             .child(pull)
             .child(data.contents.rows(busy, cx))
             .child(self.hook_rows(&data.hooks, cx))

@@ -16,6 +16,7 @@ mod protection;
 mod rebase;
 mod refs;
 mod remotes;
+mod signing;
 mod stashes;
 pub mod util;
 mod worktrees;

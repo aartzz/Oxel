@@ -1,5 +1,6 @@
 //! History tab: commit graph drawn with canvas paths, branch/tag pills, filter, paging, commit menu, and diff viewer.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use git::{Commit, FileChange, GraphRow, Kind, LogOptions, ResetMode};
@@ -7,10 +8,10 @@ use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use ui::{
     ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState,
-    Octicon, PopupMenuItem, Scrollbar, Spinner, WindowExt, color, menu_item,
+    Octicon, PopupMenuItem, Scrollbar, Spinner, WindowExt, color, menu_item, octicon,
 };
 
-use super::{BusyOp, LocalPage, util::ago_unix};
+use super::{BusyOp, LocalPage, signing::signature_tag, util::ago_unix};
 use crate::{
     bits::{hstack, row_height, strong, tag, vstack},
     patch::PatchList,
@@ -34,6 +35,10 @@ pub(crate) struct HistoryState {
     pub detail_loading: bool,
     pub patch_list: Entity<PatchList>,
     pub new_branch_at: Option<(String, Entity<InputState>)>,
+    /// Of the commits in `checked`, those that are signed.
+    pub(super) signatures: HashMap<String, git::Signature>,
+    pub(super) checked: HashSet<String>,
+    pub(super) checking: bool,
     seq: u64,
     detail_seq: u64,
 }
@@ -61,6 +66,9 @@ impl HistoryState {
             detail_loading: false,
             patch_list,
             new_branch_at: None,
+            signatures: HashMap::new(),
+            checked: HashSet::new(),
+            checking: false,
             seq: 0,
             detail_seq: 0,
         }
@@ -189,6 +197,7 @@ impl LocalPage {
                         this.history.selected = same.or((!commits.is_empty()).then_some(0));
                         this.history.commits = commits;
                         this.history.graph = graph;
+                        this.read_signatures(cx);
                         if let Some(ix) = this.history.selected {
                             this.load_commit_detail(ix, cx);
                         }
@@ -227,6 +236,7 @@ impl LocalPage {
                     this.history.has_more = more.len() >= PAGE_SIZE;
                     this.history.commits.extend(more);
                     this.history.graph = git::graph(&this.history.commits);
+                    this.read_signatures(cx);
                 }
                 cx.notify();
             });
@@ -524,6 +534,13 @@ impl LocalPage {
                                 .child(graph_canvas(grow, max_lanes, p))
                                 .children(pills)
                                 .child(div().flex_1().min_w_0().truncate().child(c.subject.clone()))
+                                .children(
+                                    this.history
+                                        .signatures
+                                        .get(&c.oid)
+                                        .filter(|s| s.state == git::SignState::Verified)
+                                        .map(|_| octicon(Octicon::Verified, p.fg_success)),
+                                )
                                 .child(
                                     div()
                                         .flex_none()
@@ -613,7 +630,8 @@ impl LocalPage {
                             .text_color(color(p.fg_muted))
                             .child(format!("{} <{}>", c.author, c.email))
                             .child("·")
-                            .child(ago_unix(c.time)),
+                            .child(ago_unix(c.time))
+                            .children(self.history.signatures.get(&c.oid).map(|s| signature_tag(s, cx))),
                     )
                     .when(!body_text.is_empty(), |d| {
                         d.child(div().pt(px(4.)).text_size(px(12.)).text_color(color(p.fg_default)).child(body_text))

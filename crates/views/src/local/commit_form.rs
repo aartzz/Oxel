@@ -20,6 +20,7 @@ pub(super) struct Info {
     unreadable: bool,
     messages: Vec<String>,
     hooks: bool,
+    signed: Option<git::SignWith>,
     /// The branch that pull requests go to, usually.
     pub(super) default_branch: Option<String>,
 }
@@ -31,6 +32,7 @@ impl Info {
             who: repo.commit_as().ok(),
             unreadable: template.is_err(),
             hooks: repo.has_commit_hooks(),
+            signed: repo.signs_with().ok().flatten(),
             default_branch: repo.default_branch("origin"),
             template: template.ok().flatten().unwrap_or_default(),
         }
@@ -889,7 +891,8 @@ impl LocalPage {
             })));
         }
         if let Some(who) = who {
-            body = body.child(muted(format!("As {} <{}>", who.person.name, who.person.email)))
+            let signed = f.info.signed.map(|with| format!(", signed with {}", with.name())).unwrap_or_default();
+            body = body.child(muted(format!("As {} <{}>{signed}", who.person.name, who.person.email)))
         }
         if let Some(warn) = warn {
             body = body.child(
