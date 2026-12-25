@@ -13,7 +13,8 @@ pub struct FileChange {
 
 impl Repo {
     /// Unified diff for a single file. Untracked files are returned as an all-added patch. With the
-    /// old path of a renamed file, only what changed in it shows.
+    /// old path of a renamed file, only what changed in it shows. Unstaged patches name the whole object, by which
+    /// `edit_hunk` knows whether the file is still the one that was compared.
     pub fn diff_file(&self, path: &str, old_path: Option<&str>, staged: bool) -> Result<String> {
         if path.is_empty() {
             return Err(GitError::InvalidInput("path cannot be empty".into()));
@@ -32,7 +33,16 @@ impl Repo {
             return self.diff_untracked(path);
         }
 
-        let out = self.git_read(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "-U3", "--", path])?;
+        let out = self.git_read([
+            "--literal-pathspecs",
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            "--full-index",
+            "-U3",
+            "--",
+            path,
+        ])?;
         Ok(out.stdout_string())
     }
 
@@ -46,6 +56,7 @@ impl Repo {
             "diff",
             "--no-ext-diff",
             "--no-color",
+            "--full-index",
             "--no-index",
             "--",
             "/dev/null",

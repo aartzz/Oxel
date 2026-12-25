@@ -24,6 +24,11 @@ impl Kept {
     pub(crate) fn is_link(&self) -> bool {
         self.link
     }
+
+    /// Whether `id` is the start of its object's name.
+    pub(crate) fn is(&self, id: &str) -> bool {
+        self.oid.starts_with(id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

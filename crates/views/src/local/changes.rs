@@ -797,6 +797,16 @@ impl LocalPage {
                             .on_click(cx.listener(move |this, _, _, cx| this.split_hunk(row, cx))),
                     )
                 })
+                .when(!staged, |d| {
+                    d.child(
+                        Button::new(("hunk-edit", row))
+                            .xsmall()
+                            .ghost()
+                            .label("Edit…")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, window, cx| this.ask_edit(row, window, cx))),
+                    )
+                })
                 .child(
                     Button::new(("hunk-stage", row))
                         .xsmall()
@@ -850,7 +860,8 @@ impl LocalPage {
                     .flex_1()
                     .min_w_0()
                     .pr(px(8.))
-                    .when(hunk, |d| d.text_color(color(p.diff_blob_hunk_line_fg)))
+                    // Its buttons may leave little room.
+                    .when(hunk, |d| d.overflow_hidden().whitespace_nowrap().text_color(color(p.diff_blob_hunk_line_fg)))
                     .child(rich),
             )
             .children(hunk_actions)
@@ -1022,11 +1033,14 @@ impl LocalPage {
                             .text_size(px(12.))
                             .child(path),
                     )
-                    .child(tag(
-                        if staged { "Staged" } else { "Unstaged" },
-                        if staged { p.fg_success } else { p.fg_attention },
-                        if staged { p.border_success_muted } else { p.border_attention_muted },
-                    ))
+                    // While lines are picked, their buttons need the room, and what is for the whole file would mislead.
+                    .when(picked_count == 0, |d| {
+                        d.child(tag(
+                            if staged { "Staged" } else { "Unstaged" },
+                            if staged { p.fg_success } else { p.fg_attention },
+                            if staged { p.border_success_muted } else { p.border_attention_muted },
+                        ))
+                    })
                     .when(picked_count > 0, |d| {
                         d.child(
                             Button::new("stage-picked")
@@ -1070,16 +1084,20 @@ impl LocalPage {
                             )
                         })
                     })
-                    .child(Button::new("diff-open-editor").small().ghost().icon(Octicon::Code).label("Edit").on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let full = this.path.join(&path_edit);
-                            let editor = hub(cx).read(cx).settings.git.editor.clone();
-                            if let Err(msg) = open_in_editor(&editor, &full, None) {
-                                this.set_plain_error(msg, cx);
-                            }
-                        }),
-                    ))
-                    .when_some(file, |d, file| {
+                    .when(picked_count == 0, |d| {
+                        d.child(
+                            Button::new("diff-open-editor").small().ghost().icon(Octicon::Code).label("Edit").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let full = this.path.join(&path_edit);
+                                    let editor = hub(cx).read(cx).settings.git.editor.clone();
+                                    if let Err(msg) = open_in_editor(&editor, &full, None) {
+                                        this.set_plain_error(msg, cx);
+                                    }
+                                }),
+                            ),
+                        )
+                    })
+                    .when_some(file.filter(|_| picked_count == 0), |d, file| {
                         // The source of a copy stays out of it.
                         let renamed = [file.staged, file.unstaged].contains(&Some(Kind::Renamed));
                         let (path, old) = (file.path.clone(), file.old_path.clone().filter(|_| renamed));
@@ -1098,7 +1116,7 @@ impl LocalPage {
                             }),
                         ))
                     })
-                    .when(!staged, |d| {
+                    .when(!staged && picked_count == 0, |d| {
                         d.child(
                             Button::new("diff-discard-file")
                                 .small()

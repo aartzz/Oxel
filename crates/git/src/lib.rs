@@ -41,7 +41,9 @@ pub use history::{BlameLine, Commit, CommitOptions, LogOptions, TreeEntry, TreeE
 pub use hooks::{COMMIT_HOOKS, Committed, Stop};
 pub use message::{CommitAs, Counts, Person, Template, email_counts, issue_in_branch, with_trailers};
 pub use patch::FileChange;
-pub use pick::{Pick, Piece, WordPair, changed_lines, split_hunk, whitespace_rows, with_words, word_pair};
+pub use pick::{
+    HunkText, Pick, Piece, WordPair, changed_lines, hunk_text, split_hunk, whitespace_rows, with_words, word_pair,
+};
 pub use protection::{BlockedSecret, RefusedPush, blocked_secrets, refused_push};
 pub use publish::{BIG, FirstCommit, is_server_address, look_at_folder, looks_secret, without_passwords};
 pub use rebase::{Conflict, RebaseAction, RebaseStep, ResetMode, Side};

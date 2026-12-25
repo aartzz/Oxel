@@ -247,7 +247,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
   `away.rs` making, hiding and moving clones to the Trash, `clean.rs` untracked files and ignore rules.
   `here.rs` the This Mac tab with identity, pull, hooks and ignored files, `extent.rs` history and folders.
   `background.rs` fetching open clones by itself (`git.fetch_every`).
-  `parts.rs` words of a line, splitting a hunk, selecting only spaces and the menu of a changed file, `stashes.rs` the dialogs for stashes, `remotes.rs` and `worktrees.rs` lists beside the branches, `gone.rs` the banner that brings one back.
+  `parts.rs` words of a line, splitting a hunk, selecting only spaces and the menu of a changed file, `stashes.rs` the dialogs for stashes, `remotes.rs` and `worktrees.rs` lists beside the branches, `gone.rs` the banner that brings one back, `edit.rs` editing the lines of a hunk in the file (`Repo::edit_hunk`).
 - **`settings_page/`**: a file per section: `general.rs`, `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
   `advanced.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
@@ -297,7 +297,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `lib.rs`, `run.rs` | `Repo`, `GitError`, starting `git`, checking names, sorting errors |
 | `status.rs` | HEAD, changed files, a merge or rebase in progress |
 | `patch.rs` | Diffs. Staging and unstaging whole files |
-| `pick.rs` | Lines, words and halves of a hunk, into the index or out of a file. The new content is worked out byte by byte, and nothing is written when the file isn't as drawn (`GitError::Changed`) |
+| `pick.rs` | Lines, words and halves of a hunk, into the index or out of a file. The new content is worked out byte by byte, and nothing is written when the file isn't as drawn (`GitError::Changed`). `edit_hunk` puts another text in a hunk's place, and refuses if anything in the file changed: the patch names the object that was compared |
 | `discard.rs` | Discarding with a way back (`Discarded`, `undo_discard`), files only marked as to be added or assumed unchanged |
 | `history.rs`, `graph.rs` | Log, trees, files at a commit, blame, committing. The lines of the graph |
 | `hooks.rs` | Committing while the hooks' output is read, stopping it with everything a hook started, and putting back what it changed |
