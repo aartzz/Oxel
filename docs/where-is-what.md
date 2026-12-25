@@ -351,6 +351,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 
 | Key | What | Owner |
 |---|---|---|
+| `search_counts`, `search_look:<account>:<text>` | Results of each saved search, and which ones an alert has seen | `views/src/saved_news.rs` |
 | `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |
