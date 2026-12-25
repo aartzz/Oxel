@@ -3,6 +3,7 @@
 //! A secret that was found never leaves this file: a finding has its place and its kind, not its text.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 
 use crate::{BIG, Repo, Result, looks_secret, run::run_git};
 
@@ -67,10 +68,15 @@ impl Findings {
 impl Repo {
     /// Runs `checks` on the staged changes, and only on lines that they add.
     pub fn check_staged(&self, checks: &[Check]) -> Result<Findings> {
+        self.check_index(checks, &[])
+    }
+
+    /// The same with the environment for another index.
+    pub(crate) fn check_index(&self, checks: &[Check], env: &[(&str, OsString)]) -> Result<Findings> {
         let on = |check| checks.contains(&check);
         let mut found = Findings::default();
         if on(Check::BigFiles) || on(Check::SecretFiles) {
-            self.check_files(checks, &mut found)?;
+            self.check_files(checks, env, &mut found)?;
         }
         if !(on(Check::ConflictMarks) || on(Check::Secrets) || on(Check::LineEnds) || on(Check::Todo)) {
             return Ok(found);
@@ -78,12 +84,12 @@ impl Repo {
         let args = ["-c", READ_UP_TO, "-c", "core.quotePath=false", "diff", "--cached", "-U0", "--no-color"];
         let more = ["--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=AMT", "--submodule=short"];
         let names = ["--src-prefix=a/", "--dst-prefix=b/", "--output-indicator-new=+", "--output-indicator-old=-"];
-        let patch = self.git_read([&args[..], &more, &names].concat())?;
+        let patch = run_git(self.path(), [&args[..], &more, &names].concat(), None, env, true, true)?;
         let ends = read_patch(&patch.stdout, checks, &mut found);
         drop(patch);
         if on(Check::LineEnds) {
             for (path, ends) in ends {
-                if ends.became_other() || (ends.first_crlf.is_some() && self.has_both_ends(&path)?) {
+                if ends.became_other() || (ends.first_crlf.is_some() && self.has_both_ends(&path, env)?) {
                     let line = ends.first_crlf;
                     found.add(Finding { check: Check::LineEnds, path, line, kind: None, size: None });
                 }
@@ -92,9 +98,9 @@ impl Repo {
         Ok(found)
     }
 
-    fn check_files(&self, checks: &[Check], found: &mut Findings) -> Result<()> {
+    fn check_files(&self, checks: &[Check], env: &[(&str, OsString)], found: &mut Findings) -> Result<()> {
         let args = ["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=AMT"];
-        let out = self.git_read(args)?.stdout;
+        let out = run_git(self.path(), args, None, env, true, true)?.stdout;
         let mut parts = out.split(|b| *b == 0).filter(|part| !part.is_empty());
         let mut files = Vec::new();
         while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
@@ -138,8 +144,9 @@ impl Repo {
         Ok(sizes)
     }
 
-    fn has_both_ends(&self, path: &str) -> Result<bool> {
-        let out = self.git_read(["--literal-pathspecs", "ls-files", "--eol", "--cached", "--", path])?;
+    fn has_both_ends(&self, path: &str, env: &[(&str, OsString)]) -> Result<bool> {
+        let args = ["--literal-pathspecs", "ls-files", "--eol", "--cached", "--", path];
+        let out = run_git(self.path(), args, None, env, true, true)?;
         Ok(out.stdout.starts_with(b"i/mixed"))
     }
 }
