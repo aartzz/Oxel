@@ -23,31 +23,15 @@ const FETCHES: &[(&str, i64, u32)] = &[("Never", 0, 0), ("10 min", 10, 10), ("30
 
 pub struct Git {
     editor_input: Entity<InputState>,
+    message_input: Entity<InputState>,
 }
 
 impl Git {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = hub(cx).read(cx).settings.git.editor.clone();
-        let editor_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Default app (or e.g. zed {file}:{line})").default_value(editor)
-        });
-        cx.subscribe_in(&editor_input, window, |_, input, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                let editor = input.read(cx).value().trim().to_string();
-                if editor != hub(cx).read(cx).settings.git.editor {
-                    set(&["git", "editor"], editor, cx);
-                }
-            }
-        })
-        .detach();
-        cx.subscribe_in(&hub(cx).clone(), window, |this, _, _: &SettingsChanged, window, cx| {
-            let editor = hub(cx).read(cx).settings.git.editor.clone();
-            if this.editor_input.read(cx).value().as_ref() != editor.as_str() {
-                this.editor_input.update(cx, |input, cx| input.set_value(editor, window, cx));
-            }
-        })
-        .detach();
-        Self { editor_input }
+        Self {
+            editor_input: command("editor", "Default app (or e.g. zed {file}:{line})", |s| &s.editor, window, cx),
+            message_input: command("message_command", "None", |s| &s.message_command, window, cx),
+        }
     }
 
     fn add_folder(&mut self, cx: &mut Context<Self>) {
@@ -156,6 +140,36 @@ impl Git {
     }
 }
 
+/// A field for a command, saved when it's left.
+fn command(
+    key: &'static str,
+    placeholder: &'static str,
+    of: fn(&settings::Git) -> &String,
+    window: &mut Window,
+    cx: &mut Context<Git>,
+) -> Entity<InputState> {
+    let saved = of(&hub(cx).read(cx).settings.git).clone();
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(saved));
+    cx.subscribe_in(&input, window, move |_, input, event: &InputEvent, _, cx| {
+        if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+            let typed = input.read(cx).value().trim().to_string();
+            if typed != *of(&hub(cx).read(cx).settings.git) {
+                set(&["git", key], typed, cx);
+            }
+        }
+    })
+    .detach();
+    let shown = input.clone();
+    cx.subscribe_in(&hub(cx).clone(), window, move |_, _, _: &SettingsChanged, window, cx| {
+        let saved = of(&hub(cx).read(cx).settings.git).clone();
+        if shown.read(cx).value().as_ref() != saved.as_str() {
+            shown.update(cx, |input, cx| input.set_value(saved, window, cx));
+        }
+    })
+    .detach();
+    input
+}
+
 impl Render for Git {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = hub(cx).read(cx).settings.git.clone();
@@ -181,6 +195,18 @@ impl Render for Git {
             false,
             cx,
         ));
+        let git = git.child(
+            vstack(8.)
+                .child(label(
+                    "Command that writes a commit message",
+                    "Adds “Write a message” to the commit form. A click there runs this command in the clone and gives it \
+                     the whole staged diff. If the command sends that somewhere, your code leaves this Mac. What it \
+                     prints goes in the message field. Leave empty for none.",
+                    false,
+                    cx,
+                ))
+                .child(Input::new(&self.message_input)),
+        );
         let c = &s.checks;
         let rows: [(&'static str, &'static str, &'static [&'static str], bool); 6] = [
             (

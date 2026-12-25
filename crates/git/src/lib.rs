@@ -1,3 +1,4 @@
+mod ask;
 mod branches;
 mod changelist;
 mod checks;
@@ -8,6 +9,7 @@ mod graph;
 mod here;
 mod history;
 mod hooks;
+mod maintain;
 mod message;
 mod patch;
 mod pick;
@@ -21,6 +23,7 @@ mod search;
 mod signing;
 mod stash;
 mod status;
+mod submodules;
 mod tidy;
 mod undo;
 mod wiki;
@@ -39,6 +42,7 @@ pub use graph::{GraphRow, Line, graph};
 pub use here::{HOOKS, Hook, HookState, Hooks, Identity, Ignore, IgnoreFor, PullWay};
 pub use history::{BlameLine, Commit, CommitOptions, LogOptions, TreeEntry, TreeEntryKind};
 pub use hooks::{COMMIT_HOOKS, Committed, Stop};
+pub use maintain::{LostCommit, Space, Upkeep};
 pub use message::{CommitAs, Counts, Person, Template, email_counts, issue_in_branch, with_trailers};
 pub use patch::FileChange;
 pub use pick::{
@@ -56,6 +60,7 @@ pub use signing::{
 };
 pub use stash::Stash;
 pub use status::{FileStatus, Head, Kind, Operation, Status};
+pub use submodules::Submodule;
 pub use tidy::{Cleaned, OnlyHere, Trash, Untracked};
 pub use undo::{Snapshot, UndoEntry};
 pub use wiki::{Author, Login, Wiki, WikiCommit, WikiFile};
@@ -78,6 +83,8 @@ pub enum GitError {
     Auth(String),
     #[error("git hook failed: {0}")]
     HookFailed(String),
+    #[error("{what} failed: {said}")]
+    Program { what: String, said: String },
     #[error("signing failed: {why}")]
     Signing { why: String, said: String },
     #[error("invalid input: {0}")]

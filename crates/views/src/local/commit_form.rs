@@ -60,12 +60,16 @@ pub(super) struct Form {
     stopped: Option<String>,
 }
 
-/// A commit while its hooks run.
+/// A commit while its hooks run, or the command that writes a message.
 struct Running {
+    writes: bool,
     stop: Stop,
     said: String,
     scroll: ScrollHandle,
 }
+
+/// How long the command for messages may take.
+const WRITING: Duration = Duration::from_secs(120);
 
 /// More than this is only in the terminal of who wants to read it all.
 const KEPT_OUTPUT: usize = 20_000;
@@ -530,7 +534,8 @@ impl LocalPage {
         };
         let prev_undo = self.last_seen_undo.clone();
         let stop = Stop::default();
-        self.form.running = Some(Running { stop: stop.clone(), said: String::new(), scroll: ScrollHandle::new() });
+        self.form.running =
+            Some(Running { writes: false, stop: stop.clone(), said: String::new(), scroll: ScrollHandle::new() });
         let (tx, rx) = async_channel::unbounded::<String>();
         let work = cx.background_spawn(async move {
             let opts = CommitOptions { message, amend, sign: None, all: false };
@@ -601,6 +606,47 @@ impl LocalPage {
                         this.set_git_error(err, cx);
                         this.refresh(cx);
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs the user's own command, which gets the diff of what would be committed.
+    fn write_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = hub(cx).read(cx).settings.git.message_command.clone();
+        if self.busy.is_some() || command.trim().is_empty() {
+            return;
+        }
+        self.sync_form(window, cx);
+        let group = match self.grouped_files().commit_paths(self.target.as_deref(), false) {
+            Ok(group) => group,
+            Err(e) => return self.set_plain_error(e.into(), cx),
+        };
+        let Some(repo) = self.repo.clone() else { return };
+        let key = self.form.key.clone();
+        let stop = Stop::default();
+        self.busy = Some(BusyOp::Message);
+        self.error = None;
+        self.form.stopped = None;
+        self.form.running =
+            Some(Running { writes: true, stop: stop.clone(), said: String::new(), scroll: ScrollHandle::new() });
+        cx.notify();
+        let work = cx.background_spawn(async move {
+            let group = group.as_ref().map(|g| strs(g));
+            repo.message_from(&command, group.as_deref(), &stop, WRITING)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let res = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                this.form.running = None;
+                match res {
+                    Ok(Some(message)) if this.form.key == key => this.use_message(message, window, cx),
+                    Ok(Some(_)) => this.set_plain_error("The branch changed, so the message wasn't used.".into(), cx),
+                    Ok(None) => {}
+                    Err(e) => this.set_git_error(e, cx),
                 }
                 cx.notify();
             });
@@ -772,6 +818,8 @@ impl LocalPage {
                     hstack(8.)
                         .child(div().flex_1().text_color(color(p.fg_muted)).child(if asked {
                             "Stopping…"
+                        } else if running.writes {
+                            "Writing a message…"
                         } else if self.form.info.hooks {
                             "Committing. Hooks run."
                         } else {
@@ -823,6 +871,18 @@ impl LocalPage {
         let tools = hstack(4.)
             .flex_wrap()
             .child(history)
+            .when(!f.amend && !hub(cx).read(cx).settings.git.message_command.trim().is_empty(), |d| {
+                d.child(
+                    Button::new("write-message")
+                        .xsmall()
+                        .label("Write a message")
+                        .tooltip("Gives the staged diff to the command from the settings")
+                        .disabled(
+                            busy || f.key.is_none() || grouped.commit_paths(self.target.as_deref(), false).is_err(),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.write_message(window, cx))),
+                )
+            })
             .child(
                 Button::new("authors")
                     .xsmall()

@@ -55,6 +55,12 @@ impl Repo {
         self.with_group_index(&group, |env| self.check_index(checks, env))
     }
 
+    /// What `commit_group` would commit, as `git diff` with `args` shows it.
+    pub(crate) fn group_diff(&self, paths: &[&str], args: &[&str]) -> Result<Vec<u8>> {
+        let group = self.group(paths)?;
+        self.with_group_index(&group, |env| Ok(self.git_write_env(args, env, None)?.stdout))
+    }
+
     fn group(&self, paths: &[&str]) -> Result<Group> {
         match self.operation()? {
             None | Some(Operation::Bisect) => {}

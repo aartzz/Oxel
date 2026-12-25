@@ -4,9 +4,9 @@ use crate::run::{base_command, classify_error, map_spawn_error};
 use crate::{CommitOptions, GitError, Repo, Result};
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -17,6 +17,8 @@ const LOOK: Duration = Duration::from_millis(50);
 const GRACE: Duration = Duration::from_secs(2);
 /// A program that a hook left running keeps the pipe open, so its end isn't waited for.
 const LAST_WORDS: Duration = Duration::from_millis(300);
+/// Of stdout.
+const MOST_PRINTED: u64 = 1 << 20;
 /// Hooks that run for a commit.
 pub const COMMIT_HOOKS: [&str; 4] = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"];
 
@@ -130,7 +132,7 @@ impl Repo {
         }
     }
 
-    /// Runs git in a process group of its own. `None` if it was stopped before it started.
+    /// Runs git and gives its exit and what it said. `None` if it was stopped before it started.
     fn run_group(
         &self,
         args: &[OsString],
@@ -138,102 +140,11 @@ impl Repo {
         stop: &Stop,
         output: &mut dyn FnMut(&str),
     ) -> Result<Option<(ExitStatus, String)>> {
-        if stop.is_asked() {
-            return Ok(None);
-        }
-        // Git sends what hooks print to stderr. Its own summary goes to stdout.
         let mut command = base_command(self.path(), false);
-        command.envs(env.iter().map(|(k, v)| (k, v)));
-        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-        // Threads of the app block signals, and git and its hooks would take that over and not hear `SIGTERM`.
-        // SAFETY: both calls are allowed between fork and exec, and only touch a value on the stack.
-        unsafe {
-            command.pre_exec(|| {
-                let mut none = std::mem::zeroed();
-                libc::sigemptyset(&mut none);
-                match libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) {
-                    0 => Ok(()),
-                    code => Err(std::io::Error::from_raw_os_error(code)),
-                }
-            });
-        }
-        let mut child = command.spawn().map_err(map_spawn_error)?;
-        let group = child.id() as libc::pid_t;
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        if let Some(mut pipe) = child.stderr.take() {
-            std::thread::spawn(move || {
-                let mut buf = [0; 4096];
-                while let Ok(n @ 1..) = pipe.read(&mut buf) {
-                    if tx.send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        // "nothing to commit" is there, for example.
-        let (summary_tx, summary) = mpsc::channel::<String>();
-        if let Some(mut pipe) = child.stdout.take() {
-            std::thread::spawn(move || {
-                let mut text = Vec::new();
-                let _ = pipe.read_to_end(&mut text);
-                let _ = summary_tx.send(String::from_utf8_lossy(&text).into_owned());
-            });
-        }
-
-        let mut said = String::new();
-        let mut rest = Vec::new();
-        let mut hear = |bytes: Vec<u8>| {
-            rest.extend(bytes);
-            let text = take_text(&mut rest);
-            if !text.is_empty() {
-                said.push_str(&text);
-                output(&text);
-            }
-        };
-        let mut status = None;
-        let mut ended_at = None;
-        let mut asked_at: Option<Instant> = None;
-        let mut killed = false;
-        loop {
-            let open = match rx.recv_timeout(LOOK) {
-                Ok(bytes) => {
-                    hear(bytes);
-                    true
-                }
-                Err(RecvTimeoutError::Timeout) => true,
-                Err(RecvTimeoutError::Disconnected) => {
-                    std::thread::sleep(LOOK);
-                    false
-                }
-            };
-            if status.is_none() {
-                status = child.try_wait()?;
-                ended_at = status.map(|_| Instant::now());
-            }
-            if stop.is_asked() && (status.is_none() || asked_at.is_some()) {
-                match asked_at {
-                    None => {
-                        signal(group, libc::SIGTERM);
-                        asked_at = Some(Instant::now());
-                    }
-                    Some(at) if at.elapsed() > GRACE && !killed => {
-                        signal(group, libc::SIGKILL);
-                        killed = true;
-                    }
-                    _ => {}
-                }
-            }
-            let Some(ended) = ended_at else { continue };
-            // A hook may outlive git for a moment. What it changes then has to be seen.
-            let alive = asked_at.is_some_and(|at| at.elapsed() < GRACE * 2) && signal(group, 0);
-            if !alive && (!open || ended.elapsed() > LAST_WORDS) {
-                break;
-            }
-        }
-        if said.trim().is_empty() {
-            said = summary.recv_timeout(LAST_WORDS).unwrap_or_default();
-        }
-        Ok(status.map(|status| (status, said)))
+        command.envs(env.iter().map(|(k, v)| (k, v))).args(args);
+        // Git sends what hooks print to stderr. Its own summary goes to stdout: "nothing to commit", for example.
+        let ended = watch(command, None, None, stop, output)?;
+        Ok(ended.map(|e| (e.status, if e.said.trim().is_empty() { e.printed } else { e.said })))
     }
 
     fn staged_entries(&self) -> Result<Vec<u8>> {
@@ -280,9 +191,132 @@ impl Repo {
     }
 }
 
+/// How a program ended.
+pub(crate) struct Ended {
+    pub status: ExitStatus,
+    /// On stderr.
+    pub said: String,
+    /// On stdout, without the end if it was very long.
+    pub printed: String,
+    /// It was ended because of the limit.
+    pub too_long: bool,
+}
+
+/// Runs a program in a process group of its own, so that whatever it starts can be stopped with it. `output` gets its
+/// stderr while it runs. With a `limit`, what it leaves running ends with it too. `None` if it was stopped before it started.
+pub(crate) fn watch(
+    mut command: Command,
+    input: Option<Vec<u8>>,
+    limit: Option<Duration>,
+    stop: &Stop,
+    output: &mut dyn FnMut(&str),
+) -> Result<Option<Ended>> {
+    if stop.is_asked() {
+        return Ok(None);
+    }
+    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    command.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    // Threads of the app block signals, and git and its hooks would take that over and not hear `SIGTERM`.
+    // SAFETY: both calls are allowed between fork and exec, and only touch a value on the stack.
+    unsafe {
+        command.pre_exec(|| {
+            let mut none = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            match libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) {
+                0 => Ok(()),
+                code => Err(std::io::Error::from_raw_os_error(code)),
+            }
+        });
+    }
+    let mut child = command.spawn().map_err(map_spawn_error)?;
+    let started = Instant::now();
+    let mut too_long = false;
+    let group = child.id() as libc::pid_t;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    if let Some(mut pipe) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                if tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        // It may end without reading everything, which is fine.
+        std::thread::spawn(move || pipe.write_all(&input));
+    }
+    let (summary_tx, summary) = mpsc::channel::<String>();
+    if let Some(pipe) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = pipe.take(MOST_PRINTED).read_to_end(&mut text);
+            let _ = summary_tx.send(String::from_utf8_lossy(&text).into_owned());
+        });
+    }
+
+    let mut said = String::new();
+    let mut rest = Vec::new();
+    let mut hear = |bytes: Vec<u8>| {
+        rest.extend(bytes);
+        let text = take_text(&mut rest);
+        if !text.is_empty() {
+            said.push_str(&text);
+            output(&text);
+        }
+    };
+    let mut status = None;
+    let mut ended_at = None;
+    let mut asked_at: Option<Instant> = None;
+    let mut killed = false;
+    loop {
+        let open = match rx.recv_timeout(LOOK) {
+            Ok(bytes) => {
+                hear(bytes);
+                true
+            }
+            Err(RecvTimeoutError::Timeout) => true,
+            Err(RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(LOOK);
+                false
+            }
+        };
+        if status.is_none() {
+            status = child.try_wait()?;
+            ended_at = status.map(|_| Instant::now());
+            if status.is_some() && limit.is_some() {
+                signal(group, libc::SIGKILL);
+            }
+        }
+        too_long |= status.is_none() && limit.is_some_and(|limit| started.elapsed() > limit);
+        if (stop.is_asked() || too_long) && (status.is_none() || asked_at.is_some()) {
+            match asked_at {
+                None => {
+                    signal(group, libc::SIGTERM);
+                    asked_at = Some(Instant::now());
+                }
+                Some(at) if at.elapsed() > GRACE && !killed => {
+                    signal(group, libc::SIGKILL);
+                    killed = true;
+                }
+                _ => {}
+            }
+        }
+        let Some(ended) = ended_at else { continue };
+        // A hook may outlive git for a moment. What it changes then has to be seen.
+        let alive = asked_at.is_some_and(|at| at.elapsed() < GRACE * 2) && signal(group, 0);
+        if !alive && (!open || ended.elapsed() > LAST_WORDS) {
+            break;
+        }
+    }
+    let printed = summary.recv_timeout(LAST_WORDS).unwrap_or_default();
+    Ok(status.map(|status| Ended { status, said, printed, too_long }))
+}
+
 /// Whether anything in the group got it. Signal 0 only asks.
 fn signal(group: libc::pid_t, signal: libc::c_int) -> bool {
-    // SAFETY: `killpg` only takes numbers. The group is the one that `run_group` started.
+    // SAFETY: `killpg` only takes numbers. The group is the one that `watch` started.
     unsafe { libc::killpg(group, signal) == 0 }
 }
 
