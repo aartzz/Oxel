@@ -24,6 +24,7 @@ mod insights;
 mod issue_document;
 mod milestones;
 mod rules_page;
+mod watching;
 pub use milestones::MilestonesPage;
 mod labels;
 mod leave;
@@ -83,7 +84,7 @@ pub use hub::{
     CloneGone, CloneInfo, ClonesChanged, How, Hub, IssueMoved, Open, RepoMoved, SettingsChanged, avatar, hub,
     open_link, picture,
 };
-pub use inbox::{FocusDone, FocusNext, FocusSnooze, FocusStep, InboxView, focus_bar};
+pub use inbox::{FocusDone, FocusNext, FocusSnooze, FocusStep, InboxView, focus_bar, page_of};
 pub use insights::InsightsPage;
 pub use issue_document::IssueDocumentPage;
 pub use leave::{Gap, leave, outside};
@@ -101,6 +102,7 @@ pub use route::{
     SecurityTab, SettingsTab,
 };
 pub use rules_page::{RuleForm, RulesPage};
+pub use watching::WatchingPage;
 pub use wiki::{WikiEditPage, WikiHistoryPage, WikiPage};
 
 pub use repo_settings::RepoSettingsPage;

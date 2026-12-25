@@ -44,7 +44,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Cmd-K | `crates/app/src/palette.rs` |
 | A shortcut of the whole app, or the menu bar | `crates/app/src/keys.rs` |
 | A shortcut of one page | `bind_keys` in that page's module |
-| Mac alerts | `crates/app/src/alerts.rs`, for workflow runs `run_alerts.rs` |
+| Mac alerts and their buttons | `crates/app/src/alerts.rs` (`answer` does what was clicked), for workflow runs `run_alerts.rs` |
 | A color, a theme, the accent | `crates/ui/src/theme/` |
 | Button sizes | `crates/ui/src/button.rs` |
 | Spacing, page width, list boxes, chips, avatars | `crates/views/src/bits.rs`, `picture` in `crates/views/src/hub.rs` |
@@ -85,6 +85,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Settings` | `SettingsPage` | `settings_page.rs` |
 | `InboxRules` | `RulesPage` | `rules_page.rs` |
 | `InboxRule` | `RuleForm` | `rules_page/form.rs` |
+| `Watching` | `WatchingPage` | `watching.rs`, what it sends in `watching/change.rs` |
 | `Drafts` | `DraftsPage` | `drafts_page.rs` |
 | `Pulls`, `Issues` | `RepoList` if the search names one repository | `repo_list/mod.rs` |
 | | `SearchView` otherwise | `search.rs` |
@@ -275,6 +276,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
 | `wants.rs` | Wants of issues, pull requests and searches |
 | `bulk.rs` | One change to many issues: queueing, how far it is, stopping |
 | `inbox.rs` | Polling notifications |
+| `watching.rs` | The repositories an account watches. Changing one is `Action::Watch` |
 | `invitations.rs` | Invitations to repositories and organizations. Answers don't go through the outbox: `invitation:<account>:<which>` in the settings table says what was sent |
 | `notices.rs` | Finding what a notification is about by its title |
 | `images.rs`, `video.rs`, `drawings.rs` | Pictures, first frames of videos, formulas and diagrams |
@@ -374,6 +376,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | Key | What | Owner |
 |---|---|---|
 | `search_counts`, `search_look:<account>:<text>` | Results of each saved search, and which ones an alert has seen | `views/src/saved_news.rs` |
+| `inbox_alert:<account>` | The tag of the last alert that has no page of its own. The next one takes its place | `crates/app/src/alerts.rs` |
 | `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |

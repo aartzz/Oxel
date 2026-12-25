@@ -4,13 +4,29 @@ use std::{collections::HashMap, time::Duration};
 
 use github::models::PullRequest;
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 use store::{Change, Thread};
-use sync::{Health, Priority, Want, wants};
+use sync::{Action, Health, Priority, Want, wants};
 use ui::time;
 use views::{Hub, Place, Route, hub, rules};
 
 /// More than this at once become a single alert.
 const MANY: usize = 3;
+
+const DONE: &str = "done";
+const SNOOZE: &str = "snooze";
+const OPEN: &str = "open";
+
+/// What an alert is about. macOS keeps it as the alert's tag and gives it back when the alert is clicked, also after a
+/// restart. So a button always means the thread that its own alert showed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct About {
+    #[serde(flatten)]
+    place: Place,
+    /// Not there for alerts about several threads, workflow runs and saved searches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread: Option<String>,
+}
 
 /// Alerts that depend on an answer from GitHub, by its key.
 #[derive(Default)]
@@ -54,10 +70,37 @@ pub fn watch(cx: &mut App, open: impl Fn(Place, &mut App) + 'static) {
     });
     cx.set_global(Shared(alerts));
     cx.on_system_notification_response(move |response, cx| {
-        let place = serde_json::from_str(&response.tag).ok();
-        cx.activate(true);
-        open(place.unwrap_or(Place { account: 0, route: Route::Inbox }), cx);
+        if let Some(place) = answer(&response, cx) {
+            cx.activate(true);
+            open(place, cx);
+        }
     });
+}
+
+/// Does what was clicked on an alert. Returns where to go, if anywhere.
+fn answer(response: &SystemNotificationResponse, cx: &App) -> Option<Place> {
+    let about: Option<About> = serde_json::from_str(&response.tag).ok();
+    let Some(button) = &response.action_id else {
+        return Some(about.map_or(Place { account: 0, route: Route::Inbox }, |about| about.place));
+    };
+    let About { place: Place { account, .. }, thread } = about?;
+    let hub = hub(cx).read(cx);
+    hub.account(account)?;
+    let thread = thread?;
+    // An alert can lie there for days. The thread may be done or gone by now.
+    let t = hub.store.inbox(Some(account)).ok()?.into_iter().find(|t| t.id == thread)?;
+    match &**button {
+        DONE => {
+            let _ = hub.engine.act(account, Action::MarkDone { thread });
+        }
+        SNOOZE => {
+            let until = time::next_morning(time::now(), time::local_offset(), false);
+            let _ = hub.store.snooze(account, &thread, Some(until as u64));
+        }
+        OPEN => return Some(Place { account, route: views::page_of(&t) }),
+        _ => {}
+    }
+    None
 }
 
 fn route(t: &Thread) -> Route {
@@ -71,12 +114,30 @@ fn route(t: &Thread) -> Route {
 fn show(t: &Thread, why: &str, cx: &App) {
     let place = Place { account: t.account, route: route(t) };
     let number = t.number.map(|n| format!(" #{n}")).unwrap_or_default();
+    // The same for every alert: macOS forgets the buttons of older alerts when an app names new ones.
+    let buttons = [(DONE, "Done"), (SNOOZE, "Snooze until tomorrow"), (OPEN, "Open")];
+    let actions = buttons.map(|(id, label)| SystemNotificationAction { id: id.into(), label: label.into() });
+    let body = format!("{why} in {}{number}", t.repo);
+    post(About { place, thread: Some(t.id.clone()) }, t.title.clone(), body, actions.into(), cx);
+}
+
+/// Newer news about the same thing replaces the old alert.
+fn post(about: About, title: String, body: String, actions: Vec<SystemNotificationAction>, cx: &App) {
+    let tag = serde_json::to_string(&about).unwrap_or_default();
+    if about.place.route == Route::Inbox {
+        // What has no number shares one alert, so that they don't pile up.
+        let store = &hub(cx).read(cx).store;
+        let key = format!("inbox_alert:{}", about.place.account);
+        if let Some(before) = store.setting::<String>(&key).ok().flatten().filter(|before| *before != tag) {
+            cx.dismiss_system_notification(&before).detach();
+        }
+        let _ = store.set_setting(&key, &tag);
+    }
     cx.show_system_notification(SystemNotification {
-        // Newer news about the same thing replaces the old alert.
-        tag: serde_json::to_string(&place).unwrap_or_default().into(),
-        title: t.title.clone().into(),
-        body: format!("{why} in {}{number}", t.repo).into(),
-        actions: vec![],
+        tag: tag.into(),
+        title: title.into(),
+        body: body.into(),
+        actions,
     });
 }
 
@@ -141,12 +202,9 @@ impl Alerts {
             return;
         }
         if ready.len() > MANY {
-            cx.show_system_notification(SystemNotification {
-                tag: serde_json::to_string(&Place { account, route: Route::Inbox }).unwrap_or_default().into(),
-                title: format!("{} new notifications", ready.len()).into(),
-                body: "Review requests, mentions and failed checks".into(),
-                actions: vec![],
-            });
+            let about = About { place: Place { account, route: Route::Inbox }, thread: None };
+            let title = format!("{} new notifications", ready.len());
+            post(about, title, "Review requests, mentions and failed checks".into(), vec![], cx);
         } else {
             ready.iter().for_each(|(t, why)| show(t, why, cx));
         }
@@ -188,6 +246,7 @@ fn mentions(text: &str, login: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
+    use std::{path::Path, sync::Arc};
 
     use super::*;
 
@@ -198,5 +257,111 @@ mod tests {
         assert!(!mentions("@mona-dev", "mona"));
         assert!(!mentions("mona", "mona"));
         assert_eq!(path("https://api.github.com/repos/a/b/issues/comments/1"), Some("/repos/a/b/issues/comments/1"));
+    }
+
+    /// A hub whose GitHub can't be reached, with a pull request and two discussions in the inbox of account 1.
+    fn with_threads(cx: &mut TestAppContext, dir: &Path) {
+        cx.executor().allow_parking();
+        let store = Arc::new(store::Store::open(&dir.join("oxel.db")).unwrap());
+        let user = serde_json::json!({ "id": 1, "login": "mona", "avatar_url": "" });
+        store.save_account(&serde_json::from_value(user).unwrap()).unwrap();
+        let thread = |id: &str, kind: &str, url: &str| {
+            serde_json::json!({
+                "id": id, "unread": true, "reason": "mention", "updated_at": format!("2026-12-2{id}T10:00:00Z"),
+                "subject": { "title": format!("Thread {id}"), "type": kind, "url": url },
+                "repository": { "id": 1, "full_name": "acme/rocket", "owner": { "id": 2, "login": "acme" } },
+            })
+        };
+        let threads = serde_json::json!([
+            thread("3", "PullRequest", "https://api.github.com/repos/acme/rocket/pulls/7"),
+            thread("2", "Discussion", ""),
+            thread("1", "Discussion", ""),
+        ]);
+        let threads: Vec<github::models::Notification> = serde_json::from_value(threads).unwrap();
+        store.save_inbox_page(1, &store::InboxPage { threads: &threads, after: None, is_last: true }).unwrap();
+        let mut config = sync::Config::new(dir.into());
+        (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
+        config.gh = Some("/nowhere/gh".into());
+        let vault = Arc::new(github::vault::MemoryVault::default());
+        let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
+        cx.update(|cx| {
+            cx.set_app_identity("dev.oxel.test", "Oxel");
+            gpui_kit::init(cx);
+            Hub::install(store, engine, settings::SettingsFile::open(dir.join("settings.toml")), cx);
+        });
+    }
+
+    fn thread(id: &str, cx: &App) -> Option<Thread> {
+        hub(cx).read(cx).store.inbox(Some(1)).unwrap().into_iter().find(|t| t.id == id)
+    }
+
+    fn alert(id: &str, cx: &mut TestAppContext) -> SharedString {
+        cx.update(|cx| show(&thread(id, cx).unwrap(), "Mentioned", cx));
+        cx.shown_system_notifications().last().unwrap().tag.clone()
+    }
+
+    fn press(tag: &SharedString, button: Option<&'static str>, cx: &mut TestAppContext) -> Option<Place> {
+        let response = SystemNotificationResponse { tag: tag.clone(), action_id: button.map(Into::into) };
+        cx.update(|cx| answer(&response, cx))
+    }
+
+    fn sent(cx: &mut TestAppContext) -> Vec<String> {
+        let outbox = cx.update(|cx| hub(cx).read(cx).store.outbox(None).unwrap());
+        outbox.into_iter().map(|entry| entry.action).collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_button_acts_on_the_thread_of_its_own_alert(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        with_threads(cx, dir.path());
+        let first = alert("1", cx);
+        let second = alert("2", cx);
+        let left: Vec<_> = cx.delivered_system_notifications().into_iter().map(|n| n.tag).collect();
+        assert_eq!(left, std::slice::from_ref(&second), "discussions share one alert, as before there were buttons");
+
+        // Clicked in the moment in which the second one came.
+        assert_eq!(press(&first, Some(DONE), cx), None);
+        assert!(cx.update(|cx| thread("1", cx).is_none() && thread("2", cx).is_some()));
+        assert_eq!(sent(cx).len(), 1);
+        assert!(sent(cx)[0].contains("\"1\""), "{:?}", sent(cx));
+
+        assert_eq!(press(&second, Some(SNOOZE), cx), None);
+        assert!(cx.update(|cx| thread("2", cx).unwrap().snoozed_until.is_some()));
+        assert!(cx.update(|cx| thread("3", cx).unwrap().snoozed_until.is_none()));
+        assert_eq!(sent(cx).len(), 1, "GitHub isn't told about a snooze");
+
+        let pull = alert("3", cx);
+        let place = Place { account: 1, route: Route::pull("acme/rocket", 7) };
+        assert_eq!(press(&pull, Some(OPEN), cx), Some(place.clone()));
+        assert_eq!(press(&pull, None, cx), Some(place));
+        assert_eq!(sent(cx).len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_button_does_nothing_for_what_is_gone(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        with_threads(cx, dir.path());
+        let tag = alert("1", cx);
+        press(&tag, Some(DONE), cx);
+        let signed_out: SharedString = tag.replace("\"account\":1", "\"account\":9").into();
+        assert_ne!(signed_out, tag);
+        for button in [DONE, SNOOZE, OPEN, "something else"] {
+            for tag in [&tag, &signed_out, &"no json".into()] {
+                assert_eq!(press(tag, Some(button), cx), None, "{button} on {tag}");
+            }
+        }
+        assert_eq!(sent(cx).len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn alerts_without_a_thread_still_lead_to_their_page(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        with_threads(cx, dir.path());
+        // As workflow runs, saved searches and earlier versions of Oxel write it.
+        let place = Place { account: 1, route: Route::pull("acme/rocket", 7) };
+        let tag = serde_json::to_string(&place).unwrap().into();
+        assert_eq!(press(&tag, None, cx), Some(place));
+        assert_eq!(press(&tag, Some(DONE), cx), None);
+        assert!(sent(cx).is_empty());
     }
 }

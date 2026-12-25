@@ -229,6 +229,11 @@ fn target(t: &Thread) -> Result<Route, (String, Gap)> {
     }
 }
 
+/// The page of a thread, or the inbox if Oxel has none for it.
+pub fn page_of(t: &Thread) -> Route {
+    target(t).unwrap_or(Route::Inbox)
+}
+
 /// The conversation at its newest comment. It has none while only the description is there.
 fn at_newest(page: Route, t: &Thread) -> Route {
     match Mark::from_api(&t.comment_url) {

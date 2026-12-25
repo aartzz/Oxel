@@ -75,7 +75,7 @@ impl Hub {
         let inbox = self.store.inbox(None).unwrap_or_default();
         let Some((at, t, route)) = next(&ids, from, &inbox, time::now()) else {
             self.focusing = None;
-            return self.open_as(How::Here, 0, Route::Inbox, cx);
+            return self.open_as(how, 0, Route::Inbox, cx);
         };
         if t.unread && self.settings.inbox.mark_read_on_open {
             let _ = self.engine.act(t.account, Action::MarkRead { thread: t.id });

@@ -196,6 +196,9 @@ In a test, call `window.activate_window()` first.
 
 `Textarea::on_paste` sees everything that is pasted. `true` keeps the text field from pasting too.
 
+A Mac alert's buttons can't be clicked by the driver. `TestAppContext` has `shown_system_notifications` and `delivered_system_notifications`, if the test calls
+`cx.set_app_identity` first. Give all alerts the same buttons: macOS replaces the whole set when an app names new ones, and older alerts lose theirs.
+
 Two runs of `tools/shot.sh` at once replace each other's app. Build once, then start `target/debug/Oxel.app/Contents/MacOS/oxel`
 twice, each with its own `OXEL_HOME`. `icon_button` isn't found by label either.
 

@@ -752,6 +752,7 @@ impl Workspace {
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
             Route::Drafts => wrap(cx.new(DraftsPage::new), cx),
             Route::InboxRules => wrap(cx.new(views::RulesPage::new), cx),
+            Route::Watching => wrap(cx.new(|cx| views::WatchingPage::new(place.account, window, cx)), cx),
             Route::InboxRule { index, from } => {
                 wrap(cx.new(|cx| views::RuleForm::new(*index, from.clone(), window, cx)), cx)
             }
@@ -1024,7 +1025,12 @@ impl Workspace {
         if place.route == Route::Inbox {
             place = first::inbox();
             if let Some(index) = self.tabs.iter().position(|t| t.place.route == Route::Inbox) {
+                let left = self.active;
                 self.show(index, window, cx);
+                // Focus is through, and its tab was only for it.
+                if how == How::Replace && left != index {
+                    self.close(left, window, cx);
+                }
                 return;
             }
         }
@@ -1419,6 +1425,21 @@ mod tests {
         assert!(first.contains("moon/ship"), "{first}");
         let closed = window.update(cx, |this, _, _| this.closed[0].route.clone()).unwrap();
         assert_eq!(closed, Route::pull("moon/ship", 9));
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_of_focus_closes_at_its_end(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = with_tabs(cx, dir.path(), &[Route::Inbox, Route::pull("acme/rocket", 7)]);
+        let mut back = |how| {
+            let inbox = Place { account: 1, route: Route::Inbox };
+            window.update(cx, |this, window, cx| this.show(2, window, cx)).unwrap();
+            window.update(cx, |this, window, cx| this.open(inbox, how, window, cx)).unwrap();
+            cx.run_until_parked();
+            window.update(cx, |this, _, _| (this.active, this.tabs.len())).unwrap()
+        };
+        assert_eq!(back(How::Here), (1, 3));
+        assert_eq!(back(How::Replace), (1, 2));
     }
 
     #[gpui_kit::test]

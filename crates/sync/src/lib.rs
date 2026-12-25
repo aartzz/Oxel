@@ -65,6 +65,7 @@ pub mod tasks;
 pub mod transfers;
 mod video;
 pub mod wants;
+pub mod watching;
 pub mod wiki;
 
 use std::{

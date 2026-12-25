@@ -319,6 +319,9 @@ pub fn handle_rest(st: &mut DemoState, method: &str, segs: &[&str], body: &str) 
             Some((204, json!({})))
         }
         ("PUT" | "DELETE", ["repos", owner, name, "subscription"]) => {
+            if (*owner, *name) == ("umbrella", "locked") {
+                return Some((403, json!({"message": "You cannot change notifications for this repository."})));
+            }
             let ignored = body.contains("ignored");
             let state = match method {
                 "DELETE" => "UNSUBSCRIBED",

@@ -356,6 +356,7 @@ pub enum Route {
     },
     Drafts,
     InboxRules,
+    Watching,
     InboxRule {
         index: Option<usize>,
         from: String,
@@ -957,6 +958,7 @@ impl Route {
             Self::Codespaces => format!("{at}/codespaces"),
             Self::Home => at.into(),
             Self::Inbox => format!("{at}/notifications"),
+            Self::Watching => format!("{at}/watching"),
             Self::Profile { login, tab } => match tab {
                 ProfileTab::Overview => format!("{at}/{login}"),
                 ProfileTab::People => format!("{at}/orgs/{login}/people"),
@@ -1379,6 +1381,7 @@ impl Route {
             ["codespaces", ..] => None,
             [] | ["dashboard"] => Some(Self::Home),
             ["notifications"] => Some(Self::Inbox),
+            ["watching"] => Some(Self::Watching),
             ["orgs", login, "packages"] => Some(Self::Profile { login: login.into(), tab: ProfileTab::Packages }),
             ["users" | "orgs", owner, "packages", kind, "package", name, ref tail @ ..]
                 if tail.is_empty() || matches!(tail, [id] if id.parse::<u64>().is_ok()) =>
@@ -1771,6 +1774,7 @@ impl Route {
             Self::Gists { .. } | Self::Gist { .. } | Self::NewGist | Self::EditGist { .. } => Octicon::CodeSquare,
             Self::Drafts => Octicon::Pencil,
             Self::InboxRules | Self::InboxRule { .. } => Octicon::Filter,
+            Self::Watching => Octicon::Eye,
             Self::Clones => Octicon::DeviceDesktop,
             Self::Local { .. } => Octicon::Repo,
             Self::Settings(_) => Octicon::Gear,
@@ -1917,6 +1921,7 @@ impl Route {
             Self::EditGist { .. } => "Edit gist".into(),
             Self::Drafts => "Drafts".into(),
             Self::InboxRules => "Inbox rules".into(),
+            Self::Watching => "Watched repositories".into(),
             Self::InboxRule { index: None, .. } => "New rule".into(),
             Self::InboxRule { index: Some(_), .. } => "Edit rule".into(),
             Self::Clones => "Local repositories".into(),
@@ -2002,6 +2007,7 @@ mod tests {
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Followers },
             Route::Profile { login: "acme".into(), tab: ProfileTab::People },
             Route::Inbox,
+            Route::Watching,
             Route::NewRepo { template: None },
             Route::NewRepo { template: Some("acme/starter.kit".into()) },
             Route::Import,

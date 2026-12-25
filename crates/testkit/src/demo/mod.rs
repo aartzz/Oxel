@@ -41,6 +41,7 @@ mod spaces;
 mod starters;
 mod task_issue;
 mod walled;
+mod watching;
 mod wiki;
 
 pub use data::now_iso;
@@ -213,6 +214,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     gh.add_user_with_token(2, "sam-work", "fake-gh-sam-work");
     let mut state = data::build_state();
     repos::add_repos(&mut state);
+    watching::seed(&mut state);
     labels::seed(&mut state);
     settings::fill_all(&mut state);
     files::add_files(&mut state.code.files);
@@ -252,6 +254,9 @@ fn handle_request(
     let user = st.user_for(rec.authorization.as_deref())?;
     let (base, query) = rec.path.split_once('?').unwrap_or((&rec.path, ""));
     let segs: Vec<&str> = base.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    if rec.method == "GET" && segs == ["user", "subscriptions"] {
+        return Some((200, watching::list(&st, &user, query)));
+    }
 
     if let Some(refusal) = walled::refuse(rec, &segs, query) {
         return Some(refusal);
