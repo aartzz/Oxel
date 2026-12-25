@@ -318,3 +318,4 @@ Read [gpui-notes.md](gpui-notes.md) before writing UI. It lists the traps with f
 | `~/.config/oxel/settings.toml` | The settings. With `OXEL_HOME` they are in that folder instead |
 | Keychain, service `dev.oxel.Oxel` | One item per account |
 | `.git/oxel/undo.json` in a clone | What can be undone there |
+| `.git/oxel/bisect.json` in a clone | The stash that a bisect brings back |

@@ -3,6 +3,7 @@
 mod away;
 mod back;
 mod background;
+mod bisect;
 mod changelists;
 mod changes;
 mod clean;
@@ -134,6 +135,7 @@ pub(crate) enum BusyOp {
     Undo,
     History,
     Rebase,
+    Bisect,
     Stash,
     Tag,
     Worktree,
@@ -164,6 +166,7 @@ struct RepoSnapshot {
     status: Status,
     info: commit_form::Info,
     operation: Option<Operation>,
+    bisect: Option<git::Bisect>,
     remotes: Vec<Remote>,
     branches: Vec<Branch>,
     merged_branches: HashSet<String>,
@@ -216,6 +219,7 @@ pub struct LocalPage {
     pub(crate) changes: changes::ChangesState,
     pub(crate) history: history::HistoryState,
     pub(crate) rebase: Option<rebase::RebaseEditor>,
+    bisect: bisect::BisectState,
     pub(crate) refs: refs::RefsState,
     pub(crate) conflicts: conflicts::ConflictState,
     branch_picker_open: bool,
@@ -241,6 +245,7 @@ impl LocalPage {
 
         let changes = changes::ChangesState::new();
         let history = history::HistoryState::new(window, cx);
+        let bisect = bisect::BisectState::new(window, cx);
         let refs = refs::RefsState::new(window, cx);
         let mut this = Self {
             path: path.clone(),
@@ -277,6 +282,7 @@ impl LocalPage {
             after_push: None,
             history,
             rebase: None,
+            bisect,
             refs,
             conflicts: conflicts::ConflictState::new(),
             branch_picker_open: false,
@@ -340,9 +346,11 @@ impl LocalPage {
             return;
         }
         self.refreshing = true;
+        let known_bisect = self.bisect.now.clone();
         let work = cx.background_spawn(async move {
             let status = repo.status()?;
             let operation = repo.operation()?;
+            let bisect = repo.bisect(known_bisect.as_ref()).ok().flatten();
             let remotes = repo.remotes().unwrap_or_default();
             let mut branches = repo.branches().unwrap_or_default();
             // Recent first, local before remote.
@@ -360,6 +368,7 @@ impl LocalPage {
                 status,
                 info: commit_form::Info::read(&repo),
                 operation,
+                bisect,
                 remotes,
                 branches,
                 merged_branches,
@@ -390,6 +399,7 @@ impl LocalPage {
                         this.status = Some(snap.status);
                         this.form.pending = Some(snap.info);
                         this.operation = snap.operation;
+                        this.bisect.sync(snap.bisect);
                         if !this.lists_enabled() {
                             this.target = None;
                         }
@@ -1095,6 +1105,11 @@ impl LocalPage {
 
     fn render_operation_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let op = self.operation.as_ref()?;
+        if matches!(op, Operation::Bisect)
+            && let Some(banner) = self.render_bisect_banner(cx)
+        {
+            return Some(banner);
+        }
         let p = cx.palette();
         let (label, can_continue, can_skip) = match op {
             Operation::Merge => ("Merge in progress".to_string(), true, false),
@@ -1465,6 +1480,8 @@ impl Render for LocalPage {
                     this.close_compare_chooser(window, cx);
                 } else if this.history.compare.is_some() {
                     this.close_compare(window, cx);
+                } else if this.bisect.form.is_some() {
+                    this.close_bisect_form(window, cx);
                 } else if this.history.new_branch_at.take().is_some() || this.rebase.take().is_some() {
                     this.focus.clone().focus(window, cx);
                     cx.notify();
