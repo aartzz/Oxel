@@ -263,6 +263,9 @@ pub fn describe_git_error(err: &GitError) -> (String, Option<String>) {
         GitError::HookFailed(detail) => ("A git hook stopped this operation.".into(), Some(detail.clone())),
         GitError::Signing { why, said } => (format!("The commit isn't signed. {why}"), Some(said.clone())),
         GitError::InvalidInput(detail) => (detail.clone(), None),
+        GitError::Changed(_) => {
+            ("This file changed since it was shown, so nothing was done. Look at it again.".into(), None)
+        }
         GitError::UndoBlocked(detail) => (format!("Cannot undo: {detail}"), None),
         GitError::Command { what, stderr } => {
             (format!("Git {what} failed."), (!stderr.is_empty()).then(|| stderr.clone()))

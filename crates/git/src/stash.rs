@@ -1,4 +1,4 @@
-use crate::patch::build_partial_patch;
+use crate::pick::Pick;
 use crate::run::validate_name;
 use crate::{FileChange, GitError, Kind, Repo, Result};
 use std::collections::HashSet;
@@ -154,13 +154,12 @@ impl Repo {
                 "this file has staged changes. Unstage them or stash the whole file".into(),
             ));
         }
-        let Some(part) = build_partial_patch(path, patch, rows, false)? else {
+        if rows.is_empty() {
             return Err(GitError::InvalidInput("choose at least one line".into()));
-        };
+        }
         let work_tree = self.with_own_index(false, |env| {
             self.git_write_env(["read-tree", &head], env, None)?;
-            let args = ["apply", "--cached", "--recount", "--unidiff-zero"];
-            self.git_write_env(args, env, Some(part.as_bytes()))?;
+            self.pick_into_index(path, patch, &Pick::rows(rows), false, env)?;
             self.own_tree(env)
         })?;
         let index_tree = format!("{head}^{{tree}}");

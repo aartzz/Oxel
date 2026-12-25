@@ -54,6 +54,7 @@ impl LocalPage {
                 cx,
                 move |menu, _, _| ignores(menu, &own_path, IgnoreFor::Me, &own_page),
             );
+            let menu = LocalPage::file_items(menu, &page, &path, git::Kind::Untracked, false, false);
             move_menu(menu, page, path, window, cx)
         })
         .into_any_element()

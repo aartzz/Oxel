@@ -15,7 +15,7 @@ use ui::{
     Scrollbar, Spinner, TextBetween, WindowExt, color, keep_selection, octicon,
 };
 
-use super::{BusyOp, LocalPage, changelists::move_menu, util::open_in_editor};
+use super::{BusyOp, LocalPage, changelists::move_menu, gone::Gone, parts, util::open_in_editor};
 use crate::{
     bits::{counter, diff_colors, hstack, icon_button, shown_text, tag, vstack},
     hub,
@@ -272,7 +272,14 @@ fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette) -> (Colors, W
 
 pub(crate) struct ChangesState {
     pub selected: Option<(String, bool, bool)>, // (path, staged, conflicted)
+    /// As it shows, maybe with hunks that were split.
     pub diff_patch: String,
+    /// As git made it.
+    pub whole_patch: String,
+    /// A patch and what splitting its hunks made of it.
+    pub cut: Option<(String, String)>,
+    /// Rows of which single words can be staged.
+    pub worded: HashSet<usize>,
     pub diff: Option<Arc<FileDiff>>,
     pub diff_colors: Option<Arc<(Colors, Words)>>,
     pub diff_theme: &'static str,
@@ -287,6 +294,9 @@ impl ChangesState {
         Self {
             selected: None,
             diff_patch: String::new(),
+            whole_patch: String::new(),
+            cut: None,
+            worded: HashSet::new(),
             diff: None,
             diff_colors: None,
             diff_theme: "",
@@ -332,6 +342,7 @@ impl LocalPage {
         let key = (path, staged, conflicted);
         if self.changes.selected.as_ref() != Some(&key) {
             self.changes.selected = Some(key);
+            self.changes.cut = None;
             self.changes.picker.clear();
             self.reload_selected_diff(cx);
         }
@@ -360,12 +371,15 @@ impl LocalPage {
         let seq = self.changes.diff_seq;
         self.changes.diff_loading = true;
         let palette = cx.palette();
+        let cut = self.changes.cut.clone();
 
         let work = cx.background_spawn(async move {
-            let patch = repo.diff_file(&path, old.as_deref(), staged)?;
+            let whole = repo.diff_file(&path, old.as_deref(), staged)?;
+            let patch = cut.filter(|(of, _)| *of == whole).map_or_else(|| whole.clone(), |(_, cut)| cut);
             let diff = Arc::new(FileDiff::parse(patch.clone().into()));
             let colors = Arc::new(work_out_colors(&diff, &path, palette));
-            Ok::<_, git::GitError>((patch, diff, colors, palette.id))
+            let worded = parts::rows_with_words(&diff, &patch);
+            Ok::<_, git::GitError>((whole, patch, diff, colors, worded, palette.id))
         });
         cx.spawn(async move |this, cx| {
             let res = work.await;
@@ -376,17 +390,25 @@ impl LocalPage {
                 this.changes.diff_loading = false;
                 match res {
                     // Another file changed. Keep the place and the picked lines.
-                    Ok((patch, _, _, theme_id))
+                    Ok((_, patch, _, _, _, theme_id))
                         if this.changes.diff.is_some()
                             && this.changes.diff_patch == patch
                             && this.changes.diff_theme == theme_id => {}
-                    Ok((patch, diff, colors, theme_id)) => {
+                    Ok((whole, patch, diff, colors, worded, theme_id)) => {
                         let rows = diff.rows.len();
+                        // Splitting a hunk only adds headers, so the place stays.
+                        let place = (this.changes.diff.is_some() && this.changes.whole_patch == whole)
+                            .then(|| this.changes.diff_list.logical_scroll_top());
+                        this.changes.whole_patch = whole;
+                        this.changes.worded = worded;
                         this.changes.diff_patch = patch;
                         this.changes.diff = Some(diff);
                         this.changes.diff_colors = Some(colors);
                         this.changes.diff_theme = theme_id;
                         this.changes.diff_list.reset(rows);
+                        if let Some(place) = place {
+                            this.changes.diff_list.scroll_to(place);
+                        }
                         this.changes.picker.clear();
                     }
                     Err(err) => {
@@ -470,7 +492,7 @@ impl LocalPage {
                 .title(format!("Discard changes in {label}?"))
                 .description(
                     "All unstaged edits in this file (or the file itself if untracked) will be discarded. \
-                     Oxel saves a working-tree snapshot before discarding so it can be recovered.",
+                     You can undo it right after, and Oxel saves a snapshot of the working tree first.",
                 )
                 .show_cancel(true)
                 .ok_text("Discard")
@@ -478,7 +500,8 @@ impl LocalPage {
                 .on_ok(move |_, _, cx| {
                     let path = path.clone();
                     let _ = view.update(cx, |this, cx| {
-                        this.run_mutation(BusyOp::Discard, false, move |repo| repo.discard(&[path.as_str()]), cx);
+                        let away = move |repo: &git::Repo| repo.discard(&[path.as_str()]).map(Gone::Changes);
+                        this.take_away(BusyOp::Discard, away, cx);
                     });
                     true
                 })
@@ -544,7 +567,7 @@ impl LocalPage {
                 .title(format!("Discard {count_label}?"))
                 .description(
                     "The selected lines will be reverted in your working tree. \
-                     Oxel saves a working-tree snapshot before discarding so it can be recovered.",
+                     You can undo it right after, and Oxel saves a snapshot of the working tree first.",
                 )
                 .show_cancel(true)
                 .ok_text("Discard")
@@ -554,13 +577,7 @@ impl LocalPage {
                     let patch = patch.clone();
                     let raw_rows = raw_rows.clone();
                     let _ = view.update(cx, |this, cx| {
-                        this.changes.picker.clear();
-                        this.run_mutation(
-                            BusyOp::Discard,
-                            false,
-                            move |repo| repo.discard_lines(&path, &patch, &raw_rows),
-                            cx,
-                        );
+                        this.discard_pick(path, patch, git::Pick::rows(&raw_rows), cx);
                     });
                     true
                 })
@@ -650,15 +667,23 @@ impl LocalPage {
                         )),
                 )
             });
+        let partly = self.is_partly_staged(&entry.path);
         if entry.kind == Kind::Untracked {
             self.ignore_menu(row, entry.path.clone(), cx)
-        } else if !entry.conflicted && self.lists_enabled() {
-            let (page, path) = (cx.weak_entity(), entry.path.clone());
-            row.context_menu(move |menu, window, cx| move_menu(menu, page.clone(), path.clone(), window, cx))
-                .into_any_element()
+        } else if !entry.conflicted && (self.lists_enabled() || Self::has_items(entry.kind, staged, partly)) {
+            let (page, path, kind) = (cx.weak_entity(), entry.path.clone(), entry.kind);
+            row.context_menu(move |menu, window, cx| {
+                let menu = Self::file_items(menu, &page, &path, kind, staged, partly);
+                move_menu(menu, page.clone(), path.clone(), window, cx)
+            })
+            .into_any_element()
         } else {
             row.into_any_element()
         }
+    }
+
+    fn is_partly_staged(&self, path: &str) -> bool {
+        self.status.as_ref().is_some_and(|s| s.files.iter().any(|f| f.path == path && f.staged.is_some()))
     }
 
     fn render_diff_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -762,6 +787,16 @@ impl LocalPage {
             hstack(4.)
                 .flex_none()
                 .pr(px(8.))
+                .when(parts::can_split(diff, row), |d| {
+                    d.child(
+                        Button::new(("hunk-split", row))
+                            .xsmall()
+                            .ghost()
+                            .label("Split")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.split_hunk(row, cx))),
+                    )
+                })
                 .child(
                     Button::new(("hunk-stage", row))
                         .xsmall()
@@ -785,8 +820,22 @@ impl LocalPage {
                 })
         });
 
+        let group = SharedString::from(format!("diff-row-{row}"));
+        let words = self.changes.worded.contains(&row).then(|| {
+            // Outside the layout, or these rows would be higher than the others.
+            div().absolute().right(px(8.)).top_0().invisible().group_hover(group.clone(), |s| s.visible()).child(
+                Button::new(("words", row))
+                    .xsmall()
+                    .label("Words…")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| this.ask_words(row, window, cx))),
+            )
+        });
+
         div()
             .id(("local-diff-row", row))
+            .group(group)
+            .relative()
             .w_full()
             .flex()
             .items_center()
@@ -805,6 +854,7 @@ impl LocalPage {
                     .child(rich),
             )
             .children(hunk_actions)
+            .children(words)
             .into_any_element()
     }
 
@@ -928,6 +978,7 @@ impl LocalPage {
             sections = sections.child(self.render_file_row(row_idx, entry, cx));
             row_idx += 1;
         }
+        sections = sections.children(self.render_assumed(cx));
 
         let left = vstack(0.)
             .w(px(320.))
@@ -952,6 +1003,9 @@ impl LocalPage {
                 let path_edit = path.clone();
                 let path_discard = path.clone();
                 let file = self.status.as_ref().and_then(|s| s.files.iter().find(|f| f.path == path && !f.conflicted));
+
+                let kind = file.and_then(|f| if staged { f.staged } else { f.unstaged });
+                let more = kind.map(|kind| self.diff_menu(&path, kind, staged, self.is_partly_staged(&path), cx));
 
                 let diff_header = hstack(8.)
                     .px(px(16.))
@@ -1056,7 +1110,8 @@ impl LocalPage {
                                     this.confirm_discard_file(path_discard.clone(), window, cx);
                                 })),
                         )
-                    });
+                    })
+                    .children(more);
 
                 let diff_body: AnyElement = if self.changes.diff_loading && self.changes.diff.is_none() {
                     vstack(8.).flex_1().items_center().justify_center().child(Spinner::new()).into_any_element()
