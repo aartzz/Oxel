@@ -200,3 +200,10 @@ impl Many {
             )
     }
 }
+
+#[cfg(test)]
+impl Many {
+    pub(crate) fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask(Wish::Close("completed"), window, cx);
+    }
+}

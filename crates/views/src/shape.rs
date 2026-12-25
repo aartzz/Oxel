@@ -195,6 +195,15 @@ pub(crate) fn find(heads: &Heads, spot: &Spot, ids: impl Iterator<Item = u64>) -
     at.iter().copied().find(|&i| self::spot(heads, i, spot.0) == *spot).or(at.first().copied())
 }
 
+/// Where to scroll so that what someone reads stays, though rows came in above it. `None` at the very top,
+/// where new rows are welcome. The line above a group is part of its first row.
+pub(crate) fn stay(top: ListOffset, old: &Heads, new: &Heads, at: Option<usize>) -> Option<ListOffset> {
+    let item_ix = at.filter(|_| top.item_ix > 0)?;
+    let height = |heads: &Heads, at: usize| if heads.contains_key(&at) { px(HEAD) } else { px(0.) };
+    let offset = top.offset_in_item + height(new, item_ix) - height(old, top.item_ix);
+    Some(ListOffset { item_ix, offset_in_item: offset.max(px(0.)) })
+}
+
 /// The line above a group. While more pages may come, its number isn't the last word.
 pub(crate) fn head_line(head: &Head, more: bool, p: &Palette) -> Div {
     let count = if more { format!("{} so far", head.count) } else { head.count.to_string() };
@@ -271,6 +280,7 @@ pub(crate) fn foot(
     use ui::{Button, Disableable};
     let says = match (&state, all) {
         (Foot::Failed(why), _) => why.clone(),
+        (Foot::Full, _) => format!("GitHub only gives the first {}. The groups are made from those.", grouped(here)),
         (_, Some(all)) => format!("The groups are made from the first {} of {}.", grouped(here), grouped(all)),
         (_, None) => format!("The groups are made from the first {}.", grouped(here)),
     };
@@ -278,6 +288,7 @@ pub(crate) fn foot(
         Foot::Ready => "Load more",
         Foot::Loading => "Loading…",
         Foot::Failed(_) => "Try again",
+        Foot::Full => "",
     };
     hstack(12.)
         .h(px(FOOT))
@@ -286,19 +297,23 @@ pub(crate) fn foot(
         .border_t_1()
         .border_color(color(p.border_muted))
         .child(div().min_w_0().truncate().text_size(px(12.)).text_color(color(p.fg_muted)).child(says))
-        .child(
-            Button::new("load-more-groups")
-                .small()
-                .label(label)
-                .disabled(matches!(state, Foot::Loading))
-                .on_click(move |_, window, cx| more(window, cx)),
-        )
+        .when(!matches!(state, Foot::Full), |d| {
+            d.child(
+                Button::new("load-more-groups")
+                    .small()
+                    .label(label)
+                    .disabled(matches!(state, Foot::Loading))
+                    .on_click(move |_, window, cx| more(window, cx)),
+            )
+        })
 }
 
 pub(crate) enum Foot {
     Ready,
     Loading,
     Failed(String),
+    /// There is more, but GitHub's search ends here.
+    Full,
 }
 
 #[cfg(test)]
@@ -327,6 +342,15 @@ mod tests {
         assert_eq!(find(&heads, &spot(&heads, 2, 1), ids()), Some(2));
         assert_eq!(find(&heads, &(1, Some("gone".into())), ids()), Some(0));
         assert_eq!(find(&heads, &(7, Some("a".into())), ids()), None);
+    }
+
+    #[test]
+    fn what_is_read_stays_though_a_line_comes_or_goes() {
+        let heads = |at: &[usize]| -> Heads { at.iter().map(|&i| (i, Head { name: "a".into(), count: 1 })).collect() };
+        let top = |item_ix, y| ListOffset { item_ix, offset_in_item: px(y) };
+        let moved = stay(top(3, 50.), &heads(&[0, 3]), &heads(&[0]), Some(6)).unwrap();
+        assert_eq!((moved.item_ix, moved.offset_in_item), (6, px(50. - HEAD)));
+        assert!(stay(top(0, 5.), &heads(&[0]), &heads(&[0]), Some(4)).is_none());
     }
 
     #[test]

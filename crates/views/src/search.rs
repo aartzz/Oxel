@@ -241,6 +241,8 @@ impl SearchView {
             for page in 1..=this.pages {
                 this.ask_page(page, 0, cx);
             }
+            let ids = this.node_ids.clone();
+            this.load_details(&ids, Some(0), cx);
         })
         .detach();
         let hub = hub(cx).clone();
@@ -353,8 +355,10 @@ impl SearchView {
             let spot = shape::spot(&self.heads, at, self.items.get(at)?.id);
             shape::find(&heads, &spot, items.iter().map(|i| i.id))
         };
-        let (reading, selected) = (find(top.item_ix), self.selected.and_then(find));
-        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
+        let reading = shape::stay(top, &self.heads, &heads, find(top.item_ix));
+        // Of one that is gone, the keys go on from its place.
+        let last = items.len().checked_sub(1);
+        let selected = self.selected.and_then(|at| find(at).or(last.map(|last| at.min(last))));
         let rows = items
             .iter()
             .map(|item| Target {
@@ -372,8 +376,8 @@ impl SearchView {
         let same = self.items.iter().zip(&items).take_while(|(a, b)| a.id == b.id).count();
         self.scroll.splice(same..self.items.len(), items.len() - same);
         self.scroll.remeasure();
-        if let Some(item_ix) = reading.filter(|_| !at_top) {
-            self.scroll.scroll_to(ListOffset { item_ix, ..top });
+        if let Some(place) = reading {
+            self.scroll.scroll_to(place);
         }
         self.items = items;
         self.heads = heads;
@@ -414,15 +418,20 @@ impl SearchView {
         let regrouped = new.by != self.shape.by;
         new.save(&hub(cx).read(cx).store, self.account, None, kind_name(self.pulls));
         self.shape = new;
+        // A page that failed would keep the list from going on by itself.
+        self.pages = self.pages.min(self.loaded_pages.max(1));
+        let ids = self.node_ids.clone();
+        self.load_details(&ids, Some(FRESH), cx);
         self.reload(cx);
         if regrouped {
             self.scroll.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
         }
     }
 
-    /// Whether the groups may still grow.
+    /// Whether the groups aren't complete. GitHub's search ends after 1,000.
     fn grows(&self) -> bool {
-        self.loaded_pages < self.pages || self.has_more()
+        let capped = self.total_count.is_some_and(|all| all > MAX_RESULTS && all > self.here as u64);
+        self.loaded_pages < self.pages || self.has_more() || capped
     }
 
     /// The end of a list in groups, while GitHub has more.
@@ -435,6 +444,7 @@ impl SearchView {
         let state = match state.error.filter(|_| waits) {
             Some(why) => Foot::Failed(why.to_string()),
             None if waits => Foot::Loading,
+            None if !self.has_more() => Foot::Full,
             None => Foot::Ready,
         };
         let view = cx.weak_entity();
@@ -1105,6 +1115,25 @@ impl Render for SearchView {
             )
             .children(picker_overlay)
             .children(self.peek.view())
+    }
+}
+
+#[cfg(test)]
+impl SearchView {
+    pub(crate) fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
+    pub(crate) fn apply_shape(&mut self, new: Shape, cx: &mut Context<Self>) {
+        self.set_shape(new, cx);
+    }
+
+    pub(crate) fn heads(&self) -> &Heads {
+        &self.heads
+    }
+
+    pub(crate) fn keys(&self) -> &[String] {
+        &self.keys
     }
 }
 

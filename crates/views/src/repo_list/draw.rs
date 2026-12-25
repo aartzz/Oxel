@@ -975,7 +975,7 @@ impl RepoList {
             .w_full()
             .px(px(1.))
             .when(last, |d| d.pb(px(1.)))
-            .children(self.heads.get(&index).map(|head| shape::head_line(head, self.more, p)))
+            .children(self.heads.get(&index).map(|head| shape::head_line(head, self.grows(), p)))
             .child(row)
             .children(self.foot(cx).filter(|_| last))
             .into_any_element()

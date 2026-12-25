@@ -23,7 +23,11 @@ impl Choice {
     pub fn set_rows(&mut self, rows: Vec<Target>) {
         let shown: HashSet<_> = rows.iter().map(key).collect();
         self.chosen.retain(|k| shown.contains(k));
-        self.anchor = self.anchor.take().filter(|(_, k)| shown.contains(k));
+        // Of two rows with the same issue, the one nearer to where the click was.
+        self.anchor = self.anchor.take().and_then(|(was, k)| {
+            let places = rows.iter().enumerate().filter(|(_, r)| key(r) == k).map(|(at, _)| at);
+            places.min_by_key(|at| at.abs_diff(was)).map(|at| (at, k))
+        });
         self.rows = rows;
     }
 
@@ -60,14 +64,9 @@ impl Choice {
 
     pub fn toggle(&mut self, i: usize, shift: bool) {
         let Some(row) = self.rows.get(i) else { return };
-        if shift
-            && let Some((was, anchor)) = &self.anchor
-            && let Some(at) = Some(*was)
-                .filter(|&was| self.rows.get(was).is_some_and(|r| key(r) == *anchor))
-                .or_else(|| self.rows.iter().position(|r| key(r) == *anchor))
-        {
+        if shift && let Some((at, anchor)) = &self.anchor {
             let on = self.chosen.contains(anchor);
-            for row in &self.rows[at.min(i)..=at.max(i)] {
+            for row in &self.rows[i.min(*at)..=i.max(*at)] {
                 if on {
                     self.chosen.insert(key(row));
                 } else {
@@ -126,6 +125,10 @@ mod tests {
         assert!(c.has(0) && c.has(2));
         c.toggle(3, true);
         assert_eq!(c.targets(), rows(&[1, 3]), "the range starts where the click was");
+        c.set_rows(rows(&[1, 9, 2, 1, 3]));
+        c.toggle(4, true);
+        assert_eq!(c.targets(), rows(&[1, 3]), "and moves with its row");
+        c.set_rows(rows(&[1, 2, 1, 3]));
         c.all();
         assert_eq!((c.len(), c.full()), (3, true));
         c.all();

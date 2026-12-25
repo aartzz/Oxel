@@ -60,6 +60,8 @@ mod search;
 mod security;
 mod settings_page;
 mod shape;
+#[cfg(test)]
+mod shape_checks;
 mod sign_in;
 pub mod terminal;
 mod terms;

@@ -29,7 +29,16 @@ impl Ahead {
         cx: &mut Context<V>,
     ) {
         let top = list.logical_scroll_top();
-        let routes: Vec<Route> = (top.item_ix..).map_while(route).take(THREADS).collect();
+        // A thread can stand in two groups.
+        let mut routes: Vec<Route> = vec![];
+        for route in (top.item_ix..).map_while(route) {
+            if routes.len() == THREADS {
+                break;
+            }
+            if !routes.contains(&route) {
+                routes.push(route);
+            }
+        }
         let now = (top.offset_in_item, routes);
         if self.seen.as_ref() == Some(&now) {
             return;

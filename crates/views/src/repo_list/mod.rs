@@ -424,13 +424,15 @@ impl RepoList {
             let spot = shape::spot(&self.heads, at, self.items.get(at)?.number);
             shape::find(&heads, &spot, items.iter().map(|i| i.number))
         };
-        let (reading, selected) = (find(top.item_ix), self.selected.and_then(find));
-        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
+        let reading = shape::stay(top, &self.heads, &heads, find(top.item_ix));
+        // Of one that is gone, the keys go on from its place.
+        let last = items.len().checked_sub(1);
+        let selected = self.selected.and_then(|at| find(at).or(last.map(|last| at.min(last))));
         let same = self.items.iter().zip(&items).take_while(|(a, b)| a.number == b.number).count();
         self.list.splice(same..self.items.len(), items.len() - same);
         self.list.remeasure();
-        if let Some(item_ix) = reading.filter(|_| !at_top) {
-            self.list.scroll_to(ListOffset { item_ix, ..top });
+        if let Some(place) = reading {
+            self.list.scroll_to(place);
         }
         let rows = items
             .iter()
@@ -466,21 +468,29 @@ impl RepoList {
         let regrouped = new.by != self.shape.by;
         new.save(&hub(cx).read(cx).store, self.account, Some(&self.repo), kind_name(self.pulls, self.embedded));
         self.shape = new;
+        // A page that failed would keep the list from going on by itself.
+        self.pages = self.pages.min(self.loaded.max(1));
         self.load(None, cx);
         if regrouped {
             self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
         }
     }
 
+    /// Whether the groups aren't complete. GitHub's search ends after 1,000.
+    fn grows(&self) -> bool {
+        self.more || self.loaded < self.pages || self.total.is_some_and(|all| all > 1_000 && all > self.here as u64)
+    }
+
     /// The end of a list in groups, while GitHub has more.
     fn foot(&self, cx: &Context<Self>) -> Option<Div> {
-        if self.shape.by.is_none() || !(self.more || self.loaded < self.pages) {
+        if self.shape.by.is_none() || !self.grows() {
             return None;
         }
         let state = hub(cx).read(cx).engine.page_state(self.account, &self.last_key);
         let state = match state.error.filter(|_| self.loaded < self.pages) {
             Some(why) => Foot::Failed(why.to_string()),
             None if self.loaded < self.pages => Foot::Loading,
+            None if !self.more => Foot::Full,
             None => Foot::Ready,
         };
         let view = cx.weak_entity();
@@ -654,6 +664,50 @@ impl RepoList {
 
     pub(crate) fn input(&self) -> &Entity<InputState> {
         &self.input
+    }
+
+    pub(crate) fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
+    pub(crate) fn apply_shape(&mut self, new: Shape, cx: &mut Context<Self>) {
+        self.set_shape(new, cx);
+    }
+
+    pub(crate) fn heads(&self) -> &Heads {
+        &self.heads
+    }
+
+    pub(crate) fn item_numbers(&self) -> Vec<u64> {
+        self.items.iter().map(|i| i.number).collect()
+    }
+
+    pub(crate) fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    pub(crate) fn pages(&self) -> (usize, usize, bool) {
+        (self.pages, self.loaded, self.more)
+    }
+
+    pub(crate) fn has_key(&self, key: &str) -> bool {
+        self.keys.contains(key)
+    }
+
+    pub(crate) fn last_key(&self) -> &str {
+        &self.last_key
+    }
+
+    pub(crate) fn has_foot(&self, cx: &Context<Self>) -> bool {
+        self.foot(cx).is_some()
+    }
+
+    pub(crate) fn run_foot(&mut self, cx: &mut Context<Self>) {
+        let again = self.loaded < self.pages;
+        if !again {
+            self.pages += 1;
+        }
+        self.load(again.then_some(FRESH), cx);
     }
 }
 
