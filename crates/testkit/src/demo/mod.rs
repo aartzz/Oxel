@@ -342,6 +342,10 @@ fn handle_request(
             let list = st.notifications.get(&uid).cloned().unwrap_or_default();
             Some((200, Value::Array(list)))
         }
+        ("PUT", ["notifications"]) => Some(inbox::mark_all(&mut st, &user, None, &rec.body)),
+        ("PUT", ["repos", owner, name, "notifications"]) => {
+            Some(inbox::mark_all(&mut st, &user, Some(&format!("{owner}/{name}")), &rec.body))
+        }
         ("PATCH", ["notifications", "threads", tid]) => {
             let uid = user["id"].as_u64().unwrap_or(1);
             if let Some(list) = st.notifications.get_mut(&uid)

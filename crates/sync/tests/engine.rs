@@ -240,6 +240,38 @@ fn changes_show_at_once_and_a_refusal_undoes_them() {
 }
 
 #[test]
+fn everything_is_read_at_once_and_a_refusal_brings_back_what_was_unread() {
+    let world = World::signed_in();
+    let mut read = note(1, "2026-01-01T00:00:00Z");
+    read["unread"] = json!(false);
+    let (old, new) = (note(2, "2026-02-01T00:00:00Z"), note(3, "2026-03-01T00:00:00Z"));
+    world.github.set("/notifications", json!([new, old, read]));
+    world.github.on_write("PUT", "/notifications", 403, json!({ "message": "No." }));
+    world.github.on_write("PUT", "/repos/o/r/notifications", 202, json!({ "message": "Later." }));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("the inbox", || store.inbox(None).unwrap().len() == 3);
+    let unread =
+        || -> Vec<String> { store.inbox(None).unwrap().into_iter().filter(|t| t.unread).map(|t| t.id).collect() };
+    // 3 has news from after the list was shown.
+    let all = |repo: Option<&str>| Action::MarkAllRead {
+        repo: repo.map(Into::into),
+        up_to: "2026-02-15T00:00:00Z".into(),
+        threads: vec!["2".into(), "3".into()],
+    };
+    engine.act(1, all(None)).unwrap();
+    until("the refusal", || store.outbox(None).unwrap().first().is_some_and(|e| e.state == OutboxState::Failed));
+    assert_eq!(unread(), ["3", "2"], "1 was read before");
+
+    engine.act(1, all(Some("o/r"))).unwrap();
+    assert_eq!(unread(), ["3"], "visible before GitHub answers");
+    until("sent", || store.outbox(None).unwrap().len() == 1);
+    assert_eq!(unread(), ["3"]);
+    let sent = world.github.requests().into_iter().find(|r| r.path == "/repos/o/r/notifications").unwrap();
+    assert!(sent.body.contains("2026-02-15T00:00:00Z"));
+}
+
+#[test]
 fn read_only_mode_never_writes() {
     let world = World::signed_in();
     world.github.set("/notifications", json!([note(1, "2026-01-01T00:00:00Z")]));

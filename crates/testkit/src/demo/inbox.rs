@@ -46,6 +46,19 @@ pub(super) fn install(st: &mut DemoState) {
     list.sort_by(|a, b| text(b).cmp(text(a)));
 }
 
+/// Marks everything as read that had no news since the time in `body`.
+pub(super) fn mark_all(st: &mut DemoState, user: &Value, repo: Option<&str>, body: &str) -> (u16, Value) {
+    let body: Value = serde_json::from_str(body).unwrap_or_default();
+    let up_to = body["last_read_at"].as_str().unwrap_or("9");
+    let list = st.notifications.get_mut(&user["id"].as_u64().unwrap_or(1));
+    for n in list.into_iter().flatten() {
+        if text(n) <= up_to && repo.is_none_or(|r| n["repository"]["full_name"] == r) {
+            n["unread"] = json!(false);
+        }
+    }
+    (205, json!({}))
+}
+
 fn text(n: &Value) -> &str {
     n["updated_at"].as_str().unwrap_or_default()
 }

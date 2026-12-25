@@ -4,7 +4,7 @@ use std::{collections::HashSet, rc::Rc, time::Duration};
 
 use gpui_kit::{prelude::*, *};
 use settings::{GroupBy, Rule, Then};
-use store::{Change, ItemState, Thread};
+use store::{Change, ItemState, OutboxEntry, Thread};
 use sync::{Action, Health};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenu,
@@ -20,6 +20,8 @@ use crate::{
     rules::{self, Effect},
     seek::Sought,
 };
+
+mod read;
 
 gpui_kit::actions!(
     inbox,
@@ -269,6 +271,8 @@ pub struct InboxView {
     list: ListState,
     focus: FocusHandle,
     snoozed: Option<Snoozed>,
+    /// Changes that GitHub refused, and what they were.
+    refused: Vec<(OutboxEntry, String)>,
 }
 
 /// What was just snoozed, so that it can be taken back.
@@ -291,7 +295,7 @@ impl InboxView {
         .detach();
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
-            Change::Inbox(_) | Change::Items(_) | Change::Accounts => this.reload(cx),
+            Change::Inbox(_) | Change::Items(_) | Change::Accounts | Change::Outbox(_) => this.reload(cx),
             Change::Image(_) | Change::Status(_) => cx.notify(),
             _ => {}
         })
@@ -325,6 +329,7 @@ impl InboxView {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
             snoozed: None,
+            refused: vec![],
         };
         this.reload(cx);
         this
@@ -339,6 +344,9 @@ impl InboxView {
             thread,
         };
         self.entries = hub.store.inbox(hub.scope).unwrap_or_default().into_iter().map(entry).collect();
+        self.refused = read::refused(&hub.store, hub.scope, &self.entries);
+        // The next ones show when these are put away.
+        self.refused.truncate(3);
         self.arrange(cx);
     }
 
@@ -803,7 +811,9 @@ impl InboxView {
             } else {
                 format!("{total} notifications")
             };
-            return bar.child(div().text_color(color(p.fg_muted)).child(label));
+            return bar
+                .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_muted)).child(label))
+                .child(self.read_menu(cx));
         }
         let read = picked.clone();
         let save = picked.clone();
@@ -1036,7 +1046,8 @@ impl InboxView {
                 .border_b_1()
                 .border_color(color(p.border_default))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(name.clone())
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .children(self.read_group(index, name, cx))
                 .into_any_element(),
             None => Empty.into_any_element(),
         }
@@ -1150,6 +1161,7 @@ impl Render for InboxView {
                                     }),
                             ),
                     )
+                    .children(crate::refused::banners(&self.refused, cx).map(|b| b.flex_none()))
                     .child(
                         list_box(self.height(cx), p).child(self.toolbar(cx)).child(
                             div()

@@ -198,6 +198,32 @@ impl Store {
         self.edit_thread(account, "UPDATE thread SET unread = ?3 WHERE account = ?1 AND id = ?2", thread, unread)
     }
 
+    /// Marks threads as read that had no news after `up_to`.
+    pub fn set_read_up_to(&self, account: u64, threads: &[String], up_to: &str) -> Result<()> {
+        self.edit_threads(
+            "UPDATE thread SET unread = 0 WHERE account = ?1 AND unread AND updated_at <= ?3
+             AND id IN (SELECT value FROM json_each(?2))",
+            account,
+            params![account as i64, serde_json::to_string(threads)?, up_to],
+        )
+    }
+
+    pub fn set_all_unread(&self, account: u64, threads: &[String]) -> Result<()> {
+        self.edit_threads(
+            "UPDATE thread SET unread = 1 WHERE account = ?1 AND NOT unread
+             AND id IN (SELECT value FROM json_each(?2))",
+            account,
+            params![account as i64, serde_json::to_string(threads)?],
+        )
+    }
+
+    fn edit_threads(&self, sql: &str, account: u64, values: impl rusqlite::Params) -> Result<()> {
+        if self.writer().prepare_cached(sql)?.execute(values)? > 0 {
+            self.announce(Change::Inbox(account));
+        }
+        Ok(())
+    }
+
     pub fn set_saved(&self, account: u64, thread: &str, saved: bool) -> Result<()> {
         self.edit_thread(
             account,
