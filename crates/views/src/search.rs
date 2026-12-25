@@ -824,6 +824,9 @@ impl SearchView {
             .map(|u| avatar(self.account, &u.avatar_url, 20., cx))
             .collect();
         let comments = issue.comments;
+        // As wide in every row, so that the columns stand below each other.
+        let widest = self.items.iter().map(|i| i.assignees.len().min(3)).max().unwrap_or(0);
+        let widest = if has(Column::Assignees) { widest } else { 0 };
         let aria = if repo.is_empty() {
             format!("{} {}", issue.title, subtitle)
         } else {
@@ -926,16 +929,16 @@ impl SearchView {
                         d.child(shape::lines(details.and_then(|d| d.additions.zip(d.deletions)), p))
                     })
                     .when(has(Column::Changed), |d| d.child(shape::changed(&issue.updated_at, now, p)))
-                    .when(has(Column::Comments) && comments > 0, |d| {
-                        d.child(
-                            hstack(4.)
-                                .text_size(px(12.))
-                                .text_color(color(p.fg_muted))
-                                .child(octicon(Octicon::Comment, p.fg_muted))
-                                .child(comments.to_string()),
-                        )
+                    .when(has(Column::Comments), |d| {
+                        let cell = hstack(4.).w(px(40.)).flex_none().text_size(px(12.)).text_color(color(p.fg_muted));
+                        d.child(cell.when(comments > 0, |d| {
+                            d.child(octicon(Octicon::Comment, p.fg_muted)).child(comments.to_string())
+                        }))
                     })
-                    .when(!assignees.is_empty(), |d| d.child(hstack(4.).children(assignees))),
+                    .when(widest > 0, |d| {
+                        let cell = hstack(4.).w(px(widest as f32 * 24. - 4.)).flex_none().justify_end();
+                        d.child(cell.children(assignees))
+                    }),
             );
         div().w_full().children(head).child(row).children(self.foot(cx).filter(|_| last)).into_any_element()
     }

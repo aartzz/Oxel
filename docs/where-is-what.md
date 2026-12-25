@@ -222,6 +222,7 @@ Shared by all pages:
 |---|---|
 | `review_queue.rs` | Next review, shared Home search and review rounds per account. Strip in `thread/top.rs` |
 | `hub.rs` | Store, engine, settings and clones for every page. Opening pages, avatars |
+| `shape.rs` | Groups and columns of a list: the menu, `arrange` (rows into groups), the lines above groups, the foot with "Load more". Kept per list as `lists.shape:<account>:<repo or *>:<kind>`. Tests in a window: `shape_checks.rs` |
 | `ahead.rs` | Fetches the first ten threads of a list that was still for a second |
 | `thread/peek.rs` | The space bar's look at a thread beside a list, `Peeking` in the three lists. Tests of both: `peek_checks.rs` |
 | `page.rs`, `route.rs`, `nav.rs` | What a page offers, places and addresses, the row of tabs |
