@@ -100,6 +100,37 @@ fn pointer(border: u32, background: u32, p: &Palette) -> impl IntoElement {
     canvas(|_, _, _| (), draw).absolute().left(px(-8.)).top(px(11.)).w(px(9.)).h(px(16.))
 }
 
+/// The words of a line about something that happened.
+pub(super) fn pieces(account: u64, pieces: &[Piece], cx: &App) -> Vec<AnyElement> {
+    let p = cx.palette();
+    pieces
+        .iter()
+        .enumerate()
+        .map(|(i, piece)| match piece {
+            Piece::Text(text) => div().text_color(color(p.fg_muted)).child(text.clone()).into_any_element(),
+            Piece::Strong(text) => strong(text.clone()).flex_shrink(1.).min_w_0().into_any_element(),
+            Piece::Struck(text) => {
+                div().line_through().text_color(color(p.fg_muted)).child(text.clone()).into_any_element()
+            }
+            Piece::Label(label) => label_chip(label, p).into_any_element(),
+            Piece::Link { text, url } => {
+                let url = url.clone();
+                div()
+                    .id(("link", i))
+                    .role(Role::Link)
+                    .min_w_0()
+                    .cursor_pointer()
+                    .text_color(color(p.fg_default))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|s| s.text_color(color(p.fg_link)))
+                    .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                    .child(text.clone())
+                    .into_any_element()
+            }
+        })
+        .collect()
+}
+
 impl ThreadPage {
     pub(super) fn post(&self, at: At) -> &Post {
         match at {
@@ -616,37 +647,6 @@ impl ThreadPage {
             )
     }
 
-    fn pieces(&self, pieces: &[Piece], cx: &App) -> Vec<AnyElement> {
-        let p = cx.palette();
-        let account = self.subject.account;
-        pieces
-            .iter()
-            .enumerate()
-            .map(|(i, piece)| match piece {
-                Piece::Text(text) => div().text_color(color(p.fg_muted)).child(text.clone()).into_any_element(),
-                Piece::Strong(text) => strong(text.clone()).flex_shrink(1.).min_w_0().into_any_element(),
-                Piece::Struck(text) => {
-                    div().line_through().text_color(color(p.fg_muted)).child(text.clone()).into_any_element()
-                }
-                Piece::Label(label) => label_chip(label, p).into_any_element(),
-                Piece::Link { text, url } => {
-                    let url = url.clone();
-                    div()
-                        .id(("link", i))
-                        .role(Role::Link)
-                        .min_w_0()
-                        .cursor_pointer()
-                        .text_color(color(p.fg_default))
-                        .font_weight(FontWeight::MEDIUM)
-                        .hover(|s| s.text_color(color(p.fg_link)))
-                        .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
-                        .child(text.clone())
-                        .into_any_element()
-                }
-            })
-            .collect()
-    }
-
     fn note(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Entry::Note(Note { icon, tone, user, text, when, verdict, .. }) = &self.model.entries[index] else {
             return div().into_any_element();
@@ -671,7 +671,7 @@ impl ThreadPage {
                     .min_h(px(32.))
                     .flex_wrap()
                     .children(user.as_ref().map(|user| person(self.subject.account, user, cx)))
-                    .children(self.pieces(text, cx))
+                    .children(pieces(self.subject.account, text, cx))
                     .child(div().text_color(color(p.fg_muted)).child(time::ago(when, time::now()))),
             )
             .children(verdict.filter(|_| self.can_dismiss()).map(|review| self.verdict_menu(review, cx)))

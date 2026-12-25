@@ -222,6 +222,8 @@ Shared by all pages:
 |---|---|
 | `review_queue.rs` | Next review, shared Home search and review rounds per account. Strip in `thread/top.rs` |
 | `hub.rs` | Store, engine, settings and clones for every page. Opening pages, avatars |
+| `ahead.rs` | Fetches the first ten threads of a list that was still for a second |
+| `thread/peek.rs` | The space bar's look at a thread beside a list, `Peeking` in the three lists. Tests of both: `peek_checks.rs` |
 | `page.rs`, `route.rs`, `nav.rs` | What a page offers, places and addresses, the row of tabs |
 | `bits.rs` | `hstack`, `page_column`, `list_box`, `heading`, `label_chip`, `leads_to`, `icon_button` and more |
 | `pace.rs` | When a page looks for news |

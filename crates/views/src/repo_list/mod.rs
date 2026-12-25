@@ -20,12 +20,14 @@ use ui::{ActiveLook, InputEvent, InputState, Octicon};
 
 use crate::{
     Page, Route, SettingsChanged,
+    ahead::Ahead,
     export::Export,
     hub,
     many::{Finished, Many, plan::Target},
     picker::Picker,
     route::{OPEN, PullTab, single_repo},
     terms,
+    thread::peek::Peeking,
 };
 use filters::Filter;
 
@@ -92,6 +94,8 @@ pub struct RepoList {
     first_key: String,
     many: Entity<Many>,
     selected: Option<usize>,
+    peek: Peeking,
+    ahead: Ahead,
     /// One line per row. `None` follows the app's density.
     compact: Option<bool>,
     sidebar: bool,
@@ -218,6 +222,8 @@ impl RepoList {
             keys: HashSet::new(),
             first_key: String::new(),
             selected: None,
+            peek: Default::default(),
+            ahead: Default::default(),
             compact: store.setting(DENSITY).ok().flatten(),
             sidebar: store.setting(SIDEBAR).ok().flatten().unwrap_or(true),
             list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -425,8 +431,15 @@ impl RepoList {
         if let Some(route) = self.route_of(next, PullTab::Conversation) {
             let account = self.account;
             hub(cx).clone().update(cx, |hub, cx| hub.preload(account, &route, cx));
+            self.peek.follow(account, Some(route), cx);
         }
         cx.notify();
+    }
+
+    fn look_ahead(&mut self, cx: &mut Context<Self>) {
+        let mut ahead = std::mem::take(&mut self.ahead);
+        ahead.look(self.account, &self.list, |at| self.route_of(at, PullTab::Conversation), cx);
+        self.ahead = ahead;
     }
 
     fn is_pull(&self, number: u64) -> bool {
@@ -539,6 +552,25 @@ fn views(pulls: bool) -> Vec<View> {
         views.push(View { icon: Octicon::Clock, name: "Recent activity", query });
     }
     views
+}
+
+#[cfg(test)]
+impl RepoList {
+    pub(crate) fn peek(&self) -> Option<Entity<crate::thread::peek::Peek>> {
+        self.peek.view()
+    }
+
+    pub(crate) fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    pub(crate) fn many(&self) -> &Entity<Many> {
+        &self.many
+    }
+
+    pub(crate) fn input(&self) -> &Entity<InputState> {
+        &self.input
+    }
 }
 
 #[cfg(test)]

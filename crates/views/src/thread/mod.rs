@@ -15,6 +15,7 @@ mod live;
 mod long_checks;
 mod merge;
 mod model;
+pub(crate) mod peek;
 mod pending;
 mod projects;
 pub(crate) mod side;

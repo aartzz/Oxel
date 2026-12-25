@@ -19,6 +19,7 @@ use crate::{
     route::{Mark, SecurityTab},
     rules::{self, Effect, REASONS, reason},
     seek::Sought,
+    thread::peek::{ClosePeek, PeekDown, PeekUp, Peeking, TogglePeek},
 };
 
 mod focus;
@@ -287,6 +288,7 @@ pub struct InboxView {
     repo: Option<String>,
     search: Entity<InputState>,
     selected: Option<Id>,
+    peek: Peeking,
     checked: HashSet<Id>,
     list: ListState,
     focus: FocusHandle,
@@ -363,6 +365,7 @@ impl InboxView {
             repo: None,
             search,
             selected: None,
+            peek: Default::default(),
             checked: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
@@ -487,6 +490,12 @@ impl InboxView {
         self.shown().position(|(_, t)| t.account == id.0 && t.id == id.1)
     }
 
+    /// The account and the page of the selected thread. No page for what only the browser shows.
+    fn selected_place(&self) -> Option<(u64, Option<Route>)> {
+        let (_, thread) = self.shown().nth(self.selected_position()?)?;
+        Some((thread.account, target(thread).ok()))
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let shown: Vec<(usize, Id)> = self.shown().map(|(row, t)| (row, (t.account, t.id.clone()))).collect();
         if shown.is_empty() {
@@ -501,6 +510,9 @@ impl InboxView {
             hub(cx).clone().update(cx, |hub, cx| hub.preload(id.0, &route, cx));
         }
         self.selected = Some(id);
+        if let Some((account, route)) = self.selected_place() {
+            self.peek.follow(account, route, cx);
+        }
         // Keep the heading above the first thread in view.
         self.list.scroll_to_reveal_item(if next == 0 { 0 } else { row });
         cx.notify();
@@ -1217,6 +1229,7 @@ impl Render for InboxView {
         let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
         let group = hub(cx).read(cx).settings.inbox.group_by;
         div()
+            .relative()
             .size_full()
             .flex()
             .key_context("Inbox")
@@ -1284,6 +1297,31 @@ impl Render for InboxView {
                                 .aria_label("Notifications")
                                 .key_context("InboxList")
                                 .track_focus(&self.focus)
+                                .on_action(cx.listener(|this, _: &TogglePeek, window, cx| {
+                                    if !this.focus.is_focused(window) {
+                                        return cx.propagate();
+                                    }
+                                    if this.selected_position().is_none() && !this.peek.is_open() {
+                                        this.step(1, cx);
+                                    }
+                                    let at = this.selected_place();
+                                    this.peek.toggle(at, cx);
+                                    cx.notify();
+                                }))
+                                .on_action(cx.listener(|this, _: &ClosePeek, _, cx| match this.peek.close() {
+                                    true => cx.notify(),
+                                    false => cx.propagate(),
+                                }))
+                                .on_action(cx.listener(|this, _: &PeekDown, _, cx| {
+                                    if !this.peek.scroll(true, cx) {
+                                        cx.propagate();
+                                    }
+                                }))
+                                .on_action(cx.listener(|this, _: &PeekUp, _, cx| {
+                                    if !this.peek.scroll(false, cx) {
+                                        cx.propagate();
+                                    }
+                                }))
                                 .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
                                 .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
                                 .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
@@ -1347,6 +1385,14 @@ impl Render for InboxView {
                     )
                     .children(self.undo_note(cx)),
             )
+            .children(self.peek.view())
+    }
+}
+
+#[cfg(test)]
+impl InboxView {
+    pub(crate) fn peek(&self) -> Option<Entity<crate::thread::peek::Peek>> {
+        self.peek.view()
     }
 }
 

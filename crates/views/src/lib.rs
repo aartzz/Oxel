@@ -2,6 +2,7 @@
 
 mod actions;
 mod agents;
+mod ahead;
 mod aim;
 mod autolink;
 mod bits;
@@ -39,6 +40,8 @@ pub mod pace;
 mod packages;
 mod page;
 mod patch;
+#[cfg(test)]
+mod peek_checks;
 mod picker;
 mod profile;
 mod project;
@@ -121,6 +124,7 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     thread::bind_keys(cx);
     search::bind_keys(cx);
     many::bind_keys(cx);
+    thread::peek::bind_keys(cx);
     code::bind_keys(cx);
     actions::bind_keys(cx);
     agents::bind_keys(cx);
