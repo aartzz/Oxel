@@ -173,7 +173,7 @@ change must not happen hours later when the Mac is online again:
 | Table | Holds |
 |---|---|
 | `account` | Signed-in accounts |
-| `thread`, `thread_mark` | Notifications, and what the user did with them here: saved, snoozed, done |
+| `thread`, `thread_mark` | Notifications, and what the user did with them here: saved, snoozed, done, muted |
 | `item` | Issues and pull requests Oxel came across: for the inbox, Cmd-K and completions |
 | `page` | Every saved answer: `account`, `key`, `body`, `etag`, `next`, times |
 | `outbox` | Changes on their way: the `Action` as JSON, its state, the error |

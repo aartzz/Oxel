@@ -851,6 +851,8 @@ impl Workspace {
         for tab in &mut self.tabs {
             if let Some(route) = tab.page.as_ref().and_then(|p| p.route(cx)).filter(|r| *r != tab.place.route) {
                 let old = std::mem::replace(&mut tab.place.route, route);
+                let before = Place { account: tab.place.account, route: old.clone() };
+                hub(cx).clone().update(cx, |hub, _| hub.focus_moved(&before, &tab.place));
                 // A branch name with slashes is worked out later, at the same address. The sections of
                 // the settings have no addresses of their own.
                 if old.url() != tab.place.route.url() || matches!(old, Route::Settings(_)) {

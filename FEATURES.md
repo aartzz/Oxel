@@ -6,7 +6,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 
 | Area | What works |
 |---|---|
-| **Inbox** | Notifications of all accounts in one list, invitations to accept or decline, rules, search, saved filters, snoozing, mark as read (also a group, a repository or everything) or done, unsubscribe, Mac alerts. Every kind of notification opens here, conversations at their newest comment |
+| **Inbox** | Notifications of all accounts in one list, invitations to accept or decline, rules with a form or by hand, groups by day, repository, reason or your own, Focus (one thread after the other), muting for good, why you get a notification, search, saved filters, snoozing, mark as read (also a group, a repository or everything) or done, unsubscribe, Mac alerts. Every kind of notification opens here, conversations at their newest comment |
 | **Pull requests** | Lists with GitHub's search (brackets, `AND` and `OR` too) and filter menus, saved searches with icon, color, count and Mac alerts, saving a list as CSV or Markdown, changing several at once, creating, drafts, conversation, commits, checks, reviews that can be started here and finished on github.com or the other way round, dismissing a review, changing a sent one, several suggestions in one commit, reviewers with suggested ones and code owners, changing the base, updating the branch, live updates through the `gh` command (off until you switch them on in the settings), a queue of those waiting for your review |
 | **Changed files** | Side by side or unified, of all commits, some, or those since your review. Filters by name, type and owner, code owners, viewed marks, hiding whitespace, more lines around changes, moved lines. Comments on lines and whole files, suggestions, marks of checks on lines. Pictures, Markdown, notebooks and tables compared as they look, package changes of lock files with known vulnerabilities. New pushes wait until you want to see them |
 | **Merging** | Merge, squash, rebase, auto-merge, merge queue, deleting and restoring the branch |
@@ -40,7 +40,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 
 | Area | What's coming |
 |---|---|
-| **Inbox** | Rules with a form, groups, buttons on Mac alerts, the repositories you watch |
+| **Inbox** | Buttons on Mac alerts, the repositories you watch |
 | **Writing** | More kinds of Mermaid diagrams, side-by-side preview, spelling |
 | **Pull requests** | Very large pull requests, stacks, a page for the merge queue, every reason why it can't be merged in one list |
 | **Lists** | Grouping, columns |

@@ -35,6 +35,9 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | What opens for an address or a link | `Route::from_url` in `crates/views/src/route.rs` |
 | Going to the comment that a link points to | `Mark` in `crates/views/src/route.rs`, `crates/views/src/aim.rs`, `thread/aim.rs`, `Page::point` |
 | What "Mark all as read" sends, and the inbox's refusals | `crates/views/src/inbox/read.rs`, `Action::MarkAllRead` |
+| Muting, and "Why am I getting this?" | `crates/views/src/inbox/why.rs`, `Store::set_muted`. Nothing is sent to GitHub |
+| Focus: the bar, its keys and which thread is next | `crates/views/src/inbox/focus.rs`. The bar is drawn by `Workspace::render` |
+| What a rule does to a thread, and its group | `crates/views/src/rules.rs`. Writing rules to the file: `replace_rule` and its neighbors in `crates/settings/src/file.rs` |
 | Invitations: the cards, and sending an answer once | `crates/views/src/inbox/invitations.rs`, `crates/sync/src/invitations.rs` |
 | Where a notification leads | `target` in `crates/views/src/inbox.rs`, and `seek.rs` where GitHub gives no address |
 | Which page a route shows | `Workspace::build` in `crates/app/src/workspace.rs` |
