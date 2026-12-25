@@ -241,6 +241,14 @@ impl Inner {
         let budgets = client.budgets();
         let key = job.want.key();
         match &job.want {
+            // Searches have a small budget of their own.
+            Want::One(path)
+                if job.priority == Priority::Background
+                    && path.starts_with("/search/")
+                    && !budgets.search.allows_background() =>
+            {
+                Ok(())
+            }
             Want::Rest(_) | Want::One(_) | Want::Accept { .. } | Want::Tail { .. } | Want::Markdown { .. }
                 if job.priority == Priority::Background && !budgets.rest.allows_background() =>
             {

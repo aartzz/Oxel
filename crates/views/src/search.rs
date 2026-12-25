@@ -13,13 +13,13 @@ use ui::{
 
 use crate::{
     Page, Route, SettingsChanged, avatar,
-    bits::{grouped, heading, hstack, label_chip, page_column, row_height, vstack},
+    bits::{counter, grouped, heading, hstack, label_chip, page_column, row_height, vstack},
     export::Export,
     hub,
     many::{Finished, Many, plan::Target},
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     route::single_repo,
-    terms,
+    saved, saved_news, terms,
 };
 
 gpui_kit::actions!(search, [Next, Previous, Open, OpenBackground, FocusSearch, FocusList, Refresh]);
@@ -174,7 +174,7 @@ pub struct SearchView {
     pulls: bool,
     input: Entity<InputState>,
     /// Asks for the name of a search that is about to be saved.
-    naming: Option<Entity<InputState>>,
+    naming: Option<Entity<saved::Naming>>,
     items: Vec<Issue>,
     total_count: Option<u64>,
     /// Number of pages (1..=pages) currently requested for this query and sort.
@@ -235,6 +235,7 @@ impl SearchView {
         })
         .detach();
 
+        saved_news::follow(cx);
         let mut this = Self {
             account,
             query,
@@ -355,20 +356,19 @@ impl SearchView {
 
     /// Asks for a name, then keeps the search as a tab.
     fn name_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.query.trim().to_string();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name this search"));
-        cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                let typed = input.read(cx).value().trim().to_string();
-                let name = if typed.is_empty() { query.clone() } else { typed };
-                hub(cx).clone().update(cx, |hub, cx| hub.change_settings(|file| file.save_search(&name, &query), cx));
-                this.stop_naming(window, cx);
-            }
-        })
-        .detach();
-        input.update(cx, |input, cx| input.focus(window, cx));
-        self.naming = Some(input);
+        // With its kind, so that it means the same from any list.
+        let kind = if self.pulls { "is:pr" } else { "is:issue" };
+        let query = format!("{kind} {}", terms::split_kind(&self.query).0);
+        self.naming = Some(saved::Naming::save(query, Self::stop_naming, window, cx));
         cx.notify();
+    }
+
+    /// A saved search as this list writes it. One for the other list keeps its kind.
+    fn as_here(&self, saved: &str) -> String {
+        match (Route::list(saved, self.pulls), self.pulls) {
+            (Route::Pulls(text), true) | (Route::Issues(text), false) => text,
+            _ => saved.into(),
+        }
     }
 
     fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -460,13 +460,15 @@ impl SearchView {
         let own = hub(cx).read(cx).settings.searches.clone();
         let mut searches: Vec<(SharedString, String)> =
             presets_for(self.pulls).iter().map(|p| (p.label.into(), p.query.into())).collect();
-        searches.extend(own.into_iter().map(|(name, search)| (name.into(), search.query)));
+        let count = searches.len();
+        searches.extend(own.iter().map(|(name, search)| (name.clone().into(), self.as_here(&search.query))));
         let tabs: Vec<_> = searches
             .into_iter()
             .enumerate()
             .map(|(i, (label, query))| {
                 let on = query == self.query.trim();
-                div()
+                let tab = div()
+                    .gap(px(6.))
                     .id(("preset", i))
                     .role(Role::Tab)
                     .aria_label(label.clone())
@@ -493,8 +495,21 @@ impl SearchView {
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_query(query.clone(), true, window, cx);
-                    }))
-                    .child(label)
+                    }));
+                if i < count {
+                    return tab.child(label).into_any_element();
+                }
+                let j = i - count;
+                let (icon, tint) = saved::look(&own[j].1, p);
+                let tab = tab
+                    .child(octicon(icon, if on { p.fg_on_emphasis } else { tint }))
+                    .max_w_full()
+                    .child(div().min_w_0().truncate().child(label))
+                    .children(saved_news::count(self.account, &own[j].1.query, self.pulls, cx).map(|n| {
+                        // The usual counter is grey, which the chosen tab's color swallows.
+                        if on { div().child(grouped(n)) } else { counter(grouped(n), p) }
+                    }));
+                saved::controls(tab, &own, j, on, true)
             })
             .collect();
         let new = Button::new("search-new-item")
@@ -504,6 +519,7 @@ impl SearchView {
         hstack(8.)
             .flex_none()
             .child(heading(if self.pulls { "Pull requests" } else { "Issues" }).mr(px(8.)))
+            .flex_wrap()
             .children(tabs)
             .children(self.keep_search(cx))
             .child(div().flex_1())
@@ -512,17 +528,8 @@ impl SearchView {
 
     /// Keeps the search as a tab, or takes it away again.
     fn keep_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(input) = &self.naming {
-            let save = Button::new("save-named").primary().label("Save");
-            let save = save.on_click(cx.listener(|this, _, _, cx| {
-                if let Some(input) = &this.naming {
-                    input.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: false }));
-                }
-            }));
-            let cancel = Button::new("cancel-name").ghost().label("Cancel");
-            let cancel = cancel.on_click(cx.listener(|this, _, window, cx| this.stop_naming(window, cx)));
-            let field = Input::new(input).aria_label("Name of this search");
-            return Some(hstack(6.).child(div().w(px(200.)).child(field)).child(save).child(cancel).into_any_element());
+        if let Some(form) = &self.naming {
+            return Some(form.clone().into_any_element());
         }
         let query = self.query.trim().to_string();
         if query.is_empty() || presets_for(self.pulls).iter().any(|p| p.query == query) {
@@ -533,15 +540,14 @@ impl SearchView {
             .settings
             .searches
             .iter()
-            .find(|(_, search)| search.query == query)
+            .find(|(_, search)| self.as_here(&search.query) == query)
             .map(|(name, _)| name.clone());
         let button = Button::new("keep-search").ghost();
         let button = match saved {
-            Some(name) => button.icon(Octicon::BookmarkSlash).label("Remove search").on_click(move |_, _, cx| {
-                hub(cx).clone().update(cx, |hub, cx| {
-                    hub.change_settings(|file| file.remove_search(&name), cx);
-                });
-            }),
+            Some(name) => button
+                .icon(Octicon::BookmarkSlash)
+                .label("Remove search")
+                .on_click(move |_, window, cx| saved::delete(name.clone(), window, cx)),
             None => button.icon(Octicon::Bookmark).label("Save search").on_click(cx.listener(|this, _, window, cx| {
                 this.name_search(window, cx);
             })),
@@ -926,6 +932,30 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[gpui_kit::test]
+    fn typing_resets_replace(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let before = "# keep this\n[searches]\na = 'old'\n";
+        std::fs::write(&file, before).unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        cx.update(bind_keys);
+        let page = cx.add_window(|window, cx| SearchView::new(1, "three".into(), false, window, cx));
+        page.update(cx, |page, window, cx| page.name_search(window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(page.into(), "a enter");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        cx.simulate_keystrokes(page.into(), "escape");
+        page.update(cx, |page, _, _| assert!(page.naming.is_none())).unwrap();
+        page.update(cx, |page, window, cx| page.name_search(window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(page.into(), "a enter");
+        cx.simulate_keystrokes(page.into(), "b backspace enter");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        cx.simulate_keystrokes(page.into(), "enter");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), before.replace("'old'", "\"is:issue three\""));
+    }
 
     #[test]
     fn swaps_or_adds_state_token() {

@@ -217,6 +217,18 @@ impl Hub {
         self.change_settings(|file| file.edit(key, value), cx);
     }
 
+    pub(crate) fn try_change_settings(
+        &mut self,
+        change: impl FnOnce(&SettingsFile) -> Result<(), SettingsError>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SettingsError> {
+        change(&self.settings_file)?;
+        self.reload_settings();
+        cx.emit(SettingsChanged);
+        cx.notify();
+        Ok(())
+    }
+
     pub fn change_settings(
         &mut self,
         change: impl FnOnce(&SettingsFile) -> Result<(), SettingsError>,

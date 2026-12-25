@@ -221,6 +221,8 @@ Shared by all pages:
 | `many/` | `mod.rs` connects both lists, `choice.rs` keeps the selection, `header.rs` draws actions and pickers, `plan.rs` decides what to send, `question.rs` asks for confirmation, `progress.rs` shows results, `checks.rs` tests the window |
 | `picker.rs` | The popover with a filter, for labels, people, branches |
 | `editor.rs`, `editor/` | The Markdown field with its toolbar, completions, files, preview and slash commands |
+| `saved.rs` | Saved searches: look, menu, naming, deleting |
+| `saved_news.rs` | How many results each saved search has, asked in the background, and the Mac alert for new ones |
 | `terms.rs`, `query.rs` | GitHub's search text with brackets, `AND` and `OR`, and the inbox's. Whoever adds terms to a search uses `terms::guarded` or `terms::set` |
 | `export.rs` | The button beside a list that saves its results, up to GitHub's 1,000, as CSV or Markdown |
 | `branch_rules.rs` | "Why can't I push?" |
@@ -349,6 +351,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 
 | Key | What | Owner |
 |---|---|---|
+| `search_counts`, `search_look:<account>:<text>` | Results of each saved search, and which ones an alert has seen | `views/src/saved_news.rs` |
 | `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |
