@@ -11,9 +11,10 @@ pub fn install(dir: &std::path::Path, cx: &mut TestAppContext) {
     start(store, dir, cx);
 }
 
-/// The same with a store that a test filled.
+/// The same with a store that a test filled. Changes stay in the outbox as they are queued: an attempt that can't
+/// reach GitHub sets the entry back to waiting, at a moment that a test can't know.
 pub fn start(store: Arc<store::Store>, dir: &std::path::Path, cx: &mut TestAppContext) {
-    start_at("http://127.0.0.1:1".into(), store, dir, cx);
+    start_at(None, store, dir, cx);
 }
 
 /// Signed in to the demo GitHub as `mona-dev`, for tests of what a page sends.
@@ -23,7 +24,7 @@ pub fn demo(dir: &std::path::Path, cx: &mut TestAppContext) -> testkit::FakeGitH
     let store = Arc::new(store::Store::open(&dir.join("oxel.db")).unwrap());
     let mona = github::models::User { id: 1, login: "mona-dev".into(), ..Default::default() };
     store.save_account(&mona).unwrap();
-    start_at(github.url(), store, dir, cx);
+    start_at(Some(github.url()), store, dir, cx);
     github
 }
 
@@ -39,11 +40,13 @@ pub fn until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut Test
     panic!("waited too long for {what}");
 }
 
-fn start_at(address: String, store: Arc<store::Store>, dir: &std::path::Path, cx: &mut TestAppContext) {
+fn start_at(github: Option<String>, store: Arc<store::Store>, dir: &std::path::Path, cx: &mut TestAppContext) {
     // The engine wakes the page from its own threads: when it polls the inbox, or a fetch fails. Without this
     // a test fails now and then with "Detected activity on thread".
     cx.executor().allow_parking();
     let mut config = sync::Config::new(dir.into());
+    config.hold_changes = github.is_none();
+    let address = github.unwrap_or("http://127.0.0.1:1".into());
     (config.web, config.api) = (address.clone(), address);
     config.gh = Some("/nowhere/gh".into());
     let vault = Arc::new(github::vault::MemoryVault::default());
