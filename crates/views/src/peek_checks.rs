@@ -360,7 +360,7 @@ fn inbox_peek_leaves_unread_and_release_has_no_number(cx: &mut TestAppContext) {
     store.save_inbox_page(ACCOUNT, &InboxPage { threads: &threads, after: None, is_last: true }).unwrap();
     start_with_fake(dir.path(), None, store.clone(), cx);
 
-    let (inbox, vcx) = cx.add_window_view(|window, cx| InboxView::new(window, cx));
+    let (inbox, vcx) = cx.add_window_view(InboxView::new);
     vcx.update(|window, cx| {
         inbox.read(cx).focus_handle(cx).focus(window, cx);
         window.draw(cx).clear(cx);

@@ -236,12 +236,11 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     let _ = content.set((Mutex::new(state), Mutex::new(activity::build_activity())));
 }
 
+/// Status, headers and body.
+type Paged = (u16, Vec<(String, String)>, Value);
+
 /// Pages an issue timeline with `per_page`, `page`, and a `Link` header when more pages remain.
-fn handle_timeline(
-    state: &Mutex<DemoState>,
-    base_url: &str,
-    rec: &Recorded,
-) -> Option<(u16, Vec<(String, String)>, Value)> {
+fn handle_timeline(state: &Mutex<DemoState>, base_url: &str, rec: &Recorded) -> Option<Paged> {
     if rec.method != "GET" {
         return None;
     }

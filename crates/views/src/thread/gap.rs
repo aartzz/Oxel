@@ -165,7 +165,7 @@ impl ThreadPage {
         let run = self.hidden.run(&self.entry_keys, start);
         // A handful left over would only be one more click.
         let more = if run < STEP + STEP / 2 { run } else { STEP };
-        for key in self.entry_keys[start..start + more].to_vec() {
+        for &key in &self.entry_keys[start..start + more] {
             self.hidden.open(key);
         }
         self.arrange(cx);
