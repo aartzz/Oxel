@@ -92,6 +92,7 @@ impl ThreadPage {
                 .description("It disappears from GitHub for everyone. This can't be undone.")
                 .show_cancel(true)
                 .ok_text("Delete")
+                .ok_variant(ui::ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.act(Edit::DeleteComment { on }, cx));
                     true

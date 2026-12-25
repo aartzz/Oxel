@@ -597,6 +597,24 @@ pub struct TimelineEvent {
     pub reactions: Option<Reactions>,
     pub comments: Option<Vec<ReviewComment>>,
     pub dismissed_review: Option<DismissedReview>,
+    /// Set on a hidden comment.
+    pub minimized: Option<MinimizedFor>,
+    /// Set on the comment that is pinned to its issue.
+    pub pin: Option<PinnedBy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MinimizedFor {
+    /// Such as `off-topic`.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinnedBy {
+    pub pinned_at: Option<String>,
+    pub pinned_by: Option<User>,
 }
 
 impl TimelineEvent {

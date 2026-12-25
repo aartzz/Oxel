@@ -96,7 +96,7 @@ fn boxes_are_ticked_one_after_the_other() {
 fn an_edit_by_someone_else_stays() {
     let world = World::new();
     let before = world.text();
-    world.act(Edit::ChangeComment { on: Remark::Description, body: format!("{before}\nMore") });
+    world.act(Edit::ChangeComment { on: Remark::Description, body: format!("{before}\nMore"), before: None });
     world.settle();
     world.act(tick(Remark::Description, 0, &before).0);
     world.settle();

@@ -788,7 +788,7 @@ fn decode_name(text: &str) -> String {
 }
 
 /// Percent-encodes one path segment, including `/`, `:`, spaces, and non-ASCII bytes.
-fn encode_name(text: &str) -> String {
+pub(crate) fn encode_name(text: &str) -> String {
     encode(text).replace('+', "%20")
 }
 

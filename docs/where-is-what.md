@@ -151,6 +151,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Inbox | `models.rs`, `graph.rs` | `inbox.rs`, `action.rs` | `inbox.rs`, `rules.rs`, `query.rs` | `mod.rs`, `data.rs` | `engine.rs` |
 | Issues and pull requests | `models.rs`, `graph.rs` | `wants.rs`, `action.rs` | `thread/` | `mod.rs`, `data.rs` | `writes.rs`, `remarks.rs`, `waiting.rs` |
 | Files changed, reviews | `changes.rs`, `graph.rs` | `wants.rs`, `reviews.rs`, `suggest.rs` | `thread/files.rs`, `thread/files/`, `thread/pending.rs` | `changes.rs`, `rich_changes.rs`, `reviews.rs` | `reviews.rs`, `finished_reviews.rs` |
+| The menu of a comment: hiding, pinning, versions, who reacted, blocking | `models.rs` | `comment_tools.rs`, `action.rs` | `thread/tools.rs` | `comment_tools.rs` | `remarks.rs` |
 | Relations of issues | `issue_fields.rs`, `issue_suggestions.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` | `thread/links.rs`, `thread/fate.rs`, `thread/branch.rs` | `issue_links.rs`, `issue_suggestions.rs`, `task_issue.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` |
 | Repository labels and milestones | `labels.rs`, `models.rs` | `labels.rs`, `editing.rs` | `labels.rs`, `labels/`, `milestones.rs`, `milestones/`, `picker.rs` | `labels.rs` | `labels.rs` |
 | Change several issues or pull requests | | `bulk.rs`, `action.rs` | `many/` | `many.rs`, `lists.rs` | `views/many/checks.rs` |

@@ -4,7 +4,7 @@ use github::{ApiError, Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::Remark;
+use crate::{Remark, comment_tools::may_replace};
 
 /// One box ticked in a text, its tick taken back, or its item moved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,24 +21,11 @@ pub struct Tick {
     pub after: String,
 }
 
-#[derive(Deserialize)]
-struct Text {
-    body: Option<String>,
-}
-
 impl Tick {
     /// Reads the text again first. If somebody changed it meanwhile, theirs stays.
     pub(crate) fn send(&self, client: &Client, at: &str) -> Result<(), ApiError> {
-        let same = |a: &str, b: &str| a.replace("\r\n", "\n").trim_end() == b.replace("\r\n", "\n").trim_end();
-        let now = client.get::<Text>(at)?.body.unwrap_or_default();
-        if same(&now, &self.after) {
+        if !may_replace(client, at, &self.before, &self.after)? {
             return Ok(());
-        }
-        if !same(&now, &self.before) {
-            return Err(ApiError::Status {
-                status: 409,
-                message: "somebody changed this text since you saw it, so it stays as it was".into(),
-            });
         }
         client.write(Method::PATCH, at, Some(&json!({ "body": self.after }))).map(drop)
     }

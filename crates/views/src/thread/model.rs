@@ -15,7 +15,8 @@ use github::{
     issue_suggestions::{Document, IssueSuggestionsAnswer, Suggestion as IssueSuggestion},
     lists::CheckState,
     models::{
-        CheckRuns, CombinedStatus, Issue, Label, Milestone, PullRequest, Reactions, ReviewComment, TimelineEvent, User,
+        CheckRuns, CombinedStatus, Issue, Label, Milestone, MinimizedFor, PullRequest, Reactions, ReviewComment,
+        TimelineEvent, User,
     },
 };
 use render::{
@@ -25,8 +26,14 @@ use render::{
 };
 use store::{ItemState, OutboxEntry, OutboxState, Store};
 use sync::{
-    Action, Edit, Remark, Suggestion, Verdict, actions::RunChange, agents, attachments::attachments, editing,
-    reviews::PendingChange, wants,
+    Action, Edit, Remark, Suggestion, Verdict,
+    actions::RunChange,
+    agents,
+    attachments::attachments,
+    comment_tools::{self, Minimized},
+    editing,
+    reviews::PendingChange,
+    wants,
 };
 use ui::Octicon;
 
@@ -90,6 +97,8 @@ pub struct Model {
     pub reviewed: Option<String>,
     /// Everything with reactions, by GraphQL id, and how many it has. Without waiting edits.
     pub reacted: Vec<(String, Reactions)>,
+    /// Comments that REST doesn't call hidden even if they are, by GraphQL id.
+    pub maybe_hidden: Vec<String>,
     parsed: HashMap<u64, (u64, Arc<Vec<Block>>)>,
 }
 
@@ -138,6 +147,10 @@ pub struct Post {
     pub url: String,
     /// The edit that brings it to GitHub, if it isn't there yet.
     pub waiting: Option<OutboxEntry>,
+    /// Why it is hidden, such as `off-topic`.
+    pub hidden: Option<String>,
+    /// Who pinned it to the issue.
+    pub pinned: Option<String>,
 }
 
 /// Lines of the new version of a file.
@@ -296,6 +309,8 @@ impl Post {
             user: me.clone(),
             blocks: Arc::new(plain(body)),
             waiting: Some(entry.clone()),
+            hidden: None,
+            pinned: None,
             ..Self::own(1 << 60 | entry.id as u64, body.into())
         }
     }
@@ -318,6 +333,8 @@ impl Post {
             tickable: false,
             url: String::new(),
             waiting: None,
+            hidden: None,
+            pinned: None,
         }
     }
 }
@@ -414,6 +431,8 @@ impl Loader<'_> {
             tickable: false,
             url,
             waiting: None,
+            hidden: None,
+            pinned: None,
         })
     }
 
@@ -437,6 +456,8 @@ impl Loader<'_> {
             tickable: false,
             url: event.html_url.clone().unwrap_or_default(),
             waiting: None,
+            hidden: event.minimized.as_ref().map(why_hidden),
+            pinned: event.pin.as_ref().map(|pin| pin.pinned_by.clone().unwrap_or_else(ghost).login),
         }
     }
 
@@ -468,6 +489,8 @@ impl Loader<'_> {
                 tickable: false,
                 url: c.html_url,
                 waiting: None,
+                hidden: None,
+                pinned: None,
             };
             let threads = &mut self.model.threads;
             if let Some(thread) = c.in_reply_to_id.and_then(|to| threads.iter_mut().find(|t| t.root == to)) {
@@ -637,7 +660,7 @@ impl Loader<'_> {
             _ if failed => model.refused.push(entry),
             Edit::Fate(fate) => model.leaving = Some(fate),
             Edit::Task { title } => model.converting.push(title),
-            Edit::ChangeComment { on, body } => {
+            Edit::ChangeComment { on, body, .. } => {
                 for post in posts(model).filter(|p| p.on == Some(on)) {
                     post.blocks = Arc::new(plain(&body));
                     post.source.clone_from(&body);
@@ -651,6 +674,18 @@ impl Loader<'_> {
                         None => tasks::toggle_drawn(blocks, tick.index),
                     }
                     post.source.clone_from(&tick.after);
+                }
+            }
+            Edit::Hide { on, reason, .. } => {
+                let hidden = reason.map(|reason| why_hidden(&MinimizedFor { reason: Some(reason) }));
+                posts(model).filter(|p| p.on == Some(on)).for_each(|post| post.hidden.clone_from(&hidden));
+            }
+            Edit::PinComment { comment, pinned } => {
+                for post in posts(model) {
+                    let this = post.on == Some(Remark::Comment(comment));
+                    if this || pinned {
+                        post.pinned = (this && pinned).then(|| me.login.clone());
+                    }
                 }
             }
             Edit::DeleteComment { on } => {
@@ -732,6 +767,7 @@ impl Loader<'_> {
             | Edit::DeleteBranch { .. }
             | Edit::RestoreBranch { .. }
             | Edit::Link(_)
+            | Edit::Block { .. }
             | Edit::Pin { .. } => {}
         }
     }
@@ -765,6 +801,25 @@ fn posts(model: &mut Model) -> impl Iterator<Item = &mut Post> {
 }
 
 impl Loader<'_> {
+    fn hidden_code_comments(&mut self, store: &Store, subject: &Subject) {
+        let Subject { account, repo, number, .. } = subject;
+        let saved: Option<HashMap<String, Vec<Option<Minimized>>>> =
+            store.page_as(*account, &comment_tools::hidden(repo, *number, &[]).key()).ok().flatten();
+        let known: HashMap<String, Minimized> =
+            saved.into_iter().flatten().flat_map(|(_, list)| list).flatten().map(|m| (m.id.clone(), m)).collect();
+        let mut asked = vec![];
+        for post in posts(&mut self.model) {
+            if !matches!(post.on, Some(Remark::ReviewComment(_) | Remark::Review(_))) || post.node.is_empty() {
+                continue;
+            }
+            asked.push(post.node.clone());
+            if let Some(known) = known.get(&post.node).filter(|known| known.is_minimized) {
+                post.hidden = Some(why_hidden(&MinimizedFor { reason: known.minimized_reason.clone() }));
+            }
+        }
+        self.model.maybe_hidden = asked;
+    }
+
     /// The timeline says that this is a duplicate, but not of what.
     fn name_original(&mut self, subject: &Subject) {
         let Some(original) = self.model.links.as_ref().and_then(|links| links.duplicate_of.as_ref()) else { return };
@@ -826,6 +881,13 @@ fn reaction_mut<'a>(r: &'a mut Reactions, content: &str) -> Option<&'a mut u64> 
 }
 
 /// Stands in for deleted accounts, as on github.com.
+fn why_hidden(hidden: &MinimizedFor) -> String {
+    match hidden.reason.as_deref().unwrap_or("hidden").to_lowercase().replace(['-', '_'], " ") {
+        reason if reason == "off topic" => "off-topic".into(),
+        reason => reason,
+    }
+}
+
 fn ghost() -> User {
     User { login: "ghost".into(), ..Default::default() }
 }
@@ -1034,6 +1096,7 @@ impl Model {
                 .filter(|(name, _, count)| count(&post.reactions) > 0 && wants::reaction_enum(name).is_some_and(own));
             post.mine = names.map(|(name, ..)| *name).collect();
         }
+        loader.hidden_code_comments(store, subject);
         for entry in store.outbox(Some(account)).unwrap_or_default() {
             match serde_json::from_str(&entry.action) {
                 Ok(Action::Edit { repo: r, number: n, edit }) if (&r, n) == (repo, number) => {

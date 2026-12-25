@@ -25,7 +25,7 @@ use crate::{
     agents::{self, AgentChange},
     attachments::{Attachment, SCHEME, attachments},
     branches::{self, BranchChange},
-    bulk,
+    bulk, comment_tools,
     commit::Commit,
     commit_talk::CommitTalk,
     discussions::DiscussionChange,
@@ -243,6 +243,25 @@ pub enum Edit {
     ChangeComment {
         on: Remark,
         body: String,
+        /// The text the user saw. If GitHub has another one by now, nothing is sent. `None` in changes from
+        /// before Oxel compared them, and after the user decided.
+        #[serde(default)]
+        before: Option<String>,
+    },
+    /// Hides a comment for one of `comment_tools::REASONS`, or shows it again.
+    Hide {
+        on: Remark,
+        node: String,
+        reason: Option<String>,
+    },
+    /// Blocks someone for the user's own account. Part of the conversation where it was chosen, which shows a refusal.
+    Block {
+        login: String,
+    },
+    /// Keeps a comment above the others of an issue, or no longer.
+    PinComment {
+        comment: u64,
+        pinned: bool,
     },
     /// Ticks a box of a task list, or takes the tick back.
     Tick(Tick),
@@ -745,10 +764,21 @@ impl Edit {
         };
         match self {
             Self::Comment { body } => rest(Method::POST, &format!("{issue}/comments"), json!({ "body": body })),
-            Self::ChangeComment { on: on @ Remark::Review(_), body } => {
+            Self::ChangeComment { on, body, before: Some(before) }
+                if !comment_tools::may_replace(client, &at(on), before, body)? =>
+            {
+                Ok(())
+            }
+            Self::Hide { node, reason, .. } => comment_tools::send_hide(client, node, reason.as_deref()),
+            Self::Block { login } => client.write(Method::PUT, &format!("/user/blocks/{login}"), None).map(drop),
+            Self::PinComment { comment, pinned } => {
+                let method = if *pinned { Method::PUT } else { Method::DELETE };
+                client.write(method, &format!("/repos/{repo}/issues/comments/{comment}/pin"), None).map(drop)
+            }
+            Self::ChangeComment { on: on @ Remark::Review(_), body, .. } => {
                 rest(Method::PUT, &at(on), json!({ "body": body }))
             }
-            Self::ChangeComment { on, body } => rest(Method::PATCH, &at(on), json!({ "body": body })),
+            Self::ChangeComment { on, body, .. } => rest(Method::PATCH, &at(on), json!({ "body": body })),
             Self::Tick(tick) => tick.send(client, &at(&tick.on)),
             Self::DeleteComment { on } => client.write(Method::DELETE, &at(on), None).map(drop),
             Self::Reply { to, body } => {
@@ -949,12 +979,15 @@ impl Edit {
             Self::ChangeComment { on, .. }
             | Self::Tick(Tick { on, .. })
             | Self::DeleteComment { on }
+            | Self::Hide { on, .. }
             | Self::React { on, .. } => match on {
                 Remark::Description => vec![pull, issue],
                 Remark::Comment(_) => vec![timeline],
                 Remark::ReviewComment(_) => vec![lines],
                 Remark::Review(_) => vec![timeline],
             },
+            Self::PinComment { .. } => vec![timeline],
+            Self::Block { .. } => vec![],
             Self::Reply { .. } => vec![lines, timeline],
             Self::Suggest(_) | Self::SuggestAll { .. } => {
                 vec![extra, pull, lines, timeline, wants::commits(repo, number), wants::files(repo, number)]
@@ -1346,6 +1379,7 @@ impl Action {
                     | Edit::SuggestAll { .. }
                     | Edit::AskCopilot { .. }
                     | Edit::Fate(_)
+                    | Edit::Block { .. }
                     | Edit::Task { .. },
                 ..
             } | Self::Agent { .. }
@@ -1409,7 +1443,10 @@ impl Action {
                 }
                 | Self::Branch { change: BranchChange::Delete { .. }, .. }
                 | Self::Edit {
-                    edit: Edit::DeleteComment { .. } | Edit::RemoveSubIssue { .. } | Edit::DeleteBranch { .. },
+                    edit: Edit::DeleteComment { .. }
+                        | Edit::PinComment { pinned: false, .. }
+                        | Edit::RemoveSubIssue { .. }
+                        | Edit::DeleteBranch { .. },
                     ..
                 }
         ) || matches!(self, Self::Edit { edit: Edit::AgentMerge { actions }, .. } if actions.is_empty())
@@ -1717,6 +1754,9 @@ impl Inner {
             match action {
                 Action::Label { repo, change } => change.landed(&mut pages, repo),
                 Action::Milestone { repo, change } => change.landed(&mut pages, repo),
+                Action::Edit { repo, number, edit: Edit::Hide { node, reason, .. } } => {
+                    comment_tools::hide_landed(&mut pages, repo, *number, node, reason.as_deref())
+                }
                 _ => Ok(()),
             }
         };

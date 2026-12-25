@@ -205,6 +205,7 @@ pub fn build_state() -> DemoState {
         packages: super::packages::build(),
         discussions: super::discussions::build(),
         projects: super::projects::build_projects(),
+        blocked: Default::default(),
         my_reactions: [("IC_808".into(), "+1".into()), ("PR_acme_rocket_42".into(), "rocket".into())].into(),
         starred: ["acme/rocket".to_string()].into(),
         watching: HashMap::new(),
@@ -1001,7 +1002,7 @@ fn issue_rocket_38() -> IssueData {
             "body_html": "<p>Opening <strong>#42</strong> to move telemetry onto a bounded async stream.</p>",
             "created_at": days_ago(3), "updated_at": days_ago(3),
             "html_url": "https://github.com/acme/rocket/issues/38#issuecomment-382",
-            "author_association": "MEMBER", "reactions": empty_reactions(),
+            "author_association": "MEMBER", "pin": {"pinned_at": days_ago(2), "pinned_by": mona()}, "reactions": empty_reactions(),
         }),
         json!({
             "event": "commented", "id": 383, "node_id": "IC_383", "actor": linus(), "user": linus(),
@@ -1009,7 +1010,7 @@ fn issue_rocket_38() -> IssueData {
             "body_html": "<p>Confirmed the stall disappears with the new smoothing path.</p>",
             "created_at": days_ago(1), "updated_at": days_ago(1),
             "html_url": "https://github.com/acme/rocket/issues/38#issuecomment-383",
-            "author_association": "COLLABORATOR", "reactions": empty_reactions(),
+            "author_association": "COLLABORATOR", "minimized": {"reason": "outdated"}, "reactions": empty_reactions(),
         }),
         json!({
             "event": "commented", "id": 384, "node_id": "IC_384", "actor": priya(), "user": priya(),

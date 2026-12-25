@@ -19,6 +19,7 @@ pub mod codespace_ports;
 pub mod codespace_secrets;
 pub mod codespace_work;
 pub mod codespaces;
+pub mod comment_tools;
 pub mod commit;
 pub mod commit_talk;
 pub mod completions;
@@ -107,6 +108,8 @@ pub struct Config {
     /// Where `gh` is, empty to look for it, and `None` if Oxel may not use it. The outbox starts
     /// with the engine, so this can't come later.
     pub gh: Option<String>,
+    /// Changes wait in the outbox and none is tried, for tests of what a page queues.
+    pub hold_changes: bool,
     /// Where downloads go.
     pub downloads: PathBuf,
 }
@@ -122,6 +125,7 @@ impl Config {
             poll_every: Duration::from_secs(60),
             pause: action::PAUSE,
             gh: None,
+            hold_changes: false,
             downloads: std::env::home_dir().unwrap_or_default().join("Downloads"),
         }
     }
@@ -281,7 +285,9 @@ impl Engine {
             engine.open_account(*account);
         }
         // Not before the accounts are open: a change of an account that isn't there counts as refused.
-        engine.spawn(|inner| inner.send_outbox());
+        if !engine.inner.config.hold_changes {
+            engine.spawn(|inner| inner.send_outbox());
+        }
         engine.spawn(move |inner| {
             let _ = inner.store.forget_old_pages(KEEP_PAGES);
             inner.sweep_attachments();

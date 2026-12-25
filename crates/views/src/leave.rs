@@ -42,12 +42,14 @@ pub enum Gap {
     /// An organization, or GitHub itself, asks for something first.
     Access,
     ProjectScope,
+    /// Reporting someone's comment to GitHub.
+    Report,
     /// The user asked for the same page in the browser.
     SamePage,
 }
 
 impl Gap {
-    const ALL: [Gap; 16] = [
+    const ALL: [Gap; 17] = [
         Gap::Discussions,
         Gap::Wiki,
         Gap::Security,
@@ -63,6 +65,7 @@ impl Gap {
         Gap::Import,
         Gap::Access,
         Gap::ProjectScope,
+        Gap::Report,
         Gap::SamePage,
     ];
 
@@ -84,6 +87,7 @@ impl Gap {
             Gap::Import => ("A repository that takes long to make", Some(27)),
             Gap::Access => ("Asking for access", None),
             Gap::ProjectScope => ("Projects without permission", None),
+            Gap::Report => ("Reporting a comment", None),
             Gap::SamePage => ("The same page, on purpose", None),
         }
     }
