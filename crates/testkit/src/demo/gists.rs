@@ -58,6 +58,12 @@ fn changed(old: Option<&Version>, new: &Version) -> (usize, usize) {
     })
 }
 
+impl DemoGists {
+    pub(super) fn first_id(&self) -> &str {
+        self.all.first().map_or("", |g| &g.id)
+    }
+}
+
 impl Gist {
     fn login(&self) -> &str {
         self.owner["login"].as_str().unwrap_or_default()

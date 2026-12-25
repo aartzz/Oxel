@@ -16,8 +16,9 @@ use crate::{
     bits::{EMPTY_LIST, icon_button, list_box},
     hub,
     query::Query,
-    route::SecurityTab,
+    route::{Mark, SecurityTab},
     rules::{self, Effect},
+    seek::Sought,
 };
 
 gpui_kit::actions!(
@@ -182,38 +183,41 @@ fn icon(t: &Thread, p: &Palette) -> (Octicon, u32) {
 /// Where a thread leads: a page in Oxel, or an address for the browser.
 fn target(t: &Thread) -> Result<Route, (String, Gap)> {
     let repo = t.repo.clone();
+    let id = || t.subject_url.rsplit('/').next().unwrap_or_default().to_string();
+    let seek = |repo, sought| Ok(Route::Seek { repo, sought });
     match (&*t.kind, t.number) {
-        ("PullRequest", Some(number)) => Ok(Route::pull(repo, number)),
-        ("Issue", Some(number)) => Ok(Route::Issue { repo, number }),
-        ("CheckSuite", _) => Ok(Route::Actions { repo, workflow: String::new(), query: runs_like(&t.title) }),
-        ("Release", _) => Ok(Route::Releases(repo)),
-        ("Commit", _) if t.subject_url.contains("/commits/") => {
-            let sha = t.subject_url.rsplit('/').next().unwrap_or_default().to_string();
-            Ok(Route::Commit { repo, sha })
+        ("PullRequest", Some(number)) => Ok(at_newest(Route::pull(repo, number), t)),
+        ("Issue", Some(number)) => Ok(at_newest(Route::Issue { repo, number }, t)),
+        ("CheckSuite" | "WorkflowRun", _) => {
+            seek(repo, Sought::Run { title: t.title.clone(), at: t.updated_at.clone() })
         }
+        ("Release", _) => match id().parse() {
+            Ok(id) => seek(repo, Sought::Release(id)),
+            Err(_) => Ok(Route::Releases(repo)),
+        },
+        ("Commit", _) if t.subject_url.contains("/commits/") => Ok(Route::Commit { repo, sha: id() }),
         ("Discussion", Some(number)) => Ok(Route::Discussion { repo, number }),
-        // GitHub only tells the title, so look for it.
-        ("Discussion", None) => {
-            let words = t.title.replace([':', '"'], " ");
-            let query = words.split_whitespace().collect::<Vec<_>>().join(" ");
-            Ok(Route::Discussions { repo, category: String::new(), query })
+        // GitHub only tells the title.
+        ("Discussion", None) => seek(repo, Sought::Discussion(t.title.clone())),
+        ("Gist", _) if t.subject_url.contains("/gists/") => {
+            Ok(Route::Gist { owner: String::new(), id: id(), sha: None })
         }
         ("RepositoryInvitation", _) => Err((format!("https://github.com/{repo}/invitations"), Gap::Invitations)),
         (kind, _) if kind.contains("Vulnerability") || kind.contains("Dependabot") => {
             Ok(Route::security(repo, SecurityTab::Dependabot))
         }
-        _ => Err((format!("https://github.com/{repo}"), Gap::Notification)),
+        // The API has none of these any more.
+        ("TeamDiscussion", _) => Err((format!("https://github.com/{repo}"), Gap::Notification)),
+        _ => Ok(Route::Repo(repo)),
     }
 }
 
-/// The filter that finds a run by what its notification says, which is all GitHub tells:
-/// "CI workflow run failed for main branch".
-fn runs_like(title: &str) -> String {
-    let branch = title.rsplit_once(" for ").and_then(|(_, rest)| rest.strip_suffix(" branch"));
-    let end = [("failed", "failure"), ("succeeded", "success"), ("cancelled", "cancelled")];
-    let end = end.iter().find(|(word, _)| title.contains(&format!(" workflow run {word}")));
-    let parts = [branch.map(|b| format!("branch:{b}")), end.map(|(_, is)| format!("is:{is}"))];
-    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+/// The conversation at its newest comment. It has none while only the description is there.
+fn at_newest(page: Route, t: &Thread) -> Route {
+    match Mark::from_api(&t.comment_url) {
+        Some(mark) => page.at(mark),
+        None => page,
+    }
 }
 
 type Id = (u64, String);
@@ -1229,17 +1233,37 @@ mod tests {
         };
         let there = super::target(&about("https://api.github.com/repos/acme/rocket/commits/a1b2c3d"));
         assert_eq!(there.ok(), Some(super::Route::Commit { repo: "acme/rocket".into(), sha: "a1b2c3d".into() }));
-        assert!(super::target(&about("")).is_err());
+        assert_eq!(super::target(&about("")).ok(), Some(super::Route::Repo("acme/rocket".into())));
     }
 
     #[test]
-    fn notifications_about_runs_lead_to_the_run() {
-        for (title, query) in [
-            ("CI workflow run failed for main branch", "branch:main is:failure"),
-            ("Build for iOS workflow run cancelled for fix/it branch", "branch:fix/it is:cancelled"),
-            ("Something GitHub says later", ""),
-        ] {
-            assert_eq!(super::runs_like(title), query);
+    fn every_kind_has_a_page() {
+        use super::{Mark, Route, Sought};
+        let there = |kind: &str, number, url: &str, comment: &str| {
+            let api = |path: &str| format!("https://api.github.com/{path}");
+            super::target(&super::Thread {
+                repo: "o/r".into(),
+                kind: kind.into(),
+                number,
+                title: "Words".into(),
+                subject_url: api(url),
+                comment_url: api(comment),
+                ..Default::default()
+            })
+            .ok()
+        };
+        let pull = Route::pull("o/r", 5);
+        assert_eq!(there("PullRequest", Some(5), "repos/o/r/pulls/5", "repos/o/r/pulls/5"), Some(pull.clone()));
+        let newest = there("PullRequest", Some(5), "repos/o/r/pulls/5", "repos/o/r/issues/comments/8");
+        assert_eq!(newest, Some(pull.at(Mark::Comment(8))));
+        let seek = |sought| Some(Route::Seek { repo: "o/r".into(), sought });
+        assert_eq!(there("Discussion", None, "", ""), seek(Sought::Discussion("Words".into())));
+        assert_eq!(there("Release", None, "repos/o/r/releases/9", ""), seek(Sought::Release(9)));
+        let gist = Route::Gist { owner: String::new(), id: "ab12".into(), sha: None };
+        assert_eq!(there("Gist", None, "gists/ab12", ""), Some(gist));
+        for kind in ["RepositoryVulnerabilityAlert", "RepositoryDependabotAlertsThread", "WorkflowRun", "NewKind"] {
+            assert!(there(kind, None, "", "").is_some(), "{kind}");
         }
+        assert_eq!(there("TeamDiscussion", None, "", ""), None);
     }
 }

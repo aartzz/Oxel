@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::*;
 use ui::Octicon;
 
-use crate::Route;
+use crate::{Route, route::Mark};
 
 /// Closes a tab, whatever is in it.
 pub type CloseTab = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -46,6 +46,12 @@ pub trait Page: Render + Focusable {
     {
         false
     }
+    /// Goes to a part of the page that a link points to, once it is there.
+    fn point(&mut self, _mark: Mark, _: &mut Window, _: &mut Context<Self>)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 /// Any page, for a list of tabs.
@@ -58,6 +64,7 @@ pub trait AnyPage {
     fn count(&self, cx: &App) -> usize;
     fn route(&self, cx: &App) -> Option<Route>;
     fn go(&self, route: &Route, window: &mut Window, cx: &mut App) -> bool;
+    fn point(&self, mark: Mark, window: &mut Window, cx: &mut App);
     fn focus(&self, window: &mut Window, cx: &mut App);
     fn ask_before_closing(&self, window: &mut Window, cx: &mut App, close: CloseTab) -> bool;
 }
@@ -86,6 +93,9 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn go(&self, route: &Route, window: &mut Window, cx: &mut App) -> bool {
         self.update(cx, |page, cx| page.go(route, window, cx))
+    }
+    fn point(&self, mark: Mark, window: &mut Window, cx: &mut App) {
+        self.update(cx, |page, cx| page.point(mark, window, cx));
     }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle(cx).focus(window, cx);

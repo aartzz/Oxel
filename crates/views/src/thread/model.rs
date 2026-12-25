@@ -172,6 +172,8 @@ pub struct Note {
     event: String,
     /// A review whose verdict still counts, by its id.
     pub verdict: Option<u64>,
+    /// The review that this line tells about.
+    pub review: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -618,6 +620,7 @@ impl Loader<'_> {
             when: event.when().into(),
             event: "reviewed".into(),
             verdict: matches!(state.as_str(), "approved" | "changes_requested").then_some(id),
+            review: Some(id),
         }));
         if !empty {
             let post = self.event_post(event, 3 << 60 | id, Some(Remark::Review(id)));
@@ -1009,6 +1012,7 @@ fn note(event: &TimelineEvent, subject: &Subject) -> Option<Note> {
         when: event.when().into(),
         event: event.event.clone(),
         verdict: None,
+        review: None,
     })
 }
 
@@ -1346,6 +1350,7 @@ mod tests {
                 when: String::new(),
                 event: event.into(),
                 verdict: None,
+                review: None,
             })
         };
         let original = LinkedIssue { number: 9, title: "Launch plan".into(), ..Default::default() };

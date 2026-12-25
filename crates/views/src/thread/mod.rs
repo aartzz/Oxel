@@ -1,5 +1,6 @@
 //! A pull request or an issue.
 
+mod aim;
 mod branch;
 mod checks;
 mod commits;
@@ -42,7 +43,7 @@ use crate::{
     editor::{EditorEvent, MarkdownEditor},
     hub,
     local::util::describe_git_error,
-    route::PullTab as Tab,
+    route::{Mark, PullTab as Tab},
     search::repo_of,
 };
 use files::{Files, Lines};
@@ -190,6 +191,9 @@ pub struct ThreadPage {
     folded: HashSet<u64>,
     /// Hidden comments the user opened, by key.
     shown: HashSet<u64>,
+    /// The comment that a link points to, while it is looked for, and its key once it was found.
+    aim: crate::aim::Aim,
+    marked: Option<u64>,
     rows: Vec<Row>,
     list: ListState,
     /// Projects whose other fields are shown, by the item's id.
@@ -318,6 +322,8 @@ impl ThreadPage {
             folded: HashSet::new(),
             shown: HashSet::new(),
             reacted: None,
+            aim: Default::default(),
+            marked: None,
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             side_scroll: ScrollHandle::new(),
@@ -526,6 +532,7 @@ impl ThreadPage {
 
     /// Works out the rows, keeping the place the reader is at.
     fn arrange(&mut self, cx: &mut Context<Self>) {
+        let aimed = self.open_aimed();
         let entries = &self.model.entries;
         let mut rows = if entries.is_empty() { vec![] } else { vec![Row::Top] };
         let is_commit = |i: usize| matches!(entries.get(i), Some(Entry::Commit { .. }));
@@ -568,6 +575,9 @@ impl ThreadPage {
         self.list.splice(same..self.rows.len() - tail, rows.len() - tail - same);
         self.list.remeasure();
         self.rows = rows;
+        if let Some(row) = aimed {
+            self.go_to_aimed(row);
+        }
         // The lines that can take comments depend on the newest commit, the owners on the base branch.
         let known = self.model.pull.as_ref().map(|p| (p.head.sha.clone(), p.base.name.clone()));
         if let Some(known) = known {
@@ -1108,7 +1118,7 @@ fn draft_key(subject: &Subject) -> String {
 /// Parses `#42`, `42`, `owner/repo#42`, or a GitHub issue URL into `(repo, number)`.
 fn parse_issue_ref(raw: &str, default_repo: &str) -> Option<(String, u64)> {
     let s = raw.trim();
-    if let Some(Route::Issue { repo, number }) = Route::from_url(s) {
+    if let Some(Route::Issue { repo, number }) = Route::from_url(s).map(|r| r.split().0) {
         return Some((repo, number));
     }
     if let Ok(num) = s.strip_prefix('#').unwrap_or(s).parse::<u64>() {
@@ -1143,6 +1153,11 @@ impl Page for ThreadPage {
             }
             _ => false,
         }
+    }
+
+    fn point(&mut self, mark: Mark, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Conversation, window, cx);
+        self.aim_at(mark, cx);
     }
 
     fn title(&self, _: &App) -> SharedString {

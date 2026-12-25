@@ -83,6 +83,7 @@ pub fn handle(st: &mut DemoState, method: &str, segs: &[&str], query: &str, body
             let latest = list.iter().find(|r| r["draft"] == false && r["prerelease"] == false);
             latest.map_or_else(missing, |r| Some((200, r.clone())))
         }
+        ("GET", ["releases", id]) => at(list, id).map_or_else(missing, |i| Some((200, list[i].clone()))),
         ("GET", ["releases", "tags", tag @ ..]) => {
             let tag = pct_decode_lossy(&tag.join("/"));
             // Drafts can't be found by their tag.
@@ -179,7 +180,6 @@ pub fn handle(st: &mut DemoState, method: &str, segs: &[&str], query: &str, body
             st.new_releases.reactions.retain(|(_, r)| r["id"].as_u64() != id.parse().ok());
             Some((204, Value::Null))
         }
-        ("GET", ["releases", id]) => at(list, id).map_or_else(missing, |i| Some((200, list[i].clone()))),
         ("PATCH", ["releases", id]) => {
             let Some(i) = at(list, id) else { return missing() };
             if list[i]["immutable"] == true {

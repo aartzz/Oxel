@@ -51,7 +51,7 @@ fn list(nodes: Vec<Value>) -> Value {
 fn comment(id: &str, login: &str, text: &str, at: usize, replies: Vec<Value>) -> Value {
     let mine = login == "mona-dev";
     json!({
-        "id": id, "databaseId": 7000 + at, "url": format!("https://github.com/{REPO}/discussions/#{id}"),
+        "id": id, "databaseId": 7000 + at, "url": format!("https://github.com/{REPO}/discussions/86#discussioncomment-{}", 7000 + at),
         "body": text, "bodyHTML": markdown(text), "createdAt": day(at), "lastEditedAt": null, "deletedAt": null,
         "author": person(login), "authorAssociation": if mine { "MEMBER" } else { "NONE" },
         "isAnswer": false, "isMinimized": false, "minimizedReason": null,
@@ -805,6 +805,20 @@ pub(crate) fn handle_graphql(st: &mut DemoState, query: &str, vars: &Value) -> O
             let rows = sorted(all.iter().filter(|d| fits(d, text)).cloned().collect(), by);
             let (nodes, page) = part(&rows, vars, 25);
             json!({ "search": { "discussionCount": rows.len(), "pageInfo": page, "nodes": nodes } })
+        }
+        "DiscussionByTitle" => {
+            let text = vars["query"].as_str()?;
+            let title = text.split('"').nth(1)?.to_lowercase();
+            let fits = |d: &&Value| {
+                text.contains(&format!("repo:{REPO} "))
+                    && d["title"].as_str().is_some_and(|t| t.to_lowercase().contains(&title))
+            };
+            let nodes: Vec<Value> = all
+                .iter()
+                .filter(fits)
+                .map(|d| json!({ "number": d["number"], "title": d["title"], "repository": { "nameWithOwner": REPO } }))
+                .collect();
+            json!({ "search": { "discussionCount": nodes.len(), "nodes": nodes } })
         }
         "Discussion" | "DiscussionComments" => {
             let Some(found) = all.iter().find(|d| here && d["number"] == vars["number"]) else {
