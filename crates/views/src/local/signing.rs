@@ -92,13 +92,13 @@ impl LocalPage {
     }
 
     fn ask_signing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else { return };
         self.look_first(
             BusyOp::Here,
             |repo| {
                 Ok((std::env::home_dir().map(|home| git::ssh_keys(&home)).unwrap_or_default(), repo.commit_as().ok()))
             },
-            |(keys, who), window, cx| {
-                let Some(repo) = cx.entity().read(cx).repo.clone() else { return };
+            move |(keys, who), window, cx| {
                 let page = cx.weak_entity();
                 let comment = who.map(|who| who.person.email).unwrap_or_default();
                 let form = cx.new(|cx| Setup {
