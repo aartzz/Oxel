@@ -133,3 +133,25 @@ fn the_first_commits_of_an_empty_clone() {
     repo.pull(false, &mut none).expect("pulled");
     assert_eq!(git(&dir, &["log", "--format=%s"]), "Theirs\nStart");
 }
+
+#[test]
+fn the_settings_for_forwarding() {
+    let (_folder, repo) = world();
+    let dir = repo.path();
+    let start = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["config", "merge.ff", "false"]);
+    repo.pull(false, &mut none).expect("pulled");
+    assert!(git(dir, &["log", "-1", "--format=%s"]).starts_with("Merge branch 'main' of "));
+    git(dir, &["reset", "-q", "--hard", &start]);
+    // What isn't committed is put aside and comes back, as with `git pull --rebase`.
+    git(dir, &["config", "rebase.autoStash", "true"]);
+    fs::write(dir.join("a.txt"), "changed").expect("write");
+    repo.pull(true, &mut none).expect("pulled");
+    assert_eq!(git(dir, &["log", "-1", "--format=%s"]), "Theirs");
+    assert_eq!(git(dir, &["diff", "--name-only"]), "a.txt");
+    git(dir, &["reset", "-q", "--hard", &start]);
+    git(dir, &["config", "merge.ff", "only"]);
+    git(dir, &["config", "pull.ff", "true"]);
+    commit(dir, "c.txt", "Mine");
+    repo.pull(false, &mut none).expect("merged");
+}

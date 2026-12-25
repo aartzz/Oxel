@@ -245,14 +245,7 @@ impl Repo {
         if status.files.iter().any(|f| f.unstaged != Some(Kind::Untracked)) {
             return Err(GitError::InvalidInput("Commit or stash your changes first.".into()));
         }
-        for file in self.stash_files_in(oid)? {
-            if file.kind == Kind::Added && self.path().join(&file.path).symlink_metadata().is_ok() {
-                let args = ["--literal-pathspecs", "ls-files", "--error-unmatch", "--", &file.path];
-                if !self.git_read_raw(args)?.status.success() {
-                    return Err(GitError::InvalidInput(format!("{} is in the way. Move it first", file.path)));
-                }
-            }
-        }
+        self.can_unstash(self.stash_files_in(oid)?.iter())?;
         self.can_check_out(&format!("{oid}^1"))?;
         self.git_write(["stash", "branch", name, &self.stash_selector(oid)?])?;
         Ok(stash)

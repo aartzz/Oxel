@@ -31,7 +31,11 @@ impl Repo {
         let (&[oid], Some((_, now))) = (&oids[..], &before) else {
             // No branch, nothing to pull from, several at once, or no commit yet. Git says what is wrong or does it.
             oids.iter().try_for_each(|oid| self.can_check_out(oid))?;
-            let how = if only_forward { "--ff-only" } else { "--no-rebase" };
+            let how = match rebase {
+                _ if only_forward => "--ff-only",
+                Some(_) => "--rebase",
+                None => "--no-rebase",
+            };
             self.git_write_progress(["pull", "--progress", how], progress)?;
             self.record_branch_move("pull", before);
             return Ok(());
@@ -53,13 +57,18 @@ impl Repo {
         } else {
             self.can_merge(oid)?;
             let message = self.git_write_env(["fmt-merge-msg"], &[], Some(theirs[0].as_bytes()))?.stdout_string();
-            let ff = match self.pull_setting("pull.ff")?.as_deref() {
+            let ff = match self.pull_setting("pull.ff")?.or(self.pull_setting("merge.ff")?).as_deref() {
                 _ if only_forward || rebase.is_some() => Some("--ff-only"),
                 Some("only") => Some("--ff-only"),
                 Some(no) if NO.contains(&no) => Some("--no-ff"),
-                _ => None,
+                Some(_) => Some("--ff"),
+                None => None,
             };
             let mut args = vec!["merge", "--no-edit"];
+            let kept = rebase.is_some() && self.pull_setting("rebase.autostash")?.is_some_and(|on| !NO.contains(&&*on));
+            if kept {
+                args.push("--autostash");
+            }
             if !forward || ff == Some("--no-ff") {
                 args.extend(["-m", message.trim_end()]);
             }

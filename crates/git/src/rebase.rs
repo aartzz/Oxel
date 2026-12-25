@@ -390,7 +390,7 @@ impl Repo {
     pub fn reset(&self, oid: &str, mode: ResetMode) -> Result<()> {
         validate_name(oid, "target oid")?;
         if mode == ResetMode::Hard {
-            self.can_check_out(oid)?;
+            self.can_reset(oid)?;
             self.take_snapshot("before a hard reset")?;
         }
         let before = self.current_branch_oid();

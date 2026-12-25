@@ -257,6 +257,7 @@ fn a_stash() {
         let file = file.expect("has it").path;
         stays(&repo, mine, "apply", || repo.stash_apply(&stash, false));
         stays(&repo, mine, "one file", || repo.stash_apply_files(&stash, &[&file]));
+        stays(&repo, mine, "a branch of it", || repo.stash_branch(&stash, "new"));
         assert_eq!(repo.stashes().expect("listed").len(), 1);
         repo.stash_apply_files(&stash, &["a.txt"]).expect("this one is free");
     }
@@ -295,4 +296,32 @@ fn a_submodule_that_comes_back() {
     repo.switch("main").expect("away");
     assert!(dir.join("sub/file").exists());
     repo.switch("with").expect("and back");
+}
+
+#[test]
+fn a_submodule_that_becomes_a_file() {
+    let (_folder, repo) = world("other", "ignored");
+    let dir = repo.path();
+    let head = git(dir, &["rev-parse", "HEAD"]);
+    write(dir, "sub", "a file");
+    git(dir, &["add", "sub"]);
+    git(dir, &["commit", "-qm", "A file"]);
+    git(dir, &["switch", "-qc", "with", "HEAD~1"]);
+    git(dir, &["update-index", "--add", "--cacheinfo", &format!("160000,{head},sub")]);
+    git(dir, &["commit", "-qm", "A submodule"]);
+    write(dir, "sub/mine", "mine");
+    refused(repo.switch("main"), "sub/mine");
+    refused(repo.reset("main", git::ResetMode::Hard), "sub/mine");
+    assert_eq!(fs::read_to_string(dir.join("sub/mine")).expect("there"), "mine");
+}
+
+#[test]
+fn a_file_that_was_only_taken_out_of_the_index() {
+    let (_folder, repo) = world("other", "ignored");
+    let dir = repo.path();
+    fs::write(dir.join(".git/info/exclude"), "a.txt\n").expect("write");
+    git(dir, &["rm", "-q", "--cached", "a.txt"]);
+    write(dir, "a.txt", "mine");
+    refused(repo.reset("HEAD", git::ResetMode::Hard), "a.txt");
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).expect("there"), "mine");
 }

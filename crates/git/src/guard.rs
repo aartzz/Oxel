@@ -28,6 +28,13 @@ impl Repo {
         self.none_in_the_way(files)
     }
 
+    /// Before a hard reset, which also brings back what was only taken out of the index.
+    pub(crate) fn can_reset(&self, to: &str) -> Result<()> {
+        self.can_check_out(to)?;
+        let all = self.git_read(["ls-tree", "-r", "-z", "--name-only", "--full-tree", to])?.stdout_string();
+        self.none_in_the_way(self.untracked_among(all.split('\0'))?)
+    }
+
     /// Before `theirs` is merged.
     pub(crate) fn can_merge(&self, theirs: &str) -> Result<()> {
         // Without an answer, for example from an old git, every file that is new there counts.
@@ -83,26 +90,38 @@ impl Repo {
     /// Files on disk that git doesn't track, ignored ones too, where `to` has a file. Git replaces ignored ones
     /// without a word, and no snapshot has them.
     pub(crate) fn in_the_way(&self, now: &str, to: &str) -> Result<Vec<String>> {
-        let args = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=A", now, to, "--"];
-        let new = self.git_read(args)?.stdout_string();
-        let mut fields = new.split('\0');
-        let mut paths = Vec::new();
-        while let (Some(about), Some(path)) = (fields.next(), fields.next()) {
-            // Git leaves the folder of a submodule alone, on the way out and back in.
-            let submodule = about.split(' ').nth(1) == Some("160000");
-            if !(submodule && fs::symlink_metadata(self.path().join(path)).is_ok_and(|m| m.is_dir())) {
-                paths.push(path);
-            }
-        }
-        self.untracked_among(paths.into_iter())
+        let args = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=AT", now, to, "--"];
+        self.replaced_by(&self.git_read(args)?.stdout_string())
     }
 
     /// The same for commits that are checked out one after the other: whatever one of them adds or removes.
     pub(crate) fn in_the_way_of(&self, range: &str) -> Result<Vec<String>> {
-        let args = ["log", "--no-show-signature", "--format=", "--name-only", "-z", "-m", "--no-renames"];
-        let args = args.into_iter().chain(["--root", "--diff-filter=AD", range, "--"]);
-        let changed = self.git_read(args)?.stdout_string();
-        self.untracked_among(changed.split('\0').map(|p| p.trim_start_matches('\n')))
+        let args = ["log", "--no-show-signature", "--format=", "--raw", "-z", "-m", "--no-renames"];
+        let args = args.into_iter().chain(["--root", "--diff-filter=ADT", range, "--"]);
+        self.replaced_by(&self.git_read(args)?.stdout_string())
+    }
+
+    /// What the changes of git's `--raw -z` would replace.
+    fn replaced_by(&self, raw: &str) -> Result<Vec<String>> {
+        let mut fields = raw.split('\0');
+        let (mut paths, mut found) = (Vec::new(), Vec::new());
+        while let Some(about) = fields.next() {
+            let Some(about) = about.trim_start_matches('\n').strip_prefix(':') else { continue };
+            let Some(path) = fields.next() else { break };
+            let mut modes = about.split(' ').map(|mode| mode == "160000");
+            let (was_submodule, submodule) = (modes.next() == Some(true), modes.next() == Some(true));
+            let folder = fs::symlink_metadata(self.path().join(path)).is_ok_and(|m| m.is_dir());
+            match about.ends_with('T') {
+                // Everything in the submodule's folder goes when a file takes its place.
+                true if was_submodule && folder => found.extend(first_unknown(self.path(), path, &|_| false)?),
+                true => {}
+                // Git leaves the folder of a submodule alone, on the way out and back in.
+                false if (submodule || was_submodule) && folder => {}
+                false => paths.push(path),
+            }
+        }
+        found.extend(self.untracked_among(paths.into_iter())?);
+        Ok(found)
     }
 
     /// Files on disk that git doesn't track, ignored ones too, and that writing these paths would replace: the file
