@@ -16,6 +16,7 @@ mod remote;
 mod remotes;
 mod run;
 mod search;
+mod signing;
 mod stash;
 mod status;
 mod tidy;
@@ -43,6 +44,10 @@ pub use rebase::{Conflict, RebaseAction, RebaseStep, ResetMode, Side};
 pub use remote::{Progress, PushOptions, Remote, parse_github_url};
 pub use remotes::{QuietFetch, RemovedRemote, other_protocol};
 pub use search::{FoundLine, FoundLines, Search, StopSearch};
+pub use signing::{
+    PublicKey, SettingChange, SignScope, SignState, SignWith, Signature, Signing, SigningPlan, new_ssh_key, ssh_keys,
+    try_ssh_key,
+};
 pub use stash::Stash;
 pub use status::{FileStatus, Head, Kind, Operation, Status};
 pub use tidy::{Cleaned, OnlyHere, Trash, Untracked};
@@ -67,6 +72,8 @@ pub enum GitError {
     Auth(String),
     #[error("git hook failed: {0}")]
     HookFailed(String),
+    #[error("signing failed: {why}")]
+    Signing { why: String, said: String },
     #[error("invalid input: {0}")]
     InvalidInput(String),
     #[error("cannot undo: {0}")]
