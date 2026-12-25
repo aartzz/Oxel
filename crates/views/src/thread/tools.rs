@@ -156,8 +156,8 @@ impl ThreadPage {
                 move |this, _, _, cx| {
                     let at = this.rows.iter().position(|row| *row == Row::Head(At::Entry(index)));
                     if let Some(item_ix) = at {
-                        let offset = -this.covered();
-                        this.list.scroll_to(ListOffset { item_ix, offset_in_item: offset });
+                        // The large title is out of the way by then.
+                        this.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
                         cx.notify();
                     }
                 },
@@ -286,6 +286,7 @@ impl ThreadPage {
                 ))
                 .show_cancel(true)
                 .ok_text("Block")
+                .ok_variant(ui::ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.act(Edit::Block { login: login.clone() }, cx));
                     true

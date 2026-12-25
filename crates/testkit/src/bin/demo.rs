@@ -5,7 +5,7 @@
 //! missing-scope responses; if `DEMO_SCOPES` is set and lacks `project`, project GraphQL
 //! requests answer with GitHub's `INSUFFICIENT_SCOPES` error.
 //! `POST /demo/push/OWNER/REPO/NUMBER` is a force push to a pull request.
-//! `DEMO_LOG=1` prints every change that arrives, as `status method path body`.
+//! `DEMO_LOG=1` prints every change that arrives, as `status method path body`. `DEMO_LOG=all` prints what is read too.
 //! `DEMO_COPILOT` is `none`, `personal` (only `gh` starts tasks) or `business` (the default).
 
 use std::io::{self, Write};
@@ -21,12 +21,13 @@ fn main() {
             thread::park();
         }
     }
+    let all_of_it = std::env::var("DEMO_LOG").is_ok_and(|what| what == "all");
     let mut seen = 0;
     loop {
         let all = gh.requests();
         for r in &all[seen..] {
             let reads = r.method == "GET" || r.path.ends_with("/graphql") && !r.body.contains("\"query\":\"mutation");
-            if !reads {
+            if all_of_it || !reads {
                 println!("{} {} {} {}", r.status, r.method, r.path, r.body);
             }
         }

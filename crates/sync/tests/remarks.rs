@@ -257,3 +257,26 @@ fn a_text_that_someone_else_changed_is_not_replaced() {
     assert_eq!(world.comment(42, 808).body.as_deref(), Some("Mine"));
     assert!(world.store.outbox(None).unwrap().is_empty());
 }
+
+#[test]
+fn a_comment_someone_changed_while_the_user_was_offline_is_not_replaced() {
+    let world = World::new();
+    world.load(&wants::timeline(REPO, 42));
+    let seen = world.comment(42, 808).body.unwrap();
+    world.github.set_offline(true);
+    let on = Remark::Comment(808);
+    let edit = Edit::ChangeComment { on, body: "Mine".into(), before: Some(seen) };
+    world.engine.act(1, Action::edit(REPO, 42, edit)).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(world.store.outbox(None).unwrap()[0].state, OutboxState::Waiting);
+
+    world.github.before(|request| {
+        let read = request.method == "GET" && request.path.ends_with("/issues/comments/808");
+        read.then(|| (200, serde_json::json!({ "id": 808, "body": "Theirs" })))
+    });
+    world.github.set_offline(false);
+    until("held back", || world.store.outbox(None).unwrap()[0].state == OutboxState::Failed);
+    let error = world.store.outbox(None).unwrap()[0].error.clone().unwrap();
+    assert!(error.contains(sync::comment_tools::CHANGED_MEANWHILE), "{error}");
+    assert!(!world.github.requests().iter().any(|r| r.method == "PATCH"), "nothing was sent");
+}

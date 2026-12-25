@@ -882,7 +882,10 @@ fn reaction_mut<'a>(r: &'a mut Reactions, content: &str) -> Option<&'a mut u64> 
 
 /// Stands in for deleted accounts, as on github.com.
 fn why_hidden(hidden: &MinimizedFor) -> String {
-    hidden.reason.as_deref().unwrap_or("hidden").to_lowercase().replace(['-', '_'], " ")
+    match hidden.reason.as_deref().unwrap_or("hidden").to_lowercase().replace(['-', '_'], " ") {
+        reason if reason == "off topic" => "off-topic".into(),
+        reason => reason,
+    }
 }
 
 fn ghost() -> User {

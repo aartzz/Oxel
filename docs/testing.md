@@ -86,7 +86,7 @@ The engine is the first field, so that it's dropped before the server it still a
 
 ### A test in a window
 
-`crates/views/src/code/testing.rs` installs a hub whose engine reaches nothing. Put answers into the store, open the page and look at its fields. `crates/views/src/code/people.rs`
+`crates/views/src/code/testing.rs` installs a hub whose engine reaches nothing and leaves every change waiting in the outbox (`Config::hold_changes`), so no attempt to send races with the test. Put answers into the store, open the page and look at its fields. `crates/views/src/code/people.rs`
 is a short example. To see what a page sends, `testing::demo` signs it in to the demo GitHub, whose `requests()` can be counted, and `testing::until` waits
 for an answer: `crates/views/src/codespaces/create.rs`. A test module there needs `use core::prelude::v1::test;`, or the compiler reports a recursion limit.
 
@@ -135,7 +135,7 @@ For the demo:
 
 | Variable | What |
 |---|---|
-| `DEMO_LOG=1` | Prints every change that arrives |
+| `DEMO_LOG=1` or `all` | Prints every change that arrives, or everything, also what is read |
 | `DEMO_SCOPES="repo gist"` | Without `project` in it, projects answer that the permission is missing |
 | `DEMO_COPILOT=none`, `personal` or `business` | What kind of Copilot the user has |
 | `OXEL_DEMO_UPDATE=v9.0.0` | A newer version of Oxel, to see how it's offered |

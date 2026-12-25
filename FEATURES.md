@@ -11,6 +11,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Changed files** | Side by side or unified, of all commits, some, or those since your review. Filters by name, type and owner, code owners, viewed marks, hiding whitespace, more lines around changes, moved lines. Comments on lines and whole files, suggestions, marks of checks on lines. Pictures, Markdown, notebooks and tables compared as they look, package changes of lock files with known vulnerabilities. New pushes wait until you want to see them |
 | **Merging** | Merge, squash, rebase, auto-merge, merge queue, deleting and restoring the branch |
 | **Issues** | Lists, changing several at once, creating from templates, comments, pictures and videos pasted or dropped into them, reactions, labels, assignees, milestones, types, issue fields and status, sub-issues and their order, turning a task list item into a sub-issue, parents, what blocks an issue and what it blocks, related issues and duplicates, linked branches and pull requests, creating a branch and checking it out, closing with a reason, locking, pinning, transferring to another repository, deleting, changes that agents suggest, documents, a page for a repository's labels with copying from another repository, pages for milestones |
+| **Comments** | Hiding with a reason, a pinned one on top of an issue, folding, earlier versions with what changed, who reacted, quoting the selected words with `r`, a new issue from a comment, reporting. If someone else changed a text while you did, you see both and choose. Blocking people is built, but waits for a permission that the sign-in doesn't ask for yet |
 | **In comments and READMEs** | Task lists to tick and reorder (in comments), math, the usual Mermaid diagrams, maps, 3D models, videos, color dots, footnotes that jump, pictures opened large |
 | **Projects** | Lists, table, board and roadmap views, creating and changing views and fields, local view settings, editing fields, dragging cards, table rows, columns and roadmap bars, adding items, drafts, archiving items, projects and their fields beside issues and pull requests, choosing them for new ones, filtering lists by project |
 | **Writing** | Preview (GitHub Markdown with local fallback), saved replies, slash commands, continuing lists and quotes, pasting links on words and spreadsheet cells as tables, drafts that survive closing the app and a page that lists them, writing in your own editor, completions for people, teams, issues, pull requests and discussions, also of other repositories |
@@ -43,7 +44,7 @@ What GitHub offers, and where [Oxel](README.md) stands. Anything Oxel doesn't ha
 | **Writing** | More kinds of Mermaid diagrams, side-by-side preview, spelling |
 | **Pull requests** | Very large pull requests, stacks, a page for the merge queue, every reason why it can't be merged in one list |
 | **Lists** | Grouping, columns |
-| **Comments** | Hiding, pinning, edit history, blocking people |
+| **Comments** | Quoting only the selected words from the menu, blocking people for an organization |
 | **Projects** | Creating and copying projects, project settings, status updates, archive page, workflows, charts |
 | **Discussions** | Forms of a category, an organization's discussions |
 | **Wikis** | The first page of a new wiki, editing pages in other formats than Markdown |

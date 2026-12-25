@@ -52,7 +52,7 @@ fn hidden_comments_load_closed_and_the_pinned_one_is_on_top(cx: &mut TestAppCont
         .update(cx, |page, _, cx| {
             let has_text = |page: &ThreadPage, i| page.rows.contains(&Row::Block(At::Entry(i), 0));
             assert!(page.rows.contains(&Row::Head(At::Entry(3))) && !has_text(page, 3), "hidden and closed");
-            assert_eq!(page.post(At::Entry(3)).hidden.as_deref(), Some("off topic"));
+            assert_eq!(page.post(At::Entry(3)).hidden.as_deref(), Some("off-topic"));
             let place = |row| page.rows.iter().position(|r| *r == row).unwrap();
             assert!(place(Row::Pinned(2)) < place(Row::Head(At::Entry(1))));
             assert_eq!(page.rows.iter().filter(|r| **r == Row::Block(At::Entry(2), 0)).count(), 2);

@@ -228,12 +228,15 @@ impl ThreadPage {
             }))
             // A click beside the names folds the comment.
             .child(self.fold_area(post, cx));
+        // A closed hidden comment needs the room to say why.
+        let tags = post.hidden.is_none() || !self.is_closed(post);
+        let is_author = author && entry && at != At::Entry(0);
         let bar = hstack(8.)
             .w_full()
             .min_h(px(38.))
             .child(name)
-            .when(author && entry && at != At::Entry(0), |d| d.child(tag("Author", p.fg_muted, p.border_default)))
-            .children(role_name(&post.role).map(|name| tag(name, p.fg_muted, p.border_default)))
+            .when(tags && is_author, |d| d.child(tag("Author", p.fg_muted, p.border_default)))
+            .children(role_name(&post.role).filter(|_| tags).map(|name| tag(name, p.fg_muted, p.border_default)))
             .children(post.on.is_some().then(|| self.post_menu(at, cx)))
             .children(self.fold_button(post, cx));
         let closed = self.is_closed(post);
@@ -317,7 +320,9 @@ impl ThreadPage {
             .tooltip("More")
             .dropdown_menu(menu);
         // Reactions to a review aren't read yet.
-        let react = (!matches!(on, Remark::Review(_))).then_some(react);
+        // A closed hidden comment needs the room to say why.
+        let hides = post.hidden.is_some() && self.is_closed(post);
+        let react = (!matches!(on, Remark::Review(_)) && !hides).then_some(react);
         hstack(0.).flex_none().text_color(color(p.fg_muted)).children(react).child(more).into_any_element()
     }
 
