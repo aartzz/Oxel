@@ -1,11 +1,14 @@
 //! Pull requests and issues found with GitHub's search syntax.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use github::models::{Issue, SearchPage};
+use github::{
+    lists::{DetailsAnswer, PullChecks},
+    models::{Issue, SearchPage},
+};
 use gpui_kit::{prelude::*, *};
 use store::Change;
-use sync::{Priority, Want, wants};
+use sync::{Priority, Want, lists, wants};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenuItem,
     Scrollbar, Spinner, color, octicon, time,
@@ -21,7 +24,9 @@ use crate::{
     many::{Finished, Many, plan::Target},
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     route::single_repo,
-    saved, saved_news, terms,
+    saved, saved_news,
+    shape::{self, By, Column, Facts, Foot, Heads, Shape},
+    terms,
     thread::peek::{ClosePeek, PeekDown, PeekUp, Peeking, TogglePeek},
 };
 
@@ -171,6 +176,10 @@ fn item_subtitle(issue: &Issue, now: i64) -> String {
     }
 }
 
+fn kind_name(pulls: bool) -> &'static str {
+    if pulls { "pulls" } else { "issues" }
+}
+
 pub struct SearchView {
     account: u64,
     query: String,
@@ -178,7 +187,16 @@ pub struct SearchView {
     input: Entity<InputState>,
     /// Asks for the name of a search that is about to be saved.
     naming: Option<Entity<saved::Naming>>,
+    /// In the order of the groups, if there are any.
     items: Vec<Issue>,
+    shape: Shape,
+    heads: Heads,
+    /// How many different ones are here.
+    here: usize,
+    /// Reviews, checks and lines by node id, only asked for when they show.
+    details: HashMap<String, PullChecks>,
+    /// The node ids of each page.
+    node_ids: Vec<Vec<String>>,
     total_count: Option<u64>,
     /// Number of pages (1..=pages) currently requested for this query and sort.
     pages: u64,
@@ -248,6 +266,11 @@ impl SearchView {
             input,
             naming: None,
             items: Vec::new(),
+            shape: Shape::saved(&hub.read(cx).store, account, None, kind_name(pulls)),
+            heads: Heads::new(),
+            here: 0,
+            details: HashMap::new(),
+            node_ids: vec![],
             total_count: None,
             pages: 1,
             loaded_pages: 0,
@@ -294,6 +317,7 @@ impl SearchView {
         let mut total_count = None;
         let mut loaded_pages = 0;
         let mut exhausted = false;
+        let mut ids = vec![];
         for page in 1..=self.pages {
             let key = self.want_for(page).key();
             let saved = store.page_as::<SearchPage<Issue>>(self.account, &key).ok().flatten();
@@ -305,12 +329,32 @@ impl SearchView {
             if (saved.items.len() as u64) < PER_PAGE {
                 exhausted = true;
             }
+            // Whole pages, so that the next one doesn't change what was asked for this one.
+            ids.push(saved.items.iter().map(|i| i.node_id.clone()).filter(|id| !id.is_empty()).collect::<Vec<_>>());
             for item in saved.items {
                 if seen.insert(item.id) {
                     items.push(item);
                 }
             }
         }
+        self.load_details(&ids, None, cx);
+        self.node_ids = ids;
+        self.here = items.len();
+        let (items, heads) = shape::arrange(items, self.shape.by, |item| Facts {
+            repo: Some(repo_of(&item.repository_url).to_string()).filter(|repo| !repo.is_empty()),
+            milestone: item.milestone.as_ref().map(|m| (m.due_on.clone(), m.title.clone())),
+            assignees: item.assignees.iter().map(|a| a.login.clone()).collect(),
+            labels: item.labels.iter().map(|l| l.name.clone()).collect(),
+            review: self.details.get(&item.node_id).map(|d| d.review_decision.clone()),
+        });
+        // Rows may come in above what someone reads, or above the row the keys are on.
+        let top = self.scroll.logical_scroll_top();
+        let find = |at: usize| {
+            let spot = shape::spot(&self.heads, at, self.items.get(at)?.id);
+            shape::find(&heads, &spot, items.iter().map(|i| i.id))
+        };
+        let (reading, selected) = (find(top.item_ix), self.selected.and_then(find));
+        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
         let rows = items
             .iter()
             .map(|item| Target {
@@ -328,16 +372,82 @@ impl SearchView {
         let same = self.items.iter().zip(&items).take_while(|(a, b)| a.id == b.id).count();
         self.scroll.splice(same..self.items.len(), items.len() - same);
         self.scroll.remeasure();
+        if let Some(item_ix) = reading.filter(|_| !at_top) {
+            self.scroll.scroll_to(ListOffset { item_ix, ..top });
+        }
         self.items = items;
+        self.heads = heads;
         self.total_count = total_count;
         self.loaded_pages = loaded_pages;
         self.exhausted = exhausted;
-        if let Some(sel) = self.selected
-            && sel >= self.items.len()
-        {
-            self.selected = self.items.len().checked_sub(1);
-        }
+        self.selected = selected;
         cx.notify();
+    }
+
+    fn needs_details(&self) -> bool {
+        self.pulls
+            && (self.shape.by == Some(By::Review) || self.shape.has(Column::Checks) || self.shape.has(Column::Lines))
+    }
+
+    /// REST's search doesn't say how reviews and checks stand, nor how many lines change.
+    fn load_details(&mut self, pages: &[Vec<String>], max_age: Option<u64>, cx: &mut Context<Self>) {
+        if !self.needs_details() {
+            return;
+        }
+        for ids in pages.iter().flat_map(|page| page.chunks(25)) {
+            let want = lists::details(ids);
+            let key = want.key();
+            let new = !self.keys.contains(&key);
+            if let Some(answer) = hub(cx).read(cx).saved::<DetailsAnswer>(self.account, &want) {
+                self.details.extend(answer.nodes.iter().flatten().map(|pull| (pull.id.clone(), pull.clone())));
+            }
+            if let Some(max_age) = max_age.or(new.then_some(FRESH)) {
+                hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+            }
+            if new {
+                self.keys.push(key);
+            }
+        }
+    }
+
+    fn set_shape(&mut self, new: Shape, cx: &mut Context<Self>) {
+        let regrouped = new.by != self.shape.by;
+        new.save(&hub(cx).read(cx).store, self.account, None, kind_name(self.pulls));
+        self.shape = new;
+        self.reload(cx);
+        if regrouped {
+            self.scroll.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        }
+    }
+
+    /// Whether the groups may still grow.
+    fn grows(&self) -> bool {
+        self.loaded_pages < self.pages || self.has_more()
+    }
+
+    /// The end of a list in groups, while GitHub has more.
+    fn foot(&self, cx: &Context<Self>) -> Option<Div> {
+        if self.shape.by.is_none() || !self.grows() {
+            return None;
+        }
+        let waits = self.loaded_pages < self.pages;
+        let state = hub(cx).read(cx).engine.page_state(self.account, &self.want_for(self.pages).key());
+        let state = match state.error.filter(|_| waits) {
+            Some(why) => Foot::Failed(why.to_string()),
+            None if waits => Foot::Loading,
+            None => Foot::Ready,
+        };
+        let view = cx.weak_entity();
+        let more = move |_: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| {
+                if this.loaded_pages == this.pages {
+                    this.pages += 1;
+                }
+                this.ask_page(this.pages, FRESH, cx);
+                this.reload(cx);
+            });
+        };
+        Some(shape::foot(self.here as u64, self.total_count, state, more, cx.palette()))
     }
 
     fn run_query(&mut self, query: String, sync_input: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -404,11 +514,11 @@ impl SearchView {
         }
         let Some(total) = self.total_count else { return false };
         let cap = total.min(MAX_RESULTS);
-        (self.items.len() as u64) < cap && self.pages * PER_PAGE < cap
+        (self.here as u64) < cap && self.pages * PER_PAGE < cap
     }
 
     fn maybe_load_more(&mut self, visible_end: usize, cx: &mut Context<Self>) {
-        if !self.has_more() || visible_end + 10 < self.items.len() {
+        if self.shape.by.is_some() || !self.has_more() || visible_end + 10 < self.items.len() {
             return;
         }
         let last_key = self.want_for(self.pages).key();
@@ -630,6 +740,12 @@ impl SearchView {
                 ),
             )
             .child(sort_menu)
+            .child({
+                let view = cx.weak_entity();
+                shape::menu(&self.shape, self.pulls, true, move |new, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.set_shape(new, cx));
+                })
+            })
             .child(self.export.clone())
     }
 
@@ -686,10 +802,17 @@ impl SearchView {
         let (glyph, tint) = item_icon(issue, self.pulls, p);
         let repo = repo_of(&issue.repository_url);
         let subtitle = item_subtitle(issue, now);
-        let shown_labels: Vec<_> = issue.labels.iter().take(4).map(|l| label_chip(l, p)).collect();
-        let extra_labels = issue.labels.len().saturating_sub(4);
-        let assignees: Vec<_> =
-            issue.assignees.iter().take(3).map(|u| avatar(self.account, &u.avatar_url, 20., cx)).collect();
+        let has = |column| self.shape.has(column);
+        let details = self.details.get(&issue.node_id).filter(|_| self.pulls);
+        let most = if has(Column::Labels) { 4 } else { 0 };
+        let shown_labels: Vec<_> = issue.labels.iter().take(most).map(|l| label_chip(l, p)).collect();
+        let extra_labels = if most > 0 { issue.labels.len().saturating_sub(most) } else { 0 };
+        let assignees: Vec<_> = issue
+            .assignees
+            .iter()
+            .take(if has(Column::Assignees) { 3 } else { 0 })
+            .map(|u| avatar(self.account, &u.avatar_url, 20., cx))
+            .collect();
         let comments = issue.comments;
         let aria = if repo.is_empty() {
             format!("{} {}", issue.title, subtitle)
@@ -697,7 +820,9 @@ impl SearchView {
             format!("{} {} {}", repo, issue.title, subtitle)
         };
 
-        div()
+        let last = index + 1 == self.items.len();
+        let head = self.heads.get(&index).map(|head| shape::head_line(head, self.grows(), p));
+        let row = div()
             .id(("search-row", index))
             .role(Role::ListItem)
             .aria_label(aria)
@@ -778,7 +903,20 @@ impl SearchView {
             .child(
                 hstack(12.)
                     .flex_none()
-                    .when(comments > 0, |d| {
+                    .when(self.pulls && has(Column::Checks), |d| {
+                        let mark = details.and_then(|d| d.checks()).map(|checks| {
+                            let (icon, tint, says) = crate::bits::check_mark(checks.state, p);
+                            let text = checks.total.map(|all| format!("{}/{all}", checks.passed));
+                            hstack(4.).id(("checks", index)).aria_label(says).child(octicon(icon, tint)).children(text)
+                        });
+                        let cell = div().w(px(64.)).flex_none().text_size(px(12.)).text_color(color(p.fg_muted));
+                        d.child(cell.children(mark))
+                    })
+                    .when(self.pulls && has(Column::Lines), |d| {
+                        d.child(shape::lines(details.and_then(|d| d.additions.zip(d.deletions)), p))
+                    })
+                    .when(has(Column::Changed), |d| d.child(shape::changed(&issue.updated_at, now, p)))
+                    .when(has(Column::Comments) && comments > 0, |d| {
                         d.child(
                             hstack(4.)
                                 .text_size(px(12.))
@@ -788,8 +926,8 @@ impl SearchView {
                         )
                     })
                     .when(!assignees.is_empty(), |d| d.child(hstack(4.).children(assignees))),
-            )
-            .into_any_element()
+            );
+        div().w_full().children(head).child(row).children(self.foot(cx).filter(|_| last)).into_any_element()
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -883,6 +1021,8 @@ impl Render for SearchView {
         });
         // The box ends where the list does.
         let rows = row_height(ROW_HEIGHT, 46., cx) * self.items.len() as f32;
+        let rows = rows + px(shape::HEAD * self.heads.len() as f32);
+        let rows = if self.foot(cx).is_some() { rows + px(shape::FOOT) } else { rows };
         let tallest = px(HEAD_HEIGHT + 2.) + if self.items.is_empty() { px(240.) } else { rows };
         Many::keys(&self.many, div().id("search"), self.selected, cx)
             .track_focus(&self.focus)
@@ -930,6 +1070,8 @@ impl Render for SearchView {
             .on_action(cx.listener(|this, _: &FocusList, window, cx| this.stop_naming(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.ask_page(1, 0, cx);
+                let ids = this.node_ids.clone();
+                this.load_details(&ids, Some(0), cx);
                 cx.notify();
             }))
             .child(

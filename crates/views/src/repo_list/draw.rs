@@ -18,6 +18,7 @@ use crate::{
     route::{OPEN, PullTab},
     saved, saved_news,
     search::{FocusList, FocusSearch, Next, Open, OpenBackground, Previous, Refresh},
+    shape::{self, Column},
     terms,
     thread::peek::{ClosePeek, PeekDown, PeekUp, TogglePeek},
     thread::role_name,
@@ -631,6 +632,12 @@ impl RepoList {
             .child(div().flex_1())
             .when(!self.embedded, |d| d.children(menus))
             .child(self.sort_menu(cx))
+            .child({
+                let view = cx.weak_entity();
+                shape::menu(&self.shape, self.pulls, false, move |new, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.set_shape(new, cx));
+                })
+            })
             .child(self.density_switch(cx).ml(px(8.)))
     }
 
@@ -734,7 +741,8 @@ impl RepoList {
 
     fn checks(&self, index: usize, item: &ListItem, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = cx.palette();
-        let checks = self.extras.get(&item.number).filter(|_| self.pulls)?.checks?;
+        let on = self.pulls && self.shape.has(Column::Checks);
+        let checks = self.extras.get(&item.number).filter(|_| on)?.checks?;
         let (icon, tint, says) = check_mark(checks.state, p);
         let text = checks.total.map(|all| format!("{}/{all}", checks.passed));
         let button = hstack(4.)
@@ -754,7 +762,8 @@ impl RepoList {
 
     fn labels(&self, index: usize, item: &ListItem, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = cx.palette();
-        let chips = item.labels.iter().enumerate().map(|(i, label)| {
+        let shown = if self.shape.has(Column::Labels) { usize::MAX } else { 0 };
+        let chips = item.labels.iter().take(shown).enumerate().map(|(i, label)| {
             let name = label.name.clone();
             div()
                 .id(SharedString::from(format!("label-{index}-{i}")))
@@ -810,7 +819,8 @@ impl RepoList {
         let talk =
             column(48.).when(comments > 0, |d| d.child(octicon(Octicon::Comment, p.fg_muted)).child(grouped(comments)));
         // Only as wide as the list needs.
-        let most = self.items.iter().map(|i| i.assignees.iter().count().min(3)).max().unwrap_or(0);
+        let people = self.shape.has(Column::Assignees);
+        let most = self.items.iter().map(|i| i.assignees.iter().count().min(3)).max().filter(|_| people).unwrap_or(0);
         let faces = item.assignees.iter().take(3).enumerate().map(|(i, who)| {
             let login = who.login.clone();
             let tip = login.clone();
@@ -831,8 +841,12 @@ impl RepoList {
             .flex_none()
             .text_size(px(12.))
             .text_color(color(p.fg_muted))
+            .when(self.pulls && self.shape.has(Column::Lines), |d| {
+                d.child(shape::lines(self.extras.get(&item.number).and_then(|e| e.lines), p))
+            })
+            .when(self.shape.has(Column::Changed), |d| d.child(shape::changed(&item.updated_at, time::now(), p)))
             .child(linked)
-            .child(talk)
+            .when(self.shape.has(Column::Comments), |d| d.child(talk))
             .when(most > 0, |d| d.child(column(most as f32 * 24. - 4.).justify_end().children(faces)))
     }
 
@@ -897,8 +911,12 @@ impl RepoList {
             )
             .child(div().flex_1())
             .when(self.pulls, |d| {
-                d.child(div().w(px(20.)).flex_none().children(review.map(|(icon, tint)| octicon(icon, tint)))).child(
-                    div().w(px(64.)).flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).children(checks),
+                d.child(div().w(px(20.)).flex_none().children(review.map(|(icon, tint)| octicon(icon, tint)))).when(
+                    self.shape.has(Column::Checks),
+                    |d| {
+                        let cell = div().w(px(64.)).flex_none().text_size(px(12.)).text_color(color(p.fg_muted));
+                        d.child(cell.children(checks))
+                    },
                 )
             })
             .child(self.columns(index, item, cx))
@@ -953,7 +971,14 @@ impl RepoList {
             .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(octicon(icon, tint)))
             .child(content);
         // Room for the frame, which is drawn over the rows.
-        div().w_full().px(px(1.)).when(last, |d| d.pb(px(1.))).child(row).into_any_element()
+        div()
+            .w_full()
+            .px(px(1.))
+            .when(last, |d| d.pb(px(1.)))
+            .children(self.heads.get(&index).map(|head| shape::head_line(head, self.more, p)))
+            .child(row)
+            .children(self.foot(cx).filter(|_| last))
+            .into_any_element()
     }
 
     /// The sides and the bottom of the box. It ends where the rows do, or where there is no

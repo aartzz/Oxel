@@ -173,7 +173,7 @@ impl Many {
     }
 
     fn tick(&self, view: &Entity<Self>, index: Option<usize>, title: &str, selected: bool) -> Div {
-        let full = self.any() && self.choice.len() == self.choice.rows.len();
+        let full = self.choice.full();
         let name = index
             .map_or_else(|| "Select all".to_string(), |i| format!("Select #{} {title}", self.choice.rows[i].number));
         let view = view.clone();

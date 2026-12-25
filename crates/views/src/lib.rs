@@ -59,6 +59,7 @@ pub mod saved_news;
 mod search;
 mod security;
 mod settings_page;
+mod shape;
 mod sign_in;
 pub mod terminal;
 mod terms;

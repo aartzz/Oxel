@@ -26,6 +26,7 @@ use crate::{
     many::{Finished, Many, plan::Target},
     picker::Picker,
     route::{OPEN, PullTab, single_repo},
+    shape::{self, Facts, Foot, Heads, Shape},
     terms,
     thread::peek::Peeking,
 };
@@ -41,13 +42,19 @@ const SIDEBAR: &str = "lists.sidebar";
 #[derive(Clone, Copy)]
 struct Extra {
     checks: Option<CheckCount>,
+    lines: Option<(u64, u64)>,
     tasks: Option<(u64, u64)>,
     stack: Option<StackEntry>,
 }
 
 impl From<&PullChecks> for Extra {
     fn from(pull: &PullChecks) -> Self {
-        Self { checks: pull.checks(), tasks: pull.tasks(), stack: pull.stack_entry }
+        Self {
+            checks: pull.checks(),
+            lines: pull.additions.zip(pull.deletions),
+            tasks: pull.tasks(),
+            stack: pull.stack_entry,
+        }
     }
 }
 
@@ -76,7 +83,13 @@ pub struct RepoList {
     input: Entity<InputState>,
     /// Asks for the name of a search that is about to be saved.
     naming: Option<Entity<crate::saved::Naming>>,
+    /// In the order of the groups, if there are any.
     items: Vec<ListItem>,
+    shape: Shape,
+    heads: Heads,
+    /// How many different ones are here, and how many GitHub found.
+    here: usize,
+    total: Option<u64>,
     extras: HashMap<u64, Extra>,
     /// How many are open and closed, whatever state the list shows.
     open: Option<u64>,
@@ -92,6 +105,7 @@ pub struct RepoList {
     /// The saved answers this page is drawn from.
     keys: HashSet<String>,
     first_key: String,
+    last_key: String,
     many: Entity<Many>,
     selected: Option<usize>,
     peek: Peeking,
@@ -202,7 +216,7 @@ impl RepoList {
         let store = hub.read(cx).store.clone();
         let mut this = Self {
             account,
-            repo,
+            repo: repo.clone(),
             embedded,
             pull_numbers: HashSet::new(),
             pulls,
@@ -210,6 +224,10 @@ impl RepoList {
             input,
             naming: None,
             items: vec![],
+            shape: Shape::saved(&store, account, Some(&repo), kind_name(pulls, embedded)),
+            heads: Heads::new(),
+            here: 0,
+            total: None,
             extras: HashMap::new(),
             open: None,
             closed: None,
@@ -221,6 +239,7 @@ impl RepoList {
             more: false,
             keys: HashSet::new(),
             first_key: String::new(),
+            last_key: String::new(),
             selected: None,
             peek: Default::default(),
             ahead: Default::default(),
@@ -363,6 +382,7 @@ impl RepoList {
             // The one asked for last is fetched first.
             let want = self.list_page(&search, cursor.as_deref());
             self.ask(want.clone(), max_age, cx);
+            self.last_key = want.key();
             if page == 0 {
                 self.first_key = want.key();
             }
@@ -380,6 +400,7 @@ impl RepoList {
                 self.closed = answer.closed.map(|n| n.issue_count);
                 self.active = answer.active.map(|n| n.issue_count);
                 self.above = answer.repository.clone();
+                self.total = Some(answer.list.issue_count);
             }
             // Rows move to the next page when something new comes in.
             items.extend(answer.list.nodes.iter().flatten().filter(|item| seen.insert(item.number)).cloned());
@@ -389,9 +410,28 @@ impl RepoList {
                 break;
             }
         }
+        self.here = items.len();
+        let (items, heads) = shape::arrange(items, self.shape.by, |item| Facts {
+            repo: None,
+            milestone: item.milestone.as_ref().map(|m| (m.due_on.clone(), m.title.clone())),
+            assignees: item.assignees.iter().map(|a| a.login.clone()).collect(),
+            labels: item.labels.iter().map(|l| l.name.clone()).collect(),
+            review: Some(item.review_decision.clone()),
+        });
+        // Rows may come in above what someone reads, or above the row the keys are on.
+        let top = self.list.logical_scroll_top();
+        let find = |at: usize| {
+            let spot = shape::spot(&self.heads, at, self.items.get(at)?.number);
+            shape::find(&heads, &spot, items.iter().map(|i| i.number))
+        };
+        let (reading, selected) = (find(top.item_ix), self.selected.and_then(find));
+        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
         let same = self.items.iter().zip(&items).take_while(|(a, b)| a.number == b.number).count();
         self.list.splice(same..self.items.len(), items.len() - same);
         self.list.remeasure();
+        if let Some(item_ix) = reading.filter(|_| !at_top) {
+            self.list.scroll_to(ListOffset { item_ix, ..top });
+        }
         let rows = items
             .iter()
             .map(|item| Target {
@@ -407,18 +447,53 @@ impl RepoList {
             .collect();
         self.many.update(cx, |m, _| m.set_rows(rows));
         self.items = items;
-        self.selected = self.selected.filter(|at| *at < self.items.len());
+        self.heads = heads;
+        self.selected = selected;
         cx.notify();
     }
 
     /// Asks for the next page once the end is near.
     fn load_more(&mut self, drawn: usize, cx: &mut Context<Self>) {
-        if self.more && self.loaded == self.pages && drawn + 8 >= self.items.len() {
+        if self.shape.by.is_none() && self.more && self.loaded == self.pages && drawn + 8 >= self.items.len() {
             self.pages += 1;
             // The list is being drawn right now, and can't change until that's over.
             let view = cx.entity();
             cx.defer(move |cx| view.update(cx, |this, cx| this.load(None, cx)));
         }
+    }
+
+    fn set_shape(&mut self, new: Shape, cx: &mut Context<Self>) {
+        let regrouped = new.by != self.shape.by;
+        new.save(&hub(cx).read(cx).store, self.account, Some(&self.repo), kind_name(self.pulls, self.embedded));
+        self.shape = new;
+        self.load(None, cx);
+        if regrouped {
+            self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        }
+    }
+
+    /// The end of a list in groups, while GitHub has more.
+    fn foot(&self, cx: &Context<Self>) -> Option<Div> {
+        if self.shape.by.is_none() || !(self.more || self.loaded < self.pages) {
+            return None;
+        }
+        let state = hub(cx).read(cx).engine.page_state(self.account, &self.last_key);
+        let state = match state.error.filter(|_| self.loaded < self.pages) {
+            Some(why) => Foot::Failed(why.to_string()),
+            None if self.loaded < self.pages => Foot::Loading,
+            None => Foot::Ready,
+        };
+        let view = cx.weak_entity();
+        let more = move |_: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| {
+                let again = this.loaded < this.pages;
+                if !again {
+                    this.pages += 1;
+                }
+                this.load(again.then_some(FRESH), cx);
+            });
+        };
+        Some(shape::foot(self.here as u64, self.total, state, more, cx.palette()))
     }
 
     // Moving around
@@ -519,6 +594,15 @@ impl Page for RepoList {
     fn icon(&self, cx: &App) -> (Octicon, u32) {
         let icon = if self.pulls { Octicon::GitPullRequest } else { Octicon::IssueOpened };
         (icon, cx.palette().fg_muted)
+    }
+}
+
+/// The name under which the layout of this kind of list is kept.
+fn kind_name(pulls: bool, embedded: bool) -> &'static str {
+    match (embedded, pulls) {
+        (true, _) => "milestone",
+        (_, true) => "pulls",
+        _ => "issues",
     }
 }
 
