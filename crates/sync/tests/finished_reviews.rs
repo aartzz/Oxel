@@ -179,7 +179,7 @@ fn changing_the_text_of_a_sent_review_sends_put_and_refreshes_timeline() {
     let world = World::new();
     world.load(&wants::timeline(REPO, 42));
 
-    world.act(Edit::ChangeComment { on: Remark::Review(900), body: "Looks good now.".into() });
+    world.act(Edit::ChangeComment { on: Remark::Review(900), body: "Looks good now.".into(), before: None });
     assert!(world.store.outbox(None).unwrap().is_empty());
 
     let puts: Vec<_> = world.github.requests().into_iter().filter(|r| r.method == "PUT").collect();

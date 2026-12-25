@@ -233,7 +233,7 @@ fn new_issues_pull_requests_and_descriptions_take_files() {
 
     world.get(&wants::pull(REPO, PULL));
     for (nth, number) in [(3, PULL), (4, ISSUE)] {
-        let edit = Edit::ChangeComment { on: Remark::Description, body: world.text("Changed") };
+        let edit = Edit::ChangeComment { on: Remark::Description, body: world.text("Changed"), before: None };
         world.act(Action::edit(REPO, number, edit));
         world.sent();
         let body = world.issue(number).body.unwrap();

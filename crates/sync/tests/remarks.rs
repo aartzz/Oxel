@@ -169,3 +169,91 @@ fn the_merge_queue_takes_and_gives_back() {
     assert!(bodies[0].contains("\"expectedHeadOid\":\"abc\""), "{}", bodies[0]);
     assert_eq!(bodies.len(), 2);
 }
+
+impl World {
+    fn load(&self, want: &sync::Want) {
+        self.engine.want(1, want.clone(), Priority::Now, 0);
+        until("loaded", || self.store.page(1, &want.key()).unwrap().is_some());
+    }
+
+    fn comment(&self, number: u64, id: u64) -> TimelineEvent {
+        let events: Vec<TimelineEvent> = self.store.list(1, &wants::timeline(REPO, number).key()).unwrap().unwrap();
+        events.into_iter().find(|e| e.id == Some(id)).unwrap()
+    }
+
+    fn act_on(&self, number: u64, edit: Edit) {
+        self.engine.act(1, Action::edit(REPO, number, edit)).unwrap();
+        until("sent", || self.store.outbox(None).unwrap().iter().all(|e| e.state == OutboxState::Failed));
+    }
+}
+
+#[test]
+fn a_comment_is_hidden_with_its_reason_and_shown_again() {
+    let world = World::new();
+    world.load(&wants::timeline(REPO, 42));
+    let hide = |reason: Option<&str>| Edit::Hide {
+        on: Remark::Comment(808),
+        node: "IC_808".into(),
+        reason: reason.map(Into::into),
+    };
+    world.act(hide(Some("OFF_TOPIC")));
+    assert_eq!(world.comment(42, 808).minimized.unwrap().reason.as_deref(), Some("off-topic"));
+    world.act(hide(None));
+    assert_eq!(world.comment(42, 808).minimized, None);
+
+    // REST doesn't say it of comments on code.
+    let want = sync::comment_tools::hidden(REPO, 42, &["PRRC_1001".into()]);
+    world.load(&want);
+    let hidden = || {
+        let saved: HashMap<String, Vec<Option<sync::comment_tools::Minimized>>> =
+            world.store.page_as(1, &want.key()).unwrap().unwrap();
+        saved["n0"][0].clone().unwrap().is_minimized
+    };
+    assert!(!hidden());
+    let (on, node) = (Remark::ReviewComment(1001), "PRRC_1001".to_string());
+    world.act(Edit::Hide { on, node: node.clone(), reason: Some("SPAM".into()) });
+    assert!(hidden());
+    world.act(Edit::Hide { on, node, reason: None });
+    assert!(!hidden());
+    assert!(world.store.outbox(None).unwrap().is_empty());
+}
+
+#[test]
+fn an_issue_keeps_one_comment_pinned() {
+    let world = World::new();
+    world.load(&wants::timeline(REPO, 38));
+    assert!(world.comment(38, 382).pin.is_some());
+    world.act_on(38, Edit::PinComment { comment: 381, pinned: true });
+    assert!(world.comment(38, 381).pin.is_some() && world.comment(38, 382).pin.is_none());
+    world.act_on(38, Edit::PinComment { comment: 381, pinned: false });
+    assert_eq!(world.comment(38, 381).pin, None);
+    assert!(world.store.outbox(None).unwrap().is_empty());
+}
+
+#[test]
+fn a_text_that_someone_else_changed_is_not_replaced() {
+    let world = World::new();
+    world.load(&wants::timeline(REPO, 42));
+    let on = Remark::Comment(808);
+    let seen = world.comment(42, 808).body.unwrap();
+    let change = |body: &str, before: Option<&str>| Edit::ChangeComment {
+        on,
+        body: body.into(),
+        before: before.map(Into::into),
+    };
+    world.act(change("Theirs", Some(&seen)));
+    assert_eq!(world.comment(42, 808).body.as_deref(), Some("Theirs"));
+
+    // The user began with the text from before.
+    world.act(change("Mine", Some(&seen)));
+    let waiting = world.store.outbox(None).unwrap();
+    let error = waiting[0].error.as_deref().unwrap();
+    assert!(error.contains(sync::comment_tools::CHANGED_MEANWHILE), "{error}");
+    assert_eq!(world.comment(42, 808).body.as_deref(), Some("Theirs"));
+
+    // Deciding for the own text sends it.
+    world.engine.discard(&waiting[0]).unwrap();
+    world.act(change("Mine", Some("Theirs")));
+    assert_eq!(world.comment(42, 808).body.as_deref(), Some("Mine"));
+    assert!(world.store.outbox(None).unwrap().is_empty());
+}

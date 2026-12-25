@@ -369,6 +369,10 @@ impl Inner {
         if files.len() > MOST_FILES {
             return Err(ApiError::Gh(format!("GitHub takes up to {MOST_FILES} files at once")));
         }
+        if let Action::Edit { repo, number, edit: Edit::ChangeComment { before: Some(before), .. } } = action {
+            let client = self.client(account).ok_or(ApiError::SignedOut)?;
+            crate::comment_tools::may_replace(&client, &format!("/repos/{repo}/issues/{number}"), before, body)?;
+        }
         let login = self.desk.login(account).ok_or(ApiError::SignedOut)?;
         let mut args = what;
         let mut named = HashSet::new();
@@ -421,7 +425,7 @@ impl Inner {
                 let of = if is_pull(store, account, repo, *number) { "pr" } else { "issue" };
                 let (what, body) = match edit {
                     Edit::Comment { body } => ("comment", body),
-                    Edit::ChangeComment { on: Remark::Description, body } => ("edit", body),
+                    Edit::ChangeComment { on: Remark::Description, body, .. } => ("edit", body),
                     _ => return None,
                 };
                 (command(of, what, &[&number.to_string(), &format!("--repo={repo}")]), body)
@@ -464,7 +468,7 @@ impl Inner {
                         && same_text(body, c.body.as_deref().unwrap_or_default())
                 })
             }
-            Edit::ChangeComment { on: Remark::Description, body } => {
+            Edit::ChangeComment { on: Remark::Description, body, .. } => {
                 let issue: Issue = client.get(&format!("/repos/{repo}/issues/{number}")).ok()?;
                 same_text(body, issue.body.as_deref().unwrap_or_default())
             }

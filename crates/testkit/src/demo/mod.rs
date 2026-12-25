@@ -9,6 +9,7 @@ pub mod changes;
 mod code;
 mod code_pages;
 mod codespaces;
+mod comment_tools;
 mod completions;
 mod data;
 mod discussions;
@@ -92,6 +93,8 @@ pub struct DemoState {
     pub(crate) rules: rules::DemoRules,
     /// What the user reacted to, and how.
     pub(crate) my_reactions: HashSet<(String, String)>,
+    /// Logins the user blocked.
+    pub(crate) blocked: HashSet<String>,
     pub(crate) starred: HashSet<String>,
     /// How the user watches repositories, in GraphQL's words.
     pub(crate) watching: HashMap<String, String>,
@@ -530,6 +533,15 @@ fn handle_request(
             let body = (method == "PATCH").then_some(rec.body.as_str());
             rich::review_comment(&mut st, &format!("{owner}/{name}"), cid.parse().ok()?, body)
         }
+        (method @ ("PUT" | "DELETE"), ["repos", owner, name, "issues", "comments", cid, "pin"]) => comment_tools::pin(
+            &mut st,
+            &format!("{owner}/{name}"),
+            cid.parse().ok()?,
+            (method == "PUT").then_some(&user),
+        ),
+        (method @ ("PUT" | "DELETE"), ["user", "blocks", login]) => {
+            comment_tools::block(&mut st, login, method == "PUT")
+        }
         ("PATCH", ["repos", owner, name, "issues", "comments", cid]) => {
             patch_issue_comment(&mut st, &format!("{owner}/{name}"), cid.parse().ok()?, &rec.body)
         }
@@ -667,6 +679,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(answer) = comment_tools::graphql(st, query, &vars) {
+        return Some(answer);
+    }
     if let Some(answer) = labels::graphql(st, query, &vars) {
         return Some((200, answer));
     }

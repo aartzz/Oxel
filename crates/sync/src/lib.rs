@@ -19,6 +19,7 @@ pub mod codespace_ports;
 pub mod codespace_secrets;
 pub mod codespace_work;
 pub mod codespaces;
+pub mod comment_tools;
 pub mod commit;
 pub mod commit_talk;
 pub mod completions;
