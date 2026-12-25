@@ -447,3 +447,16 @@ fn any_part_and_the_rest_make_the_whole_3() {
 fn any_part_and_the_rest_make_the_whole_4() {
     any_part_and_the_rest(300_003);
 }
+
+#[test]
+fn unstaging_everything_leaves_files_that_are_only_tracked() {
+    let w = World::new(b"one\n", b"two\n");
+    let at = w.dir.path();
+    fs::write(at.join("tracked [1].txt"), "tracked\n").unwrap();
+    fs::write(at.join("staged.txt"), "staged\n").unwrap();
+    git(at, &["add", FILE, "staged.txt"]);
+    git(at, &["--literal-pathspecs", "add", "-N", "tracked [1].txt"]);
+    w.repo.unstage_all().unwrap();
+    let status = String::from_utf8(git(at, &["status", "--porcelain", "-z"])).unwrap();
+    assert_eq!(status, " M a file.txt\0 A tracked [1].txt\0?? staged.txt\0");
+}

@@ -120,13 +120,16 @@ impl Repo {
         Ok(())
     }
 
+    /// Files that are only tracked have nothing staged, so they stay as they are.
     pub fn unstage_all(&self) -> Result<()> {
+        let args = ["diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z"];
+        let intended = self.git_read(args)?.stdout_string();
         if self.has_head_commit() {
             self.git_write(["reset", "-q", "HEAD"])?;
         } else {
             let _ = self.git_write(["rm", "--cached", "-q", "-r", "--", "."]);
         }
-        Ok(())
+        self.intend_to_add(&intended.split('\0').filter(|p| !p.is_empty()).collect::<Vec<_>>())
     }
 
     pub(crate) fn has_head_commit(&self) -> bool {
