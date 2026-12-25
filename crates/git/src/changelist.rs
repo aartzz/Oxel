@@ -128,9 +128,11 @@ impl Repo {
             let now = self.index_entries()?;
             // A hook may have added files of its own to the commit.
             let expected = |path: &String| if group.paths.contains(path) { before.get(path) } else { old.get(path) };
+            // An empty file that is only tracked already has its blob in the index, but git still takes it as not staged.
+            let differs = |path: &String| now.get(path) != new.get(path) || group.whole.contains(path);
             let entries = changed
                 .iter()
-                .filter(|path| now.get(**path) == expected(path) && now.get(**path) != new.get(**path))
+                .filter(|path| now.get(**path) == expected(path) && differs(path))
                 .map(|path| (*path, new.get(*path)));
             let info = index_info(entries, new_head.len());
             if info.is_empty() {
