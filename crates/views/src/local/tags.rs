@@ -206,6 +206,9 @@ impl LocalPage {
     }
 
     pub(super) fn create_tag(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         let name = self.refs.new_tag_name.read(cx).value().trim().to_string();
         if name.is_empty() {
             return;
@@ -229,6 +232,9 @@ impl LocalPage {
                 move |_, _, cx| {
                     let (name, remote) = (name.clone(), remote.clone());
                     let _ = view.update(cx, |this, cx| {
+                        if this.busy.is_some() {
+                            return;
+                        }
                         this.refs.tags.forget_remote_tags();
                         this.refs.tags.pending_op = Some(TagOp::Push { name: name.clone(), remote: remote.clone() });
                         this.run_mutation(BusyOp::Tag, false, move |repo| repo.push_tag(&remote, &name), cx);
@@ -253,6 +259,9 @@ impl LocalPage {
                 .on_ok(move |_, _, cx| {
                     let tag = tag.clone();
                     let _ = view.update(cx, |this, cx| {
+                        if this.busy.is_some() {
+                            return;
+                        }
                         this.refs.tags.forget_remote_tags();
                         this.refs.tags.pending_op = Some(TagOp::Delete);
                         this.take_away(
@@ -294,6 +303,9 @@ impl LocalPage {
                     .on_ok(move |_, _, cx| {
                         let (remote, found) = (remote.clone(), found.clone());
                         let _ = view.update(cx, |this, cx| {
+                            if this.busy.is_some() {
+                                return;
+                            }
                             this.refs.tags.forget_remote_tags();
                             this.refs.tags.pending_op = Some(TagOp::Delete);
                             this.run_mutation(

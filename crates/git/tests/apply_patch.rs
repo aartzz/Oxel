@@ -213,6 +213,12 @@ fn as_changes_and_taken_back() {
     assert_eq!(read(repo.path(), "last.txt"), "last\n");
     repo.take_back_changes(&applied).expect("taken back");
     assert_eq!(git(repo.path(), &["status", "--porcelain"]), "M other.txt");
+    // Committed since, as from a terminal.
+    let applied = repo.apply_as_changes(&patch(&repo, &series)).expect("applied");
+    commit(repo.path(), "Theirs");
+    assert!(refused(repo.take_back_changes(&applied)).contains("The branch moved"));
+    assert_eq!(git(repo.path(), &["status", "--porcelain"]), "");
+    git(repo.path(), &["reset", "-q", "--hard", "HEAD~1"]);
     // And with a change since, nothing happens.
     let applied = repo.apply_as_changes(&patch(&repo, &series)).expect("applied");
     write(repo.path(), "a.txt", "something else\n");

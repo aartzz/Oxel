@@ -64,17 +64,17 @@ pub enum Becomes {
 pub struct AppliedChanges {
     /// Some files have conflicts now.
     pub conflicts: bool,
+    head: Option<String>,
     patch: Vec<u8>,
     /// Set if git merged. Otherwise the patch itself goes back.
     before: Option<Before>,
     paths: Vec<String>,
 }
 
-/// The commit and the trees of the index, to put the files of a merged patch back.
+/// The trees of the index, to put the files of a merged patch back.
 #[derive(Debug, Clone)]
 struct Before {
-    head: Option<String>,
-    /// Where attributes came from: `head`, or nothing before the first commit.
+    /// Where attributes came from: the commit then, or nothing before the first commit.
     base: String,
     index: String,
     /// The files right after, to see whether they were changed since.
@@ -331,7 +331,7 @@ impl Repo {
         let simple = match paths.iter().any(attributes) {
             true => None,
             false => match run(&[], &[]) {
-                Ok(_) => return Ok(AppliedChanges { conflicts: false, patch: diff, before: None, paths }),
+                Ok(_) => return Ok(AppliedChanges { conflicts: false, head, patch: diff, before: None, paths }),
                 Err(err) => Some(err),
             },
         };
@@ -355,7 +355,7 @@ impl Repo {
         // A renamed file is in the patch with its new name only.
         let mut paths = paths;
         paths.extend(renamed_from(&String::from_utf8_lossy(&diff)));
-        Ok(AppliedChanges { conflicts, patch: diff, before: Some(Before { head, base, index, after }), paths })
+        Ok(AppliedChanges { conflicts, head, patch: diff, before: Some(Before { base, index, after }), paths })
     }
 
     /// The tree of the files that git knows, with attributes from elsewhere.
@@ -369,17 +369,18 @@ impl Repo {
 
     /// Takes back what `apply_as_changes` did. Refuses if the files were changed again since.
     pub fn take_back_changes(&self, applied: &AppliedChanges) -> Result<()> {
+        // It may have been committed in a terminal.
+        if self.head().ok().and_then(|h| h.oid) != applied.head || self.operation()?.is_some() {
+            return Err(GitError::UndoBlocked("The branch moved since. Nothing was taken back.".into()));
+        }
         self.take_snapshot("before taking a patch back")?;
-        let Some(Before { head, base, index, after }) = &applied.before else {
+        let Some(Before { base, index, after }) = &applied.before else {
             let mut args = SAFELY.to_vec();
             args.extend(["apply", "--whitespace=nowarn", "-R"]);
             return self.git_write_env(args, &[], Some(&applied.patch)).map(|_| ()).map_err(|_| {
                 GitError::UndoBlocked("The files were changed again since. Nothing was taken back.".into())
             });
         };
-        if self.head().ok().and_then(|h| h.oid) != *head || self.operation()?.is_some() {
-            return Err(GitError::UndoBlocked("There is a new commit since. Nothing was taken back.".into()));
-        }
         // A path that is in neither would make git refuse all of them.
         let known = |args: &[&str]| -> Result<HashSet<String>> {
             let out = self.git_read(args)?.stdout_string();
