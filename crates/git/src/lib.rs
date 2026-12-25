@@ -2,6 +2,7 @@ mod branches;
 mod changelist;
 mod checks;
 mod clones;
+mod discard;
 mod extent;
 mod graph;
 mod here;
@@ -9,6 +10,7 @@ mod history;
 mod hooks;
 mod message;
 mod patch;
+mod pick;
 mod protection;
 mod publish;
 mod rebase;
@@ -31,6 +33,7 @@ use thiserror::Error;
 pub use branches::{Branch, Tag};
 pub use checks::{Check, Finding, Findings};
 pub use clones::{Watcher, find_clones};
+pub use discard::Discarded;
 pub use extent::{CloneOptions, Extent};
 pub use graph::{GraphRow, Line, graph};
 pub use here::{HOOKS, Hook, HookState, Hooks, Identity, Ignore, IgnoreFor, PullWay};
@@ -38,6 +41,7 @@ pub use history::{BlameLine, Commit, CommitOptions, LogOptions, TreeEntry, TreeE
 pub use hooks::{COMMIT_HOOKS, Committed, Stop};
 pub use message::{CommitAs, Counts, Person, Template, email_counts, issue_in_branch, with_trailers};
 pub use patch::FileChange;
+pub use pick::{Pick, Piece, WordPair, changed_lines, split_hunk, whitespace_rows, with_words, word_pair};
 pub use protection::{BlockedSecret, RefusedPush, blocked_secrets, refused_push};
 pub use publish::{BIG, FirstCommit, is_server_address, look_at_folder, looks_secret, without_passwords};
 pub use rebase::{Conflict, RebaseAction, RebaseStep, ResetMode, Side};
@@ -76,6 +80,9 @@ pub enum GitError {
     Signing { why: String, said: String },
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    /// What was shown isn't there any more, so nothing was written.
+    #[error("{0}")]
+    Changed(String),
     #[error("cannot undo: {0}")]
     UndoBlocked(String),
     #[error("git {what} failed: {stderr}")]

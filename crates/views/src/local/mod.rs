@@ -12,6 +12,7 @@ mod extent;
 mod gone;
 mod here;
 mod history;
+mod parts;
 mod protection;
 mod rebase;
 mod refs;
@@ -157,6 +158,7 @@ struct RepoSnapshot {
     merged_branches: HashSet<String>,
     tags: Vec<Tag>,
     stashes: Vec<Stash>,
+    assumed: Vec<String>,
     worktrees: Vec<Worktree>,
     snapshots: Vec<Snapshot>,
     last_undo: Option<UndoEntry>,
@@ -174,6 +176,8 @@ pub struct LocalPage {
     pub(crate) merged_branches: HashSet<String>,
     pub(crate) tags: Vec<Tag>,
     pub(crate) stashes: Vec<Stash>,
+    /// Files in which git doesn't look for changes.
+    pub(crate) assumed: Vec<String>,
     pub(crate) snapshots: Vec<Snapshot>,
     pub(crate) worktrees: Vec<Worktree>,
     pub(crate) tree_facts: Vec<worktrees::TreeFacts>,
@@ -235,6 +239,7 @@ impl LocalPage {
             merged_branches: HashSet::new(),
             tags: vec![],
             stashes: vec![],
+            assumed: vec![],
             snapshots: vec![],
             worktrees: vec![],
             tree_facts: vec![],
@@ -328,6 +333,7 @@ impl LocalPage {
             let mut tags = repo.tags().unwrap_or_default();
             tags.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.name.cmp(&b.name)));
             let stashes = repo.stashes().unwrap_or_default();
+            let assumed = repo.assumed_unchanged().unwrap_or_default();
             let worktrees = repo.worktrees().unwrap_or_default();
             let snapshots = repo.snapshots().unwrap_or_default();
             let last_undo = repo.undo_log().ok().and_then(|v| v.into_iter().last());
@@ -340,6 +346,7 @@ impl LocalPage {
                 merged_branches,
                 tags,
                 stashes,
+                assumed,
                 worktrees,
                 snapshots,
                 last_undo,
@@ -366,6 +373,7 @@ impl LocalPage {
                         this.merged_branches = snap.merged_branches;
                         this.tags = snap.tags;
                         this.stashes = snap.stashes;
+                        this.assumed = snap.assumed;
                         this.worktrees = snap.worktrees;
                         if this.refs.sub == refs::RefsSubTab::Worktrees && this.tab == LocalTab::Branches {
                             this.read_worktrees(cx);
