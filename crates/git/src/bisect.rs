@@ -290,12 +290,8 @@ impl Repo {
         let gone = to.is_none();
         let to = to.unwrap_or_else(|| kept.tip.clone());
         let now = self.head()?.oid.unwrap_or_default();
-        if !to.is_empty()
-            && let Some(file) = self.in_the_way(&now, &to)?.first()
-        {
-            return Err(GitError::InvalidInput(format!(
-                "{file} would be overwritten, and git doesn't know this file. Move it first."
-            )));
+        if !to.is_empty() {
+            self.none_in_the_way(self.in_the_way(&now, &to)?)?;
         }
         // A test may have changed files. They would stop the way back, or mix with the changes from before.
         if self

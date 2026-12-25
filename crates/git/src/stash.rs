@@ -55,6 +55,8 @@ impl Repo {
 
     pub fn stash_apply(&self, oid: &str, drop: bool) -> Result<()> {
         let selector = self.stash_selector(oid)?;
+        let files = self.stash_files_in(oid)?;
+        self.can_unstash(files.iter())?;
         let cmd = if drop { "pop" } else { "apply" };
         self.git_write(["stash", cmd, &selector])?;
         Ok(())
@@ -189,12 +191,18 @@ impl Repo {
         Ok(files)
     }
 
+    fn can_unstash<'a>(&self, files: impl Iterator<Item = &'a FileChange>) -> Result<()> {
+        let written = files.filter(|f| f.kind != Kind::Deleted).map(|f| &*f.path);
+        self.none_in_the_way(self.untracked_among(written)?)
+    }
+
     /// Applies only these files of a stash, and keeps it. A rename is two files here.
     pub fn stash_apply_files(&self, oid: &str, paths: &[&str]) -> Result<()> {
         let files = self.stash_files_in(oid)?;
         if paths.is_empty() || paths.iter().any(|p| !files.iter().any(|f| f.path == **p)) {
             return Err(GitError::InvalidInput("choose files of this stash".into()));
         }
+        self.can_unstash(files.iter().filter(|f| paths.contains(&&*f.path)))?;
         let base = self.git_read(["rev-parse", "--verify", &format!("{oid}^1")])?.stdout_string().trim().to_owned();
         let new = self.unknown_in_stash(oid)?;
         let mut entries = Vec::new();
@@ -245,6 +253,7 @@ impl Repo {
                 }
             }
         }
+        self.can_check_out(&format!("{oid}^1"))?;
         self.git_write(["stash", "branch", name, &self.stash_selector(oid)?])?;
         Ok(stash)
     }

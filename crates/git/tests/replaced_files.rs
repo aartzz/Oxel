@@ -146,3 +146,153 @@ fn a_tracked_file_that_changes_its_case_is_not_in_the_way() {
     repo.go_back("main", &git(dir, &["rev-parse", "HEAD"]), &before).expect("went back");
     assert_eq!(git(dir, &["ls-files", "a.txt"]), "a.txt");
 }
+
+/// A commit on `parent` with the files of "Has it".
+fn has_it_on(dir: &Path, parent: &str) -> String {
+    git(dir, &["commit-tree", "HEAD~2^{tree}", "-p", parent, "-m", "Theirs"])
+}
+
+/// `run` is refused, and nothing has moved.
+fn stays<T: std::fmt::Debug>(repo: &Repo, mine: &str, what: &str, run: impl FnOnce() -> git::Result<T>) {
+    let dir = repo.path();
+    let state = || (git(dir, &["for-each-ref", "refs/heads"]), git(dir, &["symbolic-ref", "HEAD"]));
+    let before = state();
+    refused(run(), mine);
+    assert_eq!(state(), before, "{what}: {mine}");
+    assert_eq!(git(dir, &["status", "--porcelain"]), "", "{what}: {mine}");
+    assert_eq!(repo.operation().expect("known"), None, "{what}: {mine}");
+    assert_eq!(fs::read_to_string(dir.join(mine)).expect("there"), "mine\n", "{what}: {mine}");
+}
+
+#[test]
+fn switching() {
+    for (_folder, repo, mine) in worlds() {
+        let dir = repo.path();
+        git(dir, &["branch", "old", "HEAD~2"]);
+        let old = git(dir, &["rev-parse", "old"]);
+        git(dir, &["update-ref", "refs/remotes/origin/far", "old"]);
+        stays(&repo, mine, "a branch", || repo.switch("old"));
+        stays(&repo, mine, "a remote's", || repo.switch("far"));
+        stays(&repo, mine, "a commit", || repo.switch_detached(&old));
+        stays(&repo, mine, "a new branch", || repo.create_branch("new", Some("old"), true));
+        stays(&repo, mine, "a new one from a remote", || repo.switch_to_remote("origin", "far"));
+        // The local branch hasn't the file yet, and would be brought up to date after switching.
+        git(dir, &["branch", "far", "HEAD~3"]);
+        stays(&repo, mine, "one behind its remote", || repo.switch_to_remote("origin", "far"));
+        stays(&repo, mine, "a hard reset", || repo.reset(&old, git::ResetMode::Hard));
+        repo.create_branch("same", None, true).expect("nothing is written");
+        repo.switch("main").expect("back");
+    }
+}
+
+#[test]
+fn merging_and_picking() {
+    for (_folder, repo, mine) in worlds() {
+        let dir = repo.path();
+        let theirs = has_it_on(dir, "HEAD~3");
+        let (last, takes_out, has_it) =
+            (git(dir, &["rev-parse", "HEAD"]), git(dir, &["rev-parse", "HEAD~1"]), git(dir, &["rev-parse", "HEAD~2"]));
+        stays(&repo, mine, "merge", || repo.merge(&theirs, false));
+        stays(&repo, mine, "fast-forward", || repo.merge(&has_it_on(dir, "HEAD"), false));
+        stays(&repo, mine, "rebase", || repo.rebase(&theirs));
+        stays(&repo, mine, "cherry-pick", || repo.cherry_pick(&[&has_it]));
+        stays(&repo, mine, "several", || repo.cherry_pick(&[&last, &has_it]));
+        stays(&repo, mine, "revert", || repo.revert(&takes_out));
+    }
+}
+
+#[test]
+fn a_merge_that_leaves_the_file_out_is_none_of_our_business() {
+    for (_folder, repo, mine) in worlds() {
+        let dir = repo.path();
+        // Theirs still has the file, unchanged since, and it was taken out here: it stays out.
+        let index = dir.join(".git/other");
+        let run = |args: &[&str]| {
+            let out =
+                Command::new("git").current_dir(dir).env("GIT_INDEX_FILE", &index).args(args).output().expect("runs");
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        run(&["read-tree", "HEAD~2"]);
+        let blob = git(dir, &["rev-parse", "HEAD:.gitignore"]);
+        run(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},new.txt")]);
+        let tree = run(&["write-tree"]);
+        let theirs = git(dir, &["commit-tree", &tree, "-p", "HEAD~2", "-m", "Something else"]);
+        repo.merge(&theirs, false).expect("merged");
+        assert!(dir.join("new.txt").exists());
+        assert_eq!(fs::read_to_string(dir.join(mine)).expect("there"), "mine\n");
+    }
+}
+
+#[test]
+fn a_folder_that_was_renamed_here() {
+    let (_folder, repo) = world("other", "new/mine");
+    let dir = repo.path();
+    git(dir, &["switch", "-qc", "theirs"]);
+    write(dir, "old/one", "one\n");
+    write(dir, "old/two", "two\n");
+    git(dir, &["add", "old"]);
+    git(dir, &["commit", "-qm", "A folder"]);
+    git(dir, &["branch", "-f", "main"]);
+    write(dir, "old/mine", "theirs\n");
+    git(dir, &["add", "old"]);
+    git(dir, &["commit", "-qm", "One more"]);
+    git(dir, &["switch", "-q", "main"]);
+    git(dir, &["mv", "old/one", "new/one"]);
+    git(dir, &["mv", "old/two", "new/two"]);
+    git(dir, &["commit", "-qm", "Renamed"]);
+    // Git puts their new file into the renamed folder.
+    stays(&repo, "new/mine", "merge", || repo.merge("theirs", false));
+    stays(&repo, "new/mine", "cherry-pick", || repo.cherry_pick(&["theirs"]));
+}
+
+#[test]
+fn a_stash() {
+    for (_folder, repo, mine) in worlds() {
+        let dir = repo.path();
+        let index = git(dir, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "index on main"]);
+        let stash = git(dir, &["commit-tree", "HEAD~2^{tree}", "-p", "HEAD", "-p", &index, "-m", "On main: it"]);
+        git(dir, &["stash", "store", "-m", "it", &stash]);
+        let file = repo.stash_files_in(&stash).expect("listed").into_iter().find(|f| f.kind == git::Kind::Added);
+        let file = file.expect("has it").path;
+        stays(&repo, mine, "apply", || repo.stash_apply(&stash, false));
+        stays(&repo, mine, "one file", || repo.stash_apply_files(&stash, &[&file]));
+        assert_eq!(repo.stashes().expect("listed").len(), 1);
+        repo.stash_apply_files(&stash, &["a.txt"]).expect("this one is free");
+    }
+}
+
+#[test]
+fn pulling() {
+    for (_folder, repo, mine) in worlds() {
+        let dir = repo.path();
+        let remote = TempDir::new().expect("a folder");
+        git(remote.path(), &["init", "-q", "--bare", "-b", "main"]);
+        git(dir, &["remote", "add", "origin", &remote.path().display().to_string()]);
+        git(dir, &["push", "-qu", "origin", "main"]);
+        let progress = &mut |_: git::Progress| {};
+        for parent in ["HEAD", "HEAD~3"] {
+            git(dir, &["push", "-qf", "origin", &format!("{}:main", has_it_on(dir, parent))]);
+            git(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            stays(&repo, mine, "merge", || repo.pull(false, progress));
+            stays(&repo, mine, "rebase", || repo.pull(true, progress));
+            stays(&repo, mine, "only forward", || repo.pull_ff_only(progress));
+        }
+    }
+}
+
+#[test]
+fn a_submodule_that_comes_back() {
+    let (_folder, repo) = world("other", "ignored");
+    let dir = repo.path();
+    let head = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["switch", "-qc", "with"]);
+    git(dir, &["update-index", "--add", "--cacheinfo", &format!("160000,{head},sub")]);
+    git(dir, &["commit", "-qm", "A submodule"]);
+    // Git leaves its folder there when it switches away.
+    write(dir, "sub/file", "of the submodule");
+    git(&dir.join("sub"), &["init", "-q"]);
+    repo.switch("main").expect("away");
+    assert!(dir.join("sub/file").exists());
+    repo.switch("with").expect("and back");
+}

@@ -53,6 +53,7 @@ pub enum ResetMode {
 impl Repo {
     pub fn merge(&self, name: &str, no_ff: bool) -> Result<()> {
         validate_name(name, "branch or revision")?;
+        self.can_merge(name)?;
         let before = self.current_branch_oid();
         let mut args = vec!["merge", "--no-edit"];
         if no_ff {
@@ -66,6 +67,7 @@ impl Repo {
 
     pub fn rebase(&self, onto: &str) -> Result<()> {
         validate_name(onto, "onto revision")?;
+        self.can_rebase(Some(onto))?;
         let before = self.current_branch_oid();
         self.git_write(["rebase", onto])?;
         self.record_branch_move(&format!("rebase onto {onto}"), before);
@@ -79,6 +81,7 @@ impl Repo {
         for &oid in oids {
             validate_name(oid, "commit oid")?;
         }
+        self.can_apply(oids, false)?;
         let before = self.current_branch_oid();
         let mut args = vec!["cherry-pick"];
         args.extend_from_slice(oids);
@@ -89,6 +92,7 @@ impl Repo {
 
     pub fn revert(&self, oid: &str) -> Result<()> {
         validate_name(oid, "commit oid")?;
+        self.can_apply(&[oid], true)?;
         let before = self.current_branch_oid();
         self.git_write(["revert", "--no-edit", oid])?;
         self.record_branch_move("revert", before);
@@ -262,16 +266,7 @@ impl Repo {
             return Err(GitError::InvalidInput("Finish or abort what is under way first.".into()));
         }
         // The commits are checked out one after the other, and git replaces ignored files without a word.
-        let mut replaced = match onto {
-            Some(onto) => self.in_the_way("HEAD", onto)?,
-            None => Vec::new(),
-        };
-        replaced.extend(self.in_the_way_of(&onto.map_or("HEAD".into(), |onto| format!("{onto}..HEAD")))?);
-        if let Some(first) = replaced.first() {
-            return Err(GitError::InvalidInput(format!(
-                "{first} would be overwritten, and git doesn't know this file. Move it first."
-            )));
-        }
+        self.can_rebase(onto)?;
 
         let oxel_dir = self.oxel_dir()?;
         let seq = REBASE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -395,6 +390,7 @@ impl Repo {
     pub fn reset(&self, oid: &str, mode: ResetMode) -> Result<()> {
         validate_name(oid, "target oid")?;
         if mode == ResetMode::Hard {
+            self.can_check_out(oid)?;
             self.take_snapshot("before a hard reset")?;
         }
         let before = self.current_branch_oid();
