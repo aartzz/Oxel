@@ -21,16 +21,27 @@ pub(super) fn replace(db: &Connection, account: i64, key: &str, body: &str) -> R
         .execute(params![id, account, kind, repo, number.map(|n| n as i64), title, text, author, updated])?;
         Ok(())
     };
-    if let Some(vars) =
-        key.strip_prefix("graphql:Discussion:").or_else(|| key.strip_prefix("graphql:DiscussionComments:"))
-    {
+    if let Some((operation, vars)) = key.strip_prefix("graphql:").and_then(|s| s.split_once(':')) {
+        if !matches!(operation, "Discussion" | "DiscussionComments" | "Discussions" | "DiscussionsAbout") {
+            return Ok(());
+        }
         let (Ok(v), Ok(data)) = (serde_json::from_str::<Value>(vars), serde_json::from_str::<Value>(body)) else {
             return Ok(());
         };
-        let (Some(owner), Some(name), Some(n)) = (v["owner"].as_str(), v["name"].as_str(), v["number"].as_u64()) else {
-            return Ok(());
-        };
+        let (Some(owner), Some(name)) = (v["owner"].as_str(), v["name"].as_str()) else { return Ok(()) };
         let repo = format!("{owner}/{name}");
+        // A list may be the only cached copy of a discussion that has not been opened.
+        if matches!(operation, "Discussions" | "DiscussionsAbout") {
+            let repository = &data["repository"];
+            let pinned = nodes(&repository["pinnedDiscussions"]).map(|pin| &pin["discussion"]);
+            for row in nodes(&repository["discussions"]).chain(pinned) {
+                if let Some(n) = row["number"].as_u64() {
+                    add(&repo, "discussion", Some(n), string(&row["title"]), "", row)?;
+                }
+            }
+            return Ok(());
+        }
+        let Some(n) = v["number"].as_u64() else { return Ok(()) };
         let d = &data["repository"]["discussion"];
         let index = |x: &Value| add(&repo, "discussion", Some(n), string(&x["title"]), string(&x["body"]), x);
         index(d)?;
@@ -241,4 +252,24 @@ fn pull_conversation_is_found_even_when_the_timeline_arrived_first() {
     store.save_page(1, "/repos/o/r/pulls/5", r#"{"title":"changes"}"#, None, None).unwrap();
     assert_eq!(store.search_local(1, "is:pr reviewed").unwrap().len(), 1);
     assert!(store.search_local(1, "is:issue reviewed").unwrap().is_empty());
+}
+
+#[test]
+fn discussion_lists_and_pins_can_be_searched_before_opening_a_thread() {
+    let (_dir, store) = crate::tests::open();
+    let list = r#"graphql:Discussions:{"owner":"a","name":"b","after":"cursor"}"#;
+    let about = r#"graphql:DiscussionsAbout:{"owner":"a","name":"b"}"#;
+    let body = r#"{"repository":{"discussions":{"nodes":[null,{"number":42,"title":"Orbital flight","author":{"login":"ana"}}]}}}"#;
+    let pins =
+        r#"{"repository":{"pinnedDiscussions":{"nodes":[{"discussion":{"number":17,"title":"Orbital velocity"}}]}}}"#;
+    store.save_page(1, list, body, None, None).unwrap();
+    store.save_page(1, about, pins, None, None).unwrap();
+    let hits = store.search_local(1, "is:discussion repo:a/b orbital").unwrap();
+    assert_eq!(hits.iter().map(|hit| hit.number).collect::<Vec<_>>(), [Some(17), Some(42)]);
+    assert_eq!(store.search_local(1, "author:ana orbital").unwrap().len(), 1);
+    assert!(store.search_local(2, "orbital").unwrap().is_empty());
+    store.save_page(1, list, "{}", None, None).unwrap();
+    assert_eq!(store.search_local(1, "orbital").unwrap().len(), 1);
+    store.clear_cached_pages(1, "Discussions").unwrap();
+    assert!(store.search_local(1, "orbital").unwrap().is_empty());
 }
