@@ -18,6 +18,18 @@ pub enum RebaseAction {
     Squash,
     Fixup,
     Drop,
+    /// Changes the commit that the step before made. `None` leaves a part as it is.
+    Amend(Amend),
+    /// This commit is gone, because another step took its changes. Branches on it stand here.
+    Gone,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Amend {
+    pub message: Option<String>,
+    /// As in `Mona <mona@example.com>`.
+    pub author: Option<String>,
+    pub date: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,19 +170,19 @@ impl Repo {
         };
         let branch = read("head-name").and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned));
         let before = branch.zip(read("orig-head"));
-        let fixup = self.fixup_under_way();
+        let note = self.rewrite_under_way();
         let result = self.git_write(["rebase", flag]);
         self.clean_rebase_files();
         result?;
-        if let Some(fixup) = fixup.filter(|_| matches!(self.operation(), Ok(None))) {
-            return self.fixup_done(fixup);
+        if let Some(note) = note.filter(|_| matches!(self.operation(), Ok(None))) {
+            return self.rewrite_done(note);
         }
         self.record_branch_move("rebase", before);
         Ok(())
     }
 
     /// Removes the files written for a rebase, once git doesn't need them any more.
-    fn clean_rebase_files(&self) {
+    pub(crate) fn clean_rebase_files(&self) {
         if matches!(self.operation(), Ok(Some(Operation::Rebase { .. })) | Err(_)) {
             return;
         }
@@ -197,11 +209,11 @@ impl Repo {
                 self.git_write(["merge", "--abort"])?;
             }
             Some(Operation::Rebase { .. }) => {
-                let fixup = self.fixup_under_way();
+                let note = self.rewrite_under_way();
                 self.git_write(["rebase", "--abort"])?;
                 self.clean_rebase_files();
-                if let Some(fixup) = fixup {
-                    self.fixup_given_up(&fixup)?;
+                if let Some(note) = note {
+                    self.rewrite_given_up(&note)?;
                 }
             }
             Some(Operation::Patches { .. }) => self.am_abort()?,
@@ -276,7 +288,7 @@ impl Repo {
         let mut todo = String::new();
         for (idx, step) in steps.iter().enumerate() {
             // Behind what is melted into the commit.
-            if idx > 0 && !matches!(step.action, RebaseAction::Squash | RebaseAction::Fixup) {
+            if idx > 0 && !is_melted(step) {
                 todo.push_str(&move_along(&steps[..idx], along.unwrap_or_default()));
             }
             match &step.action {
@@ -292,6 +304,28 @@ impl Repo {
                 RebaseAction::Drop => {
                     todo.push_str(&format!("drop {}\n", step.oid));
                 }
+                RebaseAction::Gone => {}
+                RebaseAction::Amend(amend) => {
+                    // Everything here is one line that a shell reads.
+                    let mut line = "exec git commit --amend --allow-empty --quiet".to_owned();
+                    for (flag, value) in [("--author", &amend.author), ("--date", &amend.date)] {
+                        let Some(value) = value else { continue };
+                        if value.contains(char::is_control) {
+                            return Err(GitError::InvalidInput("A name or a date can't have line breaks.".into()));
+                        }
+                        line.push_str(&format!(" {flag}={}", shell_single_quote(value)));
+                    }
+                    if let Some(message) = &amend.message {
+                        let path = oxel_dir.join(format!("reword-{pid}-{seq}-{idx}.txt"));
+                        fs::write(&path, message)?;
+                        let path = shell_single_quote(&path.to_string_lossy());
+                        line.push_str(&format!(" --cleanup=whitespace -F {path}"));
+                    } else {
+                        // The hooks check messages and contents, and both stay.
+                        line.push_str(" --cleanup=verbatim --no-edit --no-verify");
+                    }
+                    todo.push_str(&format!("{line}\n"));
+                }
                 RebaseAction::Reword(msg) => {
                     let msg_path = oxel_dir.join(format!("reword-{pid}-{seq}-{idx}.txt"));
                     fs::write(&msg_path, format!("{msg}\n\n{}", step.body))?;
@@ -305,9 +339,11 @@ impl Repo {
         fs::write(&todo_path, todo)?;
 
         let seq_editor = format!("cp {}", shell_single_quote(&todo_path.to_string_lossy()));
-        let mut args = vec!["rebase", "-i"];
+        // The steps may leave commits out or put others in their place.
+        let mut args = vec!["-c", "rebase.missingCommitsCheck=ignore", "rebase", "-i"];
         if along.is_some() {
-            args.extend(["--update-refs", "--autostash"]);
+            // Without the last one, going on after a hook said no would leave out what it refused.
+            args.extend(["--update-refs", "--autostash", "--empty=keep", "--reschedule-failed-exec"]);
         }
         args.push(onto.unwrap_or("--root"));
         let res = self.git_write_env(args, &[("GIT_SEQUENCE_EDITOR", OsString::from(seq_editor))], None);
@@ -405,10 +441,14 @@ impl Repo {
     }
 }
 
+/// Whether a step only changes the commit that the one before it made.
+fn is_melted(step: &RebaseStep) -> bool {
+    matches!(step.action, RebaseAction::Squash | RebaseAction::Fixup | RebaseAction::Amend(_))
+}
+
 /// The lines that move branches to the commit that the last of these steps made.
 fn move_along(done: &[RebaseStep], along: &[(String, String)]) -> String {
-    let melted = |s: &&RebaseStep| matches!(s.action, RebaseAction::Squash | RebaseAction::Fixup);
-    let Some(last) = done.iter().rev().find(|s| !melted(s)) else { return String::new() };
+    let Some(last) = done.iter().rev().find(|s| !is_melted(s)) else { return String::new() };
     let here = along.iter().filter(|(_, oid)| *oid == last.oid);
     here.map(|(name, _)| format!("update-ref refs/heads/{name}\n")).collect()
 }

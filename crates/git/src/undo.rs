@@ -50,6 +50,11 @@ impl UndoEntry {
         matches!(self.what.as_str(), "commit" | "amend" | "fixup")
     }
 
+    /// Whether it changed the past: commits before the last one.
+    pub fn rewrote(&self) -> bool {
+        crate::rewrite::WHAT.contains(&self.what.as_str())
+    }
+
     pub(crate) fn now(what: &str, branch: &str, old: &str, new: &str) -> Self {
         let (what, branch) = (what.to_owned(), branch.to_owned());
         Self {
@@ -169,7 +174,9 @@ impl Repo {
         };
         let here = self.head()?.branch.as_deref() == Some(entry.branch.as_str());
         let ref_name = format!("refs/heads/{}", entry.branch);
-        if entry.keeps_changes() {
+        // Rewriting mostly ends with the same files. Then what is staged can stay so.
+        let same = here && entry.rewrote() && self.tree_in(&entry.old_oid)? == self.tree_in(&entry.new_oid)?;
+        if entry.keeps_changes() || same {
             if !here {
                 return Err(GitError::UndoBlocked(format!(
                     "the {} is on {}, which isn't checked out. Switch to it first.",
