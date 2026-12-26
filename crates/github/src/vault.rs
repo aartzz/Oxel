@@ -1,4 +1,4 @@
-//! Where tokens live: the macOS Keychain, one item per account.
+//! Where tokens live, one item per account: the macOS Keychain, Windows' Credential Manager or Linux's Secret Service.
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -8,7 +8,9 @@ pub const SERVICE: &str = "dev.oxel.Oxel";
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
-    #[error("the Keychain refused: {0}")]
+    #[cfg_attr(target_os = "macos", error("the Keychain refused: {0}"))]
+    #[cfg_attr(windows, error("Credential Manager refused: {0}"))]
+    #[cfg_attr(target_os = "linux", error("the Secret Service refused: {0}"))]
     Keychain(String),
     #[error("the saved sign-in is unreadable")]
     Corrupt,
@@ -21,6 +23,10 @@ pub trait Vault: Send + Sync {
     fn delete(&self, account: u64) -> Result<(), VaultError>;
     /// Every account with a saved sign-in. Finds them again after the cache was deleted.
     fn accounts(&self) -> Result<Vec<u64>, VaultError>;
+    /// Whether a sign-in saved now would be gone after the app ends, because the system has no place for it.
+    fn forgets(&self) -> bool {
+        false
+    }
 }
 
 /// Forgets everything when the app quits. For tests.
@@ -149,19 +155,10 @@ mod system {
     }
 }
 
-// Windows and Linux builds exist to keep the code portable. They can't save a sign-in yet.
-#[cfg(not(target_os = "macos"))]
-impl Vault for SystemVault {
-    fn load(&self, _: u64) -> Result<Option<Tokens>, VaultError> {
-        Ok(None)
-    }
-    fn save(&self, _: u64, _: &Tokens) -> Result<(), VaultError> {
-        Err(VaultError::Keychain("saving a sign-in only works on macOS so far".into()))
-    }
-    fn delete(&self, _: u64) -> Result<(), VaultError> {
-        Ok(())
-    }
-    fn accounts(&self) -> Result<Vec<u64>, VaultError> {
-        Ok(vec![])
-    }
-}
+#[cfg(windows)]
+#[path = "vault/windows.rs"]
+mod system;
+
+#[cfg(target_os = "linux")]
+#[path = "vault/linux.rs"]
+mod system;
