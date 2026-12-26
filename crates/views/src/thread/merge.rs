@@ -58,6 +58,17 @@ impl ThreadPage {
             "MERGE" => (format!("Merge pull request #{} from {head}", pull.number), pull.title.clone()),
             _ => (format!("{} (#{})", pull.title, pull.number), String::new()),
         };
+        let (suggested_title, suggested_message) =
+            self.model.extra.pull_request.as_ref().filter(|extra| extra.head_ref_oid == self.model.sha()).map_or(
+                (None, None),
+                |extra| match method.as_str() {
+                    "MERGE" => (extra.merge_title.as_ref(), extra.merge_body.as_ref()),
+                    "SQUASH" => (extra.squash_title.as_ref(), extra.squash_body.as_ref()),
+                    _ => (None, None),
+                },
+            );
+        let title = suggested_title.filter(|s| !s.trim().is_empty()).cloned().unwrap_or(title);
+        let message = suggested_message.cloned().unwrap_or(message);
         let title = cx.new(|cx| InputState::new(window, cx).default_value(title));
         title.update(cx, |title, cx| title.focus(window, cx));
         self.merge_form = Some(MergeForm {

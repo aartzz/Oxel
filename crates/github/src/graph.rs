@@ -51,6 +51,10 @@ impl PullExtraRepo {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PullExtra {
+    pub merge_title: Option<String>,
+    pub merge_body: Option<String>,
+    pub squash_title: Option<String>,
+    pub squash_body: Option<String>,
     #[serde(deserialize_with = "null_default")]
     pub id: String,
     #[serde(deserialize_with = "null_default")]

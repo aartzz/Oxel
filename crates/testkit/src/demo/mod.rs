@@ -1048,6 +1048,8 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                 "pullRequest": {
                     "id": ex.node_id,
                     "headRefOid": pr["head"]["sha"],
+                    "squashTitle": "Combine the changes",
+                    "squashBody": "Suggested by the repository",
                     "mergeable": "MERGEABLE",
                     "mergeStateStatus": state,
                     "reviewDecision": ex.review_decision,

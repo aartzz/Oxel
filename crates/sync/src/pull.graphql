@@ -5,6 +5,10 @@ query PullExtra($owner: String!, $name: String!, $number: Int!) {
       id headRefOid mergeable mergeStateStatus reviewDecision isInMergeQueue isDraft
       viewerCanUpdate viewerDidAuthor viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerSubscription viewerCanReact viewerCanApplySuggestion
       viewerCanMergeAsAdmin isMergeQueueEnabled mergeQueueEntry { position estimatedTimeToMerge }
+      mergeTitle: viewerMergeHeadlineText(mergeType: MERGE)
+      mergeBody: viewerMergeBodyText(mergeType: MERGE)
+      squashTitle: viewerMergeHeadlineText(mergeType: SQUASH)
+      squashBody: viewerMergeBodyText(mergeType: SQUASH)
       autoMergeRequest { mergeMethod enabledBy { login } }
       latestReviews(first: 50) { nodes { databaseId state author { login avatarUrl } } }
       latestOpinionatedReviews(first: 50) { nodes { databaseId state author { login avatarUrl } } }

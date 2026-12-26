@@ -113,6 +113,8 @@ fn merging_from_another_tab_only_opens_the_form(cx: &mut TestAppContext) {
     window.update(cx, |page, window, cx| {
         assert_eq!(page.tab, Tab::Conversation);
         let form = page.merge_form.as_ref().expect("the form");
+        assert_eq!(form.title.read(cx).value(), "Combine the changes");
+        assert_eq!(form.message.read(cx).value(), "Suggested by the repository");
         form.message.update(cx, |text, cx| text.set_value("Mine", window, cx));
         // Asking again keeps what was typed.
         page.take(What::Merge { bypass: false }, window, cx);
