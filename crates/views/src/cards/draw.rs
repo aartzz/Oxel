@@ -136,7 +136,7 @@ fn person_card(account: u64, person: &PersonCard, cx: &App) -> Div {
     let bio = (!person.bio.trim().is_empty()).then(|| clamped(one_line(&person.bio), 3, p.fg_default));
 
     let status_text = one_line(&person.status);
-    let status = (person.busy || !status_text.is_empty()).then(|| {
+    let status = person.status_active(ui::time::now()).then(|| {
         hstack(6.)
             .min_w_0()
             .text_color(color(p.fg_muted))
@@ -712,6 +712,7 @@ mod tests {
                 is_viewer: false,
                 busy: true,
                 status: "In orbit".into(),
+                status_expires_at: None,
                 why: vec!["Member of Acme".into(), "Committed to this repository".into(), "Collaborator".into()],
             }),
             Card::Person(PersonCard::default()),

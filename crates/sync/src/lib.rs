@@ -42,6 +42,7 @@ pub mod issue_links;
 pub mod labels;
 pub mod lists;
 mod live;
+pub mod me;
 pub mod notices;
 pub mod package_fate;
 pub mod package_tidy;

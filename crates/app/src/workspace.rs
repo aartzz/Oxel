@@ -73,7 +73,8 @@ gpui_kit::actions!(
         TogglePalette,
         AskInTerminal,
         GistFromClipboard,
-        AddAccount
+        AddAccount,
+        SetStatus
     ]
 );
 
@@ -97,6 +98,7 @@ pub fn handle_actions(cx: &mut App) {
     cx.on_action(|_: &OpenHistory, cx| in_workspace(cx, |this, window, cx| this.open_history(window, cx)));
     cx.on_action(|_: &NewTab, cx| in_workspace(cx, |this, window, cx| this.new_tab(window, cx)));
     cx.on_action(|_: &TogglePalette, cx| in_workspace(cx, |this, window, cx| this.toggle_palette(window, cx)));
+    cx.on_action(|_: &SetStatus, cx| in_workspace(cx, |this, window, cx| this.open_status(window, cx)));
     // A dialog is drawn outside of the workspace, so a button in one ends up here.
     cx.on_action(|ask: &SignInAgain, cx| {
         let ask = ask.clone();
@@ -366,8 +368,8 @@ impl Workspace {
         cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
             Change::Accounts => this.accounts_changed(window, cx),
             Change::Status(_) | Change::Image(_) | Change::Inbox(_) | Change::Transfers => cx.notify(),
-            // The numbers next to "Issues" and the like.
-            Change::Page(account, key) if this.shows(*account, key) => cx.notify(),
+            // The numbers next to "Issues" and the like, and the viewer's own status in the header.
+            Change::Page(account, key) if this.shows(*account, key, cx) => cx.notify(),
             _ => {}
         })
         .detach();
@@ -590,7 +592,13 @@ impl Workspace {
     }
 
     /// Whether a saved page is part of what the header shows.
-    fn shows(&self, account: u64, key: &str) -> bool {
+    fn shows(&self, account: u64, key: &str, cx: &App) -> bool {
+        if let Some(main) = hub(cx).read(cx).main_account()
+            && main.id == account
+            && sync::profile::profile(&main.login).key() == key
+        {
+            return true;
+        }
         let place = &self.tabs[self.active].place;
         let want = match (&place.route, place.route.section()) {
             (Route::Profile { login, .. }, _) => sync::profile::profile(login),
@@ -600,8 +608,17 @@ impl Workspace {
         place.account == account && want.key() == key
     }
 
+    fn open_status(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(main) = hub(cx).read(cx).main_account().cloned() {
+            views::open_status_dialog(main.id, &main.login, window, cx);
+        }
+    }
+
     fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let accounts = hub(cx).read(cx).accounts.clone();
+        if let Some(main) = hub(cx).read(cx).main_account().cloned() {
+            hub(cx).read(cx).engine.want(main.id, sync::profile::profile(&main.login), sync::Priority::Background, 300);
+        }
         views::history::forget_signed_out(cx);
         match (&self.sign_in, accounts.is_empty()) {
             (None, true) => self.start_sign_in(Permissions::default(), window, cx),
@@ -1579,6 +1596,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AddAccount, window, cx| {
                 this.start_sign_in(Permissions::default(), window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SetStatus, window, cx| this.open_status(window, cx)))
             .on_action(cx.listener(|this, ask: &SignInAgain, window, cx| this.sign_in_again(ask, window, cx)))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
             .on_action(cx.listener(|this, _: &GistFromClipboard, _, cx| {

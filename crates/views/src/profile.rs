@@ -5,6 +5,9 @@ mod calendar;
 pub mod graph;
 mod lists;
 mod readme;
+mod status;
+
+pub use status::{active_status, open_status_dialog};
 
 use std::{collections::HashSet, rc::Rc};
 
@@ -396,26 +399,7 @@ impl ProfilePage {
                 .hover(|s| s.text_color(color(p.fg_link)));
             leads_to(text, self.account, route(tab))
         };
-        let status = profile.status.as_ref().filter(|s| s.message.is_some() || !s.emoji().is_empty());
-        let status = status.map(|status| {
-            let emoji = status.emoji();
-            hstack(8.)
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(color(p.border_default))
-                .text_size(px(12.))
-                .child(if emoji.is_empty() {
-                    octicon(Octicon::Smiley, p.fg_muted).into_any_element()
-                } else {
-                    div().flex_none().text_size(px(14.)).child(emoji).into_any_element()
-                })
-                .child(div().min_w_0().child(status.message.clone().unwrap_or_default()))
-                .when(status.indicates_limited_availability, |d| {
-                    d.child(tag("Busy", p.fg_attention, p.border_attention_muted))
-                })
-        });
+        let status = status::profile_box(self.account, profile, cx);
         let action = if profile.is_viewer {
             let page = "https://github.com/settings/profile";
             crate::outside("edit-profile", "Edit profile", crate::Gap::EditProfile, page).w_full()
@@ -780,25 +764,27 @@ impl ProfilePage {
         }
     }
 
-    fn refused_follows(&self, cx: &App) -> Vec<(OutboxEntry, String)> {
+    fn refused_changes(&self, cx: &App) -> Vec<(OutboxEntry, String)> {
         let store = &hub(cx).read(cx).store;
+        let is_viewer = self.profile.as_ref().is_some_and(|p| p.is_viewer);
         let entries = store.outbox(Some(self.account)).unwrap_or_default();
         entries
             .into_iter()
             .filter(|e| e.state == OutboxState::Failed)
-            .filter_map(|entry| {
-                let Action::Follow { login, on } = serde_json::from_str(&entry.action).ok()? else {
-                    return None;
-                };
-                if !login.eq_ignore_ascii_case(&self.login) {
-                    return None;
+            .filter_map(|entry| match serde_json::from_str::<Action>(&entry.action).ok()? {
+                Action::Follow { login, on } if login.eq_ignore_ascii_case(&self.login) => {
+                    let label = if on {
+                        format!("Couldn't follow {}", self.login)
+                    } else {
+                        format!("Couldn't unfollow {}", self.login)
+                    };
+                    Some((entry, label))
                 }
-                let label = if on {
-                    format!("Couldn't follow {}", self.login)
-                } else {
-                    format!("Couldn't unfollow {}", self.login)
-                };
-                Some((entry, label))
+                Action::Me { change: sync::me::MeChange::Status(input) } if is_viewer => {
+                    let label = if input.is_clear() { "Couldn't clear status" } else { "Couldn't set status" };
+                    Some((entry, label.into()))
+                }
+                _ => None,
             })
             .collect()
     }
@@ -921,7 +907,7 @@ impl Render for ProfilePage {
                         .into_any_element(),
                 })
         };
-        let refused_strip = refused::banners(&self.refused_follows(cx), cx)
+        let refused_strip = refused::banners(&self.refused_changes(cx), cx)
             .map(|strip| div().flex_none().w(px(whole)).pt(px(16.)).child(strip));
         page.flex()
             .flex_col()

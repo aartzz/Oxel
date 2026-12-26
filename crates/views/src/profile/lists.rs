@@ -190,7 +190,7 @@ impl ProfilePage {
     pub(super) fn person_row(&self, index: usize, cx: &App) -> AnyElement {
         let p = cx.palette();
         let Some(person) = self.people.get(index) else { return div().into_any_element() };
-        let Person { login, name, avatar_url, bio, company, location } = person;
+        let Person { login, name, avatar_url, bio, company, location, .. } = person;
         let some = |text: &Option<String>| text.clone().filter(|t| !t.trim().is_empty());
         let fact = |icon, text: Option<String>| {
             text.map(|t| hstack(4.).min_w_0().child(octicon(icon, p.fg_muted)).child(div().truncate().child(t)))

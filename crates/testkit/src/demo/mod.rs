@@ -107,6 +107,8 @@ pub struct DemoState {
     /// How the user watches repositories, in GraphQL's words.
     pub(crate) watching: HashMap<String, String>,
     pub(crate) following: HashSet<String>,
+    /// User statuses changed in this demo session, by login (`None` = cleared).
+    pub(crate) statuses: HashMap<String, Option<Value>>,
 }
 
 /// REST's and GraphQL's name for each reaction.
@@ -463,7 +465,7 @@ fn handle_request(
         ("GET", ["search", "issues"]) => Some(handle_search(&st, query)),
         ("POST", ["graphql"]) => pending_review(&mut st, &rec.body, &user)
             .or_else(|| projects::handle_graphql(&mut st, &rec.body, &user))
-            .or_else(|| profile::handle_graphql(&st, &rec.body, &user))
+            .or_else(|| profile::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| files::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| activity::handle_graphql(&st, &act, &rec.body))
             .or_else(|| insights::handle_graphql(&st, &rec.body))

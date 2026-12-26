@@ -34,6 +34,7 @@ use crate::{
     gists::GistChange,
     issue_fate::{self, IssueFate},
     labels::{LabelChange, MilestoneChange},
+    me::MeChange,
     patch::Pages,
     profile,
     projects::{InTo, ProjectChange},
@@ -219,6 +220,10 @@ pub enum Action {
     Milestone {
         repo: String,
         change: MilestoneChange,
+    },
+    /// Something on the signed-in person's own account.
+    Me {
+        change: MeChange,
     },
 }
 
@@ -1106,6 +1111,7 @@ impl Action {
             Self::Release { repo, change } => change.apply(pages, repo),
             Self::Label { repo, change } => change.apply(pages, repo),
             Self::Milestone { repo, change } => change.apply(pages, repo),
+            Self::Me { change } => change.apply(pages),
             Self::MarkRead { .. }
             | Self::MarkAllRead { .. }
             | Self::MarkDone { .. }
@@ -1148,7 +1154,8 @@ impl Action {
             | Self::SyncFork { .. }
             | Self::Release { .. }
             | Self::Label { .. }
-            | Self::Milestone { .. } => Ok(()),
+            | Self::Milestone { .. }
+            | Self::Me { .. } => Ok(()),
         }
     }
 
@@ -1210,6 +1217,7 @@ impl Action {
             Self::Release { repo, change } => change.send(repo, client),
             Self::Label { repo, change } => change.send(repo, client).map(|()| None),
             Self::Milestone { repo, change } => change.send(repo, client),
+            Self::Me { change } => change.send(client).map(|()| None),
             Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind, .. } => {
                 let mut payload = json!({ "title": title, "body": body });
                 if !labels.is_empty() {
@@ -1316,6 +1324,7 @@ impl Action {
             }
             Self::Discussion { repo, number, change } => change.touches(account, store, repo, *number),
             Self::Label { repo, change } => change.touches(account, store, repo),
+            Self::Me { change } => change.touches_in(account, store),
             Self::Star { .. } | Self::Follow { .. } => {
                 let card = match self {
                     Self::Star { repo, .. } => cards::Subject::Repo { repo: repo.clone() },
@@ -1401,6 +1410,9 @@ impl Action {
         if let Self::Edit { edit: Edit::Link(change), .. } = self {
             return change.repeatable();
         }
+        if let Self::Me { change } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1458,6 +1470,9 @@ impl Action {
             return change.fine_if_gone();
         }
         if let Self::Edit { edit: Edit::Link(change), .. } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Me { change } = self {
             return change.fine_if_gone();
         }
         matches!(
@@ -1548,6 +1563,17 @@ impl Inner {
                 && let Some(id) = change.settle_unsent(account, &self.store)
             {
                 return Ok(id as u64);
+            }
+            if let Action::Me { change } = action {
+                for prev in self.store.outbox(Some(account))? {
+                    if prev.state == OutboxState::Waiting
+                        && let Ok(Action::Me { change: older }) = serde_json::from_str::<Action>(&prev.action)
+                        && change.supersedes(&older)
+                    {
+                        // One that is on its way by now stays, and this one follows it.
+                        self.store.replace_unsent(&prev, None)?;
+                    }
+                }
             }
             self.store.queue(account, &serde_json::to_string(action)?)?
         };

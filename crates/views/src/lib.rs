@@ -113,7 +113,7 @@ pub use local::{ClonesPage, LocalPage};
 pub use nav::page_nav;
 pub use packages::{PackageList, PackagePage};
 pub use page::{AnyPage, Page, PageAction};
-pub use profile::ProfilePage;
+pub use profile::{ProfilePage, active_status, open_status_dialog};
 pub use project::{ProjectFieldsPage, ProjectList, ProjectPage};
 pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;

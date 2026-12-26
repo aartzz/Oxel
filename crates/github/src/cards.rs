@@ -24,7 +24,17 @@ pub struct PersonCard {
     pub is_viewer: bool,
     pub busy: bool,
     pub status: String,
+    pub status_expires_at: Option<String>,
     pub why: Vec<String>,
+}
+
+impl PersonCard {
+    /// Whether the status is still active at `now_unix`.
+    pub fn status_active(&self, now_unix: i64) -> bool {
+        let expired =
+            self.status_expires_at.as_deref().and_then(crate::profile::parse_iso_unix).is_some_and(|at| at <= now_unix);
+        !expired && (self.busy || !self.status.trim().is_empty())
+    }
 }
 
 /// A repository as shown on a hover card.
@@ -224,9 +234,9 @@ impl RawOwner {
     fn into_card(self) -> PersonCard {
         let organization = self.kind == "Organization";
         let bio = if organization { self.description } else { self.bio };
-        let (busy, status) = match self.status {
-            Some(s) => (s.indicates_limited_availability, s.message),
-            None => (false, String::new()),
+        let (busy, status, status_expires_at) = match self.status {
+            Some(s) => (s.indicates_limited_availability, s.message, s.expires_at),
+            None => (false, String::new(), None),
         };
         let why = self
             .hovercard
@@ -246,6 +256,7 @@ impl RawOwner {
             is_viewer: self.is_viewer,
             busy,
             status,
+            status_expires_at,
             why,
         }
     }
@@ -258,6 +269,7 @@ struct RawStatus {
     message: String,
     #[serde(deserialize_with = "null_default")]
     indicates_limited_availability: bool,
+    expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -638,6 +650,7 @@ mod tests {
                 is_viewer: false,
                 busy: true,
                 status: "In orbit".into(),
+                status_expires_at: None,
                 why: vec!["Member of Acme".into()],
             }))
         );

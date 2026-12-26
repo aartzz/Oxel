@@ -336,6 +336,19 @@ fn user(st: &DemoState, login: &str, me: &Value) -> Option<Value> {
     let mut pinned = cards(st, |n| n == "acme/rocket");
     pinned.extend(own_repos(login).into_iter().filter(|r| r["isPrivate"] == false).take(3));
     let following = st.following.contains(&login.to_ascii_lowercase());
+    let status = match st.statuses.get(login) {
+        Some(Some(saved)) => saved.clone(),
+        Some(None) => Value::Null,
+        None if login == "linus-k" => Value::Null,
+        None => json!({
+            "emoji": ":rocket:",
+            "emojiHTML": "<div><g-emoji>🚀</g-emoji></div>",
+            "message": "Preparing the next launch",
+            "indicatesLimitedAvailability": login == "ada",
+            "expiresAt": null,
+            "organization": null,
+        }),
+    };
     let more = json!({
         "__typename": "User",
         "pronouns": if login == "ada" { json!("she/her") } else { Value::Null },
@@ -345,16 +358,14 @@ fn user(st: &DemoState, login: &str, me: &Value) -> Option<Value> {
         "isViewer": me["login"] == login,
         "isFollowingViewer": login == "ada",
         "viewerIsFollowing": following,
-        "status": if login == "linus-k" { Value::Null } else {
-            json!({"emojiHTML": "<div><g-emoji>🚀</g-emoji></div>", "message": "Preparing the next launch", "indicatesLimitedAvailability": login == "ada"})
-        },
+        "status": status,
         "followers": {"totalCount": 1284 + u64::from(following)},
         "following": {"totalCount": 4},
         "starredRepositories": {"totalCount": st.starred.len()},
         "repositories": {"totalCount": own_repos(login).len()},
         "organizations": {"nodes": [
-            {"login": "acme", "name": "Acme Propulsion", "avatarUrl": ""},
-            {"login": "moonbase", "name": "Moonbase", "avatarUrl": ""},
+            {"id": "O_acme", "login": "acme", "name": "Acme Propulsion", "avatarUrl": ""},
+            {"id": "O_moonbase", "login": "moonbase", "name": "Moonbase", "avatarUrl": ""},
         ]},
         "socialAccounts": {"nodes": [
             {"provider": "MASTODON", "displayName": format!("@{login}@space.example"), "url": "https://space.example"},
@@ -368,10 +379,82 @@ fn user(st: &DemoState, login: &str, me: &Value) -> Option<Value> {
     Some(out)
 }
 
-pub fn handle_graphql(st: &DemoState, body: &str, me: &Value) -> Option<(u16, Value)> {
+fn demo_emoji_glyph(emoji: &str) -> &str {
+    match emoji {
+        ":palm_tree:" => "🌴",
+        ":face_with_thermometer:" => "🤒",
+        ":house:" => "🏠",
+        ":dart:" => "🎯",
+        ":rocket:" => "🚀",
+        ":tada:" => "🎉",
+        ":coffee:" => "☕",
+        ":bulb:" => "💡",
+        ":headphones:" => "🎧",
+        ":speech_balloon:" => "💬",
+        ":sparkles:" => "✨",
+        ":fire:" => "🔥",
+        ":heart:" => "❤️",
+        ":computer:" => "💻",
+        ":airplane:" => "✈️",
+        ":calendar:" => "📆",
+        other if !(other.starts_with(':') && other.ends_with(':')) => other,
+        _ => "💬",
+    }
+}
+
+fn change_status(st: &mut DemoState, vars: &Value, me: &Value) -> (u16, Value) {
+    if let Ok(scopes) = std::env::var("DEMO_SCOPES").or_else(|_| std::env::var("OXEL_FAKE_SCOPES"))
+        && !scopes.split([',', ' ']).any(|s| s == "user")
+    {
+        return (
+            200,
+            json!({
+                "errors": [{
+                    "type": "INSUFFICIENT_SCOPES",
+                    "message": "Your token has not been granted the required scopes to execute this query. The 'changeUserStatus' mutation requires one of the following scopes: ['user']."
+                }]
+            }),
+        );
+    }
+    let input = &vars["input"];
+    let message = input.get("message").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    if message == Some("refuse me") {
+        return (200, json!({"errors": [{"message": "Status could not be updated."}]}));
+    }
+    let emoji = input.get("emoji").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let busy = input.get("limitedAvailability").and_then(Value::as_bool).unwrap_or(false);
+    let expires_at = input.get("expiresAt").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let org_id = input.get("organizationId").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let login = me["login"].as_str().unwrap_or("mona-dev").to_string();
+    if emoji.is_none() && message.is_none() && !busy {
+        st.statuses.insert(login, None);
+        return (200, json!({"data": {"changeUserStatus": {"status": null}}}));
+    }
+    let emoji_html = emoji.map(|e| format!("<div><g-emoji>{}</g-emoji></div>", demo_emoji_glyph(e)));
+    let organization = org_id.map(|id| match id {
+        "O_acme" => json!({"id": "O_acme", "login": "acme", "name": "Acme Propulsion"}),
+        "O_moonbase" => json!({"id": "O_moonbase", "login": "moonbase", "name": "Moonbase"}),
+        other => json!({"id": other, "login": other, "name": other}),
+    });
+    let status = json!({
+        "emoji": emoji,
+        "emojiHTML": emoji_html,
+        "message": message,
+        "indicatesLimitedAvailability": busy,
+        "expiresAt": expires_at,
+        "organization": organization,
+    });
+    st.statuses.insert(login, Some(status.clone()));
+    (200, json!({"data": {"changeUserStatus": {"status": status}}}))
+}
+
+pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16, Value)> {
     let request: Value = serde_json::from_str(body).ok()?;
     let query = request["query"].as_str()?;
     let vars = &request["variables"];
+    if query.contains("changeUserStatus") {
+        return Some(change_status(st, vars, me));
+    }
     let login = vars["login"].as_str().unwrap_or_default();
     let name = query.trim_start().strip_prefix("query ")?.split(['(', ' ']).next()?;
     let list = |rows: Vec<Value>| json!({"totalCount": rows.len(), "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": rows});

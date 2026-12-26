@@ -211,6 +211,7 @@ pub fn build_state() -> DemoState {
         starred: ["acme/rocket".to_string()].into(),
         watching: HashMap::new(),
         following: std::collections::HashSet::new(),
+        statuses: HashMap::new(),
     }
 }
 

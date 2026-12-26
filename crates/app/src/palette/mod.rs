@@ -136,6 +136,7 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ("Copy link to this page", Octicon::Link, Pick::Run(Box::new(CopyLink))),
         ("Open this page in the browser", Octicon::LinkExternal, Pick::Run(Box::new(OpenInBrowser))),
         ("Reopen closed tab", Octicon::History, Pick::Run(Box::new(ReopenTab))),
+        ("Set status", Octicon::Smiley, Pick::Run(Box::new(SetStatus))),
         ("Add account", Octicon::PersonAdd, Pick::Run(Box::new(AddAccount))),
     ]
 }

@@ -216,6 +216,7 @@ impl Workspace {
             None => div().size(px(32.)).into_any_element(),
         };
         let (account, login) = main.map(|a| (a.id, a.login)).unwrap_or_default();
+        let status = (!login.is_empty()).then(|| views::active_status(account, &login, cx)).flatten();
         Button::new("account")
             .accessibility_label(format!("Account: {login}"))
             .ghost()
@@ -228,9 +229,31 @@ impl Workspace {
                     let route = Route::Profile { login: login.clone(), tab };
                     menu_item(label, icon).on_click(move |_, _, cx| open(How::Here, account, route.clone(), cx))
                 };
+                let status_login = login.clone();
+                let status_item = match &status {
+                    Some(st) => {
+                        let emoji = st.emoji();
+                        let msg = st.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+                        let text = match (!emoji.is_empty(), msg, st.indicates_limited_availability) {
+                            (true, Some(msg), _) => format!("{emoji} {msg}"),
+                            (true, None, true) => format!("{emoji} Busy"),
+                            (true, None, false) => emoji.clone(),
+                            (false, Some(msg), _) => msg.to_string(),
+                            (false, None, true) => "Busy".to_string(),
+                            (false, None, false) => "Set status".to_string(),
+                        };
+                        let icon = emoji.is_empty().then_some(Octicon::Smiley);
+                        menu_item(text, icon)
+                    }
+                    None => menu_item("Set status", Octicon::Smiley),
+                };
+                let status_item = status_item
+                    .on_click(move |_, window, cx| views::open_status_dialog(account, &status_login, window, cx));
                 let mut menu = menu
                     .min_w(px(260.))
                     .label(login.clone())
+                    .item(status_item)
+                    .separator()
                     .item(to("Your profile", Octicon::Person, ProfileTab::Overview))
                     .item(to("Your repositories", Octicon::Repo, ProfileTab::Repositories))
                     .item(to("Your stars", Octicon::Star, ProfileTab::Stars))

@@ -86,15 +86,59 @@ impl Profile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StatusOrg {
+    #[serde(deserialize_with = "or_default")]
+    pub id: String,
+    #[serde(deserialize_with = "or_default")]
+    pub login: String,
+    pub name: Option<String>,
+}
+
+impl StatusOrg {
+    /// The display name if present, else the login.
+    pub fn shown_name(&self) -> &str {
+        self.name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&self.login)
+    }
+}
+
+/// Parses an ISO-8601 UTC timestamp such as `2026-12-23T01:02:03Z` into Unix seconds.
+pub fn parse_iso_unix(text: &str) -> Option<i64> {
+    let number = |r: std::ops::Range<usize>| text.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (h, min, s) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if !(1..=12).contains(&m)
+        || !(1..=31).contains(&d)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&s)
+    {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let of_era = y - era * 400;
+    let of_year = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    Some(days * 86_400 + h * 3600 + min * 60 + s)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Status {
+    /// Shortcode such as `:rocket:`, or the character itself.
+    pub emoji: Option<String>,
     /// `<div><g-emoji>🚀</g-emoji></div>`, or a picture for GitHub's own ones.
     #[serde(rename = "emojiHTML")]
     pub emoji_html: Option<String>,
     pub message: Option<String>,
     #[serde(deserialize_with = "or_default")]
     pub indicates_limited_availability: bool,
+    /// ISO-8601 UTC timestamp when GitHub clears the status.
+    pub expires_at: Option<String>,
+    /// Organization this status is limited to, if any.
+    pub organization: Option<StatusOrg>,
 }
 
 impl Status {
@@ -102,7 +146,30 @@ impl Status {
     pub fn emoji(&self) -> String {
         let html = self.emoji_html.as_deref().unwrap_or_default();
         let text = html.split('<').map(|part| part.split_once('>').map_or(part, |(_, text)| text));
-        text.collect::<String>().trim().to_string()
+        let from_html = text.collect::<String>().trim().to_string();
+        if !from_html.is_empty() {
+            return from_html;
+        }
+        // If `emoji` is a literal character (not a `:shortcode:`), use it.
+        self.emoji
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && !(e.starts_with(':') && e.ends_with(':')))
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// Whether `expires_at` is at or before `now_unix`.
+    pub fn is_expired(&self, now_unix: i64) -> bool {
+        self.expires_at.as_deref().and_then(parse_iso_unix).is_some_and(|at| at <= now_unix)
+    }
+
+    /// Whether this status should be shown at `now_unix`.
+    pub fn is_active(&self, now_unix: i64) -> bool {
+        !self.is_expired(now_unix)
+            && (self.message.as_deref().is_some_and(|m| !m.is_empty())
+                || !self.emoji().is_empty()
+                || self.indicates_limited_availability)
     }
 }
 
@@ -224,6 +291,8 @@ pub struct LicenseName {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Person {
+    #[serde(deserialize_with = "or_default")]
+    pub id: String,
     #[serde(deserialize_with = "or_default")]
     pub login: String,
     pub name: Option<String>,
@@ -622,6 +691,34 @@ mod tests {
         let emoji = |html: &str| Status { emoji_html: Some(html.into()), ..Default::default() }.emoji();
         assert_eq!(emoji(r#"<div><g-emoji class="g-emoji">🚀</g-emoji></div>"#), "🚀");
         assert_eq!(emoji(r#"<div><img src="octocat.png"></div>"#), "");
+        let raw = Status { emoji: Some("🎯".into()), ..Default::default() };
+        assert_eq!(raw.emoji(), "🎯");
+        let code = Status { emoji: Some(":rocket:".into()), ..Default::default() };
+        assert_eq!(code.emoji(), "");
+    }
+
+    #[test]
+    fn expired_status_is_never_active() {
+        let now = parse_iso_unix("2026-12-26T12:00:00Z").unwrap();
+        let past = Status {
+            message: Some("Old".into()),
+            expires_at: Some("2026-12-26T11:59:59Z".into()),
+            ..Default::default()
+        };
+        assert!(past.is_expired(now));
+        assert!(!past.is_active(now));
+
+        let future = Status {
+            message: Some("Active".into()),
+            expires_at: Some("2026-12-26T12:00:01Z".into()),
+            ..Default::default()
+        };
+        assert!(!future.is_expired(now));
+        assert!(future.is_active(now));
+
+        let forever = Status { indicates_limited_availability: true, ..Default::default() };
+        assert!(!forever.is_expired(now));
+        assert!(forever.is_active(now));
     }
 
     #[test]
