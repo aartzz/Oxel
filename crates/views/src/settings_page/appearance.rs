@@ -3,7 +3,7 @@
 use std::mem::take;
 
 use gpui_kit::{prelude::*, *};
-use settings::{Density, Mode, Theme};
+use settings::{Dates, Density, Mode, Theme};
 use ui::{Accent, ActiveLook, Button, Input, InputEvent, InputState, Tooltip, color, theme};
 
 use super::{
@@ -22,6 +22,7 @@ const MODES: &[(&str, &str, Mode)] =
     &[("System", "system", Mode::System), ("Light", "light", Mode::Light), ("Dark", "dark", Mode::Dark)];
 const DENSITIES: &[(&str, &str, Density)] =
     &[("Comfortable", "comfortable", Density::Comfortable), ("Compact", "compact", Density::Compact)];
+const DATES: &[(&str, &str, Dates)] = &[("Relative", "relative", Dates::Relative), ("Full", "full", Dates::Full)];
 
 const GAP: f32 = 32.;
 /// From this width of the window on, the rows keep enough room with the preview next to them.
@@ -262,10 +263,12 @@ impl Render for Appearance {
         let size = stepper("interface size", &["font", "size"], s.font.size, 10, 24);
         let code_size = stepper("code size", &["font", "code_size"], s.font.code_size, 9, 24);
         let density = segmented(&["density"], s.density, DENSITIES, cx);
+        let dates = segmented(&["dates"], s.dates, DATES, cx);
         let sizes = group("Text and spacing", cx)
             .child(row("Interface size", "Menus, lists and comments.", false, size, cx))
             .child(row("Code size", "Diffs and code blocks.", false, code_size, cx))
-            .child(row("Density", "Adjust spacing in lists and toolbars.", false, density, cx));
+            .child(row("Density", "Adjust spacing in lists and toolbars.", false, density, cx))
+            .child(row("Dates", "Show \"3 days ago\" or the full local date and time.", false, dates, cx));
 
         let profiles = group("Profiles", cx).child(self.graph_row(&s.theme, cx));
 

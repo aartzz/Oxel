@@ -336,17 +336,9 @@ pub fn language_dot(name: &str, hex: u32) -> Div {
     hstack(5.).flex_none().child(div().size(px(12.)).rounded_full().bg(color(hex))).child(name.to_string())
 }
 
-/// Longer lines are cut: one line of 200,000 characters would stall drawing.
-const MAX_LINE: usize = 2_000;
-
-/// The text of a diff line, as it is drawn. Tabs are four spaces wide.
-pub fn shown_text(diff: &FileDiff, row: usize) -> String {
-    let line = diff.line(row);
-    let mut text = line[..line.floor_char_boundary(MAX_LINE)].replace('\t', "    ");
-    if line.len() > MAX_LINE {
-        text.push('…');
-    }
-    text
+/// The text of a diff line, as it is drawn, with tabs expanded to column stops.
+pub fn shown_text(diff: &FileDiff, row: usize, tab_width: u8) -> String {
+    crate::diff_look::shown_diff_line(diff, row, tab_width)
 }
 
 /// Backgrounds of a diff line: for the text, and for the line number.

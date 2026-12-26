@@ -22,10 +22,10 @@ use super::{
     max_age_for, short_sha, state_box,
 };
 use crate::{
-    Page, Route, avatar,
+    Page, Route, SettingsChanged, avatar,
     bits::{gutter, hstack, vstack},
     cards::{self, Subject},
-    hub,
+    diff_look, hub,
 };
 
 type Highlighted = Vec<Vec<(Range<usize>, Hsla)>>;
@@ -84,7 +84,9 @@ pub struct BlamePage {
     ignored_revs: HashSet<String>,
     skip_ignored: bool,
     line_notes: HashMap<usize, String>,
+    raw_lines: Arc<Vec<String>>,
     lines: Arc<Vec<String>>,
+    tab_width: u8,
     colors: Option<Arc<Highlighted>>,
     theme: &'static str,
     list: ListState,
@@ -101,6 +103,16 @@ impl BlamePage {
         })
         .detach();
 
+        cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| {
+            let tab_width = diff_look::current(cx).tab_width;
+            if this.tab_width != tab_width {
+                this.tab_width = tab_width;
+                this.reload(cx);
+            }
+        })
+        .detach();
+
+        let tab_width = diff_look::current(cx).tab_width;
         let mut this = Self {
             account,
             repo,
@@ -112,7 +124,9 @@ impl BlamePage {
             ignored_revs: HashSet::new(),
             skip_ignored: true,
             line_notes: HashMap::new(),
+            raw_lines: Arc::default(),
             lines: Arc::default(),
+            tab_width,
             colors: None,
             theme: "",
             list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -141,11 +155,15 @@ impl BlamePage {
         self.repo_info = store.page_as(self.account, &repo_key).ok().flatten();
 
         let raw_key = wants::blob_raw(&self.repo, &self.rev, &self.path).key();
+        let tab_width = self.tab_width;
         let shown_text = match store.page(self.account, &raw_key) {
             Ok(Some(saved)) => {
+                let raw_lines: Vec<String> =
+                    saved.body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect();
                 let lines: Vec<String> =
-                    saved.body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")).collect();
+                    raw_lines.iter().map(|l| render::tabs::expand(l, tab_width as usize)).collect();
                 if *self.lines != lines {
+                    self.raw_lines = Arc::new(raw_lines);
                     self.lines = Arc::new(lines);
                     self.colors = None;
                     self.start_highlight(cx);
@@ -300,6 +318,7 @@ impl BlamePage {
                     .flatten()
                     .map(|(r, c)| (r.clone(), HighlightStyle { color: Some(*c), ..Default::default() }))
                     .collect();
+                let copy = self.raw_lines.get(idx).and_then(|raw| diff_look::copy_for_tabs(raw, self.tab_width));
                 let rich = RichText {
                     id: ("blame-code", idx as u64).into(),
                     order: idx as u64,
@@ -308,6 +327,7 @@ impl BlamePage {
                     code: vec![],
                     links: [].into(),
                     on_link: Rc::new(|_, _, _, _| {}),
+                    copy,
                 };
                 let note = self.line_notes.get(&line_no).cloned();
                 div()

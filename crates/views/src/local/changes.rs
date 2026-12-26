@@ -18,7 +18,7 @@ use ui::{
 use super::{BusyOp, LocalPage, changelists::move_menu, gone::Gone, parts, util::open_in_editor};
 use crate::{
     bits::{counter, diff_colors, hstack, icon_button, shown_text, tag, vstack},
-    hub,
+    diff_look, hub,
 };
 
 const MAX_COLORED: usize = 20_000;
@@ -244,12 +244,8 @@ pub fn raw_line_index(diff: &FileDiff, row: usize) -> Option<usize> {
     Some(diff.text.as_bytes()[..start].iter().filter(|&&b| b == b'\n').count())
 }
 
-fn after_tabs(line: &str, at: usize) -> usize {
-    at + 3 * line.as_bytes()[..at.min(line.len())].iter().filter(|b| **b == b'\t').count()
-}
-
-fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette) -> (Colors, Words) {
-    let lines: Vec<String> = (0..diff.rows.len()).map(|i| shown_text(diff, i)).collect();
+fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette, tab_width: u8) -> (Colors, Words) {
+    let lines: Vec<String> = (0..diff.rows.len()).map(|i| shown_text(diff, i, tab_width)).collect();
     let mut colors: Colors = vec![vec![]; lines.len()];
     if let Some(language) = ui::language(path).filter(|_| lines.len() <= MAX_COLORED) {
         for changed in [RowKind::Removed, RowKind::Added] {
@@ -264,7 +260,10 @@ fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette) -> (Colors, W
     let words = emphasis(diff, 0..diff.rows.len()).into_iter().map(|(row, ranges)| {
         let line = diff.line(row);
         let end = lines[row].len();
-        let ranges = ranges.into_iter().map(|r| after_tabs(line, r.start).min(end)..after_tabs(line, r.end).min(end));
+        let ranges = ranges.into_iter().map(|r| {
+            let r = render::tabs::map_range(line, r, tab_width as usize);
+            r.start.min(end)..r.end.min(end)
+        });
         (row, ranges.filter(|r| r.start < r.end).collect())
     });
     (colors, words.collect())
@@ -283,6 +282,8 @@ pub(crate) struct ChangesState {
     pub diff: Option<Arc<FileDiff>>,
     pub diff_colors: Option<Arc<(Colors, Words)>>,
     pub diff_theme: &'static str,
+    pub diff_tab_width: u8,
+    pub diff_context: u8,
     pub diff_loading: bool,
     pub diff_list: ListState,
     pub picker: LinePicker,
@@ -300,6 +301,8 @@ impl ChangesState {
             diff: None,
             diff_colors: None,
             diff_theme: "",
+            diff_tab_width: 4,
+            diff_context: 3,
             diff_loading: false,
             diff_list: ListState::new(0, ListAlignment::Top, px(600.)),
             picker: LinePicker::default(),
@@ -371,15 +374,17 @@ impl LocalPage {
         let seq = self.changes.diff_seq;
         self.changes.diff_loading = true;
         let palette = cx.palette();
+        let cfg = diff_look::current(cx);
+        let (tab_width, context) = (cfg.tab_width, diff_look::context_to_stage(cx));
         let cut = self.changes.cut.clone();
 
         let work = cx.background_spawn(async move {
-            let whole = repo.diff_file(&path, old.as_deref(), staged)?;
+            let whole = repo.diff_file_with_context(&path, old.as_deref(), staged, context)?;
             let patch = cut.filter(|(of, _)| *of == whole).map_or_else(|| whole.clone(), |(_, cut)| cut);
             let diff = Arc::new(FileDiff::parse(patch.clone().into()));
-            let colors = Arc::new(work_out_colors(&diff, &path, palette));
+            let colors = Arc::new(work_out_colors(&diff, &path, palette, tab_width));
             let worded = parts::rows_with_words(&diff, &patch);
-            Ok::<_, git::GitError>((whole, patch, diff, colors, worded, palette.id))
+            Ok::<_, git::GitError>((whole, patch, diff, colors, worded, palette.id, tab_width, context))
         });
         cx.spawn(async move |this, cx| {
             let res = work.await;
@@ -390,11 +395,13 @@ impl LocalPage {
                 this.changes.diff_loading = false;
                 match res {
                     // Another file changed. Keep the place and the picked lines.
-                    Ok((_, patch, _, _, _, theme_id))
+                    Ok((_, patch, _, _, _, theme_id, tw, ctx))
                         if this.changes.diff.is_some()
                             && this.changes.diff_patch == patch
-                            && this.changes.diff_theme == theme_id => {}
-                    Ok((whole, patch, diff, colors, worded, theme_id)) => {
+                            && this.changes.diff_theme == theme_id
+                            && this.changes.diff_tab_width == tw
+                            && this.changes.diff_context == ctx => {}
+                    Ok((whole, patch, diff, colors, worded, theme_id, tw, ctx)) => {
                         let rows = diff.rows.len();
                         // Splitting a hunk only adds headers, so the place stays.
                         let place = (this.changes.diff.is_some() && this.changes.whole_patch == whole)
@@ -405,6 +412,8 @@ impl LocalPage {
                         this.changes.diff = Some(diff);
                         this.changes.diff_colors = Some(colors);
                         this.changes.diff_theme = theme_id;
+                        this.changes.diff_tab_width = tw;
+                        this.changes.diff_context = ctx;
                         this.changes.diff_list.reset(rows);
                         if let Some(place) = place {
                             this.changes.diff_list.scroll_to(place);
@@ -706,7 +715,9 @@ impl LocalPage {
         let pickable = LinePicker::is_pickable(diff, row);
         let busy = self.busy.is_some();
 
-        let text = SharedString::from(shown_text(diff, row));
+        let tab_width = self.changes.diff_tab_width;
+        let raw = diff_look::raw_diff_line(diff, row);
+        let text = SharedString::from(shown_text(diff, row, tab_width));
         let mut marks: Vec<(Range<usize>, HighlightStyle)> = vec![];
         if let Some(colors) = &self.changes.diff_colors {
             let words = match line.kind {
@@ -732,6 +743,7 @@ impl LocalPage {
             code: vec![],
             links: [].into(),
             on_link: Rc::new(|_, _, _, _| {}),
+            copy: diff_look::copy_for_tabs(&raw, tab_width),
         };
 
         let num_col = hstack(0.)
@@ -872,7 +884,13 @@ impl LocalPage {
     pub(crate) fn render_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let theme = p.id;
-        if self.changes.diff.is_some() && self.changes.diff_theme != theme && !self.changes.diff_loading {
+        let cfg = diff_look::current(cx);
+        if self.changes.diff.is_some()
+            && (self.changes.diff_theme != theme
+                || self.changes.diff_tab_width != cfg.tab_width
+                || self.changes.diff_context != diff_look::context_to_stage(cx))
+            && !self.changes.diff_loading
+        {
             self.reload_selected_diff(cx);
         }
 
@@ -1163,7 +1181,7 @@ impl LocalPage {
                     let view = cx.entity();
                     let between: TextBetween = Rc::new(move |from, to, cx| {
                         let Some(diff) = &view.read(cx).changes.diff else { return vec![] };
-                        (from as usize + 1..to as usize).map(|row| shown_text(diff, row).into()).collect()
+                        (from as usize + 1..to as usize).map(|row| diff_look::raw_diff_line(diff, row).into()).collect()
                     });
                     let name = self.changes.selected.as_ref().map(|(path, staged, _)| format!("{staged} {path:?}"));
                     let rows = keep_selection(name.unwrap_or_default(), between, rows);

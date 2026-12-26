@@ -1056,7 +1056,7 @@ impl ActionsPage {
             .child(
                 vstack(2.)
                     .flex_none()
-                    .w(px(128.))
+                    .w(px(time::column(110.) + 18.))
                     .text_size(px(12.))
                     .text_color(color(p.fg_muted))
                     .child(fact(Octicon::Calendar, time::ago(started, now)))

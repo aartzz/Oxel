@@ -685,6 +685,7 @@ impl GistPage {
             code: vec![],
             links: [].into(),
             on_link: Rc::new(|_, _, _, _| {}),
+            copy: None,
         };
         code_line(l + 1, code, cx)
     }

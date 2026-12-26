@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use settings::{
-    Density, Graph, GroupBy, Mode, Rule, Settings, SettingsError, SettingsFile, Start, Subject, TEMPLATE, Then, When,
+    Dates, Density, DiffView, Graph, GroupBy, Mode, Rule, Settings, SettingsError, SettingsFile, Start, Subject,
+    TEMPLATE, Then, When,
 };
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -855,4 +856,90 @@ fn switching_a_rule_keeps_windows_line_ends() {
     let file = SettingsFile::open(path.clone());
     file.set_rule_enabled(0, &file.current().0.rules[0], false).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), text.replace("true", "false"));
+}
+
+#[test]
+fn diff_and_date_settings_defaults_wrong_values_and_comments() {
+    let (def, probs) = Settings::parse("");
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(def.diff.view, DiffView::Unified);
+    assert_eq!(def.diff.tab_width, 4);
+    assert!(!def.diff.hide_whitespace);
+    assert_eq!(def.diff.context, 3);
+    assert_eq!(def.dates, Dates::Relative);
+
+    let (ok, probs) = Settings::parse(
+        "dates = \"full\"\n[diff]\nview = \"width\"\ntab_width = 8\nhide_whitespace = true\ncontext = 10\n",
+    );
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(ok.dates, Dates::Full);
+    assert_eq!(ok.diff.view, DiffView::Width);
+    assert_eq!(ok.diff.tab_width, 8);
+    assert!(ok.diff.hide_whitespace);
+    assert_eq!(ok.diff.context, 10);
+
+    let (ok2, probs) = Settings::parse("[diff]\nview = \"split\"\ntab-width = 2\ncontext = 0\n");
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!((ok2.diff.view, ok2.diff.tab_width, ok2.diff.context), (DiffView::Split, 2, 0));
+
+    let (ok3, probs) = Settings::parse("[diff]\ncontext = 20\n");
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(ok3.diff.context, 20);
+
+    let bad = "\
+dates = \"iso\"
+[diff]
+view = \"side\"
+tab_width = 3
+hide_whitespace = \"yes\"
+context = 25
+";
+    let (s, probs) = Settings::parse(bad);
+    assert_eq!(s.dates, Dates::Relative);
+    assert_eq!(s.diff.view, DiffView::Unified);
+    assert_eq!(s.diff.tab_width, 4);
+    assert!(!s.diff.hide_whitespace);
+    assert_eq!(s.diff.context, 3);
+    assert_eq!(probs.len(), 5, "{probs:?}");
+    assert_eq!(probs.iter().map(|p| p.line).collect::<Vec<_>>(), [1, 3, 4, 5, 6]);
+
+    let (neg, probs) = Settings::parse("[diff]\ncontext = -1\n");
+    assert_eq!(neg.diff.context, 3);
+    assert_eq!(probs.len(), 1);
+
+    // Editing preserves existing comments and formatting.
+    let tmp = TempDir::new("diff-comments");
+    let path = tmp.path().join("settings.toml");
+    let initial = "\
+# Header comment
+dates = \"relative\" # date format
+
+[diff]
+# How diffs look
+view = \"unified\" # layout
+tab_width = 4 # spaces
+hide_whitespace = false # spaces/tabs
+context = 3 # lines
+";
+    fs::write(&path, initial).unwrap();
+    let file = SettingsFile::open(path.clone());
+    file.edit(&["dates"], "full").unwrap();
+    file.edit(&["diff", "view"], "width").unwrap();
+    file.edit(&["diff", "tab_width"], 8i64).unwrap();
+    file.edit(&["diff", "hide_whitespace"], true).unwrap();
+    file.edit(&["diff", "context"], 7i64).unwrap();
+
+    let after = fs::read_to_string(&path).unwrap();
+    for comment in
+        ["# Header comment", "# date format", "# How diffs look", "# layout", "# spaces", "# spaces/tabs", "# lines"]
+    {
+        assert!(after.contains(comment), "lost comment {comment} in:\n{after}");
+    }
+    let (reloaded, probs) = Settings::parse(&after);
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(reloaded.dates, Dates::Full);
+    assert_eq!(reloaded.diff.view, DiffView::Width);
+    assert_eq!(reloaded.diff.tab_width, 8);
+    assert!(reloaded.diff.hide_whitespace);
+    assert_eq!(reloaded.diff.context, 7);
 }

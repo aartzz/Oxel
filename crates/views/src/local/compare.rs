@@ -297,8 +297,9 @@ impl LocalPage {
         }
         cx.notify();
 
+        let context = crate::diff_look::current(cx).context;
         let work = cx.background_spawn(async move {
-            let changes = repo.compare(&from, &to, since_split)?;
+            let changes = repo.compare_with_context(&from, &to, since_split, context)?;
             Ok::<_, GitError>(to_pull_files(changes))
         });
         cx.spawn(async move |this, cx| {

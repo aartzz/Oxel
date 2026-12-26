@@ -17,6 +17,16 @@ impl Repo {
     /// What has to change to get from one to the other. With `since_split`, two commits are compared from the point
     /// where their histories parted, as in a pull request: what only the first one has doesn't show.
     pub fn compare(&self, from: &Compared, to: &Compared, since_split: bool) -> Result<Vec<(FileChange, String)>> {
+        self.compare_with_context(from, to, since_split, 3)
+    }
+
+    pub fn compare_with_context(
+        &self,
+        from: &Compared,
+        to: &Compared,
+        since_split: bool,
+        context: u8,
+    ) -> Result<Vec<(FileChange, String)>> {
         let to_tree = self.tree_of(to)?;
         if since_split && let (Compared::Commit(a), Compared::Commit(b)) = (from, to) {
             validate_name(a, "commit")?;
@@ -25,9 +35,9 @@ impl Repo {
             if base.is_empty() {
                 return Err(GitError::InvalidInput("These two have no history in common.".into()));
             }
-            return self.diff_range(&base, &to_tree);
+            return self.diff_range_with_context(&base, &to_tree, context);
         }
-        self.diff_range(&self.tree_of(from)?, &to_tree)
+        self.diff_range_with_context(&self.tree_of(from)?, &to_tree, context)
     }
 
     fn tree_of(&self, side: &Compared) -> Result<String> {

@@ -27,8 +27,9 @@ use super::{
     save, state_box,
 };
 use crate::{
-    Route,
+    Route, SettingsChanged,
     bits::{folder_tint, gutter, hstack, icon_button, row_height, vstack},
+    diff_look,
     document::Document,
     find::{self, Find, Findable, LeftOut},
     hub,
@@ -132,8 +133,12 @@ fn lfs_in_contents(body: &str) -> Option<u64> {
     render::files::lfs::size(&render::files::decode(&pointer.content)?)
 }
 
-fn clean_line(line: &str) -> String {
-    line.strip_suffix('\r').unwrap_or(line).replace('\t', "    ")
+fn strip_cr(line: &str) -> String {
+    line.strip_suffix('\r').unwrap_or(line).to_string()
+}
+
+fn expand_line(line: &str, tab_width: u8) -> String {
+    render::tabs::expand(line, tab_width as usize)
 }
 
 /// One row of the collapsible left file tree.
@@ -192,7 +197,11 @@ pub struct FileView {
     pub(super) path: String,
     keys: HashSet<String>,
     pub(super) raw: Option<Arc<String>>,
+    /// Original lines without `\r`, keeping `\t` intact for copying.
+    pub(super) raw_lines: Arc<Vec<String>>,
+    /// Display lines with tabs expanded to `tab_width` column stops.
     pub(super) lines: Arc<Vec<String>>,
+    pub(super) tab_width: u8,
     /// How `lines` are drawn: wrapped or not, and the very long ones in parts.
     pub(super) sheet: Sheet,
     /// Syntax highlights computed off the main thread.
@@ -255,6 +264,16 @@ impl FileView {
         })
         .detach();
 
+        cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| {
+            let tab_width = diff_look::current(cx).tab_width;
+            if this.tab_width != tab_width {
+                this.tab_width = tab_width;
+                this.reexpand_tabs(cx);
+            }
+        })
+        .detach();
+
+        let tab_width = diff_look::current(cx).tab_width;
         let mut expanded_dirs = HashSet::new();
         expand_ancestors(&path, &mut expanded_dirs);
         let sidebar_nodes = tree_data.as_ref().map(|t| build_sidebar_tree(t, &expanded_dirs)).unwrap_or_default();
@@ -268,7 +287,9 @@ impl FileView {
             path,
             keys: HashSet::new(),
             raw: None,
+            raw_lines: Arc::default(),
             lines: Arc::default(),
+            tab_width,
             sheet: Sheet::new(cx),
             colors: None,
             has_names: false,
@@ -316,6 +337,7 @@ impl FileView {
             self.rev = rev;
             self.path = path;
             self.raw = None;
+            self.raw_lines = Arc::default();
             self.lines = Arc::default();
             self.sheet.set_lines(&self.lines);
             self.outline.clear();
@@ -466,9 +488,11 @@ impl FileView {
             } else {
                 let same = self.raw.as_ref().is_some_and(|r| **r == saved.body);
                 if !same {
-                    let lines: Vec<String> = saved.body.split('\n').map(clean_line).collect();
+                    let raw_lines: Vec<String> = saved.body.split('\n').map(strip_cr).collect();
+                    let lines: Vec<String> = raw_lines.iter().map(|l| expand_line(l, self.tab_width)).collect();
                     let first = self.raw.is_none();
                     self.raw = Some(Arc::new(saved.body));
+                    self.raw_lines = Arc::new(raw_lines);
                     self.sheet.set_lines(&lines);
                     self.lines = Arc::new(lines);
                     if let Some((from, _)) = self.selection.filter(|_| first) {
@@ -514,6 +538,20 @@ impl FileView {
                 }
             }
         }
+        cx.notify();
+    }
+
+    fn reexpand_tabs(&mut self, cx: &mut Context<Self>) {
+        if self.raw_lines.is_empty() {
+            return;
+        }
+        let lines: Vec<String> = self.raw_lines.iter().map(|l| expand_line(l, self.tab_width)).collect();
+        self.sheet.set_lines(&lines);
+        self.lines = Arc::new(lines);
+        self.colors = None;
+        self.highlighting = false;
+        find::refresh(self, cx);
+        self.start_highlight(cx);
         cx.notify();
     }
 

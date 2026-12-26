@@ -472,6 +472,7 @@ impl<'a> Draw<'a> {
                 (Some(place), Some(jump)) => jump(place, cx),
                 _ => open_link(account, url, background, cx),
             }),
+            copy: None,
         }
     }
 

@@ -16,12 +16,23 @@ impl Repo {
     /// old path of a renamed file, only what changed in it shows. Unstaged patches name the whole object, by which
     /// `edit_hunk` knows whether the file is still the one that was compared.
     pub fn diff_file(&self, path: &str, old_path: Option<&str>, staged: bool) -> Result<String> {
+        self.diff_file_with_context(path, old_path, staged, 3)
+    }
+
+    pub fn diff_file_with_context(
+        &self,
+        path: &str,
+        old_path: Option<&str>,
+        staged: bool,
+        context: u8,
+    ) -> Result<String> {
         if path.is_empty() {
             return Err(GitError::InvalidInput("path cannot be empty".into()));
         }
+        let ctx = format!("-U{context}");
         if staged {
             let mut args =
-                vec!["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "-U3", "--cached", "-M", "--"];
+                vec!["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", &ctx, "--cached", "-M", "--"];
             args.extend(old_path);
             args.push(path);
             return Ok(self.git_read(args)?.stdout_string());
@@ -39,7 +50,7 @@ impl Repo {
             "--no-ext-diff",
             "--no-color",
             "--full-index",
-            "-U3",
+            &ctx,
             "--",
             path,
         ])?;
@@ -72,10 +83,15 @@ impl Repo {
 
     /// Per-file changes and patches introduced by a single commit.
     pub fn diff_commit(&self, oid: &str) -> Result<Vec<(FileChange, String)>> {
+        self.diff_commit_with_context(oid, 3)
+    }
+
+    pub fn diff_commit_with_context(&self, oid: &str, context: u8) -> Result<Vec<(FileChange, String)>> {
         validate_name(oid, "commit oid")?;
         let status_out =
             self.git_read(["diff-tree", "--root", "--no-commit-id", "-r", "--name-status", "-z", "-M", oid])?;
         let changes = parse_name_status_z(&status_out.stdout);
+        let ctx = format!("-U{context}");
         let patch_out = self.git_read([
             "diff-tree",
             "--root",
@@ -84,6 +100,7 @@ impl Repo {
             "-p",
             "--no-ext-diff",
             "--no-color",
+            &ctx,
             "-M",
             oid,
         ])?;
@@ -92,11 +109,16 @@ impl Repo {
 
     /// Per-file changes and patches between two revisions.
     pub fn diff_range(&self, from: &str, to: &str) -> Result<Vec<(FileChange, String)>> {
+        self.diff_range_with_context(from, to, 3)
+    }
+
+    pub fn diff_range_with_context(&self, from: &str, to: &str, context: u8) -> Result<Vec<(FileChange, String)>> {
         validate_name(from, "from revision")?;
         validate_name(to, "to revision")?;
         let status_out = self.git_read(["diff", "--name-status", "-z", "-M", from, to])?;
         let changes = parse_name_status_z(&status_out.stdout);
-        let patch_out = self.git_read(["diff", "--no-ext-diff", "--no-color", "-M", from, to])?;
+        let ctx = format!("-U{context}");
+        let patch_out = self.git_read(["diff", "--no-ext-diff", "--no-color", &ctx, "-M", from, to])?;
         Ok(pair_changes_with_patches(changes, &patch_out.stdout_string()))
     }
 

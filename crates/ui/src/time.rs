@@ -1,5 +1,18 @@
 //! Dates the way GitHub writes them.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static FULL_DATES: AtomicBool = AtomicBool::new(false);
+
+/// Switches whether `ago`, `ago_unix` and `short_ago` show full local dates instead of relative ones.
+pub fn set_full_dates(full: bool) {
+    FULL_DATES.store(full, Ordering::Relaxed);
+}
+
+pub fn full_dates() -> bool {
+    FULL_DATES.load(Ordering::Relaxed)
+}
+
 /// Unix seconds for "2026-12-23T01:02:03Z". GitHub always sends UTC.
 pub fn parse(text: &str) -> Option<i64> {
     let number = |r: std::ops::Range<usize>| text.get(r)?.parse::<i64>().ok();
@@ -96,11 +109,22 @@ pub fn day(text: &str) -> Option<String> {
 }
 
 /// "3 hours ago", then "yesterday", then "on Dec 3", then "on Dec 3, 2024".
+/// When full dates are enabled, returns "26 Dec 2026, 14:05" in local time instead.
 pub fn ago(text: &str, now: i64) -> String {
     parse(text).map_or(String::new(), |then| ago_unix(then, now))
 }
 
 pub fn ago_unix(then: i64, now: i64) -> String {
+    if full_dates() { full_unix(then) } else { relative_unix(then, now) }
+}
+
+/// The width of a column of times: `relative` points, or enough for a full date when those are shown.
+pub fn column(relative: f32) -> f32 {
+    if full_dates() { relative.max(126.) } else { relative }
+}
+
+/// Always the relative form ("3 hours ago", "yesterday", "on Dec 3").
+pub fn relative_unix(then: i64, now: i64) -> String {
     let gone = (now - then).max(0);
     match gone {
         0..60 => "now".into(),
@@ -116,16 +140,46 @@ pub fn ago_unix(then: i64, now: i64) -> String {
     }
 }
 
+/// "26 Dec 2026, 14:05" in the given time zone (`offset` seconds east of UTC).
+pub fn full_unix_at(unix: i64, offset: i64) -> String {
+    let local = unix + offset;
+    let (y, m, d) = date(local);
+    let mins = local.rem_euclid(86_400) / 60;
+    format!("{d} {} {y}, {:02}:{:02}", MONTHS[(m - 1).min(11)], mins / 60, mins % 60)
+}
+
+/// "26 Dec 2026, 14:05" in local time.
+pub fn full_unix(unix: i64) -> String {
+    full_unix_at(unix, local_offset_at(unix))
+}
+
+pub fn full(text: &str) -> String {
+    parse(text).map_or(String::new(), full_unix)
+}
+
+/// The opposite form of `ago_unix`, for tooltips: full date when relative is shown, relative when full is shown.
+pub fn other_unix(then: i64, now: i64) -> String {
+    if full_dates() { relative_unix(then, now) } else { full_unix(then) }
+}
+
+pub fn other(text: &str, now: i64) -> String {
+    parse(text).map_or(String::new(), |then| other_unix(then, now))
+}
+
 /// "3h ago", "2d ago", "1w ago", then "on Dec 3", as in GitHub's lists of issues.
+/// When full dates are enabled, returns "26 Dec 2026, 14:05" in local time instead.
 pub fn short_ago(text: &str, now: i64) -> String {
     let Some(then) = parse(text) else { return String::new() };
+    if full_dates() {
+        return full_unix(then);
+    }
     match (now - then).max(0) {
         0..60 => "now".into(),
         gone @ 60..3600 => format!("{}m ago", gone / 60),
         gone @ 3600..86_400 => format!("{}h ago", gone / 3600),
         gone @ 86_400..604_800 => format!("{}d ago", gone / 86_400),
         gone @ 604_800..2_592_000 => format!("{}w ago", gone / 604_800),
-        _ => ago_unix(then, now),
+        _ => relative_unix(then, now),
     }
 }
 
@@ -143,20 +197,25 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Seconds to add to UTC here, now.
+/// Seconds to add to UTC here, at the given timestamp.
 #[cfg(unix)]
-pub fn local_offset() -> i64 {
+pub fn local_offset_at(unix: i64) -> i64 {
     // SAFETY: localtime_r only writes to the struct it is given.
     unsafe {
         let mut parts: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&(now() as libc::time_t), &raw mut parts);
+        libc::localtime_r(&(unix as libc::time_t), &raw mut parts);
         parts.tm_gmtoff as i64
     }
 }
 
 #[cfg(not(unix))]
-pub fn local_offset() -> i64 {
+pub fn local_offset_at(_: i64) -> i64 {
     0
+}
+
+/// Seconds to add to UTC here, now.
+pub fn local_offset() -> i64 {
+    local_offset_at(now())
 }
 
 /// Nine in the morning tomorrow, or next Monday. `offset` is the time zone.
@@ -255,5 +314,16 @@ mod tests {
         assert_eq!(short("2026-04-08T15:10:37Z"), "on Apr 8");
         assert_eq!(day_group("2026-12-22T23:59:00Z", now, 0), "Yesterday");
         assert_eq!(day_group("2026-12-22T23:59:00Z", now, 7200), "Today", "past midnight two hours east");
+    }
+
+    #[test]
+    fn formats_full_dates_in_local_time() {
+        let ts = parse("2026-12-26T12:05:00Z").unwrap();
+        assert_eq!(full_unix_at(ts, 0), "26 Dec 2026, 12:05");
+        assert_eq!(full_unix_at(ts, 2 * 3600), "26 Dec 2026, 14:05");
+        assert_eq!(full_unix_at(ts, -5 * 3600), "26 Dec 2026, 07:05");
+        // Crossing midnight backwards.
+        let early = parse("2026-01-01T01:30:00Z").unwrap();
+        assert_eq!(full_unix_at(early, -2 * 3600), "31 Dec 2025, 23:30");
     }
 }

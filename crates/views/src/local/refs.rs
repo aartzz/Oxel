@@ -295,11 +295,12 @@ impl LocalPage {
         self.refs.stash_seq += 1;
         let seq = self.refs.stash_seq;
 
+        let context = crate::diff_look::current(cx).context;
         let work = cx.background_spawn(async move {
             if snapshot {
                 return Ok(to_pull_files(repo.diff_snapshot(&oid)?));
             }
-            Ok::<_, git::GitError>(split_patch_to_pull_files(&repo.stash_diff(&oid)?))
+            Ok::<_, git::GitError>(split_patch_to_pull_files(&repo.stash_diff_with_context(&oid, context)?))
         });
         cx.spawn(async move |this, cx| {
             let res = work.await;

@@ -15,6 +15,7 @@ mod preview;
 pub mod reshape;
 pub mod stl;
 pub mod swatch;
+pub mod tabs;
 pub mod tasks;
 
 pub use preview::preview;

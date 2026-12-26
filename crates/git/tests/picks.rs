@@ -569,3 +569,42 @@ fn new_files_are_edited_and_odd_ones_are_not() {
     assert!(matches!(retype(&w, "@@", "y", "z"), Err(GitError::Changed(_))));
     same(&w.file(), &there);
 }
+
+/// Staging works on what is shown, and a setting says how many lines that has around a change. The app never goes below
+/// one there: without any, the place of a new line can't be checked and is refused.
+#[test]
+fn lines_land_right_however_many_are_shown_around_them() {
+    let old = b"1\n2\n3\n4\n5\n6\n";
+    for context in [1, 3, 20] {
+        for new in [
+            &b"1\n2\nnew\n3\n4\n5\n6\n"[..],
+            b"new\n1\n2\n3\n4\n5\n6\n",
+            b"1\n2\n4\n5\n6\nnew\n",
+            b"1\n2\n3\nx\n5\n6\n",
+        ] {
+            let w = World::new(old, new);
+            let patch = |staged| w.repo.diff_file_with_context(FILE, None, staged, context).unwrap();
+            let all = |patch: &str| -> Vec<usize> {
+                let changed = |l: &str| {
+                    (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---")
+                };
+                patch.lines().enumerate().filter(|(_, l)| changed(l)).map(|(i, _)| i).collect()
+            };
+            let unstaged = patch(false);
+            w.repo
+                .stage_lines(FILE, &unstaged, &all(&unstaged), false)
+                .unwrap_or_else(|e| panic!("{context}: {e}\n{unstaged}"));
+            same(&w.index(), new);
+            let staged = patch(true);
+            w.repo
+                .stage_lines(FILE, &staged, &all(&staged), true)
+                .unwrap_or_else(|e| panic!("{context}: {e}\n{staged}"));
+            same(&w.index(), old);
+            let unstaged = patch(false);
+            w.repo
+                .discard_lines(FILE, &unstaged, &all(&unstaged))
+                .unwrap_or_else(|e| panic!("{context}: {e}\n{unstaged}"));
+            same(&w.file(), old);
+        }
+    }
+}

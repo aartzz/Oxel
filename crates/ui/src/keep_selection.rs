@@ -19,6 +19,9 @@ use gpui_kit::{
 /// Everything strictly between two places in the reading order, block by block.
 pub type TextBetween = Rc<dyn Fn(u64, u64, &mut App) -> Vec<SharedString>>;
 
+/// Maps a selected byte range in the displayed text to the text that should be copied (e.g. restoring tabs).
+pub type CopyRange = Rc<dyn Fn(Range<usize>) -> String>;
+
 /// Far enough to be out of any window, near enough for exact positions.
 const FAR: Pixels = px(100_000.);
 
@@ -43,6 +46,7 @@ pub struct Selectable {
     pub handle: TextSelectionHandle,
     order: Cell<u64>,
     text: RefCell<SharedString>,
+    copy_range: RefCell<Option<CopyRange>>,
     painted: RefCell<Option<Painted>>,
 }
 
@@ -67,33 +71,40 @@ impl Kept {
 
 impl Selectable {
     /// The block for `order`: the one that was scrolled out of view, or a new one.
-    pub fn find_or_new(order: u64, text: &SharedString, cx: &mut App) -> Rc<Self> {
+    pub fn find_or_new(order: u64, text: &SharedString, copy_range: Option<CopyRange>, cx: &mut App) -> Rc<Self> {
         let kept = DRAWING.with_borrow(|drawing| drawing.last().cloned());
         if let Some(kept) = &kept
             && let Some(block) = kept.blocks().into_iter().find(|b| b.order.get() == order && *b.text.borrow() == *text)
         {
+            *block.copy_range.borrow_mut() = copy_range;
             return block;
         }
+        let has_copy = copy_range.is_some();
         let block = Rc::new(Self {
             handle: TextSelectionHandle::new(text.clone(), cx),
             order: Cell::new(order),
             text: RefCell::new(text.clone()),
+            copy_range: RefCell::new(copy_range),
             painted: RefCell::new(None),
         });
         if let Some(kept) = kept {
             // The handle will own this, so it must not own the handle.
             let (this, kept) = (Rc::downgrade(&block), Rc::downgrade(&kept));
             block.handle.copy_with(move |cx| copy(&this, &kept, cx).unwrap_or_default(), cx);
+        } else if has_copy {
+            let this = Rc::downgrade(&block);
+            block.handle.copy_with(move |cx| this.upgrade().map(|b| b.selected(cx)).unwrap_or_default(), cx);
         }
         block
     }
 
     /// Call while drawing the block, once it is registered.
-    pub fn drawn(self: &Rc<Self>, order: u64, text: &SharedString, cx: &App) {
+    pub fn drawn(self: &Rc<Self>, order: u64, text: &SharedString, copy_range: Option<CopyRange>, cx: &App) {
         self.order.set(order);
         if *self.text.borrow() != *text {
             *self.text.borrow_mut() = text.clone();
         }
+        *self.copy_range.borrow_mut() = copy_range;
         DRAWING.with_borrow(|drawing| {
             let Some(kept) = drawing.last() else { return };
             kept.drawn.borrow_mut().push(order);
@@ -154,6 +165,9 @@ impl Selectable {
                 _ => index..text.len(),
             }
         };
+        if let Some(mapper) = &*self.copy_range.borrow() {
+            return mapper(range);
+        }
         text.get(range).unwrap_or_default().to_string()
     }
 }

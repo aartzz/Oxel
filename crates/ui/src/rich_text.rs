@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    keep_selection::Selectable,
+    keep_selection::{CopyRange, Selectable},
     theme::{ActiveLook, color},
 };
 
@@ -28,6 +28,8 @@ pub struct RichText {
     pub code: Vec<Range<usize>>,
     pub links: Rc<[(Range<usize>, SharedString)]>,
     pub on_link: OnLink,
+    /// Optional mapper from a displayed byte range to copied text (e.g. restoring tabs).
+    pub copy: Option<CopyRange>,
 }
 
 /// The rectangles a range of text covers, one per line.
@@ -75,7 +77,7 @@ impl Element for RichText {
         let global = id.expect("rich text always has an id");
         let block = window.with_element_state(global, |kept: Option<(Rc<Selectable>, Subscription)>, window| {
             let kept = kept.unwrap_or_else(|| {
-                let block = Selectable::find_or_new(self.order, &self.text, cx);
+                let block = Selectable::find_or_new(self.order, &self.text, self.copy.clone(), cx);
                 let redraw = block.handle.refresh_window_on_change(window, cx);
                 (block, redraw)
             });
@@ -100,7 +102,7 @@ impl Element for RichText {
             .with_rendered_element(&block.handle, window, cx)
             .with_document_order(self.order);
         block.handle.register(registration, window, cx);
-        block.drawn(self.order, &self.text, cx);
+        block.drawn(self.order, &self.text, self.copy.clone(), cx);
         hitbox
     }
 

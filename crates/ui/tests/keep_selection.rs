@@ -32,6 +32,7 @@ impl Render for Lines {
                 code: vec![],
                 links: [].into(),
                 on_link: Rc::new(|_, _, _, _| {}),
+                copy: None,
             };
             div().w_full().h(px(ROW)).child(rich).into_any_element()
         });

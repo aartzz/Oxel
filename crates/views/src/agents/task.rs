@@ -562,6 +562,7 @@ pub fn text(id: ElementId, order: u64, text: &str) -> RichText {
         code: vec![],
         links: Rc::new([]),
         on_link: Rc::new(|_, _, _, _| {}),
+        copy: None,
     }
 }
 

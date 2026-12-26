@@ -7,7 +7,7 @@ use render::diff::{FileDiff, RowKind, emphasis};
 use ui::{ActiveLook, Palette, RichText, color};
 
 use super::File;
-use crate::{bits::shown_text, thread::ThreadPage};
+use crate::{bits::shown_text, diff_look, thread::ThreadPage};
 
 /// Files highlighted at the same time.
 const WORKERS: usize = 3;
@@ -19,13 +19,8 @@ pub(super) type Colors = Vec<Vec<(Range<usize>, Hsla)>>;
 /// Changed parts of a line, by row.
 pub(super) type Words = HashMap<usize, Vec<Range<usize>>>;
 
-/// Where a byte of the original line ended up once tabs became spaces.
-fn after_tabs(line: &str, at: usize) -> usize {
-    at + 3 * line.as_bytes()[..at.min(line.len())].iter().filter(|b| **b == b'\t').count()
-}
-
-pub(super) fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette) -> (Colors, Words) {
-    let lines: Vec<String> = (0..diff.rows.len()).map(|i| shown_text(diff, i)).collect();
+pub(super) fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette, tab_width: u8) -> (Colors, Words) {
+    let lines: Vec<String> = (0..diff.rows.len()).map(|i| shown_text(diff, i, tab_width)).collect();
     let mut colors: Colors = vec![vec![]; lines.len()];
     if let Some(language) = ui::language(path).filter(|_| lines.len() <= MAX_COLORED) {
         // Old and new code are colored apart, or a removed quote would run into added lines.
@@ -41,7 +36,10 @@ pub(super) fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette) ->
     let words = emphasis(diff, 0..diff.rows.len()).into_iter().map(|(row, ranges)| {
         let line = diff.line(row);
         let end = lines[row].len();
-        let ranges = ranges.into_iter().map(|r| after_tabs(line, r.start).min(end)..after_tabs(line, r.end).min(end));
+        let ranges = ranges.into_iter().map(|r| {
+            let r = render::tabs::map_range(line, r, tab_width as usize);
+            r.start.min(end)..r.end.min(end)
+        });
         (row, ranges.filter(|r| r.start < r.end).collect())
     });
     (colors, words.collect())
@@ -66,10 +64,11 @@ impl ThreadPage {
         {
             let Some(file) = state.files.get(index) else { continue };
             state.working += 1;
+            let tab_width = state.tab_width;
             let (diff, path) = (file.diff.clone(), file.info.filename.clone());
             let work = cx.background_spawn({
                 let (diff, path) = (diff.clone(), path.clone());
-                async move { work_out_colors(&diff, &path, palette) }
+                async move { work_out_colors(&diff, &path, palette, tab_width) }
             });
             cx.spawn(async move |this, cx| {
                 let colors = Arc::new(work.await);
@@ -77,8 +76,9 @@ impl ThreadPage {
                     let Some(state) = &mut this.files else { return };
                     state.working -= 1;
                     let current = |f: &&mut File| f.info.filename == path && Arc::ptr_eq(&f.diff, &diff);
-                    // The files or the theme may have changed in the meantime.
+                    // The files, theme or tab width may have changed in the meantime.
                     if palette.id == state.theme
+                        && tab_width == state.tab_width
                         && let Some(file) = state.files.iter_mut().find(current)
                     {
                         file.colors = Some(colors);
@@ -94,8 +94,10 @@ impl ThreadPage {
     pub(super) fn code(&self, file: usize, row: usize, order: u64, cx: &App) -> RichText {
         let p = cx.palette();
         let state = self.files.as_ref().expect("drawing files");
+        let tab_width = state.tab_width;
         let file = &state.files[file];
-        let text = SharedString::from(shown_text(&file.diff, row));
+        let raw = diff_look::raw_diff_line(&file.diff, row);
+        let text = SharedString::from(shown_text(&file.diff, row, tab_width));
         let kind = file.diff.rows[row].kind;
         let mut marks: Vec<(Range<usize>, HighlightStyle)> = vec![];
         if let Some(colors) = &file.colors {
@@ -120,6 +122,7 @@ impl ThreadPage {
             code: vec![],
             links: [].into(),
             on_link: Rc::new(|_, _, _, _| {}),
+            copy: diff_look::copy_for_tabs(&raw, tab_width),
         }
     }
 }
@@ -132,21 +135,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn changed_words_follow_wider_tabs() {
-        assert_eq!(after_tabs("\tab", 0), 0);
-        assert_eq!(after_tabs("\tab", 1), 4);
-        assert_eq!(after_tabs("\ta\tb", 3), 9);
-    }
-
-    #[test]
     fn colors_and_words_match_the_shown_text() {
         let patch = "@@ -1,2 +1,2 @@\n-\tlet a = 1;\n+\tlet a = 2;\n \treturn;";
         let diff = FileDiff::parse(patch.into());
-        let (colors, words) = work_out_colors(&diff, "x.rs", ui::theme::palette("light").unwrap());
-        assert_eq!(colors.len(), diff.rows.len());
-        let text = shown_text(&diff, 2);
-        assert_eq!(words[&2].iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(), ["2"]);
-        assert!(colors[2].iter().all(|(r, _)| text.get(r.clone()).is_some()));
-        assert!(!colors[2].is_empty());
+        for tab_width in [2, 4, 8] {
+            let (colors, words) = work_out_colors(&diff, "x.rs", ui::theme::palette("light").unwrap(), tab_width);
+            assert_eq!(colors.len(), diff.rows.len());
+            let text = shown_text(&diff, 2, tab_width);
+            assert_eq!(words[&2].iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(), ["2"]);
+            assert!(colors[2].iter().all(|(r, _)| text.get(r.clone()).is_some()));
+            assert!(!colors[2].is_empty());
+        }
     }
 }

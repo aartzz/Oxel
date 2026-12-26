@@ -12,6 +12,7 @@ mod code;
 mod codespaces;
 mod content;
 mod create;
+mod diff_look;
 mod discussions;
 mod document;
 mod drafts_page;

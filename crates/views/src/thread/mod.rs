@@ -309,6 +309,7 @@ impl ThreadPage {
         .detach();
         cx.subscribe(&hub, |this, _, _: &SettingsChanged, cx| {
             this.list.remeasure();
+            this.apply_diff_settings(cx);
             cx.notify();
         })
         .detach();

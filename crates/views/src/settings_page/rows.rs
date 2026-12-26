@@ -132,6 +132,22 @@ pub fn stepper(name: &'static str, key: &'static [&'static str], value: f32, min
         .child(btn(1, Octicon::Plus, format!("Increase {name}"), n >= max, (n + 1).min(max)))
 }
 
+pub fn int_stepper(name: &'static str, key: &'static [&'static str], value: i32, min: i32, max: i32) -> Div {
+    let n = value.clamp(min, max);
+    let btn = |idx: usize, icon: Octicon, tip: String, disabled: bool, next: i32| {
+        Button::new((name, idx))
+            .small()
+            .icon(icon)
+            .tooltip(tip)
+            .disabled(disabled)
+            .on_click(move |_, _, cx| set(key, i64::from(next), cx))
+    };
+    hstack(8.)
+        .child(btn(0, Octicon::Dash, format!("Decrease {name}"), n <= min, (n - 1).max(min)))
+        .child(div().w(px(36.)).text_center().font_weight(FontWeight::MEDIUM).child(n.to_string()))
+        .child(btn(1, Octicon::Plus, format!("Increase {name}"), n >= max, (n + 1).min(max)))
+}
+
 /// Where the settings file is, and a button that opens it.
 pub fn settings_file(cx: &App) -> Div {
     let p = cx.palette();

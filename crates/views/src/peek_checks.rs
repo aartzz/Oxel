@@ -475,3 +475,21 @@ fn grouped_prefetch_deduplicates_multi_label_issues_before_taking_ten(cx: &mut T
     got.sort();
     assert_eq!(got, (1..=10).collect::<Vec<_>>(), "duplicates in two groups must not consume the 10-thread budget");
 }
+
+/// How diffs look was once remembered in the cache. Whoever had chosen it keeps it, and can change it afterwards.
+#[gpui_kit::test]
+fn earlier_choices_for_diffs_become_settings_once(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = setup_store(dir.path(), 0);
+    store.set_setting("split_diff", &true).unwrap();
+    start_with_fake(dir.path(), None, store.clone(), cx);
+    let view = |cx: &mut TestAppContext| cx.update(|cx| crate::hub(cx).read(cx).settings.diff.clone());
+    assert_eq!(view(cx).view, settings::DiffView::Split);
+    assert!(!view(cx).hide_whitespace);
+    assert_eq!(store.setting::<bool>("split_diff").unwrap(), Some(false));
+    cx.update(|cx| crate::hub(cx).clone().update(cx, |hub, cx| hub.set(&["diff", "view"], "unified", cx)));
+    assert_eq!(
+        settings::SettingsFile::open(dir.path().join("settings.toml")).current().0.diff.view,
+        settings::DiffView::Unified
+    );
+}

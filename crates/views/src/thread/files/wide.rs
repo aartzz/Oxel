@@ -99,12 +99,13 @@ impl ThreadPage {
         let Some(state) = &self.files else { return };
         let Some(file) = state.files.get(f) else { return };
         let (sent, text, shown, quiet) = (file.sent.clone(), file.text.clone(), file.shown.clone(), state.quiet);
+        let tab_width = state.tab_width;
         let (path, colored) = (file.info.filename.clone(), file.colors.is_some());
         let work = cx.background_spawn({
             let (sent, shown, path) = (sent.clone(), shown.clone(), path.clone());
             async move {
                 let wide = reshape(&sent, quiet, text.as_deref(), &shown)?;
-                let colors = colored.then(|| Arc::new(work_out_colors(&wide, &path, palette)));
+                let colors = colored.then(|| Arc::new(work_out_colors(&wide, &path, palette, tab_width)));
                 Some((Arc::new(wide.split()), Arc::new(moved(&wide)), Arc::new(wide), colors))
             }
         });

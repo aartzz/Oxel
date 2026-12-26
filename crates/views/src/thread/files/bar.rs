@@ -5,7 +5,7 @@ use ui::{ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Octicon,
 
 use crate::{
     bits::{counter, gutter, hstack, icon_button},
-    hub,
+    diff_look,
     thread::{ThreadPage, model::LineThread},
 };
 
@@ -42,11 +42,13 @@ impl ThreadPage {
             .child(self.commits_menu(cx))
             .child(self.filter_menu(cx))
             .children(state.quiet.then(|| {
+                let hidden: usize =
+                    state.files.iter().map(|f| diff_look::hidden_whitespace_lines(&f.sent, &f.diff)).sum();
                 // A reviewer could miss a change otherwise.
                 Button::new("whitespace-hidden")
                     .small()
                     .ghost()
-                    .label("Whitespace changes hidden")
+                    .label(diff_look::whitespace_label(hidden))
                     .disabled(self.is_on_lines() || state.news)
                     .tooltip("Show them again")
                     .on_click(cx.listener(|this, _, _, cx| this.set_quiet(false, cx)))
@@ -158,10 +160,10 @@ impl ThreadPage {
         )
     }
 
-    fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
         if let Some(state) = &mut self.files {
+            state.split_override = Some(split);
             state.split = split;
-            let _ = hub(cx).read(cx).store.set_setting("split_diff", &split);
         }
         self.arrange_files(cx);
     }

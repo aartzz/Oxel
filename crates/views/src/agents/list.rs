@@ -645,7 +645,7 @@ impl AgentsPage {
             .child(
                 div()
                     .flex_none()
-                    .w(px(96.))
+                    .w(px(time::column(96.)))
                     .text_right()
                     .text_size(px(12.))
                     .text_color(color(p.fg_muted))

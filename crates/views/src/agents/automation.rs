@@ -490,7 +490,9 @@ impl AutomationPage {
                 .child(octicon(icon, tint))
                 .child(div().flex_1().min_w_0().truncate().child(task.title().to_string()))
                 .child(small_note(state, cx).flex_none())
-                .child(small_note(time::ago(task.changed_at(), now), cx).flex_none().w(px(96.)).text_right())
+                .child(
+                    small_note(time::ago(task.changed_at(), now), cx).flex_none().w(px(time::column(96.))).text_right(),
+                )
                 .into_any_element()
         };
         tasks.iter().enumerate().map(row).collect()
@@ -543,7 +545,12 @@ impl AutomationPage {
                     .child(div().flex_none().child(title))
                     .child(small_note(what, cx).flex_1().min_w_0().truncate())
                     .child(small_note(who, cx).flex_none())
-                    .child(small_note(time::ago(&version.changed_at, now), cx).flex_none().w(px(96.)).text_right())
+                    .child(
+                        small_note(time::ago(&version.changed_at, now), cx)
+                            .flex_none()
+                            .w(px(time::column(96.)))
+                            .text_right(),
+                    )
                     .into_any_element(),
             );
             let Some(then) = version.snapshot.as_ref().filter(|_| open) else { continue };

@@ -385,6 +385,7 @@ impl Workspace {
             let settings = hub.read(cx).settings.clone();
             ui::theme::apply(crate::look(&settings), window.appearance(), cx);
             this.follow_first(true, window, cx);
+            window.refresh();
             cx.notify();
         })
         .detach();

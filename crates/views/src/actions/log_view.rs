@@ -635,6 +635,7 @@ impl LogView {
             text,
             code: vec![],
             on_link: Rc::new(move |url, background, _, cx| open_link(account, url, background, cx)),
+            copy: None,
         };
         let current = self.found.get(self.find.current) == Some(&line);
         let ground = if current { Some(p.bg_accent_muted) } else { ground };

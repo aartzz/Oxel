@@ -1,4 +1,4 @@
-//! Read-only unified diff list shared by commit and compare pages.
+//! Read-only diff list shared by commit, compare and local history pages.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -12,7 +12,10 @@ use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind, emphasis};
 use ui::{ActiveLook, Octicon, Palette, RichText, Scrollbar, TextBetween, color, keep_selection, octicon};
 
-use crate::bits::{diff_colors, gutter, hstack, icon_button, line_counts, shown_text, tag};
+use crate::{
+    bits::{diff_colors, gutter, hstack, icon_button, line_counts, shown_text, tag},
+    diff_look,
+};
 
 const WORKERS: usize = 3;
 const MAX_COLORED: usize = 20_000;
@@ -22,7 +25,9 @@ type Words = HashMap<usize, Vec<Range<usize>>>;
 
 struct PatchFile {
     info: PullFile,
+    sent: Arc<FileDiff>,
     diff: Arc<FileDiff>,
+    pairs: Arc<Vec<(Option<u32>, Option<u32>)>>,
     colors: Option<Arc<(Colors, Words)>>,
     asked: bool,
 }
@@ -31,6 +36,7 @@ struct PatchFile {
 enum PatchRow {
     Head(usize),
     Line(usize, usize),
+    Pair(usize, usize),
     /// What was said about the line above.
     Note(usize, usize),
     Message(usize),
@@ -41,6 +47,8 @@ enum PatchRow {
 
 /// Each row's texts get this many bits of the order in a selection, because comments have several.
 const PART: u64 = 16;
+/// Distinguishes the right side from the left side in split view.
+const NEW_SIDE: u64 = 1 << 63;
 
 /// A line as GitHub counts it for comments: 1 is the first one below the first `@@`.
 pub type Place = (String, u32);
@@ -67,17 +75,16 @@ pub struct PatchList {
     queue: Vec<usize>,
     working: usize,
     theme: &'static str,
+    split: bool,
+    hide_whitespace: bool,
+    tab_width: u8,
     on_open_file: Option<OnOpenFile>,
     talk: Option<Talk>,
     noted: HashSet<Place>,
 }
 
-fn after_tabs(line: &str, at: usize) -> usize {
-    at + 3 * line.as_bytes()[..at.min(line.len())].iter().filter(|b| **b == b'\t').count()
-}
-
-fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette) -> (Colors, Words) {
-    let lines: Vec<String> = (0..diff.rows.len()).map(|i| shown_text(diff, i)).collect();
+fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette, tab_width: u8) -> (Colors, Words) {
+    let lines: Vec<String> = (0..diff.rows.len()).map(|i| shown_text(diff, i, tab_width)).collect();
     let mut colors: Colors = vec![vec![]; lines.len()];
     if let Some(language) = ui::language(path).filter(|_| lines.len() <= MAX_COLORED) {
         for changed in [RowKind::Removed, RowKind::Added] {
@@ -92,7 +99,10 @@ fn work_out_colors(diff: &FileDiff, path: &str, palette: &Palette) -> (Colors, W
     let words = emphasis(diff, 0..diff.rows.len()).into_iter().map(|(row, ranges)| {
         let line = diff.line(row);
         let end = lines[row].len();
-        let ranges = ranges.into_iter().map(|r| after_tabs(line, r.start).min(end)..after_tabs(line, r.end).min(end));
+        let ranges = ranges.into_iter().map(|r| {
+            let r = render::tabs::map_range(line, r, tab_width as usize);
+            r.start.min(end)..r.end.min(end)
+        });
         (row, ranges.filter(|r| r.start < r.end).collect())
     });
     (colors, words.collect())
@@ -108,6 +118,9 @@ impl PatchList {
             queue: vec![],
             working: 0,
             theme: "",
+            split: false,
+            hide_whitespace: false,
+            tab_width: 4,
             on_open_file,
             talk: None,
             noted: HashSet::new(),
@@ -124,17 +137,37 @@ impl PatchList {
         self.arrange(cx);
     }
 
+    /// Position in GitHub's original patch so line comments never shift when whitespace is hidden.
     fn place(&self, file: usize, row: usize) -> Option<Place> {
-        // The first row is the first `@@`, and all lines after it count, other `@@` too.
-        (row > 0).then(|| (self.files[file].info.filename.clone(), row as u32))
+        let f = &self.files[file];
+        if !self.hide_whitespace {
+            return (row > 0).then(|| (f.info.filename.clone(), row as u32));
+        }
+        let target = f.diff.rows.get(row)?;
+        if target.kind == RowKind::Hunk {
+            return None;
+        }
+        let pos = f.sent.rows.iter().enumerate().skip(1).find_map(|(i, s)| {
+            let matches = match target.kind {
+                RowKind::Added => s.kind == RowKind::Added && s.new == target.new,
+                RowKind::Removed => s.kind == RowKind::Removed && s.old == target.old,
+                RowKind::Context => s.old == target.old && s.new == target.new,
+                _ => false,
+            };
+            matches.then_some(i as u32)
+        })?;
+        Some((f.info.filename.clone(), pos))
     }
 
     pub fn set_files(&mut self, files: Vec<PullFile>, cx: &mut Context<Self>) {
+        let hide_ws = self.hide_whitespace;
         let mut parsed: Vec<PatchFile> = files
             .into_iter()
             .map(|mut info| {
-                let diff = FileDiff::parse(info.patch.take().unwrap_or_default().into());
-                PatchFile { diff: Arc::new(diff), info, colors: None, asked: false }
+                let sent = Arc::new(FileDiff::parse(info.patch.take().unwrap_or_default().into()));
+                let diff = if hide_ws { Arc::new(sent.without_whitespace()) } else { sent.clone() };
+                let pairs = Arc::new(diff.split());
+                PatchFile { sent, diff, pairs, info, colors: None, asked: false }
             })
             .collect();
         for file in &mut parsed {
@@ -172,6 +205,7 @@ impl PatchList {
         self.rows[..=end].last().map(|r| match r {
             PatchRow::Head(f)
             | PatchRow::Line(f, _)
+            | PatchRow::Pair(f, _)
             | PatchRow::Note(f, _)
             | PatchRow::Message(f)
             | PatchRow::End(f) => *f,
@@ -198,6 +232,23 @@ impl PatchList {
             }
             if file.diff.rows.is_empty() {
                 rows.push(PatchRow::Message(f));
+            } else if self.split {
+                for (n, &(left, right)) in file.pairs.iter().enumerate() {
+                    rows.push(PatchRow::Pair(f, n));
+                    if !self.noted.is_empty() {
+                        if let Some(l) = left
+                            && self.place(f, l as usize).is_some_and(|at| self.noted.contains(&at))
+                        {
+                            rows.push(PatchRow::Note(f, l as usize));
+                        }
+                        if let Some(r) = right
+                            && left != Some(r)
+                            && self.place(f, r as usize).is_some_and(|at| self.noted.contains(&at))
+                        {
+                            rows.push(PatchRow::Note(f, r as usize));
+                        }
+                    }
+                }
             } else {
                 for r in 0..file.diff.rows.len() {
                     rows.push(PatchRow::Line(f, r));
@@ -235,16 +286,18 @@ impl PatchList {
         {
             let Some(file) = self.files.get(index) else { continue };
             self.working += 1;
+            let tab_width = self.tab_width;
             let (diff, path) = (file.diff.clone(), file.info.filename.clone());
             let work = cx.background_spawn({
                 let (diff, path) = (diff.clone(), path.clone());
-                async move { work_out_colors(&diff, &path, palette) }
+                async move { work_out_colors(&diff, &path, palette, tab_width) }
             });
             cx.spawn(async move |this, cx| {
                 let colors = Arc::new(work.await);
                 let _ = this.update(cx, |this, cx| {
                     this.working -= 1;
                     if palette.id == this.theme
+                        && tab_width == this.tab_width
                         && let Some(file) =
                             this.files.iter_mut().find(|f| f.info.filename == path && Arc::ptr_eq(&f.diff, &diff))
                     {
@@ -261,7 +314,8 @@ impl PatchList {
     fn code(&self, file: usize, row: usize, order: u64, cx: &App) -> RichText {
         let p = cx.palette();
         let file = &self.files[file];
-        let text = SharedString::from(shown_text(&file.diff, row));
+        let raw = diff_look::raw_diff_line(&file.diff, row);
+        let text = SharedString::from(shown_text(&file.diff, row, self.tab_width));
         let kind = file.diff.rows[row].kind;
         let mut marks: Vec<(Range<usize>, HighlightStyle)> = vec![];
         if let Some(colors) = &file.colors {
@@ -288,6 +342,7 @@ impl PatchList {
             code: vec![],
             links: [].into(),
             on_link: Rc::new(|_, _, _, _| {}),
+            copy: diff_look::copy_for_tabs(&raw, self.tab_width),
         }
     }
 
@@ -308,6 +363,13 @@ impl PatchList {
             "renamed" => Some("Renamed"),
             _ => None,
         };
+        let hidden = self
+            .hide_whitespace
+            .then(|| {
+                let n = diff_look::hidden_whitespace_lines(&self.files[f].sent, &self.files[f].diff);
+                (n > 0).then(|| diff_look::whitespace_label(n))
+            })
+            .flatten();
         hstack(8.)
             .id(("patch-head", f))
             .w_full()
@@ -349,82 +411,121 @@ impl PatchList {
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
             )
             .children(status.map(|s| tag(s, p.fg_muted, p.border_default)))
+            .children(hidden.map(|h| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(h)))
             .child(div().flex_1())
             .child(line_counts(info.additions, info.deletions, p))
     }
 
+    fn half(&self, index: usize, f: usize, r: usize, old_side: bool, both: bool, cx: &App) -> Div {
+        let p = cx.palette();
+        let line = &self.files[f].diff.rows[r];
+        let (bg, gutter) = diff_colors(line.kind, p);
+        let num = |n: Option<u32>| {
+            div()
+                .w(px(46.))
+                .flex_none()
+                .pr(px(8.))
+                .text_right()
+                .bg(color(gutter))
+                .text_color(color(p.fg_muted))
+                .child(n.map(|n| n.to_string()).unwrap_or_default())
+        };
+        let sign = match line.kind {
+            RowKind::Added => "+",
+            RowKind::Removed => "−",
+            _ => "",
+        };
+        let hunk = line.kind == RowKind::Hunk;
+        let order = (index as u64) << PART | if old_side && !both { 0 } else { NEW_SIDE };
+        let group = SharedString::from(format!("patch-line-{index}-{r}-{old_side}"));
+        let add = self.talk.as_ref().filter(|_| !hunk).zip(self.place(f, r)).map(|(talk, place)| {
+            let add = talk.add.clone();
+            div()
+                .id(("comment-here", order))
+                .role(Role::Button)
+                .aria_label("Comment on this line")
+                .absolute()
+                .left(px(-11.))
+                .top_0()
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .bg(color(p.bg_accent_emphasis))
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .on_click(move |_, window, cx| add(place.clone(), window, cx))
+                .child(octicon(Octicon::Plus, p.fg_on_emphasis))
+        });
+        div()
+            .relative()
+            .group(group)
+            .flex()
+            .min_w_0()
+            .bg(color(bg))
+            .map(|d| match both {
+                true => d.child(num(line.old)).child(num(line.new)),
+                false => d.child(num(if old_side { line.old } else { line.new })),
+            })
+            .child(div().w(px(18.)).flex_none().pl(px(6.)).text_color(color(p.fg_muted)).child(sign))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pr(px(8.))
+                    .when(hunk, |d| d.text_color(color(p.diff_blob_hunk_line_fg)))
+                    .child(self.code(f, r, order, cx)),
+            )
+            .children(add)
+    }
+
     fn row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(index).copied() else { return div().into_any_element() };
-        if let PatchRow::Line(f, _) = row {
+        if let PatchRow::Line(f, _) | PatchRow::Pair(f, _) = row {
             self.want_colors(f, cx);
         }
         let p = cx.palette();
         let look = cx.look().clone();
         let sides = |d: Div| d.border_l_1().border_r_1().border_color(color(p.border_default));
+        let code_row = |d: Div| {
+            sides(d.w_full())
+                .font_family(look.code_font.clone())
+                .text_size(look.code_size)
+                .line_height(look.code_size * 1.667)
+        };
         let content = match row {
             PatchRow::Head(f) => div().pt(px(16.)).child(self.file_head(f, cx)).into_any_element(),
             PatchRow::Line(f, r) => {
-                let line = &self.files[f].diff.rows[r];
-                let (bg, gutter) = diff_colors(line.kind, p);
-                let num = |n: Option<u32>| {
-                    div()
-                        .w(px(46.))
-                        .flex_none()
-                        .pr(px(8.))
-                        .text_right()
-                        .bg(color(gutter))
-                        .text_color(color(p.fg_muted))
-                        .child(n.map(|n| n.to_string()).unwrap_or_default())
-                };
-                let sign = match line.kind {
-                    RowKind::Added => "+",
-                    RowKind::Removed => "−",
-                    _ => "",
-                };
-                let hunk = line.kind == RowKind::Hunk;
-                let order = (index as u64) << PART;
-                let add = self.talk.as_ref().filter(|_| !hunk).zip(self.place(f, r)).map(|(talk, place)| {
-                    let add = talk.add.clone();
-                    div()
-                        .id("comment-here")
-                        .role(Role::Button)
-                        .aria_label("Comment on this line")
-                        .absolute()
-                        .left(px(-11.))
-                        .top_0()
-                        .size(px(20.))
+                let old_side = self.files[f].diff.rows[r].kind == RowKind::Removed;
+                code_row(div()).child(self.half(index, f, r, old_side, true, cx).w_full()).into_any_element()
+            }
+            PatchRow::Pair(f, n) => {
+                let (left, right) = self.files[f].pairs[n];
+                let whole = left == right;
+                let hunk = left.is_some_and(|l| self.files[f].diff.rows[l as usize].kind == RowKind::Hunk);
+                if whole && hunk {
+                    code_row(div())
+                        .child(self.half(index, f, left.unwrap() as usize, true, true, cx).w_full())
+                        .into_any_element()
+                } else {
+                    let side = |r: Option<u32>, old_side: bool| match r {
+                        Some(r) => self.half(index, f, r as usize, old_side, false, cx),
+                        None => div().bg(color(p.diff_blob_empty_line_bg)),
+                    };
+                    code_row(div())
                         .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .bg(color(p.bg_accent_emphasis))
-                        .invisible()
-                        .group_hover("patch-line", |s| s.visible())
-                        .on_click(move |_, window, cx| add(place.clone(), window, cx))
-                        .child(octicon(Octicon::Plus, p.fg_on_emphasis))
-                });
-                sides(div().w_full())
-                    .relative()
-                    .group("patch-line")
-                    .flex()
-                    .bg(color(bg))
-                    .font_family(look.code_font.clone())
-                    .text_size(look.code_size)
-                    .line_height(look.code_size * 1.667)
-                    .child(num(line.old))
-                    .child(num(line.new))
-                    .child(div().w(px(18.)).flex_none().pl(px(6.)).text_color(color(p.fg_muted)).child(sign))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .pr(px(8.))
-                            .when(hunk, |d| d.text_color(color(p.diff_blob_hunk_line_fg)))
-                            .child(self.code(f, r, order, cx)),
-                    )
-                    .children(add)
-                    .into_any_element()
+                        .child(side(left, true).flex_1().flex_basis(px(0.)))
+                        .child(
+                            side(right, false)
+                                .flex_1()
+                                .flex_basis(px(0.))
+                                .border_l_1()
+                                .border_color(color(p.border_muted)),
+                        )
+                        .into_any_element()
+                }
             }
             PatchRow::Note(f, r) => {
                 let (Some(talk), Some(place)) = (&self.talk, self.place(f, r)) else { return div().into_any_element() };
@@ -442,13 +543,22 @@ impl PatchList {
                 (talk.draw)(None, (index as u64) << PART, window, cx)
             }
             PatchRow::Message(f) => {
-                let info = &self.files[f].info;
-                let msg = if info.status == "renamed" && info.changes == 0 {
-                    "Renamed without changes."
+                let file = &self.files[f];
+                let info = &file.info;
+                let quiet = self.hide_whitespace && !file.sent.rows.is_empty();
+                let msg: String = if quiet {
+                    let hidden = diff_look::hidden_whitespace_lines(&file.sent, &file.diff);
+                    match hidden {
+                        0 => "Only whitespace changed.".into(),
+                        1 => "Only whitespace changed (1 line hidden).".into(),
+                        n => format!("Only whitespace changed ({n} lines hidden)."),
+                    }
+                } else if info.status == "renamed" && info.changes == 0 {
+                    "Renamed without changes.".into()
                 } else if info.changes == 0 {
-                    "Binary file or no text changes to show."
+                    "Binary file or no text changes to show.".into()
                 } else {
-                    "This diff is too large to display here."
+                    "This diff is too large to display here.".into()
                 };
                 sides(div().w_full())
                     .p(px(20.))
@@ -479,15 +589,40 @@ impl PatchList {
 }
 
 impl Render for PatchList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.palette().id;
-        if self.theme != theme {
+        let cfg = diff_look::current(cx);
+        let width = f32::from(window.viewport_size().width) - f32::from(gutter(window)) * 2.;
+        let split = diff_look::is_split(cfg.view, width);
+        let mut need_arrange = false;
+        if self.hide_whitespace != cfg.hide_whitespace {
+            self.hide_whitespace = cfg.hide_whitespace;
+            self.queue.clear();
+            for file in &mut self.files {
+                file.diff =
+                    if self.hide_whitespace { Arc::new(file.sent.without_whitespace()) } else { file.sent.clone() };
+                file.pairs = Arc::new(file.diff.split());
+                file.colors = None;
+                file.asked = false;
+            }
+            need_arrange = true;
+        }
+        if self.split != split {
+            self.split = split;
+            need_arrange = true;
+        }
+        if self.theme != theme || self.tab_width != cfg.tab_width {
             self.theme = theme;
+            self.tab_width = cfg.tab_width;
             self.queue.clear();
             for file in &mut self.files {
                 file.colors = None;
                 file.asked = false;
             }
+            self.list.remeasure();
+        }
+        if need_arrange {
+            self.arrange(cx);
         }
         let view = cx.entity();
         let rows = list(self.list.clone(), move |i, window, cx| view.update(cx, |this, cx| this.row(i, window, cx)))
@@ -495,9 +630,15 @@ impl Render for PatchList {
         let view = cx.entity();
         let between: TextBetween = Rc::new(move |from, to, cx| {
             let this = view.read(cx);
-            let rows = this.rows.get((from >> PART) as usize + 1..(to >> PART) as usize).unwrap_or_default();
+            let (new_side, place) = (from & NEW_SIDE, |order: u64| ((order & !NEW_SIDE) >> PART) as usize);
+            let rows = this.rows.get(place(from) + 1..place(to)).unwrap_or_default();
             let line = |row: &PatchRow| match row {
-                PatchRow::Line(f, r) => Some(shown_text(&this.files[*f].diff, *r).into()),
+                PatchRow::Line(f, r) => Some(diff_look::raw_diff_line(&this.files[*f].diff, *r).into()),
+                PatchRow::Pair(f, n) => {
+                    let (left, right) = this.files[*f].pairs[*n];
+                    let r = if new_side == 0 { left } else { right }?;
+                    Some(diff_look::raw_diff_line(&this.files[*f].diff, r as usize).into())
+                }
                 _ => None,
             };
             rows.iter().filter_map(line).collect()

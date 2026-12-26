@@ -7,9 +7,9 @@ use ui::{ActiveLook, Button, ButtonVariants, Disableable, Octicon, Tooltip, colo
 use super::{FileRow, HEAD, wide::can_widen};
 use crate::{
     Route,
-    bits::{diff_colors, gutter, hstack, icon_button, line_counts, shown_text, tag, vstack},
+    bits::{diff_colors, gutter, hstack, icon_button, line_counts, tag, vstack},
     content::PART,
-    hub,
+    diff_look, hub,
     local::util::open_in_editor,
     thread::{At, NEW_SIDE, Row, Target, ThreadPage, Writing},
 };
@@ -267,7 +267,7 @@ impl ThreadPage {
         for index in place(from)..=place(to) {
             let line = |f: usize, row: usize| {
                 let order = (index as u64) << PART | new_side;
-                (from < order && order < to).then(|| shown_text(&state.files[f].diff, row).into())
+                (from < order && order < to).then(|| diff_look::raw_diff_line(&state.files[f].diff, row).into())
             };
             match state.rows.get(index) {
                 Some(FileRow::Line(f, row)) => texts.extend(line(*f, *row)),
@@ -384,16 +384,24 @@ impl ThreadPage {
             FileRow::Message(f) => {
                 let file = self.files.as_ref().map(|s| &s.files[f]);
                 let quiet = file.is_some_and(|f| !f.sent.rows.is_empty());
-                let text = match file.map(|f| &f.info) {
-                    _ if quiet => "Only whitespace changed.",
-                    Some(i) if i.status == "renamed" && i.changes == 0 => "Renamed without changes.",
+                let text: String = match file.map(|f| &f.info) {
+                    _ if quiet => {
+                        let hidden = file.map_or(0, |f| diff_look::hidden_whitespace_lines(&f.sent, &f.diff));
+                        match hidden {
+                            0 => "Only whitespace changed.".into(),
+                            1 => "Only whitespace changed (1 line hidden).".into(),
+                            n => format!("Only whitespace changed ({n} lines hidden)."),
+                        }
+                    }
+                    Some(i) if i.status == "renamed" && i.changes == 0 => "Renamed without changes.".into(),
                     // GitHub doesn't say more than that.
                     Some(i) if i.changes == 0 && i.status == "modified" => {
-                        "No text changed: the file isn't text, or only its mode is different."
+                        "No text changed: the file isn't text, or only its mode is different.".into()
                     }
-                    Some(i) if i.status == "changed" => "Only the mode of this file changed.",
-                    Some(i) if i.changes == 0 => "This file has no text changes to show.",
-                    _ => "This diff is too large for GitHub to send. Open the pull request in the browser to see it.",
+                    Some(i) if i.status == "changed" => "Only the mode of this file changed.".into(),
+                    Some(i) if i.changes == 0 => "This file has no text changes to show.".into(),
+                    _ => "This diff is too large for GitHub to send. Open the pull request in the browser to see it."
+                        .into(),
                 };
                 sides(div().w_full())
                     .p(px(24.))

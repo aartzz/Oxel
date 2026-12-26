@@ -227,7 +227,12 @@ impl SpacesPage {
                     .child(div().truncate().text_size(px(12.)).text_color(color(p.fg_muted)).child(about.join(" · "))),
             )
             .children(who.map(|who| tag(who, p.fg_muted, p.border_default)))
-            .child(small_note(time::ago(&space.updated_at, time::now()), cx).flex_none().w(px(96.)).text_right())
+            .child(
+                small_note(time::ago(&space.updated_at, time::now()), cx)
+                    .flex_none()
+                    .w(px(time::column(96.)))
+                    .text_right(),
+            )
             .into_any_element()
     }
 

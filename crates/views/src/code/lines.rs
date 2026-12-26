@@ -9,7 +9,7 @@ use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, ContextMenuExt, RichText, Scrollbar, TextBetween, color, keep_selection};
 
 use super::file::{FileView, GUTTER};
-use crate::{bits::grouped, hub};
+use crate::{bits::grouped, diff_look, hub};
 
 /// So many letters of a line show before the user opens it.
 const CUT: usize = 2_000;
@@ -223,7 +223,15 @@ impl FileView {
         let between: TextBetween = Rc::new(move |from, to, cx| {
             let this = view.read(cx);
             let rows = this.sheet.rows.get(from as usize + 1..to as usize).unwrap_or_default();
-            rows.iter().map(|row| this.lines[row.line][row.shows.clone()].to_string().into()).collect()
+            rows.iter()
+                .map(|row| {
+                    this.raw_lines
+                        .get(row.line)
+                        .map(|raw| render::tabs::copy_slice(raw, row.shows.clone(), this.tab_width as usize))
+                        .unwrap_or_else(|| this.lines[row.line][row.shows.clone()].to_string())
+                        .into()
+                })
+                .collect()
         });
         let names = self.names_on_top(cx);
         let body = div().id("file-code-scroll").relative().flex_1().min_h_0().min_w_0();
@@ -281,6 +289,8 @@ impl FileView {
         let hits = self.hits(&text, cx);
         let links = self.links_in(&text, &marks, p);
         let view = cx.weak_entity();
+        let copy =
+            self.raw_lines.get(line).and_then(|raw| diff_look::copy_for_tabs_at(raw, row.shows.start, self.tab_width));
         let rich = RichText {
             id: ("file-line", index as u64).into(),
             order: index as u64,
@@ -291,6 +301,7 @@ impl FileView {
             on_link: Rc::new(move |name, _, _, cx| {
                 let _ = view.update(cx, |this, cx| this.find_uses(name, cx));
             }),
+            copy,
         };
         let more = (row.hidden > 0).then(|| {
             div()

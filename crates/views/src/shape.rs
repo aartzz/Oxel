@@ -227,7 +227,8 @@ pub(crate) fn lines(change: Option<(u64, u64)>, p: &Palette) -> Div {
 
 /// When something last happened, in a column.
 pub(crate) fn changed(at: &str, now: i64, p: &Palette) -> Div {
-    let cell = hstack(4.).w(px(56.)).flex_none().justify_end().text_size(px(12.)).text_color(color(p.fg_muted));
+    let cell =
+        hstack(4.).w(px(time::column(56.))).flex_none().justify_end().text_size(px(12.)).text_color(color(p.fg_muted));
     if at.is_empty() { cell } else { cell.child(time::short_ago(at, now)) }
 }
 

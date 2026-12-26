@@ -248,6 +248,7 @@ Shared by all pages:
 | `content.rs`, `document.rs`, `embed.rs` | GitHub's HTML, a Markdown file as a page, formulas and diagrams |
 | `find.rs` | Find in page (`Cmd-F`): the shared bar, `Find` state, `Findable` trait, and Unicode-safe matching |
 | `patch.rs` | The read-only list of diffs for commits and comparisons |
+| `diff_look.rs` | The one place that reads `[diff]` settings, plus tab expansion, copy mapping and hidden-whitespace counts |
 | `many/` | `mod.rs` connects both lists, `choice.rs` keeps the selection, `header.rs` draws actions and pickers, `plan.rs` decides what to send, `question.rs` asks for confirmation, `progress.rs` shows results, `checks.rs` tests the window |
 | `picker.rs` | The popover with a filter, for labels, people, branches |
 | `editor.rs`, `editor/` | The Markdown field with its toolbar, completions, files, preview and slash commands |
@@ -377,7 +378,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 
 ### `render`
 
-Pure functions without GPUI: `html.rs` (GitHub's HTML to `Block` and `Inline`), `links.rs` (links to files beside a document), `diff.rs` (diffs, changed words), `reshape.rs` (without whitespace, more
+Pure functions without GPUI: `html.rs` (GitHub's HTML to `Block` and `Inline`), `links.rs` (links to files beside a document), `diff.rs` (diffs, changed words), `tabs.rs` (tab column stops and copy mapping), `reshape.rs` (without whitespace, more
 lines around), `compare.rs` (two versions of a document or table), `paths.rs` (CODEOWNERS, `.gitattributes`), `preview.rs` (Markdown before GitHub's answer),
 `tasks.rs`, `math.rs`, `mermaid.rs`, `map.rs`, `stl.rs`, `swatch.rs`, `junit.rs`, `archive.rs`, and `files/` for CSV, notebooks, archives and bytes.
 

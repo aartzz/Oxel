@@ -398,8 +398,9 @@ impl LocalPage {
         let seq = self.history.detail_seq;
         self.load_commit_notes(oid.clone(), cx);
 
+        let context = crate::diff_look::current(cx).context;
         let work = cx.background_spawn(async move {
-            let changes = repo.diff_commit(&oid)?;
+            let changes = repo.diff_commit_with_context(&oid, context)?;
             Ok::<_, git::GitError>(to_pull_files(changes))
         });
         cx.spawn(async move |this, cx| {

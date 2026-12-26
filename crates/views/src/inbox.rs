@@ -1083,7 +1083,7 @@ impl InboxView {
             .children(owner.map(|o| div().child(o)))
             .child(avatar(t.account, &t.avatar_url, 20., cx))
             .child(div().w(px(110.)).truncate().child(why))
-            .child(div().w(px(90.)).truncate().text_right().child(time::ago(&t.updated_at, time::now())));
+            .child(div().w(px(time::column(90.))).truncate().text_right().child(time::ago(&t.updated_at, time::now())));
         let (open, check) = (t.clone(), id.clone());
         let account = t.account;
         div()

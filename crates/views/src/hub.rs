@@ -159,6 +159,7 @@ impl Hub {
                 parsed: RefCell::default(),
             };
             hub.reload_settings();
+            hub.keep_earlier_diff_choices();
             Self::look_for_updates(cx);
             // Once the window is up: looking through folders can wait.
             cx.spawn(async move |this, cx| {
@@ -208,8 +209,27 @@ impl Hub {
         hub
     }
 
+    /// How diffs look was once only remembered, not a setting. Moves those choices to the settings file, once.
+    fn keep_earlier_diff_choices(&mut self) {
+        let was_on = |key| self.store.setting::<bool>(key).ok().flatten() == Some(true);
+        let mut moved = false;
+        for (key, to, value) in [
+            ("split_diff", "view", settings::Value::from("split")),
+            ("diff_without_whitespace", "hide_whitespace", settings::Value::from(true)),
+        ] {
+            if was_on(key) && self.settings_file.edit(&["diff", to], value).is_ok() {
+                let _ = self.store.set_setting(key, &false);
+                moved = true;
+            }
+        }
+        if moved {
+            self.reload_settings();
+        }
+    }
+
     pub fn reload_settings(&mut self) {
         let (settings, problems) = self.settings_file.current();
+        ui::time::set_full_dates(settings.dates == settings::Dates::Full);
         self.settings = settings;
         self.settings_problems = problems.iter().map(|p| format!("Line {}: {}", p.line, p.message)).collect();
     }

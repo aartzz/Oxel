@@ -155,6 +155,7 @@ impl Shown {
                     code: vec![],
                     links: [].into(),
                     on_link: Rc::new(|_, _, _, _| {}),
+                    copy: None,
                 };
                 let (code, error) =
                     (matches!(part, Shown::Code { .. }), matches!(part, Shown::Output { error: true, .. }));

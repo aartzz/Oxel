@@ -913,7 +913,7 @@ impl ThreadPage {
                 .child(number(row.old, side))
                 .child(number(row.new, side))
                 .child(div().w(px(18.)).flex_none().text_center().child(sign))
-                .child(div().flex_1().min_w_0().child(shown_text(hunk, i)))
+                .child(div().flex_1().min_w_0().child(shown_text(hunk, i, crate::diff_look::current(cx).tab_width)))
         });
         div()
             .pl(px(GUTTER + 40.))

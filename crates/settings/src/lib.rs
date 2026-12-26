@@ -16,6 +16,7 @@ pub use file::SettingsFile;
 pub const TEMPLATE: &str = "\
 ## Oxel settings — uncomment any option to override its default.
 # density = \"comfortable\" # \"comfortable\" or \"compact\"
+# dates = \"relative\" # \"relative\" (\"3 days ago\") or \"full\" (\"26 Dec 2026, 14:05\")
 # global_shortcut = \"\" # shows Oxel from any app, for example \"ctrl-alt-g\"
 # [theme]
 # mode = \"system\" # \"system\", \"light\" or \"dark\"
@@ -40,6 +41,11 @@ pub const TEMPLATE: &str = "\
 # mark_read_on_open = true
 # [reviews]
 # keep_drafts_local = false
+# [diff]
+# view = \"unified\" # \"unified\", \"split\" or \"width\" (split when there is room)
+# tab_width = 4 # 2, 4 or 8
+# hide_whitespace = false # hides changes that are only in spaces or tabs
+# context = 3 # 0..=20, lines around each change in local diffs
 # [alerts]
 # enabled = true
 # review_requests = true
@@ -137,10 +143,13 @@ cfg_enum! {
     Restore { All, Pinned, None }
     MergeMethod { Last, Merge, Squash, Rebase }
     PullMode { Merge, Rebase, Ff }
+    DiffView { Unified, Split, Width }
+    Dates { Relative, Full }
 }
 cfg_struct! {
     #[derive(Default, Eq)] SavedSearch { query: String, icon: String, color: String, alert: bool }
-    #[derive(Default)] Settings { merge: Merge, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
+    #[derive(Default)] Settings { merge: Merge, diff: Diff, dates: Dates, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
+    #[derive(Eq)] Diff { view: DiffView, tab_width: u8, hide_whitespace: bool, context: u8 }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
     #[derive(Eq)] Tabs { first: Start, new: Start, restore: Restore }
     #[derive(Default,Eq)] Merge { method: MergeMethod }
@@ -159,6 +168,7 @@ cfg_struct! {
 }
 defaults!(
     Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into(), accent: "default".into(), accent_links: false, graph: Graph::Github },
+    Diff => Self { view: DiffView::Unified, tab_width: 4, hide_whitespace: false, context: 3 },
     Tabs => Self { restore: Restore::All, first: Start::Inbox, new: Start::Home },
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0 },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
@@ -308,6 +318,9 @@ impl Settings {
         ];
         const PULLS: &[(&str, PullMode)] =
             &[("merge", PullMode::Merge), ("rebase", PullMode::Rebase), ("ff", PullMode::Ff)];
+        const DIFF_VIEWS: &[(&str, DiffView)] =
+            &[("unified", DiffView::Unified), ("split", DiffView::Split), ("width", DiffView::Width)];
+        const DATE_STYLES: &[(&str, Dates)] = &[("relative", Dates::Relative), ("full", Dates::Full)];
         let doc = match ImDocument::parse(text) {
             Ok(d) => d,
             Err(e) => {
@@ -330,6 +343,12 @@ impl Settings {
                     "graph" => c.en(&mut s.theme.graph, "theme.graph", v, sp, "\"github\" or \"gitlab\"", GRAPHS)),
                 "merge" => walk!(c,"merge",item,sp,|c,k,v,sp|
                     "method" => c.en(&mut s.merge.method,"merge.method",v,sp,"last, merge, squash or rebase",&[("last",MergeMethod::Last),("merge",MergeMethod::Merge),("rebase",MergeMethod::Rebase),("squash",MergeMethod::Squash)])),
+                "diff" => walk!(c, "diff", item, sp, |c, k, v, sp|
+                    "view" => c.en(&mut s.diff.view, "diff.view", v, sp, "\"unified\", \"split\" or \"width\"", DIFF_VIEWS),
+                    "tab_width" => c.set(&mut s.diff.tab_width, v, sp, v.as_integer().filter(|n| matches!(n, 2 | 4 | 8)).map(|n| n as u8), "diff.tab_width must be 2, 4 or 8."),
+                    "hide_whitespace" => c.bool(&mut s.diff.hide_whitespace, "diff.hide_whitespace", v, sp),
+                    "context" => c.set(&mut s.diff.context, v, sp, v.as_integer().filter(|n| (0..=20).contains(n)).map(|n| n as u8), "diff.context must be a number from 0 to 20.")),
+                "dates" => c.en(&mut s.dates, "dates", item, sp, "\"relative\" or \"full\"", DATE_STYLES),
                 "tabs" => walk!(c, "tabs", item, sp, |c, k, v, sp|
                     "restore" => c.en(&mut s.tabs.restore,"tabs.restore",v,sp,"all, pinned or none",&[("all",Restore::All),("pinned",Restore::Pinned),("none",Restore::None)]),
                     "first" => c.start(&mut s.tabs.first, "tabs.first", v, sp),

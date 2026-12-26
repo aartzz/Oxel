@@ -42,7 +42,7 @@ use sync::Edit;
 use ui::{ActiveLook, InputEvent, InputState, Scrollbar, TextBetween, color, keep_selection};
 
 use super::{At, Row, Target, ThreadPage, Writing};
-use crate::{bits::gutter, hub};
+use crate::{bits::gutter, diff_look, hub};
 use bar::BAR;
 use color::{Colors, Words};
 use filter::Filter;
@@ -217,7 +217,13 @@ pub(super) struct Files {
     list: ListState,
     tree: Rc<Vec<Branch>>,
     split: bool,
+    /// Per-page override chosen from the toolbar menu; `None` follows `settings.diff.view`.
+    split_override: Option<bool>,
     show_tree: bool,
+    /// Last known content width for `diff.view = "width"`.
+    last_width: f32,
+    /// Tab width the current syntax colors were built with.
+    tab_width: u8,
     /// Files the user folded or unfolded. Others are folded once viewed.
     folded: HashMap<String, bool>,
     /// Waiting for colors. The last one goes first, because it was scrolled to last.
@@ -231,6 +237,8 @@ pub(super) struct Files {
     span: Span,
     /// Without changes in whitespace.
     quiet: bool,
+    /// Per-page override chosen from the toolbar menu; `None` follows `settings.diff.hide_whitespace`.
+    quiet_override: Option<bool>,
     /// The newest commit and the base branch, as they were when the files were loaded.
     pub(super) ends: Option<(String, String)>,
     /// The commit that the shown files say they are of, where they say it.
@@ -287,7 +295,10 @@ impl Files {
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             tree: Rc::default(),
             split: false,
+            split_override: None,
             show_tree: true,
+            last_width: 0.,
+            tab_width: 4,
             folded: HashMap::new(),
             queue: vec![],
             working: 0,
@@ -297,6 +308,7 @@ impl Files {
             review: None,
             span: Span::All,
             quiet: false,
+            quiet_override: None,
             ends: None,
             of: None,
             news: false,
@@ -368,11 +380,48 @@ impl ThreadPage {
         for draft in files.drafts.iter_mut().filter(|d| d.commit.is_empty()) {
             draft.commit = self.model.sha().into();
         }
-        files.split = store.setting("split_diff").ok().flatten().unwrap_or(false);
-        files.quiet = store.setting("diff_without_whitespace").ok().flatten().unwrap_or(false);
+        let cfg = diff_look::current(cx);
+        let total = f32::from(window.viewport_size().width);
+        let show_tree = files.show_tree && total >= 900.;
+        let width = total - if show_tree { TREE } else { 0. } - f32::from(gutter(window)) * 2.;
+        files.last_width = width;
+        files.split = diff_look::is_split(cfg.view, width);
+        files.quiet = cfg.hide_whitespace;
+        files.tab_width = cfg.tab_width;
         files.show_notes = store.setting("diff_marks").ok().flatten().unwrap_or(true);
         self.files = Some(files);
         self.load_files(cx);
+    }
+
+    /// Updates open diff state when `[diff]` settings change, keeping any per-page menu overrides.
+    pub(super) fn apply_diff_settings(&mut self, cx: &mut Context<Self>) {
+        let cfg = diff_look::current(cx);
+        let on_lines = self.is_on_lines();
+        let Some(state) = &mut self.files else { return };
+        let mut reload = false;
+        let mut rearrange = false;
+        if state.quiet_override.is_none() && state.quiet != cfg.hide_whitespace && !on_lines && !state.news {
+            state.quiet = cfg.hide_whitespace;
+            reload = true;
+        }
+        if state.split_override.is_none() {
+            let next_split = diff_look::is_split(cfg.view, state.last_width);
+            if state.split != next_split {
+                state.split = next_split;
+                rearrange = true;
+            }
+        }
+        if state.tab_width != cfg.tab_width {
+            state.tab_width = cfg.tab_width;
+            state.queue.clear();
+            state.files.iter_mut().for_each(|f| (f.colors, f.asked) = (None, false));
+            state.list.remeasure();
+        }
+        if reload {
+            self.load_files(cx);
+        } else if rearrange {
+            self.arrange_files(cx);
+        }
     }
 
     /// Whether a comment on lines is being written. Then the lines have to stay.
@@ -382,8 +431,8 @@ impl ThreadPage {
 
     fn set_quiet(&mut self, quiet: bool, cx: &mut Context<Self>) {
         if let Some(state) = &mut self.files {
+            state.quiet_override = Some(quiet);
             state.quiet = quiet;
-            let _ = hub(cx).read(cx).store.set_setting("diff_without_whitespace", &quiet);
             self.load_files(cx);
         }
     }
@@ -725,7 +774,26 @@ impl ThreadPage {
 
     pub(super) fn files_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.palette().id;
+        let cfg = diff_look::current(cx);
+        let total = f32::from(window.viewport_size().width);
+        let mut need_arrange = false;
         let Some(state) = &mut self.files else { return div().into_any_element() };
+        let show_tree = state.show_tree && total >= 900.;
+        let width = total - if show_tree { TREE } else { 0. } - f32::from(gutter(window)) * 2.;
+        state.last_width = width;
+        if state.split_override.is_none() {
+            let next_split = diff_look::is_split(cfg.view, width);
+            if state.split != next_split {
+                state.split = next_split;
+                need_arrange = true;
+            }
+        }
+        if state.tab_width != cfg.tab_width {
+            state.tab_width = cfg.tab_width;
+            state.queue.clear();
+            state.files.iter_mut().for_each(|f| (f.colors, f.asked) = (None, false));
+            state.list.remeasure();
+        }
         if state.theme != theme {
             state.theme = theme;
             state.queue.clear();
@@ -734,13 +802,15 @@ impl ThreadPage {
             if let Some(state) = &mut self.files {
                 state.forget_rich(&end, true);
             }
+            need_arrange = true;
+        }
+        if need_arrange {
             self.arrange_files(cx);
         }
         let Some(state) = &self.files else { return div().into_any_element() };
         if !state.loaded {
             return self.nothing_yet(cx);
         }
-        let total = f32::from(window.viewport_size().width);
         let show_tree = state.show_tree && total >= 900.;
         let width = total - if show_tree { TREE } else { 0. } - f32::from(gutter(window)) * 2.;
         let top = state.list.logical_scroll_top();

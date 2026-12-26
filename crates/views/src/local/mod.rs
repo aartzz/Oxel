@@ -54,7 +54,7 @@ use ui::{
 };
 
 use crate::{
-    Page, Route,
+    Page, Route, SettingsChanged,
     bits::{counter, hstack, strong, vstack},
     hub,
     hub::CloneInfo,
@@ -252,6 +252,17 @@ impl LocalPage {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { .. } => this.activate_branch_picker_input(window, cx),
             _ => {}
+        })
+        .detach();
+        cx.subscribe(&hub(cx).clone(), |this, _, _: &SettingsChanged, cx| {
+            if this.changes.selected.is_some() {
+                this.reload_selected_diff(cx);
+            }
+            if let Some(ix) = this.history.selected {
+                this.history.detail_oid = None;
+                this.load_commit_detail(ix, cx);
+            }
+            cx.notify();
         })
         .detach();
 

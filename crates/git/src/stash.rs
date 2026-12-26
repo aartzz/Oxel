@@ -290,9 +290,22 @@ impl Repo {
 
     /// Unified diff of a stash entry (including untracked files when present).
     pub fn stash_diff(&self, oid: &str) -> Result<String> {
+        self.stash_diff_with_context(oid, 3)
+    }
+
+    pub fn stash_diff_with_context(&self, oid: &str, context: u8) -> Result<String> {
         let selector = self.stash_selector(oid)?;
-        let out =
-            self.git_read(["stash", "show", "-p", "--include-untracked", "--no-ext-diff", "--no-color", &selector])?;
+        let ctx = format!("-U{context}");
+        let out = self.git_read([
+            "stash",
+            "show",
+            "-p",
+            "--include-untracked",
+            "--no-ext-diff",
+            "--no-color",
+            &ctx,
+            &selector,
+        ])?;
         Ok(out.stdout_string())
     }
 }

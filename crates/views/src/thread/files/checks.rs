@@ -466,3 +466,80 @@ fn a_table_shows_as_what_it_is_and_as_its_source(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+#[gpui_kit::test]
+fn changing_diff_settings_updates_an_open_diff(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+
+    // Starts unified, showing whitespace, with 4-space tabs.
+    window
+        .update(cx, |page, _, _| {
+            let state = page.files.as_ref().unwrap();
+            assert!(!state.split);
+            assert!(!state.quiet);
+            assert_eq!(state.tab_width, 4);
+            assert!(state.rows.iter().any(|r| matches!(r, FileRow::Line(0, _))));
+            assert!(!state.rows.iter().any(|r| matches!(r, FileRow::Pair(0, _))));
+        })
+        .unwrap();
+
+    // Changing diff.view to split switches the open diff at once.
+    window
+        .update(cx, |_, _, cx| {
+            crate::hub(cx).clone().update(cx, |hub, cx| hub.set(&["diff", "view"], "split", cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |page, _, _| {
+            let state = page.files.as_ref().unwrap();
+            assert!(state.split);
+            assert!(state.rows.iter().any(|r| matches!(r, FileRow::Pair(0, _))));
+        })
+        .unwrap();
+
+    // Changing diff.hide_whitespace hides the whitespace-only file and counts hidden lines.
+    window
+        .update(cx, |_, _, cx| {
+            crate::hub(cx).clone().update(cx, |hub, cx| hub.set(&["diff", "hide_whitespace"], true, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |page, _, _| {
+            let state = page.files.as_ref().unwrap();
+            assert!(state.quiet);
+            assert!(state.rows.contains(&FileRow::Message(2)));
+            assert_eq!(crate::diff_look::hidden_whitespace_lines(&state.files[2].sent, &state.files[2].diff), 2);
+        })
+        .unwrap();
+
+    // Changing diff.tab_width updates the open diff.
+    window
+        .update(cx, |_, _, cx| {
+            crate::hub(cx).clone().update(cx, |hub, cx| hub.set(&["diff", "tab_width"], 8i64, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |page, _, _| {
+            assert_eq!(page.files.as_ref().unwrap().tab_width, 8);
+        })
+        .unwrap();
+
+    // A per-page menu override sticks when the global setting changes.
+    window
+        .update(cx, |page, _, cx| {
+            page.set_split(false, cx);
+            crate::hub(cx).clone().update(cx, |hub, cx| hub.set(&["diff", "view"], "unified", cx));
+            crate::hub(cx).clone().update(cx, |hub, cx| hub.set(&["diff", "view"], "split", cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |page, _, _| {
+            assert!(!page.files.as_ref().unwrap().split);
+        })
+        .unwrap();
+}
