@@ -5,6 +5,7 @@
 
 mod inbox;
 mod outbox;
+mod pins;
 mod schema;
 mod storage;
 pub use storage::Usage;
@@ -22,6 +23,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use inbox::{Check, InboxPage, Item, ItemState, Thread};
 pub use outbox::{OutboxEntry, OutboxState};
+pub use pins::Pin;
 pub use words::LocalHit;
 
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +53,8 @@ pub enum Change {
     Image(String),
     /// Online, offline, syncing. Nothing in the database changed.
     Status(u64),
+    /// What is kept for reading offline, or how far that is.
+    Pins,
     /// A file of a release got further. Nothing in the database changed.
     Transfers,
 }
@@ -184,7 +188,7 @@ impl Store {
             }
             tx.commit()?;
             // The rows are gone, but their content stays in free pages until this.
-            conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+            conn.execute_batch(COMPACT)?;
         }
         self.announce(Change::Accounts);
         Ok(())
@@ -200,6 +204,13 @@ impl Store {
             Ok(SavedPage { body: r.get(0)?, etag: r.get(1)?, next: r.get(2)?, fetched_at: r.get::<_, i64>(3)? as u64 })
         })
         .optional()?)
+    }
+
+    /// When GitHub last said what is on a page.
+    pub fn page_time(&self, account: u64, key: &str) -> Result<Option<u64>> {
+        let conn = self.reader();
+        let mut q = conn.prepare_cached("SELECT fetched_at FROM page WHERE account = ?1 AND key = ?2")?;
+        Ok(q.query_row(params![account as i64, key], |r| r.get::<_, i64>(0)).optional()?.map(|at| at as u64))
     }
 
     /// Every saved page of `account` whose key starts with `prefix`. Uses a range query so
@@ -259,9 +270,13 @@ impl Store {
     pub fn forget_old_pages(&self, days: u64) -> Result<usize> {
         let before = now().saturating_sub(days.saturating_mul(86_400));
         // As with manual clearing, keep the context needed to review or undo queued edits.
-        let sql = "DELETE FROM page WHERE fetched_at < ?1 AND used_at < ?1 AND key NOT LIKE 'inbox#%'
-                   AND NOT EXISTS (SELECT 1 FROM outbox WHERE account=page.account)";
-        Ok(self.writer().execute(sql, [before as i64])?)
+        let sql = format!(
+            "DELETE FROM page WHERE fetched_at < ?1 AND used_at < ?1 AND key NOT LIKE 'inbox#%'
+             AND NOT EXISTS (SELECT 1 FROM outbox WHERE account=page.account)
+             AND NOT EXISTS (SELECT 1 FROM pinned AS pin WHERE pin.account=page.account AND {})",
+            pins::ABOUT_PIN
+        );
+        Ok(self.writer().execute(&sql, [before as i64])?)
     }
 
     pub fn page_as<T: DeserializeOwned>(&self, account: u64, key: &str) -> Result<Option<T>> {
@@ -456,6 +471,9 @@ impl Store {
         Ok(())
     }
 }
+
+/// Writes the file anew without its empty pages.
+const COMPACT: &str = "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);";
 
 /// Settings that are only a cache of one account, whose number follows. They go when it signs out.
 const CACHED_FOR_ACCOUNT: [&str; 10] = [

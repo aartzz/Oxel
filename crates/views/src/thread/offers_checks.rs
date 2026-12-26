@@ -309,13 +309,11 @@ fn merge_blockers_list_known_reasons_and_survive_missing_rulesets_permission(cx:
     // A missing permission on rulesets only costs the ruleset name line.
     let dir2 = tempfile::tempdir().unwrap();
     let github2 = testing::demo(dir2.path(), cx);
-    github2.fail_next(
-        "GET",
-        "/repos/acme/website/rulesets",
-        403,
-        &[],
-        serde_json::json!({ "message": "Resource not accessible" }),
-    );
+    // More than once, because the page may ask again after a refusal.
+    for _ in 0..20 {
+        let no = serde_json::json!({ "message": "Resource not accessible" });
+        github2.fail_next("GET", "/repos/acme/website/rulesets", 403, &[], no);
+    }
     let window2 = open_in("acme/website", 7, Some(Tab::Conversation), "ready", cx);
     testing::until(cx, "blockers loaded without rulesets", |cx| {
         window2.update(cx, |page, _, _| {

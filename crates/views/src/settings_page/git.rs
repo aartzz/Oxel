@@ -197,9 +197,9 @@ impl Git {
                 vstack(8.)
                     .child(label(
                         "Command that writes a commit message",
-                        "Adds “Write a message” to the commit form. A click there runs this command in the clone and gives it \
+                        ui::mac!("Adds “Write a message” to the commit form. A click there runs this command in the clone and gives it \
                          the whole staged diff. If the command sends that somewhere, your code leaves this Mac. What it \
-                         prints goes in the message field. Leave empty for none.",
+                         prints goes in the message field. Leave empty for none."),
                         false,
                         cx,
                     ))

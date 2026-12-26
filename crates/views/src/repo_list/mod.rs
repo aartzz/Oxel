@@ -801,6 +801,20 @@ mod milestone_checks {
     use super::*;
     use core::prelude::v1::test;
 
+    /// Pinned repositories fetch these lists before anyone opens them.
+    #[gpui_kit::test]
+    fn the_first_list_is_the_one_that_is_kept_offline(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        for (pulls, state) in [(false, "open"), (true, "open"), (false, "closed"), (true, "closed")] {
+            let page = cx.add_window(move |window, cx| {
+                RepoList::new(1, "acme/rocket".into(), &format!("state:{state}"), pulls, window, cx)
+            });
+            let search = page.update(cx, |this, _, _| this.search()).unwrap();
+            assert_eq!(search, Search::usual("acme/rocket", pulls, state));
+        }
+    }
+
     #[gpui_kit::test]
     fn opens_issues_and_pulls_from_one_search(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

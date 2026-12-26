@@ -237,6 +237,7 @@ Shared by all pages:
 |---|---|
 | `review_queue.rs` | Next review, shared Home search and review rounds per account. Strip in `thread/top.rs` |
 | `hub.rs` | Store, engine, settings and clones for every page. Opening pages, avatars |
+| `settings_page/kept.rs` | The repositories kept offline, in Settings → Storage. `sync/src/pins.rs` keeps them up to date |
 | `similar.rs` | The switch "Similar words" above lists of issues, for both kinds of list. Off when GitHub refuses, not when offline |
 | `shape.rs` | Groups and columns of a list: the menu, `arrange` (rows into groups), the lines above groups, the foot with "Load more". Kept per list as `lists.shape:<account>:<repo or *>:<kind>`. Tests in a window: `shape_checks.rs` |
 | `shortcut_rules.rs` | Pure shortcut formatting, parsing, search matching, reserved-key refusal, key-context overlap and conflict detection |
@@ -334,7 +335,7 @@ The rest are models, one file per area. `run_graph.rs`, `workflow_check.rs` and 
 
 ### `store`
 
-`lib.rs` has `Store`, accounts, saved pages and settings. `inbox.rs` has threads and items, `outbox.rs` the waiting changes (`held` ones wait for the user), `schema.rs` the tables. `words.rs` indexes cached pages and searches one account with `repo:`, `author:` and `is:` filters. Migration 4 indexes existing answers on first open. The index holds private text in the same SQLite file as the pages and relies on FileVault for disk encryption.
+`lib.rs` has `Store`, accounts, saved pages and settings. `inbox.rs` has threads and items, `outbox.rs` the waiting changes (`held` ones wait for the user), `schema.rs` the tables, `pins.rs` the repositories that are kept offline, `storage.rs` what the cache takes and making the file smaller. `words.rs` indexes cached pages and searches one account with `repo:`, `author:` and `is:` filters. Migration 4 indexes existing answers on first open. The index holds private text in the same SQLite file as the pages and relies on FileVault for disk encryption.
 
 ### `git`
 

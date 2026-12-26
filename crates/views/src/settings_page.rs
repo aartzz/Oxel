@@ -14,6 +14,7 @@ mod fonts;
 mod general;
 mod git;
 mod inbox;
+mod kept;
 mod portable;
 mod preview;
 mod pulls;
@@ -22,6 +23,8 @@ mod shortcuts;
 mod storage;
 mod themes;
 mod usage;
+
+pub use kept::USUAL;
 
 use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, Button, Input, InputEvent, InputState, Octicon, Switch, color, octicon};

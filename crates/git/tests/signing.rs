@@ -206,7 +206,7 @@ fn it_says_why_signing_failed() {
 
     git(&w.work, &["config", "gpg.format", "openpgp"]);
     git(&w.work, &["config", "gpg.program", w.home.join("no-gpg").to_str().unwrap()]);
-    assert!(why(commit(&w, "6")).contains("isn't on this Mac"));
+    assert!(why(commit(&w, "6")).contains("isn't on this computer"));
     let fake = w.home.join("fake-gpg");
     fs::write(&fake, "#!/bin/sh\necho 'gpg: signing failed: No secret key' >&2\nexit 2\n").unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();

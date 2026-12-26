@@ -1,5 +1,5 @@
 //! Counts cached response bodies. Other tables, especially local drafts, are never cleared here.
-use crate::{Result, Store};
+use crate::{COMPACT, Result, Store};
 use rusqlite::params;
 
 #[derive(Clone, Debug)]
@@ -26,7 +26,26 @@ const CATEGORY: &str = "CASE
     WHEN key LIKE '%/readme%' OR key LIKE '%/git/%' OR key LIKE '%/commits%' THEN 'Files and commits'
     ELSE 'Other responses' END";
 
+/// Smaller than this, a file isn't worth writing anew.
+const WORTH: i64 = 20 << 20;
+
 impl Store {
+    /// Gives space back to the system when more than half of the file is empty. Returns whether it did.
+    pub fn shrink(&self) -> Result<bool> {
+        self.shrink_from(WORTH)
+    }
+
+    fn shrink_from(&self, worth: i64) -> Result<bool> {
+        let conn = self.writer();
+        let number = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
+        let (all, free, size) = (number("page_count")?, number("freelist_count")?, number("page_size")?);
+        if free * 2 <= all || all * size < worth {
+            return Ok(false);
+        }
+        conn.execute_batch(COMPACT)?;
+        Ok(true)
+    }
+
     pub fn cache_usage(&self) -> Result<Vec<Usage>> {
         let db = self.search.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = db.prepare(&format!(
@@ -92,4 +111,19 @@ fn clear_only_the_chosen_account_and_category() {
     assert!(store.search_local(1, "needle").unwrap().is_empty());
     assert!(store.page(1, "/repos/a/b/releases").unwrap().is_some());
     assert!(store.mentions("mine").unwrap());
+}
+
+#[test]
+fn a_file_that_is_mostly_empty_gets_smaller() {
+    let (dir, store) = crate::tests::open();
+    let size = || std::fs::metadata(dir.path().join("oxel.db")).unwrap().len();
+    for n in 0..40 {
+        let body = format!("{:?}", "x".repeat(50_000));
+        store.save_page(1, &format!("/repos/a/b/releases/{n}"), &body, None, None).unwrap();
+    }
+    assert!(!store.shrink_from(0).unwrap());
+    store.clear_cached_pages(1, "Releases").unwrap();
+    assert!(!store.shrink().unwrap(), "a small file isn't worth it");
+    assert!(store.shrink_from(0).unwrap());
+    assert!(size() < 500_000, "{}", size());
 }

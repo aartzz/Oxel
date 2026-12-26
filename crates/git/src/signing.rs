@@ -373,7 +373,7 @@ pub(crate) fn signing_problem(said: &str) -> Option<&'static str> {
     }
     if has("cannot run ") || has("cannot exec ") {
         return Some(
-            "The program that signs isn't on this Mac, or not where git looks for it. Install GPG, or sign with an \
+            "The program that signs isn't on this computer, or not where git looks for it. Install GPG, or sign with an \
              SSH key.",
         );
     }

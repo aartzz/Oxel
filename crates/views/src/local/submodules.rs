@@ -63,9 +63,11 @@ fn asks_elsewhere(sub: &Submodule, newest: bool) -> bool {
 }
 
 fn losses(seen: Option<&OnlyHere>) -> String {
-    let mut text = "Its folder moves to the Trash, and its entry in .gitmodules goes. Both are staged, so the \
+    let mut text = ui::mac!(
+        "Its folder moves to the Trash, and its entry in .gitmodules goes. Both are staged, so the \
                     next commit removes it for everyone."
-        .to_owned();
+    )
+    .to_owned();
     let Some(seen) = seen else { return text };
     if !seen.files.is_empty() || !seen.ignored.is_empty() {
         let files = OnlyHere { files: seen.files.clone(), ignored: seen.ignored.clone(), ..Default::default() };

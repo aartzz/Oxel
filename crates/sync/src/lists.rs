@@ -22,6 +22,23 @@ pub struct Search {
     pub active: String,
 }
 
+/// What counts as active: an issue whose status in a project is planned or started.
+pub const ACTIVE: &str = "(category:planned OR category:started)";
+
+impl Search {
+    /// The search that a repository's list opens with, for issues that are `open` or `closed`.
+    pub fn usual(repo: &str, pulls: bool, state: &str) -> Self {
+        let kind = if pulls { "is:pr" } else { "is:issue" };
+        let about = |rest: &str| format!("repo:{repo} {kind} {rest}");
+        Self {
+            text: about(&format!("state:{state} sort:created-desc")),
+            open: about("state:open"),
+            closed: about("state:closed"),
+            active: if pulls { String::new() } else { about(ACTIVE) },
+        }
+    }
+}
+
 /// 25 rows. `after` is the last page's end cursor, `None` for the first page.
 /// The answer is a `github::lists::ListAnswer`.
 pub fn page(repo: &str, pulls: bool, search: &Search, after: Option<&str>) -> Want {

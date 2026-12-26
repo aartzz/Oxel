@@ -1,5 +1,8 @@
 //! Saved responses, separate from the database and attachment totals in Diagnostics.
-use super::rows::{group, page};
+use super::{
+    kept::Kept,
+    rows::{group, page},
+};
 use crate::{
     bits::{hstack, vstack},
     code::format_bytes,
@@ -14,13 +17,36 @@ pub struct Storage {
     confirm: Option<usize>,
     message: String,
     busy: bool,
+    kept: Option<Entity<Kept>>,
+    /// Whether Time Machine leaves the cache out. `None` without one, or until it answered.
+    left_out: Option<bool>,
 }
 
 impl Storage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut this = Self::default();
         this.load(None, cx);
+        this.ask_backups(None, cx);
         this
+    }
+
+    /// Changes whether Time Machine leaves the cache out, if `change` says so, and reads what it does now.
+    fn ask_backups(&mut self, change: Option<bool>, cx: &mut Context<Self>) {
+        let engine = hub(cx).read(cx).engine.clone();
+        let work = cx.background_spawn(async move {
+            if let Some(out) = change {
+                engine.leave_out_of_backups(out);
+            }
+            engine.is_left_out_of_backups()
+        });
+        cx.spawn(async move |this, cx| {
+            let left_out = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.left_out = left_out;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn load(&mut self, clear: Option<usize>, cx: &mut Context<Self>) {
@@ -38,7 +64,11 @@ impl Storage {
                 Some(u) => match store.clear_cached_pages(u.account, &u.category) {
                     Ok(0) => "Nothing cleared. Check for pending changes.".into(),
                     Ok(1) => "Cleared one saved response.".into(),
-                    Ok(n) => format!("Cleared {n} saved responses."),
+                    Ok(n) => {
+                        // Somebody who clears wants the space, also on battery.
+                        let _ = store.shrink();
+                        format!("Cleared {n} saved responses.")
+                    }
                     Err(_) => "Could not clear these responses.".into(),
                 },
             };
@@ -62,13 +92,14 @@ impl Storage {
 }
 
 impl Render for Storage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let kept = self.kept.get_or_insert_with(|| cx.new(|cx| Kept::new(window, cx))).clone();
         let p = cx.palette();
-        let note = format!(
+        let note = ui::words::here(format!(
             "Oxel keeps responses for {} days after their last use or refresh. \
              Clearing removes offline copies and search matches. Drafts and inbox sync stay on this Mac.",
             sync::KEEP_PAGES
-        );
+        ));
         let summary = if self.message.is_empty() && !self.usage.is_empty() {
             let total = self.usage.iter().map(|row| row.bytes).sum();
             format!("{} of saved responses", format_bytes(total))
@@ -140,7 +171,20 @@ impl Render for Storage {
         if self.usage.is_empty() && !self.busy && self.message.is_empty() {
             saved = saved.child("No pages saved yet.")
         }
-        page("storage-settings", [saved], cx)
+        let backups = self.left_out.map(|out| {
+            let toggle = ui::Switch::new("left-out")
+                .accessibility_label("Leave the cache out of Time Machine")
+                .checked(out)
+                .on_click(cx.listener(|this, out: &bool, _, cx| this.ask_backups(Some(*out), cx)));
+            group("Backups", cx).child(super::rows::row(
+                "Leave the cache out of Time Machine",
+                "Everything but drafts and changes that wait can be loaded again.",
+                false,
+                toggle,
+                cx,
+            ))
+        });
+        page("storage-settings", [Some(div().child(kept)), Some(saved), backups].into_iter().flatten(), cx)
     }
 }
 

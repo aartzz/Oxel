@@ -98,12 +98,12 @@ impl From<&ApiError> for PageError {
 
 pub(crate) struct Job {
     pub account: u64,
-    want: Want,
-    priority: Priority,
+    pub want: Want,
+    pub priority: Priority,
     /// The change in the outbox that this is the answer to.
-    sent: Option<i64>,
+    pub sent: Option<i64>,
     /// Asked right after a change, so it can't be outdated by that change.
-    after_change: bool,
+    pub after_change: bool,
 }
 
 impl Engine {
@@ -260,7 +260,7 @@ impl Inner {
         self.save_answer(job.account, key, body, about, job.sent).map_err(local)
     }
 
-    fn fetch_page(&self, client: &Client, job: &Job) -> Result<(), ApiError> {
+    pub(crate) fn fetch_page(&self, client: &Client, job: &Job) -> Result<(), ApiError> {
         let budgets = client.budgets();
         let key = job.want.key();
         match &job.want {

@@ -130,6 +130,19 @@ pub fn repo_actions(account: u64, repo: &str, cx: &App) -> Vec<PageAction> {
     all.push(PageAction::new("fork", name, Octicon::RepoForked, move |window, cx| {
         fork::fork_or_open(account, &to_fork, window, cx);
     }));
+    let to_keep = repo.to_string();
+    let pins = hub(cx).read(cx).store.pins().unwrap_or_default();
+    let kept = pins.iter().any(|pin| pin.account == account && pin.repo.eq_ignore_ascii_case(repo));
+    let name = if kept { "Kept offline…" } else { "Keep offline" };
+    all.push(PageAction::new("keep-offline", name, Octicon::CloudOffline, move |_, cx| {
+        if !kept {
+            for keep in crate::settings_page::USUAL {
+                let _ = hub(cx).read(cx).engine.keep(account, &to_keep, keep, true);
+            }
+        }
+        let storage = crate::Route::Settings(crate::route::AppSettings::Storage);
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, storage, false, cx));
+    }));
     all
 }
 

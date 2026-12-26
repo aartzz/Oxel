@@ -326,6 +326,17 @@ Read [gpui-notes.md](gpui-notes.md) before writing UI. It lists the traps with f
 | `.git/oxel/undo.json` in a clone | What can be undone there |
 | `.git/oxel/bisect.json` in a clone | The stash that a bisect brings back |
 
+## Kept offline
+
+`pinned` holds what the user wants to keep of a repository (`sync::pins::Keep`), and when that was complete last. `Inner::keep_pins` runs on a thread
+of its own and looks every five minutes for something older than an hour. It asks for the same answers that the pages ask for, so a kept page opens
+like any other. It stops at half of the hourly budget, below 30% battery, on a hotspot and in Low Data Mode (`sync/src/power.rs`), and goes on where it
+was: a thread whose saved timeline is newer than the thread's last change isn't fetched again. `forget_old_pages` leaves pages of kept repositories alone.
+
+The cache isn't encrypted by Oxel. FileVault, BitLocker or LUKS do that for the whole disk, and a key next to the file would add nothing. Settings →
+Storage can leave the folder out of Time Machine. The file shrinks (`Store::shrink`) at launch when more than half of it is empty and the
+computer is on its charger, and after clearing.
+
 ## When Oxel crashes
 
 `crates/report` depends on nothing of Oxel, so that every other crate can use it. `crash::install` sets a panic hook that writes a report to

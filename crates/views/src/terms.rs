@@ -7,7 +7,7 @@
 use std::{collections::HashMap, ops::Range};
 
 /// What github.com's "Active" asks for. GitHub has no word for it.
-pub const ACTIVE: &str = "(category:planned OR category:started)";
+pub use sync::lists::ACTIVE;
 
 /// Where each opening bracket is, and the end of its closing one. Those without a partner are left out.
 fn brackets(text: &str) -> HashMap<usize, usize> {

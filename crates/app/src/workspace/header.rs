@@ -81,10 +81,17 @@ impl Workspace {
                 Health::Starting | Health::Fine => return None,
                 Health::Offline => {
                     let since = status.offline_since.map(|at| at as i64).unwrap_or_else(ui::time::now);
-                    let text = match ui::time::now() - since {
+                    // From when the page is that is on screen, if it's from before the connection broke.
+                    let place = &self.tabs[self.active].place;
+                    let main = place.route.main_answer();
+                    let at = main.and_then(|want| hub.store.page_time(place.account, &want.key()).ok()?);
+                    let mut text = match ui::time::now() - since {
                         ..60 => "Offline. Showing what's saved".into(),
                         _ => format!("Offline since {}", clock(since)),
                     };
+                    if let Some(at) = at.filter(|at| *at > 0) {
+                        text += &format!(" · this page is from {}", clock(at as i64));
+                    }
                     return Some((Octicon::CloudOffline, p.fg_muted, text));
                 }
                 Health::RateLimited { until } => {

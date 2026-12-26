@@ -13,6 +13,7 @@ pub mod agents;
 pub mod attachments;
 pub mod automation;
 pub mod automations;
+mod backup;
 pub mod branches;
 pub mod bulk;
 pub mod cards;
@@ -55,7 +56,9 @@ mod pages;
 mod patch;
 pub mod patches;
 pub mod permits;
+pub mod pins;
 mod places;
+pub mod power;
 pub mod profile;
 pub mod projects;
 pub mod properties;
@@ -253,6 +256,7 @@ struct State {
     /// Folders of files that an open text field may still need.
     held: Vec<String>,
     live: live::Watches,
+    pins: pins::Pins,
     /// Versions of containers that are being deleted, by account.
     tidying: HashMap<u64, package_tidy::Tidying>,
     stop: bool,
@@ -321,8 +325,14 @@ impl Engine {
             engine.spawn(move |inner| inner.send_outbox(left_over));
         }
         engine.spawn(|inner| inner.follow_merges());
+        if !engine.inner.config.hold_changes {
+            engine.spawn(|inner| inner.keep_pins());
+        }
         engine.spawn(move |inner| {
             let _ = inner.store.forget_old_pages(KEEP_PAGES);
+            if power::plugged_in() {
+                let _ = inner.store.shrink();
+            }
             inner.sweep_attachments();
             inner.find_lost_accounts(&known);
         });

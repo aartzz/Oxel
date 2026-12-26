@@ -1012,6 +1012,21 @@ fn list_url(query: &str, page: &str, kind: &str) -> String {
 const GIST: &str = "https://gist.github.com";
 
 impl Route {
+    /// The answer that a page is mostly made of, to say from when it is. `None` where no single one says it.
+    pub fn main_answer(&self) -> Option<sync::Want> {
+        use sync::{code, discussions, releases, wants, wiki};
+        Some(match self {
+            Self::Issue { repo, number } | Self::Pull { repo, number, .. } => wants::timeline(repo, *number),
+            Self::Discussion { repo, number } => discussions::discussion(repo, *number),
+            Self::Repo(repo) => code::repository(repo),
+            Self::Commit { repo, sha } => code::commit(repo, sha),
+            Self::Releases(repo) => code::releases(repo),
+            Self::Release { repo, tag } => releases::release(repo, tag),
+            Self::Wiki { repo, .. } => wiki::index(repo),
+            _ => return None,
+        })
+    }
+
     /// This page, at a comment in it.
     pub fn at(self, mark: Mark) -> Self {
         let on = match self {

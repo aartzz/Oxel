@@ -351,8 +351,10 @@ pub(super) fn cancel(busy: bool) -> Button {
 
 /// Said where a secret is typed in.
 fn promise(cx: &App) -> Div {
-    let words = "Encrypted on this Mac and sent at once, so this needs a connection. Oxel keeps nothing of it, and \
-                 nobody can read it afterwards.";
+    let words = ui::mac!(
+        "Encrypted on this Mac and sent at once, so this needs a connection. Oxel keeps nothing of it, and \
+                 nobody can read it afterwards."
+    );
     small_note(words, cx)
 }
 
