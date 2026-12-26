@@ -70,6 +70,7 @@ impl InboxView {
 
     /// The "…" at the end of a row.
     pub(super) fn more_menu(&self, t: &Thread, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mute_label = Self::mute_label(std::slice::from_ref(t));
         let (t, view) = (t.clone(), cx.weak_entity());
         // The menu opens on click, so the row must not open too.
         div().id("more").on_click(|_, _, cx| cx.stop_propagation()).child(
@@ -85,11 +86,9 @@ impl InboxView {
                         let route = Route::InboxRule { index: None, from: from.clone() };
                         hub(cx).clone().update(cx, |hub, cx| hub.open_as(How::Here, 0, route, cx));
                     }))
-                    .item(PopupMenuItem::new(if t.muted { "Unmute" } else { "Mute" }).on_click(
-                        move |_, _, cx| {
-                            let _ = mute.update(cx, |this, cx| this.toggle_mute(std::slice::from_ref(&quiet), cx));
-                        },
-                    ))
+                    .item(PopupMenuItem::new(mute_label).on_click(move |_, _, cx| {
+                        let _ = mute.update(cx, |this, cx| this.toggle_mute(std::slice::from_ref(&quiet), cx));
+                    }))
                 },
             ),
         )

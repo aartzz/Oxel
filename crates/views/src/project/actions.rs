@@ -9,16 +9,14 @@ use sync::{
     Action,
     projects::{NewValue, ProjectChange, ViewChange},
 };
-use ui::{
-    ActiveLook, ButtonVariant, Input, InputEvent, InputState, Octicon, PopupMenu, Small, WindowExt, color, menu_item,
-};
+use ui::{ActiveLook, ButtonVariant, Input, InputEvent, InputState, Octicon, Small, WindowExt, color};
 
 use super::{
     Layout, ProjectPage,
     draft::{DraftInit, DraftPanel, DraftPanelEvent},
     edit::{chosen_change, chosen_ids, field_choices, parse_typed, typed_text},
     model::{self, Cell, ItemKind},
-    ops::{AddTarget, field_new_value, is_pending, move_to_end, parse_add_input, single_project_repo},
+    ops::{AddTarget, field_new_value, is_pending, parse_add_input, single_project_repo},
 };
 use crate::{
     bits::vstack,
@@ -614,113 +612,6 @@ impl ProjectPage {
             .collect()
     }
 
-    pub(super) fn build_item_menu(&self, item_id: String, mut menu: PopupMenu, view: WeakEntity<Self>) -> PopupMenu {
-        if is_pending(&item_id) {
-            return menu;
-        }
-        let Some(item) = self.item_by_id(&item_id) else { return menu };
-        let redacted = item.kind == "REDACTED";
-        let is_draft = matches!(model::title_cell(item), Cell::Title { kind: ItemKind::Draft, .. });
-        let route = self.layout.item_route(&item_id);
-        let can_update = self.can_update();
-        let free_order = !self.is_sorted();
-
-        if route.is_some() || is_draft {
-            let v = view.clone();
-            let id = item_id.clone();
-            menu = menu.item(menu_item("Open", Octicon::LinkExternal).on_click(move |_, window, cx| {
-                let _ = v.update(cx, |this, cx| this.open_item_by_id(&id, false, window, cx));
-            }));
-        }
-        if let Some(r) = route.clone() {
-            let v = view.clone();
-            let id = item_id.clone();
-            menu = menu.item(menu_item("Open in new tab", Octicon::TabExternal).on_click(move |_, window, cx| {
-                let _ = v.update(cx, |this, cx| this.open_item_by_id(&id, true, window, cx));
-            }));
-            let url = r.url();
-            menu = menu.item(menu_item("Copy link", Octicon::Copy).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-            }));
-        }
-
-        if can_update {
-            let fields = if redacted { Vec::new() } else { self.editable_picker_fields() };
-            if !fields.is_empty() {
-                menu = menu.separator();
-                for f in fields {
-                    let v = view.clone();
-                    let id = item_id.clone();
-                    let label = format!("Set {}…", f.name);
-                    let icon = if f.data_type == "ITERATION" { Octicon::Iterations } else { Octicon::SingleSelect };
-                    menu = menu.item(menu_item(label, icon).on_click(move |_, window, cx| {
-                        let field = f.clone();
-                        let id = id.clone();
-                        let _ = v.update(cx, |this, cx| this.open_field_picker(id, field, None, window, cx));
-                    }));
-                }
-            }
-
-            let order: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
-            let can_top = move_to_end(&item_id, &order, true).is_some();
-            let can_bottom = move_to_end(&item_id, &order, false).is_some();
-            if free_order && (can_top || can_bottom) {
-                menu = menu.separator();
-                let v = view.clone();
-                let id = item_id.clone();
-                menu = menu.item(menu_item("Move to top", Octicon::MoveToTop).disabled(!can_top).on_click(
-                    move |_, _, cx| {
-                        let _ = v.update(cx, |this, cx| {
-                            let order: Vec<String> = this.items.iter().map(|i| i.id.clone()).collect();
-                            if let Some(change) = move_to_end(&id, &order, true) {
-                                this.act(change, cx);
-                            }
-                        });
-                    },
-                ));
-                let v = view.clone();
-                let id = item_id.clone();
-                menu = menu.item(menu_item("Move to bottom", Octicon::MoveToBottom).disabled(!can_bottom).on_click(
-                    move |_, _, cx| {
-                        let _ = v.update(cx, |this, cx| {
-                            let order: Vec<String> = this.items.iter().map(|i| i.id.clone()).collect();
-                            if let Some(change) = move_to_end(&id, &order, false) {
-                                this.act(change, cx);
-                            }
-                        });
-                    },
-                ));
-            }
-
-            menu = menu.separator();
-            if is_draft {
-                let v = view.clone();
-                let id = item_id.clone();
-                menu =
-                    menu.item(menu_item("Convert to issue…", Octicon::IssueOpened).on_click(move |_, window, cx| {
-                        let _ = v.update(cx, |this, cx| this.open_convert_for_item(&id, window, cx));
-                    }));
-            }
-            {
-                let v = view.clone();
-                let id = item_id.clone();
-                menu = menu.item(menu_item("Archive", Octicon::Archive).on_click(move |_, _, cx| {
-                    let _ = v.update(cx, |this, cx| this.act(ProjectChange::Archive { item: id.clone() }, cx));
-                }));
-            }
-            {
-                let v = view.clone();
-                let id = item_id.clone();
-                menu = menu.item(menu_item("Delete from project", Octicon::Trash).danger().on_click(
-                    move |_, window, cx| {
-                        let _ = v.update(cx, |this, cx| this.confirm_delete_item(id.clone(), window, cx));
-                    },
-                ));
-            }
-        }
-        menu
-    }
-
     pub(super) fn open_convert_for_item(&mut self, item_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_update() || is_pending(item_id) {
             return;
@@ -756,51 +647,6 @@ impl ProjectPage {
         let dummy = Field { id: "CONVERT".into(), name: "Convert".into(), ..Default::default() };
         self.cell_edit = Some(CellEdit::Picker { item_id: item_id.into(), field: dummy, picker, cell_width: None });
         cx.notify();
-    }
-
-    pub(super) fn confirm_delete_item(&mut self, item_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.item_title(&item_id);
-        let draft = self.items.iter().any(|item| item.id == item_id && item.kind == "DRAFT_ISSUE");
-        let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let view = view.clone();
-            let item_id = item_id.clone();
-            dialog
-                .title(format!("Delete \"{title}\" from project?"))
-                .description(if draft {
-                    "The draft is only in this project, so it's gone for good."
-                } else {
-                    "This removes it from the project. The issue or pull request itself stays."
-                })
-                .show_cancel(true)
-                .ok_text("Delete")
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.act(ProjectChange::Delete { item: item_id.clone() }, cx);
-                    });
-                    true
-                })
-        });
-    }
-
-    // Project close / reopen
-
-    pub(super) fn confirm_close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.project.as_ref().map(|p| p.title.clone()).unwrap_or_default();
-        let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let view = view.clone();
-            dialog
-                .title(format!("Close \"{title}\"?"))
-                .description("Closed projects can be reopened at any time.")
-                .show_cancel(true)
-                .ok_text("Close project")
-                .on_ok(move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| this.act(ProjectChange::Close { closed: true }, cx));
-                    true
-                })
-        });
     }
 
     // Refused outbox changes for this project

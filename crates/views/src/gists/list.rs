@@ -374,6 +374,13 @@ impl Focusable for GistsPage {
 }
 
 impl Page for GistsPage {
+    fn actions(&self, cx: &mut Context<Self>) -> Vec<crate::PageAction> {
+        self.offers(cx)
+            .map(|id| crate::page::action(id, "New gist", Octicon::Plus, cx, |this, w, cx| this.create(false, w, cx)))
+            .into_iter()
+            .collect()
+    }
+
     fn title(&self, _: &App) -> SharedString {
         self.route().map(|r| r.title()).unwrap_or_default().into()
     }
@@ -463,22 +470,72 @@ impl Render for GistsPage {
                                 .child(div().flex_1())
                                 // Only the user sees what they starred.
                                 .when(self.login.is_empty(), |d| d.child(self.tabs(cx)))
-                                .child(
-                                    Button::new("new-gist").primary().icon(Octicon::Plus).label("New gist").on_click({
-                                        let account = self.account;
-                                        move |e, _, cx| {
-                                            let background = e.modifiers().platform;
-                                            hub(cx).clone().update(cx, |hub, cx| {
-                                                hub.open(account, Route::NewGist, background, cx);
-                                            });
-                                        }
-                                    }),
-                                ),
+                                .children(self.offers(cx).map(|id| {
+                                    Button::new(id).primary().icon(Octicon::Plus).label("New gist").on_click(
+                                        cx.listener(|this, e: &ClickEvent, w, cx| {
+                                            this.create(e.modifiers().platform, w, cx)
+                                        }),
+                                    )
+                                })),
                         )
                         .children(refused::banners(&self.refused, cx))
                         .child(self.bar(cx)),
                 ),
             )
             .child(body)
+    }
+}
+
+impl GistsPage {
+    fn offers(&self, cx: &App) -> Option<&'static str> {
+        hub(cx).read(cx).account(self.account).map(|_| "new-gist")
+    }
+    fn create(&self, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use ui::WindowExt;
+        if self.offers(cx).is_none() {
+            window.push_notification(ui::Notification::warning("This account is no longer available."), cx);
+            return;
+        }
+        let account = self.account;
+        cx.defer(move |cx| hub(cx).clone().update(cx, |h, cx| h.open(account, Route::NewGist, background, cx)));
+    }
+}
+
+#[cfg(test)]
+mod offer_checks {
+    use super::*;
+    use crate::{
+        Page,
+        code::testing::{self, Opened},
+    };
+    use core::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn new_gist_needs_an_account(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        testing::install(dir.path(), cx);
+        let store = cx.update(|cx| crate::hub(cx).read(cx).store.clone());
+
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let page = Opened::new(cx, |w, cx| GistsPage::new(1, String::new(), Default::default(), w, cx));
+        let command = page.update(cx, |p, _, cx| {
+            let count = opened.clone();
+            cx.subscribe(&crate::hub(cx).clone(), move |_, _, event: &crate::Open, _| {
+                if matches!(event.place.route, Route::NewGist) {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+            p.actions(cx).pop().unwrap()
+        });
+        page.run(cx, &command);
+        assert_eq!(opened.get(), 1);
+        page.update(cx, |p, _, cx| {
+            crate::hub(cx).clone().update(cx, |h, _| h.accounts.clear());
+            assert!(p.actions(cx).is_empty());
+        });
+        page.run(cx, &command);
+        assert_eq!(opened.get(), 1);
+        assert_eq!(store.outbox(Some(1)).unwrap().len(), 0);
     }
 }

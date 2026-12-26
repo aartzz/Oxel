@@ -37,13 +37,29 @@ pub fn ask(
     window: &mut Window,
     cx: &mut App,
 ) {
+    ask_checked(title, text, ways, place, window, cx, |_, _| true);
+}
+
+fn ask_checked(
+    title: String,
+    text: String,
+    ways: Vec<(&'static str, ReleaseChange)>,
+    place: (u64, String),
+    window: &mut Window,
+    cx: &mut App,
+    check: impl Fn(&mut Window, &mut App) -> bool + 'static,
+) {
+    let check = std::rc::Rc::new(check);
     window.open_dialog(cx, move |dialog, _, cx| {
         let (account, repo) = place.clone();
         let buttons = ways.iter().enumerate().map(|(i, (label, change))| {
+            let check = check.clone();
             let (repo, change) = (repo.clone(), change.clone());
             Button::new(("way", i)).danger().label(*label).on_click(move |_, window, cx| {
                 window.close_dialog(cx);
-                act(account, &repo, change.clone(), cx);
+                if check(window, cx) {
+                    act(account, &repo, change.clone(), cx);
+                }
             })
         });
         let buttons = hstack(8.)

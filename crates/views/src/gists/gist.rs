@@ -47,6 +47,12 @@ enum Tab {
     Forks,
 }
 
+const TABS: [(&str, &str, Octicon, Tab); 3] = [
+    ("tab-files", "Code", Octicon::Code, Tab::Files),
+    ("tab-revisions", "Revisions", Octicon::GitCommit, Tab::Revisions),
+    ("tab-forks", "Forks", Octicon::RepoForked, Tab::Forks),
+];
+
 struct Shown {
     name: String,
     file: GistFile,
@@ -360,43 +366,24 @@ impl GistPage {
     }
 
     fn is_mine(&self, cx: &App) -> bool {
-        hub(cx).read(cx).account(self.account).is_some_and(|a| a.login.eq_ignore_ascii_case(&self.owner))
+        let owner = self.gist.as_ref().and_then(|g| g.owner.as_ref()).map_or(self.owner.as_str(), |u| &u.login);
+        hub(cx).read(cx).account(self.account).is_some_and(|a| a.login.eq_ignore_ascii_case(owner))
+    }
+
+    fn comment_body(&self, cx: &App) -> Option<String> {
+        let body = self.composer.read(cx).value(cx).trim().to_string();
+        (!body.is_empty()).then_some(body)
     }
 
     fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let body = self.composer.read(cx).value(cx).trim().to_string();
-        if body.is_empty() || self.act(GistChange::Comment { id: self.id.clone(), body }, cx).is_none() {
+        let Some(body) = self.comment_body(cx) else { return };
+        if self.act(GistChange::Comment { id: self.id.clone(), body }, cx).is_none() {
             return;
         }
         self.composer.update(cx, |editor, cx| editor.set_value("", window, cx));
         self.keep_draft(cx);
         self.focus.clone().focus(window, cx);
         cx.notify();
-    }
-
-    fn star(&mut self, cx: &mut Context<Self>) {
-        let Some(on) = self.stars.as_ref().map(|s| !s.viewer_has_starred) else { return };
-        let _ = self.act(GistChange::Star { owner: self.owner.clone(), id: self.id.clone(), on }, cx);
-    }
-
-    fn ask_to_delete(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let view = view.clone();
-            dialog
-                .title("Delete this gist?")
-                .description("Its files, revisions and comments are gone for good. Forks of it stay.")
-                .show_cancel(true)
-                .ok_text("Delete gist")
-                .on_ok(move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        if this.act(GistChange::Delete { id: this.id.clone() }, cx).is_some() {
-                            this.open(Route::Gists { login: String::new(), tab: Default::default() }, cx);
-                        }
-                    });
-                    true
-                })
-        });
     }
 
     fn ask_to_delete_comment(&self, comment: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -474,70 +461,42 @@ impl GistPage {
         let gist = self.gist.as_ref();
         let name = gist.map_or(&*self.id, Gist::name).to_string();
         let owner = gist.and_then(|g| g.owner.clone()).unwrap_or_default();
-        let mine = self.is_mine(cx);
-        let stars = self.stars.clone();
-        let starred = stars.as_ref().is_some_and(|s| s.viewer_has_starred);
-        let star = Button::new("star-gist")
-            .small()
-            .icon(if starred { Octicon::StarFill } else { Octicon::Star })
-            .label(match &stars {
-                Some(s) => format!("{} {}", if starred { "Starred" } else { "Star" }, s.stargazer_count),
-                None => "Star".into(),
+        let offers = self.offers(cx);
+        let buttons = offers
+            .iter()
+            .filter(|o| matches!(o.what, What::Edit | What::Star(_) | What::Fork))
+            .cloned()
+            .map(|offer| {
+                let label = match (&offer.what, &self.stars) {
+                    // The button says how it is, the palette what it does.
+                    (What::Star(on), Some(stars)) => {
+                        format!("{} {}", if *on { "Star" } else { "Starred" }, stars.stargazer_count)
+                    }
+                    _ => offer.name.to_string(),
+                };
+                Button::new(offer.id)
+                    .small()
+                    .icon(offer.icon)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, window, cx| this.take(&offer, window, cx)))
             })
-            .disabled(stars.is_none())
-            .on_click(cx.listener(|this, _, _, cx| this.star(cx)));
-        let fork = Button::new("fork-gist")
-            .small()
-            .icon(Octicon::RepoForked)
-            .label("Fork")
-            .loading(self.forking.is_some())
-            .disabled(self.forking.is_some())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.fork_refused = None;
-                this.forking = this.act(GistChange::Fork { id: this.id.clone() }, cx);
-                cx.notify();
-            }));
-        let edit = Button::new("edit-gist").small().icon(Octicon::Pencil).label("Edit").on_click(cx.listener(
-            |this, _, _, cx| this.open(Route::EditGist { owner: this.owner.clone(), id: this.id.clone() }, cx),
-        ));
-        let url = self.route().map(|r| r.url()).unwrap_or_default();
-        let (link, web) = (url.clone(), url);
-        let embed = format!("<script src=\"https://gist.github.com/{}/{}.js\"></script>", self.owner, self.id);
-        let git = format!("https://gist.github.com/{}.git", self.id);
+            .collect::<Vec<_>>();
         let view = cx.weak_entity();
         let more = Button::new("more-gist")
             .small()
             .icon(Octicon::KebabHorizontal)
             .accessibility_label("More for this gist")
-            .dropdown_menu(move |menu, _, _| {
-                let copy = |label: &'static str, icon, text: &str| {
-                    let text = text.to_string();
-                    menu_item(label, icon).on_click(move |_, _, cx: &mut App| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    })
-                };
-                let (clone, web, view) = (git.clone(), web.clone(), view.clone());
-                let menu = menu
-                    .item(copy("Copy link", Octicon::Link, &link))
-                    .item(copy("Copy embed code", Octicon::Code, &embed))
-                    .item(copy("Copy clone address", Octicon::Copy, &git))
-                    .item(menu_item("Clone…", Octicon::Download).on_click(move |_, _, cx| {
-                        let url = clone.clone();
-                        hub(cx).clone().update(cx, |hub, cx| {
-                            hub.clone_prefill = Some(url);
-                            hub.open(0, Route::Clones, false, cx);
-                        });
-                    }))
-                    .item(
-                        menu_item("Open in browser", Octicon::LinkExternal)
-                            .on_click(move |_, _, cx| crate::leave(&web, crate::Gap::SamePage, cx)),
-                    );
-                if !mine {
-                    return menu;
+            .dropdown_menu(move |mut menu, _, _| {
+                for offer in offers.iter().filter(|o| o.menu).cloned() {
+                    let view = view.clone();
+                    if offer.what == What::Delete {
+                        menu = menu.separator();
+                    }
+                    menu = menu.item(menu_item(offer.name, offer.icon).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.take(&offer, window, cx));
+                    }));
                 }
-                menu.separator().item(menu_item("Delete gist…", Octicon::Trash).on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.ask_to_delete(window, cx));
-                }))
+                menu
             });
         let about = gist.map(|g| g.description.trim().to_string()).filter(|text| !text.is_empty());
         let from = gist.and_then(|g| g.fork_of.as_deref()).map(|from| {
@@ -574,10 +533,10 @@ impl GistPage {
                             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
                             .children(gist.and_then(|g| secret_tag(g.public, p))),
                     )
-                    .child(star)
-                    // GitHub doesn't fork one's own.
-                    .when(!mine && gist.is_some(), |d| d.child(fork))
-                    .when(mine && self.sha.is_none(), |d| d.child(edit))
+                    .children(buttons)
+                    .when(self.forking.is_some(), |d| {
+                        d.child(Button::new("forking").small().label("Fork").loading(true).disabled(true))
+                    })
                     .child(more),
             )
             .children(about.map(|text| div().line_clamp(3).child(text)))
@@ -586,13 +545,12 @@ impl GistPage {
 
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
-        let revisions = self.gist.as_ref().map(|g| g.history.len());
-        let all = [
-            ("tab-files", "Code", Octicon::Code, Tab::Files, None),
-            ("tab-revisions", "Revisions", Octicon::GitCommit, Tab::Revisions, revisions),
-            ("tab-forks", "Forks", Octicon::RepoForked, Tab::Forks, self.forks.as_ref().map(Vec::len)),
-        ];
-        hstack(4.).children(all.map(|(id, label, icon, tab, count)| {
+        hstack(4.).children(TABS.map(|(id, label, icon, tab)| {
+            let count = match tab {
+                Tab::Files => None,
+                Tab::Revisions => self.gist.as_ref().map(|g| g.history.len()),
+                Tab::Forks => self.forks.as_ref().map(Vec::len),
+            };
             let on = self.tab == tab;
             let button = Button::new(id).small().icon(icon).label(label).when(!on, ButtonVariants::ghost).selected(on);
             hstack(2.)
@@ -801,7 +759,7 @@ impl GistPage {
     }
 
     fn composer_card(&self, cx: &mut Context<Self>) -> Div {
-        let empty = self.composer.read(cx).value(cx).trim().is_empty();
+        let empty = !self.offers(cx).iter().any(|o| matches!(o.what, What::Comment(_)));
         vstack(8.).pb(px(48.)).child(self.composer.clone()).child(
             hstack(8.).justify_end().child(
                 Button::new("send-comment")
@@ -879,12 +837,8 @@ impl GistPage {
                         .child(line_counts(changed.additions, changed.deletions, p)),
                 )
         });
-        let whole = self.revision.clone().map(|sha| {
-            let route = Route::Gist { owner: self.owner.clone(), id: self.id.clone(), sha: Some(sha) };
-            Button::new("open-revision")
-                .small()
-                .label("Show the files of this revision")
-                .on_click(cx.listener(move |this, _, _, cx| this.open(route.clone(), cx)))
+        let whole = self.offers(cx).into_iter().find(|o| matches!(o.what, What::Revision(_))).map(|o| {
+            Button::new(o.id).small().label(o.name).on_click(cx.listener(move |this, _, w, cx| this.take(&o, w, cx)))
         });
         let patch: AnyElement = if self.compared.is_some() && self.compared == self.revision {
             self.patches.clone().into_any_element()
@@ -1005,6 +959,10 @@ impl Focusable for GistPage {
 }
 
 impl Page for GistPage {
+    fn actions(&self, cx: &mut Context<Self>) -> Vec<crate::PageAction> {
+        self.page_actions(cx)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match &self.gist {
             Some(gist) => gist.name().to_string().into(),
@@ -1117,3 +1075,7 @@ mod tests {
         assert_eq!(all[1].previous_filename.as_deref(), Some("b"));
     }
 }
+
+#[path = "offers.rs"]
+mod offers;
+use offers::What;
