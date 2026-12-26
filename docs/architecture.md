@@ -277,6 +277,8 @@ commits are under `refs/oxel/snapshots/`.
 Undoing a commit or an amend only moves the branch, so its changes are staged again. It is offered on the branch that it was
 made on. Undoing anything else moves the files too, after a snapshot.
 Ignored files are in no snapshot, and git replaces them without a word. So whatever changes the working copy asks `guard.rs` first.
+While a rebase, merge or pick waits, new ones can come, so `under_way.rs` asks again before Abort, Continue and Skip. A bisect's answer lets git choose the next commit without checking it out (`BISECT_HEAD`), looks at the files, and only then checks it out. If it can't, the answer is taken back.
+`git reset --keep` forgets what was staged, so `keep_staged` stages it again.
 
 Wikis have no API. `crates/git/src/wiki.rs` and `crates/sync/src/wiki/` keep a clone of the wiki without files and
 work on git's objects.

@@ -271,7 +271,7 @@ impl Repo {
     }
 
     /// The branch and its commit before the first patch. One started in a terminal left it in ORIG_HEAD.
-    fn am_started_at(&self) -> Option<(String, String)> {
+    pub(crate) fn am_started_at(&self) -> Option<(String, String)> {
         let (branch, now) = self.current_branch_oid()?;
         let noted = fs::read_to_string(self.git_dir().join("rebase-apply").join(STARTED_AT)).ok();
         if let Some((on, oid)) = noted.as_deref().and_then(|text| text.trim().split_once('\n')) {
@@ -395,6 +395,20 @@ impl Repo {
         let same = self.git_read_raw(args.into_iter().chain(paths.clone()))?.status.success();
         if !same || !self.untracked_among(paths.clone())?.is_empty() {
             return Err(GitError::UndoBlocked("The files were changed again since. Nothing was taken back.".into()));
+        }
+        // Something else may be staged than what is on disk, and the snapshot has only the files.
+        let changed = |tree: &str| -> Result<HashSet<String>> {
+            let args =
+                ["--literal-pathspecs", "diff-index", "--cached", "--name-only", "-z", "--no-renames", tree, "--"];
+            let out = self.git_read(args.into_iter().chain(paths.clone()))?.stdout_string();
+            Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect())
+        };
+        let open: HashSet<String> = self.conflicts()?.into_iter().map(|c| c.path).collect();
+        let before = changed(index)?;
+        if let Some(file) = changed(after)?.iter().find(|file| before.contains(*file) && !open.contains(*file)) {
+            return Err(GitError::UndoBlocked(format!(
+                "Something else is staged for {file} since. Unstage it first. Nothing was taken back."
+            )));
         }
         let source = format!("--source={index}");
         let mut args = SAFELY.to_vec();

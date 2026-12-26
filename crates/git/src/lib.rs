@@ -39,6 +39,7 @@ mod status;
 mod submodules;
 mod tags;
 mod tidy;
+mod under_way;
 mod undo;
 mod wiki;
 mod worktrees;

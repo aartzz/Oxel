@@ -421,3 +421,29 @@ fn a_file_made_again_since_is_not_replaced() {
     repo.take_back_changes(&applied).expect("taken back");
     assert_eq!(git(repo.path(), &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn something_staged_since_is_not_thrown_away() {
+    let (_folder, repo, series) = world();
+    write(repo.path(), "a.txt", &TEN.replace("5\n", "fünf\n"));
+    commit(repo.path(), "Say it in German");
+    // With a conflict, and without one.
+    for resolved in [false, true] {
+        if resolved {
+            write(repo.path(), "a.txt", &TEN.replace("2\n", "two\n"));
+            commit(repo.path(), "Something that fits with three ways");
+        }
+        let applied = repo.apply_as_changes(&patch(&repo, &series)).expect("applied");
+        assert_eq!(applied.conflicts, !resolved);
+        let after = read(repo.path(), "a.txt");
+        write(repo.path(), "a.txt", "staged since\n");
+        git(repo.path(), &["add", "a.txt"]);
+        write(repo.path(), "a.txt", &after);
+        assert!(refused(repo.take_back_changes(&applied)).contains("staged for a.txt"));
+        assert_eq!(git(repo.path(), &["show", ":a.txt"]), "staged since");
+        // The conflict marked as resolved as it is, or what the patch made: nothing of the user's.
+        git(repo.path(), &["add", "a.txt"]);
+        repo.take_back_changes(&applied).expect("taken back");
+        assert_eq!(git(repo.path(), &["status", "--porcelain"]), "");
+    }
+}

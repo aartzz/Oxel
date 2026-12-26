@@ -101,8 +101,31 @@ impl Repo {
         self.replaced_by(&self.git_read(args)?.stdout_string())
     }
 
+    /// Files that git doesn't track by now, and that putting the index and the files to `to` would replace.
+    pub(crate) fn replaced_from_index(&self, to: &str) -> Result<Vec<String>> {
+        let args = ["diff-index", "--cached", "-R", "--raw", "-z", "--no-renames", "--diff-filter=AT", to, "--"];
+        self.replaced_by(&self.git_read(args)?.stdout_string())
+    }
+
+    /// Those that git ignores. The others are in every snapshot.
+    pub(crate) fn ignored_among(&self, files: Vec<String>) -> Result<Vec<String>> {
+        if files.is_empty() {
+            return Ok(files);
+        }
+        let others = self.git_read(["ls-files", "-z", "--others", "--exclude-standard"])?.stdout_string();
+        let others: HashSet<&str> = others.split('\0').collect();
+        Ok(files.into_iter().filter(|file| !others.contains(&file[..])).collect())
+    }
+
+    /// The same for bringing the changes of a stash back.
+    pub(crate) fn replaced_by_stash(&self, stash: &str) -> Result<Vec<String>> {
+        let args = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=AMT"];
+        let before = format!("{stash}^1");
+        self.replaced_by(&self.git_read(args.into_iter().chain([&before[..], stash, "--"]))?.stdout_string())
+    }
+
     /// What the changes of git's `--raw -z` would replace.
-    fn replaced_by(&self, raw: &str) -> Result<Vec<String>> {
+    pub(crate) fn replaced_by(&self, raw: &str) -> Result<Vec<String>> {
         let mut fields = raw.split('\0');
         let (mut paths, mut found) = (Vec::new(), Vec::new());
         while let Some(about) = fields.next() {

@@ -149,3 +149,55 @@ fn nothing_moves_in_the_middle_of_a_merge() {
     let _ = Command::new("git").current_dir(&w.work).args(["merge", "side"]).output().unwrap();
     w.refuses("in progress");
 }
+
+#[test]
+fn what_was_staged_stays_staged() {
+    let w = World::new();
+    w.write("same", "mine\n");
+    w.write("new", "new\n");
+    git(&w.work, &["add", "same", "new"]);
+    w.write("later", "not staged\n");
+    git(&w.work, &["commit", "-q", "--allow-empty", "-m", "third"]);
+    w.write("gone", "gone\n");
+    git(&w.work, &["add", "gone"]);
+    git(&w.work, &["commit", "-qm", "fourth"]);
+    // As after a pull: the last commit is undone, and these have nothing to do with it.
+    w.write("same", "staged\n");
+    w.write("new", "staged too\n");
+    git(&w.work, &["add", "same", "new"]);
+    git(&w.work, &["rm", "-q", "gone"]);
+    git(&w.work, &["mv", "both", "moved"]);
+    let staged = || git(&w.work, &["status", "--porcelain", "--no-renames"]);
+    let before = staged();
+    let now = w.at("main");
+    git(&w.work, &["update-ref", "refs/heads/old", "main~1"]);
+    let old = w.at("old");
+    let other = git(&w.work, &["commit-tree", "main^{tree}", "-p", &old, "-m", "other"]);
+    w.repo.go_back("main", &now, &other).unwrap();
+    assert_eq!(staged(), before);
+    w.repo.undo_last().unwrap();
+    assert_eq!((w.at("main"), staged()), (now, before));
+}
+
+#[test]
+fn a_snapshot_does_not_replace_an_ignored_file() {
+    let w = World::new();
+    git(&w.work, &["switch", "-qc", "side", &w.first]);
+    // Going back takes a snapshot, which has `old`.
+    let third = git(&w.work, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "third"]);
+    w.repo.go_back("side", &w.first, &third).unwrap();
+    git(&w.work, &["switch", "-q", "main"]);
+    w.write("old", "mine\n");
+    let id = w.repo.snapshots().unwrap()[0].id.clone();
+    let said = w.repo.restore_snapshot(&id).unwrap_err().to_string();
+    assert!(said.contains("old would be overwritten"), "{said}");
+    assert_eq!((w.read("old"), w.repo.snapshots().unwrap().len()), ("mine\n".into(), 1));
+    fs::remove_file(w.work.join("old")).unwrap();
+    // One that isn't ignored is in the snapshot before.
+    fs::remove_file(w.work.join(".gitignore")).unwrap();
+    w.write("old", "mine\n");
+    w.repo.restore_snapshot(&id).unwrap();
+    assert_eq!((w.read("old"), w.read("both")), ("old\n".into(), "one\n".into()));
+    let newest = &w.repo.snapshots().unwrap()[0].oid;
+    assert_eq!(git(&w.work, &["show", &format!("{newest}:old")]), "mine");
+}

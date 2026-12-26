@@ -163,8 +163,9 @@ impl Repo {
                 if untouched && local_oid != fetch_oid {
                     let on_branch = self.head()?.branch.as_deref() == Some(branch.as_str());
                     if on_branch {
+                        self.check_move(&local_oid, &fetch_oid)?;
                         let before = Some((branch.clone(), local_oid));
-                        self.git_write(["reset", "--keep", &fetch_oid])?;
+                        self.keep_staged(|| self.git_write(["reset", "--keep", &fetch_oid]).map(|_| ()))?;
                         self.record_branch_move("checkout_pull", before);
                     } else {
                         self.git_write(["branch", "-f", &branch, &fetch_oid])?;
