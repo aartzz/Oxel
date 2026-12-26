@@ -5,7 +5,10 @@ use sync::actions::RunChange;
 use ui::{Button, Notification, Octicon, WindowExt};
 
 use super::{RunPage, watched};
-use crate::{PageAction, Route, hub, page::action};
+use crate::{
+    PageAction, Route, hub,
+    page::{Question, action},
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Offer {
@@ -106,16 +109,47 @@ impl RunPage {
         }
     }
 
+    /// Asks first where that matters, and looks whether it is still possible before and after.
+    fn take_listed(&mut self, offer: &Offer, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(question) = self.question(offer).filter(|_| self.offers(cx).contains(offer)) else {
+            return self.take_if_offered(offer, window, cx);
+        };
+        let (view, offer) = (cx.weak_entity(), offer.clone());
+        question.ask(offer.name, window, cx, move |window, cx| {
+            let _ = view.update(cx, |this, cx| this.take_if_offered(&offer, window, cx));
+        });
+    }
+
+    fn take_if_offered(&mut self, offer: &Offer, window: &mut Window, cx: &mut Context<Self>) {
+        if self.offers(cx).contains(offer) {
+            return self.take(offer.what.clone(), window, cx);
+        }
+        let text = format!("“{}” isn't possible anymore, because this run has changed.", offer.name);
+        window.push_notification(Notification::warning(text), cx);
+    }
+
+    fn question(&self, offer: &Offer) -> Option<Question> {
+        let run = self.run.as_ref()?;
+        let name = format!("“{}” #{}", run.display_title, run.run_number);
+        let (title, about, danger) = match &offer.what {
+            What::Change(RunChange::Approve { .. }) => (
+                format!("Approve and run {name}?"),
+                "This runs code of someone new to this project. Look at what they changed first.",
+                false,
+            ),
+            What::Change(RunChange::Cancel { force: true, .. }) => {
+                (format!("Force cancel {name}?"), "Jobs that insist on finishing are stopped too.", true)
+            }
+            _ => return None,
+        };
+        Some(Question { title, about: about.into(), danger })
+    }
+
     pub(super) fn page_actions(&self, cx: &mut Context<Self>) -> Vec<PageAction> {
         let all = self.offers(cx).into_iter();
         all.map(|offer| {
-            action(offer.id, offer.name, offer.icon, cx, move |this, window, cx| {
-                if this.offers(cx).contains(&offer) {
-                    return this.take(offer.what.clone(), window, cx);
-                }
-                let text = format!("“{}” isn't possible anymore, because this run has changed.", offer.name);
-                window.push_notification(Notification::warning(text), cx);
-            })
+            let name = if self.question(&offer).is_some() { format!("{}…", offer.name) } else { offer.name.into() };
+            action(offer.id, name, offer.icon, cx, move |this, window, cx| this.take_listed(&offer, window, cx))
         })
         .collect()
     }
@@ -187,5 +221,38 @@ mod tests {
             page.asked_at = page.state();
             assert!(!has(page, cx, "approve-run"));
         });
+    }
+
+    #[gpui_kit::test]
+    fn force_cancel_asks(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let github = testing::demo(dir.path(), cx);
+        let window = Opened::new(cx, |window, cx| RunPage::new(1, "acme/rocket".into(), 9002, None, None, window, cx));
+        testing::until(cx, "the run", |cx| window.update(cx, |page, _, _| page.run.is_some() && page.can_write()));
+        let force = window.update(cx, |page, _, cx| {
+            page.cancelling = true;
+            page.actions(cx).into_iter().find(|a| a.id == "force-cancel").unwrap()
+        });
+        assert_eq!(force.name, "Force cancel…");
+        let sent = || github.requests().into_iter().filter(|r| r.path.ends_with("/force-cancel")).count();
+        // Return right away, Esc, and OK after the run has changed.
+        for (keys, changes) in [("enter", false), ("escape", false), ("tab enter", true)] {
+            window.run(cx, &force);
+            assert!(window.asks(cx));
+            window.update(cx, |page, _, _| page.cancelling = !changes);
+            window.keys(cx, keys);
+            assert!(!window.asks(cx), "{keys}");
+            window.update(cx, |page, _, _| page.cancelling = true);
+            std::thread::sleep(Duration::from_millis(200));
+            cx.run_until_parked();
+            assert_eq!(sent(), 0, "{keys}");
+        }
+        window.run(cx, &force);
+        window.keys(cx, "tab enter");
+        testing::until(cx, "the request", |_| sent() > 0);
+        std::thread::sleep(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(sent(), 1);
     }
 }

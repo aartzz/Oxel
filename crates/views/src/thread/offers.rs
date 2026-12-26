@@ -7,7 +7,10 @@ use sync::{Action, Edit};
 use ui::{Button, Notification, Octicon, WindowExt};
 
 use super::{Row, Tab, ThreadPage, fate::Ask, links::Relation, model::Subject, side::PickerKind};
-use crate::{PageAction, hub, page::action};
+use crate::{
+    PageAction, hub,
+    page::{Question, action},
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Offer {
@@ -287,8 +290,18 @@ impl ThreadPage {
         }
     }
 
-    /// Does what the palette listed a while ago, unless that has changed since.
+    /// Does what the palette listed a while ago, unless that has changed since. Asks first where that matters.
     fn take_listed(&mut self, offer: &Offer, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(question) = self.question(offer).filter(|_| self.offers(cx).contains(offer)) else {
+            return self.take_if_offered(offer, window, cx);
+        };
+        let (view, offer) = (cx.weak_entity(), offer.clone());
+        question.ask(offer.name, window, cx, move |window, cx| {
+            let _ = view.update(cx, |this, cx| this.take_if_offered(&offer, window, cx));
+        });
+    }
+
+    fn take_if_offered(&mut self, offer: &Offer, window: &mut Window, cx: &mut Context<Self>) {
         if !self.offers(cx).contains(offer) {
             let text = format!("“{}” isn't possible anymore, because this page has changed.", offer.name);
             return window.push_notification(Notification::warning(text), cx);
@@ -299,6 +312,31 @@ impl ThreadPage {
         {
             self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
         }
+    }
+
+    fn question(&self, offer: &Offer) -> Option<Question> {
+        let What::Act(edit) = &offer.what else { return None };
+        let number = self.subject.number;
+        let base = self.model.pull.as_ref().map(|pull| pull.base.name.as_str()).unwrap_or_default();
+        let (title, about, danger) = match edit {
+            Edit::Queue { queued: true, .. } => (
+                format!("Add pull request #{number} to the merge queue?"),
+                format!("GitHub merges it into {base} when it's its turn."),
+                false,
+            ),
+            Edit::AutoMerge { method: Some(_), .. } => (
+                format!("Merge pull request #{number} when it's ready?"),
+                format!("GitHub merges it into {base} by itself once everything passes."),
+                false,
+            ),
+            Edit::DeleteBranch { name, .. } => (
+                format!("Delete the branch {name}?"),
+                format!("It disappears from {} for everyone.", self.subject.repo),
+                true,
+            ),
+            _ => return None,
+        };
+        Some(Question { title, about, danger })
     }
 
     pub(super) fn page_actions(&self, cx: &mut Context<Self>) -> Vec<PageAction> {
@@ -314,6 +352,7 @@ impl ThreadPage {
         let all = self.offers(cx).into_iter();
         all.map(|offer| {
             let (id, name, icon) = (offer.id, offer.name, offer.icon);
+            let name = if self.question(&offer).is_some() { format!("{name}…") } else { name.into() };
             action(id, name, icon, cx, move |this, window, cx| this.take_listed(&offer, window, cx)).keys(keys(id))
         })
         .collect()

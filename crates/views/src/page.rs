@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::*;
-use ui::Octicon;
+use ui::{ButtonVariant, Octicon, WindowExt};
 
 use crate::{Route, route::Mark};
 
@@ -101,6 +101,40 @@ pub(crate) fn action<V: 'static>(
     PageAction::new(id, name, icon, move |window, cx| {
         let _ = view.update(cx, |this, cx| run(this, window, cx));
     })
+}
+
+/// What the palette asks before something with consequences whose button asks nothing: there, loose
+/// spelling and one Return are enough.
+pub(crate) struct Question {
+    pub title: String,
+    pub about: String,
+    pub danger: bool,
+}
+
+impl Question {
+    /// The focus starts on Cancel, so the Return that chose the entry can't confirm it.
+    pub fn ask(
+        self,
+        ok: &'static str,
+        window: &mut Window,
+        cx: &mut App,
+        yes: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let yes = Rc::new(yes);
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let yes = yes.clone();
+            dialog
+                .title(self.title.clone())
+                .description(self.about.clone())
+                .show_cancel(true)
+                .ok_text(ok)
+                .ok_variant(if self.danger { ButtonVariant::Danger } else { ButtonVariant::Primary })
+                .on_ok(move |_, window, cx| {
+                    yes(window, cx);
+                    true
+                })
+        });
+    }
 }
 
 /// Any page, for a list of tabs.

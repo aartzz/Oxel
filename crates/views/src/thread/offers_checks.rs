@@ -21,7 +21,17 @@ fn sent(github: &FakeGitHub) -> Vec<(String, String, String)> {
 }
 
 fn open(number: u64, tab: Option<Tab>, needs: &'static str, cx: &mut TestAppContext) -> Opened<ThreadPage> {
-    let window = Opened::new(cx, move |window, cx| ThreadPage::new(1, REPO.into(), number, tab, window, cx));
+    open_in(REPO, number, tab, needs, cx)
+}
+
+fn open_in(
+    repo: &'static str,
+    number: u64,
+    tab: Option<Tab>,
+    needs: &'static str,
+    cx: &mut TestAppContext,
+) -> Opened<ThreadPage> {
+    let window = Opened::new(cx, move |window, cx| ThreadPage::new(1, repo.into(), number, tab, window, cx));
     testing::until(cx, needs, |cx| window.update(cx, |page, _, cx| ids(page, cx).contains(&needs)));
     window
 }
@@ -112,4 +122,39 @@ fn merging_from_another_tab_only_opens_the_form(cx: &mut TestAppContext) {
     std::thread::sleep(std::time::Duration::from_millis(300));
     cx.run_until_parked();
     assert_eq!(sent(&github), []);
+}
+
+#[gpui_kit::test]
+fn merging_when_ready_asks(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let github = testing::demo(dir.path(), cx);
+    let window = open_in("acme/website", 7, None, "ready", cx);
+    let ready = listed(&window, "ready", cx);
+    window.run(cx, &ready);
+    testing::until(cx, "auto-merge", |cx| window.update(cx, |page, _, cx| ids(page, cx).contains(&"auto-merge")));
+    testing::until(cx, "GitHub's answer", |_| !sent(&github).is_empty());
+    github.clear_requests();
+    let action = listed(&window, "auto-merge", cx);
+    assert_eq!(action.name, "Merge when ready…");
+    // Return right away, Esc, and OK after another way to merge was chosen.
+    for (keys, method) in [("enter", None), ("escape", None), ("tab enter", Some("REBASE"))] {
+        window.run(cx, &action);
+        assert!(window.asks(cx));
+        window.update(cx, |page, _, _| page.merge_method = method.map(str::to_string));
+        window.keys(cx, keys);
+        assert!(!window.asks(cx), "{keys}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(sent(&github), [], "{keys}");
+    }
+    window.update(cx, |page, _, _| page.merge_method = None);
+    window.run(cx, &action);
+    window.keys(cx, "tab enter");
+    testing::until(cx, "the request", |_| !sent(&github).is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let sent = sent(&github);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].2.contains("AutoMerge"), "{sent:?}");
 }
