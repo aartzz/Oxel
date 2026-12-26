@@ -29,6 +29,10 @@ if [ -z "$VERSION" ]; then
 fi
 
 DIST="$ROOT/dist"
+# Keep local packaging checks separate from a copy of Oxel in use.
+if [ -n "${OXEL_DIST:-}" ]; then
+  DIST=$(mktemp -d "$OXEL_DIST/oxel.XXXXXXXX")
+fi
 APP="$DIST/Oxel.app"
 DMG="$DIST/Oxel-$VERSION.dmg"
 STAGING="$DIST/.dmg-staging"

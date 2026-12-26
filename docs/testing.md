@@ -112,7 +112,7 @@ It ends after 40 seconds: `LIMIT=120` allows more.
 | `tools/careful.sh COMMAND` | Runs a heavy command only while there are 6 GB of free disk. Exits with 75 otherwise |
 | `tools/shot.sh` | Drives the app and takes screenshots |
 | `tools/measure.py --demo --check` | Launch time, page speed, memory and idle CPU of a release build. `--check` fails above the limits |
-| `tools/bundle.sh` | `Oxel.app` and a DMG in `dist/`, from a release build |
+| `tools/bundle.sh` | `Oxel.app` and a DMG in `dist/`, from a release build. Set `OXEL_DIST` to an existing folder for an isolated build in a fresh subfolder |
 | `tools/demo_repo.sh DIR` | A clone for the local git pages |
 | `tools/primer/generate.py` | Generates the icons and GitHub's colors in `ui` |
 
