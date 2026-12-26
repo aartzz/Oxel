@@ -100,6 +100,21 @@ impl ClonesPage {
         })
         .detach();
 
+        cx.subscribe_in(&h, window, |this, h, open: &crate::hub::Open, window, cx| {
+            if open.place.route == Route::Clones
+                && !this.cloning
+                && let Some(url) = h.update(cx, |hub, _| hub.clone_prefill.take())
+            {
+                this.clone_open = true;
+                this.url_input.update(cx, |input, cx| {
+                    input.set_value(url, window, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+            }
+        })
+        .detach();
+
         let prefill = h.update(cx, |hub, cx| {
             hub.refresh_clones(cx);
             hub.clone_prefill.take()

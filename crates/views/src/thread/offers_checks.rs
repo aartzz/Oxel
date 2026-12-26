@@ -671,3 +671,28 @@ fn closed_stack_and_open_merge_form_blocked_below_and_queue_leave(cx: &mut TestA
         assert!(ids(page, cx).contains(&"merge"));
     });
 }
+
+#[gpui_kit::test]
+fn the_conflict_control_requires_push_access_in_the_same_repository(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let _github = testing::demo(dir.path(), cx);
+    let window = open(42, Some(Tab::Conversation), "merge", cx);
+    window.update(cx, |page, _, cx| {
+        for permission in ["READ", "WRITE"] {
+            let mut next = super::model::Model::load(
+                &crate::hub(cx).read(cx).store,
+                &page.subject,
+                &page.me(cx),
+                Some(&page.model),
+            );
+            next.extra.viewer_permission = Some(permission.into());
+            if let Some(templates) = &mut next.templates {
+                templates.viewer_permission = Some(permission.into());
+            }
+            next.extra.pull_request.as_mut().unwrap().mergeable = "CONFLICTING".into();
+            page.model = std::sync::Arc::new(next);
+            assert_eq!(page.resolve_control(cx).is_some(), permission == "WRITE");
+        }
+    });
+}

@@ -75,7 +75,7 @@ fn is_name(name: &str) -> bool {
         && name.split('/').all(part)
 }
 
-fn beside(clone: &Path, branch: &str) -> PathBuf {
+pub(super) fn beside(clone: &Path, branch: &str) -> PathBuf {
     let folder = clone.file_name().unwrap_or_default().to_string_lossy();
     clone.with_file_name(format!("{folder}-{}", branch.replace('/', "-")))
 }

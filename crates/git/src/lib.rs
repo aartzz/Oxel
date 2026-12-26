@@ -32,6 +32,7 @@ mod rebase;
 mod remote;
 mod remotes;
 mod rerere;
+mod resolution;
 mod rewrite;
 mod run;
 mod search;
@@ -77,6 +78,7 @@ pub use rebase::{Amend, Conflict, RebaseAction, RebaseStep, ResetMode, Side};
 pub use remote::{Progress, PushOptions, Remote, parse_github_url};
 pub use remotes::{QuietFetch, RemovedRemote, other_protocol};
 pub use rerere::Remembered;
+pub use resolution::{Prepared, PullTarget, Resolution};
 pub use rewrite::{Change, Rewriting, RewrittenCommit, valid_date};
 pub use search::{FoundLine, FoundLines, Search, StopSearch};
 pub use signing::{

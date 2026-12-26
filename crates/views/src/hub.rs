@@ -56,6 +56,8 @@ pub struct Hub {
     /// Local git clones found on this Mac.
     pub clones: Vec<CloneInfo>,
     pub clones_scanning: bool,
+    pub(crate) pushed_resolutions: Vec<(git::PullTarget, PathBuf, String)>,
+    pub(crate) blocked_tree: Option<PathBuf>,
     /// Optional repository URL to pre-fill when opening the Clones page clone form.
     pub clone_prefill: Option<String>,
     /// The threads that Focus goes through, while it does.
@@ -150,6 +152,8 @@ impl Hub {
                 clones: vec![],
                 clones_scanning: false,
                 clone_prefill: None,
+                pushed_resolutions: vec![],
+                blocked_tree: None,
                 focusing: None,
                 // A script can't drop files on a window.
                 dropped: std::env::var_os("OXEL_DROP").map_or(vec![], |all| std::env::split_paths(&all).collect()),

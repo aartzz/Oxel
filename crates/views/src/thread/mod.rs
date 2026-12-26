@@ -23,6 +23,7 @@ mod offers_checks;
 pub(crate) mod peek;
 mod pending;
 mod projects;
+mod resolution;
 mod revert;
 pub(crate) mod side;
 mod stack;
@@ -268,6 +269,7 @@ pub struct ThreadPage {
     creating_sub_issue: Option<u64>,
     sub_issue_error: Option<String>,
     files: Option<Files>,
+    resolution: resolution::State,
     checking_out: bool,
     checkout_error: Option<String>,
     focus: FocusHandle,
@@ -331,7 +333,7 @@ impl ThreadPage {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&hub, |_, _, _: &ClonesChanged, cx| cx.notify()).detach();
+        cx.subscribe(&hub, |this, _, _: &ClonesChanged, cx| this.clone_ready(cx)).detach();
         let draft: String = hub.read(cx).store.setting(&draft_key(&subject)).ok().flatten().unwrap_or_default();
         let composer = cx.new(|cx| {
             let mut ed =
@@ -397,6 +399,7 @@ impl ThreadPage {
             creating_sub_issue: None,
             sub_issue_error: None,
             files: None,
+            resolution: Default::default(),
             checking_out: false,
             checkout_error: None,
             focus: cx.focus_handle(),

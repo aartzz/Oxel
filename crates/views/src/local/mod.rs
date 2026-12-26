@@ -32,6 +32,7 @@ mod protection;
 mod rebase;
 mod refs;
 mod remotes;
+mod resolution;
 mod rewrite;
 mod signing;
 mod stashes;
@@ -181,6 +182,7 @@ pub(crate) struct ErrorBar {
 
 #[derive(PartialEq)]
 struct RepoSnapshot {
+    resolution: Option<git::Resolution>,
     status: Status,
     info: commit_form::Info,
     operation: Option<Operation>,
@@ -198,6 +200,7 @@ struct RepoSnapshot {
 }
 
 pub struct LocalPage {
+    resolution: Option<git::Resolution>,
     pub(crate) path: PathBuf,
     pub(crate) repo: Option<Arc<Repo>>,
     pub(crate) tab: LocalTab,
@@ -272,11 +275,19 @@ impl LocalPage {
         })
         .detach();
 
+        cx.subscribe(&hub(cx).clone(), |this, _, open: &crate::hub::Open, cx| {
+            if matches!(&open.place.route, Route::Local { path } if path == &this.path) {
+                this.refresh(cx);
+                cx.notify();
+            }
+        })
+        .detach();
         let changes = changes::ChangesState::new();
         let history = history::HistoryState::new(window, cx);
         let bisect = bisect::BisectState::new(window, cx);
         let refs = refs::RefsState::new(window, cx);
         let mut this = Self {
+            resolution: None,
             path: path.clone(),
             repo: None,
             tab: LocalTab::Changes,
@@ -394,6 +405,7 @@ impl LocalPage {
             let snapshots = repo.snapshots().unwrap_or_default();
             let last_undo = repo.undo_log().ok().and_then(|v| v.into_iter().last());
             Ok::<_, GitError>(RepoSnapshot {
+                resolution: repo.resolution(),
                 status,
                 info: commit_form::Info::read(&repo),
                 operation,
@@ -425,6 +437,11 @@ impl LocalPage {
                         if this.status.as_ref().is_some_and(|old| branch(old) != branch(&snap.status)) {
                             this.submodules.left_behind = true;
                         }
+                        if this.resolution.is_none() && snap.resolution.is_some() {
+                            this.tab = LocalTab::Changes;
+                            this.changes.selected = None;
+                        }
+                        this.resolution = snap.resolution;
                         this.status = Some(snap.status);
                         this.form.pending = Some(snap.info);
                         this.operation = snap.operation;
@@ -680,6 +697,9 @@ impl LocalPage {
     }
 
     fn do_fetch(&mut self, cx: &mut Context<Self>) {
+        if let Some(note) = self.resolution.clone() {
+            return self.run_mutation(BusyOp::Fetch, false, move |r| r.fetch_resolution(&note), cx);
+        }
         let remote = self.default_remote();
         self.run_progress_mutation(BusyOp::Fetch, false, move |repo, p| repo.fetch(&remote, p), cx);
     }
@@ -700,6 +720,9 @@ impl LocalPage {
     }
 
     pub(crate) fn do_push(&mut self, force_with_lease: bool, cx: &mut Context<Self>) {
+        if let Some(note) = self.resolution.clone() {
+            return self.push_resolution(note, cx);
+        }
         let Some(head) = self.status.as_ref().map(|s| s.head.clone()) else { return };
         let Some(branch) = head.branch else {
             self.set_plain_error("Cannot push while HEAD is detached. Switch to a branch first.".into(), cx);
@@ -874,7 +897,9 @@ impl LocalPage {
         // Known once the folder was read.
         let nowhere = self.status.is_some() && self.remotes.is_empty();
 
-        let push_label = if !has_upstream {
+        let push_label = if let Some(note) = self.resolution.as_ref().filter(|note| note.ready) {
+            format!("Push to #{}", note.target.number)
+        } else if !has_upstream {
             "Publish".to_string()
         } else if ahead > 0 {
             format!("Push ↑{ahead}")
@@ -972,7 +997,7 @@ impl LocalPage {
                         .icon(Octicon::ArrowUp)
                         .label(push_label)
                         .loading(self.busy == Some(BusyOp::Push))
-                        .disabled(any_busy)
+                        .disabled(any_busy || self.resolution.as_ref().is_some_and(|n| !n.ready))
                         .on_click(cx.listener(|this, _, _, cx| this.do_push(false, cx))),
                 )
             })
@@ -1235,6 +1260,15 @@ impl LocalPage {
                         .child(octicon(Octicon::Alert, p.fg_danger))
                         .child(div().flex_1().text_color(color(p.fg_danger)).child(err.summary.clone()))
                         .when(err.push_rejected, |d| {
+                            if self.resolution.is_some() {
+                                return d.child(
+                                    Button::new("fetch-pr")
+                                        .small()
+                                        .label("Fetch")
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, _, cx| this.do_fetch(cx))),
+                                );
+                            }
                             d.when(!err.rewritten, |d| {
                                 d.child(
                                     Button::new("err-pull-first")
@@ -1316,7 +1350,7 @@ impl LocalPage {
         let has_upstream = head.is_some_and(|h| h.upstream.is_some());
         let ahead = head.map_or(0, |h| h.ahead);
         let pushed = has_upstream && ahead == 0;
-        let next = committed && here && !self.remotes.is_empty();
+        let next = self.resolution.is_none() && committed && here && !self.remotes.is_empty();
         let show_push = fixup::show_undo_push(&entry.what, next, has_upstream, ahead);
         let pull = self.new_pull(&entry.branch).filter(|_| fixup::show_undo_pull(&entry.what, next));
         let next_list = self.next_list.clone().filter(|_| entry.what == "commit" && self.lists_enabled());
@@ -1521,7 +1555,7 @@ impl Render for LocalPage {
             }))
             .on_action(cx.listener(|this, _: &CommitNow, window, cx| {
                 if this.tab == LocalTab::Changes {
-                    let push = hub(cx).read(cx).settings.git.push_after_commit;
+                    let push = this.resolution.is_none() && hub(cx).read(cx).settings.git.push_after_commit;
                     this.do_commit(push, false, window, cx);
                 }
             }))
@@ -1557,6 +1591,7 @@ impl Render for LocalPage {
             }))
             .child(self.render_header(cx))
             .child(self.render_tabs(cx))
+            .children(self.resolution_notice(cx))
             .children(self.render_operation_banner(cx))
             .children(self.render_error_banner(cx))
             .children(self.render_undo_banner(cx))

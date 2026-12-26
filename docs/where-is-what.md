@@ -366,6 +366,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `pull.rs` | Pull: fetches, looks what would be replaced, then merges or rebases as `git pull` does |
 | `remote.rs` | Fetch, push, checking out a pull request, reading GitHub addresses |
 | `remotes.rs` | Adding, changing, removing and pruning remotes, and bringing them back. Fetching in the background, without ever asking |
+| `resolution.rs` | Pull request conflicts. `views/src/thread/resolution.rs` starts the merge in a linked worktree. `oxel-resolution.json` in its git directory records both tips and the push destination for `views/src/local/resolution.rs`. The pull request offers removal after a successful push. |
 | `worktrees.rs` | Worktrees from a branch or a pull request, what would be lost with one, removing and bringing back |
 | `positions.rs` | Recent positions of a branch or HEAD, going back and starting a branch there |
 | `extent.rs` | Clones without history, contents or some folders, and getting the rest later |

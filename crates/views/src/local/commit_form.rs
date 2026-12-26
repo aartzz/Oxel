@@ -966,7 +966,7 @@ impl LocalPage {
                 ),
             );
         }
-        let at_once = hub(cx).read(cx).settings.git.push_after_commit;
+        let at_once = self.resolution.is_none() && hub(cx).read(cx).settings.git.push_after_commit;
         let listed = self.target.is_some();
         // Outside of the part that scrolls, so that it can always be reached.
         let buttons = vstack(8.)
@@ -1012,21 +1012,23 @@ impl LocalPage {
                                 cx.listener(move |this, _, window, cx| this.do_commit(at_once, false, window, cx)),
                             ),
                     )
-                    .child(
-                        Button::new("commit-push-btn")
-                            .small()
-                            .label(match (f.amend, at_once) {
-                                (false, false) if listed => "Commit list & push",
-                                (false, false) => "Commit & push",
-                                (false, true) => "Only commit",
-                                (true, false) => "Amend & push",
-                                (true, true) => "Only amend",
-                            })
-                            .disabled(!can_commit)
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.do_commit(!at_once, false, window, cx)),
-                            ),
-                    )
+                    .when(self.resolution.is_none(), |d| {
+                        d.child(
+                            Button::new("commit-push-btn")
+                                .small()
+                                .label(match (f.amend, at_once) {
+                                    (false, false) if listed => "Commit list & push",
+                                    (false, false) => "Commit & push",
+                                    (false, true) => "Only commit",
+                                    (true, false) => "Amend & push",
+                                    (true, true) => "Only amend",
+                                })
+                                .disabled(!can_commit)
+                                .on_click(
+                                    cx.listener(move |this, _, window, cx| this.do_commit(!at_once, false, window, cx)),
+                                ),
+                        )
+                    })
                     .when(f.info.hooks, |d| {
                         d.child(
                             Button::new("commit-without-hooks")

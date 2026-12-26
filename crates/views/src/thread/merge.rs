@@ -454,6 +454,7 @@ impl ThreadPage {
             vstack(10.).p(px(16.)).child(head).child(self.blocker_list(cx)).into_any_element()
         };
         parts.push(state_part);
+        parts.extend(self.resolve_control(cx));
 
         parts.extend(self.watch_part(cx));
 
