@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a change to a GitHub or local Git workflow.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Where do you start in Oxel, and which step gets in your way?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would make that easier?
+      description: Describe how you would know the task was complete.
+    validations:
+      required: true
