@@ -2,6 +2,7 @@
 
 mod activity;
 mod calendar;
+mod edit;
 pub mod graph;
 mod lists;
 mod readme;
@@ -17,8 +18,8 @@ use render::html::Block;
 use store::{Change, OutboxEntry, OutboxState};
 use sync::{Action, Priority, Want, code, profile as wants};
 use ui::{
-    ActiveLook, Button, InputEvent, InputState, Octicon, Scrollbar, TextBetween, Tooltip, color, keep_selection,
-    octicon, time,
+    ActiveLook, Button, InputEvent, InputState, Octicon, Scrollbar, TextBetween, Tooltip, WindowExt, color,
+    keep_selection, octicon, time,
 };
 
 use crate::{
@@ -27,13 +28,16 @@ use crate::{
     cards::{self, Subject},
     code::{format_count, state_box},
     content::{Draw, Fold, text_between},
-    hub, picture,
+    hub,
+    page::CloseTab,
+    picture,
     project::ProjectList,
     refused,
     route::ProfileTab,
     sign_in::SignInAgain,
 };
 use calendar::{CalendarView, DaySelected};
+use edit::{EditorEvent, ProfileEditor};
 use lists::Kind;
 
 gpui_kit::actions!(profile, [Refresh, Filter, Leave]);
@@ -111,6 +115,9 @@ pub struct ProfilePage {
     list: ListState,
     packages: Option<Entity<crate::PackageList>>,
     projects: Option<Entity<ProjectList>>,
+    editing: Option<Entity<ProfileEditor>>,
+    /// Outbox entry id of a profile edit submitted from this page, to reopen the form if refused.
+    pending_profile_edit: Option<u64>,
     focus: FocusHandle,
 }
 
@@ -124,9 +131,12 @@ impl ProfilePage {
         })
         .detach();
         let hub = hub(cx).clone();
-        cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
+        cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
             Change::Page(account, key) if *account == this.account && this.keys.contains(key) => this.reload(cx),
-            Change::Outbox(account) if *account == this.account => cx.notify(),
+            Change::Outbox(account) if *account == this.account => {
+                this.check_refused_edit(window, cx);
+                cx.notify();
+            }
             Change::Image(_) => cx.notify(),
             _ => {}
         })
@@ -167,6 +177,8 @@ impl ProfilePage {
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             packages: None,
             projects,
+            editing: None,
+            pending_profile_edit: None,
             focus: cx.focus_handle(),
         };
         this.ask(FRESH, cx);
@@ -385,10 +397,71 @@ impl ProfilePage {
         }
     }
 
+    pub(super) fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.profile.clone().filter(|p| p.is_viewer) else {
+            return;
+        };
+        let editor = cx.new(|cx| ProfileEditor::new(self.account, &profile, window, cx));
+        cx.subscribe(&editor, |this: &mut Self, _, event: &EditorEvent, cx| match event {
+            EditorEvent::Saved(id) => {
+                this.editing = None;
+                this.pending_profile_edit = Some(*id);
+                cx.notify();
+            }
+            EditorEvent::Cancelled => {
+                this.editing = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.editing = Some(editor);
+        cx.notify();
+    }
+
+    fn check_refused_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.pending_profile_edit else {
+            return;
+        };
+        let entries = hub(cx).read(cx).store.outbox(Some(self.account)).unwrap_or_default();
+        match entries.iter().find(|e| e.id as u64 == id) {
+            Some(entry) if entry.state == OutboxState::Failed => {
+                self.pending_profile_edit = None;
+                if self.editing.is_none() {
+                    self.start_editing(window, cx);
+                }
+            }
+            None => {
+                self.pending_profile_edit = None;
+            }
+            Some(_) => {}
+        }
+    }
+
     /// The column on the left of a person's profile.
-    fn side(&self, profile: &Profile, cx: &App) -> AnyElement {
+    fn side(&self, profile: &Profile, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let small = self.tab != ProfileTab::Overview;
+        let size = if small { 96. } else { SIDE - 36. };
+        let avatar_box = div()
+            .size(px(size))
+            .flex_none()
+            .rounded_full()
+            .border_1()
+            .border_color(color(p.border_default))
+            .child(avatar(self.account, &profile.avatar_url, size - 2., cx));
+        if let Some(editor) = &self.editing {
+            return vstack(16.)
+                .id("about")
+                .w(px(SIDE))
+                .h_full()
+                .flex_none()
+                .overflow_y_scroll()
+                .pt(px(24.))
+                .pb(px(32.))
+                .child(avatar_box)
+                .child(editor.clone())
+                .into_any_element();
+        }
         let route = |tab| Route::Profile { login: self.login.clone(), tab };
         let people = |id: &'static str, count: u64, label: &'static str, tab| {
             let text = hstack(4.)
@@ -401,8 +474,10 @@ impl ProfilePage {
         };
         let status = status::profile_box(self.account, profile, cx);
         let action = if profile.is_viewer {
-            let page = "https://github.com/settings/profile";
-            crate::outside("edit-profile", "Edit profile", crate::Gap::EditProfile, page).w_full()
+            Button::new("edit-profile")
+                .label("Edit profile")
+                .w_full()
+                .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx)))
         } else {
             self.follow_button(profile, true, cx)
         };
@@ -426,7 +501,6 @@ impl ProfilePage {
                 ))
             })
             .collect();
-        let size = if small { 96. } else { SIDE - 36. };
         vstack(16.)
             .id("about")
             .w(px(SIDE))
@@ -435,15 +509,7 @@ impl ProfilePage {
             .overflow_y_scroll()
             .pt(px(24.))
             .pb(px(32.))
-            .child(
-                div()
-                    .size(px(size))
-                    .flex_none()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(color(p.border_default))
-                    .child(avatar(self.account, &profile.avatar_url, size - 2., cx)),
-            )
+            .child(avatar_box)
             .child(
                 vstack(0.)
                     .child(
@@ -784,6 +850,9 @@ impl ProfilePage {
                     let label = if input.is_clear() { "Couldn't clear status" } else { "Couldn't set status" };
                     Some((entry, label.into()))
                 }
+                Action::Me { change: sync::me::MeChange::Profile(_) } if is_viewer => {
+                    Some((entry, "Couldn't update profile".into()))
+                }
                 _ => None,
             })
             .collect()
@@ -839,6 +908,25 @@ impl Page for ProfilePage {
     fn picture(&self, _: &App) -> Option<(u64, String, bool)> {
         self.profile.as_ref().map(|p| (self.account, p.avatar_url.clone(), p.is_org()))
     }
+
+    fn ask_before_closing(&self, window: &mut Window, cx: &mut Context<Self>, close: CloseTab) -> bool {
+        if !self.editing.as_ref().is_some_and(|e| e.read(cx).is_dirty(cx)) {
+            return false;
+        }
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let close = close.clone();
+            dialog
+                .title("Discard profile changes?")
+                .description("Your unsaved changes to your profile will be lost.")
+                .show_cancel(true)
+                .ok_text("Discard")
+                .on_ok(move |_, window, cx| {
+                    close(window, cx);
+                    true
+                })
+        });
+        true
+    }
 }
 
 impl Render for ProfilePage {
@@ -859,7 +947,17 @@ impl Render for ProfilePage {
                     this.filter.read(cx).focus_handle(cx).focus(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Leave, window, cx| this.focus.clone().focus(window, cx)));
+            .on_action(cx.listener(|this, _: &Leave, window, cx| {
+                if let Some(editor) = &this.editing {
+                    if !editor.read(cx).is_dirty(cx) {
+                        this.editing = None;
+                        this.focus.clone().focus(window, cx);
+                        cx.notify();
+                    }
+                    return;
+                }
+                this.focus.clone().focus(window, cx);
+            }));
         let Some(profile) = self.profile.clone() else {
             return page.flex().flex_col().child(self.nothing_yet(cx));
         };

@@ -109,6 +109,10 @@ pub struct DemoState {
     pub(crate) following: HashSet<String>,
     /// User statuses changed in this demo session, by login (`None` = cleared).
     pub(crate) statuses: HashMap<String, Option<Value>>,
+    /// Profile fields edited in this demo session, by login.
+    pub(crate) profile_edits: HashMap<String, Value>,
+    /// Social account URLs edited in this demo session, by login.
+    pub(crate) social_accounts: HashMap<String, Vec<String>>,
 }
 
 /// REST's and GraphQL's name for each reaction.
@@ -408,7 +412,7 @@ fn handle_request(
     if let Some(answer) = repos::handle(&mut st, rec.method.as_str(), &segs, &rec.body) {
         return Some(answer);
     }
-    if let Some(answer) = profile::handle_rest(&mut st, rec.method.as_str(), &segs, &rec.body) {
+    if let Some(answer) = profile::handle_rest(&mut st, rec.method.as_str(), &segs, &rec.body, &user) {
         return Some(answer);
     }
     if let ("GET", ["repos", owner, name]) = (rec.method.as_str(), segs.as_slice()) {

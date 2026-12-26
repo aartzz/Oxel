@@ -1,4 +1,4 @@
-//! Sync tests for `Action::Me { change: MeChange::Status(..) }`.
+//! Changes to the signed-in person's own account, against the demo GitHub: status and profile.
 
 use std::{
     sync::{
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use store::{OutboxState, Store};
 use sync::{
     Action, Config, Engine, Priority, Want,
-    me::{Expiry, MeChange, StatusInput, expires_at},
+    me::{Expiry, MeChange, ProfileEdit, StatusInput, expires_at},
     profile,
 };
 use testkit::FakeGitHub;
@@ -234,4 +234,181 @@ fn offline_status_waits_and_later_one_wins() {
     let sent_messages: Vec<_> =
         world.status_requests().into_iter().filter_map(|v| v["message"].as_str().map(str::to_string)).collect();
     assert!(sent_messages.last().map(String::as_str) == Some("Second"));
+}
+
+#[test]
+fn profile_edit_sends_only_changed_fields_clearing_and_social_links() {
+    let world = World::demo();
+    world.fetch(profile::profile("mona-dev"));
+
+    // 1. Change one field only: PATCH /user carries only `name`, and no social requests are sent.
+    let one = ProfileEdit { name: Some("Mona Orbit".into()), ..Default::default() };
+    world.engine.act(1, Action::Me { change: MeChange::Profile(one) }).unwrap();
+    assert_eq!(world.profile().repository_owner.unwrap().name.as_deref(), Some("Mona Orbit"));
+    until("one-field edit landed", || world.outbox_count() == 0);
+
+    let patches: Vec<Value> = world
+        .github
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "PATCH" && r.path == "/user")
+        .filter_map(|r| serde_json::from_str(&r.body).ok())
+        .collect();
+    assert_eq!(patches.len(), 1);
+    assert_eq!(patches[0], json!({"name": "Mona Orbit"}));
+    assert_eq!(
+        world.github.requests().iter().filter(|r| r.path == "/user/social_accounts" && r.method != "GET").count(),
+        0
+    );
+
+    // 2. Clearing a field sends an empty string for only that field.
+    let clear = ProfileEdit { company: Some(String::new()), ..Default::default() };
+    world.engine.act(1, Action::Me { change: MeChange::Profile(clear) }).unwrap();
+    assert!(world.profile().repository_owner.unwrap().company.is_none());
+    until("clear-field edit landed", || world.outbox_count() == 0);
+    let last_patch: Value = world
+        .github
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "PATCH" && r.path == "/user")
+        .filter_map(|r| serde_json::from_str(&r.body).ok())
+        .next_back()
+        .unwrap();
+    assert_eq!(last_patch, json!({"company": ""}));
+    assert!(world.profile().repository_owner.unwrap().company.is_none());
+
+    // 3. Adding and removing social links sends DELETE then POST, and no PATCH /user.
+    let patches_before = world.github.requests().iter().filter(|r| r.method == "PATCH" && r.path == "/user").count();
+    let socials = ProfileEdit {
+        remove_socials: vec!["https://space.example".into()],
+        add_socials: vec!["https://blog.example".into()],
+        ..Default::default()
+    };
+    world.engine.act(1, Action::Me { change: MeChange::Profile(socials) }).unwrap();
+    until("social edit landed", || world.outbox_count() == 0);
+
+    let patches_after = world.github.requests().iter().filter(|r| r.method == "PATCH" && r.path == "/user").count();
+    assert_eq!(patches_after, patches_before);
+    let social_writes: Vec<(String, Value)> = world
+        .github
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/user/social_accounts" && (r.method == "DELETE" || r.method == "POST"))
+        .filter_map(|r| Some((r.method, serde_json::from_str(&r.body).ok()?)))
+        .collect();
+    assert_eq!(
+        social_writes,
+        vec![
+            ("DELETE".into(), json!({"account_urls": ["https://space.example"]})),
+            ("POST".into(), json!({"account_urls": ["https://blog.example"]})),
+        ]
+    );
+    let urls: Vec<String> =
+        world.profile().repository_owner.unwrap().social_accounts.iter().map(|s| s.url.clone()).collect();
+    assert_eq!(urls, vec!["https://blog.example"]);
+}
+
+#[test]
+fn refused_profile_edit_is_taken_back() {
+    let world = World::demo();
+    world.fetch(profile::profile("mona-dev"));
+    assert_eq!(world.profile().repository_owner.unwrap().name.as_deref(), Some("Mona Dev"));
+
+    let bad = ProfileEdit { name: Some("refuse me".into()), ..Default::default() };
+    world.engine.act(1, Action::Me { change: MeChange::Profile(bad) }).unwrap();
+    until("profile edit refused", || {
+        world.store.outbox(Some(1)).unwrap().iter().any(|e| e.state == OutboxState::Failed)
+    });
+    until("profile name reverted", || {
+        world.profile().repository_owner.and_then(|o| o.name).as_deref() == Some("Mona Dev")
+    });
+}
+
+#[test]
+fn offline_profile_edits_wait_and_merge_untouched_fields() {
+    let offline = Arc::new(AtomicBool::new(true));
+    let github = FakeGitHub::start();
+    github.add_user_with_token(1, "mona-dev", "demo-1");
+    github.set("/notifications", json!([]));
+    let offline_flag = offline.clone();
+    let stored = Arc::new(std::sync::Mutex::new(json!({
+        "__typename": "User",
+        "login": "mona-dev",
+        "name": "Mona Dev",
+        "location": "Lisbon",
+        "avatarUrl": "",
+        "isViewer": true,
+    })));
+    let stored_clone = stored.clone();
+    github.on_any(move |rec| {
+        if rec.method == "PATCH" && rec.path == "/user" {
+            if offline_flag.load(Ordering::SeqCst) {
+                return Some((503, json!({"message": "offline"})));
+            }
+            let body: Value = serde_json::from_str(&rec.body).ok()?;
+            let mut st = stored_clone.lock().unwrap();
+            if let (Some(dst), Some(src)) = (st.as_object_mut(), body.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            return Some((200, st.clone()));
+        }
+        if rec.method == "POST" && rec.path == "/graphql" && rec.body.contains("query Profile") {
+            let owner = stored_clone.lock().unwrap().clone();
+            return Some((200, json!({"data": {"repositoryOwner": owner}})));
+        }
+        None
+    });
+
+    let world = World::with_github(github);
+    world.fetch(profile::profile("mona-dev"));
+
+    let edit1 = ProfileEdit { name: Some("Mona Offline".into()), ..Default::default() };
+    let edit2 = ProfileEdit { location: Some("Moon".into()), ..Default::default() };
+    world.engine.act(1, Action::Me { change: MeChange::Profile(edit1) }).unwrap();
+    world.engine.act(1, Action::Me { change: MeChange::Profile(edit2) }).unwrap();
+
+    // Both edits merged into one waiting entry so neither field is lost.
+    let entries = world.store.outbox(Some(1)).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].state, OutboxState::Waiting);
+    let owner = world.profile().repository_owner.unwrap();
+    assert_eq!(owner.name.as_deref(), Some("Mona Offline"));
+    assert_eq!(owner.location.as_deref(), Some("Moon"));
+
+    offline.store(false, Ordering::SeqCst);
+    until("merged edit landed", || world.outbox_count() == 0);
+    let final_owner = world.profile().repository_owner.unwrap();
+    assert_eq!(final_owner.name.as_deref(), Some("Mona Offline"));
+    assert_eq!(final_owner.location.as_deref(), Some("Moon"));
+    let sent: Vec<Value> = world
+        .github
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "PATCH" && r.path == "/user")
+        .filter_map(|r| serde_json::from_str(&r.body).ok())
+        .collect();
+    assert_eq!(sent.last(), Some(&json!({"name": "Mona Offline", "location": "Moon"})));
+}
+
+/// A refused link must not cost the person the one it was to replace, nor leave half of the rest behind.
+#[test]
+fn a_refused_link_leaves_the_profile_on_github_as_it_was() {
+    let world = World::demo();
+    world.fetch(profile::profile("mona-dev"));
+    let edit = ProfileEdit {
+        name: Some("Somebody Else".into()),
+        remove_socials: vec!["https://space.example".into()],
+        add_socials: vec!["https://refuse.example".into()],
+        ..Default::default()
+    };
+    world.engine.act(1, Action::Me { change: MeChange::Profile(edit) }).unwrap();
+    until("refused", || world.store.outbox(Some(1)).unwrap().iter().any(|e| e.state == store::OutboxState::Failed));
+    world.fetch(profile::profile("mona-dev"));
+    let owner = world.profile().repository_owner.unwrap();
+    assert_eq!(owner.name.as_deref(), Some("Mona Dev"));
+    let urls: Vec<String> = owner.social_accounts.iter().map(|s| s.url.clone()).collect();
+    assert_eq!(urls, vec!["https://space.example"]);
+    assert!(!world.github.requests().iter().any(|r| r.method == "PATCH" && r.path == "/user"));
 }

@@ -1,6 +1,6 @@
 //! Changes to the signed-in person's own account: status today, profile fields, lists and keys later.
 
-use github::{ApiError, Client};
+use github::{ApiError, Client, Method, profile::SocialAccount};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use store::Store;
@@ -12,6 +12,225 @@ pub const SCOPE: &str = "user";
 
 /// GitHub's limit for the status message text.
 pub const MAX_MESSAGE_LEN: usize = 80;
+
+/// GitHub's limit for a user's bio text.
+pub const MAX_BIO_LEN: usize = 160;
+
+/// GitHub allows at most 4 social links on a profile.
+pub const MAX_SOCIAL_ACCOUNTS: usize = 4;
+
+/// Social links of the signed-in user (`GET /user/social_accounts`).
+pub fn social_accounts() -> Want {
+    Want::One("/user/social_accounts".into())
+}
+
+/// Normalizes a website link: empty clears it, a bare host gets `https://`, and non-http(s) schemes are refused.
+pub fn normalize_website(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().any(char::is_whitespace) || trimmed.starts_with("//") {
+        return Err("Enter a valid http:// or https:// link.");
+    }
+    if has_scheme(trimmed) {
+        return normalize_http_url(trimmed);
+    }
+    Ok(format!("https://{trimmed}"))
+}
+
+/// Validates a social account link: empty is ignored, otherwise it must be `http://` or `https://`.
+pub fn normalize_social_url(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("Enter a valid http:// or https:// link.");
+    }
+    normalize_http_url(trimmed)
+}
+
+fn has_scheme(s: &str) -> bool {
+    let head = s.split(['/', '?', '#']).next().unwrap_or("");
+    let Some((scheme, rest)) = head.split_once(':') else {
+        return false;
+    };
+    if scheme.is_empty() || !scheme.as_bytes()[0].is_ascii_alphabetic() {
+        return false;
+    }
+    if !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+        return false;
+    }
+    // `example.com:8080` is host:port, not a scheme.
+    !(scheme.contains('.') && !rest.starts_with("//"))
+}
+
+fn normalize_http_url(s: &str) -> Result<String, &'static str> {
+    let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).or_else(|| {
+        let lower = s.to_ascii_lowercase();
+        (lower.starts_with("https://") || lower.starts_with("http://")).then(|| {
+            let idx = s.find("://").unwrap_or(0) + 3;
+            &s[idx..]
+        })
+    });
+    let Some(rest) = rest else {
+        return Err("Only http:// and https:// links are allowed.");
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() {
+        return Err("Enter a valid http:// or https:// link.");
+    }
+    Ok(s.to_string())
+}
+
+/// Changes to the signed-in person's profile fields and social links.
+/// Only `Some(...)` fields are sent in `PATCH /user` (an empty string clears the field).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProfileEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    /// Website URL, sent to GitHub REST API as `"blog"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blog: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_socials: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_socials: Vec<String>,
+}
+
+impl ProfileEdit {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.bio.is_none()
+            && self.company.is_none()
+            && self.location.is_none()
+            && self.blog.is_none()
+            && self.add_socials.is_empty()
+            && self.remove_socials.is_empty()
+    }
+
+    /// Builds the `PATCH /user` JSON object containing only fields that changed.
+    pub fn patch_body(&self) -> Map<String, Value> {
+        let mut obj = Map::new();
+        if let Some(v) = &self.name {
+            obj.insert("name".into(), json!(v));
+        }
+        if let Some(v) = &self.bio {
+            obj.insert("bio".into(), json!(v));
+        }
+        if let Some(v) = &self.company {
+            obj.insert("company".into(), json!(v));
+        }
+        if let Some(v) = &self.location {
+            obj.insert("location".into(), json!(v));
+        }
+        if let Some(v) = &self.blog {
+            obj.insert("blog".into(), json!(v));
+        }
+        obj
+    }
+
+    /// Brings the links on GitHub to what was asked, or leaves them as they were. What is there
+    /// already or gone already is left out, so that sending this twice does no harm.
+    fn send_socials(&self, client: &Client) -> Result<(), ApiError> {
+        if self.add_socials.is_empty() && self.remove_socials.is_empty() {
+            return Ok(());
+        }
+        const PATH: &str = "/user/social_accounts";
+        let there: Vec<SocialAccount> = client.get(PATH)?;
+        let there = |url: &&String| there.iter().any(|a| a.url == **url);
+        let gone: Vec<&String> = self.remove_socials.iter().filter(there).collect();
+        let new: Vec<&String> = self.add_socials.iter().filter(|url| !there(url)).collect();
+        // Removing first, because GitHub allows four.
+        if !gone.is_empty() {
+            client.write(Method::DELETE, PATH, Some(&json!({ "account_urls": gone })))?;
+        }
+        if !new.is_empty()
+            && let Err(refused) = client.write(Method::POST, PATH, Some(&json!({ "account_urls": new })))
+        {
+            if !gone.is_empty() {
+                // Best effort: the refusal is what the person has to hear about.
+                let _ = client.write(Method::POST, PATH, Some(&json!({ "account_urls": gone })));
+            }
+            return Err(refused);
+        }
+        Ok(())
+    }
+
+    /// Combines an earlier waiting edit (`self`) with a newer edit (`newer`) so untouched fields
+    /// from the earlier edit are never lost.
+    pub fn merged_with(&self, newer: &Self) -> Self {
+        let mut add = self.add_socials.clone();
+        let mut remove = self.remove_socials.clone();
+        for url in &newer.remove_socials {
+            if let Some(pos) = add.iter().position(|u| u == url) {
+                add.remove(pos);
+            } else if !remove.contains(url) {
+                remove.push(url.clone());
+            }
+        }
+        for url in &newer.add_socials {
+            if let Some(pos) = remove.iter().position(|u| u == url) {
+                remove.remove(pos);
+            } else if !add.contains(url) {
+                add.push(url.clone());
+            }
+        }
+        Self {
+            name: newer.name.clone().or_else(|| self.name.clone()),
+            bio: newer.bio.clone().or_else(|| self.bio.clone()),
+            company: newer.company.clone().or_else(|| self.company.clone()),
+            location: newer.location.clone().or_else(|| self.location.clone()),
+            blog: newer.blog.clone().or_else(|| self.blog.clone()),
+            add_socials: add,
+            remove_socials: remove,
+        }
+    }
+
+    fn apply_fields(&self, owner: &mut Value, include_blog_and_socials: bool) {
+        let set_opt = |owner: &mut Value, key: &str, val: &Option<String>| {
+            if let Some(v) = val {
+                owner[key] = if v.is_empty() { Value::Null } else { json!(v) };
+            }
+        };
+        set_opt(owner, "name", &self.name);
+        set_opt(owner, "bio", &self.bio);
+        set_opt(owner, "company", &self.company);
+        set_opt(owner, "location", &self.location);
+        if include_blog_and_socials {
+            set_opt(owner, "websiteUrl", &self.blog);
+            if !self.remove_socials.is_empty() || !self.add_socials.is_empty() {
+                if !owner["socialAccounts"].is_object() {
+                    owner["socialAccounts"] = json!({ "nodes": [] });
+                }
+                if let Some(nodes) = owner["socialAccounts"]["nodes"].as_array_mut() {
+                    nodes.retain(|n| {
+                        n.get("url").and_then(Value::as_str).is_none_or(|u| !self.remove_socials.iter().any(|r| r == u))
+                    });
+                    for url in &self.add_socials {
+                        let exists = nodes.iter().any(|n| n.get("url").and_then(Value::as_str) == Some(url.as_str()));
+                        if !exists {
+                            let short =
+                                url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+                            nodes.push(json!({
+                                "provider": "GENERIC",
+                                "displayName": short,
+                                "url": url,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 const CHANGE_STATUS: &str = "\
 mutation ChangeUserStatus($input: ChangeUserStatusInput!) {
@@ -32,6 +251,7 @@ mutation ChangeUserStatus($input: ChangeUserStatusInput!) {
 #[serde(tag = "what", rename_all = "snake_case")]
 pub enum MeChange {
     Status(StatusInput),
+    Profile(ProfileEdit),
 }
 
 /// Payload for setting or clearing the viewer's status.
@@ -238,6 +458,38 @@ impl MeChange {
                     }
                 })
             }
+            Self::Profile(edit) => {
+                pages.patch(&profile::profile(&login), |doc| {
+                    if let Some(owner) = doc.get_mut("repositoryOwner").filter(|v| v.is_object()) {
+                        edit.apply_fields(owner, true);
+                    }
+                })?;
+                pages.patch(&cards::card(&cards::Subject::Person { login }), |doc| {
+                    if let Some(owner) = doc.get_mut("repositoryOwner").filter(|v| v.is_object()) {
+                        edit.apply_fields(owner, false);
+                    }
+                })?;
+                if !edit.add_socials.is_empty() || !edit.remove_socials.is_empty() {
+                    pages.patch(&social_accounts(), |doc| {
+                        if let Some(arr) = doc.as_array_mut() {
+                            arr.retain(|item| {
+                                item.get("url")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(|u| !edit.remove_socials.iter().any(|r| r == u))
+                            });
+                            for url in &edit.add_socials {
+                                let exists = arr
+                                    .iter()
+                                    .any(|item| item.get("url").and_then(Value::as_str) == Some(url.as_str()));
+                                if !exists {
+                                    arr.push(json!({ "provider": "generic", "url": url }));
+                                }
+                            }
+                        }
+                    })?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -245,6 +497,15 @@ impl MeChange {
         match self {
             Self::Status(input) => {
                 client.graphql::<Value>(CHANGE_STATUS, json!({ "input": input.mutation_input() })).map(drop)
+            }
+            Self::Profile(edit) => {
+                // The links come first: they are what GitHub refuses most, and then nothing else has changed.
+                edit.send_socials(client)?;
+                let body = edit.patch_body();
+                if !body.is_empty() {
+                    client.write(Method::PATCH, "/user", Some(&Value::Object(body)))?;
+                }
+                Ok(())
             }
         }
     }
@@ -255,24 +516,32 @@ impl MeChange {
         };
         match self {
             Self::Status(_) => vec![profile::profile(&login), cards::card(&cards::Subject::Person { login })],
+            Self::Profile(_) => {
+                vec![profile::profile(&login), cards::card(&cards::Subject::Person { login }), social_accounts()]
+            }
         }
     }
 
     pub(crate) fn repeatable(&self) -> bool {
         match self {
-            Self::Status(_) => true,
+            Self::Status(_) | Self::Profile(_) => true,
         }
     }
 
     pub(crate) fn fine_if_gone(&self) -> bool {
         match self {
-            Self::Status(_) => false,
+            Self::Status(_) | Self::Profile(_) => false,
         }
     }
 
-    /// Whether queuing `self` makes an earlier waiting `other` obsolete.
-    pub(crate) fn supersedes(&self, other: &Self) -> bool {
-        matches!((self, other), (Self::Status(_), Self::Status(_)))
+    /// Merges `self` into an earlier waiting `older` change so waiting edits coalesce without
+    /// losing untouched fields.
+    pub(crate) fn merge_into(&self, older: &Self) -> Option<Self> {
+        match (self, older) {
+            (Self::Status(_), Self::Status(_)) => Some(self.clone()),
+            (Self::Profile(newer), Self::Profile(prev)) => Some(Self::Profile(prev.merged_with(newer))),
+            _ => None,
+        }
     }
 }
 
@@ -345,5 +614,47 @@ mod tests {
                 "organizationId": "O_acme",
             })
         );
+    }
+
+    #[test]
+    fn website_and_social_url_normalization() {
+        assert_eq!(normalize_website("").unwrap(), "");
+        assert_eq!(normalize_website("  ").unwrap(), "");
+        assert_eq!(normalize_website("mona.example").unwrap(), "https://mona.example");
+        assert_eq!(normalize_website("mona.example/blog").unwrap(), "https://mona.example/blog");
+        assert_eq!(normalize_website("http://mona.example").unwrap(), "http://mona.example");
+        assert_eq!(normalize_website("https://mona.example").unwrap(), "https://mona.example");
+        assert!(normalize_website("javascript:alert(1)").is_err());
+        assert!(normalize_website("ftp://mona.example").is_err());
+        assert!(normalize_website("mailto:mona@acme.example").is_err());
+        assert!(normalize_website("https://mona.example with spaces").is_err());
+
+        assert_eq!(normalize_social_url("").unwrap(), "");
+        assert_eq!(normalize_social_url("https://space.example/@mona").unwrap(), "https://space.example/@mona");
+        assert_eq!(normalize_social_url("http://space.example").unwrap(), "http://space.example");
+        assert!(normalize_social_url("space.example").is_err());
+        assert!(normalize_social_url("javascript:void(0)").is_err());
+        assert!(normalize_social_url("ftp://space.example").is_err());
+    }
+
+    #[test]
+    fn merging_profile_edits_keeps_untouched_fields() {
+        let first = ProfileEdit {
+            name: Some("Mona A".into()),
+            add_socials: vec!["https://a.example".into()],
+            remove_socials: vec!["https://old.example".into()],
+            ..Default::default()
+        };
+        let second = ProfileEdit {
+            location: Some("Mars".into()),
+            add_socials: vec!["https://old.example".into()],
+            remove_socials: vec!["https://a.example".into()],
+            ..Default::default()
+        };
+        let merged = first.merged_with(&second);
+        assert_eq!(merged.name.as_deref(), Some("Mona A"));
+        assert_eq!(merged.location.as_deref(), Some("Mars"));
+        assert!(merged.add_socials.is_empty());
+        assert!(merged.remove_socials.is_empty());
     }
 }

@@ -349,6 +349,20 @@ fn user(st: &DemoState, login: &str, me: &Value) -> Option<Value> {
             "organization": null,
         }),
     };
+    let social_urls: Vec<String> =
+        st.social_accounts.get(login).cloned().unwrap_or_else(|| vec!["https://space.example".into()]);
+    let social_nodes: Vec<Value> = social_urls
+        .iter()
+        .map(|url| {
+            let display = if url == "https://space.example" {
+                format!("@{login}@space.example")
+            } else {
+                url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string()
+            };
+            let provider = if url == "https://space.example" { "MASTODON" } else { "GENERIC" };
+            json!({"provider": provider, "displayName": display, "url": url})
+        })
+        .collect();
     let more = json!({
         "__typename": "User",
         "pronouns": if login == "ada" { json!("she/her") } else { Value::Null },
@@ -367,14 +381,18 @@ fn user(st: &DemoState, login: &str, me: &Value) -> Option<Value> {
             {"id": "O_acme", "login": "acme", "name": "Acme Propulsion", "avatarUrl": ""},
             {"id": "O_moonbase", "login": "moonbase", "name": "Moonbase", "avatarUrl": ""},
         ]},
-        "socialAccounts": {"nodes": [
-            {"provider": "MASTODON", "displayName": format!("@{login}@space.example"), "url": "https://space.example"},
-        ]},
+        "socialAccounts": {"nodes": social_nodes},
         "itemShowcase": {"hasPinnedItems": true, "items": {"nodes": pinned}},
         "contributionsCollection": {"contributionYears": [2026, 2025, 2024, 2023]},
     });
     if let (Some(out), Value::Object(more)) = (out.as_object_mut(), more) {
         out.extend(more);
+        if let Some(Value::Object(edits)) = st.profile_edits.get(login) {
+            for (k, v) in edits {
+                let val = if v.as_str() == Some("") { Value::Null } else { v.clone() };
+                out.insert(k.clone(), val);
+            }
+        }
     }
     Some(out)
 }
@@ -535,8 +553,90 @@ const ORG_README: &str = "<h3>Acme Propulsion</h3><p>Open flight software and gr
     <a href=\"https://github.com/acme/rocket\">reliable launches</a>.</p>\
     <ul><li>Flight controllers in Rust</li><li>Telemetry decoders and test benches</li></ul>";
 
-pub fn handle_rest(st: &mut DemoState, method: &str, segs: &[&str], body: &str) -> Option<(u16, Value)> {
+fn missing_user_scope() -> Option<(u16, Value)> {
+    let scopes = std::env::var("DEMO_SCOPES").or_else(|_| std::env::var("OXEL_FAKE_SCOPES")).ok()?;
+    if scopes.split([',', ' ']).any(|s| s == "user") {
+        return None;
+    }
+    Some((403, json!({"message": "You need at least user scope to edit your profile."})))
+}
+
+fn social_list_json(urls: &[String]) -> Value {
+    Value::Array(
+        urls.iter()
+            .map(|u| {
+                let provider = if u == "https://space.example" { "mastodon" } else { "generic" };
+                json!({"provider": provider, "url": u})
+            })
+            .collect(),
+    )
+}
+
+pub fn handle_rest(st: &mut DemoState, method: &str, segs: &[&str], body: &str, me: &Value) -> Option<(u16, Value)> {
+    let login = me["login"].as_str().unwrap_or("mona-dev").to_string();
     match (method, segs) {
+        ("PATCH", ["user"]) => {
+            if let Some(refusal) = missing_user_scope() {
+                return Some(refusal);
+            }
+            let payload: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = payload.as_object() {
+                for key in ["name", "bio", "company", "location", "blog"] {
+                    if obj.get(key).and_then(Value::as_str) == Some("refuse me") {
+                        return Some((422, json!({"message": "Profile could not be updated."})));
+                    }
+                }
+                let entry = st.profile_edits.entry(login.clone()).or_insert_with(|| json!({}));
+                if let Some(map) = entry.as_object_mut() {
+                    for (k, v) in obj {
+                        let target = if k == "blog" { "websiteUrl" } else { k.as_str() };
+                        map.insert(target.into(), v.clone());
+                    }
+                }
+            }
+            Some((200, me.clone()))
+        }
+        ("GET", ["user", "social_accounts"]) => {
+            let urls = st.social_accounts.get(&login).cloned().unwrap_or_else(|| vec!["https://space.example".into()]);
+            Some((200, social_list_json(&urls)))
+        }
+        ("POST", ["user", "social_accounts"]) => {
+            if let Some(refusal) = missing_user_scope() {
+                return Some(refusal);
+            }
+            let payload: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({}));
+            let urls: Vec<String> = payload["account_urls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            if urls.iter().any(|u| u.contains("refuse")) {
+                return Some((422, json!({"message": "Social account URL was refused."})));
+            }
+            let list = st.social_accounts.entry(login).or_insert_with(|| vec!["https://space.example".into()]);
+            let to_add: Vec<String> = urls.into_iter().filter(|u| !list.contains(u)).collect();
+            if list.len() + to_add.len() > 4 {
+                return Some((422, json!({"message": "You may have at most 4 social accounts."})));
+            }
+            list.extend(to_add);
+            Some((201, social_list_json(list)))
+        }
+        ("DELETE", ["user", "social_accounts"]) => {
+            if let Some(refusal) = missing_user_scope() {
+                return Some(refusal);
+            }
+            let payload: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({}));
+            let urls: Vec<String> = payload["account_urls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let list = st.social_accounts.entry(login).or_insert_with(|| vec!["https://space.example".into()]);
+            list.retain(|u| !urls.contains(u));
+            Some((204, json!({})))
+        }
         ("GET", ["repos", "mona-dev", "mona-dev", "readme"]) => Some((200, Value::String(README.into()))),
         ("GET", ["repos", "acme", ".github", "contents", "profile", "README.md"]) => {
             Some((200, Value::String(ORG_README.into())))

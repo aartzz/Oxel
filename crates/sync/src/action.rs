@@ -1564,18 +1564,22 @@ impl Inner {
             {
                 return Ok(id as u64);
             }
+            let mut to_queue = action.clone();
             if let Action::Me { change } = action {
                 for prev in self.store.outbox(Some(account))? {
                     if prev.state == OutboxState::Waiting
                         && let Ok(Action::Me { change: older }) = serde_json::from_str::<Action>(&prev.action)
-                        && change.supersedes(&older)
+                        && let Some(merged) = change.merge_into(&older)
                     {
-                        // One that is on its way by now stays, and this one follows it.
-                        self.store.replace_unsent(&prev, None)?;
+                        // Queue the merged change under a new id so an in-flight repeatable send
+                        // of `prev` can never unqueue the newer change.
+                        if self.store.replace_unsent(&prev, None)? {
+                            to_queue = Action::Me { change: merged };
+                        }
                     }
                 }
             }
-            self.store.queue(account, &serde_json::to_string(action)?)?
+            self.store.queue(account, &serde_json::to_string(&to_queue)?)?
         };
         self.outbox_changed();
         Ok(id as u64)

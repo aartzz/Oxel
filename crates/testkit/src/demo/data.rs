@@ -212,6 +212,8 @@ pub fn build_state() -> DemoState {
         watching: HashMap::new(),
         following: std::collections::HashSet::new(),
         statuses: HashMap::new(),
+        profile_edits: HashMap::new(),
+        social_accounts: HashMap::new(),
     }
 }
 

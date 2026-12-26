@@ -184,6 +184,16 @@ pub struct Social {
     pub url: String,
 }
 
+/// One entry returned by `GET /user/social_accounts`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SocialAccount {
+    #[serde(deserialize_with = "or_default")]
+    pub provider: String,
+    #[serde(deserialize_with = "or_default")]
+    pub url: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Years {
