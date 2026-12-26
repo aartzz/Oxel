@@ -2,68 +2,71 @@
 
 use gpui_kit::{prelude::*, *};
 
-use super::rows::{group, int_stepper, page, row, segmented, toggle_row};
+use super::rows::{group, int_stepper, page, segmented, setting_row, toggle_row};
 use crate::hub;
 use settings::{DiffView, MergeMethod};
 
 pub struct PullRequests;
 
-impl Render for PullRequests {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = hub(cx).read(cx).settings.clone();
-        let diffs = group("Diffs", cx)
-            .child(row(
-                "View",
-                "How changes are laid out. By width splits when there is room.",
-                false,
-                segmented(
-                    &["diff", "view"],
-                    s.diff.view,
-                    &[
-                        ("Unified", "unified", DiffView::Unified),
-                        ("Split", "split", DiffView::Split),
-                        ("By width", "width", DiffView::Width),
-                    ],
-                    cx,
-                ),
+pub(super) fn render_setting(file_key: &str, cx: &App) -> Option<Div> {
+    let s = hub(cx).read(cx).settings.clone();
+    Some(match file_key {
+        "diff.view" => setting_row(
+            &["diff", "view"],
+            "View",
+            "How changes are laid out. By width splits when there is room.",
+            false,
+            segmented(
+                &["diff", "view"],
+                s.diff.view,
+                &[
+                    ("Unified", "unified", DiffView::Unified),
+                    ("Split", "split", DiffView::Split),
+                    ("By width", "width", DiffView::Width),
+                ],
                 cx,
-            ))
-            .child(row(
-                "Tab width",
-                "Spaces per tab in diffs and files. Copying still gives tabs.",
-                false,
-                segmented(
-                    &["diff", "tab_width"],
-                    s.diff.tab_width,
-                    &[("2", 2i64, 2u8), ("4", 4i64, 4u8), ("8", 8i64, 8u8)],
-                    cx,
-                ),
+            ),
+            cx,
+        ),
+        "diff.tab_width" => setting_row(
+            &["diff", "tab_width"],
+            "Tab width",
+            "Spaces per tab in diffs and files. Copying still gives tabs.",
+            false,
+            segmented(
+                &["diff", "tab_width"],
+                s.diff.tab_width,
+                &[("2", 2i64, 2u8), ("4", 4i64, 4u8), ("8", 8i64, 8u8)],
                 cx,
-            ))
-            .child(toggle_row(
-                "Hide whitespace changes",
-                "Start diffs without changes that are only in spaces or tabs.",
-                &["diff", "hide_whitespace"],
-                s.diff.hide_whitespace,
-                false,
-                cx,
-            ))
-            .child(row(
-                "Context lines",
-                "Unchanged lines around each change in local diffs, at least 1 where you stage. GitHub always sends 3.",
-                false,
-                int_stepper("context lines", &["diff", "context"], i32::from(s.diff.context), 0, 20),
-                cx,
-            ));
-        let reviews = group("Reviews", cx).child(toggle_row(
+            ),
+            cx,
+        ),
+        "diff.hide_whitespace" => toggle_row(
+            "Hide whitespace changes",
+            "Start diffs without changes that are only in spaces or tabs.",
+            &["diff", "hide_whitespace"],
+            s.diff.hide_whitespace,
+            false,
+            cx,
+        ),
+        "diff.context" => setting_row(
+            &["diff", "context"],
+            "Context lines",
+            "Unchanged lines around each change in local diffs, at least 1 where you stage. GitHub always sends 3.",
+            false,
+            int_stepper("context lines", &["diff", "context"], i32::from(s.diff.context), 0, 20),
+            cx,
+        ),
+        "reviews.keep_drafts_local" => toggle_row(
             "Keep line comments in Oxel until I send the review",
             "Otherwise they are saved as a pending review on GitHub, which only you can see.",
             &["reviews", "keep_drafts_local"],
             s.reviews.keep_drafts_local,
             false,
             cx,
-        ));
-        let method = row(
+        ),
+        "merge.method" => setting_row(
+            &["merge", "method"],
             "Merge method",
             "Last used remembers your choice for each repository.",
             false,
@@ -79,7 +82,17 @@ impl Render for PullRequests {
                 cx,
             ),
             cx,
-        );
-        page("pull-request-settings", [diffs, reviews, group("Merging", cx).child(method)], cx)
+        ),
+        _ => return None,
+    })
+}
+
+impl Render for PullRequests {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let diff_keys = ["diff.view", "diff.tab_width", "diff.hide_whitespace", "diff.context"];
+        let diffs = group("Diffs", cx).children(diff_keys.into_iter().filter_map(|k| render_setting(k, cx)));
+        let reviews = group("Reviews", cx).children(render_setting("reviews.keep_drafts_local", cx));
+        let merging = group("Merging", cx).children(render_setting("merge.method", cx));
+        page("pull-request-settings", [diffs, reviews, merging], cx)
     }
 }

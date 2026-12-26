@@ -206,6 +206,8 @@ up font_menu::Previous FontMenu > Input
 ctrl-p font_menu::Previous FontMenu > Input
 escape font_menu::Dismiss FontMenu > Input
 escape font_menu::Dismiss FontMenu
+cmd-f settings_page::FocusSearch SettingsPage
+escape settings_page::ClearSearch SettingsSearch > Input
 down picker::Next Picker > Input
 ctrl-n picker::Next Picker > Input
 up picker::Previous Picker > Input

@@ -9,7 +9,10 @@ use ui::{Accent, ActiveLook, Button, Input, InputEvent, InputState, Octicon, Too
 use super::{
     fonts::{FontEvent, FontMenu},
     preview::{self, Shape, Trying},
-    rows::{EDGE, HasMenus, OpenMenu, card, group, menu_row, page, remove, row, segmented, set, stepper, toggle_row},
+    rows::{
+        EDGE, HasMenus, OpenMenu, card, group, menu_row, page, remove, row, segmented, set, setting_row, stepper,
+        toggle_row, with_reset,
+    },
     themes::{ThemeEvent, ThemeMenu, swatch},
 };
 use crate::{
@@ -157,10 +160,14 @@ impl Appearance {
         };
         let own = div().w(px(92.)).child(Input::new(&self.accent_input).aria_label("Accent color of your own"));
         // Below its words: next to the preview there is no room for all of it in one row.
-        vstack(8.)
-            .child(row("Accent color", help, false, own, cx))
-            // The ring around the chosen one stands out, so that the colors are in line with the words.
-            .child(hstack(2.).flex_wrap().ml(px(-EDGE)).children(circles))
+        with_reset(
+            &["theme", "accent"],
+            vstack(8.)
+                .child(row("Accent color", help, false, own, cx))
+                // The ring around the chosen one stands out, so that the colors are in line with the words.
+                .child(hstack(2.).flex_wrap().ml(px(-EDGE)).children(circles)),
+            cx,
+        )
     }
 
     /// Without an accent there is nothing that links could take.
@@ -200,20 +207,27 @@ impl Appearance {
                 .child(hstack(style.gap).children(shades.map(|shade| graph::square(style, shade, 11., p.dark))))
                 .child(style.name)
         });
-        row("Contribution graph", "How it looks on profiles.", false, hstack(8.).children(styles), cx)
+        setting_row(
+            &["theme", "graph"],
+            "Contribution graph",
+            "How it looks on profiles.",
+            false,
+            hstack(8.).children(styles),
+            cx,
+        )
     }
 
     fn theme_row(&self, dark: bool, chosen: &str, cx: &mut Context<Self>) -> Div {
         let chosen = theme::choose(chosen, dark);
-        let (title, help, setting) = match dark {
-            false => ("Light theme", "Used in light mode.", Menu::LightTheme),
-            true => ("Dark theme", "Used in dark mode.", Menu::DarkTheme),
+        let (title, help, setting, key): (&'static str, &'static str, Menu, &'static [&'static str]) = match dark {
+            false => ("Light theme", "Used in light mode.", Menu::LightTheme, &["theme", "light"]),
+            true => ("Dark theme", "Used in dark mode.", Menu::DarkTheme, &["theme", "dark"]),
         };
         let button = Button::new(title)
             .accessibility_label(format!("{title}: {}", chosen.name))
             .child(swatch(chosen))
             .child(chosen.name);
-        menu_row(&self.menu, setting, title, help, button, cx)
+        with_reset(key, menu_row(&self.menu, setting, title, help, button, cx), cx)
     }
 
     fn missing_font_notice(code: bool, chosen: Option<&str>, cx: &App) -> Option<String> {
@@ -278,7 +292,74 @@ impl Appearance {
                 .child(octicon(Octicon::Alert, p.fg_attention).size(px(14.)))
                 .child(msg)
         });
-        vstack(8.).child(menu_row(&self.menu, setting, title, help, button, cx)).children(notice).child(sample)
+        let key: &'static [&'static str] = if code { &["font", "code"] } else { &["font", "ui"] };
+        with_reset(
+            key,
+            vstack(8.).child(menu_row(&self.menu, setting, title, help, button, cx)).children(notice).child(sample),
+            cx,
+        )
+    }
+
+    pub(super) fn render_setting(&self, file_key: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let s = hub(cx).read(cx).settings.clone();
+        Some(match file_key {
+            "theme.mode" => setting_row(
+                &["theme", "mode"],
+                "Theme mode",
+                "Match macOS or pick light or dark.",
+                false,
+                segmented(&["theme", "mode"], s.theme.mode, MODES, cx),
+                cx,
+            ),
+            "theme.light" => self.theme_row(false, &s.theme.light, cx),
+            "theme.dark" => self.theme_row(true, &s.theme.dark, cx),
+            "theme.accent" => self.accent_row(&s.theme.accent, cx),
+            "theme.accent_links" => self.accent_links_row(&s.theme, cx),
+            "font.ui" => self.font_row(false, &s.font, cx),
+            "font.size" => setting_row(
+                &["font", "size"],
+                "Interface size",
+                "Menus, lists and comments.",
+                false,
+                stepper("interface size", &["font", "size"], s.font.size, 10, 24),
+                cx,
+            ),
+            "font.code" => self.font_row(true, &s.font, cx),
+            "font.code_size" => setting_row(
+                &["font", "code_size"],
+                "Code size",
+                "Diffs and code blocks.",
+                false,
+                stepper("code size", &["font", "code_size"], s.font.code_size, 9, 24),
+                cx,
+            ),
+            "font.ligatures" => toggle_row(
+                "Code ligatures",
+                "Join pairs such as -> and != in files, diffs and the editor.",
+                &["font", "ligatures"],
+                s.font.ligatures,
+                false,
+                cx,
+            ),
+            "density" => setting_row(
+                &["density"],
+                "Density",
+                "Adjust spacing in lists and toolbars.",
+                false,
+                segmented(&["density"], s.density, DENSITIES, cx),
+                cx,
+            ),
+            "dates" => setting_row(
+                &["dates"],
+                "Dates",
+                "Show \"3 days ago\" or the full local date and time.",
+                false,
+                segmented(&["dates"], s.dates, DATES, cx),
+                cx,
+            ),
+            "theme.graph" => self.graph_row(&s.theme, cx),
+            _ => return None,
+        })
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -362,36 +443,14 @@ impl Render for Appearance {
         let preview = self.preview(&s, if beside { Shape::Tall } else { Shape::Flat }, cx);
         let (above, aside) = if beside { (None, Some(preview)) } else { (Some(preview), None) };
 
-        let mode = segmented(&["theme", "mode"], s.theme.mode, MODES, cx);
-        let theme = group("Theme", cx)
-            .child(row("Theme mode", "Match macOS or pick light or dark.", false, mode, cx))
-            .child(self.theme_row(false, &s.theme.light, cx))
-            .child(self.theme_row(true, &s.theme.dark, cx))
-            .child(self.accent_row(&s.theme.accent, cx))
-            .child(self.accent_links_row(&s.theme, cx));
+        let theme_keys = ["theme.mode", "theme.light", "theme.dark", "theme.accent", "theme.accent_links"];
+        let theme = group("Theme", cx).children(theme_keys.into_iter().filter_map(|k| self.render_setting(k, cx)));
 
-        let size = stepper("interface size", &["font", "size"], s.font.size, 10, 24);
-        let code_size = stepper("code size", &["font", "code_size"], s.font.code_size, 9, 24);
-        let ligatures = toggle_row(
-            "Code ligatures",
-            "Join pairs such as -> and != in files, diffs and the editor.",
-            &["font", "ligatures"],
-            s.font.ligatures,
-            false,
-            cx,
-        );
-        let density = segmented(&["density"], s.density, DENSITIES, cx);
-        let dates = segmented(&["dates"], s.dates, DATES, cx);
-        let sizes = group("Text and spacing", cx)
-            .child(self.font_row(false, &s.font, cx))
-            .child(row("Interface size", "Menus, lists and comments.", false, size, cx))
-            .child(self.font_row(true, &s.font, cx))
-            .child(row("Code size", "Diffs and code blocks.", false, code_size, cx))
-            .child(ligatures)
-            .child(row("Density", "Adjust spacing in lists and toolbars.", false, density, cx))
-            .child(row("Dates", "Show \"3 days ago\" or the full local date and time.", false, dates, cx));
+        let size_keys = ["font.ui", "font.size", "font.code", "font.code_size", "font.ligatures", "density", "dates"];
+        let sizes =
+            group("Text and spacing", cx).children(size_keys.into_iter().filter_map(|k| self.render_setting(k, cx)));
 
-        let profiles = group("Profiles", cx).child(self.graph_row(&s.theme, cx));
+        let profiles = group("Profiles", cx).children(self.render_setting("theme.graph", cx));
 
         let groups = above.into_iter().chain([theme, sizes, profiles]);
         let page = page("appearance-settings", groups, cx)

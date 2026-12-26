@@ -5,6 +5,7 @@ use std::mem::take;
 use gpui_kit::{component::Selectable as _, prelude::*, *};
 use ui::{ActiveLook, Button, Disableable, Octicon, Switch, color, octicon};
 
+use super::catalog;
 use crate::{
     bits::{heading, hstack, vstack},
     hub,
@@ -85,6 +86,37 @@ pub fn row(title: &'static str, desc: &'static str, disabled: bool, control: imp
         .child(div().flex_none().child(control))
 }
 
+/// Decorates any setting row with `"Default: …"` and a `"Reset"` button when its value differs from default.
+pub fn with_reset(key: &'static [&'static str], content: Div, cx: &App) -> Div {
+    let Some(meta) = catalog::by_key(key) else { return content };
+    if !(meta.is_changed)(&hub(cx).read(cx).settings) {
+        return content;
+    }
+    let p = cx.palette();
+    let reset = Button::new(SharedString::from(format!("reset-{}", meta.file_key)))
+        .xsmall()
+        .label("Reset")
+        .accessibility_label(format!("Reset {} to default ({})", meta.title, meta.default_text))
+        .on_click(move |_, _, cx| remove(key, cx));
+    let bar = hstack(8.)
+        .text_size(px(12.))
+        .text_color(color(p.fg_muted))
+        .child(format!("Default: {}", meta.default_text))
+        .child(reset);
+    vstack(4.).child(content).child(bar)
+}
+
+pub fn setting_row(
+    key: &'static [&'static str],
+    title: &'static str,
+    desc: &'static str,
+    disabled: bool,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    with_reset(key, row(title, desc, disabled, control, cx), cx)
+}
+
 pub fn toggle_row(
     title: &'static str,
     desc: &'static str,
@@ -98,7 +130,7 @@ pub fn toggle_row(
         .checked(checked)
         .disabled(disabled)
         .on_click(move |next: &bool, _, cx| set(key, *next, cx));
-    row(title, desc, disabled, switch, cx)
+    with_reset(key, row(title, desc, disabled, switch, cx), cx)
 }
 
 /// A few choices next to each other: what each is called, what the settings file calls it, and its value.
@@ -182,6 +214,7 @@ pub fn settings_file(cx: &App) -> Div {
         .child(path.display().to_string());
     let open = Button::new("open-settings-file")
         .small()
+        .accessibility_label("Open settings file")
         .label("Open settings file")
         .icon(Octicon::LinkExternal)
         .on_click(move |_, _, cx| cx.open_with_system(&path));

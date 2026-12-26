@@ -313,6 +313,7 @@ enum PageScope {
     Topic,
     FindAll,
     Local,
+    Settings,
     ThemeMenu,
     FontMenu,
 }
@@ -344,6 +345,7 @@ fn page_scope_of(atom: &str) -> Option<PageScope> {
         "Topic" => PageScope::Topic,
         "FindAll" => PageScope::FindAll,
         "Local" => PageScope::Local,
+        "SettingsPage" | "SettingsSearch" => PageScope::Settings,
         "ThemeMenu" => PageScope::ThemeMenu,
         "FontMenu" => PageScope::FontMenu,
         // Window-wide or shared overlays (`Oxel`, `Input`, `Findable`, `FindBar`, `Picker`, `MarkdownEditor`, `SideMenu`).

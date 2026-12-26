@@ -4,7 +4,7 @@ use gpui_kit::{prelude::*, *};
 use settings::PullMode;
 use ui::{ActiveLook, Button, Input, InputEvent, InputState, Octicon, color};
 
-use super::rows::{group, label, page, row, segmented, set, toggle_row};
+use super::rows::{group, label, page, segmented, set, setting_row, toggle_row, with_reset};
 use crate::{
     SettingsChanged,
     bits::{hstack, icon_button, vstack},
@@ -96,17 +96,22 @@ impl Git {
         let add = Button::new("add-git-folder")
             .small()
             .icon(Octicon::Plus)
+            .accessibility_label("Add clone folder")
             .label("Add folder…")
             .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx)));
-        vstack(8.)
-            .child(row(
-                "Clone folders",
-                "Folders scanned for local repositories. Leave empty to check common code folders.",
-                false,
-                add,
-                cx,
-            ))
-            .when(!rows.is_empty(), |d| d.child(vstack(0.).children(rows)))
+        with_reset(
+            &["git", "folders"],
+            vstack(8.)
+                .child(super::rows::row(
+                    "Clone folders",
+                    "Folders scanned for local repositories. Leave empty to check common code folders.",
+                    false,
+                    add,
+                    cx,
+                ))
+                .when(!rows.is_empty(), |d| d.child(vstack(0.).children(rows))),
+            cx,
+        )
     }
 
     fn editor(&self, editor: &str, cx: &App) -> Div {
@@ -130,15 +135,120 @@ impl Git {
                 .on_click(move |_, _, cx| set(&["git", "editor"], cmd, cx))
                 .child(name)
         });
-        vstack(8.)
-            .child(label(
-                "Editor",
-                "Command used to open files ({file} and {line} are replaced). Leave empty for the default app.",
+        with_reset(
+            &["git", "editor"],
+            vstack(8.)
+                .child(label(
+                    "Editor",
+                    "Command used to open files ({file} and {line} are replaced). Leave empty for the default app.",
+                    false,
+                    cx,
+                ))
+                .child(div().flex().flex_wrap().gap(px(6.)).children(presets))
+                .child(Input::new(&self.editor_input).aria_label("Editor command")),
+            cx,
+        )
+    }
+
+    pub(super) fn render_setting(&self, file_key: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let s = hub(cx).read(cx).settings.git.clone();
+        let c = &s.checks;
+        Some(match file_key {
+            "git.folders" => self.folders(&s.folders, cx),
+            "git.editor" => self.editor(&s.editor, cx),
+            "git.pull" => setting_row(
+                &["git", "pull"],
+                "Pull strategy",
+                "How Pull updates your current branch.",
+                false,
+                segmented(&["git", "pull"], s.pull, PULLS, cx),
+                cx,
+            ),
+            "git.initial_branch" => with_reset(
+                &["git", "initial_branch"],
+                vstack(8.)
+                    .child(label(
+                        "Initial branch",
+                        "For new local repositories, including folders you publish. Leave empty to use Git’s default or main.",
+                        false,
+                        cx,
+                    ))
+                    .child(Input::new(&self.branch_input).aria_label("Initial branch")),
+                cx,
+            ),
+            "git.fetch_every" => setting_row(
+                &["git", "fetch_every"],
+                "Fetch in the background",
+                "For clones that are open in a tab. It never asks for a password, leaves your files alone, and stops on battery below 50%.",
+                false,
+                segmented(&["git", "fetch_every"], s.fetch_every, FETCHES, cx),
+                cx,
+            ),
+            "git.push_after_commit" => toggle_row(
+                "Push after each commit",
+                "Never with force. The button for a commit then says so, and the other one only commits.",
+                &["git", "push_after_commit"],
+                s.push_after_commit,
                 false,
                 cx,
-            ))
-            .child(div().flex().flex_wrap().gap(px(6.)).children(presets))
-            .child(Input::new(&self.editor_input))
+            ),
+            "git.message_command" => with_reset(
+                &["git", "message_command"],
+                vstack(8.)
+                    .child(label(
+                        "Command that writes a commit message",
+                        "Adds “Write a message” to the commit form. A click there runs this command in the clone and gives it \
+                         the whole staged diff. If the command sends that somewhere, your code leaves this Mac. What it \
+                         prints goes in the message field. Leave empty for none.",
+                        false,
+                        cx,
+                    ))
+                    .child(Input::new(&self.message_input).aria_label("Commit message command")),
+                cx,
+            ),
+            "git.checks.conflict_marks" => toggle_row(
+                "Conflict marks",
+                "Lines such as <<<<<<< that a conflict left.",
+                &["git", "checks", "conflict_marks"],
+                c.conflict_marks,
+                false,
+                cx,
+            ),
+            "git.checks.secrets" => toggle_row(
+                "Secrets",
+                "Tokens and private keys. What is found is never shown or saved.",
+                &["git", "checks", "secrets"],
+                c.secrets,
+                false,
+                cx,
+            ),
+            "git.checks.secret_files" => toggle_row(
+                "Files that usually hold secrets",
+                "New ones, such as .env.",
+                &["git", "checks", "secret_files"],
+                c.secret_files,
+                false,
+                cx,
+            ),
+            "git.checks.big_files" => toggle_row(
+                "Files over 50 MB",
+                "GitHub refuses files over 100 MB.",
+                &["git", "checks", "big_files"],
+                c.big_files,
+                false,
+                cx,
+            ),
+            "git.checks.line_ends" => toggle_row(
+                "Line ends that differ from the file",
+                "Windows line ends in a file without them, or the other way round.",
+                &["git", "checks", "line_ends"],
+                c.line_ends,
+                false,
+                cx,
+            ),
+            "git.checks.todo" => toggle_row("TODO in new lines", "And FIXME.", &["git", "checks", "todo"], c.todo, false, cx),
+            _ => return None,
+        })
     }
 }
 
@@ -174,77 +284,26 @@ fn text_setting(
 
 impl Render for Git {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = hub(cx).read(cx).settings.git.clone();
-        let git = group("Git", cx).child(self.folders(&s.folders, cx)).child(self.editor(&s.editor, cx)).child(row(
-            "Pull strategy",
-            "How Pull updates your current branch.",
-            false,
-            segmented(&["git", "pull"], s.pull, PULLS, cx),
-            cx,
-        ));
-        let git = git.child(
-            vstack(8.)
-                .child(label("Initial branch", "For new local repositories, including folders you publish. Leave empty to use Git’s default or main.", false, cx))
-                .child(Input::new(&self.branch_input).aria_label("Initial branch")),
-        );
-        let git = git.child(row(
-            "Fetch in the background",
-            "For clones that are open in a tab. It never asks for a password, leaves your files alone, and stops on battery below 50%.",
-            false,
-            segmented(&["git", "fetch_every"], s.fetch_every, FETCHES, cx),
-            cx,
-        ));
-        let git = git.child(toggle_row(
-            "Push after each commit",
-            "Never with force. The button for a commit then says so, and the other one only commits.",
-            &["git", "push_after_commit"],
-            s.push_after_commit,
-            false,
-            cx,
-        ));
-        let git = git.child(
-            vstack(8.)
-                .child(label(
-                    "Command that writes a commit message",
-                    "Adds “Write a message” to the commit form. A click there runs this command in the clone and gives it \
-                     the whole staged diff. If the command sends that somewhere, your code leaves this Mac. What it \
-                     prints goes in the message field. Leave empty for none.",
-                    false,
-                    cx,
-                ))
-                .child(Input::new(&self.message_input)),
-        );
-        let c = &s.checks;
-        let rows: [(&'static str, &'static str, &'static [&'static str], bool); 6] = [
-            (
-                "Conflict marks",
-                "Lines such as <<<<<<< that a conflict left.",
-                &["git", "checks", "conflict_marks"],
-                c.conflict_marks,
-            ),
-            (
-                "Secrets",
-                "Tokens and private keys. What is found is never shown or saved.",
-                &["git", "checks", "secrets"],
-                c.secrets,
-            ),
-            (
-                "Files that usually hold secrets",
-                "New ones, such as .env.",
-                &["git", "checks", "secret_files"],
-                c.secret_files,
-            ),
-            ("Files over 50 MB", "GitHub refuses files over 100 MB.", &["git", "checks", "big_files"], c.big_files),
-            (
-                "Line ends that differ from the file",
-                "Windows line ends in a file without them, or the other way round.",
-                &["git", "checks", "line_ends"],
-                c.line_ends,
-            ),
-            ("TODO in new lines", "And FIXME.", &["git", "checks", "todo"], c.todo),
+        let git_keys = [
+            "git.folders",
+            "git.editor",
+            "git.pull",
+            "git.initial_branch",
+            "git.fetch_every",
+            "git.push_after_commit",
+            "git.message_command",
         ];
+        let check_keys = [
+            "git.checks.conflict_marks",
+            "git.checks.secrets",
+            "git.checks.secret_files",
+            "git.checks.big_files",
+            "git.checks.line_ends",
+            "git.checks.todo",
+        ];
+        let git = group("Git", cx).children(git_keys.into_iter().filter_map(|k| self.render_setting(k, cx)));
         let checks = group("Look for this before a commit", cx)
-            .children(rows.map(|(title, about, key, on)| toggle_row(title, about, key, on, false, cx)));
+            .children(check_keys.into_iter().filter_map(|k| self.render_setting(k, cx)));
         page("git-settings", [git, checks], cx)
     }
 }

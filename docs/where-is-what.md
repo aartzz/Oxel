@@ -285,7 +285,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
   Both the folder picker in `local/away.rs` and first-time publishing in `repos/publish.rs` use it.
   `parts.rs` words of a line, splitting a hunk, selecting only spaces and the menu of a changed file, `stashes.rs` the dialogs for stashes, `remotes.rs`, `worktrees.rs`, `submodules.rs` and `positions.rs` lists beside the branches, `back.rs` the question before a branch goes back, `gone.rs` the banner that brings one back, `edit.rs` editing the lines of a hunk in the file (`Repo::edit_hunk`).
 - **`settings_page/`**: a file per section: `general.rs`, `account/` (`mod.rs`, `emails.rs`, `keys.rs`, `blocks.rs`, `checks.rs`), `usage.rs` (`usage/checks.rs`), `appearance.rs`, `shortcuts.rs` (`shortcuts_checks.rs`), `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
-  `advanced.rs`, `storage.rs`, `diagnostics.rs`. `rows.rs` has the rows they are made of. `preview.rs`, `themes.rs` and `fonts.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
+  `advanced.rs`, `storage.rs`, `diagnostics.rs`. `rows.rs` has the rows they are made of (with `Default` + `Reset` on changed rows). `catalog.rs` indexes every setting for search and "Changed only" (`search_checks.rs` tests it). `preview.rs`, `themes.rs` and `fonts.rs` belong to `appearance.rs`. `settings_page.rs` has the sidebar search, filter, and list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
 
 ### `sync`

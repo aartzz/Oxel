@@ -54,16 +54,52 @@ impl SettingsFile {
         self.change_doc(|doc| set_key(doc, parents, leaf, value.into()))
     }
 
-    /// Takes a value out, so its default counts again.
+    /// Takes a value out, so its default counts again. Removes any empty parent tables left behind
+    /// unless they carry a comment.
     pub fn remove(&self, key: &[&str]) -> Result<(), SettingsError> {
         let (&leaf, parents) = key.split_last().ok_or(SettingsError::EmptyKey)?;
         self.change_doc(|doc| {
+            let find = |t: &dyn TableLike, s: &str| {
+                let alt = s.replace('_', "-");
+                t.contains_key(s).then(|| s.to_string()).or_else(|| t.contains_key(&alt).then_some(alt))
+            };
+            let mut resolved: Vec<String> = Vec::with_capacity(parents.len());
             let mut table: Option<&mut dyn TableLike> = Some(doc.as_table_mut());
-            for parent in parents {
-                table = table.and_then(|t| t.get_mut(parent)).and_then(Item::as_table_like_mut);
+            for &parent in parents {
+                let Some(t) = table else { break };
+                let Some(k) = find(t, parent) else {
+                    table = None;
+                    break;
+                };
+                resolved.push(k.clone());
+                table = t.get_mut(&k).and_then(Item::as_table_like_mut);
             }
-            if let Some(table) = table {
-                table.remove(leaf);
+            if let Some(t) = table
+                && let Some(k) = find(t, leaf)
+            {
+                t.remove(&k);
+            }
+            // Prune empty parent tables from deepest up, keeping any table that has a comment.
+            for depth in (0..resolved.len()).rev() {
+                let mut parent_table: Option<&mut dyn TableLike> = Some(doc.as_table_mut());
+                for seg in &resolved[..depth] {
+                    parent_table = parent_table.and_then(|t| t.get_mut(seg)).and_then(Item::as_table_like_mut);
+                }
+                let Some(parent_table) = parent_table else { continue };
+                let child_key = &resolved[depth];
+                let should_prune = match parent_table.get(child_key) {
+                    Some(Item::Table(t)) => {
+                        t.is_empty()
+                            && !t.decor().prefix().and_then(|r| r.as_str()).is_some_and(|s| s.contains('#'))
+                            && !t.decor().suffix().and_then(|r| r.as_str()).is_some_and(|s| s.contains('#'))
+                    }
+                    _ => false,
+                };
+                if should_prune {
+                    parent_table.remove(child_key);
+                } else {
+                    break;
+                }
             }
             Ok(())
         })

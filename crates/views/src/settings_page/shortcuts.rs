@@ -7,7 +7,7 @@ use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, Input, InputEvent, InputState, Octicon, Switch, color, octicon,
 };
 
-use super::rows::{card, group, page_filtered, row, set, settings_file};
+use super::rows::{card, group, page_filtered, set, setting_row, settings_file};
 use crate::{
     SettingsChanged,
     bits::{hstack, icon_button, vstack},
@@ -408,7 +408,22 @@ impl Shortcuts {
         let clear = icon_button("clear-shortcut", Octicon::X, "Remove global shortcut", cx.palette())
             .on_click(|_, _, cx| set(&["global_shortcut"], "", cx));
         let control = hstack(4.).child(record).when(!shortcut.is_empty(), |d| d.child(clear));
-        row("Shortcut to show Oxel", "Works in every app. Press it again to hide Oxel.", false, control, cx)
+        setting_row(
+            &["global_shortcut"],
+            "Shortcut to show Oxel",
+            "Works in every app. Press it again to hide Oxel.",
+            false,
+            control,
+            cx,
+        )
+    }
+
+    pub(super) fn render_setting(&self, file_key: &str, cx: &mut Context<Self>) -> Option<Div> {
+        if file_key == "global_shortcut" && cfg!(target_os = "macos") {
+            let shortcut = hub(cx).read(cx).settings.global_shortcut.clone();
+            return Some(self.global_row(&shortcut, cx));
+        }
+        None
     }
 
     fn invalid_entries_box(problems: &[KeyProblem], cx: &App) -> Div {

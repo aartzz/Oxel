@@ -5,7 +5,9 @@ use settings::Start;
 use sync::Priority;
 use ui::{ActiveLook, Button, Octicon, color, octicon};
 
-use super::rows::{HasMenus, OpenMenu, group, menu_row, page, row, segmented, set, toggle_row};
+use super::rows::{
+    HasMenus, OpenMenu, group, menu_row, page, segmented, set, setting_row, settings_file, toggle_row, with_reset,
+};
 use crate::{
     Route,
     bits::hstack,
@@ -63,16 +65,55 @@ impl General {
     }
 
     fn tab_row(&self, tab: Tab, chosen: &Start, cx: &mut Context<Self>) -> Div {
-        let (title, help) = match tab {
-            Tab::First => ("First tab", "It is always there and doesn't close."),
-            Tab::New => ("New tab", "What a new tab shows."),
+        let (title, help, key): (&'static str, &'static str, &'static [&'static str]) = match tab {
+            Tab::First => ("First tab", "It is always there and doesn't close.", &["tabs", "first"]),
+            Tab::New => ("New tab", "What a new tab shows.", &["tabs", "new"]),
         };
         let (icon, name) = place(chosen);
         let button = Button::new(title)
             .accessibility_label(format!("{title}: {name}"))
             .child(octicon(icon, cx.palette().fg_muted))
             .child(div().max_w(px(280.)).truncate().child(name));
-        menu_row(&self.menu, tab, title, help, button, cx)
+        with_reset(key, menu_row(&self.menu, tab, title, help, button, cx), cx)
+    }
+
+    fn restore_row(&self, restore: settings::Restore, cx: &App) -> Div {
+        use settings::Restore;
+        setting_row(
+            &["tabs", "restore"],
+            "Reopen tabs",
+            "Only the first tab is pinned. It always opens at startup.",
+            false,
+            segmented(
+                &["tabs", "restore"],
+                restore,
+                &[("All", "all", Restore::All), ("Pinned", "pinned", Restore::Pinned), ("None", "none", Restore::None)],
+                cx,
+            ),
+            cx,
+        )
+    }
+
+    fn updates_row(&self, check: bool, cx: &App) -> Div {
+        toggle_row(
+            "Check for updates",
+            "Look on GitHub once a day for a newer version.",
+            &["updates", "check"],
+            check,
+            false,
+            cx,
+        )
+    }
+
+    pub(super) fn render_setting(&self, file_key: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let s = hub(cx).read(cx).settings.clone();
+        Some(match file_key {
+            "tabs.first" => self.tab_row(Tab::First, &s.tabs.first, cx),
+            "tabs.new" => self.tab_row(Tab::New, &s.tabs.new, cx),
+            "tabs.restore" => self.restore_row(s.tabs.restore, cx),
+            "updates.check" => self.updates_row(s.updates.check, cx),
+            _ => return None,
+        })
     }
 
     fn updates(&self, check: bool, cx: &mut Context<Self>) -> Div {
@@ -81,27 +122,21 @@ impl General {
             Some(new) => format!("This is Oxel {VERSION}. Version {new} is out."),
             None => format!("This is Oxel {VERSION}."),
         };
-        let releases = Button::new("releases").small().label("See releases").on_click(cx.listener(|_, _, _, cx| {
-            hub(cx).clone().update(cx, |hub, cx| {
-                if let Some(account) = hub.main_account().map(|a| a.id) {
-                    hub.open(account, Route::Releases(HOME.into()), false, cx);
-                }
-            });
-        }));
-        group("Updates", cx)
-            .child(toggle_row(
-                "Check for updates",
-                "Look on GitHub once a day for a newer version.",
-                &["updates", "check"],
-                check,
-                false,
-                cx,
-            ))
-            .child(
-                hstack(12.)
-                    .child(div().flex_1().text_color(color(cx.palette().fg_muted)).child(version))
-                    .when(newer.is_some(), |d| d.child(releases)),
-            )
+        let releases =
+            Button::new("releases").small().accessibility_label("See releases").label("See releases").on_click(
+                cx.listener(|_, _, _, cx| {
+                    hub(cx).clone().update(cx, |hub, cx| {
+                        if let Some(account) = hub.main_account().map(|a| a.id) {
+                            hub.open(account, Route::Releases(HOME.into()), false, cx);
+                        }
+                    });
+                }),
+            );
+        group("Updates", cx).child(self.updates_row(check, cx)).child(
+            hstack(12.)
+                .child(div().flex_1().text_color(color(cx.palette().fg_muted)).child(version))
+                .when(newer.is_some(), |d| d.child(releases)),
+        )
     }
 }
 
@@ -148,20 +183,9 @@ impl Render for General {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = hub(cx).read(cx).settings.clone();
         let tabs = [self.tab_row(Tab::First, &s.tabs.first, cx), self.tab_row(Tab::New, &s.tabs.new, cx)];
-        use settings::Restore;
-        let restore = row(
-            "Reopen tabs",
-            "Only the first tab is pinned. It always opens at startup.",
-            false,
-            segmented(
-                &["tabs", "restore"],
-                s.tabs.restore,
-                &[("All", "all", Restore::All), ("Pinned", "pinned", Restore::Pinned), ("None", "none", Restore::None)],
-                cx,
-            ),
-            cx,
-        );
-        let groups = [group("Tabs", cx).children(tabs).child(restore), self.updates(s.updates.check, cx)];
+        let restore = self.restore_row(s.tabs.restore, cx);
+        let file = group("Settings file", cx).child(settings_file(cx));
+        let groups = [group("Tabs", cx).children(tabs).child(restore), self.updates(s.updates.check, cx), file];
         page("general-settings", groups, cx).track_focus(&self.focus)
     }
 }

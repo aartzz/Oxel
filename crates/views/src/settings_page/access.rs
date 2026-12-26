@@ -5,7 +5,7 @@ use gpui_kit::{prelude::*, *};
 use sync::GhInfo;
 use ui::{ActiveLook, Button, Input, InputEvent, InputState, Octicon, Spinner, color, octicon};
 
-use super::rows::{card, group, label, page, set, toggle_row};
+use super::rows::{card, group, label, page, set, toggle_row, with_reset};
 use crate::{
     SettingsChanged,
     bits::{hstack, vstack},
@@ -86,11 +86,18 @@ impl Access {
                 Some(vstack(8.).child(head).children(accounts).children(nobody))
             }
         };
-        let path = vstack(8.)
-            .child(label("Where gh is", "Leave empty to let Oxel find it.", false, cx))
-            .child(Input::new(&self.gh_input));
+        let path = self.render_setting("gh.path", cx).unwrap();
         group("GitHub CLI", cx)
-            .child(toggle_row(
+            .children(self.render_setting("gh.enabled", cx))
+            .children(state.map(|state| card(12., p.bg_muted, p.border_default, state)))
+            .when(gh.enabled, |d| d.children(self.render_setting("gh.events", cx)))
+            .when(gh.enabled, |d| d.children(self.gh_owners(cx)).child(path))
+    }
+
+    pub(super) fn render_setting(&self, file_key: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let gh = hub(cx).read(cx).settings.gh.clone();
+        Some(match file_key {
+            "gh.enabled" => toggle_row(
                 "Use the gh command",
                 "For what GitHub only lets its own app do, such as opening an organization that keeps Oxel out. \
                  Oxel asks before it uses gh for one.",
@@ -98,20 +105,25 @@ impl Access {
                 gh.enabled,
                 false,
                 cx,
-            ))
-            .children(state.map(|state| card(12., p.bg_muted, p.border_default, state)))
-            .when(gh.enabled, |d| {
-                d.child(toggle_row(
-                    "Live pull requests",
-                    "Oxel subscribes to events of the pull request on screen through gh, on your GitHub account, and \
-                     shows what happens at once. Without this it looks by itself now and then.",
-                    &["gh", "events"],
-                    gh.events,
-                    false,
-                    cx,
-                ))
-            })
-            .when(gh.enabled, |d| d.children(self.gh_owners(cx)).child(path))
+            ),
+            "gh.events" => toggle_row(
+                "Live pull requests",
+                "Oxel subscribes to events of the pull request on screen through gh, on your GitHub account, and \
+                 shows what happens at once. Without this it looks by itself now and then.",
+                &["gh", "events"],
+                gh.events,
+                !gh.enabled,
+                cx,
+            ),
+            "gh.path" => with_reset(
+                &["gh", "path"],
+                vstack(8.)
+                    .child(label("Where gh is", "Leave empty to let Oxel find it.", false, cx))
+                    .child(Input::new(&self.gh_input).aria_label("Path to gh command")),
+                cx,
+            ),
+            _ => return None,
+        })
     }
 
     /// The organizations that are asked for through `gh`, each with a way to stop that.

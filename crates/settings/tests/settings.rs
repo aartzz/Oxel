@@ -356,6 +356,38 @@ fn edit_keys_preserves_comments_order_and_reports_lines() {
 }
 
 #[test]
+fn remove_prunes_empty_tables_unless_they_have_a_comment() {
+    let tmp = TempDir::new("remove-prune");
+    let path = tmp.path().join("settings.toml");
+    fs::write(
+        &path,
+        "# keep top\ndensity = \"compact\"\n\n[diff]\ntab_width = 8\n\n# keep commented table\n[merge]\nmethod = \"squash\"\n\n[theme]\nmode = \"dark\"\naccent = \"blue\"\n",
+    )
+    .unwrap();
+    let file = SettingsFile::open(path.clone());
+
+    // Removing the only key in `[diff]` removes the empty `[diff]` table too.
+    file.remove(&["diff", "tab_width"]).unwrap();
+    // Removing the only key in `[merge]` keeps `[merge]` because it has a comment.
+    file.remove(&["merge", "method"]).unwrap();
+    // Removing one key in `[theme]` keeps `[theme]` and the other key.
+    file.remove(&["theme", "mode"]).unwrap();
+
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# keep top"), "{text}");
+    assert!(!text.contains("[diff]"), "empty uncommented table should be pruned:\n{text}");
+    assert!(text.contains("# keep commented table"), "{text}");
+    assert!(text.contains("[merge]"), "commented table should stay:\n{text}");
+    assert!(text.contains("accent = \"blue\""), "{text}");
+    let (s, probs) = Settings::parse(&text);
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(s.diff.tab_width, 4);
+    assert_eq!(s.merge.method, settings::MergeMethod::Last);
+    assert_eq!(s.theme.mode, Mode::System);
+    assert_eq!(s.theme.accent, "blue");
+}
+
+#[test]
 fn unknown_key_warnings() {
     let input = "\
 mystery = 1
