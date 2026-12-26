@@ -1,4 +1,6 @@
 //! Default shortcuts in dispatch order.
+use std::collections::HashMap;
+
 use crate::*;
 use gpui_kit::{component::kbd::Kbd, prelude::*, *};
 
@@ -60,16 +62,63 @@ pub fn table() -> Vec<Key> {
     groups().into_iter().flatten().collect()
 }
 
-pub fn bind_keys(cx: &mut App) {
-    let [before, after] = groups();
-    cx.bind_keys(before.into_iter().map(|key| key.binding));
-    local::bind_keys(cx);
-    cx.bind_keys(after.into_iter().map(|key| key.binding));
+/// Shortcuts bound outside the customizable table (local git client).
+pub fn fixed() -> Vec<Key> {
+    local::fixed_keys()
 }
 
-/// The defaults, and what the user's settings file adds: what it does, and the keys.
-pub struct Shortcuts(pub Vec<Key>, pub Vec<(String, KeyBinding)>);
+pub fn bind_keys(cx: &mut App) {
+    bind_keys_filtered(cx, |_| true);
+}
+
+pub fn bind_keys_filtered(cx: &mut App, mut keep: impl FnMut(&Key) -> bool) {
+    let [before, after] = groups();
+    cx.bind_keys(before.into_iter().filter(|k| keep(k)).map(|key| key.binding));
+    local::bind_keys(cx);
+    cx.bind_keys(after.into_iter().filter(|k| keep(k)).map(|key| key.binding));
+}
+
+/// A wrong or unknown entry in `[keys]` of the settings file, with its line number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyProblem {
+    pub line: usize,
+    pub keys: String,
+    pub action: String,
+    pub message: String,
+}
+
+/// The defaults, fixed non-editable shortcuts, active overrides, invalid entries, and live formatted keys.
+pub struct Shortcuts {
+    pub defaults: Vec<Key>,
+    pub fixed: Vec<Key>,
+    pub mine: Vec<(String, KeyBinding)>,
+    pub problems: Vec<KeyProblem>,
+    pub active: HashMap<String, String>,
+}
 impl Global for Shortcuts {}
+
+/// Active formatted shortcut (e.g. `"⌘K"`) for an action name, if currently bound.
+pub fn shortcut_for(action: &str, cx: &App) -> Option<String> {
+    cx.try_global::<Shortcuts>().and_then(|s| s.active.get(action).cloned())
+}
+
+/// Active formatted shortcut for a palette page action, matching its default key or action name.
+pub fn shortcut_for_page_action(name: &str, default_keys: Option<&str>, cx: &App) -> Option<String> {
+    if let Some(shortcuts) = cx.try_global::<Shortcuts>()
+        && let Some(def) = default_keys
+    {
+        let norm = crate::shortcut_rules::normalize_chord(def);
+        if let Some(entry) = shortcuts
+            .defaults
+            .iter()
+            .find(|k| crate::shortcut_rules::normalize_chord(k.keys) == norm && k.name.eq_ignore_ascii_case(name))
+            .or_else(|| shortcuts.defaults.iter().find(|k| k.name.eq_ignore_ascii_case(name)))
+        {
+            return shortcuts.active.get(entry.binding.action().name()).cloned();
+        }
+    }
+    default_keys.map(crate::shortcut_rules::format_chord)
+}
 
 pub fn row(name: String, binding: &KeyBinding) -> Stateful<Div> {
     let strokes = binding.keystrokes();

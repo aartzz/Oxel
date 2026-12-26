@@ -26,13 +26,24 @@ pub fn remove(key: &[&str], cx: &mut App) {
 /// The groups of a section, which scroll as a whole. Above them is what's wrong in the settings
 /// file, whichever section is open.
 pub fn page(id: &'static str, groups: impl IntoIterator<Item = Div>, cx: &App) -> Stateful<Div> {
-    let problems = &hub(cx).read(cx).settings_problems;
+    page_filtered(id, groups, &[], cx)
+}
+
+/// Like [`page`], but omits problems listed in `hide_problems` (used when the section renders them itself).
+pub fn page_filtered(
+    id: &'static str,
+    groups: impl IntoIterator<Item = Div>,
+    hide_problems: &[String],
+    cx: &App,
+) -> Stateful<Div> {
+    let problems: Vec<String> =
+        hub(cx).read(cx).settings_problems.iter().filter(|p| !hide_problems.contains(p)).cloned().collect();
     let content = vstack(28.)
         .w_full()
         .max_w(px(WIDTH + 2. * EDGE))
         .px(px(EDGE))
         .pb(px(24.))
-        .when(!problems.is_empty(), |d| d.child(problems_box(problems, cx)))
+        .when(!problems.is_empty(), |d| d.child(problems_box(&problems, cx)))
         .children(groups);
     div().id(id).size_full().overflow_y_scroll().child(content)
 }

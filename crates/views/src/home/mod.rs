@@ -432,7 +432,9 @@ impl Render for HomePage {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Search)))
             .child(octicon(Octicon::Search, p.fg_muted))
             .child(div().flex_1().child("Search or jump to a repository, person, pull request…"))
-            .child(div().text_size(px(12.)).child("⌘K"));
+            .children(
+                crate::keys::shortcut_for("oxel::TogglePalette", cx).map(|keys| div().text_size(px(12.)).child(keys)),
+            );
         div()
             .id("home")
             .key_context("Home")

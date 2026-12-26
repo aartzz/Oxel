@@ -62,7 +62,7 @@ fn make(section: AppSettings, window: &mut Window, cx: &mut App) -> AnyView {
         AppSettings::Account => cx.new(|cx| account::Account::new(window, cx)).into(),
         AppSettings::Usage => cx.new(usage::Usage::new).into(),
         AppSettings::Appearance => cx.new(|cx| appearance::Appearance::new(window, cx)).into(),
-        AppSettings::Shortcuts => cx.new(shortcuts::Shortcuts::new).into(),
+        AppSettings::Shortcuts => cx.new(|cx| shortcuts::Shortcuts::new(window, cx)).into(),
         AppSettings::Inbox => cx.new(|_| inbox::Inbox).into(),
         AppSettings::Alerts => cx.new(|_| alerts::Alerts).into(),
         AppSettings::PullRequests => cx.new(|_| pulls::PullRequests).into(),

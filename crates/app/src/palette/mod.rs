@@ -215,7 +215,7 @@ impl Palette {
 
     /// Lists what can be done on the page below.
     pub fn offering(mut self, actions: Vec<PageAction>, cx: &mut Context<Self>) -> Self {
-        self.entries.offer(actions, cx.palette());
+        self.entries.offer(actions, cx);
         self.search("", cx);
         self
     }

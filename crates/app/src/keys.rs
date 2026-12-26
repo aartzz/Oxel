@@ -1,9 +1,12 @@
 //! Keyboard shortcuts and the menu bar.
 
+use std::collections::{BTreeMap, HashMap};
+
 use crate::workspace::*;
 use gpui_kit::{prelude::*, *};
 use settings::Settings;
-use views::keys::{Key, Shortcuts, key};
+use views::keys::{Key, KeyProblem, Shortcuts, key};
+use views::shortcut_rules::{KeyWord, format_chord, guard_plain_context, is_default_disabled, parse_key_words};
 #[cfg(test)]
 mod tests;
 
@@ -59,6 +62,7 @@ fn table(voice_over: bool) -> Vec<Key> {
 struct KitKeys {
     bindings: Vec<KeyBinding>,
     settings: Settings,
+    key_lines: BTreeMap<String, usize>,
     voice_over: bool,
 }
 
@@ -74,21 +78,22 @@ fn voice_over_enabled() -> bool {
 impl Global for KitKeys {}
 
 /// Binds the defaults, then what the settings file adds or removes. Returns what didn't work.
-pub fn apply(settings: &Settings, cx: &mut App) -> Vec<String> {
-    apply_with(settings, voice_over_enabled(), cx)
+pub fn apply(settings: &Settings, key_lines: &BTreeMap<String, usize>, cx: &mut App) -> Vec<String> {
+    apply_with(settings, key_lines, voice_over_enabled(), cx)
 }
 
-fn apply_with(settings: &Settings, voice_over: bool, cx: &mut App) -> Vec<String> {
+fn apply_with(settings: &Settings, key_lines: &BTreeMap<String, usize>, voice_over: bool, cx: &mut App) -> Vec<String> {
     if !cx.has_global::<KitKeys>() {
         let kit = cx.key_bindings().borrow().bindings().cloned().collect();
-        cx.set_global(KitKeys { bindings: kit, settings: settings.clone(), voice_over });
+        cx.set_global(KitKeys { bindings: kit, settings: settings.clone(), key_lines: key_lines.clone(), voice_over });
         let navigation = KeyBindingContextPredicate::parse(NAVIGATION).unwrap();
         let mut timers = std::collections::HashMap::new();
         cx.intercept_keystrokes(move |event, window, cx| {
             let enabled = voice_over_enabled();
             if enabled != cx.global::<KitKeys>().voice_over {
-                let settings = cx.global::<KitKeys>().settings.clone();
-                apply_with(&settings, enabled, cx);
+                let kit = cx.global::<KitKeys>();
+                let (settings, lines) = (kit.settings.clone(), kit.key_lines.clone());
+                apply_with(&settings, &lines, enabled, cx);
             }
             let id = window.window_handle().window_id();
             timers.remove(&id);
@@ -123,6 +128,7 @@ fn apply_with(settings: &Settings, voice_over: bool, cx: &mut App) -> Vec<String
     } else {
         let kit = cx.global_mut::<KitKeys>();
         kit.settings = settings.clone();
+        kit.key_lines = key_lines.clone();
         kit.voice_over = voice_over;
     }
     // GPUI can't remove one shortcut, so start over: a line deleted from the file must
@@ -130,44 +136,143 @@ fn apply_with(settings: &Settings, voice_over: bool, cx: &mut App) -> Vec<String
     cx.clear_key_bindings();
     let kit = cx.global::<KitKeys>().bindings.clone();
     cx.bind_keys(kit);
-    let mut problems = vec![];
-    let mut keys = table(voice_over);
-    cx.bind_keys(keys.iter().map(|k| k.binding.clone()));
-    views::bind_keys(cx);
-    keys.extend(views::keys::table());
-    let menu = menu_keys();
-    cx.bind_keys(menu.iter().map(|k| k.binding.clone()));
-    keys.extend(menu);
+
+    let mut defaults = table(voice_over);
+    defaults.extend(views::keys::table());
+    defaults.extend(menu_keys());
+    let fixed = views::keys::fixed();
+
+    // A default binding is left out iff its normalized key has `-action` or `""` in `[keys]`.
+    let keep_default = |k: &Key| !is_default_disabled(&settings.keys, k.keys, k.binding.action().name());
+
+    // Bind defaults in dispatch order: app table, views (with local), then side menu.
+    cx.bind_keys(table(voice_over).into_iter().filter(&keep_default).map(|k| k.binding));
+    views::bind_keys_filtered(cx, &keep_default);
+    cx.bind_keys(menu_keys().into_iter().filter(&keep_default).map(|k| k.binding));
+
     let mut mine = vec![];
-    let defaults = keys;
-    for (keys, action) in &settings.keys {
-        let (name, context) = match action.as_str() {
-            "" => ("zed::NoAction", None),
-            // Bare letters must not fire while typing in a text field.
-            name if name.starts_with("inbox::") => (name, KeyBindingContextPredicate::parse("InboxList").ok()),
-            name => (name, None),
-        };
-        let bound = cx
-            .build_action(name, None)
-            .map_err(|_| format!("There is no action called \"{action}\""))
-            .and_then(|action| {
-                KeyBinding::load(keys, action, context.map(Into::into), false, None, cx)
-                    .map_err(|_| format!("\"{keys}\" is not a shortcut"))
-            });
-        match bound {
-            Ok(binding) => {
-                let known = defaults.iter().find(|k| k.binding.action().partial_eq(binding.action()));
-                let does = match name {
-                    "zed::NoAction" => "Nothing".into(),
-                    _ => known.map_or_else(|| action_name(name), |k| k.name.into()),
-                };
-                mine.push((does, binding.clone()));
-                cx.bind_keys([binding]);
-            }
-            Err(problem) => problems.push(problem),
+    let mut problems = vec![];
+    let mut key_problems = vec![];
+    let mut active: HashMap<String, String> = HashMap::new();
+
+    for k in &defaults {
+        if keep_default(k) {
+            active.entry(k.binding.action().name().to_string()).or_insert_with(|| format_chord(k.keys));
         }
     }
-    cx.set_global(Shortcuts(defaults, mine));
+
+    let contexts_for = |action_name: &str| -> Vec<Option<&'static str>> {
+        let mut ctxs: Vec<Option<&'static str>> = Vec::new();
+        for k in &defaults {
+            if k.binding.action().name() == action_name && !ctxs.contains(&k.context) {
+                ctxs.push(k.context);
+            }
+        }
+        if ctxs.is_empty() {
+            ctxs.push(None);
+        }
+        ctxs
+    };
+
+    for (keys, raw_value) in &settings.keys {
+        let line = key_lines.get(keys).copied().unwrap_or(1);
+        let words = parse_key_words(raw_value);
+        if words.is_empty() {
+            // `""` unbinds the key everywhere, as on main.
+            let act = cx.build_action("zed::NoAction", None).unwrap();
+            match KeyBinding::load(keys, act, None, false, None, cx) {
+                Ok(binding) => {
+                    mine.push(("Nothing".into(), binding.clone()));
+                    cx.bind_keys([binding]);
+                }
+                Err(_) => {
+                    let message = format!("\"{keys}\" is not a shortcut");
+                    problems.push(format!("Line {line}: {message}"));
+                    key_problems.push(KeyProblem { line, keys: keys.clone(), action: raw_value.clone(), message });
+                }
+            }
+            continue;
+        }
+        for word in words {
+            match word {
+                KeyWord::Remove(act_name) => {
+                    let valid = !act_name.is_empty() && cx.build_action(act_name, None).is_ok();
+                    if !valid {
+                        let message = format!("There is no action called \"{act_name}\"");
+                        problems.push(format!("Line {line}: {message}"));
+                        key_problems.push(KeyProblem {
+                            line,
+                            keys: keys.clone(),
+                            action: format!("-{act_name}"),
+                            message,
+                        });
+                    } else if KeyBinding::load(
+                        keys,
+                        cx.build_action("zed::NoAction", None).unwrap(),
+                        None,
+                        false,
+                        None,
+                        cx,
+                    )
+                    .is_err()
+                    {
+                        let message = format!("\"{keys}\" is not a shortcut");
+                        problems.push(format!("Line {line}: {message}"));
+                        key_problems.push(KeyProblem {
+                            line,
+                            keys: keys.clone(),
+                            action: format!("-{act_name}"),
+                            message,
+                        });
+                    }
+                }
+                KeyWord::Add(act_name) => {
+                    if cx.build_action(act_name, None).is_err() {
+                        let message = format!("There is no action called \"{act_name}\"");
+                        problems.push(format!("Line {line}: {message}"));
+                        key_problems.push(KeyProblem {
+                            line,
+                            keys: keys.clone(),
+                            action: act_name.to_string(),
+                            message,
+                        });
+                        continue;
+                    }
+                    // Bind in EVERY default context of this action, guarding plain keys from firing in text fields.
+                    let mut failed_key = false;
+                    for default_ctx in contexts_for(act_name) {
+                        let ctx_str = guard_plain_context(default_ctx, keys);
+                        let context = ctx_str.as_deref().and_then(|c| KeyBindingContextPredicate::parse(c).ok());
+                        let act = cx.build_action(act_name, None).unwrap();
+                        match KeyBinding::load(keys, act, context.map(Into::into), false, None, cx) {
+                            Ok(binding) => {
+                                let known = defaults.iter().find(|k| k.binding.action().partial_eq(binding.action()));
+                                let does = known.map_or_else(|| action_name(act_name), |k| k.name.into());
+                                active.insert(act_name.to_string(), format_chord(keys));
+                                mine.push((does, binding.clone()));
+                                cx.bind_keys([binding]);
+                            }
+                            Err(_) => {
+                                failed_key = true;
+                                break;
+                            }
+                        }
+                    }
+                    if failed_key {
+                        let message = format!("\"{keys}\" is not a shortcut");
+                        problems.push(format!("Line {line}: {message}"));
+                        key_problems.push(KeyProblem {
+                            line,
+                            keys: keys.clone(),
+                            action: act_name.to_string(),
+                            message,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    cx.set_global(Shortcuts { defaults, fixed, mine, problems: key_problems, active });
     problems
 }
 
@@ -271,7 +376,7 @@ fn rows(contexts: &[KeyContext], in_repo: bool, cx: &App) -> [Vec<(String, KeyBi
         if needs_repo && !in_repo {
             continue;
         }
-        let entry = cx.global::<Shortcuts>().0.iter().find(|k| k.binding.action().partial_eq(active.action()));
+        let entry = cx.global::<Shortcuts>().defaults.iter().find(|k| k.binding.action().partial_eq(active.action()));
         let name = entry.map_or_else(|| action_name(active.action().name()), |k| k.name.into());
         let everywhere = entry.map_or_else(
             || active.predicate().is_none_or(|p| p.to_string() == NAVIGATION),

@@ -260,7 +260,7 @@ g d oxel::GoHome Oxel && !Input
 #[gpui_kit::test]
 fn defaults(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        assert!(apply_with(&Settings::default(), false, cx).is_empty());
+        assert!(apply_with(&Settings::default(), &BTreeMap::new(), false, cx).is_empty());
         let mut expected = ORIGINAL.trim().lines().map(str::to_owned).collect::<Vec<_>>();
         if !cfg!(target_os = "macos") {
             for line in &mut expected {
@@ -356,7 +356,7 @@ fn defaults(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn voice_over_keeps_single_keys(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        apply_with(&Settings::default(), true, cx);
+        apply_with(&Settings::default(), &BTreeMap::new(), true, cx);
         assert!(
             cx.key_bindings()
                 .borrow()
@@ -376,7 +376,7 @@ fn sheet_uses_live_bindings(cx: &mut TestAppContext) {
         let mut settings = Settings::default();
         settings.keys.insert("cmd-r".into(), String::new());
         settings.keys.insert("cmd-0".into(), "code::Refresh".into());
-        assert_eq!(apply(&settings, cx), Vec::<String>::new());
+        assert_eq!(apply(&settings, &BTreeMap::new(), cx), Vec::<String>::new());
         let contexts = ["Oxel", "Code"].map(|s| KeyContext::parse(s).unwrap());
         let [page, all] = rows(&contexts, true, cx);
         assert!(page.iter().any(|(name, _)| name == "Go to file"));
@@ -397,7 +397,7 @@ fn sequences_leave_input_alone(cx: &mut TestAppContext) {
     }
     cx.update(|cx| {
         gpui_kit::init(cx);
-        apply(&Settings::default(), cx);
+        apply(&Settings::default(), &BTreeMap::new(), cx);
     });
     let window = cx.add_window(|window, cx| {
         let input = cx.new(|cx| ui::InputState::new(window, cx));
@@ -425,7 +425,7 @@ fn question_mark_and_escape(cx: &mut TestAppContext) {
     let opening = cx.update(|cx| {
         gpui_kit::init(cx);
         ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
-        apply(&Settings::default(), cx);
+        apply(&Settings::default(), &BTreeMap::new(), cx);
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| {
                 let focus = cx.focus_handle();
@@ -444,4 +444,116 @@ fn question_mark_and_escape(cx: &mut TestAppContext) {
             window.update(cx, |_, window, cx| assert_eq!(window.has_active_dialog(cx), open)).unwrap();
         }
     }
+}
+
+#[gpui_kit::test]
+fn old_settings_files_add_keys_without_dropping_defaults_and_empty_unbinds_everywhere(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let mut settings = Settings::default();
+        settings.keys.insert("cmd-j".into(), "inbox::Done".into());
+        settings.keys.insert("j".into(), String::new());
+        assert_eq!(apply(&settings, &BTreeMap::new(), cx), Vec::<String>::new());
+
+        let inbox = ["Oxel", "Inbox", "InboxList"].map(|s| KeyContext::parse(s).unwrap());
+        let map = cx.key_bindings();
+        let map = map.borrow();
+
+        // Adding cmd-j for inbox::Done keeps its default `e` working too.
+        let e_stroke = [Keystroke::parse_with_os("e", OperatingSystem::Mac).unwrap()];
+        let (e_matches, _) = map.bindings_for_input(&e_stroke, &inbox);
+        assert!(e_matches.iter().any(|b| b.action().name() == "inbox::Done"), "default e must still work");
+
+        let cmd_j = [Keystroke::parse_with_os("cmd-j", OperatingSystem::Mac).unwrap()];
+        let (j_matches, _) = map.bindings_for_input(&cmd_j, &inbox);
+        assert!(j_matches.iter().any(|b| b.action().name() == "inbox::Done"), "added cmd-j must work");
+
+        // `"j" = ""` unbinds j everywhere (including InboxList and Thread).
+        let j_stroke = [Keystroke::parse_with_os("j", OperatingSystem::Mac).unwrap()];
+        let (inbox_j, _) = map.bindings_for_input(&j_stroke, &inbox);
+        assert!(inbox_j.is_empty(), "j should be unbound in InboxList");
+        let thread = ["Oxel", "Thread"].map(|s| KeyContext::parse(s).unwrap());
+        let (thread_j, _) = map.bindings_for_input(&j_stroke, &thread);
+        assert!(thread_j.is_empty(), "j should be unbound in Thread");
+    });
+}
+
+#[gpui_kit::test]
+fn displaced_deeper_context_action_stops_firing_and_multi_context_action_binds_everywhere(cx: &mut TestAppContext) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct ThreadBox {
+        focus: FocusHandle,
+        new_tab_hits: Arc<AtomicUsize>,
+    }
+    impl Render for ThreadBox {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let hits = self.new_tab_hits.clone();
+            div()
+                .key_context("Oxel")
+                .on_action(move |_: &NewTab, _, _| {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                })
+                .child(div().key_context("Thread").track_focus(&self.focus))
+        }
+    }
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let mut lines = BTreeMap::new();
+    lines.insert("cmd-r".into(), 5);
+    lines.insert("cmd-0".into(), 6);
+    lines.insert("cmd-9".into(), 7);
+
+    // 1. Bind `cmd-r` to global `oxel::NewTab` WITHOUT displacing deeper `thread::Refresh`.
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let mut settings = Settings::default();
+        settings.keys.insert("cmd-r".into(), "oxel::NewTab".into());
+        assert!(apply(&settings, &lines, cx).is_empty());
+    });
+    let win = cx.add_window(|window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        ThreadBox { focus, new_tab_hits: hits.clone() }
+    });
+    cx.run_until_parked();
+
+    // 2. Now displace deeper `thread::Refresh` via `-thread::Refresh`, add multi-context `code::SendComment`,
+    //    and include an unknown `-oxel::NoSuchAction` on line 7.
+    cx.update(|cx| {
+        let mut settings = Settings::default();
+        settings.keys.insert("cmd-r".into(), "oxel::NewTab -thread::Refresh".into());
+        settings.keys.insert("cmd-0".into(), "code::SendComment".into());
+        settings.keys.insert("cmd-9".into(), "-oxel::NoSuchAction".into());
+        let problems = apply(&settings, &lines, cx);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("Line 7:"), "{problems:?}");
+
+        // Deeper `thread::Refresh` must be completely absent from `Oxel > Thread` bindings for `cmd-r`.
+        let cmd_r = [Keystroke::parse_with_os("cmd-r", OperatingSystem::Mac).unwrap()];
+        let thread_ctx = ["Oxel", "Thread"].map(|s| KeyContext::parse(s).unwrap());
+        let (r_matches, _) = cx.key_bindings().borrow().bindings_for_input(&cmd_r, &thread_ctx);
+        assert!(
+            !r_matches.iter().any(|b| b.action().name() == "thread::Refresh"),
+            "displaced deeper action should not remain bound"
+        );
+
+        // `code::SendComment` has defaults in both `Code` and `Discussion`: `cmd-0` must bind in BOTH.
+        let cmd_0 = [Keystroke::parse_with_os("cmd-0", OperatingSystem::Mac).unwrap()];
+        let map = cx.key_bindings();
+        let map = map.borrow();
+        for ctx_name in ["Code", "Discussion"] {
+            let ctx = ["Oxel", ctx_name].map(|s| KeyContext::parse(s).unwrap());
+            let (matches, _) = map.bindings_for_input(&cmd_0, &ctx);
+            assert!(matches.iter().any(|b| b.action().name() == "code::SendComment"), "missing in {ctx_name}");
+        }
+    });
+
+    // Dispatch `cmd-r` in the window with focus inside `Oxel > Thread`: `NewTab` fires.
+    cx.simulate_keystrokes(win.into(), "cmd-r");
+    cx.run_until_parked();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }

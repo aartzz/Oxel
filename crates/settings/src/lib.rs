@@ -75,7 +75,7 @@ pub const TEMPLATE: &str = "\
 # events = false # subscribes to events of the pull request on screen through gh
 # path = \"\" # where it is, if Oxel doesn't find it
 # [keys]
-# \"cmd-k\" = \"oxel::TogglePalette\" # \"\" removes a default shortcut
+# \"cmd-k\" = \"oxel::TogglePalette\" # space-separated actions, \"-action\" removes a default, \"\" unbinds everywhere
 # [filters] # your own filters in the inbox
 # \"Bots\" = \"author:*bot* is:open\"
 # [searches] # your own searches in the pull request and issue lists
@@ -296,6 +296,18 @@ pub fn glob_match(pat: &str, text: &str) -> bool {
 type Span = Option<Range<usize>>;
 pub(crate) fn line_of(text: &str, off: usize) -> usize {
     text.as_bytes()[..off.min(text.len())].iter().filter(|&&b| b == b'\n').count() + 1
+}
+
+/// Line number (1-based) of each entry in the `[keys]` table of `text`.
+pub fn key_lines(text: &str) -> BTreeMap<String, usize> {
+    let mut lines = BTreeMap::new();
+    let Ok(doc) = ImDocument::parse(text) else { return lines };
+    let Some(table) = doc.get("keys").and_then(Item::as_table_like) else { return lines };
+    for (k, v) in table.iter() {
+        let span = table.key(k).and_then(|key| key.span()).or_else(|| v.span());
+        lines.insert(k.to_string(), span.map_or(1, |s| line_of(text, s.start)));
+    }
+    lines
 }
 macro_rules! walk {
     ($ctx:expr, $pre:expr, $item:expr, $sp:expr, |$c:ident, $k:ident, $v:ident, $s:ident| $($pat:literal => $arm:expr),* $(,)?) => {

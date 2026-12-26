@@ -1785,7 +1785,7 @@ mod tests {
         let repo = Route::Repo("o/r".into());
         let window = with_tabs(cx, dir.path(), &[Route::Home, repo.clone()]);
         cx.update(|cx| {
-            crate::keys::apply(&settings::Settings::default(), cx);
+            crate::keys::apply(&settings::Settings::default(), &std::collections::BTreeMap::new(), cx);
         });
         cx.run_until_parked();
         let current = |cx: &mut TestAppContext| {

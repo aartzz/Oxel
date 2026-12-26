@@ -1,5 +1,6 @@
 use crate::{Problem, Rule, Settings, SettingsError, TEMPLATE, Then, line_of};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::ops::Range;
@@ -63,6 +64,26 @@ impl SettingsFile {
             }
             if let Some(table) = table {
                 table.remove(leaf);
+            }
+            Ok(())
+        })
+    }
+
+    /// Line number (1-based) of each entry in `[keys]` in the settings file on disk.
+    pub fn key_lines(&self) -> BTreeMap<String, usize> {
+        fs::read_to_string(resolve(&self.path)).map(|t| crate::key_lines(&t)).unwrap_or_default()
+    }
+
+    /// Removes and sets entries in `[keys]` in one atomic write, keeping comments and order.
+    pub fn edit_keys(&self, remove: &[&str], set: &[(&str, &str)]) -> Result<(), SettingsError> {
+        self.change_doc(|doc| {
+            if let Some(table) = doc.get_mut("keys").and_then(Item::as_table_like_mut) {
+                for &k in remove {
+                    table.remove(k);
+                }
+            }
+            for &(k, v) in set {
+                set_key(doc, &["keys"], k, Value::from(v))?;
             }
             Ok(())
         })

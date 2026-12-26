@@ -330,6 +330,32 @@ fn font_ligatures_and_file_comments_are_kept() {
 }
 
 #[test]
+fn edit_keys_preserves_comments_order_and_reports_lines() {
+    let tmp = TempDir::new("keys-comments");
+    let path = tmp.path().join("settings.toml");
+    fs::write(
+        &path,
+        "# top comment\n[keys]\n# palette override\n\"cmd-p\" = \"oxel::TogglePalette\" # inline\n\"bad-key\" = \"oxel::Nope\"\n",
+    )
+    .unwrap();
+    let file = SettingsFile::open(path.clone());
+    let lines = file.key_lines();
+    assert_eq!(lines.get("cmd-p"), Some(&4));
+    assert_eq!(lines.get("bad-key"), Some(&5));
+
+    file.edit_keys(&["cmd-p"], &[("cmd-j", "oxel::TogglePalette")]).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# top comment"), "{text}");
+    assert!(text.contains("\"bad-key\" = \"oxel::Nope\""), "{text}");
+    assert!(text.contains("cmd-j = \"oxel::TogglePalette\""), "{text}");
+    assert!(!text.contains("\"cmd-p\""), "{text}");
+    let (s, probs) = Settings::parse(&text);
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(s.keys.get("cmd-j").map(String::as_str), Some("oxel::TogglePalette"));
+    assert_eq!(s.keys.get("bad-key").map(String::as_str), Some("oxel::Nope"));
+}
+
+#[test]
 fn unknown_key_warnings() {
     let input = "\
 mystery = 1

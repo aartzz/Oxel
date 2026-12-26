@@ -234,6 +234,7 @@ Shared by all pages:
 | `hub.rs` | Store, engine, settings and clones for every page. Opening pages, avatars |
 | `similar.rs` | The switch "Similar words" above lists of issues, for both kinds of list. Off when GitHub refuses, not when offline |
 | `shape.rs` | Groups and columns of a list: the menu, `arrange` (rows into groups), the lines above groups, the foot with "Load more". Kept per list as `lists.shape:<account>:<repo or *>:<kind>`. Tests in a window: `shape_checks.rs` |
+| `shortcut_rules.rs` | Pure shortcut formatting, parsing, search matching, reserved-key refusal, key-context overlap and conflict detection |
 | `ahead.rs` | Fetches the first ten threads of a list that was still for a second |
 | `thread/peek.rs` | The space bar's look at a thread beside a list, `Peeking` in the three lists. Tests of both: `peek_checks.rs` |
 | `page.rs`, `route.rs`, `nav.rs` | What a page offers (`Page::actions` is what the palette lists for it), places and addresses, the row of tabs |
@@ -283,7 +284,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
   comes from `git.initial_branch` in Settings → Git, then Git’s `init.defaultBranch`, then `main`.
   Both the folder picker in `local/away.rs` and first-time publishing in `repos/publish.rs` use it.
   `parts.rs` words of a line, splitting a hunk, selecting only spaces and the menu of a changed file, `stashes.rs` the dialogs for stashes, `remotes.rs`, `worktrees.rs`, `submodules.rs` and `positions.rs` lists beside the branches, `back.rs` the question before a branch goes back, `gone.rs` the banner that brings one back, `edit.rs` editing the lines of a hunk in the file (`Repo::edit_hunk`).
-- **`settings_page/`**: a file per section: `general.rs`, `account/` (`mod.rs`, `emails.rs`, `keys.rs`, `blocks.rs`, `checks.rs`), `usage.rs` (`usage/checks.rs`), `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
+- **`settings_page/`**: a file per section: `general.rs`, `account/` (`mod.rs`, `emails.rs`, `keys.rs`, `blocks.rs`, `checks.rs`), `usage.rs` (`usage/checks.rs`), `appearance.rs`, `shortcuts.rs` (`shortcuts_checks.rs`), `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
   `advanced.rs`, `storage.rs`, `diagnostics.rs`. `rows.rs` has the rows they are made of. `preview.rs`, `themes.rs` and `fonts.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
 
@@ -456,6 +457,5 @@ In issue and pull request lists, `x` toggles the row reached with `j` or `k`. Sh
 choice over a range. Cmd-A toggles all loaded rows. Enter confirms a change. Escape cancels it or clears the selection.
 
 The app table is in `crates/app/src/keys.rs`. Page modules return their shortcuts from `keys()`.
-`crates/views/src/keys.rs` collects them in dispatch order. Only `local` still binds its own.
-Settings groups the defaults by section. Press `?` to see the active shortcuts for the focused page, including changes in
-the `[keys]` part of `settings.toml`, which is applied last.
+`crates/views/src/keys.rs` collects them in dispatch order. Only `local` still binds its own (listed as fixed rows via `local::fixed_keys`).
+Settings groups the defaults by section. In `[keys]`, values are space-separated action names to add, `-action` to remove a default from that action only, or `""` to unbind the key everywhere. Press `?` to see the active shortcuts for the focused page.

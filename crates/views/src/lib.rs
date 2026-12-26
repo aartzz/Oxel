@@ -71,6 +71,7 @@ mod shape;
 mod shape_checks;
 #[cfg(test)]
 mod shape_more_checks;
+pub mod shortcut_rules;
 mod sign_in;
 mod similar;
 #[cfg(test)]
@@ -137,4 +138,4 @@ pub use sign_in::{SignInAgain, SignInView, SignedIn};
 pub use thread::{ThreadPage, state_icon};
 
 pub mod keys;
-pub use keys::bind_keys;
+pub use keys::{bind_keys, bind_keys_filtered};

@@ -348,7 +348,9 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)))
             .child(octicon(Octicon::Search, p.fg_muted))
             .child(div().flex_1().min_w_0().truncate().child(if wide { "Search or jump to…" } else { "Search…" }))
-            .child(div().text_size(px(12.)).child("⌘K"));
+            .children(
+                views::keys::shortcut_for("oxel::TogglePalette", cx).map(|keys| div().text_size(px(12.)).child(keys)),
+            );
         let unread = self.unread(cx);
         // The blue dot of github.com. It isn't part of the button, or its border would be drawn
         // over the dot.

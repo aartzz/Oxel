@@ -997,11 +997,11 @@ impl MarkdownEditor {
         let p = cx.palette();
         let files = self.file_button(cx);
         let tabs = self.tabs(cx);
-        let plain = |id: &'static str, icon: Octicon, tip: &'static str| {
+        let plain = |id: &'static str, icon: Octicon, tip: SharedString| {
             div()
                 .id(id)
                 .role(Role::Button)
-                .aria_label(tip)
+                .aria_label(tip.clone())
                 .size(px(26.))
                 .flex()
                 .items_center()
@@ -1009,14 +1009,15 @@ impl MarkdownEditor {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                .tooltip(move |window, cx| ui::Tooltip::new(tip).build(window, cx))
+                .tooltip(move |window, cx| ui::Tooltip::new(tip.clone()).build(window, cx))
                 .child(octicon(icon, p.fg_muted).size(px(14.)))
         };
-        let btn = |id: &'static str, icon: Octicon, tip: &'static str, format: Format| {
+        let btn = |id: &'static str, icon: Octicon, tip: SharedString, format: Format| {
             plain(id, icon, tip).on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
         };
         let ask = |id: &'static str, icon: Octicon, tip: &'static str, command: &'static str| {
-            plain(id, icon, tip).on_click(cx.listener(move |this, _, window, cx| this.ask_slash(command, window, cx)))
+            plain(id, icon, tip.into())
+                .on_click(cx.listener(move |this, _, window, cx| this.ask_slash(command, window, cx)))
         };
         let sep = || div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(color(p.border_muted));
         let suggest = self.suggestion.is_some().then(|| {
@@ -1050,20 +1051,26 @@ impl MarkdownEditor {
         if self.preview.is_some() || self.outside.is_some() {
             return row;
         }
-        let outside = plain("editor-outside", Octicon::LinkExternal, "Write in your editor (⌘⇧E)")
+        let tip = |label: &str, action: &str| -> SharedString {
+            match crate::keys::shortcut_for(action, cx) {
+                Some(keys) => format!("{label} ({keys})").into(),
+                None => label.to_string().into(),
+            }
+        };
+        let outside = plain("editor-outside", Octicon::LinkExternal, tip("Write in your editor", "editor::Outside"))
             .on_click(cx.listener(|this, _, window, cx| this.go_outside(window, cx)));
-        row.child(btn("fmt-heading", Octicon::Heading, "Add heading text", Format::Heading))
-            .child(btn("fmt-bold", Octicon::Bold, "Add bold text (⌘B)", Format::Bold))
-            .child(btn("fmt-italic", Octicon::Italic, "Add italic text (⌘I)", Format::Italic))
+        row.child(btn("fmt-heading", Octicon::Heading, "Add heading text".into(), Format::Heading))
+            .child(btn("fmt-bold", Octicon::Bold, tip("Add bold text", "editor::Bold"), Format::Bold))
+            .child(btn("fmt-italic", Octicon::Italic, tip("Add italic text", "editor::Italic"), Format::Italic))
             .child(sep())
-            .child(btn("fmt-quote", Octicon::Quote, "Insert a quote (⌘⇧.)", Format::Quote))
-            .child(btn("fmt-code", Octicon::Code, "Insert code (⌘E)", Format::Code))
-            .child(btn("fmt-link", Octicon::Link, "Add a link (⌘K)", Format::Link))
+            .child(btn("fmt-quote", Octicon::Quote, tip("Insert a quote", "editor::Quote"), Format::Quote))
+            .child(btn("fmt-code", Octicon::Code, tip("Insert code", "editor::Code"), Format::Code))
+            .child(btn("fmt-link", Octicon::Link, tip("Add a link", "editor::Link"), Format::Link))
             .child(files)
             .child(sep())
-            .child(btn("fmt-bullet", Octicon::ListUnordered, "Add a bulleted list", Format::BulletList))
-            .child(btn("fmt-numbered", Octicon::ListOrdered, "Add a numbered list", Format::NumberedList))
-            .child(btn("fmt-task", Octicon::Tasklist, "Add a task list", Format::TaskList))
+            .child(btn("fmt-bullet", Octicon::ListUnordered, "Add a bulleted list".into(), Format::BulletList))
+            .child(btn("fmt-numbered", Octicon::ListOrdered, "Add a numbered list".into(), Format::NumberedList))
+            .child(btn("fmt-task", Octicon::Tasklist, "Add a task list".into(), Format::TaskList))
             .child(sep())
             .child(ask("ask-reply", Octicon::Reply, "Saved replies", "/reply "))
             .child(ask("ask-slash", Octicon::CommandPalette, "Slash commands", "/"))

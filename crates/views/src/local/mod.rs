@@ -93,34 +93,40 @@ gpui_kit::actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(fixed_keys().into_iter().map(|k| k.binding));
+}
+
+pub(crate) fn fixed_keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let nav = Some("Local && !Input");
     let page = Some("Local");
-    cx.bind_keys([
-        KeyBinding::new("1", Tab1, nav),
-        KeyBinding::new("2", Tab2, nav),
-        KeyBinding::new("3", Tab3, nav),
-        KeyBinding::new("4", Tab4, nav),
-        KeyBinding::new("5", Tab5, nav),
-        KeyBinding::new("j", MoveNext, nav),
-        KeyBinding::new("down", MoveNext, nav),
-        KeyBinding::new("k", MovePrev, nav),
-        KeyBinding::new("up", MovePrev, nav),
-        KeyBinding::new("space", ToggleStage, nav),
-        KeyBinding::new("enter", OpenSelected, nav),
-        KeyBinding::new("backspace", DiscardSelected, nav),
-        KeyBinding::new("c", FocusMessage, nav),
-        KeyBinding::new("alt-up", RebaseUp, nav),
-        KeyBinding::new("alt-down", RebaseDown, nav),
-        KeyBinding::new("p", RebasePick, nav),
-        KeyBinding::new("r", RebaseReword, nav),
-        KeyBinding::new("s", RebaseSquash, nav),
-        KeyBinding::new("f", RebaseFixup, nav),
-        KeyBinding::new("d", RebaseDrop, nav),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, PastePatch, nav),
-        KeyBinding::new("cmd-enter", CommitNow, page),
-        KeyBinding::new("cmd-r", RefreshRepo, page),
-        KeyBinding::new("escape", EscapeLocal, page),
-    ]);
+    let s = "Local repository";
+    vec![
+        key("1", Tab1, nav, "Changes tab", s),
+        key("2", Tab2, nav, "History tab", s),
+        key("3", Tab3, nav, "Branches tab", s),
+        key("4", Tab4, nav, "Stashes tab", s),
+        key("5", Tab5, nav, "This Mac tab", s),
+        key("j", MoveNext, nav, "Next", s),
+        key("down", MoveNext, nav, "Next", s),
+        key("k", MovePrev, nav, "Previous", s),
+        key("up", MovePrev, nav, "Previous", s),
+        key("space", ToggleStage, nav, "Stage or unstage", s),
+        key("enter", OpenSelected, nav, "Open", s),
+        key("backspace", DiscardSelected, nav, "Discard", s),
+        key("c", FocusMessage, nav, "Commit message", s),
+        key("alt-up", RebaseUp, nav, "Move rebase step up", s),
+        key("alt-down", RebaseDown, nav, "Move rebase step down", s),
+        key("p", RebasePick, nav, "Rebase: pick", s),
+        key("r", RebaseReword, nav, "Rebase: reword", s),
+        key("s", RebaseSquash, nav, "Rebase: squash", s),
+        key("f", RebaseFixup, nav, "Rebase: fixup", s),
+        key("d", RebaseDrop, nav, "Rebase: drop", s),
+        key(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, PastePatch, nav, "Paste patch", s),
+        key("cmd-enter", CommitNow, page, "Commit", s),
+        key("cmd-r", RefreshRepo, page, "Refresh", s),
+        key("escape", EscapeLocal, page, "Cancel", s),
+    ]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
