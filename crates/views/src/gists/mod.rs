@@ -22,22 +22,23 @@ pub use list::GistsPage;
 
 gpui_kit::actions!(gists, [Next, Previous, OpenGist, Send, Leave, Refresh]);
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let nav = Some("Gists && !Input");
     let page = Some("Gists");
-    cx.bind_keys([
-        KeyBinding::new("j", Next, nav),
-        KeyBinding::new("down", Next, nav),
-        KeyBinding::new("k", Previous, nav),
-        KeyBinding::new("up", Previous, nav),
-        KeyBinding::new("enter", OpenGist, nav),
-        KeyBinding::new("cmd-enter", Send, page),
-        KeyBinding::new("cmd-enter", Send, Some("GistForm")),
-        KeyBinding::new("escape", Leave, Some("GistForm > Input")),
-        KeyBinding::new("cmd-r", Refresh, page),
-        KeyBinding::new("escape", Leave, Some("Gists > Input")),
-        KeyBinding::new("escape", Leave, page),
-    ]);
+    vec![
+        key("j", Next, nav, "Next gist", "Gists"),
+        key("down", Next, nav, "Next gist", "Gists"),
+        key("k", Previous, nav, "Previous gist", "Gists"),
+        key("up", Previous, nav, "Previous gist", "Gists"),
+        key("enter", OpenGist, nav, "Open gist", "Gists"),
+        key("cmd-enter", Send, page, "Send", "Gists"),
+        key("cmd-enter", Send, Some("GistForm"), "Send", "Gists"),
+        key("escape", Leave, Some("GistForm > Input"), "Go back", "Gists"),
+        key("cmd-r", Refresh, page, "Refresh", "Gists"),
+        key("escape", Leave, Some("Gists > Input"), "Go back", "Gists"),
+        key("escape", Leave, page, "Go back", "Gists"),
+    ]
 }
 
 /// Colors for the pieces of each line.

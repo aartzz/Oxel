@@ -75,39 +75,41 @@ gpui_kit::actions!(
     ]
 );
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let nav = Some("Project && !Input && !DraftPanel && !Picker");
     let page = Some("Project");
     let filter_ctx = Some("Project && !DraftPanel && !Picker");
-    cx.bind_keys([
-        KeyBinding::new("down", Next, nav),
-        KeyBinding::new("j", Next, nav),
-        KeyBinding::new("up", Previous, nav),
-        KeyBinding::new("k", Previous, nav),
-        KeyBinding::new("left", Left, nav),
-        KeyBinding::new("h", Left, nav),
-        KeyBinding::new("right", Right, nav),
-        KeyBinding::new("l", Right, nav),
-        KeyBinding::new("enter", Open, nav),
-        KeyBinding::new("cmd-enter", OpenBackground, nav),
-        KeyBinding::new("backspace", ClearCell, nav),
-        KeyBinding::new("delete", ClearCell, nav),
-        KeyBinding::new("n", AddItem, nav),
-        KeyBinding::new("cmd-shift-up", MoveUp, nav),
-        KeyBinding::new("cmd-shift-down", MoveDown, nav),
-        KeyBinding::new("cmd-shift-left", MoveLeft, nav),
-        KeyBinding::new("cmd-shift-right", MoveRight, nav),
-        KeyBinding::new("tab", TabNext, Some("CellInput > Input")),
+    let mut keys = vec![
+        key("down", Next, nav, "Next row", "Projects"),
+        key("j", Next, nav, "Next row", "Projects"),
+        key("up", Previous, nav, "Previous row", "Projects"),
+        key("k", Previous, nav, "Previous row", "Projects"),
+        key("left", Left, nav, "Left", "Projects"),
+        key("h", Left, nav, "Left", "Projects"),
+        key("right", Right, nav, "Right", "Projects"),
+        key("l", Right, nav, "Right", "Projects"),
+        key("enter", Open, nav, "Open", "Projects"),
+        key("cmd-enter", OpenBackground, nav, "Open in background", "Projects"),
+        key("backspace", ClearCell, nav, "Clear cell", "Projects"),
+        key("delete", ClearCell, nav, "Clear cell", "Projects"),
+        key("n", AddItem, nav, "Add item", "Projects"),
+        key("cmd-shift-up", MoveUp, nav, "Move up", "Projects"),
+        key("cmd-shift-down", MoveDown, nav, "Move down", "Projects"),
+        key("cmd-shift-left", MoveLeft, nav, "Move left", "Projects"),
+        key("cmd-shift-right", MoveRight, nav, "Move right", "Projects"),
+        key("tab", TabNext, Some("CellInput > Input"), "Next cell", "Projects"),
         // Only for these fields: a menu or the draft's panel has an Escape of its own.
-        KeyBinding::new("escape", CancelEdit, Some("CellInput > Input")),
-        KeyBinding::new("escape", CancelEdit, Some("AddInput > Input")),
-        KeyBinding::new("t", GoToday, nav),
-        KeyBinding::new("cmd-f", FocusFilter, filter_ctx),
-        KeyBinding::new("/", FocusFilter, nav),
-        KeyBinding::new("escape", LeaveFilter, Some("ProjectFilter > Input")),
-        KeyBinding::new("cmd-r", Refresh, page),
-    ]);
-    draft::bind_keys(cx);
+        key("escape", CancelEdit, Some("CellInput > Input"), "Cancel edit", "Projects"),
+        key("escape", CancelEdit, Some("AddInput > Input"), "Cancel edit", "Projects"),
+        key("t", GoToday, nav, "Go to today", "Projects"),
+        key("cmd-f", FocusFilter, filter_ctx, "Focus filter", "Projects"),
+        key("/", FocusFilter, nav, "Focus filter", "Projects"),
+        key("escape", LeaveFilter, Some("ProjectFilter > Input"), "Leave filter", "Projects"),
+        key("cmd-r", Refresh, page, "Refresh", "Projects"),
+    ];
+    keys.extend(draft::keys());
+    keys
 }
 
 /// Saved answers younger than this are shown without asking again.

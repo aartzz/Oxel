@@ -107,27 +107,28 @@ gpui_kit::actions!(
     ]
 );
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let nav = Some("Code && !Input");
     let page = Some("Code");
-    cx.bind_keys([
-        KeyBinding::new("cmd-enter", SendComment, Some("Code")),
-        KeyBinding::new("cmd-enter", SendComment, Some("Discussion")),
-        KeyBinding::new("j", Next, nav),
-        KeyBinding::new("down", Next, nav),
-        KeyBinding::new("k", Previous, nav),
-        KeyBinding::new("up", Previous, nav),
-        KeyBinding::new("enter", Open, nav),
-        KeyBinding::new("t", GoToFile, nav),
-        KeyBinding::new("y", CopyPermalink, nav),
-        KeyBinding::new("b", OpenBlame, nav),
-        KeyBinding::new("l", JumpToLine, nav),
-        KeyBinding::new("e", EditThis, nav),
-        KeyBinding::new("cmd-f", FindInFile, page),
-        KeyBinding::new("cmd-r", Refresh, page),
-        KeyBinding::new("escape", Leave, Some("Code > Input")),
-        KeyBinding::new("escape", Leave, page),
-    ]);
+    vec![
+        key("cmd-enter", SendComment, Some("Code"), "Send comment", "Code"),
+        key("cmd-enter", SendComment, Some("Discussion"), "Send comment", "Code"),
+        key("j", Next, nav, "Next item", "Code"),
+        key("down", Next, nav, "Next item", "Code"),
+        key("k", Previous, nav, "Previous item", "Code"),
+        key("up", Previous, nav, "Previous item", "Code"),
+        key("enter", Open, nav, "Open", "Code"),
+        key("t", GoToFile, nav, "Go to file", "Code"),
+        key("y", CopyPermalink, nav, "Copy permalink", "Code"),
+        key("b", OpenBlame, nav, "Open blame", "Code"),
+        key("l", JumpToLine, nav, "Jump to line", "Code"),
+        key("e", EditThis, nav, "Edit file", "Code"),
+        key("cmd-f", FindInFile, page, "Find in file", "Code"),
+        key("cmd-r", Refresh, page, "Refresh", "Code"),
+        key("escape", Leave, Some("Code > Input"), "Go back", "Code"),
+        key("escape", Leave, page, "Go back", "Code"),
+    ]
 }
 
 /// Background refresh interval for mutable refs (60 seconds).
@@ -1592,6 +1593,10 @@ impl Focusable for CodePage {
 }
 
 impl Page for CodePage {
+    fn actions(&self, cx: &mut Context<Self>) -> Vec<crate::PageAction> {
+        title::repo_actions(self.account, &self.repo, cx)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         if self.path.is_empty() {
             self.repo.clone().into()

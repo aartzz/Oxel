@@ -62,3 +62,51 @@ fn start_at(github: Option<String>, store: Arc<store::Store>, dir: &std::path::P
         crate::Hub::install(store, engine, settings::SettingsFile::open(dir.join("settings.toml")), cx);
     });
 }
+
+/// A page in a window that can show dialogs and notifications, as in the app.
+pub struct Opened<V> {
+    window: AnyWindowHandle,
+    page: Entity<V>,
+}
+
+impl<V: Render> Opened<V> {
+    pub fn new(cx: &mut TestAppContext, build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static) -> Self {
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| build(window, cx)))
+        });
+        let opened = cx.foreground_executor().block_test(opening);
+        let (window, page) = opened.unwrap();
+        Self { window, page }
+    }
+
+    pub fn update<R>(
+        &self,
+        cx: &mut TestAppContext,
+        change: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> R,
+    ) -> R {
+        self.window.update(cx, |_, window, cx| self.page.update(cx, |page, cx| change(page, window, cx))).unwrap()
+    }
+
+    /// Does something that updates the page by itself.
+    pub fn run(&self, cx: &mut TestAppContext, action: &crate::PageAction) {
+        self.window.update(cx, |_, window, cx| (action.run)(window, cx)).unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Whether a dialog is open.
+    pub fn asks(&self, cx: &mut TestAppContext) -> bool {
+        self.window.update(cx, |_, window, cx| ui::WindowExt::has_active_dialog(window, cx)).unwrap()
+    }
+
+    /// Presses keys, one after the other, as `simulate_keystrokes` takes them.
+    pub fn keys(&self, cx: &mut TestAppContext, keys: &'static str) {
+        for key in keys.split(' ') {
+            cx.simulate_keystrokes(self.window, key);
+            // A button is only pressed once the key comes up again.
+            let keystroke = Keystroke::parse(key).unwrap();
+            VisualTestContext::from_window(self.window, cx).simulate_event(KeyUpEvent { keystroke });
+            cx.executor().advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        }
+    }
+}

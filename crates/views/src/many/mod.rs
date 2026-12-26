@@ -25,15 +25,16 @@ use plan::{Plan, Target, Wish};
 
 gpui_kit::actions!(many, [Toggle, RangeTo, AllRows, ClearRows, Confirm]);
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let nav = Some("Search && !Input");
-    cx.bind_keys([
-        KeyBinding::new("x", Toggle, nav),
-        KeyBinding::new("shift-x", RangeTo, nav),
-        KeyBinding::new("cmd-a", AllRows, nav),
-        KeyBinding::new("escape", ClearRows, Some("Choosing && !Input")),
-        KeyBinding::new("enter", Confirm, Some("Confirming")),
-    ]);
+    vec![
+        key("x", Toggle, nav, "Select row", "Selection"),
+        key("shift-x", RangeTo, nav, "Select range", "Selection"),
+        key("cmd-a", AllRows, nav, "Select all rows", "Selection"),
+        key("escape", ClearRows, Some("Choosing && !Input"), "Clear selection", "Selection"),
+        key("enter", Confirm, Some("Confirming"), "Confirm", "Selection"),
+    ]
 }
 
 pub(crate) struct Many {

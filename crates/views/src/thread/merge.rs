@@ -8,13 +8,13 @@ use ui::{
     Textarea, TextareaState, WindowExt, badge, color, octicon,
 };
 
-use super::{MergeForm, ThreadPage, checks::summary, model::Outcome};
+use super::{MergeForm, ThreadPage, checks::summary, model::Outcome, offers::Offer};
 use crate::{
     bits::{hstack, vstack},
     branch_rules::{self, Why},
 };
 
-fn method_name(method: &str) -> &'static str {
+pub(super) fn method_name(method: &str) -> &'static str {
     match method {
         "SQUASH" => "Squash and merge",
         "REBASE" => "Rebase and merge",
@@ -31,7 +31,7 @@ fn minutes(seconds: u64) -> String {
 }
 
 impl ThreadPage {
-    fn methods(&self) -> Vec<&'static str> {
+    pub(super) fn methods(&self) -> Vec<&'static str> {
         let extra = &self.model.extra;
         [
             (extra.merge_commit_allowed, "MERGE"),
@@ -44,13 +44,13 @@ impl ThreadPage {
     }
 
     /// The way to merge that the user picked, or used last on GitHub.
-    fn method(&self) -> &str {
+    pub(super) fn method(&self) -> &str {
         let methods = self.methods();
         let wanted = self.merge_method.as_deref().or(self.model.extra.viewer_default_merge_method.as_deref());
         methods.iter().find(|m| Some(**m) == wanted).or(methods.first()).copied().unwrap_or("MERGE")
     }
 
-    fn open_merge_form(&mut self, bypass: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_merge_form(&mut self, bypass: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pull) = &self.model.pull else { return };
         let method = self.method().to_string();
         let head = pull.head.label.as_deref().unwrap_or(&pull.head.name).replace(':', "/");
@@ -144,6 +144,8 @@ impl ThreadPage {
                 .child(words)
         };
         let white = p.fg_on_emphasis;
+        let offers = self.offers(cx);
+        let button = |id: &str| offers.iter().find(|offer| offer.id == id).cloned();
         if state == ItemState::Merged || state == ItemState::Closed {
             let (icon, bg, title, text) = if state == ItemState::Merged {
                 (Octicon::GitMerge, p.bg_done_emphasis, "Merged", "The changes are in the base branch.".to_string())
@@ -155,8 +157,8 @@ impl ThreadPage {
                     "The changes were not merged.".to_string(),
                 )
             };
-            let branch_btn = self.branch_lifecycle_button(cx);
-            return finished(icon, white, bg, title, text).children(branch_btn).into_any_element();
+            let branch = button("delete-branch").or(button("restore-branch")).map(|offer| offer.button(cx));
+            return finished(icon, white, bg, title, text).children(branch).into_any_element();
         }
 
         let section = |icon: Octicon, tint: u32, title: String, text: String| {
@@ -259,15 +261,6 @@ impl ThreadPage {
             ),
             _ => (Octicon::Clock, p.fg_muted, "Checking whether this can be merged", ""),
         };
-        let can_update = merge_state == "BEHIND" && (self.can_push() || extra.viewer_can_update);
-        let update_btn = can_update.then(|| {
-            let sha = self.model.sha().to_string();
-            Button::new("update-branch").label("Update branch").disabled(sha.is_empty()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.act(Edit::UpdateBranch { expected_head: sha.clone() }, cx);
-                },
-            ))
-        });
         let base = self.model.pull.as_ref().map(|pull| pull.base.name.clone());
         let blocked = !draft && merge_state == "BLOCKED" && !extra.is_in_merge_queue;
         let why = base.filter(|_| blocked).map(|base| {
@@ -276,7 +269,9 @@ impl ThreadPage {
                 branch_rules::open(account, &repo, &base, Why::Merge, window, cx);
             })
         });
-        let state = section(icon, tint, title.into(), text.into()).children(why).children(update_btn);
+        let state = section(icon, tint, title.into(), text.into())
+            .children(why)
+            .children(button("update-branch").map(|offer| offer.button(cx)));
         parts.push(state.into_any_element());
 
         parts.extend(self.watch_part(cx));
@@ -287,14 +282,10 @@ impl ThreadPage {
             parts.push(row.into_any_element());
         } else if let Some(form) = &self.merge_form {
             parts.push(self.merge_form(form, cx).into_any_element());
-        } else if draft && (can_write || extra.viewer_did_author) {
-            let id = extra.id.clone();
-            let button = Button::new("ready").label("Ready for review").on_click(cx.listener(move |this, _, _, cx| {
-                this.act(Edit::Draft { pull: id.clone(), draft: false }, cx);
-            }));
-            parts.push(hstack(8.).p(px(16.)).child(button).into_any_element());
-        } else if can_write && !self.methods().is_empty() {
-            parts.push(self.merge_buttons(ready, &extra, cx).into_any_element());
+        } else if draft && let Some(ready) = button("ready") {
+            parts.push(hstack(8.).p(px(16.)).child(ready.button(cx)).into_any_element());
+        } else if !draft && can_write && !self.methods().is_empty() {
+            parts.push(self.merge_buttons(offers, &extra, cx).into_any_element());
         }
 
         let mut card = vstack(0.)
@@ -374,23 +365,25 @@ impl ThreadPage {
         Some(part.into_any_element())
     }
 
-    fn merge_buttons(&self, ready: bool, extra: &github::graph::PullExtra, cx: &mut Context<Self>) -> Div {
+    fn merge_buttons(&self, offers: Vec<Offer>, extra: &github::graph::PullExtra, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let method = self.method().to_string();
         let methods = self.methods();
         let view = cx.weak_entity();
         let queue = extra.is_merge_queue_enabled;
-        let label = match method.as_str() {
-            _ if queue => "Add to merge queue",
-            "MERGE" => "Merge pull request",
-            other => method_name(other),
+        let button = |id: &str| offers.iter().find(|offer| offer.id == id).cloned();
+        if let Some(leave) = button("leave-queue") {
+            return hstack(8.).p(px(16.)).bg(color(p.bg_muted)).child(leave.button(cx));
+        }
+        let main = match button("merge") {
+            Some(offer) => offer.button(cx),
+            None => Button::new("merge").disabled(true).label(match method.as_str() {
+                _ if queue => "Add to merge queue",
+                "MERGE" => "Merge pull request",
+                other => method_name(other),
+            }),
         };
-        let chosen = method.clone();
-        let main = Button::new("merge")
-            .primary()
-            .label(label)
-            .disabled(!ready)
-            .on_click(cx.listener(|this, _, window, cx| this.open_merge_form(false, window, cx)));
+        let chosen = method;
         let pick = Button::new("merge-method").dropdown_caret(true).tooltip("Choose how to merge").dropdown_menu(
             move |mut menu, _, _| {
                 for &method in &methods {
@@ -406,40 +399,8 @@ impl ThreadPage {
                 menu
             },
         );
-        let pull = extra.id.clone();
-        let into_queue = |queued| {
-            let (pull, sha) = (pull.clone(), self.model.sha().to_string());
-            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-                this.act(Edit::Queue { pull: pull.clone(), queued, sha: sha.clone() }, cx);
-            })
-        };
-        if extra.is_in_merge_queue {
-            let leave = Button::new("leave-queue").label("Remove from queue").on_click(into_queue(false));
-            return hstack(8.).p(px(16.)).bg(color(p.bg_muted)).child(leave);
-        }
-        let main = if queue { main.on_click(into_queue(true)) } else { main };
-        let admin = !ready && extra.viewer_can_merge_as_admin && extra.mergeable == "MERGEABLE";
-        let admin = admin.then(|| {
-            Button::new("merge-anyway")
-                .danger()
-                .label("Merge without waiting…")
-                .on_click(cx.listener(|this, _, window, cx| this.open_merge_form(true, window, cx)))
-        });
-        let auto = match &extra.auto_merge_request {
-            Some(_) if extra.viewer_can_disable_auto_merge => {
-                Some(Button::new("no-auto-merge").label("Turn off auto-merge").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.act(Edit::AutoMerge { pull: pull.clone(), method: None }, cx);
-                    },
-                )))
-            }
-            None if !ready && extra.viewer_can_enable_auto_merge => Some(
-                Button::new("auto-merge").label("Merge when ready").on_click(cx.listener(move |this, _, _, cx| {
-                    this.act(Edit::AutoMerge { pull: pull.clone(), method: Some(method.clone()) }, cx);
-                })),
-            ),
-            _ => None,
-        };
+        let auto = button("no-auto-merge").or(button("auto-merge")).map(|offer| offer.button(cx));
+        let admin = button("merge-anyway").map(|offer| offer.button(cx).danger());
         let on = extra.auto_merge_request.is_some();
         let promise = match queue {
             true => "GitHub adds this to the merge queue once everything passes.",
@@ -449,7 +410,7 @@ impl ThreadPage {
             .p(px(16.))
             .flex_wrap()
             .bg(color(p.bg_muted))
-            .child(main)
+            .child(main.primary())
             .when(!queue, |d| d.child(pick))
             .children(auto)
             .children(admin)
@@ -489,37 +450,5 @@ impl ThreadPage {
                         cx.notify();
                     }))),
             )
-    }
-
-    /// "Delete branch" or "Restore branch" on merged/closed PRs whose head branch lives in this repo.
-    fn branch_lifecycle_button(&self, cx: &mut Context<Self>) -> Option<Button> {
-        if !self.can_push() {
-            return None;
-        }
-        let pull = self.model.pull.as_ref()?;
-        let same_repo = pull.head.repo.as_ref().is_some_and(|r| r.full_name.eq_ignore_ascii_case(&self.subject.repo));
-        if !same_repo || pull.head.name.is_empty() || pull.head.sha.is_empty() {
-            return None;
-        }
-        let branches = self.model.branches.as_ref()?;
-        let name = pull.head.name.clone();
-        let sha = pull.head.sha.clone();
-        let default_branch =
-            self.model.templates.as_ref().and_then(|t| t.default_branch_ref.as_ref()).map(|r| r.name.as_str());
-        if default_branch == Some(name.as_str()) {
-            return None;
-        }
-        if let Some(existing) = branches.iter().find(|b| b.name == name) {
-            if existing.protected {
-                return None;
-            }
-            Some(Button::new("delete-branch").label("Delete branch").on_click(cx.listener(move |this, _, _, cx| {
-                this.act(Edit::DeleteBranch { name: name.clone(), sha: sha.clone() }, cx);
-            })))
-        } else {
-            Some(Button::new("restore-branch").label("Restore branch").on_click(cx.listener(move |this, _, _, cx| {
-                this.act(Edit::RestoreBranch { name: name.clone(), sha: sha.clone() }, cx);
-            })))
-        }
     }
 }

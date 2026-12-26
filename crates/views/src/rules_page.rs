@@ -1,6 +1,7 @@
 //! Local inbox rules and their effect on cached notifications.
 mod form;
-pub use form::{RuleForm, bind_keys};
+pub use form::RuleForm;
+pub(crate) use form::keys;
 
 use crate::{
     Page, Route, SettingsChanged,

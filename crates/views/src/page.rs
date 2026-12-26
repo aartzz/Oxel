@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::*;
-use ui::Octicon;
+use ui::{ButtonVariant, Octicon, WindowExt};
 
 use crate::{Route, route::Mark};
 
@@ -46,11 +46,94 @@ pub trait Page: Render + Focusable {
     {
         false
     }
+    /// What can be done here right now, for the palette.
+    fn actions(&self, _: &mut Context<Self>) -> Vec<PageAction>
+    where
+        Self: Sized,
+    {
+        vec![]
+    }
     /// Goes to a part of the page that a link points to, once it is there.
     fn point(&mut self, _mark: Mark, _: &mut Window, _: &mut Context<Self>)
     where
         Self: Sized,
     {
+    }
+}
+
+/// Something that can be done on a page. `run` looks again whether it still can.
+#[derive(Clone)]
+pub struct PageAction {
+    /// Stays the same, however it is called right now.
+    pub id: &'static str,
+    pub name: SharedString,
+    pub icon: Octicon,
+    pub keys: Option<&'static str>,
+    pub run: Run,
+}
+
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+
+impl PageAction {
+    pub fn new(
+        id: &'static str,
+        name: impl Into<SharedString>,
+        icon: Octicon,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self { id, name: name.into(), icon, keys: None, run: Rc::new(run) }
+    }
+
+    pub fn keys(self, keys: Option<&'static str>) -> Self {
+        Self { keys, ..self }
+    }
+}
+
+/// An action that changes the page it belongs to.
+pub(crate) fn action<V: 'static>(
+    id: &'static str,
+    name: impl Into<SharedString>,
+    icon: Octicon,
+    cx: &Context<V>,
+    run: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> PageAction {
+    let view = cx.weak_entity();
+    PageAction::new(id, name, icon, move |window, cx| {
+        let _ = view.update(cx, |this, cx| run(this, window, cx));
+    })
+}
+
+/// What the palette asks before something with consequences whose button asks nothing: there, loose
+/// spelling and one Return are enough.
+pub(crate) struct Question {
+    pub title: String,
+    pub about: String,
+    pub danger: bool,
+}
+
+impl Question {
+    /// The focus starts on Cancel, so the Return that chose the entry can't confirm it.
+    pub fn ask(
+        self,
+        ok: &'static str,
+        window: &mut Window,
+        cx: &mut App,
+        yes: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let yes = Rc::new(yes);
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let yes = yes.clone();
+            dialog
+                .title(self.title.clone())
+                .description(self.about.clone())
+                .show_cancel(true)
+                .ok_text(ok)
+                .ok_variant(if self.danger { ButtonVariant::Danger } else { ButtonVariant::Primary })
+                .on_ok(move |_, window, cx| {
+                    yes(window, cx);
+                    true
+                })
+        });
     }
 }
 
@@ -65,6 +148,7 @@ pub trait AnyPage {
     fn route(&self, cx: &App) -> Option<Route>;
     fn go(&self, route: &Route, window: &mut Window, cx: &mut App) -> bool;
     fn point(&self, mark: Mark, window: &mut Window, cx: &mut App);
+    fn actions(&self, cx: &mut App) -> Vec<PageAction>;
     fn focus(&self, window: &mut Window, cx: &mut App);
     fn ask_before_closing(&self, window: &mut Window, cx: &mut App, close: CloseTab) -> bool;
 }
@@ -96,6 +180,9 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn point(&self, mark: Mark, window: &mut Window, cx: &mut App) {
         self.update(cx, |page, cx| page.point(mark, window, cx));
+    }
+    fn actions(&self, cx: &mut App) -> Vec<PageAction> {
+        self.update(cx, |page, cx| page.actions(cx))
     }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle(cx).focus(window, cx);

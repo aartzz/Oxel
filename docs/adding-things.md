@@ -133,9 +133,10 @@ asks for its icon and its view in `settings_page.rs`. The view is a module in `s
 
 ## A shortcut
 
-- **For the whole app:** `actions!` in `crates/app/src/workspace.rs`, the key in `keys::apply`, the menu in `keys::set_menus`, and a handler.
-- **For one page:** `actions!` and `bind_keys` in its module, with the page's key context. A new module's `bind_keys` is called from
-  `crates/views/src/lib.rs`. For single letters add `&& !Input`, or they fire while someone types.
+- For the whole app, declare the action in `crates/app/src/workspace.rs`, add a handler and a `key` in `crates/app/src/keys.rs` (`table`). Add a menu item in `set_menus` if needed.
+- For a page, add the action and handler in its module. Return a `key` from its `keys()` with the shortcut, action, context, button name and section. Include a new module in `crates/views/src/keys.rs` in dispatch order. Exclude `Input` for plain letters and sequences.
+- To put an action of a page into the palette, return it from `Page::actions`. Its button and the palette must share one condition, as in `crates/views/src/thread/offers.rs`, and running it looks again whether it still holds.
+- Check the binding order in `crates/app/src/keys/tests.rs`. Settings and the `?` dialog use these names.
 
 Read [Keyboard and focus](gpui-notes.md#keyboard-and-focus) first. A shortcut that does nothing is nearly always a focus problem.
 

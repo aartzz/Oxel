@@ -16,8 +16,9 @@ use crate::{
 
 gpui_kit::actions!(issue_document, [Refresh]);
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-r", Refresh, Some("IssueDocument"))]);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    vec![key("cmd-r", Refresh, Some("IssueDocument"), "Refresh", "Issue documents")]
 }
 
 pub struct IssueDocumentPage {

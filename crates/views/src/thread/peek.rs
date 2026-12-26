@@ -26,16 +26,19 @@ use crate::{
 gpui_kit::actions!(peek, [TogglePeek, ClosePeek, PeekDown, PeekUp]);
 
 /// Only while the list itself has the keyboard: elsewhere space types, or presses a button.
-pub fn bind_keys(cx: &mut App) {
-    for list in ["Search && !Input", "InboxList"] {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    let mut keys = vec![];
+    for (list, section) in [("Search && !Input", "Lists"), ("InboxList", "Inbox")] {
         let list = Some(list);
-        cx.bind_keys([
-            KeyBinding::new("space", TogglePeek, list),
-            KeyBinding::new("escape", ClosePeek, list),
-            KeyBinding::new("pagedown", PeekDown, list),
-            KeyBinding::new("pageup", PeekUp, list),
+        keys.extend([
+            key("space", TogglePeek, list, "Look at it without opening", section),
+            key("escape", ClosePeek, list, "Close the preview", section),
+            key("pagedown", PeekDown, list, "Scroll the preview down", section),
+            key("pageup", PeekUp, list, "Scroll the preview up", section),
         ]);
     }
+    keys
 }
 
 /// Saved answers younger than this are shown without asking again.

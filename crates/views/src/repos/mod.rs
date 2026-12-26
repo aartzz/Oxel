@@ -31,8 +31,9 @@ pub use publish::PublishPage;
 
 gpui_kit::actions!(repos, [Submit]);
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-enter", Submit, Some("RepoForm"))]);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    vec![key("cmd-enter", Submit, Some("RepoForm"), "Submit", "Repositories")]
 }
 
 /// The folder for work in progress, empty again, which only the user can read: a repository in there

@@ -294,7 +294,7 @@ mod tests {
     fn a_theme_is_seen_before_it_is_chosen(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         crate::code::testing::install(dir.path(), cx);
-        cx.update(super::super::bind_keys);
+        cx.update(crate::bind_keys);
         let page = cx.add_window(Appearance::new);
         let seen = |cx: &mut TestAppContext| {
             let shown = |page: &mut Appearance, _: &mut Window, cx: &mut Context<Appearance>| {

@@ -13,15 +13,16 @@ use crate::{
 gpui_kit::actions!(picker, [Next, Previous, Dismiss]);
 
 /// Bound after the pages' own keys, so that escape closes the picker first.
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let field = Some("Picker > Input");
-    cx.bind_keys([
-        KeyBinding::new("down", Next, field),
-        KeyBinding::new("ctrl-n", Next, field),
-        KeyBinding::new("up", Previous, field),
-        KeyBinding::new("ctrl-p", Previous, field),
-        KeyBinding::new("escape", Dismiss, field),
-    ]);
+    vec![
+        key("down", Next, field, "Next item", "Picker"),
+        key("ctrl-n", Next, field, "Next item", "Picker"),
+        key("up", Previous, field, "Previous item", "Picker"),
+        key("ctrl-p", Previous, field, "Previous item", "Picker"),
+        key("escape", Dismiss, field, "Dismiss menu", "Picker"),
+    ]
 }
 
 const ROW_HEIGHT: f32 = 36.;

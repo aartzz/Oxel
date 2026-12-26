@@ -34,20 +34,21 @@ pub use watched::{WatchedRun, watch as watch_run, watched as watched_runs};
 
 gpui_kit::actions!(actions, [Next, Previous, OpenRun, Find, Leave, Refresh]);
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let nav = Some("Actions && !Input");
     let page = Some("Actions");
-    cx.bind_keys([
-        KeyBinding::new("j", Next, nav),
-        KeyBinding::new("down", Next, nav),
-        KeyBinding::new("k", Previous, nav),
-        KeyBinding::new("up", Previous, nav),
-        KeyBinding::new("enter", OpenRun, nav),
-        KeyBinding::new("cmd-f", Find, page),
-        KeyBinding::new("cmd-r", Refresh, page),
-        KeyBinding::new("escape", Leave, Some("Actions > Input")),
-        KeyBinding::new("escape", Leave, page),
-    ]);
+    vec![
+        key("j", Next, nav, "Next run or job", "Actions"),
+        key("down", Next, nav, "Next run or job", "Actions"),
+        key("k", Previous, nav, "Previous run or job", "Actions"),
+        key("up", Previous, nav, "Previous run or job", "Actions"),
+        key("enter", OpenRun, nav, "Open", "Actions"),
+        key("cmd-f", Find, page, "Find in the log", "Actions"),
+        key("cmd-r", Refresh, page, "Refresh", "Actions"),
+        key("escape", Leave, Some("Actions > Input"), "Leave the field", "Actions"),
+        key("escape", Leave, page, "Leave the field", "Actions"),
+    ]
 }
 
 /// Icon, color and word for a run, a job or a step.

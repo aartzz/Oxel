@@ -25,11 +25,12 @@ use crate::{
 
 gpui_kit::actions!(commit_box, [Send]);
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-enter", Send, Some("CommitBox")),
-        KeyBinding::new("cmd-enter", Send, Some("CommitBox > Input")),
-    ]);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    vec![
+        key("cmd-enter", Send, Some("CommitBox"), "Send", "Commit"),
+        key("cmd-enter", Send, Some("CommitBox > Input"), "Send", "Commit"),
+    ]
 }
 
 /// What is about to happen, before the user named it.

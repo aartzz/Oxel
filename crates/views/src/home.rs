@@ -18,8 +18,9 @@ use crate::{
 
 gpui_kit::actions!(home, [Refresh]);
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-r", Refresh, Some("Home"))]);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    vec![key("cmd-r", Refresh, Some("Home"), "Refresh", "Home")]
 }
 
 /// How old a saved answer may be before it's fetched again, in seconds.

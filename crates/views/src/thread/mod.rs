@@ -15,6 +15,9 @@ mod live;
 mod long_checks;
 mod merge;
 mod model;
+mod offers;
+#[cfg(test)]
+mod offers_checks;
 pub(crate) mod peek;
 mod pending;
 mod projects;
@@ -76,27 +79,28 @@ gpui_kit::actions!(
     ]
 );
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let page = Some("Thread");
     let reading = Some("Thread && !Input");
-    cx.bind_keys([
-        KeyBinding::new("cmd-r", Refresh, page),
-        KeyBinding::new("]", NextTab, reading),
-        KeyBinding::new("[", PreviousTab, reading),
-        KeyBinding::new("r", Comment, reading),
-        KeyBinding::new("j", NextFile, reading),
-        KeyBinding::new("k", PreviousFile, reading),
-        KeyBinding::new("v", ToggleViewed, reading),
-        KeyBinding::new("n", NextConversation, reading),
-        KeyBinding::new("p", PreviousConversation, reading),
-        KeyBinding::new("l", PickLabels, reading),
-        KeyBinding::new("a", PickAssignees, reading),
-        KeyBinding::new("m", PickMilestone, reading),
-        KeyBinding::new("q", PickReviewers, reading),
-        KeyBinding::new("shift-o", CheckoutPull, reading),
-        KeyBinding::new("cmd-enter", Send, page),
-        KeyBinding::new("escape", Leave, Some("Thread > Input")),
-    ]);
+    vec![
+        key("cmd-r", Refresh, page, "Refresh", "Issues and pull requests"),
+        key("]", NextTab, reading, "Next tab of the page", "Issues and pull requests"),
+        key("[", PreviousTab, reading, "Previous tab of the page", "Issues and pull requests"),
+        key("r", Comment, reading, "Write a comment, or quote", "Issues and pull requests"),
+        key("j", NextFile, reading, "Next file", "Issues and pull requests"),
+        key("k", PreviousFile, reading, "Previous file", "Issues and pull requests"),
+        key("v", ToggleViewed, reading, "Mark the file as viewed", "Issues and pull requests"),
+        key("n", NextConversation, reading, "Next conversation", "Issues and pull requests"),
+        key("p", PreviousConversation, reading, "Previous conversation", "Issues and pull requests"),
+        key("l", PickLabels, reading, "Label", "Issues and pull requests"),
+        key("a", PickAssignees, reading, "Assign", "Issues and pull requests"),
+        key("m", PickMilestone, reading, "Choose the milestone", "Issues and pull requests"),
+        key("q", PickReviewers, reading, "Choose reviewers", "Issues and pull requests"),
+        key("shift-o", CheckoutPull, reading, "Check out", "Issues and pull requests"),
+        key("cmd-enter", Send, page, "Send", "Issues and pull requests"),
+        key("escape", Leave, Some("Thread > Input"), "Leave the field", "Issues and pull requests"),
+    ]
 }
 
 use crate::content::Fold;
@@ -1172,6 +1176,10 @@ impl Page for ThreadPage {
             }
             _ => false,
         }
+    }
+
+    fn actions(&self, cx: &mut Context<Self>) -> Vec<crate::PageAction> {
+        self.page_actions(cx)
     }
 
     fn point(&mut self, mark: Mark, window: &mut Window, cx: &mut Context<Self>) {

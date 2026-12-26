@@ -100,7 +100,7 @@ pub use leave::{Gap, leave, outside};
 pub use local::{ClonesPage, LocalPage};
 pub use nav::page_nav;
 pub use packages::{PackageList, PackagePage};
-pub use page::{AnyPage, Page};
+pub use page::{AnyPage, Page, PageAction};
 pub use profile::ProfilePage;
 pub use project::{ProjectFieldsPage, ProjectList, ProjectPage};
 pub use releases::{EditReleasePage, ReleasesPage};
@@ -123,30 +123,5 @@ pub use settings_page::SettingsPage;
 pub use sign_in::{SignInAgain, SignInView, SignedIn};
 pub use thread::{ThreadPage, state_icon};
 
-/// The keyboard shortcuts every page brings along.
-pub fn bind_keys(cx: &mut gpui_kit::App) {
-    issue_document::bind_keys(cx);
-    inbox::bind_keys(cx);
-    thread::bind_keys(cx);
-    search::bind_keys(cx);
-    many::bind_keys(cx);
-    thread::peek::bind_keys(cx);
-    code::bind_keys(cx);
-    actions::bind_keys(cx);
-    agents::bind_keys(cx);
-    editor::bind_keys(cx);
-    create::bind_keys(cx);
-    milestones::bind_keys(cx);
-    labels::bind_keys(cx);
-    local::bind_keys(cx);
-    profile::bind_keys(cx);
-    project::bind_keys(cx);
-    home::bind_keys(cx);
-    settings_page::bind_keys(cx);
-    picker::bind_keys(cx);
-    repos::bind_keys(cx);
-    files::bind_keys(cx);
-    gists::bind_keys(cx);
-    drafts_page::bind_keys(cx);
-    rules_page::bind_keys(cx);
-}
+pub mod keys;
+pub use keys::bind_keys;

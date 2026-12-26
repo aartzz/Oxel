@@ -89,7 +89,12 @@ impl Palette {
                     .collect();
                 self.groups.push(("Help".into(), rank(&help)));
             }
-            '>' => self.groups.push(("Actions".into(), rank(&self.entries.actions))),
+            '>' => {
+                if self.level.is_none() {
+                    self.groups.push(("This page".into(), rank(&self.entries.page)));
+                }
+                self.groups.push(("Actions".into(), rank(&self.entries.actions)));
+            }
             '@' => {
                 let mut rows = rank(&self.entries.people);
                 if valid_login(text) {
@@ -173,7 +178,18 @@ impl Palette {
             self.items(text, if empty { 6 } else { 30 }, cx),
         );
         let acts = ("Actions".into(), ranked(self.entries.actions.iter(), &q, &self.uses, 100));
-        groups.extend(if named { [acts, items] } else { [items, acts] });
+        // Never first without being asked for: Return right after Cmd-K must not close an issue.
+        let here = &self.entries.page;
+        let here_named = !empty && here.iter().any(|a| a.lower.starts_with(&typed));
+        let page = ("This page".into(), ranked(here.iter(), &q, &self.uses, if empty { 6 } else { 30 }));
+        let nothing_recent = empty && items.1.is_empty();
+        groups.extend(match (here_named, named) {
+            _ if nothing_recent => [items, acts, page],
+            (true, true) => [page, acts, items],
+            (true, false) => [page, items, acts],
+            (false, true) => [acts, items, page],
+            (false, false) => [items, page, acts],
+        });
         let rank = |entries: &[Entry]| ranked(entries.iter(), &q, &self.uses, if empty { 4 } else { 10 });
         groups.push(("Local repositories".into(), rank(&self.entries.clones)));
         let repos = ("Repositories".into(), rank(&self.entries.repos));

@@ -20,18 +20,19 @@ use crate::{
 
 gpui_kit::actions!(drafts, [Next, Previous, OpenDraft, Leave, Refresh]);
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let nav = Some("Drafts && !Input");
     let page = Some("Drafts");
-    cx.bind_keys([
-        KeyBinding::new("j", Next, nav),
-        KeyBinding::new("down", Next, nav),
-        KeyBinding::new("k", Previous, nav),
-        KeyBinding::new("up", Previous, nav),
-        KeyBinding::new("enter", OpenDraft, nav),
-        KeyBinding::new("cmd-r", Refresh, page),
-        KeyBinding::new("escape", Leave, page),
-    ]);
+    vec![
+        key("j", Next, nav, "Next draft", "Drafts"),
+        key("down", Next, nav, "Next draft", "Drafts"),
+        key("k", Previous, nav, "Previous draft", "Drafts"),
+        key("up", Previous, nav, "Previous draft", "Drafts"),
+        key("enter", OpenDraft, nav, "Open draft", "Drafts"),
+        key("cmd-r", Refresh, page, "Refresh", "Drafts"),
+        key("escape", Leave, page, "Go back", "Drafts"),
+    ]
 }
 
 const PREFIXES: [&str; 9] = [

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::kbd::Kbd;
 use std::cmp::Reverse;
 
 pub(super) struct Entry {
@@ -121,6 +122,8 @@ pub(super) struct Entries {
     pub clones: Vec<Entry>,
     pub people: Vec<Entry>,
     pub actions: Vec<Entry>,
+    /// What can be done on the page below.
+    pub page: Vec<Entry>,
 }
 
 impl Entries {
@@ -162,7 +165,17 @@ impl Entries {
                 e
             })
             .collect();
-        Self { items, repos, people, clones, actions }
+        Self { items, repos, people, clones, actions, page: vec![] }
+    }
+
+    pub fn offer(&mut self, actions: Vec<PageAction>, p: &ui::Palette) {
+        let entry = |action: PageAction| {
+            let keys = action.keys.and_then(|keys| Keystroke::parse(keys).ok()).map(|keys| Kbd::format(&keys));
+            let (name, icon, key) = (action.name.to_string(), action.icon, format!("page:{}", action.id));
+            let entry = Entry::new(name, icon, p.fg_muted, Pick::Page(action)).detail(keys.unwrap_or_default());
+            Entry { key, ..entry }
+        };
+        self.page = actions.into_iter().map(entry).collect();
     }
 }
 

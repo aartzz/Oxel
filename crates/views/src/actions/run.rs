@@ -1,5 +1,7 @@
 //! One run: how it went, its jobs, what they said, and what they left behind.
 
+mod offers;
+
 use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
@@ -85,6 +87,8 @@ pub struct RunPage {
     refused: Vec<(OutboxEntry, RunChange)>,
     /// When the user asked to cancel. The run takes a while to stop.
     cancelling: bool,
+    /// How the run was when it was approved or started again. Until that shows, it isn't offered twice.
+    asked_at: Option<(String, Option<String>, u64)>,
     log: Entity<LogView>,
     /// How often each log was asked for, by the key of its [`Want`].
     tries: HashMap<String, Tries>,
@@ -216,6 +220,7 @@ impl RunPage {
             comment: cx.new(|cx| InputState::new(window, cx).placeholder("Leave a comment (optional)")),
             refused: vec![],
             cancelling: false,
+            asked_at: None,
             log,
             tries: HashMap::new(),
             tick: None,
@@ -472,6 +477,12 @@ impl RunPage {
             | RunChange::DeleteCache { .. }
             | RunChange::RerequestCheck { .. } => false,
         });
+        let failed = |(_, change): &(OutboxEntry, RunChange)| {
+            matches!(change, RunChange::Rerun { .. } | RunChange::Approve { .. })
+        };
+        if self.asked_at != self.state() || self.refused.iter().any(failed) {
+            self.asked_at = None;
+        }
         if self.refused.iter().any(|(_, change)| matches!(change, RunChange::Cancel { .. })) {
             self.cancelling = false;
         }
@@ -564,8 +575,15 @@ impl RunPage {
             RunChange::Rerun { .. } | RunChange::RerunJob { .. } => self.attempt = None,
             _ => {}
         }
+        if matches!(change, RunChange::Rerun { .. } | RunChange::Approve { .. }) {
+            self.asked_at = self.state();
+        }
         let _ = hub(cx).read(cx).engine.act(self.account, Action::Run { repo: self.repo.clone(), change });
         self.reload(cx);
+    }
+
+    fn state(&self) -> Option<(String, Option<String>, u64)> {
+        self.run.as_ref().map(|run| (run.status.clone(), run.conclusion.clone(), run.run_attempt))
     }
 
     fn as_watched(&self) -> WatchedRun {
@@ -786,9 +804,8 @@ impl RunPage {
             workflow: run.path.rsplit('/').next().unwrap_or_default().split('@').next().unwrap_or_default().into(),
             query: String::new(),
         };
-        let writable = self.can_write();
-        let done = run.is_done();
-        let id = self.id;
+        let offers = self.offers(cx);
+        let of = |id: &str| offers.iter().find(|offer| offer.id == id).cloned();
         let attempt_menu = (self.attempts > 1).then(|| {
             let (view, last) = (cx.weak_entity(), self.attempts);
             let now = self.attempt.unwrap_or(last);
@@ -808,82 +825,58 @@ impl RunPage {
                     menu
                 })
         });
-        let rerun = (writable && done && self.attempt.is_none()).then(|| {
+        let rerun = of("rerun").map(|_| {
             let view = cx.weak_entity();
-            let any_failed = self.jobs.iter().any(|j| !matches!(j.conclusion.as_deref(), Some("success" | "skipped")));
+            let all = offers.clone();
             Button::new("rerun").small().label("Re-run jobs").dropdown_caret(true).dropdown_menu(move |menu, _, _| {
-                let item = |label: &'static str, failed_only: bool, debug: bool| {
-                    let view = view.clone();
-                    PopupMenuItem::new(label).disabled(failed_only && !any_failed).on_click(move |_, _, cx| {
-                        let change = RunChange::Rerun { run: id, failed_only, debug };
-                        let _ = view.update(cx, |this, cx| this.change(change, cx));
+                let item = |id: &str, label: &'static str| {
+                    let (view, offer) = (view.clone(), all.iter().find(|offer| offer.id == id).cloned());
+                    PopupMenuItem::new(label).disabled(offer.is_none()).on_click(move |_, window, cx| {
+                        let Some(what) = offer.as_ref().map(|offer| offer.what.clone()) else { return };
+                        let _ = view.update(cx, |this, cx| this.take(what, window, cx));
                     })
                 };
-                menu.item(item("Re-run all jobs", false, false))
-                    .item(item("Re-run failed jobs", true, false))
+                menu.item(item("rerun", "Re-run all jobs"))
+                    .item(item("rerun-failed", "Re-run failed jobs"))
                     .separator()
-                    .item(item("Re-run all jobs with debug logging", false, true))
-                    .item(item("Re-run failed jobs with debug logging", true, true))
+                    .item(item("rerun-debug", "Re-run all jobs with debug logging"))
+                    .item(item("rerun-failed-debug", "Re-run failed jobs with debug logging"))
             })
         });
-        let cancel = (writable && !done && self.attempt.is_none()).then(|| {
+        let cancel = of("cancel-run").map(|offer| offer.button(cx).small());
+        let force = of("force-cancel").map(|offer| {
             hstack(6.)
-                .child(
-                    Button::new("cancel-run")
-                        .small()
-                        .label(if self.cancelling { "Cancelling…" } else { "Cancel run" })
-                        .disabled(self.cancelling)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.change(RunChange::Cancel { run: id, force: false }, cx);
-                        })),
-                )
-                .when(self.cancelling, |d| {
-                    d.child(
-                        Button::new("force-cancel")
-                            .small()
-                            .ghost()
-                            .label("Force cancel")
-                            .tooltip("Also stops jobs that insist on finishing")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change(RunChange::Cancel { run: id, force: true }, cx);
-                            })),
-                    )
-                })
+                .child(Button::new("cancel-run").small().label("Cancelling…").disabled(true))
+                .child(offer.button(cx).small().ghost().tooltip("Also stops jobs that insist on finishing"))
         });
-        let alert = (!done && self.attempt.is_none()).then(|| {
-            let on = self.is_watched(cx);
-            Button::new("alert-me")
+        let alert = of("alert-me").map(|offer| {
+            let on = offer.what == offers::What::Tell(false);
+            offer
+                .button(cx)
                 .small()
                 .icon(if on { Octicon::BellFill } else { Octicon::Bell })
                 .label(if on { "You'll be told" } else { "Tell me when it ends" })
                 .tooltip(if on { "Click to not be told" } else { "Shows an alert on this Mac" })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    watched::watch(&hub(cx).read(cx).store, &this.as_watched(), !on);
-                    cx.notify();
-                }))
         });
-        let delete = (writable && done).then(|| {
+        let delete = of("delete-run").map(|offer| {
             icon_button("delete-run", Octicon::Trash, "Delete run", p)
                 .tooltip(|w, cx| Tooltip::new("Delete run").build(w, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.delete_run(window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.take(offer.what.clone(), window, cx)))
         });
         let more = {
-            let (account, repo, before, after) = (self.account, self.repo.clone(), self.previous_run, self.id);
+            let (view, compare) = (cx.weak_entity(), of("compare-run"));
             Button::new("run-more")
                 .small()
                 .ghost()
                 .icon(Octicon::KebabHorizontal)
                 .accessibility_label("More")
                 .dropdown_menu(move |menu, _, _| {
-                    let repo = repo.clone();
-                    menu.item(PopupMenuItem::new("Compare with the run before").disabled(before.is_none()).on_click(
-                        move |_, _, cx| {
-                            if let Some(before) = before {
-                                let route = Route::CompareRuns { repo: repo.clone(), before, after };
-                                hub(cx).clone().update(cx, |h, cx| h.open(account, route, false, cx));
-                            }
-                        },
-                    ))
+                    let (view, compare) = (view.clone(), compare.clone());
+                    let item = PopupMenuItem::new("Compare with the run before").disabled(compare.is_none());
+                    menu.item(item.on_click(move |_, window, cx| {
+                        let Some(what) = compare.as_ref().map(|offer| offer.what.clone()) else { return };
+                        let _ = view.update(cx, |this, cx| this.take(what, window, cx));
+                    }))
                 })
         };
         let web = run.html_url.clone();
@@ -925,6 +918,7 @@ impl RunPage {
                     .children(alert)
                     .children(rerun)
                     .children(cancel)
+                    .children(force)
                     .children(delete)
                     .child(more)
                     .child(
@@ -1075,25 +1069,21 @@ impl RunPage {
                 .bg(color(p.bg_attention_muted))
         };
         let run = self.run.as_ref()?;
+        let offers = self.waiting_offers();
+        let button = |id: &str| offers.iter().find(|offer| offer.id == id).cloned();
         if run.conclusion.as_deref() == Some("action_required") {
-            let id = self.id;
             let about = "Someone new to this project started this. Look at what they changed before it runs.";
             return Some(
                 boxed(hstack(12.))
                     .child(octicon(Octicon::Alert, p.fg_attention))
                     .child(vstack(2.).flex_1().min_w_0().child(strong("This run needs approval")).child(about))
-                    .when(self.can_write(), |d| {
-                        d.child(Button::new("approve-run").small().label("Approve and run").on_click(
-                            cx.listener(move |this, _, _, cx| this.change(RunChange::Approve { run: id }, cx)),
-                        ))
-                    })
+                    .children(button("approve-run").map(|offer| offer.button(cx).small()))
                     .into_any_element(),
             );
         }
         if self.pending.is_empty() || run.is_done() {
             return None;
         }
-        let ours = self.pending.iter().any(|d| d.current_user_can_approve);
         let rows = self.pending.iter().map(|d| {
             let names: Vec<_> =
                 d.reviewers.iter().filter_map(|r| r.reviewer.login.clone().or(r.reviewer.name.clone())).collect();
@@ -1109,29 +1099,13 @@ impl RunPage {
         Some(
             boxed(vstack(12.))
                 .children(rows)
-                .when(ours, |d| {
+                .when_some(button("deploy-approve").zip(button("deploy-reject")), |d, (approve, reject)| {
+                    let comment = Input::new(&self.comment).small().aria_label("Comment on this deployment");
                     d.child(
                         hstack(8.)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .max_w(px(420.))
-                                    .child(Input::new(&self.comment).small().aria_label("Comment on this deployment")),
-                            )
-                            .child(
-                                Button::new("deploy-approve")
-                                    .small()
-                                    .primary()
-                                    .label("Approve and deploy…")
-                                    .on_click(cx.listener(|this, _, window, cx| this.review(true, window, cx))),
-                            )
-                            .child(
-                                Button::new("deploy-reject")
-                                    .small()
-                                    .danger()
-                                    .label("Reject…")
-                                    .on_click(cx.listener(|this, _, window, cx| this.review(false, window, cx))),
-                            ),
+                            .child(div().flex_1().max_w(px(420.)).child(comment))
+                            .child(approve.button(cx).small().primary())
+                            .child(reject.button(cx).small().danger()),
                     )
                 })
                 .into_any_element(),
@@ -1464,6 +1438,10 @@ impl Focusable for RunPage {
 }
 
 impl Page for RunPage {
+    fn actions(&self, cx: &mut Context<Self>) -> Vec<crate::PageAction> {
+        self.page_actions(cx)
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match &self.run {
             Some(run) => run.display_title.clone().into(),
