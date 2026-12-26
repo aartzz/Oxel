@@ -1400,7 +1400,11 @@ impl CodePage {
             )
             .children(contributors::faces(account, &self.people, self.more_people, cx))
             .children(checks)
-            .child(small().font_family(cx.look().code_font.clone()).child(short_sha(&c.sha).to_string()))
+            .child(crate::cards::pointed(
+                small().font_family(cx.look().code_font.clone()).child(short_sha(&c.sha).to_string()),
+                account,
+                crate::cards::Subject::Commit { repo: self.repo.clone(), rev: c.sha.clone() },
+            ))
             .child(small().child(when))
             // A file has this among its own buttons.
             .children((!self.is_file).then_some(history))

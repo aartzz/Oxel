@@ -13,6 +13,7 @@ use crate::{
         code_title, code_title_with, counter, hstack, icon_button, leads_to, line_counts, line_squares, login,
         page_column, vstack,
     },
+    cards::{self, Subject},
     hub,
 };
 
@@ -306,12 +307,12 @@ impl ThreadPage {
             .aria_label(format!("Parent issue #{number} {}", parent.title))
             .text_size(px(12.))
             .text_color(color(p.fg_muted));
-        let link = leads_to(link, self.subject.account, Route::Issue { repo, number })
+        let link = leads_to(link, self.subject.account, Route::Issue { repo: repo.clone(), number })
             .hover(|s| s.text_color(color(p.fg_link)))
             .child(octicon(glyph, tint).size(px(14.)))
             .child(div().truncate().child(code_title(&parent.title, cx)))
             .child(div().flex_none().child(format!("#{number}")));
-        Some(link.into_any_element())
+        Some(cards::pointed(link, self.subject.account, Subject::Thread { repo, number }).into_any_element())
     }
 
     /// Why checking out didn't work.

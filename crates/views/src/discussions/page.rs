@@ -34,6 +34,7 @@ use crate::{
         code_title_with, face, grouped, gutter, hstack, label_chip, leads_to, login, page_column, page_room, strong,
         tag, vstack,
     },
+    cards::{self, Subject},
     code::SendComment,
     content::{Draw, OnFold, text_between},
     document::Fold,
@@ -694,7 +695,17 @@ impl DiscussionPage {
                 .child(hstack(4.).min_h(px(24.)).child(title).children(button))
                 .child(inner)
         };
-        let labels: Vec<_> = d.labels.iter().map(|l| label_chip(l, p)).collect();
+        let labels: Vec<_> = d
+            .labels
+            .iter()
+            .map(|l| {
+                cards::pointed(
+                    label_chip(l, p),
+                    self.account,
+                    Subject::Label { repo: self.repo.clone(), name: l.name.clone() },
+                )
+            })
+            .collect();
         let labels = match labels.is_empty() {
             true => div().text_size(px(12.)).child("None yet"),
             false => div().flex().flex_wrap().gap(px(4.)).children(labels),

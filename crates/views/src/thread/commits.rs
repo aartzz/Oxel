@@ -9,6 +9,7 @@ use super::{ThreadPage, model::short};
 use crate::{
     avatar,
     bits::{author, code_title, hstack, page_row},
+    cards::{self, Subject},
     hub, open_link,
 };
 
@@ -37,7 +38,7 @@ impl ThreadPage {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(
+                        .child(cards::pointed(
                             div()
                                 .id("title")
                                 .role(Role::Link)
@@ -49,7 +50,9 @@ impl ThreadPage {
                                 .hover(|s| s.text_color(color(p.fg_link)))
                                 .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
                                 .child(code_title(commit.title(), cx)),
-                        )
+                            account,
+                            Subject::Commit { repo: self.subject.repo.clone(), rev: commit.sha.clone() },
+                        ))
                         .child(
                             hstack(6.)
                                 .text_size(px(12.))

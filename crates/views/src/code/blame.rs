@@ -24,6 +24,7 @@ use super::{
 use crate::{
     Page, Route, avatar,
     bits::{gutter, hstack, vstack},
+    cards::{self, Subject},
     hub,
 };
 
@@ -355,7 +356,7 @@ impl BlamePage {
                         vstack(2.)
                             .flex_1()
                             .min_w_0()
-                            .child(
+                            .child(cards::pointed(
                                 div()
                                     .id(("blame-msg", index))
                                     .role(Role::Link)
@@ -372,7 +373,9 @@ impl BlamePage {
                                             .update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
                                     })
                                     .child(commit.message_headline.clone()),
-                            )
+                                account,
+                                Subject::Commit { repo: self.repo.clone(), rev: commit.oid.clone() },
+                            ))
                             .child(
                                 hstack(6.)
                                     .text_size(px(12.))

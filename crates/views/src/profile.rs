@@ -18,7 +18,8 @@ use ui::{
 
 use crate::{
     Page, Route, avatar,
-    bits::{hstack, language_dot, leads_to, one_line, strong, tag, vstack},
+    bits::{has_profile, hstack, language_dot, leads_to, one_line, strong, tag, vstack},
+    cards::{self, Subject},
     code::{format_count, state_box},
     content::{Draw, Fold, OnFold, text_between},
     hub, picture,
@@ -558,12 +559,17 @@ impl ProfilePage {
             let tip = person.login.clone();
             let face = div().id(("member", i)).aria_label(person.login.clone());
             let face = face.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
-            leads_to(face, self.account, Route::profile(&person.login)).child(avatar(
+            let face = leads_to(face, self.account, Route::profile(&person.login)).child(avatar(
                 self.account,
                 &person.avatar_url,
                 35.,
                 cx,
-            ))
+            ));
+            if has_profile(&person.login) {
+                cards::pointed(face, self.account, Subject::Person { login: person.login.clone() })
+            } else {
+                face
+            }
         });
         let mut languages: Vec<(String, u32, usize)> = vec![];
         for language in self.repos.iter().filter_map(|r| r.primary_language.as_ref()) {
@@ -612,11 +618,15 @@ impl ProfilePage {
             let own = repo.name_with_owner.split('/').next() == Some(&*self.login);
             let name = if own { repo.name().to_string() } else { repo.name_with_owner.clone() };
             let link = div().id(("pin", i)).aria_label(repo.name_with_owner.clone()).min_w_0().truncate();
-            let link = leads_to(link, self.account, Route::Repo(repo.name_with_owner.clone()))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(p.fg_link))
-                .hover(|s| s.underline())
-                .child(name);
+            let link = cards::pointed(
+                leads_to(link, self.account, Route::Repo(repo.name_with_owner.clone()))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(p.fg_link))
+                    .hover(|s| s.underline())
+                    .child(name),
+                self.account,
+                Subject::Repo { repo: repo.name_with_owner.clone() },
+            );
             vstack(8.)
                 .min_w_0()
                 .h(px(128.))
@@ -724,10 +734,14 @@ impl ProfilePage {
     fn repo_link(&self, id: impl Into<ElementId>, repo: &str, cx: &App) -> Stateful<Div> {
         let p = cx.palette();
         let link = div().id(id).aria_label(repo.to_string()).min_w_0().truncate();
-        leads_to(link, self.account, Route::Repo(repo.into()))
-            .text_color(color(p.fg_link))
-            .hover(|s| s.underline())
-            .child(repo.to_string())
+        cards::pointed(
+            leads_to(link, self.account, Route::Repo(repo.into()))
+                .text_color(color(p.fg_link))
+                .hover(|s| s.underline())
+                .child(repo.to_string()),
+            self.account,
+            Subject::Repo { repo: repo.into() },
+        )
     }
 
     /// Whether to offer a new sign-in in this month: GitHub names the viewer's private repositories

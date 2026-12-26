@@ -177,7 +177,7 @@ change must not happen hours later when the Mac is online again:
 | `item` | Issues and pull requests Oxel came across: for the inbox, Cmd-K and completions |
 | `page` | Every saved answer: `account`, `key`, `body`, `etag`, `next`, times |
 | `outbox` | Changes on their way: the `Action` as JSON, its state, the error |
-| `setting` | Anything else, as JSON under a key: open tabs, drafts, remembered choices |
+| `setting` | Anything else, as JSON under a key: open tabs, visit history (`history`), drafts, remembered choices |
 
 - **Never edit a step in `crates/store/src/schema.rs` that has shipped.** They are counted by position. A new kind of data
   rarely needs a step: use a saved page or `set_setting`.

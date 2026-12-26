@@ -25,7 +25,7 @@ use crate::{
     agents::{self, AgentChange},
     attachments::{Attachment, SCHEME, attachments},
     branches::{self, BranchChange},
-    bulk, comment_tools,
+    bulk, cards, comment_tools,
     commit::Commit,
     commit_talk::CommitTalk,
     discussions::DiscussionChange,
@@ -1065,29 +1065,38 @@ impl Action {
             Self::RepoSetting { repo, change } => change.apply(pages, repo),
             Self::Discussion { repo, number, change } => change.apply(pages, repo, *number),
             Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
-            Self::Star { repo, starred } => pages.patch(&profile::repo_head(repo), |doc| {
-                let head = &mut doc["repository"];
-                if head.is_object() && head["viewerHasStarred"].as_bool() != Some(*starred) {
-                    let stars = head["stargazerCount"].as_u64().unwrap_or(0);
-                    head["stargazerCount"] = json!(if *starred { stars + 1 } else { stars.saturating_sub(1) });
-                    head["viewerHasStarred"] = json!(starred);
-                }
-            }),
+            Self::Star { repo, starred } => {
+                let show = |doc: &mut Value| {
+                    let head = &mut doc["repository"];
+                    if head.is_object() && head["viewerHasStarred"].as_bool() != Some(*starred) {
+                        let stars = head["stargazerCount"].as_u64().unwrap_or(0);
+                        head["stargazerCount"] = json!(if *starred { stars + 1 } else { stars.saturating_sub(1) });
+                        head["viewerHasStarred"] = json!(starred);
+                    }
+                };
+                pages.patch(&profile::repo_head(repo), show)?;
+                pages.patch(&cards::card(&cards::Subject::Repo { repo: repo.clone() }), show)
+            }
             Self::Watch { repo, watching } => pages.patch(&profile::repo_head(repo), |doc| {
                 if doc["repository"].is_object() {
                     doc["repository"]["viewerSubscription"] = json!(watching.name());
                 }
             }),
-            Self::Follow { login, on } => pages.patch(&profile::profile(login), |doc| {
-                let owner = &mut doc["repositoryOwner"];
-                if owner.is_object() && owner["viewerIsFollowing"].as_bool() != Some(*on) {
-                    owner["viewerIsFollowing"] = json!(on);
-                    if owner["followers"].is_object() {
-                        let count = owner["followers"]["totalCount"].as_u64().unwrap_or(0);
-                        owner["followers"]["totalCount"] = json!(if *on { count + 1 } else { count.saturating_sub(1) });
+            Self::Follow { login, on } => {
+                let show = |doc: &mut Value| {
+                    let owner = &mut doc["repositoryOwner"];
+                    if owner.is_object() && owner["viewerIsFollowing"].as_bool() != Some(*on) {
+                        owner["viewerIsFollowing"] = json!(on);
+                        if owner["followers"].is_object() {
+                            let count = owner["followers"]["totalCount"].as_u64().unwrap_or(0);
+                            owner["followers"]["totalCount"] =
+                                json!(if *on { count + 1 } else { count.saturating_sub(1) });
+                        }
                     }
-                }
-            }),
+                };
+                pages.patch(&profile::profile(login), show)?;
+                pages.patch(&cards::card(&cards::Subject::Person { login: login.clone() }), show)
+            }
             // What it changes is fetched again: only GitHub knows the new names of things.
             Self::Commit(_) => Ok(()),
             Self::CreateRepo(new) => new.apply(pages),
@@ -1306,6 +1315,17 @@ impl Action {
             }
             Self::Discussion { repo, number, change } => change.touches(account, store, repo, *number),
             Self::Label { repo, change } => change.touches(account, store, repo),
+            Self::Star { .. } | Self::Follow { .. } => {
+                let card = match self {
+                    Self::Star { repo, .. } => cards::Subject::Repo { repo: repo.clone() },
+                    Self::Follow { login, .. } => cards::Subject::Person { login: login.clone() },
+                    _ => return self.touches(),
+                };
+                // The card only if someone pointed at it.
+                let card =
+                    Some(cards::card(&card)).filter(|w| store.page(account, &w.key()).is_ok_and(|p| p.is_some()));
+                self.touches().into_iter().chain(card).collect()
+            }
             _ => self.touches(),
         }
     }

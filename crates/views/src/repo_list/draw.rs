@@ -11,9 +11,10 @@ use super::{Many, RepoList, View, filters::Filter, views};
 use crate::{
     Route, avatar,
     bits::{
-        check_mark, code_title, counter, grouped, gutter, heading, hstack, icon_button, label_chip, page_column, tag,
-        vstack,
+        check_mark, code_title, counter, grouped, gutter, has_profile, heading, hstack, icon_button, label_chip,
+        page_column, tag, vstack,
     },
+    cards::{self, Subject},
     hub, open_link,
     route::{OPEN, PullTab},
     saved, saved_news,
@@ -711,6 +712,11 @@ impl RepoList {
             let title = milestone.title.clone();
             let text = link("milestone", title.clone(), title);
             let text = text.when(milestone.number != 0, |d| {
+                let d = cards::pointed(
+                    d,
+                    self.account,
+                    Subject::Milestone { repo: self.repo.clone(), number: milestone.number },
+                );
                 crate::bits::leads_to(
                     d,
                     self.account,
@@ -788,7 +794,11 @@ impl RepoList {
                     cx.stop_propagation();
                     this.filter_by("label", &name, window, cx);
                 }))
-                .child(label_chip(label, p))
+                .child(cards::pointed(
+                    label_chip(label, p),
+                    self.account,
+                    Subject::Label { repo: self.repo.clone(), name: label.name.clone() },
+                ))
                 .into_any_element()
         });
         chips.collect()
@@ -836,6 +846,12 @@ impl RepoList {
         let faces = item.assignees.iter().take(3).enumerate().map(|(i, who)| {
             let login = who.login.clone();
             let tip = login.clone();
+            let pic = div().flex_none().child(avatar(account, &who.avatar_url, 20., cx));
+            let pic = if has_profile(&who.login) {
+                cards::pointed(pic, account, Subject::Person { login: who.login.clone() })
+            } else {
+                pic
+            };
             div()
                 .id(SharedString::from(format!("assignee-{index}-{i}")))
                 .role(Role::Button)
@@ -846,7 +862,7 @@ impl RepoList {
                     cx.stop_propagation();
                     this.filter_by("assignee", &login, window, cx);
                 }))
-                .child(avatar(account, &who.avatar_url, 20., cx))
+                .child(pic)
         });
         let faces: Vec<_> = faces.collect();
         hstack(8.)

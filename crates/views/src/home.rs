@@ -11,6 +11,7 @@ use ui::{ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octi
 use crate::{
     Page, Route,
     bits::{counter, heading, hstack, leads_to, strong, vstack},
+    cards::{self, Subject},
     hub, picture, review_queue,
     route::{MY_ISSUES, MY_PULLS, ProfileTab},
     search::{api_query, item_icon, repo_of},
@@ -146,7 +147,11 @@ impl HomePage {
             .rounded(px(6.))
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .child(picture(self.account, &repo.owner.avatar_url, 18., 5., cx))
-            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(repo.full_name.clone()))
+            .child(cards::pointed(
+                div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(repo.full_name.clone()),
+                self.account,
+                Subject::Repo { repo: repo.full_name.clone() },
+            ))
             .when(repo.private, |d| d.child(octicon(Octicon::Lock, p.fg_muted).size(px(12.))))
             .into_any_element()
     }

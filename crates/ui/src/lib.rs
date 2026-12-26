@@ -40,6 +40,6 @@ pub use highlight::{highlight, language};
 pub use icons::Octicon;
 pub use images::RecentImages;
 pub use keep_selection::{TextBetween, keep_selection};
-pub use rich_text::{OnLink, RichText};
+pub use rich_text::{OnLink, OnPoint, Pointing, RichText};
 pub use symbols::{Symbol, SymbolKind, has_symbols, symbols, symbols_around};
 pub use theme::{Accent, ActiveLook, Look, Palette, color};

@@ -30,6 +30,7 @@ use crate::{
         code_title, grouped, heading, hstack, icon_button, label_chip, leads_to, login, page_column, strong,
         subheading, tag, vstack,
     },
+    cards::{self, Subject},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     route::OPEN_DISCUSSIONS,
@@ -553,7 +554,13 @@ impl DiscussionsPage {
             .line_height(px(22.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(code_title(&row.title, cx));
-        let labels = row.labels.iter().map(|label| label_chip(label, p));
+        let labels = row.labels.iter().map(|label| {
+            cards::pointed(
+                label_chip(label, p),
+                self.account,
+                Subject::Label { repo: self.repo.clone(), name: label.name.clone() },
+            )
+        });
         let comments = hstack(4.)
             .flex_none()
             .w(px(56.))

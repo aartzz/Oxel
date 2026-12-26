@@ -410,3 +410,68 @@ fn escape_closes_peek_before_clearing_chosen_rows(cx: &mut TestAppContext) {
         assert!(!page.read(cx).many().read(cx).any(), "second escape clears chosen rows");
     });
 }
+
+#[gpui_kit::test]
+fn grouped_prefetch_deduplicates_multi_label_issues_before_taking_ten(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = setup_fake_github();
+    let store = setup_store(dir.path(), 0);
+    let nodes: Vec<_> = (1..=12)
+        .map(|n| {
+            let labels = if n <= 5 {
+                vec![json!({"name": "alpha", "color": "abcdef"}), json!({"name": "beta", "color": "abcdef"})]
+            } else {
+                vec![json!({"name": "beta", "color": "abcdef"})]
+            };
+            json!({
+                "number": n,
+                "title": format!("Issue {n}"),
+                "state": "OPEN",
+                "createdAt": "2026-12-20T00:00:00Z",
+                "updatedAt": "2026-12-20T00:00:00Z",
+                "author": {"login": "ada", "avatarUrl": ""},
+                "comments": {"totalCount": 0},
+                "labels": {"nodes": labels},
+                "assignees": {"nodes": []},
+                "milestone": null,
+            })
+        })
+        .collect();
+    let body = json!({
+        "list": {
+            "pageInfo": {"hasNextPage": false, "endCursor": null},
+            "nodes": nodes,
+        },
+        "open": {"issueCount": 12},
+        "closed": {"issueCount": 0},
+        "active": {"issueCount": 12},
+    });
+    store.save_page(ACCOUNT, &issues_list_key(), &body.to_string(), None, None).unwrap();
+    start_with_fake(dir.path(), Some(&gh), store, cx);
+
+    let (page, vcx) =
+        cx.add_window_view(|window, cx| RepoList::new(ACCOUNT, REPO.into(), "is:open", false, window, cx));
+    vcx.update(|window, cx| {
+        page.read(cx).focus_handle(cx).focus(window, cx);
+        page.update(cx, |this, cx| {
+            let mut next = this.shape().clone();
+            next.by = Some(crate::shape::By::Label);
+            this.apply_shape(next, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.run_until_parked();
+
+    vcx.executor().advance_clock(Duration::from_millis(1_100));
+    wait_until(vcx, "at least 5 timelines prefetched", || timeline_numbers(&gh).len() >= 5);
+    for _ in 0..30 {
+        vcx.run_until_parked();
+        if timeline_numbers(&gh).len() == 10 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut got = timeline_numbers(&gh);
+    got.sort();
+    assert_eq!(got, (1..=10).collect::<Vec<_>>(), "duplicates in two groups must not consume the 10-thread budget");
+}

@@ -18,9 +18,9 @@ fn table(voice_over: bool) -> Vec<Key> {
         key("cmd-t", NewTab, None, "New tab", "Window"),
         key("cmd-w", CloseTab, None, "Close tab", "Window"),
         key("cmd-shift-w", CloseWindow, None, "Close window", "Window"),
-        key("ctrl-tab", NextTab, None, "Next tab", "Window"),
+        key("ctrl-tab", NextRecentTab, None, "Last used tab", "Window"),
         key("cmd-shift-]", NextTab, None, "Next tab", "Window"),
-        key("ctrl-shift-tab", PreviousTab, None, "Previous tab", "Window"),
+        key("ctrl-shift-tab", PreviousRecentTab, None, "Previous recent tab", "Window"),
         key("cmd-shift-[", PreviousTab, None, "Previous tab", "Window"),
         key("cmd-[", Back, None, "Back", "Window"),
         key("cmd-]", Forward, None, "Forward", "Window"),
@@ -36,6 +36,7 @@ fn table(voice_over: bool) -> Vec<Key> {
     // As in every browser: the ninth is the last one, however many there are.
     let numbers = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
     keys.extend(numbers.into_iter().zip(1..).map(|(keys, n)| key(keys, ShowTab(n), None, "Show tab", "Window")));
+    keys.push(key("cmd-y", OpenHistory, None, "History", "Window"));
     let here = Some(NAVIGATION);
     keys.push(key("?", KeyboardShortcuts, here, "Keyboard shortcuts", "Window"));
     if !voice_over {
@@ -222,6 +223,7 @@ pub fn set_menus(cx: &mut App) {
                 MenuItem::separator(),
                 MenuItem::action("Home", GoHome),
                 MenuItem::action("Inbox", GoToInbox),
+                MenuItem::action("History", OpenHistory),
                 MenuItem::action("Next review", NextReview),
             ],
         ),

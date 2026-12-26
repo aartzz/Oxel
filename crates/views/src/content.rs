@@ -8,12 +8,12 @@ use render::{
     html::{AlertKind, Align, Block, Cell, Image, Inline, Span, Style, Syntax},
 };
 use sync::{Drawing, Picture};
-use ui::{ActiveLook, Octicon, Palette, RichText, color, octicon};
+use ui::{ActiveLook, Octicon, Palette, Pointing, RichText, color, octicon};
 
 use crate::{
     autolink::{self, Autolinks},
     bits::diff_colors,
-    embed, hub, open_link,
+    cards, embed, hub, open_link,
 };
 
 /// A foldable section: the document, its top-level block, and its number inside that block.
@@ -304,6 +304,17 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// Text whose links show a card when the pointer rests on them.
+    fn linked(&mut self, spans: &[&Span], mono: bool, cx: &App) -> Pointing {
+        let account = self.account;
+        let on_point: ui::OnPoint = Rc::new(move |url, place, event, window, cx| {
+            if let Some(subject) = cards::of_link(url) {
+                cards::over(account, subject, place, event, window, cx);
+            }
+        });
+        Pointing { text: self.text(spans, mono, cx), on_point }
+    }
+
     fn image(&mut self, image: &Image, cx: &App) -> AnyElement {
         let p = cx.palette();
         let (id, account) = (self.id(), self.account);
@@ -400,7 +411,7 @@ impl<'a> Draw<'a> {
             Some(Drawing::Failed(_)) if kind == "video" => {
                 let style = Style { link: Some(source.to_string()), ..Style::default() };
                 let link = Span { text: format!("Video: {source}"), style };
-                return div().w_full().child(self.text(&[&link], false, cx)).into_any_element();
+                return div().w_full().child(self.linked(&[&link], false, cx)).into_any_element();
             }
             Some(Drawing::Ready { file, width, height, .. }) => {
                 // Shrinks to the room there is, and keeps its shape.
@@ -490,7 +501,7 @@ impl<'a> Draw<'a> {
                         .collect();
                     // GPUI ignores text alignment when it maps clicks to text, so place the
                     // element instead.
-                    let text = div().min_w_0().max_w_full().child(self.text(&spans, false, cx));
+                    let text = div().min_w_0().max_w_full().child(self.linked(&spans, false, cx));
                     return match align {
                         Align::Left => text.w_full().into_any_element(),
                         _ => justify(div().w_full().flex()).child(text).into_any_element(),
@@ -506,7 +517,7 @@ impl<'a> Draw<'a> {
                         Inline::Text(span) => {
                             for word in span.text.split_inclusive(' ').filter(|w| !pictures || !w.trim().is_empty()) {
                                 let word = Span { text: word.into(), style: span.style.clone() };
-                                parts.push(self.text(&[&word], false, cx).into_any_element());
+                                parts.push(self.linked(&[&word], false, cx).into_any_element());
                             }
                         }
                         Inline::Break => {}

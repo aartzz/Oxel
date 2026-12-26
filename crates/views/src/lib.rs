@@ -7,6 +7,7 @@ mod aim;
 mod autolink;
 mod bits;
 mod branch_rules;
+mod cards;
 mod code;
 mod codespaces;
 mod content;
@@ -18,6 +19,7 @@ mod editor;
 mod embed;
 mod files;
 mod gists;
+pub mod history;
 mod home;
 mod hub;
 mod inbox;
@@ -62,6 +64,8 @@ mod settings_page;
 mod shape;
 #[cfg(test)]
 mod shape_checks;
+#[cfg(test)]
+mod shape_more_checks;
 mod sign_in;
 mod similar;
 #[cfg(test)]
@@ -78,6 +82,7 @@ pub use actions::{
 pub use agents::{
     AgentsPage, AutomationPage, AutomationsPage, NewAutomationPage, NewSpacePage, SpacePage, SpacesPage, TaskPage,
 };
+pub use cards::cards;
 pub use code::{
     ActivityPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
     DeploymentsPage, NamedSymbol, PeoplePage, TagsPage, best_symbols, symbols_in_clone, symbols_in_file,
@@ -88,6 +93,7 @@ pub use discussions::{DiscussionPage, DiscussionsPage, NewDiscussionPage};
 pub use drafts_page::DraftsPage;
 pub use files::{DeletePage, EditPage, UploadPage};
 pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};
+pub use history::HistoryPage;
 pub use home::{HomePage, Search as SearchFromHome};
 pub use hub::{
     CloneGone, CloneInfo, ClonesChanged, How, Hub, IssueMoved, Open, RepoMoved, SettingsChanged, avatar, hub,

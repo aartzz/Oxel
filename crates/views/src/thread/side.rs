@@ -21,7 +21,8 @@ use super::{
 };
 use crate::{
     avatar,
-    bits::{code_title, hstack, icon_button, label_chip, page_column, person, strong, tag, vstack},
+    bits::{code_title, has_profile, hstack, icon_button, label_chip, page_column, person, strong, tag, vstack},
+    cards::{self, Subject},
     create, hub, open_link,
     picker::{Picker, PickerEvent, PickerFooter, PickerItem, PickerVisual, Typed},
 };
@@ -694,8 +695,15 @@ impl ThreadPage {
             }
             for (i, team) in pull.requested_teams.iter().enumerate() {
                 let slug = team.slug.clone();
-                let name =
-                    hstack(8.).flex_1().min_w_0().child(octicon(Octicon::People, p.fg_muted)).child(strong(&team.name));
+                let team_name = match self.subject.repo.split_once('/') {
+                    Some((org, _)) if !team.slug.is_empty() => cards::pointed(
+                        strong(&team.name),
+                        account,
+                        Subject::Team { org: org.into(), slug: team.slug.clone() },
+                    ),
+                    _ => strong(&team.name),
+                };
+                let name = hstack(8.).flex_1().min_w_0().child(octicon(Octicon::People, p.fg_muted)).child(team_name);
                 reviewers.push(
                     hstack(6.)
                         .child(name)
@@ -756,7 +764,18 @@ impl ThreadPage {
         let labels = match self.model.labels() {
             [] => vec![],
             some => vec![
-                div().flex().flex_wrap().gap(px(4.)).children(some.iter().map(|l| label_chip(l, p))).into_any_element(),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(some.iter().map(|l| {
+                        cards::pointed(
+                            label_chip(l, p),
+                            account,
+                            Subject::Label { repo: self.subject.repo.clone(), name: l.name.clone() },
+                        )
+                    }))
+                    .into_any_element(),
             ],
         };
 
@@ -802,6 +821,11 @@ impl ThreadPage {
                                 .id("milestone-link")
                                 .aria_label(m.title.clone())
                                 .when(m.number != 0, |d| {
+                                    let d = cards::pointed(
+                                        d,
+                                        account,
+                                        Subject::Milestone { repo: self.subject.repo.clone(), number: m.number },
+                                    );
                                     crate::bits::leads_to(
                                         d,
                                         account,
@@ -829,7 +853,7 @@ impl ThreadPage {
                     "OPEN" => (Octicon::IssueOpened, p.fg_open),
                     _ => (Octicon::IssueClosed, p.fg_done),
                 };
-                hstack(8.)
+                let row = hstack(8.)
                     .id(("dev-link", i))
                     .role(Role::Link)
                     .aria_label(issue.title.clone())
@@ -837,8 +861,13 @@ impl ThreadPage {
                     .hover(|s| s.text_color(color(p.fg_link)))
                     .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
                     .child(octicon(icon, tint))
-                    .child(div().flex_1().min_w_0().truncate().child(code_title(&issue.title, cx)))
-                    .into_any_element()
+                    .child(div().flex_1().min_w_0().truncate().child(code_title(&issue.title, cx)));
+                cards::pointed(
+                    row,
+                    account,
+                    Subject::Thread { repo: issue.repository.name_with_owner.clone(), number: issue.number },
+                )
+                .into_any_element()
             })
             .collect();
         if !development.is_empty() && self.model.pull.as_ref().is_some_and(|p| p.is_open()) {
@@ -874,10 +903,15 @@ impl ThreadPage {
         };
         let part_row = div().flex().flex_wrap().gap(px(4.)).children(participants.iter().enumerate().map(|(i, u)| {
             let login = u.login.clone();
-            div()
+            let el = div()
                 .id(("participant", i))
                 .tooltip(move |window, cx| Tooltip::new(login.clone()).build(window, cx))
-                .child(avatar(account, &u.avatar_url, 24., cx))
+                .child(avatar(account, &u.avatar_url, 24., cx));
+            if has_profile(&u.login) {
+                cards::pointed(el, account, Subject::Person { login: u.login.clone() })
+            } else {
+                el
+            }
         }));
 
         // 9. Lock conversation & Pin issue

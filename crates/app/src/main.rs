@@ -159,9 +159,12 @@ fn main() {
         let shared = Hub::install(store, engine, settings, cx);
         shared.update(cx, |hub, _| hub.scratch = scratch);
         let engine = shared.read(cx).engine.clone();
-        cx.on_app_quit(move |_| {
+        cx.on_app_quit(move |cx| {
             engine.stop_live();
-            async {}
+            let saved = views::history::flush(cx);
+            async move {
+                saved.await;
+            }
         })
         .detach();
         follow_settings(&shared, cx);

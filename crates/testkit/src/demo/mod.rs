@@ -5,6 +5,7 @@ pub(crate) mod artifacts;
 mod automation;
 mod automations;
 mod caches;
+mod cards;
 pub mod changes;
 mod code;
 mod code_pages;
@@ -781,6 +782,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
 
     if let Some(answer) = comment_tools::graphql(st, query, &vars) {
         return Some(answer);
+    }
+    if let Some(answer) = cards::handle_graphql(st, query, &vars, user) {
+        return Some((200, answer));
     }
     if let Some(answer) = labels::graphql(st, query, &vars) {
         return Some((200, answer));

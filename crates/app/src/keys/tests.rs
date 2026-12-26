@@ -6,9 +6,9 @@ cmd-m oxel::Minimize -
 cmd-t oxel::NewTab -
 cmd-w oxel::CloseTab -
 cmd-shift-w oxel::CloseWindow -
-ctrl-tab oxel::NextTab -
+ctrl-tab oxel::NextRecentTab -
 cmd-shift-] oxel::NextTab -
-ctrl-shift-tab oxel::PreviousTab -
+ctrl-shift-tab oxel::PreviousRecentTab -
 cmd-shift-[ oxel::PreviousTab -
 cmd-[ oxel::Back -
 cmd-] oxel::Forward -
@@ -240,6 +240,7 @@ use super::*;
 use core::prelude::v1::test;
 
 const NEW: &str = "
+cmd-y oxel::OpenHistory -
 ? oxel::KeyboardShortcuts Oxel && !Input
 g c oxel::GoToCode Oxel && !Input
 g i oxel::GoToIssues Oxel && !Input
@@ -265,6 +266,22 @@ fn defaults(cx: &mut TestAppContext) {
             }
         }
         expected.splice(30..30, NEW.trim().lines().map(str::to_owned));
+        let after_drafts = expected.iter().position(|line| line == "escape drafts::Leave Drafts").unwrap() + 1;
+        expected.splice(
+            after_drafts..after_drafts,
+            [
+                "j history::Next History && !Input",
+                "down history::Next History && !Input",
+                "k history::Previous History && !Input",
+                "up history::Previous History && !Input",
+                "enter history::OpenEntry History && !Input",
+                "cmd-f history::FocusFilter History",
+                "/ history::FocusFilter History && !Input",
+                "escape history::Leave History > Input",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
         let mut used = std::collections::HashSet::new();
         for (i, b) in cx.key_bindings().borrow().bindings().skip(cx.global::<KitKeys>().bindings.len()).enumerate() {
             let keys = b.keystrokes().iter().map(|s| s.unparse(OperatingSystem::Mac)).collect::<Vec<_>>().join(" ");

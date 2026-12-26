@@ -15,6 +15,7 @@ use super::{FRESH, Next, Previous, Refresh, short_sha, state_box};
 use crate::{
     Page, Route, avatar,
     bits::{author, counter, gutter, hstack, page_row, row_height, vstack},
+    cards::{self, Subject},
     hub,
     patch::PatchList,
 };
@@ -279,13 +280,15 @@ impl ComparePage {
                                     .child(format!("committed {when}")),
                             ),
                     )
-                    .child(
+                    .child(cards::pointed(
                         div()
                             .font_family(cx.look().code_font.clone())
                             .text_size(px(12.))
                             .text_color(color(p.fg_muted))
                             .child(short_sha(&c.sha).to_string()),
-                    )
+                        account,
+                        Subject::Commit { repo: self.repo.clone(), rev: c.sha.clone() },
+                    ))
                     .into_any_element()
             })
             .collect();

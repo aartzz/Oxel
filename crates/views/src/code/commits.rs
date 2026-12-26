@@ -25,6 +25,7 @@ use super::{FRESH, Next, Open, Previous, Refresh, commit_marks, max_age_for, pag
 use crate::{
     Page, Route, autolink, avatar,
     bits::{author, hstack, page_row, row_height, vstack},
+    cards::{self, Subject},
     hub,
 };
 
@@ -386,7 +387,7 @@ impl CommitsPage {
                                     .min_w_0()
                                     .child(
                                         hstack(6.)
-                                            .child(
+                                            .child(cards::pointed(
                                                 div()
                                                     .id(("commit-title", idx))
                                                     .role(Role::Link)
@@ -402,7 +403,9 @@ impl CommitsPage {
                                                         this.open_commit(idx, e.modifiers().platform, cx);
                                                     }))
                                                     .child(c.title().to_string()),
-                                            )
+                                                self.account,
+                                                Subject::Commit { repo: self.repo.clone(), rev: c.sha.clone() },
+                                            ))
                                             .when(body.is_some(), |d| {
                                                 d.child(
                                                     div()

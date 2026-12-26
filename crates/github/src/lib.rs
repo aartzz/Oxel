@@ -7,6 +7,7 @@ pub mod agents;
 pub mod auth;
 pub mod automation;
 pub mod automations;
+pub mod cards;
 pub mod changes;
 pub mod code;
 pub mod codespaces;
