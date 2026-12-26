@@ -955,6 +955,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
         let key = if draft { "convertPullRequestToDraft" } else { "markPullRequestReadyForReview" };
         return Some((200, json!({"data": {key: {"pullRequest": {"id": pr_id, "isDraft": draft}}}})));
     }
+    if query.contains("revertPullRequest") {
+        return Some(revert_pull_request(st, &vars, user));
+    }
     if query.contains("RepoTemplates") {
         let owner = vars["owner"].as_str().unwrap_or("");
         let name = vars["name"].as_str().unwrap_or("");
@@ -1802,6 +1805,73 @@ fn create_pull(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Opti
         },
     );
     Some((201, pr))
+}
+
+fn revert_pull_request(st: &mut DemoState, vars: &Value, user: &Value) -> (u16, Value) {
+    let pr_id = var_str(vars, "pullRequestId").unwrap_or_default();
+    let found = st.issues.iter().find_map(|((repo, num), d)| {
+        let matches = d.extra.as_ref().is_some_and(|e| e.node_id == pr_id)
+            || d.pr.as_ref().and_then(|p| p["node_id"].as_str()) == Some(pr_id.as_str());
+        if !matches {
+            return None;
+        }
+        let pr = d.pr.as_ref()?;
+        Some((
+            repo.clone(),
+            *num,
+            pr["merged"].as_bool().unwrap_or(false),
+            pr["title"].as_str().unwrap_or_default().to_string(),
+            pr["head"]["ref"].as_str().unwrap_or("branch").to_string(),
+            pr["base"]["ref"].as_str().unwrap_or("main").to_string(),
+        ))
+    });
+    let Some((repo, orig_num, merged, orig_title, orig_head, orig_base)) = found else {
+        return (
+            200,
+            json!({"data": {"revertPullRequest": null}, "errors": [{"type": "NOT_FOUND", "message": "Pull request not found"}]}),
+        );
+    };
+    if !merged {
+        return (
+            200,
+            json!({"data": {"revertPullRequest": null}, "errors": [{"message": "Pull request is not merged"}]}),
+        );
+    }
+    let title =
+        var_str(vars, "title").filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("Revert \"{orig_title}\""));
+    let body = var_str(vars, "body").unwrap_or_else(|| format!("Reverts {repo}#{orig_num}"));
+    let draft = vars
+        .get("draft")
+        .or_else(|| vars.get("input").and_then(|i| i.get("draft")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let payload = json!({
+        "title": title,
+        "body": body,
+        "head": format!("revert-{orig_num}-{orig_head}"),
+        "base": orig_base,
+        "draft": draft,
+    });
+    match create_pull(st, &repo, user, &payload.to_string()) {
+        Some((201, pr)) => {
+            let new_num = pr["number"].as_u64().unwrap_or(0);
+            (
+                200,
+                json!({
+                    "data": {
+                        "revertPullRequest": {
+                            "pullRequest": { "number": orig_num },
+                            "revertPullRequest": { "number": new_num }
+                        }
+                    }
+                }),
+            )
+        }
+        _ => (
+            200,
+            json!({"data": {"revertPullRequest": null}, "errors": [{"message": "Could not revert pull request"}]}),
+        ),
+    }
 }
 
 fn put_labels(st: &mut DemoState, repo: &str, num: u64, body: &str) -> Option<(u16, Value)> {

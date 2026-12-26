@@ -32,6 +32,7 @@ pub(super) enum What {
     Merge {
         bypass: bool,
     },
+    Revert,
     Fate(Ask),
     Subscribe(bool),
     Review,
@@ -163,6 +164,9 @@ impl ThreadPage {
     fn offer_merging(&self, add: &mut impl FnMut(&'static str, &'static str, Octicon, What)) {
         let state = self.model.state();
         if matches!(state, ItemState::Merged | ItemState::Closed) {
+            if state == ItemState::Merged && self.can_revert() {
+                add("revert", "Revert", Octicon::History, What::Revert);
+            }
             return self.offer_branch(add);
         }
         let extra = self.model.extra.pull_request.clone().unwrap_or_default();
@@ -267,6 +271,12 @@ impl ThreadPage {
                     self.open_merge_form(bypass, window, cx);
                 }
             }
+            What::Revert => {
+                self.set_tab(Tab::Conversation, window, cx);
+                if self.revert_form.is_none() {
+                    self.open_revert_form(window, cx);
+                }
+            }
             What::Subscribe(subscribed) => {
                 let Subject { account, repo, number, .. } = self.subject.clone();
                 let action = Action::edit(repo, number, Edit::Subscribe { subscribed });
@@ -307,7 +317,7 @@ impl ThreadPage {
             return window.push_notification(Notification::warning(text), cx);
         }
         self.take(offer.what.clone(), window, cx);
-        if matches!(offer.what, What::Merge { .. })
+        if matches!(offer.what, What::Merge { .. } | What::Revert)
             && let Some(item_ix) = self.rows.iter().position(|row| *row == Row::Merge)
         {
             self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });

@@ -22,6 +22,7 @@ mod offers_checks;
 pub(crate) mod peek;
 mod pending;
 mod projects;
+mod revert;
 pub(crate) mod side;
 mod suggestions;
 mod tools;
@@ -232,6 +233,9 @@ pub struct ThreadPage {
     homeless: Option<String>,
     new_title: Option<Entity<InputState>>,
     merge_form: Option<MergeForm>,
+    revert_form: Option<revert::RevertForm>,
+    /// Outbox id of a revert pull request waiting for `created:<id>`.
+    reverting_id: Option<u64>,
     /// Chosen in the menu next to the merge button.
     merge_method: Option<String>,
     picker: Option<ActivePicker>,
@@ -298,6 +302,7 @@ impl ThreadPage {
             Change::Outbox(account) if *account == this.subject.account => {
                 this.check_created_sub_issue(cx);
                 this.check_new_branch(cx);
+                this.check_reverted(cx);
                 this.reload(cx);
             }
             Change::Image(_) => {
@@ -361,6 +366,8 @@ impl ThreadPage {
             homeless: None,
             new_title: None,
             merge_form: None,
+            revert_form: None,
+            reverting_id: None,
             merge_method,
             picker: None,
             subscribed: None,
@@ -988,6 +995,9 @@ impl ThreadPage {
     }
 
     fn retry(&mut self, entry: &OutboxEntry, cx: &mut Context<Self>) {
+        if matches!(serde_json::from_str::<Action>(&entry.action), Ok(Action::Edit { edit: Edit::Revert { .. }, .. })) {
+            self.reverting_id = Some(entry.id as u64);
+        }
         let _ = hub(cx).read(cx).engine.retry(entry);
     }
 

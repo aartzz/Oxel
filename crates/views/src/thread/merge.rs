@@ -189,8 +189,28 @@ impl ThreadPage {
                     "The changes were not merged.".to_string(),
                 )
             };
+            let revert = if state == ItemState::Merged && self.model.reverting {
+                Some(Button::new("revert").disabled(true).loading(true).label("Reverting…"))
+            } else {
+                button("revert").map(|offer| offer.button(cx))
+            };
             let branch = button("delete-branch").or(button("restore-branch")).map(|offer| offer.button(cx));
-            return finished(icon, white, bg, title, text).children(branch).into_any_element();
+            let head = finished(icon, white, bg, title, text).children(revert).children(branch);
+            if state == ItemState::Merged
+                && let Some(form) = &self.revert_form
+            {
+                return vstack(0.)
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(color(bg))
+                    .bg(color(p.bg_default))
+                    .overflow_hidden()
+                    .child(head.border_0().rounded(px(0.)))
+                    .child(div().h(px(1.)).w_full().bg(color(p.border_muted)))
+                    .child(self.revert_form(form, cx))
+                    .into_any_element();
+            }
+            return head.into_any_element();
         }
 
         let section = |icon: Octicon, tint: u32, title: String, text: String| {

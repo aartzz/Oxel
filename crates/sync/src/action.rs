@@ -434,6 +434,13 @@ pub enum Edit {
     Task {
         title: String,
     },
+    /// Opens a pull request that reverts a merged one.
+    Revert {
+        pull: String,
+        title: String,
+        body: String,
+        draft: bool,
+    },
 }
 
 /// Something with text and reactions.
@@ -970,8 +977,8 @@ impl Edit {
                 json!({ "ref": format!("refs/heads/{name}"), "sha": sha }),
             ),
             Self::Link(change) => change.send(account, store, repo, number, client),
-            // `send_fate` and `send_task` do these.
-            Self::Fate(_) | Self::Task { .. } => Err(ApiError::NotFound),
+            // `send_fate`, `send_task` and `Action::send` do these.
+            Self::Fate(_) | Self::Task { .. } | Self::Revert { .. } => Err(ApiError::NotFound),
             Self::Pin { pinned } => {
                 let id = resolve_node_id(account, store, repo, number, client)?;
                 let input = json!({ "issueId": id });
@@ -1036,6 +1043,7 @@ impl Edit {
             }
             Self::UpdateBranch { .. } => vec![pull, extra, wants::commits(repo, number), timeline],
             Self::DeleteBranch { .. } | Self::RestoreBranch { .. } => vec![pull, extra, editing::branches(repo)],
+            Self::Revert { .. } => vec![timeline, editing::branches(repo)],
         }
     }
 }
@@ -1175,6 +1183,13 @@ impl Action {
             Self::MarkDone { thread: id } => thread(Method::DELETE, id, "", None),
             Self::Unsubscribe { thread: id } => {
                 thread(Method::PUT, id, "/subscription", Some(&json!({ "ignored": true })))
+            }
+            Self::Edit { repo, edit: Edit::Revert { pull, title, body, draft }, .. } => {
+                let query = "mutation($input: RevertPullRequestInput!) { revertPullRequest(input: $input) { revertPullRequest { number } } }";
+                let input = json!({ "pullRequestId": pull, "title": title, "body": body, "draft": draft });
+                let data: Value = client.graphql(query, json!({ "input": input }))?;
+                let number = data.pointer("/revertPullRequest/revertPullRequest/number").and_then(Value::as_u64);
+                Ok(number.filter(|&n| n > 0).map(|number| Created { number, repo: repo.clone(), is_pr: true }))
             }
             Self::Edit { repo, number, edit } => edit.send(account, store, repo, *number, client).map(|()| None),
             Self::Run { repo, change } => change.send(repo, client).map(|()| None),
@@ -1425,7 +1440,8 @@ impl Action {
                     | Edit::AskCopilot { .. }
                     | Edit::Fate(_)
                     | Edit::Block { .. }
-                    | Edit::Task { .. },
+                    | Edit::Task { .. }
+                    | Edit::Revert { .. },
                 ..
             } | Self::Agent { .. }
                 | Self::CreateIssue { .. }
@@ -1912,6 +1928,23 @@ impl Inner {
                 let mut matches = items.into_iter().filter(|p| {
                     p.is_open()
                         && p.title == *title
+                        && p.user.as_ref().is_some_and(|u| u.login.eq_ignore_ascii_case(&login))
+                        && parse_iso_unix(&p.created_at).is_some_and(|t| t >= since)
+                });
+                let found = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                Some(Created { number: found.number, repo: repo.clone(), is_pr: true })
+            }
+            Action::Edit { repo, number, edit: Edit::Revert { title, .. } } => {
+                let prefix = format!("revert-{number}-");
+                let path = format!("/repos/{repo}/pulls?state=open&sort=created&direction=desc&per_page=30");
+                let items: Vec<PullRequest> = client.get(&path).ok()?;
+                let mut matches = items.into_iter().filter(|p| {
+                    p.is_open()
+                        && p.title == *title
+                        && p.head.name.starts_with(&prefix)
                         && p.user.as_ref().is_some_and(|u| u.login.eq_ignore_ascii_case(&login))
                         && parse_iso_unix(&p.created_at).is_some_and(|t| t >= since)
                 });

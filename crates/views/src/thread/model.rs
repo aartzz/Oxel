@@ -84,6 +84,7 @@ pub struct Model {
     /// That review ended on github.com, and waiting comments started another.
     pub restarted: bool,
     pub merging: bool,
+    pub reverting: bool,
     /// It is being deleted or moved.
     pub leaving: Option<sync::issue_fate::IssueFate>,
     /// Task list items that are becoming sub-issues.
@@ -771,6 +772,7 @@ impl Loader<'_> {
                 }
             }
             Edit::Merge { .. } => model.merging = true,
+            Edit::Revert { .. } => model.reverting = true,
             Edit::Resolve { thread, resolved } => {
                 for t in model.threads.iter_mut().filter(|t| t.id.as_deref() == Some(&thread)) {
                     t.resolved = resolved;

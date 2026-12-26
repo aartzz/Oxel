@@ -266,7 +266,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
 `releases`, `repo_list`, `repo_settings`, `repos`, `security`, `settings_page`, `thread`, `wiki`. In the larger ones:
 
 - **`thread/`**: `mod.rs` holds the page, `model.rs` what it shows, `draw.rs` how. `top.rs` is the head, `side.rs` the sidebar,
-  `merge.rs` the merge box and the last confirmed method per account and repository, `checks.rs` and `commits.rs` their tabs, `drafts.rs` unsent text, `pending.rs` the review being
+  `merge.rs` the merge box and the last confirmed method per account and repository, `revert.rs` reverting a merged pull request, `checks.rs` and `commits.rs` their tabs, `drafts.rs` unsent text, `pending.rs` the review being
   written, `offers.rs` what can be done right now, for the buttons and the palette, `verdict.rs` finished reviews, `live.rs` news while the page is open, `gap.rs` the hidden middle of a long conversation.
   A `Text` in `model.rs` is only parsed when something looks at it.
 - **`thread/files/`**: `load.rs` reads the changes off the main thread, `draw.rs` draws them, `tree.rs` and `filter.rs` choose files,

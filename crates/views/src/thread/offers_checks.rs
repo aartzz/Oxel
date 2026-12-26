@@ -198,3 +198,85 @@ fn adding_to_merge_queue_asks(cx: &mut TestAppContext) {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].2.contains("enqueuePullRequest"), "{sent:?}");
 }
+
+#[gpui_kit::test]
+fn revert_opens_form_sends_once_and_opens_new_pull_request(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let github = testing::demo(dir.path(), cx);
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<crate::Open>::new()));
+    let opened_for_sub = opened.clone();
+    cx.update(|cx| {
+        let hub = crate::hub(cx).clone();
+        cx.subscribe(&hub, move |_, event: &crate::Open, _| {
+            opened_for_sub.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    let window = open(40, Some(Tab::Conversation), "revert", cx);
+    let action = listed(&window, "revert", cx);
+    window.run(cx, &action);
+    cx.run_until_parked();
+    window.update(cx, |page, _, cx| {
+        let form = page.revert_form.as_ref().expect("revert form");
+        assert_eq!(form.title.read(cx).value(), "Revert \"Tighten ignition timeout defaults\"");
+        assert_eq!(form.body.read(cx).value(), "Reverts acme/rocket#40");
+        assert!(!form.draft);
+        page.revert_form.as_mut().unwrap().draft = true;
+        page.submit_revert(cx);
+    });
+    testing::until(cx, "new revert pull request opened", |_| !opened.borrow().is_empty());
+    let reverts: Vec<_> = sent(&github).into_iter().filter(|(_, _, body)| body.contains("revertPullRequest")).collect();
+    assert_eq!(reverts.len(), 1, "{reverts:?}");
+    let open_event = opened.borrow()[0].clone();
+    assert_eq!(open_event.how, crate::How::Here);
+    match open_event.place.route {
+        crate::Route::Pull { repo, number, tab } => {
+            assert_eq!(repo, REPO);
+            assert_ne!(number, 40);
+            assert_eq!(tab, Tab::Conversation);
+        }
+        other => panic!("expected Pull route, got {other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn revert_refusal_shows_github_sentence(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let github = testing::demo(dir.path(), cx);
+    let window = open(40, Some(Tab::Conversation), "revert", cx);
+    github.refuse_next_change("Pull request could not be reverted due to conflicts");
+    let action = listed(&window, "revert", cx);
+    window.run(cx, &action);
+    cx.run_until_parked();
+    window.update(cx, |page, _, cx| page.submit_revert(cx));
+    testing::until(cx, "revert refusal recorded", |cx| window.update(cx, |page, _, _| !page.model.refused.is_empty()));
+    window.update(cx, |page, _, _| {
+        let error = page.model.refused[0].error.as_deref().unwrap_or_default();
+        assert!(error.contains("Pull request could not be reverted due to conflicts"), "{error}");
+        assert!(!page.model.reverting);
+    });
+    let reverts: Vec<_> = sent(&github).into_iter().filter(|(_, _, body)| body.contains("revertPullRequest")).collect();
+    assert_eq!(reverts.len(), 1, "{reverts:?}");
+}
+
+#[gpui_kit::test]
+fn person_without_push_rights_does_not_see_revert(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let _github = testing::demo(dir.path(), cx);
+    let window = open(40, Some(Tab::Conversation), "revert", cx);
+    window.update(cx, |page, _, cx| {
+        assert!(page.model.pull.is_some());
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        next.extra.viewer_permission = Some("READ".into());
+        if let Some(templates) = &mut next.templates {
+            templates.viewer_permission = Some("READ".into());
+        }
+        page.model = std::sync::Arc::new(next);
+        assert!(!page.can_revert());
+        assert!(!ids(page, cx).contains(&"revert"));
+    });
+}
