@@ -28,10 +28,14 @@ pub enum Tint {
     Red,
     Orange,
     Purple,
+    Gray,
+    Pink,
+    Severe,
 }
 
 impl Tint {
-    pub const ALL: [Self; 5] = [Self::Accent, Self::Green, Self::Red, Self::Orange, Self::Purple];
+    pub const ALL: [Self; 8] =
+        [Self::Accent, Self::Green, Self::Red, Self::Orange, Self::Purple, Self::Gray, Self::Pink, Self::Severe];
 
     /// The color of a line. It can be told from the page in every theme.
     pub fn hex(self, p: &Palette) -> u32 {
@@ -41,6 +45,9 @@ impl Tint {
             Self::Red => p.fg_danger,
             Self::Orange => p.fg_attention,
             Self::Purple => p.fg_done,
+            Self::Gray => p.fg_muted,
+            Self::Pink => p.fg_sponsors,
+            Self::Severe => p.fg_severe,
         };
         readable(hex, &[p.bg_default], 3.)
     }

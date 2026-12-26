@@ -622,3 +622,6 @@ fn failed_field_set_after_add_still_shows_github_state_from_refetch() {
         .count();
     assert_eq!(add_calls_after, 1);
 }
+
+#[path = "projects/manage.rs"]
+mod manage;

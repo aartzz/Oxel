@@ -7,6 +7,9 @@ use crate::{
     profile::{PageInfo, Total},
 };
 
+mod connections;
+pub use connections::{Repositories, Workflow, WorkflowsAnswer};
+
 /// GitHub answers null where a list or text is empty.
 fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(from: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(from)?.unwrap_or_default())
@@ -181,6 +184,8 @@ pub struct Project {
     #[serde(deserialize_with = "or_default")]
     pub public: bool,
     #[serde(deserialize_with = "or_default")]
+    pub template: bool,
+    #[serde(deserialize_with = "or_default")]
     pub viewer_can_update: bool,
     #[serde(deserialize_with = "or_default")]
     pub url: String,
@@ -193,7 +198,7 @@ pub struct Project {
     #[serde(deserialize_with = "or_default")]
     pub status_updates: Nodes<StatusUpdate>,
     #[serde(deserialize_with = "or_default")]
-    pub repositories: Nodes<RepoName>,
+    pub repositories: Repositories,
 }
 
 impl Project {

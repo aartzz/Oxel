@@ -341,6 +341,11 @@ pub enum Route {
         org: bool,
         number: u64,
     },
+    ProjectSettings {
+        owner: String,
+        org: bool,
+        number: u64,
+    },
     /// Archived items of a project.
     ProjectArchive {
         owner: String,
@@ -1203,6 +1208,10 @@ impl Route {
                 let kind = if *org { "orgs" } else { "users" };
                 format!("{at}/{kind}/{owner}/projects/{number}/settings/fields")
             }
+            Self::ProjectSettings { owner, org, number } => {
+                let kind = if *org { "orgs" } else { "users" };
+                format!("{at}/{kind}/{owner}/projects/{number}/settings")
+            }
             Self::ProjectArchive { owner, org, number } => {
                 let kind = if *org { "orgs" } else { "users" };
                 format!("{at}/{kind}/{owner}/projects/{number}/archive")
@@ -1487,6 +1496,9 @@ impl Route {
             }
             [kind @ ("orgs" | "users"), owner, "projects", number, "settings", "fields", ..] => {
                 Some(Self::ProjectFields { owner: owner.into(), org: kind == "orgs", number: number.parse().ok()? })
+            }
+            [kind @ ("orgs" | "users"), owner, "projects", number, "settings"] => {
+                Some(Self::ProjectSettings { owner: owner.into(), org: kind == "orgs", number: number.parse().ok()? })
             }
             [kind @ ("orgs" | "users"), owner, "projects", number, "archive"] => {
                 Some(Self::ProjectArchive { owner: owner.into(), org: kind == "orgs", number: number.parse().ok()? })
@@ -1894,7 +1906,7 @@ impl Route {
             Self::CompareRuns { .. } => Octicon::GitCompare,
             Self::Package { .. } | Self::RepoPackages { .. } => Octicon::Package,
             Self::Projects { .. } => Octicon::Table,
-            Self::Project { .. } | Self::ProjectFields { .. } => Octicon::Project,
+            Self::Project { .. } | Self::ProjectFields { .. } | Self::ProjectSettings { .. } => Octicon::Project,
             Self::ProjectArchive { .. } => Octicon::Archive,
             Self::Agents { .. } | Self::AgentTask { .. } => Octicon::Agent,
             Self::Automations(_) | Self::NewAutomation(_) | Self::Automation { .. } => Octicon::Zap,
@@ -2047,6 +2059,7 @@ impl Route {
             Self::Projects { repo, .. } => format!("Projects · {}", short_repo(repo)),
             Self::Project { owner, number, .. } => format!("{owner}/#{number}"),
             Self::ProjectFields { owner, number, .. } => format!("Fields · {owner}/#{number}"),
+            Self::ProjectSettings { owner, number, .. } => format!("Settings · {owner}/#{number}"),
             Self::ProjectArchive { owner, number, .. } => format!("Archive · {owner}/#{number}"),
             Self::Agents { repo: None } => "Agents".into(),
             Self::Agents { repo: Some(repo) } => format!("Agents · {}", short_repo(repo)),
@@ -2322,6 +2335,8 @@ mod tests {
             Route::Project { owner: "acme".into(), org: true, number: 1, view: Some(3) },
             Route::ProjectFields { owner: "acme".into(), org: true, number: 1 },
             Route::ProjectFields { owner: "mona-dev".into(), org: false, number: 2 },
+            Route::ProjectSettings { owner: "acme".into(), org: true, number: 1 },
+            Route::ProjectSettings { owner: "mona-dev".into(), org: false, number: 2 },
             Route::ProjectArchive { owner: "acme".into(), org: true, number: 1 },
             Route::ProjectArchive { owner: "mona-dev".into(), org: false, number: 2 },
             Route::Project { owner: "mona-dev".into(), org: false, number: 2, view: None },
@@ -2463,7 +2478,7 @@ mod tests {
         );
         assert_eq!(
             Route::from_url("https://github.com/users/mona/projects/4/settings"),
-            Some(Route::Project { owner: "mona".into(), org: false, number: 4, view: None })
+            Some(Route::ProjectSettings { owner: "mona".into(), org: false, number: 4 })
         );
         assert_eq!(
             Route::from_url("https://github.com/o/r/projects?query=is%3Aclosed+launch"),

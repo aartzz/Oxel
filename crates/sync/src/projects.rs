@@ -13,10 +13,12 @@ use store::{KeyedPage, Store};
 
 use crate::{Want, action::resolve_node_id, patch::Pages, wants};
 
+mod manage;
 mod setup;
 mod status;
 mod thread;
 
+pub use manage::{NewProject, SettingsChange, more_repositories, workflows};
 pub use setup::{FieldChange, PENDING, Values, ViewChange};
 pub use status::{
     FieldUpdate, StatusChange, archived_items, archived_items_from_key, archived_items_prefix, status_updates,
@@ -62,11 +64,12 @@ query OwnerProjects($login: String!, $query: String, $after: String) {
 const PROJECT: &str = "\
 query Project($owner: String!, $number: Int!) {
   repositoryOwner(login: $owner) {
+    __typename
     ... on ProjectV2Owner {
       projectV2(number: $number) {
-        id number title shortDescription readme closed public viewerCanUpdate url updatedAt
+        id number title shortDescription readme closed public template viewerCanUpdate url updatedAt
         statusUpdates(first: 1, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { status } }
-        repositories(first: 50) { nodes { nameWithOwner } }
+        repositories(first: 50) { pageInfo { hasNextPage endCursor } nodes { nameWithOwner } }
         fields(first: 50) {
           nodes {
             __typename
@@ -237,6 +240,7 @@ pub enum ProjectChange {
     View(ViewChange),
     Field(FieldChange),
     Status(StatusChange),
+    Settings(SettingsChange),
 }
 
 /// A project that a new issue or pull request goes into.
@@ -253,6 +257,7 @@ impl ProjectChange {
             Self::View(change) => return change.repeatable(),
             Self::Field(change) => return change.repeatable(),
             Self::Status(change) => return change.repeatable(),
+            Self::Settings(change) => return change.repeatable(),
             _ => {}
         }
         !matches!(self, Self::AddDraft { .. } | Self::Add { .. } | Self::Convert { .. })
@@ -266,15 +271,17 @@ impl ProjectChange {
                 | Self::View(ViewChange::Delete { .. })
                 | Self::Field(FieldChange::Delete { .. })
         ) || matches!(self, Self::Status(change) if change.fine_if_gone())
+            || matches!(self, Self::Settings(change) if change.fine_if_gone())
     }
 
-    pub(crate) fn apply(&self, pages: &mut Pages, owner: &str, number: u64) -> store::Result<()> {
+    pub(crate) fn apply(&self, pages: &mut Pages, owner: &str, number: u64, id: &str) -> store::Result<()> {
         let prefix = items_prefix(owner, number);
         let archived_prefix = archived_items_prefix(owner, number);
         match self {
             Self::View(change) => change.apply(pages, owner, number),
             Self::Field(change) => change.apply(pages, owner, number),
             Self::Status(change) => change.apply(pages, owner, number),
+            Self::Settings(change) => change.apply(pages, owner, number, id),
             Self::Set { item, field, value } | Self::SetAdded { item, field, value } => {
                 let meta = saved_project(pages.account, pages.store, owner, number);
                 let mut fv = field_value_json(meta.as_ref(), field, value);
@@ -367,11 +374,7 @@ impl ProjectChange {
                 remove_item_from_pages(pages, &archived_prefix, item)?;
                 thread::remove_item(pages, item)
             }
-            Self::Close { closed } => pages.patch(&project(owner, number), |doc| {
-                if let Some(p) = doc.pointer_mut("/repositoryOwner/projectV2").and_then(Value::as_object_mut) {
-                    p.insert("closed".into(), json!(closed));
-                }
-            }),
+            Self::Close { closed } => SettingsChange::Closed(*closed).apply(pages, owner, number, id),
         }
     }
 
@@ -392,6 +395,7 @@ impl ProjectChange {
             Self::View(change) => change.send(project_id, client).map(|()| Vec::new()),
             Self::Field(change) => change.send(project_id, client).map(|()| Vec::new()),
             Self::Status(change) => change.send(project_id, client).map(|()| Vec::new()),
+            Self::Settings(change) => change.send(project_id, client).map(|()| Vec::new()),
             Self::Set { item, field, value } | Self::SetAdded { item, field, value } => {
                 send_set(client, project_id, item, field, value).map(|()| Vec::new())
             }
@@ -477,20 +481,24 @@ impl ProjectChange {
                 "DeleteProjectV2ItemInput",
                 json!({ "projectId": project_id, "itemId": item }),
             ),
-            Self::Close { closed } => {
-                graph("updateProjectV2", "UpdateProjectV2Input", json!({ "projectId": project_id, "closed": closed }))
-            }
+            Self::Close { closed } => SettingsChange::Closed(*closed).send(project_id, client).map(|()| Vec::new()),
         }
     }
 
     /// Saved pages to refetch after this change lands or is refused. Follows at most the pages
     /// of the two most recently fetched item filters.
-    pub(crate) fn touches_in(&self, account: u64, store: &Store, owner: &str, number: u64) -> Vec<Want> {
+    pub(crate) fn touches_in(&self, account: u64, store: &Store, owner: &str, number: u64, id: &str) -> Vec<Want> {
         if let Self::Status(change) = self {
             return change.touches_in(account, store, owner, number);
         }
+        if let Self::Close { closed } = self {
+            return SettingsChange::Closed(*closed).touches(account, store, owner, number, id);
+        }
+        if let Self::Settings(change) = self {
+            return change.touches(account, store, owner, number, id);
+        }
         let mut out = Vec::new();
-        if matches!(self, Self::Close { .. } | Self::View(_) | Self::Field(_)) {
+        if matches!(self, Self::View(_) | Self::Field(_)) {
             out.push(project(owner, number));
         }
         // Which items there are and what they say stays the same.

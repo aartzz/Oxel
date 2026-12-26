@@ -4,6 +4,7 @@ mod actions;
 mod archive;
 mod board;
 pub(crate) mod cells;
+mod charts;
 pub(crate) mod dates;
 mod draft;
 pub(crate) mod edit;
@@ -16,6 +17,7 @@ mod offers;
 pub(crate) mod ops;
 mod roadmap;
 mod rows;
+mod settings;
 mod status;
 mod table;
 mod views;
@@ -54,6 +56,7 @@ use table::TableData;
 pub use archive::ProjectArchivePage;
 pub use fields::ProjectFieldsPage;
 pub use list::ProjectList;
+pub use settings::ProjectSettingsPage;
 
 gpui_kit::actions!(
     project,
@@ -219,6 +222,8 @@ pub struct ProjectPage {
     view_number: Option<u64>,
     project: Option<Project>,
     items: Vec<Item>,
+    report: Option<charts::Report>,
+    last_items_key: String,
     items_loaded: usize,
     items_total: Option<u64>,
     capped: bool,
@@ -327,6 +332,8 @@ impl ProjectPage {
             view_number: view,
             project: None,
             items: vec![],
+            report: None,
+            last_items_key: String::new(),
             items_loaded: 0,
             items_total: None,
             capped: false,
@@ -450,6 +457,7 @@ impl ProjectPage {
             if page == 0 {
                 self.first_items_key = want.key();
             }
+            self.last_items_key = want.key();
             let Some(answer) = hub(cx).read(cx).saved::<ItemsAnswer>(self.account, &want) else { break };
             self.items_loaded = page + 1;
             let Some(page_data) = answer.items() else { break };
@@ -470,6 +478,7 @@ impl ProjectPage {
             }
         }
         self.items = items;
+        self.refresh_report(max_age, cx);
         self.rebuild_layout(cx);
     }
 
@@ -707,6 +716,7 @@ impl ProjectPage {
             Button::new("project-more")
                 .ghost()
                 .small()
+                .accessibility_label("Project menu")
                 .icon(Octicon::KebabHorizontal)
                 .dropdown_menu(move |menu, _, _| Self::offer_menu(menu, &menu_items, &view))
         });
@@ -968,6 +978,7 @@ impl Page for ProjectPage {
         if !owner.eq_ignore_ascii_case(&self.owner) || *org != self.org || *number != self.number {
             return false;
         }
+        self.report = None;
         self.switch_view(*view, window, cx);
         true
     }
@@ -997,6 +1008,11 @@ impl Render for ProjectPage {
         self.seen = Instant::now();
         if std::mem::take(&mut self.stale) || away {
             cx.defer_in(window, |this, _, cx| this.reload(Some(FRESH), None, cx));
+        }
+        if let Some(report) = &self.report
+            && self.project.is_some()
+        {
+            return self.report_body(report, window, cx).into_any_element();
         }
         if (self.drag_target.is_some() || self.dragging_item.is_some()) && !cx.has_active_drag() {
             self.end_drag();
@@ -1155,5 +1171,6 @@ impl Render for ProjectPage {
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(Some(0), None, cx)))
             .child(self.head(window, cx))
             .child(content_area)
+            .into_any_element()
     }
 }

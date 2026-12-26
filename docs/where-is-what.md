@@ -128,6 +128,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `NewWorkflow` | `StartersPage` | `actions/starters.rs` |
 | `Projects` | `ProjectList` | `project/list.rs` |
 | `Project` | `ProjectPage` | `project/mod.rs` |
+| `ProjectSettings` | `ProjectSettingsPage` | `project/settings.rs` |
 | `ProjectFields` | `ProjectFieldsPage` | `project/fields.rs` |
 | `ProjectArchive` | `ProjectArchivePage` | `project/archive.rs` |
 | `Discussions` | `DiscussionsPage` | `discussions/list.rs` |
@@ -279,6 +280,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
   `outline.rs` and `uses.rs` symbols, `about.rs` and `title.rs` what is around the files, `clone_search.rs` and `mac_results.rs` the search on this Mac.
 - **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
   `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts, `status.rs` status updates, `archive.rs` the archive page.
+  `list/create.rs` creates and copies projects, `settings.rs` edits them and `charts.rs` shows local charts and read-only workflows. The outbox and demo handlers are in `projects/manage.rs` in their respective crates.
 - **`local/`**: `changes.rs`, `history.rs` and `refs.rs` are the tabs. `graph_look.rs` holds what the graph shows (kept in the cache by clone), avatars and marks, `drag_branch.rs` dropping a branch on another. `memory.rs` offers to remember solved conflicts, lists and forgets them. `find.rs` searches the history. `file.rs` shows the history and blame of a file or selected lines. `compare.rs` compares any two states of a clone. `make_patch.rs` copies and saves patches, `apply_patch.rs` shows what is in one and applies it. `tags.rs` is the Tags part of `refs.rs`, `notes.rs` shows git notes at a commit, `fixup.rs` adds staged changes to an earlier commit, `rewrite.rs` has the forms for changing one (message, author, squash, split, moving files, drop). `bisect.rs` finds a bad commit: start form, banner and running a command. `commit_form.rs` handles messages, authors, branch drafts, staged checks (`[git.checks]`), the output of hooks and stopping them, and "Write a message", which gives the staged diff to the user's own command (`git.message_command`, empty from the start; `Repo::message_from` in `git/src/ask.rs`). `maintain.rs` is "Space on this Mac" in the tab This Mac: tidying up and lost commits. `changelists.rs` groups changed files into lists that are committed one by one (kept in the cache by clone, `Repo::commit_group` in `git/src/changelist.rs`). `signing.rs` shows how commits are signed, sets up an SSH key and marks signed commits in the history (`git/src/signing.rs`; it reads only public keys). The banner after a commit is in `mod.rs` (Undo, Push, a pull request; `git.push_after_commit`), `conflicts.rs` and `rebase.rs` their tools, `protection.rs` a stopped push,
   `away.rs` making, hiding and moving clones to the Trash, `clean.rs` untracked files and ignore rules.
   `here.rs` the This Mac tab with identity, pull, hooks and ignored files, `extent.rs` history and folders.
@@ -427,6 +429,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `palette.<account>` | What was picked in the palette, for its order | `palette/uses.rs` in `app` |
 | `find_recent:<account>` | Last ten searches typed on the search page | `views/src/find_all/suggest.rs` |
 | `feed_filter:<account>` | Active filter on the Home activity feed | `views/src/home/feed.rs` |
+| `project_chart:<project id>` | Grouping and split fields on this Mac | `views/src/project/charts.rs` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |
 | `extra_scopes:<account>` | Permissions beyond the usual ones | `crates/sync/src/lib.rs` |

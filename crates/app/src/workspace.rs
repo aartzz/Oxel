@@ -25,11 +25,11 @@ use views::{
     FocusStep, ForksPage, GistForm, GistPage, GistsPage, HistoryPage, HomePage, How, ImportPage, InboxView,
     InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage,
     NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage,
-    ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved,
-    RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage, SettingsChanged,
-    SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage,
-    ThreadPage, TopicPage, TrendingPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with,
-    page_nav,
+    ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage, ProjectSettingsPage, PublishPage, ReleasesPage,
+    RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage,
+    SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage,
+    TaskPage, ThreadPage, TopicPage, TrendingPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
+    new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -881,6 +881,10 @@ impl Workspace {
             Route::ProjectFields { owner, org, number } => {
                 let (owner, org, number) = (owner.clone(), *org, *number);
                 wrap(cx.new(|cx| ProjectFieldsPage::new(place.account, owner, org, number, window, cx)), cx)
+            }
+            Route::ProjectSettings { owner, org, number } => {
+                let (owner, org, number) = (owner.clone(), *org, *number);
+                wrap(cx.new(|cx| ProjectSettingsPage::new(place.account, owner, org, number, window, cx)), cx)
             }
             Route::ProjectArchive { owner, org, number } => {
                 let (owner, org, number) = (owner.clone(), *org, *number);

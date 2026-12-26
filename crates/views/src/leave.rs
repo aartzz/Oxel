@@ -42,6 +42,7 @@ pub enum Gap {
     /// An organization, or GitHub itself, asks for something first.
     Access,
     ProjectScope,
+    ProjectManagement,
     /// Reporting someone's comment to GitHub.
     Report,
     /// Billing budgets and payment on github.com.
@@ -51,7 +52,7 @@ pub enum Gap {
 }
 
 impl Gap {
-    const ALL: [Gap; 18] = [
+    const ALL: [Gap; 19] = [
         Gap::Discussions,
         Gap::Wiki,
         Gap::Security,
@@ -67,6 +68,7 @@ impl Gap {
         Gap::Import,
         Gap::Access,
         Gap::ProjectScope,
+        Gap::ProjectManagement,
         Gap::Report,
         Gap::Billing,
         Gap::SamePage,
@@ -89,6 +91,7 @@ impl Gap {
             Gap::Download => ("Downloads", Some(28)),
             Gap::Import => ("A repository that takes long to make", Some(27)),
             Gap::Access => ("Asking for access", None),
+            Gap::ProjectManagement => ("Managing projects", Some(6)),
             Gap::ProjectScope => ("Projects without permission", None),
             Gap::Report => ("Reporting a comment", None),
             Gap::Billing => ("Budgets and payment", None),

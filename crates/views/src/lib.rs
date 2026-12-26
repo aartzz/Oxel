@@ -118,7 +118,7 @@ pub use nav::page_nav;
 pub use packages::{PackageList, PackagePage};
 pub use page::{AnyPage, Page, PageAction};
 pub use profile::{ProfilePage, active_status, open_status_dialog};
-pub use project::{ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage};
+pub use project::{ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage, ProjectSettingsPage};
 pub use releases::{EditReleasePage, ReleasesPage};
 pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};

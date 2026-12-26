@@ -204,6 +204,7 @@ pub enum Action {
     /// Changes files on a branch, without a clone.
     Commit(Box<Commit>),
     CreateRepo(NewRepo),
+    CreateProject(crate::projects::NewProject),
     Fork(NewFork),
     /// Brings a branch of a fork up to date with `upstream`.
     SyncFork {
@@ -1177,7 +1178,7 @@ impl Action {
             Self::Advisory { repo, ghsa, change } => change.apply(pages, repo, ghsa),
             Self::RepoSetting { repo, change } => change.apply(pages, repo),
             Self::Discussion { repo, number, change } => change.apply(pages, repo, *number),
-            Self::Project { owner, number, change, .. } => change.apply(pages, owner, *number),
+            Self::Project { owner, number, change, project } => change.apply(pages, owner, *number, project),
             Self::Star { repo, starred } => {
                 let show = |doc: &mut Value| {
                     let head = &mut doc["repository"];
@@ -1211,7 +1212,7 @@ impl Action {
                 pages.patch(&cards::card(&cards::Subject::Person { login: login.clone() }), show)
             }
             // What it changes is fetched again: only GitHub knows the new names of things.
-            Self::Commit(_) => Ok(()),
+            Self::Commit(_) | Self::CreateProject(_) => Ok(()),
             Self::CreateRepo(new) => new.apply(pages),
             Self::Fork(new) => new.apply(pages),
             Self::SyncFork { repo, upstream, branch } => repos::show_synced(pages, repo, upstream, branch),
@@ -1257,6 +1258,7 @@ impl Action {
             | Self::CreateIssue { .. }
             | Self::CreatePull { .. }
             | Self::Commit(_)
+            | Self::CreateProject(_)
             | Self::CreateRepo(_)
             | Self::Fork(_)
             | Self::SyncFork { .. }
@@ -1328,6 +1330,7 @@ impl Action {
             }
             Self::Commit(commit) => commit.send(client),
             Self::CreateRepo(new) => new.send(client),
+            Self::CreateProject(new) => new.send(client),
             Self::Fork(new) => new.send(client),
             Self::SyncFork { repo, branch, .. } => repos::sync_fork(client, repo, branch).map(|()| None),
             Self::Release { repo, change } => change.send(repo, client),
@@ -1421,6 +1424,7 @@ impl Action {
             Self::Follow { login, .. } => vec![profile::profile(login)],
             Self::Commit(commit) => commit.touches(),
             Self::CreateRepo(_) => vec![profile::my_repos()],
+            Self::CreateProject(new) => new.touches(),
             Self::Fork(new) => vec![profile::my_repos(), repos::my_forks(), profile::repo_head(&new.from)],
             Self::SyncFork { repo, upstream, branch } => repos::touched_by_sync(repo, upstream, branch),
             Self::Release { repo, change } => change.touches(repo),
@@ -1432,7 +1436,9 @@ impl Action {
 
     pub(crate) fn touches_in(&self, account: u64, store: &Store) -> Vec<Want> {
         match self {
-            Self::Project { owner, number, change, .. } => change.touches_in(account, store, owner, *number),
+            Self::Project { owner, number, change, project } => {
+                change.touches_in(account, store, owner, *number, project)
+            }
             // Which lists the run was in depends on what was looked at. The newest ones are enough.
             Self::Run { repo, change: RunChange::DeleteRun { .. } } => {
                 let mut lists = store.pages_under(account, &format!("/repos/{repo}/actions/")).unwrap_or_default();
@@ -1558,6 +1564,7 @@ impl Action {
                 | Self::CreateIssue { .. }
                 | Self::CreatePull { .. }
                 | Self::Commit(_)
+                | Self::CreateProject(_)
                 | Self::CreateRepo(_)
                 | Self::Fork(_)
         )

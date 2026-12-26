@@ -26,6 +26,9 @@ enum What {
     Status,
     ArchivePage,
     Fields,
+    Settings,
+    Charts,
+    Workflows,
     Close(String),
     Add,
     Filter(u64, String, bool),
@@ -56,12 +59,15 @@ impl ProjectPage {
         let Some(id) = row else {
             add("open-project-github", "Open on github.com", Octicon::LinkExternal, Web, false);
             if project.is_some() {
+                add("project-charts", "Charts", Octicon::Graph, Charts, true);
+                add("project-workflows", "Workflows", Octicon::Pulse, Workflows, true);
                 add("project-status", "Status updates", Octicon::Pulse, Status, true);
                 add("project-archive", "Archived items", Octicon::Archive, ArchivePage, true);
             }
             if self.can_update() {
                 add("project-fields", "Fields…", Octicon::Project, Fields, true);
-                let p = project.unwrap();
+                add("project-settings", "Settings…", Octicon::Gear, Settings, true);
+                let Some(p) = project else { return all };
                 if p.closed {
                     add(
                         "reopen-project",
@@ -183,6 +189,9 @@ impl ProjectPage {
             Status => self.toggle_status_panel(w, cx),
             ArchivePage => self.open_archive(cx),
             Fields => self.open_fields(cx),
+            Settings => self.open_settings(cx),
+            Charts => self.show_report(false, cx),
+            Workflows => self.show_report(true, cx),
             Add => self.start_add_shortcut(w, cx),
             Filter(_, _, true) => self.save_filter(cx),
             Filter(_, _, false) => self.discard_filter(w, cx),
@@ -276,9 +285,14 @@ mod offer_checks {
         let page = Opened::new(cx, |w, cx| ProjectPage::new(1, "ana".into(), false, 1, None, w, cx));
         let archive = page.update(cx, |p, _, cx| {
             p.project.as_mut().unwrap().viewer_can_update = false;
+            assert!(!p.offers(None).iter().any(|a| a.id == "project-settings"));
+            for id in ["project-charts", "project-workflows"] {
+                assert!(p.offers(None).iter().any(|a| a.id == id));
+            }
             p.selected = Some("I".into());
             assert!(!p.actions(cx).iter().any(|a| a.id == "archive-item"));
             p.project.as_mut().unwrap().viewer_can_update = true;
+            assert!(p.offers(None).iter().any(|a| a.id == "project-settings"));
             p.actions(cx).into_iter().find(|a| a.id == "archive-item").unwrap()
         });
         page.update(cx, |p, _, _| p.selected = None);

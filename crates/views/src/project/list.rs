@@ -1,5 +1,6 @@
 //! List of projects for a repository or a user/organization profile.
 
+mod create;
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
@@ -85,6 +86,7 @@ pub struct ProjectList {
     focus: FocusHandle,
     seen: Instant,
     stale: bool,
+    creation: create::Creation,
 }
 
 impl ProjectList {
@@ -129,7 +131,10 @@ impl ProjectList {
             Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
                 this.load(None, cx);
             }
-            Change::Outbox(account) if *account == this.account => this.stale = true,
+            Change::Outbox(account) if *account == this.account => {
+                this.stale = true;
+                this.check_creation(cx);
+            }
             _ => {}
         })
         .detach();
@@ -159,8 +164,10 @@ impl ProjectList {
             focus: cx.focus_handle(),
             seen: Instant::now(),
             stale: false,
+            creation: Default::default(),
         };
         this.show(closed, words, window, cx);
+        this.check_creation(cx);
         this
     }
 
@@ -202,13 +209,21 @@ impl ProjectList {
             }
             self.last_key = want.key();
             let Some(answer) = hub(cx).read(cx).saved::<ProjectsAnswer>(self.account, &want) else { break };
-            self.loaded = page + 1;
             let Some(owner) = &answer.owner else { break };
+            self.loaded = page + 1;
             if page == 0 {
                 self.open = Some(owner.open_projects.total_count);
                 self.closed_count = Some(owner.closed_projects.total_count);
             }
-            items.extend(owner.projects.nodes.iter().flatten().filter(|c| seen.insert(c.id.clone())).cloned());
+            items.extend(
+                owner
+                    .projects
+                    .nodes
+                    .iter()
+                    .flatten()
+                    .filter(|c| c.closed == self.closed && seen.insert(c.id.clone()))
+                    .cloned(),
+            );
             cursor = owner.projects.page_info.end_cursor.clone().filter(|_| owner.projects.page_info.has_next_page);
             self.more = cursor.is_some();
             if !self.more {
@@ -592,6 +607,7 @@ impl Render for ProjectList {
         let top = vstack(16.)
             .flex_none()
             .when(!self.embedded, |d| d.pt(px(24.)).child(heading("Projects")))
+            .children(self.new_project(cx))
             .child(self.search_field(window, cx))
             .child(self.box_head(cx));
         let body = self.body(cx);

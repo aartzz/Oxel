@@ -796,6 +796,7 @@ impl ProjectPage {
                     }
                     ProjectChange::View(ViewChange::Delete { name, .. }) => format!("Couldn't delete the view {name}"),
                     ProjectChange::Field(change) => super::fields::refused_label(change),
+                    ProjectChange::Settings(_) => "Couldn’t change project settings".into(),
                     ProjectChange::Status(change) => super::status::refused_label(change),
                     ProjectChange::Close { closed: true } => "Couldn't close project".into(),
                     ProjectChange::Close { closed: false } => "Couldn't reopen project".into(),

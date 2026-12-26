@@ -171,7 +171,12 @@ impl ProjectFieldsPage {
             hub(cx).read(cx).engine.want(self.account, want.clone(), Priority::Now, max_age);
         }
         let saved = hub(cx).read(cx).saved::<ProjectAnswer>(self.account, &want);
-        let Some(project) = saved.and_then(|a| a.project().cloned()) else { return };
+        let Some(project) = saved.and_then(|a| a.project().cloned()) else {
+            self.project = None;
+            self.form = None;
+            cx.notify();
+            return;
+        };
         self.project = Some(project);
         let fresh = |this: &Self, id: &str| this.project.as_ref()?.fields.iter().find(|f| f.id == id).cloned();
         if let Some(name) = &self.made {

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::data::{ago, days_ago, now_iso};
 use super::{DemoState, IssueData};
 
+mod manage;
 mod setup;
 mod status;
 
@@ -30,6 +31,7 @@ struct DemoProject {
     readme: Option<String>,
     closed: bool,
     public: bool,
+    template: bool,
     updated_at: String,
     status_updates: Vec<DemoStatusUpdate>,
     linked_repos: Vec<String>,
@@ -38,6 +40,7 @@ struct DemoProject {
     items: Vec<DemoItem>,
 }
 
+#[derive(Clone)]
 struct DemoField {
     id: String,
     name: String,
@@ -63,6 +66,7 @@ struct DemoIteration {
     duration: u32,
 }
 
+#[derive(Clone)]
 struct DemoView {
     id: String,
     number: u64,
@@ -75,6 +79,7 @@ struct DemoView {
     sort_by: Vec<(String, bool)>,
 }
 
+#[derive(Clone)]
 struct DemoItem {
     id: String,
     kind: String,
@@ -84,6 +89,7 @@ struct DemoItem {
     values: HashMap<String, DemoValue>,
 }
 
+#[derive(Clone)]
 enum DemoContent {
     Ref {
         repo: String,
@@ -471,6 +477,7 @@ pub fn build_projects() -> DemoProjects {
         short_description: Some("Coordinating propulsion, telemetry and launch ops.".into()),
         readme: Some("# Rocket launch plan\n\nAll tasks for the upcoming test flight.".into()),
         closed: false,
+        template: false,
         public: true,
         updated_at: ago(600),
         status_updates: status::seed_p1(),
@@ -529,6 +536,7 @@ pub fn build_projects() -> DemoProjects {
         short_description: Some("Public site redesign and docs update.".into()),
         readme: None,
         closed: false,
+        template: false,
         public: true,
         updated_at: days_ago(2),
         status_updates: status::seed_one("PVTSU_P2", "AT_RISK", "Waiting on final illustrations.", 2),
@@ -588,6 +596,7 @@ pub fn build_projects() -> DemoProjects {
         short_description: Some("Completed engine qualification tests.".into()),
         readme: None,
         closed: true,
+        template: false,
         public: true,
         updated_at: days_ago(90),
         status_updates: status::seed_one("PVTSU_P3", "COMPLETE", "All static fire tests passed.", 90),
@@ -606,6 +615,7 @@ pub fn build_projects() -> DemoProjects {
         short_description: None,
         readme: None,
         closed: false,
+        template: false,
         public: false,
         updated_at: days_ago(3),
         status_updates: vec![],
@@ -654,6 +664,7 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
     let is_project_op = query.contains("query ThreadProjects(")
+        || query.contains("ProjectOwnerId")
         || query.contains("RepoProjects")
         || query.contains("OwnerProjects")
         || query.contains("query Project(")
@@ -671,6 +682,9 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
 
     let viewer = me["login"].as_str().unwrap_or("mona-dev");
 
+    if let Some(result) = manage::handle(st, query, &vars, viewer) {
+        return Some(result);
+    }
     if query.contains("query ThreadProjects(") {
         let owner = vars["owner"].as_str().unwrap_or("");
         let name = vars["name"].as_str().unwrap_or("");
@@ -721,7 +735,8 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
         let owner = vars["owner"].as_str().unwrap_or("");
         let number = vars["number"].as_u64().unwrap_or(0);
         let proj = st.projects.projects.iter().find(|p| p.owner.eq_ignore_ascii_case(owner) && p.number == number);
-        return Some((200, json!({ "data": { "repositoryOwner": { "projectV2": proj.map(project_json) } } })));
+        let kind = if owner.eq_ignore_ascii_case("acme") { "Organization" } else { "User" };
+        return Some((200, json!({"data":{"repositoryOwner":{"__typename":kind,"projectV2":proj.map(project_json)}}})));
     }
     if query.contains("ProjectFieldNow") {
         return Some(setup::field_now(&st.projects, vars["id"].as_str().unwrap_or("")));
@@ -994,13 +1009,6 @@ fn handle_mutation(st: &mut DemoState, query: &str, input: &Value, viewer: &str)
         }
         return Some((200, json!({ "data": { "deleteProjectV2Item": { "clientMutationId": null } } })));
     }
-    if query.contains("updateProjectV2(") {
-        let proj = st.projects.projects.iter_mut().find(|p| p.id == pid)?;
-        if let Some(closed) = input["closed"].as_bool() {
-            proj.closed = closed;
-        }
-        return Some((200, json!({ "data": { "updateProjectV2": { "clientMutationId": null } } })));
-    }
     None
 }
 
@@ -1190,7 +1198,6 @@ fn project_json(p: &DemoProject) -> Value {
         Some(s) => json!([{ "status": s }]),
         None => json!([]),
     };
-    let repos: Vec<Value> = p.linked_repos.iter().map(|r| json!({ "nameWithOwner": r })).collect();
     json!({
         "id": p.id,
         "number": p.number,
@@ -1200,10 +1207,11 @@ fn project_json(p: &DemoProject) -> Value {
         "closed": p.closed,
         "public": p.public,
         "viewerCanUpdate": true,
+        "template": p.template,
         "url": project_url(p),
         "updatedAt": p.updated_at,
         "statusUpdates": { "nodes": status_nodes },
-        "repositories": { "nodes": repos },
+        "repositories": manage::repositories(p,0),
         "fields": { "nodes": fields },
         "views": { "nodes": views },
     })
