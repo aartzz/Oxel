@@ -12,6 +12,11 @@ pub(super) fn branch_name(b: &git::Branch) -> String {
     }
 }
 
+/// The name that git can't take for another one.
+pub(super) fn full_name(b: &git::Branch) -> String {
+    format!("refs/{}/{}", if b.remote.is_none() { "heads" } else { "remotes" }, branch_name(b))
+}
+
 #[derive(Clone)]
 struct Side {
     name: String,

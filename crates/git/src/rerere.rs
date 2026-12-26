@@ -66,17 +66,26 @@ impl Repo {
         let mut all = Vec::new();
         for entry in entries.flatten() {
             let Some(id) = entry.file_name().to_str().filter(|id| is_id(id)).map(str::to_owned) else { continue };
-            let read = |name: &str| {
-                let bytes = fs::read(entry.path().join(name)).ok()?;
-                Some(String::from_utf8_lossy(&bytes[..bytes.len().min(MOST_READ)]).into_owned())
-            };
-            let Some(conflict) = read("preimage") else { continue };
-            let solution = read("postimage");
-            let dated = entry.path().join(if solution.is_some() { "postimage" } else { "preimage" });
-            let time = fs::metadata(dated).and_then(|m| m.modified()).ok();
-            let time = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-            let (conflict, solution) = place(&conflict, solution.as_deref());
-            all.push(Remembered { id, time, conflict, solution });
+            let Ok(files) = fs::read_dir(entry.path()) else { continue };
+            // The same lines in other surroundings are kept as `preimage.1` and so on.
+            for file in files.flatten() {
+                let name = file.file_name();
+                let Some(which) = name.to_str().and_then(|name| name.strip_prefix("preimage")) else { continue };
+                if !is_variant(which) {
+                    continue;
+                }
+                let read = |name: &str| {
+                    let bytes = fs::read(entry.path().join(format!("{name}{which}"))).ok()?;
+                    Some(String::from_utf8_lossy(&bytes[..bytes.len().min(MOST_READ)]).into_owned())
+                };
+                let Some(conflict) = read("preimage") else { continue };
+                let solution = read("postimage");
+                let dated = if solution.is_some() { "postimage" } else { "preimage" };
+                let time = fs::metadata(entry.path().join(format!("{dated}{which}"))).and_then(|m| m.modified()).ok();
+                let time = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                let (conflict, solution) = place(&conflict, solution.as_deref());
+                all.push(Remembered { id: format!("{id}{which}"), time, conflict, solution });
+            }
         }
         all.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.id.cmp(&b.id)));
         Ok(all)
@@ -84,23 +93,37 @@ impl Repo {
 
     /// Forgets these for good. Refuses while one belongs to a conflict that is open, because git still writes there.
     pub fn forget_conflicts(&self, ids: &[String]) -> Result<()> {
-        if let Some(odd) = ids.iter().find(|id| !is_id(id)) {
+        if let Some(odd) = ids.iter().find(|id| !is_id(split(id).0) || !is_variant(split(id).1)) {
             return Err(GitError::InvalidInput(format!("not a remembered conflict: {odd}")));
         }
-        let open = fs::read(self.git_dir().join("MERGE_RR")).unwrap_or_default();
-        let open = String::from_utf8_lossy(&open).into_owned();
+        // Every working copy of the clone has conflicts of its own, and one memory for all.
+        let common = self.common_dir()?;
+        let others = fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten().map(|entry| entry.path());
+        let mut open = String::new();
+        for dir in others.chain([common.clone(), self.git_dir().to_owned()]) {
+            open.push_str(&String::from_utf8_lossy(&fs::read(dir.join("MERGE_RR")).unwrap_or_default()));
+            open.push('\0');
+        }
         // `ID TAB PATH NUL`, the ID with a number behind it if there are several.
         let open: HashSet<&str> = open.split('\0').filter_map(|e| e.split(['\t', '.']).next()).collect();
-        if ids.iter().any(|id| open.contains(id.as_str())) {
+        if ids.iter().any(|id| open.contains(split(id).0)) {
             return Err(GitError::InvalidInput("Finish or abort the conflict that is open first".into()));
         }
         let memory = self.memory()?;
         for id in ids {
+            let (id, which) = split(id);
             let path = memory.join(id);
-            match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path)?,
-                _ => {}
+            if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                continue;
             }
+            for name in ["preimage", "postimage", "thisimage"] {
+                match fs::remove_file(path.join(format!("{name}{which}"))) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+                    _ => {}
+                }
+            }
+            // Only if nothing else is in it.
+            let _ = fs::remove_dir(&path);
         }
         Ok(())
     }
@@ -183,6 +206,18 @@ fn place(conflict: &str, solution: Option<&str>) -> (String, Option<String>) {
         part(&after, first.min(after.len()), to)
     });
     (part(&before, first, last), solution)
+}
+
+/// `.1` of `ID.1`, or nothing.
+fn split(id: &str) -> (&str, &str) {
+    id.split_at(id.find('.').unwrap_or(id.len()))
+}
+
+fn is_variant(which: &str) -> bool {
+    which.is_empty()
+        || which
+            .strip_prefix('.')
+            .is_some_and(|n| !n.is_empty() && n.len() < 10 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_id(name: &str) -> bool {

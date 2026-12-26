@@ -333,6 +333,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `apply_patch.rs` | Reading a stranger's patch, applying it as commits (`git am`) or as changes, taking it back |
 | `tags.rs` | Making, pushing, deleting and restoring tags, tags on a remote, notes at a commit |
 | `fixup.rs` | Adding staged changes to an earlier commit, and finding the commit that they belong to |
+| `names.rs` | Which branch a name means: `exact` for a full name, `branch_first` for one that somebody wrote. Hand full names (`refs/heads/…`) to git, never short ones |
 | `onto.rs` | Merging into or rebasing a branch that isn't checked out: switches first, and back if git refuses |
 | `rerere.rs` | Git's memory of solved conflicts: on and off for this clone, list, forget, which files it filled in |
 | `rewrite.rs` | Changing the past: message, author, date, squash, drop, split, moving files between commits. Looks first (`look_at_rewriting`), then `rewrite`. `fixup.rs` runs through it too, and its note in the rebase's folder is what Continue and Abort read |
@@ -343,6 +344,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `branches.rs` | Branches and tags |
 | `stash.rs` | Stashes of everything, some files or some lines, taking some files out, a branch from one, bringing back a dropped one |
 | `guard.rs` | Refuses a command that would replace a file git doesn't know, ignored ones too. Everything that changes the working copy asks here first: `can_check_out`, `can_merge`, `can_apply`, `can_rebase` |
+| `under_way.rs` | The same for Abort, Continue and Skip: `can_abort`, `can_go_on`. Aborting a rebase also refuses if its branch got commits meanwhile that nothing else leads to |
 | `pull.rs` | Pull: fetches, looks what would be replaced, then merges or rebases as `git pull` does |
 | `remote.rs` | Fetch, push, checking out a pull request, reading GitHub addresses |
 | `remotes.rs` | Adding, changing, removing and pruning remotes, and bringing them back. Fetching in the background, without ever asking |

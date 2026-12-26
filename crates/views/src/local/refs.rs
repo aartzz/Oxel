@@ -313,8 +313,8 @@ impl LocalPage {
 
         let view = cx.weak_entity();
         let chosen = b.clone();
-        let full_mg = full_name.clone();
-        let full_rb = full_name.clone();
+        let full_mg = super::drag_branch::full_name(b);
+        let full_rb = full_mg.clone();
         let name_rn = b.name.clone();
         let name_del = b.name.clone();
         let is_head = b.is_head;

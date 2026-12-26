@@ -3,6 +3,7 @@
 
 use crate::hooks::watch;
 use crate::run::validate_name;
+use crate::under_way::once;
 use crate::{GitError, Operation, Repo, Result, Stop};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -10,6 +11,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const STASH: &str = "Before the bisect";
+/// While it exists, git moves it from commit to commit and leaves the files alone.
+const BISECT_HEAD: &str = "BISECT_HEAD";
 const LEFT_OVER: &str = "Changed during the bisect";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +67,12 @@ struct Kept {
     tip: String,
     /// The start of git's log. If it differs, this belongs to an earlier bisect that was ended elsewhere.
     log: String,
+}
+
+struct BisectState {
+    log: Vec<u8>,
+    refs: Vec<(String, String)>,
+    expected: Option<String>,
 }
 
 impl Repo {
@@ -141,7 +150,7 @@ impl Repo {
             return refuse("Finish or abort what is in progress first.".into());
         }
         let commit = |name: &str| -> Result<String> {
-            validate_name(name, "commit")?;
+            let name = self.branch_first(name)?;
             let out = self.git_read_raw(["rev-parse", "-q", "--verify", &format!("{name}^{{commit}}")])?;
             if !out.status.success() {
                 return Err(GitError::InvalidInput(format!("There is no commit “{name}”.")));
@@ -219,6 +228,40 @@ impl Repo {
             Verdict::Bad => &now.bad,
             Verdict::Skip => "skip",
         };
+        // Left by a crash in the middle of what follows. The answer is given again.
+        let asking = self.oxel_dir()?.join("bisect-asking");
+        if asking.exists() {
+            self.git_write_raw(["update-ref", "-d", BISECT_HEAD])?;
+            fs::remove_file(&asking)?;
+        }
+        // One that was started in a terminal without checking anything out.
+        if self.bisect_head()?.is_some() {
+            return self.bisect_answer(word);
+        }
+        let before = self.bisect_state()?;
+        // Git doesn't say which commit comes next before it checks it out, and replaces ignored files on the way. With
+        // this ref it only moves the ref, so that the files can be looked at first.
+        fs::write(&asking, "")?;
+        self.git_write(["update-ref", BISECT_HEAD, seen])?;
+        let next = self.bisect_answer(word).and_then(|()| self.bisect_head());
+        let gone = self.git_write(["update-ref", "-d", BISECT_HEAD]);
+        if gone.is_ok() {
+            fs::remove_file(&asking)?;
+        }
+        let moved = next.and_then(|next| {
+            gone?;
+            let Some(next) = next.filter(|next| next != seen) else { return Ok(()) };
+            self.none_in_the_way(self.replaced_from_index(&next)?)?;
+            self.git_write(["checkout", "-q", &next, "--"]).map(|_| ())
+        });
+        if moved.is_err() {
+            // Without the commit it would be an answer for nothing. It can be given again.
+            self.bisect_put_back(&before)?;
+        }
+        moved
+    }
+
+    fn bisect_answer(&self, word: &str) -> Result<()> {
         match self.git_write(["bisect", word]) {
             Ok(_) => Ok(()),
             // Git also fails when only skipped commits are left, which is an answer too.
@@ -227,6 +270,38 @@ impl Repo {
                 _ => Err(err),
             },
         }
+    }
+
+    fn bisect_head(&self) -> Result<Option<String>> {
+        let out = self.git_read_raw(["rev-parse", "-q", "--verify", BISECT_HEAD])?;
+        Ok(out.status.success().then(|| out.stdout_string().trim().to_owned()))
+    }
+
+    fn bisect_refs(&self) -> Result<Vec<(String, String)>> {
+        let refs = self.git_read(["for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect/"])?;
+        let refs = refs.stdout_string();
+        Ok(refs.lines().filter_map(|l| l.split_once(' ')).map(|(a, b)| (a.to_owned(), b.to_owned())).collect())
+    }
+
+    /// What an answer changes: git's log, its refs, and the commit that it expects to be checked out.
+    fn bisect_state(&self) -> Result<BisectState> {
+        let expected = self.git_read_raw(["rev-parse", "-q", "--verify", "BISECT_EXPECTED_REV"])?;
+        Ok(BisectState {
+            log: fs::read(self.git_dir().join("BISECT_LOG"))?,
+            refs: self.bisect_refs()?,
+            expected: expected.status.success().then(|| expected.stdout_string().trim().to_owned()),
+        })
+    }
+
+    fn bisect_put_back(&self, before: &BisectState) -> Result<()> {
+        for (name, _) in self.bisect_refs()?.iter().filter(|(name, _)| before.refs.iter().all(|(b, _)| b != name)) {
+            self.git_write(["update-ref", "-d", name])?;
+        }
+        let expected = before.expected.iter().map(|oid| ("BISECT_EXPECTED_REV", oid));
+        for (name, oid) in before.refs.iter().map(|(name, oid)| (&name[..], oid)).chain(expected) {
+            self.git_write(["update-ref", name, oid])?;
+        }
+        Ok(fs::write(self.git_dir().join("BISECT_LOG"), &before.log)?)
     }
 
     /// Lets a command answer until the commit is found, as `git bisect run` does: 0 is good, 125 skips, anything else up
@@ -291,7 +366,11 @@ impl Repo {
         let to = to.unwrap_or_else(|| kept.tip.clone());
         let now = self.head()?.oid.unwrap_or_default();
         if !to.is_empty() {
-            self.none_in_the_way(self.in_the_way(&now, &to)?)?;
+            let mut files = self.in_the_way(&now, &to)?;
+            if let Some(stash) = kept.stash.as_ref().filter(|oid| self.stash_selector(oid).is_ok()) {
+                files.extend(self.replaced_by_stash(stash)?);
+            }
+            self.none_in_the_way(once(files))?;
         }
         // A test may have changed files. They would stop the way back, or mix with the changes from before.
         if self

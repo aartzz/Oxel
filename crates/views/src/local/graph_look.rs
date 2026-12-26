@@ -1,7 +1,11 @@
 //! What the graph shows, kept by clone: hidden branches, first parents, merges closed. And the marks at a commit:
 //! its author's picture, whether it is yours, and whether it is pushed.
 
-use super::{LocalPage, drag_branch::branch_name, history::lane_color};
+use super::{
+    LocalPage,
+    drag_branch::{branch_name, full_name},
+    history::lane_color,
+};
 use crate::{
     bits::{hstack, vstack},
     hub,
@@ -62,19 +66,25 @@ enum Visibility {
 }
 
 impl GraphChoice {
+    /// `branch` is a full name. Earlier versions kept short ones.
+    pub(super) fn hides(&self, branch: &str) -> bool {
+        let short = branch.strip_prefix("refs/heads/").or_else(|| branch.strip_prefix("refs/remotes/"));
+        self.hidden.iter().any(|name| name == branch || Some(&name[..]) == short)
+    }
+
     fn change_hidden(&mut self, branches: impl Iterator<Item = (String, bool)>, change: Visibility) {
-        let hidden: HashSet<_> = self.hidden.iter().map(String::as_str).collect();
-        self.hidden = branches
+        let hidden = branches
             .filter(|(name, current)| {
                 !current
                     && match &change {
                         Visibility::All => false,
                         Visibility::Current => true,
-                        Visibility::Toggle(target) => hidden.contains(name.as_str()) ^ (target == name),
+                        Visibility::Toggle(target) => self.hides(name) ^ (target == name),
                     }
             })
             .map(|(name, _)| name)
             .collect();
+        self.hidden = hidden;
     }
 }
 
@@ -235,7 +245,7 @@ struct BranchList {
 impl BranchList {
     fn change(&self, change: Visibility, cx: &mut Context<Self>) {
         self.page.update(cx, |page, cx| {
-            page.history.choice.change_hidden(page.branches.iter().map(|b| (branch_name(b), b.is_head)), change);
+            page.history.choice.change_hidden(page.branches.iter().map(|b| (full_name(b), b.is_head)), change);
             page.apply_choice(cx);
         });
     }
@@ -245,40 +255,34 @@ impl Render for BranchList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let q = self.filter.read(cx).value().trim().to_lowercase();
         let page = self.page.read(cx);
-        let hidden: HashSet<_> = page.history.choice.hidden.iter().collect();
         let rows: Vec<_> = page
             .branches
             .iter()
-            .map(|b| (branch_name(b), b.is_head))
-            .filter(|(name, _)| name.to_lowercase().contains(&q))
-            .map(|(name, current)| {
-                let shown = current || !hidden.contains(&name);
-                (name, current, shown)
+            .map(|b| (branch_name(b), full_name(b), b.is_head))
+            .filter(|(name, ..)| name.to_lowercase().contains(&q))
+            .map(|(name, full, current)| {
+                let shown = current || !page.history.choice.hides(&full);
+                (name, full, current, shown)
             })
             .collect();
-        let list =
-            uniform_list(
-                "graph-branches",
-                rows.len(),
-                cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|i| {
-                            let (name, current, shown) = rows[i].clone();
-                            div().h(px(32.)).overflow_hidden().child(
-                                Checkbox::new(("graph-branch", i))
-                                    .label(name.clone())
-                                    .checked(shown)
-                                    .disabled(current)
-                                    .on_change(cx.listener(move |this, _, _, cx| {
-                                        this.change(Visibility::Toggle(name.clone()), cx)
-                                    })),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.scroll)
-            .size_full();
+        let list = uniform_list(
+            "graph-branches",
+            rows.len(),
+            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|i| {
+                        let (name, full, current, shown) = rows[i].clone();
+                        div().h(px(32.)).overflow_hidden().child(
+                            Checkbox::new(("graph-branch", i)).label(name).checked(shown).disabled(current).on_change(
+                                cx.listener(move |this, _, _, cx| this.change(Visibility::Toggle(full.clone()), cx)),
+                            ),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
         vstack(8.)
             .child(Input::new(&self.filter))
             .child(
@@ -336,8 +340,14 @@ mod tests {
     #[test]
     fn clean_hidden() {
         let mut c = GraphChoice { hidden: vec!["gone".into(), "main".into()], ..Default::default() };
-        c.change_hidden([("main".into(), true), ("next".into(), false)].into_iter(), Visibility::Toggle("next".into()));
-        assert_eq!(c.hidden, ["next"]);
+        let (next, far) = ("refs/heads/origin/next".to_owned(), "refs/remotes/origin/next".to_owned());
+        let branches = || [("refs/heads/main".into(), true), (next.clone(), false), (far.clone(), false)].into_iter();
+        c.change_hidden(branches(), Visibility::Toggle(next.clone()));
+        assert_eq!(c.hidden, std::slice::from_ref(&next));
+        // Kept by an earlier version.
+        c.hidden = vec!["origin/next".into()];
+        c.change_hidden(branches(), Visibility::Toggle(next.clone()));
+        assert_eq!(c.hidden, std::slice::from_ref(&far));
     }
     #[test]
     fn avatars() {

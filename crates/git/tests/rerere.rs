@@ -204,3 +204,46 @@ fn a_worktree_that_takes_solutions_by_itself_is_refused() {
     assert!(w.repo.remember_conflicts(true).is_err());
     assert!(!w.repo.remembers_conflicts().unwrap());
 }
+
+#[test]
+fn solutions_of_the_same_lines_are_forgotten_one_by_one() {
+    let w = world();
+    w.repo.remember_conflicts(true).unwrap();
+    solve_once(&w);
+    let first = w.repo.remembered_conflicts().unwrap()[0].id.clone();
+    let place = w.work.join(".git/rr-cache").join(&first);
+    // As git keeps them if the lines conflict in two files with different surroundings.
+    fs::copy(place.join("preimage"), place.join("preimage.1")).unwrap();
+    fs::write(place.join("postimage.1"), "1\nanother\n3\n").unwrap();
+    let known = w.repo.remembered_conflicts().unwrap();
+    assert_eq!(known.len(), 2);
+    let second = known.iter().find(|r| r.id == format!("{first}.1")).unwrap();
+    assert!(second.solution.as_ref().unwrap().contains("another"));
+    assert!(w.repo.forget_conflicts(&[format!("{first}.x")]).is_err());
+    w.repo.forget_conflicts(std::slice::from_ref(&first)).unwrap();
+    let left = w.repo.remembered_conflicts().unwrap();
+    assert_eq!(left.iter().map(|r| &r.id).collect::<Vec<_>>(), [&second.id]);
+    // Git still finds it.
+    assert!(w.repo.merge("topic", false).is_err());
+    assert_eq!(text(&w), "1\nanother\n3\n");
+    w.repo.abort_operation().unwrap();
+    w.repo.forget_conflicts(std::slice::from_ref(&second.id)).unwrap();
+    assert!(!place.exists());
+}
+
+#[test]
+fn a_conflict_that_is_open_in_another_working_copy_is_not_forgotten() {
+    let w = world();
+    w.repo.remember_conflicts(true).unwrap();
+    let other = w.work.join("other");
+    git(&w.work, &["worktree", "add", "-q", "other", "-b", "third"]);
+    let there = Repo::open(&other).unwrap();
+    for (open, asked) in [(&w.repo, &there), (&there, &w.repo)] {
+        assert!(open.merge("topic", false).is_err());
+        let id = asked.remembered_conflicts().unwrap()[0].id.clone();
+        assert!(asked.forget_conflicts(std::slice::from_ref(&id)).is_err());
+        assert!(w.work.join(".git/rr-cache").join(&id).join("preimage").exists());
+        open.abort_operation().unwrap();
+        asked.forget_conflicts(&[id]).unwrap();
+    }
+}

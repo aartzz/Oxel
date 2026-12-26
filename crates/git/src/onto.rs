@@ -7,33 +7,21 @@ impl Repo {
     /// Merges `from`, a full name such as `refs/remotes/origin/main`, into the local branch `into`, and leaves `into`
     /// checked out.
     pub fn merge_into(&self, from: &str, into: &str) -> Result<()> {
-        let from = self.exact_branch(from)?;
-        self.while_on(into, || self.merge(&from, false))
+        self.full_branch(from)?;
+        self.while_on(into, || self.merge(from, false))
     }
 
     /// Rebases the local `branch` onto `onto`, a full name too, and leaves `branch` checked out.
     pub fn rebase_branch(&self, branch: &str, onto: &str) -> Result<()> {
-        let onto = self.exact_branch(onto)?;
-        self.while_on(branch, || self.rebase(&onto))
+        self.full_branch(onto)?;
+        self.while_on(branch, || self.rebase(onto))
     }
 
-    /// The short name, for the words in messages, unless git would take it for something else.
-    fn exact_branch(&self, full: &str) -> Result<String> {
-        let odd = || GitError::InvalidInput(format!("not a branch: {full}"));
-        let (name, others, exact): (_, &[&str], _) = if let Some(name) = full.strip_prefix("refs/heads/") {
-            (name, &["refs/tags/"], format!("heads/{name}"))
-        } else {
-            let name = full.strip_prefix("refs/remotes/").ok_or_else(odd)?;
-            (name, &["refs/tags/", "refs/heads/"], format!("remotes/{name}"))
-        };
-        validate_name(name, "branch name")?;
-        for other in others {
-            let taken = self.git_read_raw(["show-ref", "--verify", "--quiet", &format!("{other}{name}")])?;
-            if taken.status.success() {
-                return Ok(exact);
-            }
+    fn full_branch(&self, full: &str) -> Result<()> {
+        if full.starts_with("refs/heads/") || full.starts_with("refs/remotes/") {
+            return Ok(());
         }
-        Ok(name.to_owned())
+        Err(GitError::InvalidInput(format!("not a branch: {full}")))
     }
 
     /// Switches to `branch` first. If `act` is refused before it began, goes back to where it was.

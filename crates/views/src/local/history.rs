@@ -268,8 +268,9 @@ impl LocalPage {
         let q = h.filter.read(cx).value().trim().to_string();
         let search = (h.find.is_none() && !q.is_empty()).then_some(q);
         let mut opts = h.choice.options(search, &h.opened, skip, limit);
-        if let Some(head) = self.branches.iter().find(|b| b.is_head) {
-            opts.hidden.retain(|name| name != &head.name);
+        if !opts.hidden.is_empty() && !self.branches.is_empty() {
+            let others = self.branches.iter().filter(|b| !b.is_head).map(super::drag_branch::full_name);
+            opts.hidden = others.filter(|name| h.choice.hides(name)).collect();
         }
         let old = (skip > 0).then(|| h.commits.0.clone());
         let mine = h.choice.mine && skip == 0;
@@ -299,6 +300,7 @@ impl LocalPage {
             let res = work.await;
             let _ = this.update(cx, |this, cx| {
                 if this.history.seq != seq {
+                    cx.background_spawn(async move { drop(res) }).detach();
                     return;
                 }
                 this.history.loading = false;
@@ -314,8 +316,11 @@ impl LocalPage {
                             this.history.selected = same.or((!commits.is_empty()).then_some(0));
                             this.history.email = email;
                         }
-                        this.history.commits = Commits(Arc::new(commits));
-                        this.history.graph = graph;
+                        let old_commits = std::mem::replace(&mut this.history.commits, Commits(Arc::new(commits)));
+                        let old_graph = std::mem::replace(&mut this.history.graph, graph);
+                        if !old_commits.is_empty() || !old_graph.is_empty() {
+                            cx.background_spawn(async move { drop((old_commits, old_graph)) }).detach();
+                        }
                         this.history.max_lanes = max_lanes;
                         if skip == 0 {
                             this.read_unpushed(cx);

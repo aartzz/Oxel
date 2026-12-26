@@ -110,6 +110,22 @@ impl Repo {
 
     /// Records a branch move if HEAD stayed on the same branch and its OID changed.
     pub(crate) fn record_branch_move(&self, what: &str, before: Option<(String, String)>) {
+        self.record_rebase(what, before, Vec::new());
+    }
+
+    /// The branches that git moves along with a rebase, if the user has set it so: all of them, before it starts.
+    pub(crate) fn may_move_along(&self) -> Result<Vec<(String, String)>> {
+        let on = self.git_read_raw(["config", "--type=bool", "rebase.updateRefs"])?.stdout_string();
+        if on.trim() != "true" {
+            return Ok(Vec::new());
+        }
+        let all = self.git_read(["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads/"])?;
+        let all = all.stdout_string();
+        Ok(all.lines().filter_map(|l| l.split_once(' ')).map(|(oid, name)| (name.into(), oid.into())).collect())
+    }
+
+    /// Records a rebase, and those of `others`, with their commits before, that it moved along.
+    pub(crate) fn record_rebase(&self, what: &str, before: Option<(String, String)>, others: Vec<(String, String)>) {
         let Some((branch, old_oid)) = before else {
             return;
         };
@@ -122,7 +138,20 @@ impl Repo {
         let Ok(mut entries) = self.undo_log() else {
             return;
         };
-        entries.push(UndoEntry::now(what, &branch, &old_oid, &new_oid));
+        let inside = |oid: &str, tip: &str| {
+            self.git_read_raw(["merge-base", "--is-ancestor", oid, tip]).is_ok_and(|out| out.status.success())
+        };
+        let also = others.into_iter().filter(|(name, _)| *name != branch).filter_map(|(name, old)| {
+            let new = self.local_branch_oid(&name).filter(|new| *new != old)?;
+            // Somebody else may have moved one meanwhile.
+            (inside(&old, &old_oid) && inside(&new, &new_oid)).then_some(Moved {
+                branch: name,
+                old_oid: old,
+                new_oid: new,
+            })
+        });
+        let also = also.collect();
+        entries.push(UndoEntry { also, ..UndoEntry::now(what, &branch, &old_oid, &new_oid) });
         if entries.len() > MAX_UNDO_ENTRIES {
             let drain = entries.len() - MAX_UNDO_ENTRIES;
             entries.drain(0..drain);
@@ -261,7 +290,7 @@ impl Repo {
     }
 
     /// Refuses if moving the branch and the files from `now` to `to` would lose something.
-    fn check_move(&self, now: &str, to: &str) -> Result<()> {
+    pub(crate) fn check_move(&self, now: &str, to: &str) -> Result<()> {
         let refuse = |why: String| Err(GitError::InvalidInput(why));
         if self.operation()?.is_some() {
             return refuse("Finish or abort what is in progress first.".into());
@@ -277,7 +306,7 @@ impl Repo {
     fn keep_reset(&self, reason: &str, to: &str) -> Result<()> {
         self.take_snapshot(reason)?;
         let args = ["-c", "submodule.recurse=false", "reset", "-q", "--keep", to, "--"];
-        self.git_write(args).map(|_| ()).map_err(|err| match err {
+        self.keep_staged(|| self.git_write(args).map(|_| ())).map_err(|err| match err {
             GitError::Command { stderr, .. } if stderr.contains("not uptodate") || stderr.contains("overwritten") => {
                 GitError::InvalidInput(
                     "Files that you changed are different in that commit. Commit or stash them first.".into(),
@@ -285,6 +314,38 @@ impl Repo {
             }
             err => err,
         })
+    }
+
+    /// `git reset --keep` keeps the files that `run` doesn't touch, but not that they were staged. Stages them again.
+    pub(crate) fn keep_staged(&self, run: impl FnOnce() -> Result<()>) -> Result<()> {
+        // Without files that are only announced with `git add -N`: they would be staged as empty.
+        let args = ["diff-index", "--cached", "--ita-invisible-in-index", "--raw", "-z", "--no-renames"];
+        let args = args.into_iter().chain(["--no-abbrev", "HEAD", "--"]);
+        let staged = self.git_read(args)?.stdout;
+        run()?;
+        let (mut gone, mut there) = (Vec::new(), Vec::new());
+        let mut fields = staged.split(|b| *b == 0);
+        while let (Some(about), Some(path)) = (fields.next(), fields.next()) {
+            let about = String::from_utf8_lossy(about);
+            let about: Vec<&str> = about.trim_start_matches(':').split(' ').collect();
+            let &[_, mode, _, oid, kind] = &about[..] else { continue };
+            let list = match kind {
+                "U" => continue,
+                "D" => &mut gone,
+                _ => &mut there,
+            };
+            let mode = if kind == "D" { "0" } else { mode };
+            list.extend(format!("{mode} {oid}\t").into_bytes());
+            list.extend(path);
+            list.push(0);
+        }
+        // First out, then in: a file may have become a folder.
+        gone.extend(there);
+        if !gone.is_empty() {
+            self.git_write_env(["update-index", "-z", "--index-info"], &[], Some(&gone))?;
+            self.git_write_raw(["update-index", "-q", "--refresh"])?;
+        }
+        Ok(())
     }
 
     /// The subjects of the commits that a branch loses when it moves, the newest first.
@@ -416,6 +477,8 @@ impl Repo {
             repo.find_reference(&ref_name).map_err(|_| GitError::NotFound(format!("snapshot '{id}'")))?;
         let snap_oid = reference.peel_to_id().map_err(|e| GitError::Gix(e.to_string()))?.detach().to_string();
 
+        // The snapshot before it has no ignored files, so one of them would be gone.
+        self.none_in_the_way(self.ignored_from_index(&snap_oid)?)?;
         // What is there now would be lost otherwise.
         self.take_snapshot("before restoring a snapshot")?;
         let source_arg = format!("--source={snap_oid}");

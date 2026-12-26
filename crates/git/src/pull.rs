@@ -41,9 +41,11 @@ impl Repo {
             return Ok(());
         };
         let env = [("GIT_REFLOG_ACTION", "pull".into())];
+        let mut others = Vec::new();
         let forward = self.git_read_raw(["merge-base", "--is-ancestor", now, oid])?.status.success();
         if let Some(way) = rebase.filter(|_| !forward) {
             self.can_rebase(Some(oid))?;
+            others = self.may_move_along()?;
             let mut args = vec!["rebase"];
             if matches!(way, "merges" | "m") {
                 args.push("--rebase-merges");
@@ -76,7 +78,7 @@ impl Repo {
             args.push(oid);
             self.git_write_env(args, &env, None)?;
         }
-        self.record_branch_move("pull", before);
+        self.record_rebase("pull", before, others);
         if self.pull_setting("submodule.recurse")?.is_some_and(|on| !NO.contains(&&*on)) {
             let how = if rebase.is_some() { "--rebase" } else { "--checkout" };
             self.git_write(["submodule", "update", "--recursive", how])?;

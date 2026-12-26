@@ -218,3 +218,61 @@ fn unpushed_tracks_branches_and_detached_and_unborn_head() {
     w.git(&["checkout", "--orphan", "empty"]);
     assert_eq!(pending(3).oids, HashSet::from([one, two]));
 }
+
+#[test]
+fn collapsed_merge_hides_skewed_side_branch() {
+    let w = world();
+    let base_time = w.time.get();
+    w.git(&["checkout", "-qb", "side"]);
+    w.time.set(base_time + 100);
+    w.commit("side-old");
+    w.commit("side-tip");
+    w.git(&["checkout", "-q", "main"]);
+    w.time.set(base_time + 10);
+    w.commit("main-before");
+    let merge = w.merge("side");
+    w.commit("main-after");
+    assert_eq!(w.subjects(&collapse()), ["main-after", "merge side", "main-before", "base"]);
+    pages(&w, collapse());
+    let mut opened = collapse();
+    opened.collapse.as_mut().unwrap().insert(merge);
+    assert_eq!(w.list(&opened), w.list(&all()));
+    w.git(&["commit-graph", "write", "--reachable"]);
+    assert_eq!(w.subjects(&collapse()), ["main-after", "merge side", "main-before", "base"]);
+    pages(&w, collapse());
+}
+
+#[test]
+fn hidden_full_refs_do_not_collide_across_namespaces() {
+    let w = world();
+    w.git(&["checkout", "-qb", "v1"]);
+    w.commit("branch-v1");
+    w.git(&["checkout", "--detach", "-q", "main"]);
+    w.commit("tag-v1");
+    w.git(&["tag", "v1"]);
+    w.git(&["checkout", "-qb", "origin/topic", "main"]);
+    w.commit("local-origin-topic");
+    w.git(&["checkout", "--detach", "-q", "main"]);
+    w.commit("remote-origin-topic");
+    w.git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    w.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/topic"]);
+    w.git(&["checkout", "-q", "main"]);
+
+    let hide = |r: &str| LogOptions { hidden: vec![r.into()], ..all() };
+
+    let subjects = w.subjects(&hide("refs/heads/v1"));
+    assert!(!subjects.contains(&"branch-v1".into()));
+    assert!(subjects.contains(&"tag-v1".into()));
+
+    let subjects = w.subjects(&hide("refs/tags/v1"));
+    assert!(subjects.contains(&"branch-v1".into()));
+    assert!(!subjects.contains(&"tag-v1".into()));
+
+    let subjects = w.subjects(&hide("refs/heads/origin/topic"));
+    assert!(!subjects.contains(&"local-origin-topic".into()));
+    assert!(subjects.contains(&"remote-origin-topic".into()));
+
+    let subjects = w.subjects(&hide("refs/remotes/origin/topic"));
+    assert!(subjects.contains(&"local-origin-topic".into()));
+    assert!(!subjects.contains(&"remote-origin-topic".into()));
+}
