@@ -233,7 +233,15 @@ impl ThreadPage {
         if !can_write || self.methods().is_empty() {
             return;
         }
-        let queue = |queued| What::Act(Edit::Queue { pull: pull.clone(), queued, sha: sha.clone() });
+        let queue = |queued| {
+            What::Act(Edit::Queue {
+                branch: self.model.pull.as_ref().map(|p| p.base.name.clone()).unwrap_or_default(),
+                jump: false,
+                pull: pull.clone(),
+                queued,
+                sha: sha.clone(),
+            })
+        };
         if extra.is_in_merge_queue {
             return add("leave-queue", "Remove from queue", Octicon::GitMergeQueue, queue(false));
         }
@@ -387,6 +395,12 @@ impl ThreadPage {
         Some(Question { title, about, danger })
     }
 
+    pub(super) fn queue_route(&self) -> Option<crate::Route> {
+        let extra = self.model.extra.pull_request.as_ref()?;
+        let branch = self.model.pull.as_ref()?.base.name.clone();
+        ((extra.is_merge_queue_enabled || extra.is_in_merge_queue) && !branch.is_empty())
+            .then(|| crate::Route::MergeQueue { repo: self.subject.repo.clone(), branch })
+    }
     pub(super) fn page_actions(&self, cx: &mut Context<Self>) -> Vec<PageAction> {
         let keys = |id| match id {
             "write-comment" => Some("r"),
@@ -398,12 +412,19 @@ impl ThreadPage {
             _ => None,
         };
         let all = self.offers(cx).into_iter();
-        all.map(|offer| {
-            let (id, name, icon) = (offer.id, offer.name, offer.icon);
-            let name = if self.question(&offer).is_some() { format!("{name}…") } else { name.into() };
-            action(id, name, icon, cx, move |this, window, cx| this.take_listed(&offer, window, cx)).keys(keys(id))
-        })
-        .collect()
+        let mut actions: Vec<_> = all
+            .map(|offer| {
+                let (id, name, icon) = (offer.id, offer.name, offer.icon);
+                let name = if self.question(&offer).is_some() { format!("{name}…") } else { name.into() };
+                action(id, name, icon, cx, move |this, window, cx| this.take_listed(&offer, window, cx)).keys(keys(id))
+            })
+            .collect();
+        if let Some(route) = self.queue_route() {
+            actions.push(action("merge-queue", "Open merge queue", Octicon::GitMergeQueue, cx, move |this, _, cx| {
+                hub(cx).clone().update(cx, |hub, cx| hub.open(this.subject.account, route.clone(), false, cx))
+            }));
+        }
+        actions
     }
 }
 

@@ -17,6 +17,7 @@ pub enum Pace {
     Eager,
     /// Something is at work there, such as a run.
     Busy,
+    Queue,
     /// Something people talk about or work on.
     Open,
     /// A list, or something that is over.
@@ -39,6 +40,7 @@ pub fn pause(pace: Pace, seen: bool, battery: bool) -> Option<Duration> {
         // Lasts less than a minute.
         Pace::Eager => return seen.then_some(Duration::from_secs(3)),
         Pace::Busy => 10,
+        Pace::Queue => 15,
         Pace::Open => 30,
         Pace::Quiet => 60,
         Pace::Told => 300,
@@ -142,7 +144,7 @@ mod tests {
 
     #[test]
     fn what_nobody_sees_is_never_refreshed() {
-        for pace in [Pace::Eager, Pace::Busy, Pace::Open, Pace::Quiet, Pace::Told] {
+        for pace in [Pace::Queue, Pace::Eager, Pace::Busy, Pace::Open, Pace::Quiet, Pace::Told] {
             assert_eq!((pause(pace, false, false), pause(pace, false, true)), (None, None));
         }
     }

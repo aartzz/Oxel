@@ -158,7 +158,7 @@ fn the_merge_queue_takes_and_gives_back() {
     };
     assert!(saved().is_merge_queue_enabled && !saved().is_in_merge_queue);
     for queued in [true, false] {
-        let edit = Edit::Queue { pull: saved().id, queued, sha: "abc".into() };
+        let edit = Edit::Queue { branch: "main".into(), jump: false, pull: saved().id, queued, sha: "abc".into() };
         world.engine.act(1, Action::edit("acme/website", 7, edit)).unwrap();
         until("sent", || world.store.outbox(None).unwrap().is_empty());
         assert_eq!(saved().is_in_merge_queue, queued);

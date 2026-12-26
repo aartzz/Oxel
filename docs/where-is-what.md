@@ -96,6 +96,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Pulls`, `Issues` | `RepoList` if the search names one repository | `repo_list/mod.rs` |
 | | `SearchView` otherwise | `search.rs` |
 | `Pull`, `Issue` | `ThreadPage` | `thread/mod.rs` |
+| `MergeQueue` | `MergeQueuePage` | `merge_queue.rs`, with `merge_queue.rs` in `github` and `sync` |
 | `IssueDocument` | `IssueDocumentPage` | `issue_document.rs` |
 | `Milestones`, `Milestone` | `MilestonesPage` | `milestones.rs`, `milestones/`, `repo_list/` |
 | `Labels` | `LabelsPage` | `labels.rs`, `labels/` |

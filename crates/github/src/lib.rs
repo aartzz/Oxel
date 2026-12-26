@@ -25,6 +25,7 @@ pub mod issue_fields;
 pub mod issue_suggestions;
 pub mod labels;
 pub mod lists;
+pub mod merge_queue;
 pub mod models;
 pub mod packages;
 pub mod patches;

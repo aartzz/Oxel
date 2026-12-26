@@ -246,6 +246,10 @@ pub enum Route {
         sha: String,
     },
     Branches(String),
+    MergeQueue {
+        repo: String,
+        branch: String,
+    },
     Tags(String),
     Releases(String),
     Release {
@@ -1113,6 +1117,7 @@ impl Route {
                 (_, _) => format!("{at}/{repo}/commits/{}", rev_and_path(rev, path)),
             },
             Self::Commit { repo, sha } => format!("{at}/{repo}/commit/{sha}"),
+            Self::MergeQueue { repo, branch } => format!("{at}/{repo}/queue/{}", encode_name(branch)),
             Self::Branches(repo) => format!("{at}/{repo}/branches"),
             Self::Tags(repo) => format!("{at}/{repo}/tags"),
             Self::Releases(repo) => format!("{at}/{repo}/releases"),
@@ -1226,7 +1231,9 @@ impl Route {
         let (repo, section) = match self {
             Self::Comment { on, .. } => return on.section(),
             Self::Seek { repo, sought } => return sought.list(repo, None).section(),
-            Self::Pull { repo, .. } | Self::NewPull { repo, .. } => (repo.clone(), Section::Pulls),
+            Self::MergeQueue { repo, .. } | Self::Pull { repo, .. } | Self::NewPull { repo, .. } => {
+                (repo.clone(), Section::Pulls)
+            }
             Self::IssueDocument { repo, .. } => (repo.clone(), Section::Issues),
             Self::Milestones { repo, .. } | Self::Milestone { repo, .. } => (repo.clone(), Section::Issues),
             Self::Labels { repo } => (repo.clone(), Section::Issues),
@@ -1771,6 +1778,9 @@ impl Route {
             [owner, repo, "forks"] | [owner, repo, "network", "members"] => {
                 Some(Self::Forks(format!("{owner}/{repo}")))
             }
+            [owner, repo, "queue", ref branch @ ..] if !branch.is_empty() => {
+                Some(Self::MergeQueue { repo: format!("{owner}/{repo}"), branch: decode_path(branch) })
+            }
             [owner, repo, "branches"] => Some(Self::Branches(format!("{owner}/{repo}"))),
             [owner, repo, "tags"] => Some(Self::Tags(format!("{owner}/{repo}"))),
             [owner, repo, "releases", "new"] => Some(Self::EditRelease { repo: format!("{owner}/{repo}"), tag: None }),
@@ -1857,6 +1867,7 @@ impl Route {
             Self::UploadFiles { .. } => Octicon::Upload,
             Self::DeleteFile { .. } => Octicon::Trash,
             Self::Commits { .. } | Self::CommitsBy { .. } | Self::Commit { .. } => Octicon::GitCommit,
+            Self::MergeQueue { .. } => Octicon::GitMergeQueue,
             Self::Branches(_) => Octicon::GitBranch,
             Self::Tags(_) | Self::Releases(_) | Self::Release { .. } | Self::EditRelease { .. } => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
@@ -1983,6 +1994,7 @@ impl Route {
                 let s = &sha[..sha.len().min(7)];
                 format!("{s} · {}", short_repo(repo))
             }
+            Self::MergeQueue { repo, branch } => format!("Merge queue · {} · {branch}", short_repo(repo)),
             Self::Branches(repo) => format!("Branches · {}", short_repo(repo)),
             Self::Tags(repo) => format!("Tags · {}", short_repo(repo)),
             Self::Releases(repo) => format!("Releases · {}", short_repo(repo)),
@@ -2255,6 +2267,7 @@ mod tests {
             Route::Commits { repo: repo(), rev: "main".into(), path: "src/lib.rs".into() },
             Route::Commit { repo: repo(), sha: "abc1234def5678".into() },
             Route::Branches(repo()),
+            Route::MergeQueue { repo: repo(), branch: "release/a+b".into() },
             Route::Tags(repo()),
             Route::Releases(repo()),
             Route::Release { repo: repo(), tag: "v1.0.0".into() },

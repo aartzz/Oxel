@@ -306,3 +306,24 @@ fn archive_uncertain_answer_is_not_repeated() {
     let _ = std::net::TcpStream::connect(addr);
     let _ = server.join();
 }
+
+#[test]
+fn leaving_the_queue_and_jumping_send_only_what_github_asks_for() {
+    let (github, _dir, _store, engine) = setup();
+    github.on_graphql("queuePullRequest", json!({ "data": {} }));
+    let edit =
+        |queued, jump| Edit::Queue { pull: "PR_7".into(), queued, sha: "abc".into(), branch: "release/1".into(), jump };
+    let sent = |name: &str| {
+        let all = github.requests().into_iter().filter(|r| r.path == "/graphql" && r.body.contains(name));
+        all.map(|r| serde_json::from_str::<Value>(&r.body).unwrap()["variables"]["input"].clone()).collect::<Vec<_>>()
+    };
+    engine.act(1, Action::edit("o/r", 7, edit(true, true))).unwrap();
+    until("the jump", || !sent("enqueuePullRequest").is_empty());
+    engine.act(1, Action::edit("o/r", 7, edit(false, false))).unwrap();
+    until("leaving", || !sent("dequeuePullRequest").is_empty());
+    assert_eq!(
+        sent("enqueuePullRequest"),
+        [json!({ "pullRequestId": "PR_7", "expectedHeadOid": "abc", "jump": true })]
+    );
+    assert_eq!(sent("dequeuePullRequest"), [json!({ "id": "PR_7" })]);
+}

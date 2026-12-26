@@ -44,6 +44,7 @@ pub mod labels;
 pub mod lists;
 mod live;
 pub mod me;
+pub mod merge_queue;
 pub mod notices;
 pub mod package_fate;
 pub mod package_tidy;

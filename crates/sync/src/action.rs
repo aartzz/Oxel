@@ -359,6 +359,10 @@ pub enum Edit {
         pull: String,
         queued: bool,
         sha: String,
+        #[serde(default)]
+        branch: String,
+        #[serde(default)]
+        jump: bool,
     },
     React {
         on: Remark,
@@ -556,6 +560,10 @@ impl Edit {
         let pull = wants::pull(repo, number);
         let extra = wants::pull_extra(repo, number);
         match self {
+            Self::Queue { branch, pull, queued, jump, .. } => pages
+                .patch(&crate::merge_queue::queue(repo, branch), |doc| {
+                    crate::merge_queue::patch(doc, pull, *queued, *jump)
+                })?,
             Self::Labels { names } => {
                 let known: Vec<Label> = store.list(account, &editing::labels(repo).key())?.unwrap_or_default();
                 let labels: Vec<Label> = names
@@ -917,7 +925,12 @@ impl Edit {
                 "DisablePullRequestAutoMergeInput",
                 json!({ "pullRequestId": pull }),
             ),
-            Self::Queue { pull, queued: true, sha } => graph(
+            Self::Queue { pull, queued: true, sha, jump: true, .. } => graph(
+                "enqueuePullRequest",
+                "EnqueuePullRequestInput",
+                json!({"pullRequestId":pull,"expectedHeadOid":sha,"jump":true}),
+            ),
+            Self::Queue { pull, queued: true, sha, .. } => graph(
                 "enqueuePullRequest",
                 "EnqueuePullRequestInput",
                 json!({ "pullRequestId": pull, "expectedHeadOid": sha }),
@@ -1089,13 +1102,20 @@ impl Edit {
             Self::Review { .. } | Self::FileComment { .. } | Self::Pending(_) => vec![lines, extra, pull, timeline],
             Self::Resolve { .. } | Self::Viewed { .. } => vec![extra],
             Self::Link(change) => change.touches(repo, number),
+            Self::Queue { branch, .. } => vec![
+                extra,
+                pull,
+                issue,
+                wants::issue_extra(repo, number),
+                timeline,
+                crate::merge_queue::queue(repo, branch),
+            ],
             Self::Fate(_) => vec![issue, wants::issue_extra(repo, number)],
             Self::State { .. }
             | Self::Title { .. }
             | Self::Merge { .. }
             | Self::MergeAsync { .. }
             | Self::Draft { .. }
-            | Self::Queue { .. }
             | Self::AutoMerge { .. }
             | Self::Archive { .. } => vec![extra, pull, issue, wants::issue_extra(repo, number), timeline],
             Self::Labels { .. }
@@ -1514,7 +1534,8 @@ impl Action {
         !matches!(
             self,
             Self::Edit {
-                edit: Edit::Comment { .. }
+                edit: Edit::Queue { .. }
+                    | Edit::Comment { .. }
                     | Edit::Reply { .. }
                     | Edit::Review { .. }
                     | Edit::FileComment { .. }

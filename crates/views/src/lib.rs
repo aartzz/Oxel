@@ -43,6 +43,8 @@ mod nav;
 mod seek;
 pub use seek::{SeekPage, Sought};
 pub mod local_search;
+pub mod merge_queue;
+pub use merge_queue::MergeQueuePage;
 pub mod pace;
 mod packages;
 mod page;

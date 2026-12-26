@@ -412,9 +412,18 @@ impl ThreadPage {
         });
         let update_btn = self.update_branch_control(&offers, cx);
         let state_part = if extra.is_in_merge_queue {
-            section(Octicon::GitMergeQueue, p.fg_attention, "In the merge queue".into(), queue_text)
-                .children(update_btn)
+            let block = section(Octicon::GitMergeQueue, p.fg_attention, "In the merge queue".into(), queue_text);
+            let link = if let Some(route) = self.queue_route() {
+                crate::bits::leads_to(
+                    block.id("merge-queue").aria_label("In the merge queue"),
+                    self.subject.account,
+                    route,
+                )
                 .into_any_element()
+            } else {
+                block.into_any_element()
+            };
+            vstack(0.).child(link).children(update_btn).into_any_element()
         } else if ready {
             section(
                 Octicon::CheckCircleFill,

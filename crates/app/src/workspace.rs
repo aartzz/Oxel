@@ -812,6 +812,10 @@ impl Workspace {
             Route::Commit { repo, sha } => {
                 wrap(cx.new(|cx| CommitPage::new(place.account, repo.clone(), sha.clone(), window, cx)), cx)
             }
+            Route::MergeQueue { repo, branch } => wrap(
+                cx.new(|cx| views::MergeQueuePage::new(place.account, repo.clone(), branch.clone(), window, cx)),
+                cx,
+            ),
             Route::Branches(repo) => wrap(cx.new(|cx| BranchesPage::new(place.account, repo.clone(), window, cx)), cx),
             Route::Tags(repo) => wrap(cx.new(|cx| TagsPage::new(place.account, repo.clone(), window, cx)), cx),
             Route::Releases(repo) => wrap(cx.new(|cx| ReleasesPage::new(place.account, repo.clone(), None, cx)), cx),

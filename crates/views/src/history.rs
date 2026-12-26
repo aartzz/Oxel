@@ -147,6 +147,7 @@ pub fn should_record(route: &Route) -> bool {
         | Route::Commits { .. }
         | Route::CommitsBy { .. }
         | Route::Commit { .. }
+        | Route::MergeQueue { .. }
         | Route::Branches(_)
         | Route::Tags(_)
         | Route::Releases(_)

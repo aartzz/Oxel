@@ -28,6 +28,7 @@ mod labels;
 mod lists;
 pub mod long;
 mod many;
+mod merge_queue;
 mod packages;
 mod profile;
 mod projects;
@@ -65,6 +66,7 @@ use std::thread;
 use std::time::Duration;
 
 pub struct DemoState {
+    queue: Vec<(u64, bool)>,
     /// Reviews that aren't submitted yet, by their pull request.
     pub(crate) pending: HashMap<(String, u64), Value>,
     pub(crate) next_id: u64,
@@ -256,6 +258,7 @@ fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     gh.add_user_with_token(2, "sam-work", "fake-gh-sam-work");
     let mut state = data::build_state();
     repos::add_repos(&mut state);
+    merge_queue::seed(&mut state);
     watching::seed(&mut state);
     labels::seed(&mut state);
     settings::fill_all(&mut state);
@@ -826,6 +829,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if query.contains("query MergeQueue(") {
+        return Some((200, merge_queue::answer(st, &vars)));
+    }
     if let Some(answer) = comment_tools::graphql(st, query, &vars) {
         return Some(answer);
     }
@@ -900,10 +906,12 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     }
     if query.contains("queuePullRequest") || query.contains("PullRequestAutoMerge") {
         let id = var_str(&vars, "pullRequestId").or_else(|| var_str(&vars, "id")).unwrap_or_default();
+        if query.contains("queuePullRequest") {
+            merge_queue::change(st, &id, query.contains("enqueue"), vars["input"]["jump"] == true);
+            return Some((200, json!({"data":{}})));
+        }
         let ex = st.issues.values_mut().filter_map(|d| d.extra.as_mut()).find(|ex| ex.node_id == id)?;
         match () {
-            _ if query.contains("enqueue") => ex.queued = true,
-            _ if query.contains("dequeue") => ex.queued = false,
             _ if query.contains("enable") => {
                 ex.auto_merge = Some(var_str(&vars, "mergeMethod").unwrap_or_else(|| "MERGE".into()));
             }
@@ -1154,7 +1162,7 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                     "reviewDecision": ex.review_decision,
                     "isMergeQueueEnabled": queue,
                     "isInMergeQueue": ex.queued,
-                    "mergeQueueEntry": ex.queued.then(|| json!({"position": 2, "estimatedTimeToMerge": 840})),
+                    "mergeQueueEntry": st.queue.iter().position(|(n,_)|*n==num && queue).map(|i| json!({"position": i+1, "estimatedTimeToMerge": (i+1)*360})),
                     "viewerCanMergeAsAdmin": state == "BLOCKED",
                     "isDraft": pr["draft"],
                     "isArchived": ex.archived,
@@ -2411,7 +2419,7 @@ mod tests {
 
         let (s3, search) = get_json(&a, &format!("{base}/search/issues?q=is%3Apr+is%3Aopen"), "demo-1");
         assert_eq!(s3, 200);
-        assert_eq!(search["total_count"], 9);
+        assert_eq!(search["total_count"], 12);
 
         let post = a
             .post(format!("{base}/repos/acme/rocket/issues/42/comments"))
