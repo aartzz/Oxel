@@ -55,6 +55,7 @@ pub struct Palette {
     creating: Option<CreateKind>,
     /// The page below the palette, whose symbols can be found.
     here: Option<Place>,
+    local: Option<Task<()>>,
     symbols: Symbols,
     /// One list per group, in the order they are drawn.
     groups: Vec<(SharedString, Vec<Row>)>,
@@ -186,6 +187,7 @@ impl Palette {
             entries: Entries::read(account, cx),
             creating: None,
             here: None,
+            local: None,
             symbols: Symbols::default(),
             groups: vec![],
             level: None,

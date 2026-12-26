@@ -32,6 +32,7 @@ fn address(text: &str) -> Option<Route> {
 
 impl Palette {
     pub(super) fn search(&mut self, raw: &str, cx: &mut Context<Self>) {
+        self.local = None;
         let (sign, text) = split(raw);
         self.symbols.only = self.creating.is_none() && (sign == '$' || self.symbols.asked);
         if self.symbols.only {
@@ -44,6 +45,35 @@ impl Palette {
             self.choose(kind, raw.trim(), cx);
         } else if sign == ' ' && (self.level.is_none() || address(text).is_some()) {
             self.all(text, cx);
+            if text.chars().count() >= 2 && address(text).is_none() {
+                let query = text.to_owned();
+                self.local = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                    let Ok(task) = this.update(cx, |this, cx| views::local_search::lookup(this.account, query, cx))
+                    else {
+                        return;
+                    };
+                    let found = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        let rows: Vec<_> = found
+                            .into_iter()
+                            .map(|hit| {
+                                Entry::go(hit.excerpt, hit.route, cx.palette())
+                                    .detail(hit.detail)
+                                    .marked(hit.marks, vec![])
+                            })
+                            .filter(|row| !this.groups.iter().flat_map(|g| &g.1).any(|r| r.2 == row.2))
+                            .take(8)
+                            .collect();
+                        if !rows.is_empty() {
+                            let at =
+                                this.groups.iter().position(|g| g.0 == "Search GitHub").unwrap_or(this.groups.len());
+                            this.groups.insert(at, ("On this Mac".into(), rows));
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
         } else {
             self.signed(sign, text, cx);
         }

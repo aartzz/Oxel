@@ -60,11 +60,13 @@ impl Entry {
     }
 
     pub fn row(&self, q: &Query) -> Row {
+        self.marked(q.marks(&self.name, &find::fold(&self.name)), q.marks(&self.detail, &find::fold(&self.detail)))
+    }
+
+    pub fn marked(&self, marks: Vec<std::ops::Range<usize>>, extra: Vec<std::ops::Range<usize>>) -> Row {
         let text: SharedString = self.name.clone().into();
         let detail: SharedString = self.detail.clone().into();
         let (icon, tint) = (self.icon, self.tint);
-        let marks = q.marks(&self.name, &find::fold(&self.name));
-        let extra = q.marks(&detail, &find::fold(&detail));
         let item = CommandItem::new().label(text.clone()).child(move |_, cx| {
             let p = cx.palette();
             let style = HighlightStyle {

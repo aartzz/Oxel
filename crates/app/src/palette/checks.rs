@@ -162,4 +162,20 @@ fn palette_in_a_window(cx: &mut TestAppContext) {
     cx.update(|_, cx| assert_eq!(palette.read(cx).groups[1].1.len(), 2));
     cx.simulate_keystrokes("backspace");
     cx.update(|_, cx| assert!(palette.read(cx).level.is_none()));
+    store.save_page(1, "/repos/o/r/issues/77", r#"{"body":"A café nearby"}"#, None, None).unwrap();
+    cx.update(|_, cx| {
+        palette.update(cx, |this, cx| {
+            this.search("nearby", cx);
+            this.search("cafe repo:o/r", cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let groups = &palette.read(cx).groups;
+        let local: Vec<_> = groups.iter().filter(|g| g.0 == "On this Mac").collect();
+        assert_eq!(local.len(), 1);
+        assert!(matches!(&*local[0].1[0].1,Pick::Go(Route::Issue{repo,number:77}) if repo=="o/r"));
+    });
 }
