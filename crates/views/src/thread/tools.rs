@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{base::TextSelection, prelude::*, *};
 use similar::{ChangeTag, TextDiff};
 use store::{Change, OutboxEntry};
 use sync::{
@@ -26,6 +26,12 @@ use crate::{
 const PINNED: u64 = u64::MAX;
 
 /// Someone's text as a quote, with room for the answer.
+fn reply_quote(source: &str, selected: &str) -> String {
+    // The selection belongs to the window, so it might be in another post.
+    let selected = selected.trim();
+    quoted(if !selected.is_empty() && source.contains(selected) { selected } else { source })
+}
+
 pub(super) fn quoted(text: &str) -> String {
     let text = text.trim();
     if text.is_empty() {
@@ -208,7 +214,8 @@ impl ThreadPage {
                 PopupMenuItem::new(label)
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
             };
-            let quote = quoted(&post.source);
+            let selected = TextSelection::selected_text(window, cx);
+            let quote = reply_quote(&post.source, &selected);
             let (text, repo) = (origin(&post), repo.clone());
             let mut menu = menu
                 .item(copy("Copy link", post.url.clone()))
@@ -565,6 +572,8 @@ mod tests {
 
     #[test]
     fn quotes_and_links() {
+        assert_eq!(reply_quote("Hello world", "world"), "> world\n\n");
+        assert_eq!(reply_quote("Hello world", "elsewhere"), "> Hello world\n\n");
         assert_eq!(quoted(" one\n\ntwo "), "> one\n>\n> two\n\n");
         assert_eq!(quoted("  "), "");
         assert_eq!(
