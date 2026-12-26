@@ -263,11 +263,19 @@ fn safe_name(name: &str) -> String {
 }
 
 /// `app.tar.gz`, `app (2).tar.gz`, and so on: nothing in the folder is replaced.
-fn free_place(folder: &Path, name: &str) -> PathBuf {
+fn finish_download(mut part: tempfile::TempPath, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
     let end = if name.ends_with(".tar.gz") { name.len() - 7 } else { name.rfind('.').unwrap_or(name.len()) };
     let (stem, ending) = name.split_at(end);
-    let mut names = std::iter::once(name.to_string()).chain((2..).map(|n| format!("{stem} ({n}){ending}")));
-    names.find_map(|name| Some(folder.join(name)).filter(|p| p.symlink_metadata().is_err())).unwrap_or_default()
+    let names = std::iter::once(name.to_string()).chain((2..).map(|n| format!("{stem} ({n}){ending}")));
+    for name in names {
+        let at = folder.join(name);
+        match part.persist_noclobber(&at) {
+            Ok(()) => return Ok(at),
+            Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => part = err.path,
+            Err(err) => return Err(err.error),
+        }
+    }
+    unreachable!()
 }
 
 /// Marks a file as one from the internet, as a browser does. Then macOS checks a program in it
@@ -350,26 +358,19 @@ fn download(
         return Err(why);
     }
     let name = safe_name(&transfer.name);
-    let part = free_place(folder, &format!("{name}.part"));
-    let load = || {
-        let file = File::create_new(&part).map_err(ApiError::Disk)?;
-        let mut to = Hashed { file: BufWriter::new(file), hash: Sha256::new() };
-        client.download_file(path, &mut to, progress)?;
-        to.flush().map_err(ApiError::Disk)?;
-        let sum = digest.as_deref().and_then(|d| d.strip_prefix("sha256:"));
-        if sum.is_some_and(|sum| !sum.eq_ignore_ascii_case(&hex(&to.hash.finalize()))) {
-            return Err(ApiError::Status { status: 0, message: "the file has another checksum than on GitHub".into() });
-        }
-        quarantine(&part).map_err(ApiError::Disk)?;
-        let at = free_place(folder, &name);
-        std::fs::rename(&part, &at).map_err(ApiError::Disk)?;
-        Ok(Stage::Done { at: Some(at), checked: sum.is_some() })
-    };
-    let result = load();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
+    let (file, part) =
+        tempfile::Builder::new().suffix(".part").tempfile_in(folder).map_err(ApiError::Disk)?.into_parts();
+    let mut to = Hashed { file: BufWriter::new(file), hash: Sha256::new() };
+    client.download_file(path, &mut to, progress)?;
+    to.flush().map_err(ApiError::Disk)?;
+    let sum = digest.as_deref().and_then(|d| d.strip_prefix("sha256:"));
+    if sum.is_some_and(|sum| !sum.eq_ignore_ascii_case(&hex(&to.hash.finalize()))) {
+        return Err(ApiError::Status { status: 0, message: "the file has another checksum than on GitHub".into() });
     }
-    result
+    drop(to.file);
+    quarantine(&part).map_err(ApiError::Disk)?;
+    let at = finish_download(part, folder, &name).map_err(ApiError::Disk)?;
+    Ok(Stage::Done { at: Some(at), checked: sum.is_some() })
 }
 
 /// The kind of a file, by its name. GitHub shows it to nobody, but browsers go by it.
@@ -762,13 +763,29 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_replaced() {
+    fn simultaneous_downloads_preserve_every_file() {
         let dir = tempfile::tempdir().unwrap();
-        for next in ["a.tar.gz", "a (2).tar.gz", "a (3).tar.gz"] {
-            let place = free_place(dir.path(), "a.tar.gz");
-            assert_eq!(place, dir.path().join(next));
-            File::create(place).unwrap();
-        }
+        let folder = dir.path();
+        std::fs::write(folder.join("a.tar.gz"), "original").unwrap();
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for id in 0..4 {
+                let ready = &ready;
+                let mut file = tempfile::NamedTempFile::new_in(folder).unwrap();
+                file.write_all(&[id]).unwrap();
+                scope.spawn(move || {
+                    ready.wait();
+                    let path = finish_download(file.into_temp_path(), folder, "a.tar.gz").unwrap();
+                    assert_eq!(std::fs::read(path).unwrap(), [id]);
+                });
+            }
+        });
+        assert_eq!(std::fs::read_to_string(folder.join("a.tar.gz")).unwrap(), "original");
+        let mut values: Vec<_> =
+            (2..=5).map(|n| std::fs::read(folder.join(format!("a ({n}).tar.gz"))).unwrap()[0]).collect();
+        values.sort();
+        assert_eq!(values, [0, 1, 2, 3]);
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 5);
     }
 
     #[test]
