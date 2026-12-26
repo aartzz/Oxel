@@ -64,8 +64,9 @@ pub fn parse_github_url(url: &str) -> Option<String> {
     Some(format!("{owner}/{repo}"))
 }
 
+/// Before the first commit HEAD names a branch that isn't there yet.
 fn on(branch: &str) -> impl Fn(&Head) -> bool {
-    move |head| head.branch.as_deref() == Some(branch)
+    move |head| head.branch.as_deref() == Some(branch) && head.oid.is_some()
 }
 
 impl Repo {

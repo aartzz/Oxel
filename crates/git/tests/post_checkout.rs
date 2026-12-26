@@ -99,3 +99,27 @@ fn discarded_files_can_come_back() {
     repo.undo_discard(&gone).unwrap();
     assert_eq!(fs::read_to_string(work.join("n")).unwrap(), "mine\n");
 }
+
+#[test]
+fn a_bisect_from_the_commit_in_the_middle_begins() {
+    let (_dir, work, repo) = world();
+    git(&work, &["-c", "core.hooksPath=/dev/null", "switch", "-q", "--detach", "main~2"]);
+    let middle = git(&work, &["rev-parse", "HEAD"]);
+    repo.bisect_start("main", "main~4").unwrap();
+    assert_eq!(repo.bisect(None).unwrap().unwrap().at.0, middle);
+    repo.bisect_end().unwrap();
+    assert_eq!(git(&work, &["rev-parse", "HEAD"]), middle);
+}
+
+#[test]
+fn a_switch_that_failed_before_the_first_commit_is_an_error() {
+    let (dir, work, _) = world();
+    let new = dir.path().join("new");
+    fs::create_dir(&new).unwrap();
+    git(&new, &["init", "-qb", "main"]);
+    git(&new, &["fetch", "-q", work.to_str().unwrap(), "main:refs/remotes/origin/main"]);
+    fs::write(new.join("n"), "mine\n").unwrap();
+    git(&new, &["add", "n"]);
+    assert!(Repo::open(&new).unwrap().switch_to_remote("origin", "main").is_err());
+    assert_eq!(fs::read_to_string(new.join("n")).unwrap(), "mine\n");
+}

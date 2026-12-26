@@ -215,17 +215,19 @@ impl Repo {
         let args = ["bisect", "start", bad, good, "--"];
         let before = self.head()?;
         let Err(err) = self.git_write(args) else { return Ok(()) };
-        let now = self.head()?;
-        if (&now.branch, &now.oid) == (&before.branch, &before.oid) || self.operation()?.is_some() {
+        if self.operation()?.is_some() {
             return Err(err);
         }
-        let back = match (&before.branch, &before.oid) {
-            (Some(branch), _) => vec!["switch", "-q", branch],
-            (None, Some(oid)) => vec!["switch", "-q", "--detach", oid],
-            (None, None) => return Err(err),
-        };
-        self.git_write([&NO_HOOKS[..], &back].concat())?;
-        // The hook had its turn for this commit.
+        let now = self.head()?;
+        if (&now.branch, &now.oid) != (&before.branch, &before.oid) {
+            let back = match (&before.branch, &before.oid) {
+                (Some(branch), _) => vec!["switch", "-q", branch],
+                (None, Some(oid)) => vec!["switch", "-q", "--detach", oid],
+                (None, None) => return Err(err),
+            };
+            self.git_write([&NO_HOOKS[..], &back].concat())?;
+        }
+        // The hook had its turn for this commit. If it was something else, git fails again.
         self.git_write([&NO_HOOKS[..], &args].concat()).map(drop)
     }
 

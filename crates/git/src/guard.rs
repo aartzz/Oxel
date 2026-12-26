@@ -137,10 +137,20 @@ impl Repo {
     /// The same for bringing back the files of `to`. Only ignored ones, since the others are in every snapshot.
     pub(crate) fn ignored_on_disk(&self, to: &str) -> Result<Vec<String>> {
         let tree = self.git_read(["ls-tree", "-r", "-z", "--full-tree", to])?.stdout_string();
-        let files =
-            tree.split('\0').filter(|entry| !entry.starts_with("160000")).filter_map(|entry| entry.split_once('\t'));
+        // Git leaves the folder of a submodule alone, but not a file where one above it has to be.
+        let file_above = |path: &str| {
+            let mut above = path.match_indices('/').map(|(i, _)| &path[..i]);
+            above.find(|a| fs::symlink_metadata(self.path().join(a)).is_ok_and(|m| !m.is_dir())).map(str::to_owned)
+        };
+        let paths = tree.split('\0').filter_map(|entry| entry.split_once('\t'));
+        let files: Vec<String> = paths
+            .filter_map(|(about, path)| match about.starts_with("160000") {
+                true => file_above(path),
+                false => Some(path.to_owned()),
+            })
+            .collect();
         let saved = self.git_read(["ls-files", "-z", "--others", "--exclude-standard"])?.stdout_string();
-        self.unknown_among(files.map(|(_, path)| path), &saved, true)
+        self.unknown_among(files.iter().map(String::as_str), &saved, true)
     }
 
     /// The same for bringing the changes of a stash back.

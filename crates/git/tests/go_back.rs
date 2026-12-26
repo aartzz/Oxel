@@ -243,3 +243,21 @@ fn an_ignored_file_in_a_folder_where_the_snapshot_has_a_file() {
     assert!(said.contains("both/secret would be overwritten"), "{said}");
     assert_eq!(w.read("both/secret"), "mine\n");
 }
+
+#[test]
+fn an_ignored_file_where_the_folder_of_a_submodule_was() {
+    let w = World::new();
+    git(&w.work, &["update-index", "--add", "--cacheinfo", &format!("160000,{},dir/sub", w.first)]);
+    git(&w.work, &["commit", "-qm", "sub"]);
+    let tip = w.at("main");
+    let next = git(&w.work, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "next"]);
+    fs::create_dir_all(w.work.join("dir/sub")).unwrap();
+    w.repo.go_back("main", &tip, &next).unwrap();
+    let id = w.repo.snapshots().unwrap()[0].id.clone();
+    w.write(".git/info/exclude", "dir\n");
+    fs::remove_dir_all(w.work.join("dir")).unwrap();
+    w.write("dir", "mine\n");
+    let said = w.repo.restore_snapshot(&id).unwrap_err().to_string();
+    assert!(said.contains("dir would be overwritten"), "{said}");
+    assert_eq!(w.read("dir"), "mine\n");
+}
