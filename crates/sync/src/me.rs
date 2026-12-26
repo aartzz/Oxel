@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use store::Store;
 
-use crate::{Want, cards, patch::Pages, profile, star_lists::StarListChange};
+use crate::{Want, account::AccountChange, cards, patch::Pages, profile, star_lists::StarListChange};
 
 /// OAuth scope GitHub requires for changing status and other account fields.
 pub const SCOPE: &str = "user";
@@ -253,6 +253,7 @@ pub enum MeChange {
     Status(StatusInput),
     Profile(ProfileEdit),
     StarList(StarListChange),
+    Account(AccountChange),
 }
 
 /// Payload for setting or clearing the viewer's status.
@@ -492,6 +493,7 @@ impl MeChange {
                 Ok(())
             }
             Self::StarList(change) => change.apply(pages),
+            Self::Account(change) => change.apply(pages),
         }
     }
 
@@ -510,12 +512,14 @@ impl MeChange {
                 Ok(())
             }
             Self::StarList(change) => change.send(client),
+            Self::Account(change) => change.send(client),
         }
     }
 
     pub(crate) fn touches_in(&self, account: u64, store: &Store) -> Vec<Want> {
         match self {
             Self::StarList(change) => change.touches_in(account, store),
+            Self::Account(change) => change.touches(),
             Self::Status(_) => account_login(account, store)
                 .map(|login| vec![profile::profile(&login), cards::card(&cards::Subject::Person { login })])
                 .unwrap_or_default(),
@@ -531,6 +535,7 @@ impl MeChange {
         match self {
             Self::Status(_) | Self::Profile(_) => true,
             Self::StarList(change) => change.repeatable(),
+            Self::Account(change) => change.repeatable(),
         }
     }
 
@@ -538,6 +543,7 @@ impl MeChange {
         match self {
             Self::Status(_) | Self::Profile(_) => false,
             Self::StarList(change) => change.fine_if_gone(),
+            Self::Account(change) => change.fine_if_gone(),
         }
     }
 
@@ -548,6 +554,7 @@ impl MeChange {
             (Self::Status(_), Self::Status(_)) => Some(self.clone()),
             (Self::Profile(newer), Self::Profile(prev)) => Some(Self::Profile(prev.merged_with(newer))),
             (Self::StarList(newer), Self::StarList(prev)) => newer.merge_into(prev).map(Self::StarList),
+            (Self::Account(newer), Self::Account(prev)) => newer.merge_into(prev).map(Self::Account),
             _ => None,
         }
     }

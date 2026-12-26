@@ -4,6 +4,7 @@
 //! which never wait for the network, and learn about results through the store's changes.
 
 pub mod about;
+pub mod account;
 mod action;
 pub mod actions;
 pub mod activity;
@@ -64,6 +65,7 @@ pub mod rulesets;
 pub mod security;
 pub mod site;
 pub mod spaces;
+pub mod ssh_keys;
 pub mod star_lists;
 pub mod suggest;
 pub mod task_issue;

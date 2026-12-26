@@ -1,3 +1,4 @@
+mod account;
 mod actions;
 mod activity;
 mod agents;
@@ -116,6 +117,8 @@ pub struct DemoState {
     pub(crate) social_accounts: HashMap<String, Vec<String>>,
     /// Star lists of demo users.
     pub(crate) star_lists: Vec<star_lists::DemoStarList>,
+    /// Account settings: emails, SSH keys, signing keys, GPG keys.
+    pub(crate) account: account::DemoAccount,
 }
 
 /// REST's and GraphQL's name for each reaction.
@@ -423,6 +426,9 @@ fn handle_request(
             settings::fill_defaults(&mut v);
             (s, v)
         });
+    }
+    if let Some(answer) = account::handle(&mut st, rec.method.as_str(), &segs, &rec.body) {
+        return Some(answer);
     }
     match (rec.method.as_str(), segs.as_slice()) {
         ("GET", ["rate_limit"]) => {

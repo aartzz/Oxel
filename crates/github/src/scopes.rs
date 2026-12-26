@@ -31,7 +31,7 @@ pub fn covers(granted: &str, scope: &str) -> bool {
 /// What a permission lets Oxel do, to go after "Oxel can".
 pub fn meaning(scope: &str) -> &str {
     match scope {
-        "user" => "edit your profile and status, and block people",
+        "user" => "edit your profile, status and emails, and block people",
         "workflow" => "change the files of workflows",
         "read:packages" => "show packages",
         "write:packages" => "restore packages",

@@ -80,6 +80,9 @@ pub(super) fn pin(st: &mut DemoState, repo: &str, id: u64, by: Option<&Value>) -
 }
 
 pub(super) fn block(st: &mut DemoState, login: &str, on: bool) -> Option<(u16, Value)> {
+    if on && login == "refuse-me" {
+        return Some((422, json!({ "message": "User cannot be blocked" })));
+    }
     if on && !st.blocked.insert(login.into()) {
         return Some((422, json!({ "message": "Blocked user has already been blocked" })));
     }

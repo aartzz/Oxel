@@ -614,6 +614,7 @@ impl SettingsTab {
 pub enum AppSettings {
     #[default]
     General,
+    Account,
     Appearance,
     Shortcuts,
     Inbox,
@@ -628,8 +629,9 @@ pub enum AppSettings {
 
 impl AppSettings {
     /// In the order of the list beside them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::General,
+        Self::Account,
         Self::Appearance,
         Self::Shortcuts,
         Self::Inbox,
@@ -645,6 +647,7 @@ impl AppSettings {
     pub fn name(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Account => "Account",
             Self::Appearance => "Appearance",
             Self::Shortcuts => "Shortcuts",
             Self::Inbox => "Inbox",

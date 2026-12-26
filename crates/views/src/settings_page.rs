@@ -4,6 +4,7 @@
 //! add one, start with the entry: the compiler then asks for the rest.
 
 mod access;
+mod account;
 mod advanced;
 mod alerts;
 mod appearance;
@@ -34,6 +35,7 @@ pub(crate) use themes::keys;
 fn icon(section: AppSettings) -> Octicon {
     match section {
         AppSettings::General => Octicon::Gear,
+        AppSettings::Account => Octicon::Person,
         AppSettings::Appearance => Octicon::Paintbrush,
         AppSettings::Shortcuts => Octicon::CommandPalette,
         AppSettings::Inbox => Octicon::Inbox,
@@ -50,6 +52,7 @@ fn icon(section: AppSettings) -> Octicon {
 fn make(section: AppSettings, window: &mut Window, cx: &mut App) -> AnyView {
     match section {
         AppSettings::General => cx.new(general::General::new).into(),
+        AppSettings::Account => cx.new(|cx| account::Account::new(window, cx)).into(),
         AppSettings::Appearance => cx.new(|cx| appearance::Appearance::new(window, cx)).into(),
         AppSettings::Shortcuts => cx.new(shortcuts::Shortcuts::new).into(),
         AppSettings::Inbox => cx.new(|_| inbox::Inbox).into(),
