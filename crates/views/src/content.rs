@@ -467,7 +467,8 @@ impl<'a> Draw<'a> {
             text,
             code,
             links: links.into(),
-            on_link: Rc::new(move |url, background, _, cx| match (url.strip_prefix('#'), &jump) {
+            on_link: Rc::new(move |url, background, window, cx| match (url.strip_prefix('#'), &jump) {
+                _ if window.modifiers().alt => cx.write_to_clipboard(ClipboardItem::new_string(url.to_owned())),
                 (Some(place), Some(jump)) => jump(place, cx),
                 _ => open_link(account, url, background, cx),
             }),
@@ -525,6 +526,7 @@ impl<'a> Draw<'a> {
             .max_w_full()
             .cursor_pointer()
             .on_click(move |e, window, cx| match &link {
+                Some(link) if e.modifiers().alt => cx.write_to_clipboard(ClipboardItem::new_string(link.clone())),
                 Some(link) => open_link(account, link, e.modifiers().platform, cx),
                 None => embed::open_large(embed::Shown::Image { account, url: address.clone() }, window, cx),
             })

@@ -92,7 +92,13 @@ pub fn plain(id: impl Into<ElementId>, text: String, account: u64, repo: &str, c
     let marks: Vec<_> = found.iter().map(|(range, _)| (range.clone(), blue)).collect();
     let (ranges, urls): (Vec<_>, Vec<_>) = found.into_iter().unzip();
     InteractiveText::new(id, StyledText::new(text).with_highlights(marks))
-        .on_click(ranges, move |at, window, cx| open_link(account, &urls[at], window.modifiers().platform, cx))
+        .on_click(ranges, move |at, window, cx| {
+            if window.modifiers().alt {
+                cx.write_to_clipboard(ClipboardItem::new_string(urls[at].to_string()));
+            } else {
+                open_link(account, &urls[at], window.modifiers().platform, cx)
+            }
+        })
         .into_any_element()
 }
 
