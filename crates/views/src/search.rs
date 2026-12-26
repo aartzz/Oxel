@@ -26,6 +26,7 @@ use crate::{
     route::single_repo,
     saved, saved_news,
     shape::{self, By, Column, Facts, Foot, Heads, Shape},
+    similar::Similar,
     terms,
     thread::peek::{ClosePeek, PeekDown, PeekUp, Peeking, TogglePeek},
 };
@@ -190,6 +191,9 @@ pub struct SearchView {
     /// In the order of the groups, if there are any.
     items: Vec<Issue>,
     shape: Shape,
+    similar: Similar,
+    /// GitHub looked for the exact words after all.
+    exact: bool,
     heads: Heads,
     /// How many different ones are here.
     here: usize,
@@ -248,7 +252,11 @@ impl SearchView {
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
-                this.reload(cx);
+                let first = this.want_for(1).key();
+                match this.is_similar() && this.similar.gave_up(&this.query, this.account, &first, cx) {
+                    true => this.restart(cx),
+                    false => this.reload(cx),
+                }
             }
             Change::Image(_) => cx.notify(),
             _ => {}
@@ -268,6 +276,8 @@ impl SearchView {
             input,
             naming: None,
             items: Vec::new(),
+            similar: Default::default(),
+            exact: false,
             shape: Shape::saved(&hub.read(cx).store, account, None, kind_name(pulls)),
             heads: Heads::new(),
             here: 0,
@@ -293,7 +303,14 @@ impl SearchView {
         this
     }
 
+    fn is_similar(&self) -> bool {
+        !self.pulls && self.similar.applies(&self.query)
+    }
+
     fn want_for(&self, page: u64) -> Want {
+        if self.is_similar() {
+            return wants::search_similar(&api_query(&self.query, false), page);
+        }
         wants::search(&api_query(&self.query, self.pulls), split_sort(&self.query).1, page)
     }
 
@@ -319,6 +336,7 @@ impl SearchView {
         let mut total_count = None;
         let mut loaded_pages = 0;
         let mut exhausted = false;
+        let mut exact = false;
         let mut ids = vec![];
         for page in 1..=self.pages {
             let key = self.want_for(page).key();
@@ -327,6 +345,7 @@ impl SearchView {
             loaded_pages = page;
             if total_count.is_none() {
                 total_count = Some(saved.total_count);
+                exact = !saved.lexical_fallback_reason.is_empty();
             }
             if (saved.items.len() as u64) < PER_PAGE {
                 exhausted = true;
@@ -384,6 +403,7 @@ impl SearchView {
         self.total_count = total_count;
         self.loaded_pages = loaded_pages;
         self.exhausted = exhausted;
+        self.exact = exact;
         self.selected = selected;
         cx.notify();
     }
@@ -468,6 +488,7 @@ impl SearchView {
             hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, false, cx));
             return;
         }
+        self.similar.searching(&self.query, &query);
         self.query = query;
         self.naming = None;
         if sync_input {
@@ -749,14 +770,24 @@ impl SearchView {
                         .cleanable(true),
                 ),
             )
-            .child(sort_menu)
+            .when(!self.pulls, |d| {
+                let view = cx.weak_entity();
+                d.children(self.similar.switch(&self.query, move |on, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.similar.set(*on);
+                        this.restart(cx);
+                    });
+                }))
+            })
+            .when(!self.is_similar(), |d| d.child(sort_menu))
             .child({
                 let view = cx.weak_entity();
                 shape::menu(&self.shape, self.pulls, true, move |new, _, cx| {
                     let _ = view.update(cx, |this, cx| this.set_shape(new, cx));
                 })
             })
-            .child(self.export.clone())
+            // The file would hold what the usual search finds.
+            .when(!self.is_similar(), |d| d.child(self.export.clone()))
     }
 
     fn box_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1096,6 +1127,7 @@ impl Render for SearchView {
                     .gap(px(16.))
                     .child(self.presets_bar(cx))
                     .child(self.search_bar(cx))
+                    .children(self.similar.note(&self.query, self.exact, cx))
                     .children(self.many.read(cx).bar(cx))
                     .child(
                         div()
@@ -1137,6 +1169,35 @@ impl SearchView {
 
     pub(crate) fn keys(&self) -> &[String] {
         &self.keys
+    }
+
+    pub(crate) fn loaded_pages(&self) -> u64 {
+        self.loaded_pages
+    }
+
+    pub(crate) fn set_similar(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.similar.set(on);
+        self.restart(cx);
+    }
+
+    pub(crate) fn similar_on(&self) -> bool {
+        self.is_similar()
+    }
+
+    pub(crate) fn exact(&self) -> bool {
+        self.exact
+    }
+
+    pub(crate) fn has_similar_switch(&self) -> bool {
+        !self.pulls && self.similar.switch(&self.query, |_, _, _| {}).is_some()
+    }
+
+    pub(crate) fn has_similar_note(&self, cx: &App) -> bool {
+        self.similar.note(&self.query, self.exact, cx).is_some()
+    }
+
+    pub(crate) fn search_for(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_query(query.into(), true, window, cx);
     }
 }
 

@@ -233,9 +233,10 @@ fn comments_come_and_go() {
     let gist = world.find(gists::mine(), RETRY);
     world.load(gists::comments(&gist.id));
     assert_eq!(world.comments(&gist.id).len(), 2);
-    world.act(GistChange::Comment { id: gist.id.clone(), body: "Third".into() });
+    let held = world.act_held(GistChange::Comment { id: gist.id.clone(), body: "Third".into() });
     let last = world.comments(&gist.id).pop().unwrap();
     assert_eq!((last.id, last.body.as_deref(), last.user.unwrap().login.as_str()), (0, Some("Third"), "mona-dev"));
+    drop(held);
     world.sent();
     let all = world.comments(&gist.id);
     let last = all.last().unwrap();

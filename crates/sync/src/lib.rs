@@ -219,7 +219,7 @@ struct State {
     /// Pages that changed while they were on their way. That answer may be the old one, so they are
     /// asked for once more when it's here.
     outdated: HashMap<(u64, String), Want>,
-    page_errors: HashMap<(u64, String), (String, bool)>,
+    page_errors: HashMap<(u64, String), pages::PageError>,
     /// What an organization refused to Oxel, by the page's key, and its name.
     blocked: HashMap<(u64, String), (Want, String)>,
     /// Threads that were fetched before anyone opened them.

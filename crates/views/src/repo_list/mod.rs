@@ -27,6 +27,7 @@ use crate::{
     picker::Picker,
     route::{OPEN, PullTab, single_repo},
     shape::{self, Facts, Foot, Heads, Shape},
+    similar::Similar,
     terms,
     thread::peek::Peeking,
 };
@@ -86,6 +87,9 @@ pub struct RepoList {
     /// In the order of the groups, if there are any.
     items: Vec<ListItem>,
     shape: Shape,
+    pub(super) similar: Similar,
+    /// GitHub looked for the exact words after all.
+    exact: bool,
     heads: Heads,
     /// How many different ones are here, and how many GitHub found.
     here: usize,
@@ -186,6 +190,9 @@ impl RepoList {
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(account, key) if *account == this.account && this.keys.contains(key) => {
+                if this.is_similar() && this.similar.gave_up(&this.query, this.account, &this.first_key, cx) {
+                    this.start(cx);
+                }
                 this.load(None, cx);
                 this.refresh_picker(cx);
             }
@@ -224,6 +231,8 @@ impl RepoList {
             input,
             naming: None,
             items: vec![],
+            similar: Default::default(),
+            exact: false,
             shape: Shape::saved(&store, account, Some(&repo), kind_name(pulls, embedded)),
             heads: Heads::new(),
             here: 0,
@@ -286,6 +295,8 @@ impl RepoList {
         };
         let unsorted = terms::guarded(&terms::without_sort(&self.query));
         let order = match terms::values(&self.query, "sort").pop() {
+            // GitHub puts the best match first, and takes no other order.
+            _ if self.is_similar() => String::new(),
             Some(best) if best.starts_with("relevance") => String::new(),
             Some(order) => format!(" sort:{order}"),
             None => " sort:created-desc".into(),
@@ -301,6 +312,7 @@ impl RepoList {
 
     /// Shows what another search finds.
     fn show(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.similar.searching(&self.query, &query);
         self.query = query;
         self.naming = None;
         self.picker = None;
@@ -310,7 +322,13 @@ impl RepoList {
         let sort = terms::values(&self.query, "sort").pop().unwrap_or("created".into());
         let text = format!("repo:{} {} {rest}", self.repo, self.kind());
         self.export.update(cx, |export, cx| export.about(text, sort.trim_end_matches("-desc").into(), cx));
+        self.start(cx);
+    }
+
+    /// Asks for the list from its first page.
+    fn start(&mut self, cx: &mut Context<Self>) {
         self.pages = 1;
+        self.exact = false;
         self.keys.clear();
         self.many.update(cx, |m, _| m.clear());
         self.selected = None;
@@ -352,7 +370,14 @@ impl RepoList {
         }
     }
 
+    pub(super) fn is_similar(&self) -> bool {
+        !self.pulls && !self.embedded && self.similar.applies(&self.query)
+    }
+
     fn list_page(&self, search: &Search, after: Option<&str>) -> Want {
+        if self.is_similar() {
+            return lists::similar(&self.repo, search, after);
+        }
         let mut want = lists::page(&self.repo, self.pulls, search, after);
         if self.embedded
             && let Want::Graph { name, query, .. } = &mut want
@@ -401,6 +426,7 @@ impl RepoList {
                 self.active = answer.active.map(|n| n.issue_count);
                 self.above = answer.repository.clone();
                 self.total = Some(answer.list.issue_count);
+                self.exact = !answer.list.lexical_fallback_reason.is_empty();
             }
             // Rows move to the next page when something new comes in.
             items.extend(answer.list.nodes.iter().flatten().filter(|item| seen.insert(item.number)).cloned());
@@ -696,6 +722,35 @@ impl RepoList {
 
     pub(crate) fn last_key(&self) -> &str {
         &self.last_key
+    }
+
+    pub(crate) fn first_key(&self) -> &str {
+        &self.first_key
+    }
+
+    pub(crate) fn set_similar(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.similar.set(on);
+        self.start(cx);
+    }
+
+    pub(crate) fn similar_on(&self) -> bool {
+        self.is_similar()
+    }
+
+    pub(crate) fn exact(&self) -> bool {
+        self.exact
+    }
+
+    pub(crate) fn has_similar_switch(&self) -> bool {
+        !self.pulls && self.similar.switch(&self.query, |_, _, _| {}).is_some()
+    }
+
+    pub(crate) fn has_similar_note(&self, cx: &App) -> bool {
+        self.similar.note(&self.query, self.exact, cx).is_some()
+    }
+
+    pub(crate) fn submit_query(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(typed, window, cx);
     }
 
     pub(crate) fn has_foot(&self, cx: &Context<Self>) -> bool {

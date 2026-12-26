@@ -1,4 +1,17 @@
-//! Cmd-K: jump to any pull request, issue, repository or action, from the cache.
+//! Cmd-K searches the local cache and opens repository pages.
+
+#[cfg(test)]
+mod checks;
+mod entries;
+mod find;
+mod repository;
+mod search;
+mod uses;
+
+use entries::{Entries, Entry, ranked};
+use find::Query;
+use std::rc::Rc;
+use uses::Uses;
 
 use gpui_kit::{component::IndexPath, prelude::*, *};
 use store::{Item, ItemState};
@@ -23,12 +36,15 @@ impl CreateKind {
     }
 }
 
+type Row = (CommandItem, Rc<Pick>, String);
+
 /// What picking a row does.
 enum Pick {
     Go(Route),
     Run(Box<dyn Action>),
     ChooseRepo(CreateKind),
     FindSymbol,
+    Sign(char),
 }
 
 pub struct Palette {
@@ -39,7 +55,16 @@ pub struct Palette {
     here: Option<Place>,
     symbols: Symbols,
     /// One list per group, in the order they are drawn.
-    groups: Vec<(SharedString, Vec<(CommandItem, Pick)>)>,
+    groups: Vec<(SharedString, Vec<Row>)>,
+    account: u64,
+    entries: Entries,
+    uses: Uses,
+    level: Option<String>,
+    previous: String,
+    files: repository::List,
+    branches: repository::List,
+    empty: &'static str,
+    _keys: Subscription,
 }
 
 /// Going to a symbol, which starts with `$`.
@@ -116,24 +141,56 @@ fn icon(item: &Item, p: &ui::Palette) -> (Octicon, u32) {
     }
 }
 
-fn row(icon: Octicon, tint: u32, text: SharedString, detail: SharedString) -> CommandItem {
-    CommandItem::new().label(text.clone()).child(move |_, cx| {
-        let p = cx.palette();
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(octicon(icon, tint))
-            .child(div().flex_1().min_w_0().truncate().child(text.clone()))
-            .child(div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(detail.clone()))
-    })
-}
-
 impl Palette {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| CommandState::new(window, cx));
-        let mut this = Self { state, creating: None, here: None, symbols: Symbols::default(), groups: vec![] };
+        let h = hub(cx).clone();
+        let account = h.read(cx).main_account().map_or(0, |a| a.id);
+        let uses = h.read(cx).store.setting(&format!("palette.{account}")).ok().flatten().unwrap_or_default();
+        cx.subscribe(&h, |this, _, change: &store::Change, cx| {
+            if let store::Change::Page(a, key) = change
+                && *a == this.account
+            {
+                if key == &this.files.key {
+                    this.files.changed = true;
+                } else if key == &this.branches.key {
+                    this.branches.changed = true;
+                } else {
+                    return;
+                }
+                let text = this.state.read(cx).query(cx);
+                this.search(&text, cx);
+            }
+        })
+        .detach();
+        // Tab would otherwise move focus before the command input sees it.
+        let weak = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let k = &event.keystroke;
+            if matches!(k.key.as_str(), "tab" | "backspace" | "escape")
+                && !k.modifiers.platform
+                && !k.modifiers.alt
+                && !k.modifiers.control
+            {
+                let _ = weak.update(cx, |this, cx| this.navigate(k, window, cx));
+            }
+        });
+        let mut this = Self {
+            state,
+            account,
+            uses,
+            entries: Entries::read(account, cx),
+            creating: None,
+            here: None,
+            symbols: Symbols::default(),
+            groups: vec![],
+            level: None,
+            previous: String::new(),
+            files: Default::default(),
+            branches: Default::default(),
+            empty: "",
+            _keys: keys,
+        };
         this.search("", cx);
         this
     }
@@ -154,10 +211,16 @@ impl Palette {
         self.state.clone().update(cx, |state, cx| state.focus(window, cx));
     }
 
+    /// Where symbols are looked for: the page below, or the repository that Tab went into.
+    fn symbols_of(&self) -> Option<Place> {
+        let level = self.level.clone().map(|repo| Place { account: self.account, route: Route::Repo(repo) });
+        level.or_else(|| self.here.clone())
+    }
+
     fn search_symbols(&mut self, typed: &str, cx: &mut Context<Self>) {
         self.symbols.typed = typed.trim().to_string();
-        let Some(here) = self.here.clone() else { return self.list_symbols(cx) };
-        if self.symbols.file.is_none() && self.symbols.reading_file.is_none() {
+        let Some(here) = self.symbols_of() else { return self.list_symbols(cx) };
+        if self.level.is_none() && self.symbols.file.is_none() && self.symbols.reading_file.is_none() {
             self.symbols.reading_file = symbols_in_file(here.account, &here.route, cx).map(|found| {
                 cx.spawn(async move |this, cx| {
                     let found = found.await;
@@ -188,7 +251,8 @@ impl Palette {
         }
         let p = cx.palette();
         let typed = &self.symbols.typed;
-        let file = best_symbols(self.symbols.file.as_deref().unwrap_or_default(), typed);
+        let in_file = self.symbols.file.as_deref().filter(|_| self.level.is_none());
+        let file = best_symbols(in_file.unwrap_or_default(), typed);
         let mut clone = if typed.is_empty() { vec![] } else { best_symbols(&self.symbols.clone, typed) };
         clone.retain(|symbol| !file.iter().any(|f| f.path == symbol.path));
         let rows = |symbols: Vec<NamedSymbol>, in_file: bool| -> Vec<_> {
@@ -196,7 +260,8 @@ impl Palette {
                 let place = if in_file { format!("line {}", s.line) } else { format!("{}:{}", s.path, s.line) };
                 let detail = format!("{}  {place}", s.kind.word());
                 let glyph = if s.kind.word().is_empty() { Octicon::Hash } else { Octicon::Code };
-                (row(glyph, s.tint(p), s.name.into(), detail.trim().to_string().into()), Pick::Go(s.route))
+                let tint = s.tint(p);
+                Entry::new(s.name, glyph, tint, Pick::Go(s.route)).detail(detail.trim().into()).plain()
             };
             symbols.into_iter().take(100).map(row).collect()
         };
@@ -208,9 +273,9 @@ impl Palette {
 
     /// What the palette says when it has no rows.
     fn nothing(&self) -> &'static str {
-        let has_repo = self.here.as_ref().is_some_and(|here| here.route.section().is_some());
+        let has_repo = self.symbols_of().is_some_and(|here| here.route.section().is_some());
         match () {
-            _ if !self.symbols.only => "Nothing in the cache matches that.",
+            _ if !self.symbols.only => self.empty,
             _ if !has_repo => "Open a file or a repository to go to its symbols.",
             _ if self.symbols.searching.is_some() => "Searching…",
             _ if self.symbols.typed.chars().count() < 2 => "Type at least two letters of a symbol's name.",
@@ -218,164 +283,54 @@ impl Palette {
         }
     }
 
-    fn search(&mut self, text: &str, cx: &mut Context<Self>) {
-        let after = text.trim_start().strip_prefix('$');
-        if self.creating.is_none() && (after.is_some() || self.symbols.asked) {
-            self.symbols.only = true;
-            return self.search_symbols(after.unwrap_or(text), cx);
-        }
-        self.symbols.only = false;
-        self.symbols.searching = None;
-        let p = cx.palette();
-        let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
-        let fits = |name: &str| words.iter().all(|w| name.to_lowercase().contains(w));
-        let hub = hub(cx).read(cx);
-        let account = hub.main_account().map(|a| a.id);
-        let mut groups = vec![];
-
-        if let Some(kind) = self.creating {
-            let route_for = |repo: String| kind.route(repo);
-            let icon = match kind {
-                CreateKind::Issue => Octicon::IssueOpened,
-                CreateKind::Pull => Octicon::GitPullRequest,
-            };
-            let repos = account.and_then(|a| hub.store.known_repos(a).ok()).unwrap_or_default();
-            let mut rows: Vec<_> = repos
-                .into_iter()
-                .filter(|r| fits(r))
-                .take(20)
-                .map(|r| (row(icon, p.fg_open, r.clone().into(), "".into()), Pick::Go(route_for(r))))
-                .collect();
-            let typed = text.trim();
-            if typed.split('/').count() == 2
-                && !typed.starts_with('/')
-                && !typed.ends_with('/')
-                && !rows.iter().any(|(_, pick)| matches!(pick, Pick::Go(r) if r == &route_for(typed.to_string())))
-            {
-                rows.insert(
-                    0,
-                    (
-                        row(icon, p.fg_open, typed.to_string().into(), "Repository".into()),
-                        Pick::Go(route_for(typed.to_string())),
-                    ),
-                );
-            }
-            if !rows.is_empty() {
-                groups.push(("Choose repository".into(), rows));
-            }
-            self.groups = groups;
-            cx.notify();
+    fn navigate(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        if !state.focus_handle(cx).contains_focused(window, cx) {
             return;
         }
-
-        // An address, or `owner/repo#123`, goes straight there.
-        let short = text.trim().split_once('#').and_then(|(repo, n)| {
-            let number = n.parse().ok()?;
-            (repo.split('/').count() == 2).then(|| Route::Issue { repo: repo.into(), number })
-        });
-        if let Some(route) = Route::from_url(text).or(short) {
-            let label = format!("Open {}", route.title());
-            groups.push((
-                "Go to".into(),
-                vec![(row(route.icon(), p.fg_muted, label.into(), "".into()), Pick::Go(route))],
-            ));
+        let text = state.query(cx);
+        if k.key == "backspace" && (self.level.is_none() || !text.is_empty()) {
+            return;
         }
-        let items = account.and_then(|a| hub.store.find_items(a, text, 30).ok()).unwrap_or_default();
-        let limit = if words.is_empty() { 6 } else { 30 };
-        let items: Vec<_> = items
-            .into_iter()
-            .take(limit)
-            .map(|i| {
-                let (glyph, tint) = icon(&i, p);
-                let route = if i.is_pr {
-                    Route::pull(&i.repo, i.number)
-                } else {
-                    Route::Issue { repo: i.repo.clone(), number: i.number }
-                };
-                let detail = format!("{} #{}", i.repo, i.number);
-                (row(glyph, tint, i.title.into(), detail.into()), Pick::Go(route))
-            })
-            .collect();
-        let repos = account.and_then(|a| hub.store.known_repos(a).ok()).unwrap_or_default();
-        let repos: Vec<_> = repos
-            .into_iter()
-            .filter(|r| fits(r))
-            .take(if words.is_empty() { 4 } else { 10 })
-            .map(|r| {
-                let route = Route::Repo(r.clone());
-                (row(Octicon::Repo, p.fg_muted, r.into(), "Repository".into()), Pick::Go(route))
-            })
-            .collect();
-        let clones: Vec<_> = hub
-            .clones
-            .iter()
-            .filter(|c| fits(&c.name) || c.github.as_deref().is_some_and(fits))
-            .take(if words.is_empty() { 4 } else { 10 })
-            .map(|c| {
-                let detail = c.branch.clone().unwrap_or_else(|| c.path.display().to_string());
-                (
-                    row(Octicon::Repo, p.fg_muted, c.name.clone().into(), detail.into()),
-                    Pick::Go(Route::Local { path: c.path.clone() }),
-                )
-            })
-            .collect();
-        let acts: Vec<_> = actions()
-            .into_iter()
-            .filter(|(name, ..)| fits(name))
-            .map(|(name, icon, pick)| {
-                // The sign that does the same.
-                let sign = if matches!(pick, Pick::FindSymbol) { "$" } else { "" };
-                (row(icon, p.fg_muted, name.into(), sign.into()), pick)
-            })
-            .collect();
-        // Typing the start of an action's name means the action, not a pull request that
-        // happens to contain the word.
-        let typed = text.trim().to_lowercase();
-        let named = !typed.is_empty() && actions().iter().any(|(name, ..)| name.to_lowercase().starts_with(&typed));
-        let items = (if words.is_empty() { "Recent" } else { "Pull requests and issues" }.into(), items);
-        let acts = ("Actions".into(), acts);
-        groups.extend(if named { [acts, items] } else { [items, acts] });
-        groups.push(("Local repositories".into(), clones));
-        groups.push(("Repositories".into(), repos));
-        // What isn't cached can still be on GitHub.
-        let text = text.trim();
-        if !text.is_empty() && !groups.iter().any(|(name, _)| name == "Go to") {
-            let pulls = format!("Pull requests that match “{text}”");
-            let issues = format!("Issues that match “{text}”");
-            let code = format!("Code that contains “{text}”");
-            // These pages say it themselves.
-            let kinds = ["is:pr", "is:issue"];
-            let rest: Vec<_> = text.split_whitespace().filter(|w| !kinds.contains(w)).collect();
-            let rest = rest.join(" ");
-            let mut rows = vec![
-                (Octicon::GitPullRequest, pulls, Route::Pulls(rest.clone())),
-                (Octicon::IssueOpened, issues, Route::Issues(rest)),
-                (Octicon::Code, code, Route::CodeSearch { repo: None, query: text.into() }),
-            ];
-            // One word can be someone's name.
-            let login = text.trim_start_matches('@');
-            if !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-                rows.push((Octicon::Person, format!("Profile of “{login}”"), Route::profile(login)));
+        cx.stop_propagation();
+        if k.key == "escape" {
+            cx.emit(PaletteEvent::Close);
+            return;
+        }
+        if k.key == "backspace" || k.modifiers.shift {
+            if self.level.take().is_none() {
+                return;
             }
-            let has = |word: &str| words.iter().any(|w| w == word);
-            rows.retain(|(.., route)| match route {
-                Route::Pulls(_) => !has("is:issue"),
-                Route::Issues(_) => !has("is:pr"),
-                _ => !has("is:issue") && !has("is:pr"),
-            });
-            let rows = rows.into_iter();
-            let rows = rows.map(|(icon, text, to)| (row(icon, p.fg_muted, text.into(), "".into()), Pick::Go(to)));
-            groups.push(("Search GitHub".into(), rows.collect()));
+            self.symbols.asked = false;
+            self.creating = None;
+        } else {
+            if self.level.is_some() {
+                return;
+            }
+            let Some(at) = self.state.read(cx).selected_index() else { return };
+            let Some(row) = self.groups.get(at.section).and_then(|g| g.1.get(at.row)) else { return };
+            let Pick::Go(Route::Repo(repo)) = &*row.1 else { return };
+            self.level = Some(repo.clone());
+            self.previous = text.to_string();
         }
-        groups.retain(|(_, rows): &(SharedString, Vec<_>)| !rows.is_empty());
-        self.groups = groups;
-        cx.notify();
+        self.files = Default::default();
+        self.branches = Default::default();
+        self.symbols.clone.clear();
+        let query = if self.level.is_some() { String::new() } else { std::mem::take(&mut self.previous) };
+        self.state.update(cx, |s, cx| s.set_query(query.clone(), window, cx));
+        self.search(&query, cx);
     }
 
     fn confirm(&mut self, at: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, rows)) = self.groups.get(at.section) else { return };
-        let Some((_, pick)) = rows.get(at.row) else { return };
-        match pick {
+        let Some((_, pick, key)) = rows.get(at.row) else { return };
+        self.uses.record(key.clone(), store::now());
+        let _ = hub(cx).read(cx).store.set_setting(&format!("palette.{}", self.account), &self.uses);
+        match &**pick {
+            Pick::Sign(c) => {
+                let sign = c.to_string();
+                self.state.update(cx, |s, cx| s.set_query(sign, window, cx));
+            }
             Pick::Go(route) => cx.emit(PaletteEvent::Go(route.clone())),
             Pick::Run(action) => cx.emit(PaletteEvent::Run(action.boxed_clone())),
             Pick::FindSymbol => {
@@ -404,6 +359,7 @@ impl Render for Palette {
             Some(CreateKind::Issue) => "Choose a repository for the new issue…",
             Some(CreateKind::Pull) => "Choose a repository for the new pull request…",
             None if self.symbols.asked => "Go to a symbol of this file or repository",
+            None if self.level.is_some() => "Search the pages, files and branches of this repository",
             None => "Search pull requests, issues, repositories and actions",
         };
         let mut command = Command::new(&self.state)
@@ -424,8 +380,8 @@ impl Render for Palette {
             })
             .empty(move |_, _, _| div().p(px(24.)).text_center().child(nothing));
         for (name, rows) in &self.groups {
-            command =
-                command.group(CommandGroup::new().label(name.clone()).items(rows.iter().map(|(item, _)| item.clone())));
+            command = command
+                .group(CommandGroup::new().label(name.clone()).items(rows.iter().map(|(item, ..)| item.clone())));
         }
         div()
             .id("palette")
@@ -438,6 +394,9 @@ impl Render for Palette {
             .bg(color(p.overlay_bg))
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Close)))
+            .when_some(self.level.clone(), |d, repo| {
+                d.child(div().px(px(12.)).pt(px(8.)).text_color(color(p.fg_muted)).child(repo))
+            })
             .child(command)
     }
 }

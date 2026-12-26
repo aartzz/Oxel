@@ -423,6 +423,16 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn known_people(&self, account: u64) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut q = conn.prepare_cached(
+            "SELECT author FROM item WHERE account = ?1 AND trim(author) <> ''
+             GROUP BY author COLLATE NOCASE ORDER BY max(updated_at) DESC, author",
+        )?;
+        let rows = q.query_map([account as i64], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Repositories seen in the inbox or in items, most recent first.
     pub fn known_repos(&self, account: u64) -> Result<Vec<String>> {
         let conn = self.reader();
@@ -528,6 +538,21 @@ mod tests {
         assert!(ids(&store).is_empty());
         assert_eq!(store.threads_since("2026-03").unwrap().len(), 1, "also what is done");
         assert!(store.threads_since("2026-04").unwrap().is_empty());
+    }
+
+    #[test]
+    fn people_follow_their_latest_item() {
+        let (_dir, store) = open();
+        let item = |number, author: &str| Item {
+            repo: "o/r".into(),
+            number,
+            author: author.into(),
+            updated_at: format!("2026-0{number}"),
+            ..Default::default()
+        };
+        store.save_items(1, &[item(1, "ana"), item(2, "bob"), item(3, "ana"), item(4, "")]).unwrap();
+        assert_eq!(store.known_people(1).unwrap(), ["ana", "bob"]);
+        assert!(store.known_people(2).unwrap().is_empty());
     }
 
     #[test]
