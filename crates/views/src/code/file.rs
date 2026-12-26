@@ -119,6 +119,19 @@ pub fn is_binary_ext(path: &str) -> bool {
     )
 }
 
+/// Check only small Contents responses. Real binary payloads stay on the background worker.
+fn lfs_in_contents(body: &str) -> Option<u64> {
+    if body.len() > 16 * 1024 {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct Pointer {
+        content: String,
+    }
+    let pointer: Pointer = serde_json::from_str(body).ok()?;
+    render::files::lfs::size(&render::files::decode(&pointer.content)?)
+}
+
 fn clean_line(line: &str) -> String {
     line.strip_suffix('\r').unwrap_or(line).replace('\t', "    ")
 }
@@ -191,6 +204,7 @@ pub struct FileView {
     theme: &'static str,
     highlighting: bool,
     meta: Option<ContentEntry>,
+    lfs_size: Option<u64>,
     /// Markdown as GitHub draws it.
     preview: Entity<Document>,
     pub(super) preview_mode: bool,
@@ -262,6 +276,7 @@ impl FileView {
             theme: "",
             highlighting: false,
             meta: None,
+            lfs_size: None,
             preview: Self::new_preview(account, cx),
             preview_mode,
             kind: None,
@@ -307,6 +322,7 @@ impl FileView {
             self.colors = None;
             self.highlighting = false;
             self.meta = None;
+            self.lfs_size = None;
             self.preview = Self::new_preview(self.account, cx);
             self.preview_mode = has_preview(&self.path);
             self.kind = None;
@@ -423,6 +439,12 @@ impl FileView {
                 let same = self.meta.as_ref().is_some_and(|old| meta.as_ref().is_some_and(|new| new.sha == old.sha));
                 if self.kind.is_none() || !same {
                     self.meta = meta;
+                    self.lfs_size = lfs_in_contents(&saved.body);
+                    if self.lfs_size.is_some() {
+                        self.kind = None;
+                        cx.notify();
+                        return;
+                    }
                     self.kind = Some(if is_image(&self.path) {
                         KindView::of_picture(self.account, &self.path, saved.body, cx)
                     } else {
@@ -453,7 +475,11 @@ impl FileView {
                         self.sheet.reveal((from - 1).min(self.lines.len().saturating_sub(1)));
                     }
                     let raw = self.raw.clone().unwrap_or_default();
-                    if let Some((kind, limit)) = local_drawing(&self.path) {
+                    self.lfs_size = render::files::lfs::size(raw.as_bytes());
+                    if self.lfs_size.is_some() {
+                        self.kind = None;
+                        self.preview_mode = false;
+                    } else if let Some((kind, limit)) = local_drawing(&self.path) {
                         self.preview.update(cx, |doc, cx| {
                             if raw.len() <= limit {
                                 doc.set_drawing(kind, &raw, cx);
@@ -467,7 +493,9 @@ impl FileView {
                             }
                         });
                     }
-                    self.kind = KindView::of_text(self.account, &self.repo, &self.path, &raw, cx);
+                    if self.lfs_size.is_none() {
+                        self.kind = KindView::of_text(self.account, &self.repo, &self.path, &raw, cx);
+                    }
                     self.colors = None;
                     self.highlighting = false;
                     find::refresh(self, cx);
@@ -553,6 +581,10 @@ impl FileView {
 
     /// This file as a download, once the tree is there and says which content it has.
     fn wanted(&self) -> Option<Wanted> {
+        // The Git blob endpoint would save only the pointer under the object's name.
+        if self.lfs_size.is_some() {
+            return None;
+        }
         let entry = self.tree_data.as_ref()?.tree.iter().find(|e| e.path == self.path && !e.sha.is_empty())?;
         Some(Wanted::blob(&self.repo, &self.rev, &self.path, &entry.sha, entry.size.unwrap_or_default()))
     }
@@ -563,7 +595,7 @@ impl FileView {
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let md = has_preview(&self.path);
+        let md = self.lfs_size.is_none() && has_preview(&self.path);
         let line_count = self.lines.len();
         let bytes = self.raw.as_ref().map(|r| r.len() as u64).or_else(|| self.meta.as_ref().map(|m| m.size));
         let lines = if line_count == 1 { "line" } else { "lines" };
@@ -573,6 +605,7 @@ impl FileView {
             (false, Some(b)) => format_bytes(b),
             (false, None) => String::new(),
         };
+        let info = self.lfs_size.map_or(info, |size| format!("Git LFS pointer · {} original", format_bytes(size)));
         let path_copy = self.path.clone();
         let raw_copy = self.raw.clone();
         let account = self.account;
@@ -848,6 +881,16 @@ impl FileView {
     fn main_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let web_url = self.permalink();
+        if let Some(size) = self.lfs_size.filter(|_| self.raw.is_none()) {
+            return vstack(8.)
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .p(px(24.))
+                .child(format!("Git LFS stores this file separately ({}).", format_bytes(size)))
+                .child(div().text_color(color(p.fg_muted)).child("Only the pointer is available here."))
+                .into_any_element();
+        }
         if self.too_large {
             return vstack(12.)
                 .flex_1()
@@ -1107,6 +1150,55 @@ mod tests {
             let model = format.draw(source, color).unwrap();
             assert!(model.pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_pointer_is_never_downloaded_as_the_original_file(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        store.save_account(&github::models::User { id: 1, login: "mona".into(), ..Default::default() }).unwrap();
+        let path = "large.csv";
+        let key = wants::blob_raw("acme/rocket", "main", path).key();
+        let raw = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 8388608\n", "a".repeat(64));
+        store.save_page(1, &key, &raw, None, None).unwrap();
+        let tree = Arc::new(GitTree {
+            tree: vec![TreeEntry { path: path.into(), kind: "blob".into(), sha: "abc".into(), ..Default::default() }],
+            ..Default::default()
+        });
+        crate::code::testing::start(store, dir.path(), cx);
+        let window = cx.add_window(move |window, cx| {
+            FileView::new(
+                1,
+                "acme/rocket".into(),
+                "main".into(),
+                path.into(),
+                None,
+                Some(tree),
+                Rc::new(|_, _, _| {}),
+                window,
+                cx,
+            )
+        });
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.lfs_size, Some(8388608));
+                assert!(view.wanted().is_none());
+                assert!(!view.preview_mode && view.kind.is_none());
+                view.set_target("main".into(), String::new(), "other.csv".into(), None, cx);
+                assert_eq!(view.lfs_size, None);
+                assert!(view.preview_mode);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn lfs_metadata_in_a_binary_contents_response_has_the_real_size() {
+        let encoded = "dmVyc2lvbiBodHRwczovL2dpdC1sZnMuZ2l0aHViLmNvbS9zcGVjL3YxCm9pZCBzaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQpzaXplIDgzODg2MDgK";
+        let body = serde_json::json!({"content": encoded, "size": 132}).to_string();
+        assert_eq!(lfs_in_contents(&body), Some(8388608));
+        assert_eq!(lfs_in_contents(r#"{"content":"YWJj"}"#), None);
+        assert_eq!(lfs_in_contents(r#"{"content":"!"}"#), None);
+        assert_eq!(lfs_in_contents(&"x".repeat(16385)), None);
     }
 
     #[test]

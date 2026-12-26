@@ -5,6 +5,7 @@
 pub mod archive;
 pub mod csv;
 pub mod hex;
+pub mod lfs;
 pub mod notebook;
 
 use base64::{Engine, prelude::BASE64_STANDARD};

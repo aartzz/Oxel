@@ -61,6 +61,10 @@ pub fn add(files: &mut BTreeMap<String, String>) {
     files.insert("samples/engines.csv".into(), ENGINES.into());
     files.insert("samples/flight.csv".into(), FLIGHT.clone());
     files.insert("samples/patch.svg".into(), PATCH.into());
+    files.insert(
+        "samples/telemetry.csv".into(),
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 8388608\n", "a".repeat(64)),
+    );
     files.insert("samples/fin.obj".into(), include_str!("samples/fin.obj").into());
     files.insert("samples/nose.stl".into(), include_str!("samples/nose.stl").into());
     files.insert("samples/track.geojson".into(), include_str!("samples/track.geojson").into());
