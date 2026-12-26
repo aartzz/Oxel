@@ -435,7 +435,7 @@ mod tests {
                 }
                 if i % 60 == 0 {
                     buf.push_str(&"(".repeat(2_000));
-                    buf.push_str("é");
+                    buf.push('é');
                     buf.push_str(&")".repeat(2_000));
                 }
                 if i % 80 == 1 {
