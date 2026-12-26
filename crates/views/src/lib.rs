@@ -40,6 +40,8 @@ mod export;
 mod local;
 mod many;
 mod nav;
+mod org;
+pub use org::TeamPage;
 mod seek;
 pub use seek::{SeekPage, Sought};
 pub mod local_search;
@@ -124,7 +126,7 @@ pub use repo_list::RepoList;
 pub use repos::{ForksPage, ImportPage, NewRepoPage, PublishPage};
 pub use route::{
     AppSettings, GistTab, InsightsTab, MY_ISSUES, MY_PULLS, Mark, Place, ProfileTab, PullTab, Route, Section,
-    SecurityTab, SettingsTab,
+    SecurityTab, SettingsTab, TeamTab,
 };
 pub use rules_page::{RuleForm, RulesPage};
 pub use watching::WatchingPage;

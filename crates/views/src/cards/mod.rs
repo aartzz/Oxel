@@ -143,6 +143,7 @@ pub(crate) fn of_link(url: &str) -> Option<Subject> {
 pub(crate) fn of(route: &Route) -> Option<Subject> {
     Some(match route {
         Route::Comment { on, .. } => return of(on),
+        Route::Team { org, slug, .. } => Subject::Team { org: org.clone(), slug: slug.clone() },
         Route::Profile { login, tab: ProfileTab::Overview } if crate::bits::has_profile(login) => {
             Subject::Person { login: login.clone() }
         }

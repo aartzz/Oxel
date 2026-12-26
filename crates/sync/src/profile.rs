@@ -210,13 +210,11 @@ pub enum List {
     Stars,
     Followers,
     Following,
-    /// Of an organization, as far as they are public.
-    Members,
 }
 
 impl List {
     pub fn is_people(self) -> bool {
-        matches!(self, Self::Followers | Self::Following | Self::Members)
+        matches!(self, Self::Followers | Self::Following)
     }
 }
 
@@ -236,7 +234,6 @@ pub fn list(login: &str, list: List, after: Option<&str>) -> Want {
         ),
         List::Followers => ("Followers", "user", "followers(first: 50, after: $after)"),
         List::Following => ("Following", "user", "following(first: 50, after: $after)"),
-        List::Members => ("Members", "organization", "membersWithRole(first: 50, after: $after)"),
     };
     let (rows, card) =
         if list.is_people() { ("login name avatarUrl bio company location", "") } else { ("...Card", CARD) };

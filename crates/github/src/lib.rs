@@ -27,6 +27,7 @@ pub mod labels;
 pub mod lists;
 pub mod merge_queue;
 pub mod models;
+pub mod orgs;
 pub mod packages;
 pub mod patches;
 pub mod profile;

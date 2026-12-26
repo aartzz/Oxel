@@ -120,9 +120,11 @@ fn profile_items(account: u64, login: &str, at: ProfileTab, cx: &App) -> Vec<Ite
         item(Octicon::Table, "Projects", None, ProfileTab::Projects),
         item(Octicon::Package, "Packages", None, ProfileTab::Packages),
     ];
-    if profile.is_some_and(|p| p.is_org()) {
+    // Only an organization has these two, also while its profile is still on its way.
+    if matches!(at, ProfileTab::People | ProfileTab::Teams) || profile.is_some_and(|p| p.is_org()) {
         let people = profile.map(|p| p.members_with_role.total_count);
         items.push(item(Octicon::Person, "People", people, ProfileTab::People));
+        items.push(item(Octicon::People, "Teams", None, ProfileTab::Teams));
     } else {
         let stars = profile.map(|p| p.starred_repositories.total_count);
         items.push(item(Octicon::Star, "Stars", stars, ProfileTab::Stars));
@@ -134,6 +136,7 @@ fn profile_items(account: u64, login: &str, at: ProfileTab, cx: &App) -> Vec<Ite
 pub fn page_nav(place: &Place, cx: &App) -> Option<AnyElement> {
     let items = match (&place.route, place.route.section()) {
         (Route::Profile { login, tab }, _) => profile_items(place.account, login, *tab, cx),
+        (Route::Team { org, .. }, _) => profile_items(place.account, org, ProfileTab::Teams, cx),
         (Route::StarList { login, .. }, _) => profile_items(place.account, login, ProfileTab::Stars, cx),
         (_, Some((repo, section))) => repo_items(place.account, &repo, section, cx),
         _ => return None,

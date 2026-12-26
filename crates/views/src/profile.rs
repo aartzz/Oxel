@@ -34,6 +34,7 @@ use crate::{
     code::{format_count, state_box},
     content::{Draw, Fold, text_between},
     hub,
+    org::{OrgPeople, OrgTeams},
     page::CloseTab,
     picture,
     project::ProjectList,
@@ -127,6 +128,9 @@ pub struct ProfilePage {
     star_list_id: Option<String>,
     packages: Option<Entity<crate::PackageList>>,
     projects: Option<Entity<ProjectList>>,
+    /// The People and the Teams tab of an organization.
+    org_people: Option<Entity<OrgPeople>>,
+    org_teams: Option<Entity<OrgTeams>>,
     editing: Option<Entity<ProfileEditor>>,
     /// Outbox entry id of a profile edit submitted from this page, to reopen the form if refused.
     pending_profile_edit: Option<u64>,
@@ -214,6 +218,8 @@ impl ProfilePage {
             star_list_id: None,
             packages: None,
             projects,
+            org_people: None,
+            org_teams: None,
             editing: None,
             pending_profile_edit: None,
             focus: cx.focus_handle(),
@@ -235,9 +241,12 @@ impl ProfilePage {
             ProfileTab::Stars => wants::List::Stars,
             ProfileTab::Followers => wants::List::Followers,
             ProfileTab::Following => wants::List::Following,
-            ProfileTab::People => wants::List::Members,
             ProfileTab::Overview if self.is_org() => wants::List::Repositories,
-            ProfileTab::Overview | ProfileTab::Packages | ProfileTab::Projects => return None,
+            ProfileTab::Overview
+            | ProfileTab::Packages
+            | ProfileTab::Projects
+            | ProfileTab::People
+            | ProfileTab::Teams => return None,
         })
     }
 
@@ -1066,9 +1075,21 @@ impl Render for ProfilePage {
             .bg(color(p.bg_default))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.ask(0, cx);
+                if let Some(people) = &this.org_people {
+                    people.read(cx).refresh(0, cx);
+                }
+                if let Some(teams) = &this.org_teams {
+                    teams.read(cx).refresh(0, cx);
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Filter, window, cx| {
+                if let Some(people) = this.org_people.clone() {
+                    people.update(cx, |people, cx| people.focus_words(window, cx));
+                }
+                if let Some(teams) = this.org_teams.clone() {
+                    teams.update(cx, |teams, cx| teams.focus_words(window, cx));
+                }
                 if this.has_filter() {
                     this.filter.read(cx).focus_handle(cx).focus(window, cx);
                 }
@@ -1111,6 +1132,16 @@ impl Render for ProfilePage {
                 cx.new(|cx| crate::PackageList::new(self.account, self.login.clone(), None, Some(org), window, cx))
             });
             vstack(0.).w(px(width)).flex_none().h_full().min_h_0().pt(px(24.)).child(packages.clone())
+        } else if org && self.tab == ProfileTab::People {
+            let people = self
+                .org_people
+                .get_or_insert_with(|| cx.new(|cx| OrgPeople::new(self.account, self.login.clone(), window, cx)));
+            vstack(0.).w(px(width)).flex_none().h_full().min_h_0().child(people.clone())
+        } else if org && self.tab == ProfileTab::Teams {
+            let teams = self
+                .org_teams
+                .get_or_insert_with(|| cx.new(|cx| OrgTeams::new(self.account, self.login.clone(), window, cx)));
+            vstack(0.).w(px(width)).flex_none().h_full().min_h_0().child(teams.clone())
         } else if let Some(projects) = &self.projects {
             vstack(0.).w(px(width)).flex_none().h_full().min_h_0().pt(px(24.)).child(projects.clone())
         } else {

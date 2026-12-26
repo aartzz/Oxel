@@ -701,12 +701,19 @@ impl ThreadPage {
             for (i, team) in pull.requested_teams.iter().enumerate() {
                 let slug = team.slug.clone();
                 let team_name = match self.subject.repo.split_once('/') {
-                    Some((org, _)) if !team.slug.is_empty() => cards::pointed(
-                        strong(&team.name),
-                        account,
-                        Subject::Team { org: org.into(), slug: team.slug.clone() },
-                    ),
-                    _ => strong(&team.name),
+                    Some((org, _)) if !team.slug.is_empty() => {
+                        let (org, slug) = (org.to_string(), team.slug.clone());
+                        let route =
+                            crate::Route::Team { org: org.clone(), slug: slug.clone(), tab: crate::TeamTab::default() };
+                        let name = strong(&team.name).id(("asked-team", i)).aria_label(team.name.clone());
+                        cards::pointed(
+                            crate::bits::leads_to(name, account, route),
+                            account,
+                            Subject::Team { org, slug },
+                        )
+                        .into_any_element()
+                    }
+                    _ => strong(&team.name).into_any_element(),
                 };
                 let name = hstack(8.).flex_1().min_w_0().child(octicon(Octicon::People, p.fg_muted)).child(team_name);
                 reviewers.push(

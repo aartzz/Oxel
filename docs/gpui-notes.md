@@ -59,6 +59,9 @@ repository. Their ideas live on in `crates/ui` and `crates/render`.
   were added. `LogView::settle` scrolls over a few frames, by `bounds_for_item`.
 - What depends on where rows ended up can be drawn in the same frame: a `canvas` after the list
   sees `bounds_for_item` and `max_offset_for_scrollbar`. `RepoList::frame` draws its box so.
+- **A row that loads the next page while it's drawn must only redraw if it really asked for one.** With `cx.defer` and an
+  unconditional `cx.notify()`, every redraw causes the next one until the page is there, or forever if it fails: a busy core,
+  and a test that never ends. See `Paged::more` in `views/src/org/mod.rs`.
 
 ## Keyboard and focus
 

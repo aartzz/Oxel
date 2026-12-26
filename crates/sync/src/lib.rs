@@ -46,6 +46,7 @@ mod live;
 pub mod me;
 pub mod merge_queue;
 pub mod notices;
+pub mod orgs;
 pub mod package_fate;
 pub mod package_tidy;
 pub mod packages;

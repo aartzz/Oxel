@@ -46,6 +46,11 @@ pub enum Route {
         tab: ProfileTab,
     },
     /// A user's star list (`github.com/stars/LOGIN/lists/SLUG`).
+    Team {
+        org: String,
+        slug: String,
+        tab: TeamTab,
+    },
     StarList {
         login: String,
         slug: String,
@@ -462,6 +467,17 @@ pub enum ProfileTab {
     Following,
     /// The members of an organization.
     People,
+    /// The teams of an organization.
+    Teams,
+}
+
+/// The parts of a team's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TeamTab {
+    #[default]
+    Members,
+    Repositories,
+    Teams,
 }
 
 impl ProfileTab {
@@ -476,6 +492,7 @@ impl ProfileTab {
             Self::Followers => "followers",
             Self::Following => "following",
             Self::People => "people",
+            Self::Teams => "teams",
         }
     }
 
@@ -483,7 +500,15 @@ impl ProfileTab {
         if name == "packages" {
             return Self::Packages;
         }
-        let all = [Self::Repositories, Self::Projects, Self::Stars, Self::Followers, Self::Following, Self::People];
+        let all = [
+            Self::Repositories,
+            Self::Projects,
+            Self::Stars,
+            Self::Followers,
+            Self::Following,
+            Self::People,
+            Self::Teams,
+        ];
         all.into_iter().find(|t| t.name() == name).unwrap_or_default()
     }
 }
@@ -1012,9 +1037,17 @@ impl Route {
             Self::Watching => format!("{at}/watching"),
             Self::Profile { login, tab } => match tab {
                 ProfileTab::Overview => format!("{at}/{login}"),
-                ProfileTab::People => format!("{at}/orgs/{login}/people"),
+                tab @ (ProfileTab::People | ProfileTab::Teams) => format!("{at}/orgs/{login}/{}", tab.name()),
                 tab => format!("{at}/{login}?tab={}", tab.name()),
             },
+            Self::Team { org, slug, tab } => {
+                let tab = match tab {
+                    TeamTab::Members => "",
+                    TeamTab::Repositories => "/repositories",
+                    TeamTab::Teams => "/teams",
+                };
+                format!("{at}/orgs/{org}/teams/{slug}{tab}")
+            }
             Self::StarList { login, slug } => format!("{at}/stars/{login}/lists/{slug}"),
             Self::Pulls(q) => list_url(q, "pulls", "is:pr"),
             Self::Issues(q) => list_url(q, "issues", "is:issue"),
@@ -1491,7 +1524,16 @@ impl Route {
             }
             [owner, repo, "packages"] => Some(Self::RepoPackages { repo: format!("{owner}/{repo}") }),
             ["orgs", login] => Some(Self::profile(login)),
-            ["orgs", login, tab @ ("repositories" | "people" | "projects")] => {
+            ["orgs", org, "teams", slug, ref tail @ ..] => {
+                let tab = match tail {
+                    [] | ["members"] => TeamTab::Members,
+                    ["repositories"] => TeamTab::Repositories,
+                    ["teams"] => TeamTab::Teams,
+                    _ => return None,
+                };
+                Some(Self::Team { org: org.into(), slug: slug.into(), tab })
+            }
+            ["orgs", login, tab @ ("repositories" | "people" | "projects" | "teams")] => {
                 Some(Self::Profile { login: login.into(), tab: ProfileTab::from_name(tab) })
             }
             [kind @ ("orgs" | "users"), owner, "projects", number, "settings", "fields", ..] => {
@@ -1858,6 +1900,7 @@ impl Route {
             Self::Home => Octicon::Home,
             Self::Profile { .. } => Octicon::Person,
             Self::StarList { .. } => Octicon::Star,
+            Self::Team { .. } => Octicon::People,
             Self::Inbox => Octicon::Inbox,
             Self::Comment { on, .. } => on.icon(),
             Self::Seek { repo, sought } => sought.list(repo, None).icon(),
@@ -1936,6 +1979,7 @@ impl Route {
             Self::Home => "Home".into(),
             Self::Profile { login, .. } => login.clone(),
             Self::StarList { slug, .. } => slug.clone(),
+            Self::Team { org, slug, .. } => format!("{slug} · {org}"),
             Self::Inbox => "Inbox".into(),
             Self::Pulls(query) => list("Pull requests", query),
             Self::Issues(query) => list("Issues", query),
@@ -2177,6 +2221,10 @@ mod tests {
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Followers },
             Route::StarList { login: "mona-dev".into(), slug: "rust-tools".into() },
             Route::Profile { login: "acme".into(), tab: ProfileTab::People },
+            Route::Profile { login: "acme".into(), tab: ProfileTab::Teams },
+            Route::Team { org: "acme".into(), slug: "core".into(), tab: TeamTab::Members },
+            Route::Team { org: "acme".into(), slug: "core".into(), tab: TeamTab::Repositories },
+            Route::Team { org: "acme".into(), slug: "core".into(), tab: TeamTab::Teams },
             Route::Inbox,
             Route::Watching,
             Route::NewRepo { template: None },
@@ -2514,7 +2562,8 @@ mod tests {
             "https://github.com.evil.io/o/r/pull/5",
             "github.com/o/r/pull/x",
             "https://github.com/settings/profile",
-            "https://github.com/orgs/acme/teams",
+            "https://github.com/orgs/acme/teams/core/edit",
+            "https://github.com/orgs/acme/discussions",
             "https://github.com/dependabot[bot]",
             "https://github.com/marketplace/actions",
             "https://github.com/explore/email",

@@ -29,6 +29,7 @@ mod lists;
 pub mod long;
 mod many;
 mod merge_queue;
+mod orgs;
 mod packages;
 mod profile;
 mod projects;
@@ -347,6 +348,9 @@ fn handle_request(
 
     if let Some(refusal) = walled::refuse(rec, &segs, query) {
         return Some(refusal);
+    }
+    if let Some(answer) = orgs::rest(&rec.method, &segs, &user) {
+        return Some(answer);
     }
     if let Some(answer) = many::handle(&mut st, &rec.method, &segs, &rec.body) {
         return Some(answer);
@@ -829,6 +833,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
     let query = req.get("query").and_then(Value::as_str)?;
     let vars = req.get("variables").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(answer) = orgs::graphql(query, &vars, user) {
+        return Some((200, answer));
+    }
     if query.contains("query MergeQueue(") {
         return Some((200, merge_queue::answer(st, &vars)));
     }

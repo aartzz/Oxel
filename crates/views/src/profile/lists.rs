@@ -264,7 +264,6 @@ impl ProfilePage {
         let title = match self.tab {
             ProfileTab::Followers => "Followers",
             ProfileTab::Following => "Following",
-            ProfileTab::People => "People",
             _ => "",
         };
         if !title.is_empty() {
@@ -345,7 +344,7 @@ impl ProfilePage {
             ProfileTab::Stars => "No starred repositories yet.",
             ProfileTab::Followers => "No followers yet.",
             ProfileTab::Following => "Not following anybody yet.",
-            _ => "No public members.",
+            _ => "Nothing here.",
         };
         let view = cx.weak_entity();
         let again = Rc::new(move |cx: &mut App| {

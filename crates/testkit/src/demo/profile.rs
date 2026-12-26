@@ -325,7 +325,7 @@ fn org(st: &DemoState, login: &str) -> Option<Value> {
         "isVerified": login == "acme",
         "viewerIsFollowing": st.following.contains(&login.to_ascii_lowercase()),
         "repositories": {"totalCount": repos.len()},
-        "membersWithRole": {"totalCount": people.len(), "nodes": people},
+        "membersWithRole": {"totalCount": super::orgs::member_count(login), "nodes": people},
         "itemShowcase": {"hasPinnedItems": login == "acme", "items": {"nodes": repos}},
     }))
 }
@@ -497,7 +497,6 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
         "StarredRepos" => json!({"user": {"starredRepositories": list(cards(st, |n| st.starred.contains(n)))}}),
         "Followers" => json!({"user": {"followers": list(others())}}),
         "Following" => json!({"user": {"following": list(others())}}),
-        "Members" => json!({"organization": {"membersWithRole": list(others())}}),
         "ReleaseCategories" => {
             let nodes = json!([{ "name": "Announcements" }, { "name": "General" }]);
             let answer = json!({ "data": { "repository": { "discussionCategories": { "nodes": nodes } } } });

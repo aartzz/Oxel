@@ -119,6 +119,7 @@ pub fn should_record(route: &Route) -> bool {
         | Route::Inbox
         | Route::Profile { .. }
         | Route::StarList { .. }
+        | Route::Team { .. }
         | Route::Pulls(_)
         | Route::Issues(_)
         | Route::Milestones { .. }

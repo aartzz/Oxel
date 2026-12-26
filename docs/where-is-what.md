@@ -87,6 +87,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Seek` | `SeekPage`, until the page of a notification is found | `seek.rs` |
 | `Comment` | The page of the conversation, then `Page::point` | `aim.rs` |
 | `Profile` | `ProfilePage` | `profile.rs` |
+| `Team` | `TeamPage` | `org/team.rs`. The People and Teams tabs of an organization: `org/people.rs`, `org/teams.rs`. Wants: `sync/src/orgs.rs` |
 | `Settings` | `SettingsPage` | `settings_page.rs` |
 | `InboxRules` | `RulesPage` | `rules_page.rs` |
 | `InboxRule` | `RuleForm` | `rules_page/form.rs` |

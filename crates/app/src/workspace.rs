@@ -28,7 +28,7 @@ use views::{
     ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage, ProjectSettingsPage, PublishPage, ReleasesPage,
     RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage,
     SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage,
-    TaskPage, ThreadPage, TopicPage, TrendingPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
+    TaskPage, TeamPage, ThreadPage, TopicPage, TrendingPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
     new_gist_with, page_nav,
 };
 
@@ -603,7 +603,9 @@ impl Workspace {
         }
         let place = &self.tabs[self.active].place;
         let want = match (&place.route, place.route.section()) {
-            (Route::Profile { login, .. } | Route::StarList { login, .. }, _) => sync::profile::profile(login),
+            (Route::Profile { login, .. } | Route::StarList { login, .. } | Route::Team { org: login, .. }, _) => {
+                sync::profile::profile(login)
+            }
             (_, Some((repo, _))) => sync::profile::repo_head(&repo),
             _ => return false,
         };
@@ -675,6 +677,7 @@ impl Workspace {
                     t.place.route,
                     Route::Profile { .. }
                         | Route::StarList { .. }
+                        | Route::Team { .. }
                         | Route::Projects { .. }
                         | Route::Project { .. }
                         | Route::Package { .. }
@@ -746,6 +749,9 @@ impl Workspace {
             }
             Route::Profile { login, tab } => {
                 wrap(cx.new(|cx| ProfilePage::new(place.account, login.clone(), *tab, window, cx)), cx)
+            }
+            Route::Team { org, slug, tab } => {
+                wrap(cx.new(|cx| TeamPage::new(place.account, org.clone(), slug.clone(), *tab, cx)), cx)
             }
             Route::StarList { login, slug } => wrap(
                 cx.new(|cx| ProfilePage::new_star_list(place.account, login.clone(), slug.clone(), window, cx)),
