@@ -30,6 +30,21 @@ fn minutes(seconds: u64) -> String {
     }
 }
 
+fn preference_key(account: u64, repo: &str) -> String {
+    format!("merge_method:{account}:{}", repo.to_ascii_lowercase())
+}
+
+pub(super) fn preferred(account: u64, repo: &str, cx: &App) -> Option<String> {
+    use settings::MergeMethod::*;
+    let hub = crate::hub(cx).read(cx);
+    match hub.settings.merge.method {
+        Last => hub.store.setting(&preference_key(account, repo)).ok().flatten(),
+        Merge => Some("MERGE".into()),
+        Rebase => Some("REBASE".into()),
+        Squash => Some("SQUASH".into()),
+    }
+}
+
 impl ThreadPage {
     pub(super) fn methods(&self) -> Vec<&'static str> {
         let extra = &self.model.extra;
@@ -83,6 +98,12 @@ impl ThreadPage {
 
     fn merge(&mut self, cx: &mut Context<Self>) {
         let (Some(form), sha) = (self.merge_form.take(), self.model.sha().to_string()) else { return };
+        let account = self.subject.account;
+        let _ = crate::hub(cx).read(cx).store.set_account_setting(
+            account,
+            &preference_key(account, &self.subject.repo),
+            &form.method,
+        );
         let edit = Edit::Merge {
             method: form.method.to_lowercase(),
             title: form.title.read(cx).value().to_string(),

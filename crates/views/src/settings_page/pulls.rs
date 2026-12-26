@@ -2,8 +2,9 @@
 
 use gpui_kit::{prelude::*, *};
 
-use super::rows::{group, page, toggle_row};
+use super::rows::{group, page, row, segmented, toggle_row};
 use crate::hub;
+use settings::MergeMethod;
 
 pub struct PullRequests;
 
@@ -17,6 +18,23 @@ impl Render for PullRequests {
             false,
             cx,
         ));
-        page("pull-request-settings", [reviews], cx)
+        let method = row(
+            "Merge method",
+            "Last used remembers your choice for each repository.",
+            false,
+            segmented(
+                &["merge", "method"],
+                hub(cx).read(cx).settings.merge.method,
+                &[
+                    ("Last used", "last", MergeMethod::Last),
+                    ("Merge", "merge", MergeMethod::Merge),
+                    ("Squash", "squash", MergeMethod::Squash),
+                    ("Rebase", "rebase", MergeMethod::Rebase),
+                ],
+                cx,
+            ),
+            cx,
+        );
+        page("pull-request-settings", [reviews, group("Merging", cx).child(method)], cx)
     }
 }

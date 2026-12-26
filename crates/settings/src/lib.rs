@@ -24,6 +24,8 @@ pub const TEMPLATE: &str = "\
 # accent = \"default\" # the theme's own, or \"blue\", \"purple\", \"pink\", \"red\", \"orange\", \"yellow\", \"teal\", \"gray\" or a color such as \"#8957e5\"
 # accent_links = false # true gives links, unread dots, selection and the focus ring the accent too
 # graph = \"github\" # the contribution graph on profiles as \"github\" or \"gitlab\" draws it
+# [merge]
+# method = \"last\" # last, merge, squash or rebase
 # [tabs]
 # restore = \"all\" # all, pinned or none
 # first = \"inbox\" # the tab that doesn't close: \"inbox\", \"home\", \"pull_requests\", \"issues\", \"profile\" or a repository such as \"rust-lang/rust\"
@@ -132,13 +134,15 @@ cfg_enum! {
     Density { Comfortable, Compact }
     GroupBy { Date, Repository, Reason, None }
     Restore { All, Pinned, None }
+    MergeMethod { Last, Merge, Squash, Rebase }
     PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
     #[derive(Default, Eq)] SavedSearch { query: String, icon: String, color: String, alert: bool }
-    #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
+    #[derive(Default)] Settings { merge: Merge, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
     #[derive(Eq)] Tabs { first: Start, new: Start, restore: Restore }
+    #[derive(Default,Eq)] Merge { method: MergeMethod }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
     #[derive(Eq)] Reviews {
@@ -323,6 +327,8 @@ impl Settings {
                     "accent" => c.set(&mut s.theme.accent, v, sp, v.as_str().map(Into::into), "theme.accent must be a string."),
                     "accent_links" => c.bool(&mut s.theme.accent_links, "theme.accent_links", v, sp),
                     "graph" => c.en(&mut s.theme.graph, "theme.graph", v, sp, "\"github\" or \"gitlab\"", GRAPHS)),
+                "merge" => walk!(c,"merge",item,sp,|c,k,v,sp|
+                    "method" => c.en(&mut s.merge.method,"merge.method",v,sp,"last, merge, squash or rebase",&[("last",MergeMethod::Last),("merge",MergeMethod::Merge),("rebase",MergeMethod::Rebase),("squash",MergeMethod::Squash)])),
                 "tabs" => walk!(c, "tabs", item, sp, |c, k, v, sp|
                     "restore" => c.en(&mut s.tabs.restore,"tabs.restore",v,sp,"all, pinned or none",&[("all",Restore::All),("pinned",Restore::Pinned),("none",Restore::None)]),
                     "first" => c.start(&mut s.tabs.first, "tabs.first", v, sp),
@@ -574,4 +580,16 @@ impl Ctx<'_> {
         }
         hours.map(|hours| Then::Snooze { hours })
     }
+}
+
+#[test]
+fn tab_and_merge_preferences() {
+    let (s, problems) = Settings::parse("[tabs]\nrestore='pinned'\n[merge]\nmethod='squash'");
+    assert!(problems.is_empty());
+    assert_eq!(s.tabs.restore, Restore::Pinned);
+    assert_eq!(s.merge.method, MergeMethod::Squash);
+    let (s, problems) = Settings::parse("[tabs]\nrestore='wrong'\n[merge]\nmethod=false");
+    assert_eq!(problems.len(), 2);
+    assert_eq!(s.tabs.restore, Restore::All);
+    assert_eq!(s.merge.method, MergeMethod::Last);
 }

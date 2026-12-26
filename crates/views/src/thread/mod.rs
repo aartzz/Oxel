@@ -328,6 +328,7 @@ impl ThreadPage {
         })
         .detach();
         Self::follow_news(cx);
+        let merge_method = merge::preferred(account, &subject.repo, cx);
         let mut this = Self {
             decided: None,
             subject,
@@ -359,7 +360,7 @@ impl ThreadPage {
             homeless: None,
             new_title: None,
             merge_form: None,
-            merge_method: None,
+            merge_method,
             picker: None,
             subscribed: None,
             finder: links::Finder::default(),

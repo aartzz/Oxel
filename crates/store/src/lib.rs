@@ -165,7 +165,7 @@ impl Store {
                 tx.execute("DELETE FROM setting WHERE key = ?1", [format!("{of}{account}")])?;
             }
             // These have more behind the account: a search, a workflow.
-            for of in ["search_look:", "started:"] {
+            for of in ["search_look:", "started:", "merge_method:"] {
                 let of = format!("{of}{account}:");
                 tx.execute("DELETE FROM setting WHERE substr(key, 1, length(?1)) = ?1", [of])?;
             }
@@ -628,6 +628,7 @@ pub(crate) mod tests {
         store.set_setting("watched-runs", &runs).unwrap();
         store.set_setting("draft:1:o/a#5", &"my draft").unwrap();
         store.set_setting("search_look:1:is:open", &"secret-look").unwrap();
+        store.set_setting("merge_method:1:o/a", &"secret-method").unwrap();
         store.set_setting("started:1:o/a:ci.yml", &"secret-input").unwrap();
         store.set_setting("search_look:12:is:open", &"other-look").unwrap();
 
