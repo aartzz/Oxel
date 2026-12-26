@@ -28,11 +28,18 @@ fn int(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
     Some(piece.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b)))
 }
 
+/// A ZIP comment is arbitrary bytes and can contain the end signature.
+/// Both artifact and repository listings need the declared comment to fit exactly.
+pub(crate) fn zip_end(bytes: &[u8]) -> Option<usize> {
+    let last = bytes.len().checked_sub(22)?;
+    (last.saturating_sub(0xffff)..=last)
+        .rev()
+        .find(|&at| bytes[at..].starts_with(b"PK\x05\x06") && int(bytes, at + 20, 2) == Some((last - at) as u64))
+}
+
 /// How many files there are, and where their list starts.
 fn list_at(bytes: &[u8]) -> Option<(u64, u64)> {
-    let last = bytes.len().checked_sub(22)?;
-    // A remark of up to 64 KB can follow.
-    let end = (last.saturating_sub(65_535)..=last).rev().find(|&i| bytes[i..].starts_with(b"PK\x05\x06"))?;
+    let end = zip_end(bytes)?;
     let (count, start) = (int(bytes, end + 10, 2)?, int(bytes, end + 16, 4)?);
     // Big archives keep the real numbers in a second place.
     if (count == 0xffff || start == 0xffff_ffff)
@@ -147,6 +154,16 @@ mod tests {
         assert_eq!(archive.read(1, 600).unwrap(), "hello ".repeat(100).as_bytes());
         assert!(archive.read(1, 599).unwrap_err().contains("too large"));
         assert!(archive.read(2, 9).is_err());
+    }
+
+    #[test]
+    fn a_signature_in_the_comment_does_not_hide_an_artifact() {
+        let mut bytes = zip();
+        let comment = b"PK\x05\x06 is the end signature of the file";
+        bytes.truncate(bytes.len() - 2);
+        bytes.extend((comment.len() as u16).to_le_bytes());
+        bytes.extend(comment);
+        assert_eq!(Archive::open(bytes).unwrap().read(0, 4).unwrap(), b"out!");
     }
 
     #[test]

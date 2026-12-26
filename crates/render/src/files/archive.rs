@@ -52,14 +52,7 @@ fn number(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
 
 fn zip(bytes: &[u8]) -> Result<Archive, &'static str> {
     const BROKEN: &str = "This archive is damaged: its list of files is missing.";
-    const END: usize = 22;
-    // The directory's place stands at the very end, before a comment of up to 64 KB.
-    let last = bytes.len().checked_sub(END).ok_or(BROKEN)?;
-    let mut places = (last.saturating_sub(0xffff)..=last).rev();
-    // A ZIP comment is arbitrary bytes and may itself contain the end signature.
-    let end = places
-        .find(|&at| bytes[at..].starts_with(b"PK\x05\x06") && number(bytes, at + 20, 2) == Some((last - at) as u64))
-        .ok_or(BROKEN)?;
+    let end = crate::archive::zip_end(bytes).ok_or(BROKEN)?;
     let total = number(bytes, end + 10, 2).ok_or(BROKEN)?;
     let start = number(bytes, end + 16, 4).ok_or(BROKEN)?;
     if total == 0xffff || start == 0xffff_ffff {
