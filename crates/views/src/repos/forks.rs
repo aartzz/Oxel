@@ -12,6 +12,7 @@ use super::fork;
 use crate::{
     Page, Route,
     bits::{EMPTY_LIST, hstack, leads_to, list_box, page_column, page_row, strong, vstack},
+    cards::{self, Subject},
     code::{format_count, page_heading, state_box},
     hub, picture,
 };
@@ -108,14 +109,22 @@ impl ForksPage {
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .child(picture(self.account, &fork.owner.avatar_url, 32., 16., cx))
             .child(
-                vstack(2.).flex_1().min_w_0().child(strong(fork.full_name.clone()).truncate()).child(
-                    hstack(16.)
-                        .text_size(px(12.))
-                        .text_color(color(p.fg_muted))
-                        .child(number(Octicon::Star, fork.stargazers_count))
-                        .child(number(Octicon::RepoForked, fork.forks_count))
-                        .children(pushed),
-                ),
+                vstack(2.)
+                    .flex_1()
+                    .min_w_0()
+                    .child(cards::pointed(
+                        strong(fork.full_name.clone()).truncate(),
+                        self.account,
+                        Subject::Repo { repo: fork.full_name.clone() },
+                    ))
+                    .child(
+                        hstack(16.)
+                            .text_size(px(12.))
+                            .text_color(color(p.fg_muted))
+                            .child(number(Octicon::Star, fork.stargazers_count))
+                            .child(number(Octicon::RepoForked, fork.forks_count))
+                            .children(pushed),
+                    ),
             )
             .into_any_element()
     }

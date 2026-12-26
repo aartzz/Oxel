@@ -25,7 +25,8 @@ use super::{
 };
 use crate::{
     Route, avatar,
-    bits::{code_title, counter, grouped, gutter, hstack, icon_button, label_chip, tag, vstack},
+    bits::{code_title, counter, grouped, gutter, has_profile, hstack, icon_button, label_chip, tag, vstack},
+    cards::{self, Subject},
 };
 
 pub(super) const COL_WIDTH: f32 = 350.;
@@ -573,13 +574,18 @@ fn draw_card_chip(account: u64, chip: &CardChip, p: &Palette, cx: &App) -> Vec<A
             hstack(0.)
                 .flex_none()
                 .children(reviewers.iter().take(3).enumerate().map(|(i, r)| {
-                    div()
+                    let el = div()
                         .flex_none()
                         .when(i > 0, |d| d.ml(px(-4.)))
                         .rounded_full()
                         .border_1()
                         .border_color(color(p.bg_default))
-                        .child(avatar(account, &r.avatar_url, 18., cx))
+                        .child(avatar(account, &r.avatar_url, 18., cx));
+                    if !r.is_team && has_profile(&r.name) {
+                        cards::pointed(el, account, Subject::Person { login: r.name.clone() })
+                    } else {
+                        el
+                    }
                 }))
                 .into_any_element(),
         ],
@@ -1411,7 +1417,7 @@ impl ProjectPage {
         let (icon, tint) = item_icon(card.kind, card.state.as_deref(), card.state_reason.as_deref(), card.is_draft, p);
         let faces = hstack(0.).flex_none().children(card.assignees.iter().take(3).enumerate().map(|(i, u)| {
             let login = u.login.clone();
-            div()
+            let el = div()
                 .id(SharedString::from(format!("{id}-a-{i}")))
                 .flex_none()
                 .when(i > 0, |d| d.ml(px(-6.)))
@@ -1419,7 +1425,12 @@ impl ProjectPage {
                 .border_1()
                 .border_color(color(p.bg_default))
                 .tooltip(move |window, cx| Tooltip::new(login.clone()).build(window, cx))
-                .child(avatar(account, &u.avatar_url, 20., cx))
+                .child(avatar(account, &u.avatar_url, 20., cx));
+            if has_profile(&u.login) {
+                cards::pointed(el, account, Subject::Person { login: u.login.clone() })
+            } else {
+                el
+            }
         }));
 
         let more_btn = (!pending).then(|| {

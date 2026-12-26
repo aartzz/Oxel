@@ -15,6 +15,7 @@ use super::{ThreadPage, parse_issue_ref, side::PickerKind, state_icon};
 use crate::{
     Route,
     bits::{code_title, hstack, icon_button, leads_to, vstack},
+    cards::{self, Subject},
     hub, open_link,
     picker::{PickerFooter, PickerItem, PickerVisual},
 };
@@ -367,7 +368,11 @@ impl ThreadPage {
             vstack(0.)
                 .flex_1()
                 .min_w_0()
-                .child(div().truncate().child(code_title(title, cx)))
+                .child(cards::pointed(
+                    div().truncate().child(code_title(title, cx)),
+                    self.subject.account,
+                    Subject::Thread { repo: repository.name_with_owner.clone(), number: *number },
+                ))
                 .child(div().truncate().text_size(px(12.)).text_color(color(p.fg_muted)).child(place)),
         )
     }

@@ -7,7 +7,8 @@ use ui::{ActiveLook, Octicon, Palette, Tooltip, color, octicon};
 use super::model::{Cell, ItemKind, format_number};
 use crate::{
     Route, avatar,
-    bits::{code_title, hstack, label_chip, leads_to, tag},
+    bits::{code_title, has_profile, hstack, label_chip, leads_to, tag},
+    cards::{self, Subject},
 };
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -122,13 +123,19 @@ pub fn draw_cell(account: u64, row_id: usize, col: usize, cell: &Cell, cx: &App)
             };
             let text = div().min_w_0().truncate().child(code_title(title, cx));
             let title_el = match route {
-                Some(route) => leads_to(
-                    text.id(SharedString::from(format!("pt-{row_id}-{col}"))).aria_label(title.clone()),
-                    account,
-                    route,
-                )
-                .hover(|s| s.text_color(color(p.fg_link)).underline())
-                .into_any_element(),
+                Some(route) => {
+                    let link = leads_to(
+                        text.id(SharedString::from(format!("pt-{row_id}-{col}"))).aria_label(title.clone()),
+                        account,
+                        route.clone(),
+                    )
+                    .hover(|s| s.text_color(color(p.fg_link)).underline());
+                    match cards::of(&route) {
+                        Some(subject) => cards::pointed(link, account, subject),
+                        None => link,
+                    }
+                    .into_any_element()
+                }
                 None => text.into_any_element(),
             };
             hstack(8.)
@@ -156,7 +163,7 @@ pub fn draw_cell(account: u64, row_id: usize, col: usize, cell: &Cell, cx: &App)
         Cell::Assignees(people) => {
             let faces = people.iter().take(3).enumerate().map(|(i, u)| {
                 let login = u.login.clone();
-                div()
+                let el = div()
                     .id(SharedString::from(format!("pa-{row_id}-{col}-{i}")))
                     .flex_none()
                     .when(i > 0, |d| d.ml(px(-4.)))
@@ -164,7 +171,12 @@ pub fn draw_cell(account: u64, row_id: usize, col: usize, cell: &Cell, cx: &App)
                     .border_1()
                     .border_color(color(p.bg_default))
                     .tooltip(move |window, cx| Tooltip::new(login.clone()).build(window, cx))
-                    .child(avatar(account, &u.avatar_url, 20., cx))
+                    .child(avatar(account, &u.avatar_url, 20., cx));
+                if has_profile(&u.login) {
+                    cards::pointed(el, account, Subject::Person { login: u.login.clone() })
+                } else {
+                    el
+                }
             });
             let names = (people.len() <= 2).then(|| {
                 let text = people.iter().map(|u| u.login.as_str()).collect::<Vec<_>>().join(", ");
@@ -222,9 +234,13 @@ pub fn draw_cell(account: u64, row_id: usize, col: usize, cell: &Cell, cx: &App)
                 if pr.repository.name_with_owner.is_empty() {
                     chip.into_any_element()
                 } else {
-                    leads_to(chip, account, Route::pull(pr.repository.name_with_owner.clone(), pr.number))
-                        .hover(|s| s.text_color(color(p.fg_link)).underline())
-                        .into_any_element()
+                    cards::pointed(
+                        leads_to(chip, account, Route::pull(pr.repository.name_with_owner.clone(), pr.number))
+                            .hover(|s| s.text_color(color(p.fg_link)).underline()),
+                        account,
+                        Subject::Thread { repo: pr.repository.name_with_owner.clone(), number: pr.number },
+                    )
+                    .into_any_element()
                 }
             }))
             .into_any_element(),
@@ -233,7 +249,7 @@ pub fn draw_cell(account: u64, row_id: usize, col: usize, cell: &Cell, cx: &App)
             .overflow_hidden()
             .children(reviewers.iter().take(4).enumerate().map(|(i, r)| {
                 let name = r.name.clone();
-                div()
+                let el = div()
                     .id(SharedString::from(format!("pr-{row_id}-{col}-{i}")))
                     .flex_none()
                     .when(i > 0, |d| d.ml(px(-4.)))
@@ -241,7 +257,12 @@ pub fn draw_cell(account: u64, row_id: usize, col: usize, cell: &Cell, cx: &App)
                     .border_1()
                     .border_color(color(p.bg_default))
                     .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-                    .child(avatar(account, &r.avatar_url, 20., cx))
+                    .child(avatar(account, &r.avatar_url, 20., cx));
+                if !r.is_team && has_profile(&r.name) {
+                    cards::pointed(el, account, Subject::Person { login: r.name.clone() })
+                } else {
+                    el
+                }
             }))
             .into_any_element(),
         Cell::Parent(parent) => {
@@ -254,12 +275,16 @@ pub fn draw_cell(account: u64, row_id: usize, col: usize, cell: &Cell, cx: &App)
             if parent.repository.name_with_owner.is_empty() {
                 link.into_any_element()
             } else {
-                leads_to(
-                    link,
+                cards::pointed(
+                    leads_to(
+                        link,
+                        account,
+                        Route::Issue { repo: parent.repository.name_with_owner.clone(), number: parent.number },
+                    )
+                    .hover(|s| s.text_color(color(p.fg_link)).underline()),
                     account,
-                    Route::Issue { repo: parent.repository.name_with_owner.clone(), number: parent.number },
+                    Subject::Thread { repo: parent.repository.name_with_owner.clone(), number: parent.number },
                 )
-                .hover(|s| s.text_color(color(p.fg_link)).underline())
                 .into_any_element()
             }
         }

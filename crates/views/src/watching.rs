@@ -20,6 +20,7 @@ use ui::{
 use crate::{
     Gap, Page, Route, avatar,
     bits::{EMPTY_LIST, heading, hstack, leads_to, list_box, page_column, row_height, tag, vstack},
+    cards::{self, Subject},
     code::state_box,
     hub, outside, refused,
 };
@@ -249,11 +250,15 @@ impl WatchingPage {
                 menu
             },
         );
-        let link = leads_to(div().id(("watch-repo", i)), account, Route::Repo(row.repo.clone()))
-            .truncate()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color(p.fg_link))
-            .child(row.repo.clone());
+        let link = cards::pointed(
+            leads_to(div().id(("watch-repo", i)), account, Route::Repo(row.repo.clone()))
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(p.fg_link))
+                .child(row.repo.clone()),
+            account,
+            Subject::Repo { repo: row.repo.clone() },
+        );
         let title = hstack(8.)
             .child(link)
             .when(repo.private, |d| d.child(tag("Private", p.fg_muted, p.border_default)))

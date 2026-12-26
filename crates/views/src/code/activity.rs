@@ -19,7 +19,8 @@ use ui::{
 use super::{FRESH, Refresh, page_heading, short_sha, state_box};
 use crate::{
     Page, Route,
-    bits::{EMPTY_LIST, hstack, leads_to, list_box, page_column, page_row, strong, vstack},
+    bits::{EMPTY_LIST, has_profile, hstack, leads_to, list_box, page_column, page_row, strong, vstack},
+    cards::{self, Subject},
     hub, picture,
 };
 
@@ -369,7 +370,11 @@ impl ActivityPage {
                 .text_color(color(p.fg_muted))
                 .hover(|s| s.text_color(color(p.fg_link)).underline())
                 .child(short);
-            leads_to(el, self.account, route)
+            cards::pointed(
+                leads_to(el, self.account, route),
+                self.account,
+                Subject::Commit { repo: self.repo.clone(), rev: sha.into() },
+            )
         };
 
         let commits = match (real_sha(&push.before), real_sha(&push.after)) {
@@ -390,7 +395,14 @@ impl ActivityPage {
             .min_w_0()
             .text_size(px(12.))
             .text_color(color(p.fg_muted))
-            .when(!login.is_empty(), |d| d.child(div().min_w_0().truncate().child(login.to_string())))
+            .when(!login.is_empty(), |d| {
+                let who = div().min_w_0().truncate().child(login.to_string());
+                d.child(if has_profile(login) {
+                    cards::pointed(who, self.account, Subject::Person { login: login.into() })
+                } else {
+                    who
+                })
+            })
             .when(!when.is_empty(), |d| d.child(div().flex_none().child(when)))
             .children(commits);
 

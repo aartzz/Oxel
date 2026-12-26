@@ -54,6 +54,14 @@ What every page needs:
 - **GitHub's sizes**, from `crates/views/src/bits.rs` and [gpui-notes.md](gpui-notes.md#sizes-and-spacing).
 - If it should notice news by itself, `pace::keep_looking`.
 
+## A card when pointing at something
+
+`cards::pointed(element, account, Subject::Person { login })` shows a card when the pointer rests on the element for half a second.
+`bits::login`, `bits::face` and links in rendered text do it by themselves. The element should be as large as the name, not as the row, and
+two of them should not lie inside each other. A new kind of card needs a `Subject` and a query in `crates/sync/src/cards.rs`, a type in
+`crates/github/src/cards.rs`, a drawing in `cards/draw.rs`, and an answer in `testkit/src/demo/cards.rs`. One card is one request, and
+within ten minutes nothing is asked twice.
+
 ## Something to read: a Want
 
 A function in `crates/sync/src/<area>.rs` that returns a `Want`. Views call it both to ask and to read, so the key is always the same:

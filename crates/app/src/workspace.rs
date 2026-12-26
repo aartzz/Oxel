@@ -22,12 +22,13 @@ use views::{
     AppSettings, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, CloneGone,
     ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage,
     DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, FocusStep, ForksPage,
-    GistForm, GistPage, GistsPage, HomePage, How, ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage,
-    LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage,
-    NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage,
-    ReleasesPage, RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage,
-    SeekPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage,
-    TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
+    GistForm, GistPage, GistsPage, HistoryPage, HomePage, How, ImportPage, InboxView, InsightsPage, IssueMoved,
+    KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage,
+    NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage,
+    PublishPage, ReleasesPage, RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView,
+    SecurityPage, SeekPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage,
+    StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
+    new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -48,11 +49,14 @@ gpui_kit::actions!(
         CloseWindow,
         NextTab,
         PreviousTab,
+        NextRecentTab,
+        PreviousRecentTab,
         Back,
         Forward,
         GoToInbox,
         NextReview,
         GoHome,
+        OpenHistory,
         KeyboardShortcuts,
         GoToCode,
         GoToIssues,
@@ -90,6 +94,7 @@ pub fn handle_actions(cx: &mut App) {
     cx.on_action(|_: &NextReview, cx| in_workspace(cx, |this, _, cx| this.next_review(cx)));
     cx.on_action(|_: &GoToInbox, cx| in_workspace(cx, |this, window, cx| this.go(Route::Inbox, false, window, cx)));
     cx.on_action(|_: &OpenSettings, cx| in_workspace(cx, |this, window, cx| this.open_settings(window, cx)));
+    cx.on_action(|_: &OpenHistory, cx| in_workspace(cx, |this, window, cx| this.open_history(window, cx)));
     cx.on_action(|_: &NewTab, cx| in_workspace(cx, |this, window, cx| this.new_tab(window, cx)));
     cx.on_action(|_: &TogglePalette, cx| in_workspace(cx, |this, window, cx| this.toggle_palette(window, cx)));
     // A dialog is drawn outside of the workspace, so a button in one ends up here.
@@ -139,6 +144,10 @@ struct Tab {
     page: Option<Rc<dyn AnyPage>>,
     /// The comment to go to when the tab is shown.
     mark: Option<Mark>,
+    /// Whether the current place has been recorded in browsing history.
+    recorded: bool,
+    /// Last title seen from `page`, so late-arriving titles update history once.
+    last_title: SharedString,
     _observe: Option<Subscription>,
     back: Vec<Visit>,
     forward: Vec<Visit>,
@@ -158,13 +167,25 @@ impl Tab {
     fn new(place: Place) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self { id, place, page: None, mark: None, _observe: None, back: vec![], forward: vec![] }
+        Self {
+            id,
+            place,
+            page: None,
+            mark: None,
+            recorded: false,
+            last_title: SharedString::default(),
+            _observe: None,
+            back: vec![],
+            forward: vec![],
+        }
     }
 
     fn visit(&mut self, place: Place, page: Option<(Rc<dyn AnyPage>, Option<Subscription>)>) -> Visit {
         let observe = self._observe.take();
         let left = self.page.take().map(|page| (page, observe));
         (self.page, self._observe) = page.map_or((None, None), |(page, observe)| (Some(page), observe));
+        self.recorded = false;
+        self.last_title = SharedString::default();
         Visit { place: std::mem::replace(&mut self.place, place), page: left }
     }
 
@@ -191,6 +212,8 @@ impl Tab {
             && next.place.account == self.place.account
             && self.page.as_ref().is_some_and(|page| page.go(&next.place.route, window, cx));
         let left = if stays {
+            self.recorded = false;
+            self.last_title = SharedString::default();
             Visit { place: std::mem::replace(&mut self.place, next.place), page: None }
         } else {
             self.visit(next.place, next.page)
@@ -218,6 +241,12 @@ fn readable<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Place>, D::
     Ok(places.into_iter().filter_map(|place| serde_json::from_value(place).ok()).collect())
 }
 
+/// A closed tab remembered so Cmd-Shift-T can put it back where it was.
+struct Closed {
+    place: Place,
+    index: usize,
+}
+
 pub struct Workspace {
     /// The first one is what the user chose for it, and doesn't close.
     tabs: Vec<Tab>,
@@ -226,7 +255,13 @@ pub struct Workspace {
     /// There is only one, and it counts what's unread also without a tab.
     inbox: Option<Entity<InboxView>>,
     active: usize,
-    closed: Vec<Place>,
+    /// Tab ids ordered by most recent use (`recent[0]` is the current tab when not cycling).
+    recent: Vec<u64>,
+    /// Position inside `recent` while Ctrl stays down during Ctrl-Tab cycling.
+    cycling: Option<usize>,
+    /// Whether Ctrl was held when the current cycle started, to catch missed releases.
+    cycling_with_ctrl: bool,
+    closed: Vec<Closed>,
     images: Entity<RecentImages>,
     /// Shown instead of the page while signing in.
     sign_in: Option<Entity<SignInView>>,
@@ -279,7 +314,15 @@ impl Workspace {
         let saved: Saved = store.setting("tabs").ok().flatten().unwrap_or_default();
         let first = first::start(&hub.read(cx).settings.tabs.first, cx);
         let (places, mut active) = first::restored(first.clone(), saved);
-        let mut tabs: Vec<_> = places.into_iter().map(Tab::new).collect();
+        let mut tabs: Vec<_> = places
+            .into_iter()
+            .map(|place| {
+                let mut tab = Tab::new(place);
+                // Restored tabs were visited in an earlier session.
+                tab.recorded = true;
+                tab
+            })
+            .collect();
         let forced_local = std::env::var_os("OXEL_LOCAL").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         if let Some(path) = forced_local.clone() {
             let place = Place { account: 0, route: Route::Local { path } };
@@ -288,6 +331,15 @@ impl Workspace {
             } else {
                 tabs.push(Tab::new(place));
                 active = tabs.len() - 1;
+            }
+        }
+        let mut recent: Vec<u64> = Vec::with_capacity(tabs.len());
+        if let Some(tab) = tabs.get(active) {
+            recent.push(tab.id);
+        }
+        for (i, tab) in tabs.iter().enumerate() {
+            if i != active {
+                recent.push(tab.id);
             }
         }
 
@@ -327,6 +379,12 @@ impl Workspace {
             }
         })
         .detach();
+        cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() {
+                this.finish_recent();
+            }
+        })
+        .detach();
         // "3 minutes ago" has to keep moving.
         cx.spawn(async move |this, cx| {
             loop {
@@ -344,6 +402,9 @@ impl Workspace {
             first,
             inbox: None,
             active,
+            recent,
+            cycling: None,
+            cycling_with_ctrl: false,
             closed: vec![],
             images,
             sign_in: None,
@@ -486,6 +547,14 @@ impl Workspace {
         match self.tabs.iter().position(|t| matches!(t.place.route, Route::Settings(_))) {
             Some(index) => self.show(index, window, cx),
             None => self.go(Route::Settings(AppSettings::default()), false, window, cx),
+        }
+    }
+
+    /// Opens the history page in a tab, or switches to it if already open.
+    fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tabs.iter().position(|t| t.place.route == Route::History) {
+            Some(index) => self.show(index, window, cx),
+            None => self.open(Place { account: 0, route: Route::History }, How::Tab, window, cx),
         }
     }
 
@@ -783,6 +852,7 @@ impl Workspace {
             }
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
             Route::Drafts => wrap(cx.new(DraftsPage::new), cx),
+            Route::History => wrap(cx.new(|cx| HistoryPage::new(window, cx)), cx),
             Route::InboxRules => wrap(cx.new(views::RulesPage::new), cx),
             Route::Watching => wrap(cx.new(|cx| views::WatchingPage::new(place.account, window, cx)), cx),
             Route::InboxRule { index, from } => {
@@ -878,9 +948,11 @@ impl Workspace {
         }
     }
 
-    /// A page can move in place, for example to other search results.
+    /// A page can move in place, for example to other search results, or learn its title later.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let mut moved = false;
+        let mut visits = vec![];
+        let mut titles = vec![];
         for tab in &mut self.tabs {
             if let Some(route) = tab.page.as_ref().and_then(|p| p.route(cx)).filter(|r| *r != tab.place.route) {
                 let old = std::mem::replace(&mut tab.place.route, route);
@@ -892,7 +964,25 @@ impl Workspace {
                     let place = Place { account: tab.place.account, route: old };
                     tab.remember(Visit { place, page: None });
                 }
+                let title = tab.page.as_ref().map_or_else(|| tab.place.route.title().into(), |p| p.title(cx));
+                tab.recorded = true;
+                tab.last_title = title.clone();
+                visits.push((tab.place.clone(), title));
                 moved = true;
+            } else if let Some(page) = &tab.page {
+                let title = page.title(cx);
+                if title != tab.last_title && !title.is_empty() {
+                    tab.last_title = title.clone();
+                    titles.push((tab.place.clone(), title));
+                }
+            }
+        }
+        if self.sign_in.is_none() {
+            for (place, title) in visits {
+                views::history::record(place, title.to_string(), cx);
+            }
+            for (place, title) in titles {
+                views::history::update_title(&place, &title, cx);
             }
         }
         if moved {
@@ -930,7 +1020,21 @@ impl Workspace {
         .detach();
     }
 
+    fn promote(&mut self, id: u64) {
+        self.recent.retain(|&other| other != id);
+        self.recent.insert(0, id);
+    }
+
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let index = index.min(self.tabs.len() - 1);
+        self.cycling = None;
+        self.cycling_with_ctrl = false;
+        let id = self.tabs[index].id;
+        self.promote(id);
+        self.activate(index, window, cx);
+    }
+
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let index = index.min(self.tabs.len() - 1);
         if index != self.active {
             // It lists what can be done on the page it was opened over.
@@ -945,15 +1049,59 @@ impl Workspace {
                 page.point(mark, window, cx);
             }
         }
+        if self.sign_in.is_none() && !self.tabs[self.active].recorded {
+            let tab = &mut self.tabs[self.active];
+            let title = tab.page.as_ref().map_or_else(|| tab.place.route.title().into(), |page| page.title(cx));
+            tab.recorded = true;
+            tab.last_title = title.clone();
+            let place = tab.place.clone();
+            views::history::record(place, title.to_string(), cx);
+        }
         self.strip.scroll_to_item(self.active);
         hub(cx).read(cx).ask_around(&self.tabs[self.active].place);
         self.save(cx);
         cx.notify();
     }
 
+    /// Steps through tabs in order of last use while Ctrl stays held down.
+    fn cycle_recent(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cycling.is_some() && self.cycling_with_ctrl && !window.modifiers().control {
+            self.finish_recent();
+        }
+        self.recent.retain(|id| self.tabs.iter().any(|tab| tab.id == *id));
+        let len = self.recent.len();
+        if len <= 1 {
+            return;
+        }
+        if self.cycling.is_none() {
+            self.cycling_with_ctrl = window.modifiers().control;
+        }
+        let pos = match self.cycling {
+            Some(pos) if forward => (pos + 1) % len,
+            Some(pos) => (pos + len - 1) % len,
+            None if forward => 1,
+            None => len - 1,
+        };
+        self.cycling = Some(pos);
+        if let Some(index) = self.tabs.iter().position(|tab| tab.id == self.recent[pos]) {
+            self.activate(index, window, cx);
+        }
+    }
+
+    /// Commits the tab chosen by Ctrl-Tab to the front of the MRU order when Ctrl is released.
+    fn finish_recent(&mut self) {
+        self.cycling_with_ctrl = false;
+        if self.cycling.take().is_some()
+            && let Some(tab) = self.tabs.get(self.active)
+        {
+            let id = tab.id;
+            self.promote(id);
+        }
+    }
+
     /// What was about something that is gone goes from the tabs and from the way back.
     fn forget(&mut self, gone: impl Fn(&Place) -> bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.closed.retain(|place| !gone(place));
+        self.closed.retain(|closed| !gone(&closed.place));
         let here = self.tabs[self.active].id;
         for tab in &mut self.tabs {
             tab.back.retain(|visit| !gone(&visit.place));
@@ -969,6 +1117,7 @@ impl Workspace {
             index += 1;
             index == 1 || tab.id == here || tab.page.is_some() || tab.place.route != Route::Home
         });
+        self.recent.retain(|id| self.tabs.iter().any(|tab| tab.id == *id));
         if gone(&self.first) {
             self.first.route = Route::Home;
         }
@@ -998,8 +1147,8 @@ impl Workspace {
             None => false,
         };
         follow(&mut self.first);
-        for place in &mut self.closed {
-            follow(place);
+        for closed in &mut self.closed {
+            follow(&mut closed.place);
         }
         for tab in &mut self.tabs {
             for visit in tab.back.iter_mut().chain(&mut tab.forward) {
@@ -1029,8 +1178,8 @@ impl Workspace {
             here
         };
         follow(&mut self.first);
-        for place in &mut self.closed {
-            follow(place);
+        for closed in &mut self.closed {
+            follow(&mut closed.place);
         }
         let mut any = false;
         for tab in &mut self.tabs {
@@ -1050,7 +1199,10 @@ impl Workspace {
     }
 
     fn insert(&mut self, at: usize, place: Place) {
-        self.tabs.insert(at, Tab::new(place));
+        let tab = Tab::new(place);
+        // New background tabs sit at the end of MRU order; foreground ones are promoted by `show`.
+        self.recent.push(tab.id);
+        self.tabs.insert(at, tab);
         self.active += usize::from(self.active >= at);
     }
 
@@ -1090,6 +1242,8 @@ impl Workspace {
                 hub(cx).clone().update(cx, |hub, _| hub.focus_moved(&here.place, &place));
                 here.place = place;
                 (here.page, here._observe) = (None, None);
+                here.recorded = false;
+                here.last_title = SharedString::default();
                 here.mark = mark;
                 self.show(self.active, window, cx);
             }
@@ -1111,6 +1265,7 @@ impl Workspace {
                     self.insert(self.active + 1, place);
                     self.active + 1
                 });
+                self.tabs[index].recorded = false;
                 self.tabs[index].mark = mark;
                 self.show(index, window, cx);
             }
@@ -1157,7 +1312,10 @@ impl Workspace {
         if index == 0 || index >= self.tabs.len() {
             return;
         }
-        self.closed.push(self.tabs.remove(index).place);
+        let closed = self.tabs.remove(index);
+        self.recent.retain(|&id| id != closed.id);
+        self.cycling = None;
+        self.closed.push(Closed { place: closed.place, index });
         if self.active >= index {
             self.show(self.active - 1, window, cx);
         } else {
@@ -1167,14 +1325,16 @@ impl Workspace {
     }
 
     fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.closed.pop() {
-            Some(place) if place.route == Route::Inbox => self.open(place, How::Tab, window, cx),
-            Some(place) => {
-                self.insert(self.active + 1, place);
-                self.show(self.active + 1, window, cx);
-            }
-            None => {}
+        let Some(closed) = self.closed.pop() else { return };
+        if closed.place.route == Route::Inbox
+            && let Some(existing) = self.tabs.iter().position(|t| t.place.route == Route::Inbox)
+        {
+            self.show(existing, window, cx);
+            return;
         }
+        let at = closed.index.clamp(1, self.tabs.len());
+        self.insert(at, closed.place);
+        self.show(at, window, cx);
     }
 
     fn cycle(&mut self, by: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1291,6 +1451,11 @@ impl Render for Workspace {
             .font_family(look.ui_font)
             .text_size(look.text_size)
             .line_height(relative(1.5))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+                if !event.modifiers.control {
+                    this.finish_recent();
+                }
+            }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
@@ -1301,6 +1466,8 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(this.tabs.len() - 1, window, cx)))
+            .on_action(cx.listener(|this, _: &NextRecentTab, window, cx| this.cycle_recent(true, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousRecentTab, window, cx| this.cycle_recent(false, window, cx)))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.step(false, window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.step(true, window, cx)))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
@@ -1344,6 +1511,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.go(Route::Inbox, false, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenHistory, window, cx| this.open_history(window, cx)))
             .on_action(cx.listener(|this, _: &AddAccount, window, cx| {
                 this.start_sign_in(Permissions::default(), window, cx);
             }))
@@ -1376,6 +1544,7 @@ impl Render for Workspace {
                     .child(div().flex_1().min_h_0().w_full().child(content))
                     .children(self.menu.clone().map(|menu| deferred(menu).with_priority(1))),
             )
+            .child(views::cards(cx))
             .children(self.palette.clone().map(|palette| {
                 deferred(
                     div()
@@ -1546,12 +1715,14 @@ mod tests {
         let other = Route::pull("acme/rocket-2", 1);
         let window = with_tabs(cx, dir.path(), &[Route::pull("acme/rocket", 7), other.clone()]);
         window
-            .update(cx, |this, _, _| this.closed.push(Place { account: 1, route: Route::pull("acme/rocket", 9) }))
+            .update(cx, |this, _, _| {
+                this.closed.push(Closed { place: Place { account: 1, route: Route::pull("acme/rocket", 9) }, index: 1 })
+            })
             .unwrap();
         let (routes, first) = move_to(window, Some("moon/ship"), cx);
         assert_eq!(routes, [routes[0].clone(), Route::pull("moon/ship", 7), other]);
         assert!(first.contains("moon/ship"), "{first}");
-        let closed = window.update(cx, |this, _, _| this.closed[0].route.clone()).unwrap();
+        let closed = window.update(cx, |this, _, _| this.closed[0].place.route.clone()).unwrap();
         assert_eq!(closed, Route::pull("moon/ship", 9));
     }
 
@@ -1622,12 +1793,115 @@ mod tests {
         let other = Route::pull("acme/rocket-2", 1);
         let window = with_tabs(cx, dir.path(), &[other.clone(), Route::pull("acme/rocket", 7)]);
         window
-            .update(cx, |this, _, _| this.closed.push(Place { account: 1, route: Route::pull("acme/rocket", 9) }))
+            .update(cx, |this, _, _| {
+                this.closed.push(Closed { place: Place { account: 1, route: Route::pull("acme/rocket", 9) }, index: 1 })
+            })
             .unwrap();
         let (routes, first) = move_to(window, None, cx);
         // Nothing is left that leads to it, also not after a restart.
         assert_eq!(routes[1..], [other]);
         assert_eq!(first, "Home");
         assert!(window.update(cx, |this, _, _| this.closed.is_empty()).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_tab_cycles_by_recent_use_and_commits_on_release(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            Route::Issue { repo: "acme/rocket".into(), number: 1 },
+            Route::Issue { repo: "acme/rocket".into(), number: 2 },
+            Route::Issue { repo: "acme/rocket".into(), number: 3 },
+        );
+        // Tabs: 0 = first (acme/rocket), 1 = a, 2 = b, 3 = c.
+        let window = with_tabs(cx, dir.path(), &[a.clone(), b.clone(), c.clone()]);
+        let active = |cx: &mut TestAppContext| window.update(cx, |this, _, _| this.active).unwrap();
+
+        // Visit 1, then 2, then 3 -> MRU order is [3, 2, 1, 0].
+        window
+            .update(cx, |this, window, cx| {
+                this.show(1, window, cx);
+                this.show(2, window, cx);
+                this.show(3, window, cx);
+            })
+            .unwrap();
+        assert_eq!(active(cx), 3);
+
+        // Ctrl-Tab, release, Ctrl-Tab, release toggles back and forth between 3 and 2.
+        window.update(cx, |this, window, cx| this.cycle_recent(true, window, cx)).unwrap();
+        assert_eq!(active(cx), 2);
+        window.update(cx, |this, _, _| this.finish_recent()).unwrap();
+        window.update(cx, |this, window, cx| this.cycle_recent(true, window, cx)).unwrap();
+        assert_eq!(active(cx), 3);
+        window.update(cx, |this, _, _| this.finish_recent()).unwrap();
+
+        // While Ctrl stays down, further Tab goes further back (3 -> 2 -> 1), Shift-Tab goes the other way (1 -> 2).
+        window.update(cx, |this, window, cx| this.cycle_recent(true, window, cx)).unwrap();
+        assert_eq!(active(cx), 2);
+        window.update(cx, |this, window, cx| this.cycle_recent(true, window, cx)).unwrap();
+        assert_eq!(active(cx), 1);
+        window.update(cx, |this, window, cx| this.cycle_recent(false, window, cx)).unwrap();
+        assert_eq!(active(cx), 2);
+        // Releasing Ctrl commits tab 2 to the front: [2, 3, 1, 0].
+        window.update(cx, |this, _, _| this.finish_recent()).unwrap();
+        window.update(cx, |this, window, cx| this.cycle_recent(true, window, cx)).unwrap();
+        assert_eq!(active(cx), 3);
+        window.update(cx, |this, _, _| this.finish_recent()).unwrap();
+
+        // A new background tab goes to the end of MRU order, and closing a tab removes it from order.
+        let bg = Place { account: 1, route: Route::Issue { repo: "acme/rocket".into(), number: 4 } };
+        window.update(cx, |this, window, cx| this.open(bg, How::Background, window, cx)).unwrap();
+        let (bg_id, last_recent) =
+            window.update(cx, |this, _, _| (this.tabs.last().unwrap().id, *this.recent.last().unwrap())).unwrap();
+        assert_eq!(bg_id, last_recent);
+
+        let closed_id = window.update(cx, |this, _, _| this.tabs[2].id).unwrap();
+        window.update(cx, |this, window, cx| this.close_now(2, window, cx)).unwrap();
+        let still_in_order = window.update(cx, |this, _, _| this.recent.contains(&closed_id)).unwrap();
+        assert!(!still_in_order);
+
+        // NextTab / PreviousTab still move by position.
+        let before = active(cx);
+        let len = window.update(cx, |this, _, _| this.tabs.len()).unwrap();
+        window.update(cx, |this, window, cx| this.cycle(1, window, cx)).unwrap();
+        assert_eq!(active(cx), (before + 1) % len);
+    }
+
+    #[gpui_kit::test]
+    fn reopen_restores_closed_tabs_at_their_old_positions(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            Route::Issue { repo: "acme/rocket".into(), number: 1 },
+            Route::Issue { repo: "acme/rocket".into(), number: 2 },
+            Route::Issue { repo: "acme/rocket".into(), number: 3 },
+        );
+        let window = with_tabs(cx, dir.path(), &[a.clone(), b.clone(), c.clone()]);
+        let routes = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |this, _, _| this.tabs[1..].iter().map(|t| t.place.route.clone()).collect::<Vec<_>>())
+                .unwrap()
+        };
+
+        // Reopen with nothing closed is a no-op.
+        window.update(cx, |this, window, cx| this.reopen(window, cx)).unwrap();
+        assert_eq!(routes(cx), [a.clone(), b.clone(), c.clone()]);
+
+        // Close middle tab (index 2 = b) while active tab is 3 (c), then close index 1 (a).
+        window
+            .update(cx, |this, window, cx| {
+                this.show(3, window, cx);
+                this.close_now(2, window, cx);
+                this.close_now(1, window, cx);
+            })
+            .unwrap();
+        assert_eq!(routes(cx), std::slice::from_ref(&c));
+
+        // Reopen twice in a row: a returns to index 1, then b returns to index 2.
+        window.update(cx, |this, window, cx| this.reopen(window, cx)).unwrap();
+        assert_eq!(routes(cx), [a.clone(), c.clone()]);
+        assert_eq!(window.update(cx, |this, _, _| this.active).unwrap(), 1);
+
+        window.update(cx, |this, window, cx| this.reopen(window, cx)).unwrap();
+        assert_eq!(routes(cx), [a.clone(), b.clone(), c.clone()]);
+        assert_eq!(window.update(cx, |this, _, _| this.active).unwrap(), 2);
     }
 }

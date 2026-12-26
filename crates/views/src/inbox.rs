@@ -14,6 +14,7 @@ use ui::{
 use crate::{
     Gap, Page, Route, SettingsChanged, avatar,
     bits::{EMPTY_LIST, icon_button, list_box},
+    cards::{self, Subject},
     hub,
     query::Query,
     route::{Mark, SecurityTab},
@@ -995,7 +996,12 @@ impl InboxView {
         };
         let weight = if unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
         let place = div().text_size(px(12.)).line_height(px(18.)).text_color(color(p.fg_muted)).truncate().child(place);
+        let hovered = target(t).ok();
         let title = div().truncate().font_weight(weight).child(t.title.clone());
+        let title = match hovered.as_ref().and_then(cards::of) {
+            Some(subject @ Subject::Thread { .. }) => cards::pointed(title, t.account, subject),
+            _ => title,
+        };
         let said = format!(
             "{}{}, {}, {}, {}",
             if unread { "Unread: " } else { "" },
@@ -1084,7 +1090,7 @@ impl InboxView {
             .child(avatar(t.account, &t.avatar_url, 20., cx))
             .child(div().w(px(110.)).truncate().child(why))
             .child(div().w(px(90.)).truncate().text_right().child(time::ago(&t.updated_at, time::now())));
-        let (open, check, hovered) = (t.clone(), id.clone(), target(t).ok());
+        let (open, check) = (t.clone(), id.clone());
         let account = t.account;
         div()
             .id(group.clone())

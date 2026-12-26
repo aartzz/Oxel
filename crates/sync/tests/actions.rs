@@ -323,6 +323,34 @@ fn following_and_unfollowing_people_and_orgs() {
 }
 
 #[test]
+fn a_star_shows_on_a_saved_card_and_leaves_with_a_refusal() {
+    let world = World::new();
+    let card = |starred: bool, stars: u64| {
+        let repo = json!({ "nameWithOwner": "O/R", "viewerHasStarred": starred, "stargazerCount": stars });
+        json!({ "data": { "repository": repo } })
+    };
+    world.github.on_graphql("CardRepo", card(false, 4));
+    // Keys don't tell upper case from lower case.
+    let want = sync::cards::card(&sync::cards::Subject::Repo { repo: "O/R".into() });
+    world.load(want.clone());
+    let read = || {
+        let doc = world.store.page_as::<serde_json::Value>(1, &want.key()).unwrap().unwrap();
+        let repo = &doc["repository"];
+        (repo["viewerHasStarred"].as_bool().unwrap(), repo["stargazerCount"].as_u64().unwrap())
+    };
+    world.github.fail_next("PUT", "/user/starred/o/r", 403, &[], json!({ "message": "No" }));
+    world.engine.act(1, Action::Star { repo: "o/r".into(), starred: true }).unwrap();
+    assert_eq!(read(), (true, 5));
+    until("the star to leave again", || read() == (false, 4));
+
+    world.github.on_write("PUT", "/user/starred/o/r", 204, json!({}));
+    world.github.on_graphql("CardRepo", card(true, 9));
+    world.engine.act(1, Action::Star { repo: "o/r".into(), starred: true }).unwrap();
+    until("GitHub's own numbers", || read() == (true, 9));
+    assert_eq!(world.count("PUT", "/user/starred/o/r"), 2);
+}
+
+#[test]
 fn a_step_that_just_ended_is_asked_for_again() {
     let world = World::new();
     let path = "/repos/o/r/actions/jobs/5/steps/3/logs";

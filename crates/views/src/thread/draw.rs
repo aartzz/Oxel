@@ -24,6 +24,7 @@ use crate::{
         PAGE, check_mark, diff_colors, face, gutter, hstack, icon_button, label_chip, leads_to, login, page_column,
         page_room, page_row, person, shown_text, strong, tag, vstack,
     },
+    cards::{self, Subject},
     content::{Draw, OnFold, OnJump, OnTick, PART},
     hub, open_link,
 };
@@ -100,7 +101,7 @@ fn pointer(border: u32, background: u32, p: &Palette) -> impl IntoElement {
 }
 
 /// The words of a line about something that happened.
-pub(super) fn pieces(account: u64, pieces: &[Piece], cx: &App) -> Vec<AnyElement> {
+pub(super) fn pieces(account: u64, repo: &str, pieces: &[Piece], cx: &App) -> Vec<AnyElement> {
     let p = cx.palette();
     pieces
         .iter()
@@ -111,10 +112,16 @@ pub(super) fn pieces(account: u64, pieces: &[Piece], cx: &App) -> Vec<AnyElement
             Piece::Struck(text) => {
                 div().line_through().text_color(color(p.fg_muted)).child(text.clone()).into_any_element()
             }
-            Piece::Label(label) => label_chip(label, p).into_any_element(),
+            Piece::Label(label) => cards::pointed(
+                label_chip(label, p),
+                account,
+                Subject::Label { repo: repo.into(), name: label.name.clone() },
+            )
+            .into_any_element(),
             Piece::Link { text, url } => {
+                let subject = cards::of_link(url);
                 let url = url.clone();
-                div()
+                let link = div()
                     .id(("link", i))
                     .role(Role::Link)
                     .min_w_0()
@@ -123,8 +130,12 @@ pub(super) fn pieces(account: u64, pieces: &[Piece], cx: &App) -> Vec<AnyElement
                     .font_weight(FontWeight::MEDIUM)
                     .hover(|s| s.text_color(color(p.fg_link)))
                     .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
-                    .child(text.clone())
-                    .into_any_element()
+                    .child(text.clone());
+                match subject {
+                    Some(subject) => cards::pointed(link, account, subject),
+                    None => link,
+                }
+                .into_any_element()
             }
         })
         .collect()
@@ -670,7 +681,7 @@ impl ThreadPage {
                     .min_h(px(32.))
                     .flex_wrap()
                     .children(user.as_ref().map(|user| person(self.subject.account, user, cx)))
-                    .children(pieces(self.subject.account, text, cx))
+                    .children(pieces(self.subject.account, &self.subject.repo, text, cx))
                     .child(div().text_color(color(p.fg_muted)).child(time::ago(when, time::now()))),
             )
             .children(verdict.filter(|_| self.can_dismiss()).map(|review| self.verdict_menu(review, cx)))
@@ -723,6 +734,7 @@ impl ThreadPage {
         let code = cx.look().code_font.clone();
         let route = Route::Commit { repo: self.subject.repo.clone(), sha: sha.clone() };
         let link = |el: Stateful<Div>, name: String| {
+            let el = cards::pointed(el, account, Subject::Commit { repo: self.subject.repo.clone(), rev: sha.clone() });
             leads_to(el.aria_label(name), account, route.clone()).hover(|s| s.text_color(color(p.fg_link)))
         };
         let opened = self.opened_commits.contains(sha);

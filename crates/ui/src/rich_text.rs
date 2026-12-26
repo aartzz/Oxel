@@ -160,3 +160,78 @@ impl Element for RichText {
         });
     }
 }
+
+/// Called while the pointer moves over a link, with the link and the box around all its visible lines.
+pub type OnPoint = Rc<dyn Fn(&str, Bounds<Pixels>, &MouseMoveEvent, &mut Window, &mut App)>;
+
+/// Text that also says when the pointer is on one of its links.
+pub struct Pointing {
+    pub text: RichText,
+    pub on_point: OnPoint,
+}
+
+impl Element for Pointing {
+    type RequestLayoutState = <RichText as Element>::RequestLayoutState;
+    type PrepaintState = <RichText as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.text.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.text.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.text.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        block: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Hitbox {
+        self.text.prepaint(id, inspector, bounds, block, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        block: &mut Self::RequestLayoutState,
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.text.paint(id, inspector, bounds, block, hitbox, window, cx);
+        if self.text.links.is_empty() {
+            return;
+        }
+        let (links, layout) = (self.text.links.clone(), self.text.styled.layout().clone());
+        let (hitbox, on_point) = (hitbox.clone(), self.on_point.clone());
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                return;
+            }
+            let Ok(index) = layout.index_for_position(event.position) else { return };
+            let Some((range, url)) = links.iter().find(|(range, _)| range.contains(&index)) else { return };
+            let lines = quads(&layout, range);
+            if lines.iter().any(|line| line.contains(&event.position))
+                && let Some(all) = lines.into_iter().reduce(|all, line| all.union(&line))
+            {
+                on_point(url, all.intersect(&hitbox.content_mask.bounds), event, window, cx);
+            }
+        });
+    }
+}

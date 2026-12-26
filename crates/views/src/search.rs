@@ -18,7 +18,8 @@ use crate::{
     Page, Route, SettingsChanged,
     ahead::Ahead,
     avatar,
-    bits::{counter, grouped, heading, hstack, label_chip, page_column, row_height, vstack},
+    bits::{counter, grouped, has_profile, heading, hstack, label_chip, page_column, row_height, vstack},
+    cards::{self, Subject},
     export::Export,
     hub,
     many::{Finished, Many, plan::Target},
@@ -847,13 +848,32 @@ impl SearchView {
         let has = |column| self.shape.has(column);
         let details = self.details.get(&issue.node_id).filter(|_| self.pulls);
         let most = if has(Column::Labels) { 4 } else { 0 };
-        let shown_labels: Vec<_> = issue.labels.iter().take(most).map(|l| label_chip(l, p)).collect();
+        let shown_labels: Vec<_> = issue
+            .labels
+            .iter()
+            .take(most)
+            .map(|l| {
+                let chip = label_chip(l, p);
+                if repo.is_empty() {
+                    chip
+                } else {
+                    cards::pointed(chip, self.account, Subject::Label { repo: repo.into(), name: l.name.clone() })
+                }
+            })
+            .collect();
         let extra_labels = if most > 0 { issue.labels.len().saturating_sub(most) } else { 0 };
         let assignees: Vec<_> = issue
             .assignees
             .iter()
             .take(if has(Column::Assignees) { 3 } else { 0 })
-            .map(|u| avatar(self.account, &u.avatar_url, 20., cx))
+            .map(|u| {
+                let pic = div().flex_none().child(avatar(self.account, &u.avatar_url, 20., cx));
+                if has_profile(&u.login) {
+                    cards::pointed(pic, self.account, Subject::Person { login: u.login.clone() })
+                } else {
+                    pic
+                }
+            })
             .collect();
         let comments = issue.comments;
         // As wide in every row, so that the columns stand below each other.
@@ -906,14 +926,16 @@ impl SearchView {
                             .min_w_0()
                             .overflow_hidden()
                             .when(!repo.is_empty(), |d| {
-                                d.child(
+                                d.child(cards::pointed(
                                     div()
                                         .flex_none()
                                         .max_w(px(220.))
                                         .truncate()
                                         .text_color(color(p.fg_muted))
                                         .child(repo.to_string()),
-                                )
+                                    self.account,
+                                    Subject::Repo { repo: repo.into() },
+                                ))
                             })
                             .child(
                                 div()

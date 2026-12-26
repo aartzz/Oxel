@@ -9,6 +9,7 @@ use ui::{ActiveLook, Tooltip, color};
 use crate::{
     Route, avatar,
     bits::{counter, grouped, hstack, leads_to, strong, subheading, vstack},
+    cards::{self, Subject},
 };
 
 /// How many avatars show in the About column before stopping.
@@ -55,9 +56,13 @@ pub(super) fn section(account: u64, list: &[Contributor], section: Div, cx: &App
                     .child(avatar(account, &person.avatar_url, 32., cx))
                     .child(strong(person.login.clone()).min_w_0().truncate());
                 if has_profile(&person.login) {
-                    leads_to(row.aria_label(tip), account, Route::profile(&person.login))
-                        .hover(|s| s.text_color(color(p.fg_link)))
-                        .into_any_element()
+                    cards::pointed(
+                        leads_to(row.aria_label(tip), account, Route::profile(&person.login))
+                            .hover(|s| s.text_color(color(p.fg_link))),
+                        account,
+                        Subject::Person { login: person.login.clone() },
+                    )
+                    .into_any_element()
                 } else {
                     row.into_any_element()
                 }
@@ -78,7 +83,12 @@ pub(super) fn section(account: u64, list: &[Contributor], section: Div, cx: &App
                     .tooltip(move |w, cx| Tooltip::new(tip_for_box.clone()).build(w, cx))
                     .child(avatar(account, &person.avatar_url, 32., cx));
                 if has_profile(&person.login) {
-                    leads_to(face.aria_label(tip), account, Route::profile(&person.login)).into_any_element()
+                    cards::pointed(
+                        leads_to(face.aria_label(tip), account, Route::profile(&person.login)),
+                        account,
+                        Subject::Person { login: person.login.clone() },
+                    )
+                    .into_any_element()
                 } else {
                     face.into_any_element()
                 }
@@ -157,7 +167,12 @@ pub(super) fn faces(account: u64, people: &[Person], more: bool, cx: &App) -> Op
             .tooltip(move |w, cx| Tooltip::new(tip_for_box.clone()).build(w, cx))
             .child(avatar(account, &person.avatar_url, 20., cx));
         match person.login.as_deref().filter(|l| has_profile(l)) {
-            Some(login) => leads_to(face.aria_label(tip), account, Route::profile(login)).into_any_element(),
+            Some(login) => cards::pointed(
+                leads_to(face.aria_label(tip), account, Route::profile(login)),
+                account,
+                Subject::Person { login: login.into() },
+            )
+            .into_any_element(),
             None => face.into_any_element(),
         }
     }));

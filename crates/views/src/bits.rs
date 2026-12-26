@@ -10,7 +10,11 @@ use gpui_kit::{prelude::*, *};
 use render::diff::{FileDiff, RowKind};
 use ui::{ActiveLook, Octicon, Palette, color, octicon};
 
-use crate::{Route, avatar, hub};
+use crate::{
+    Route, avatar,
+    cards::{self, Subject},
+    hub,
+};
 
 pub fn hstack(gap: f32) -> Div {
     div().flex().items_center().gap(px(gap))
@@ -263,7 +267,7 @@ pub fn leads_to(el: Stateful<Div>, account: u64, route: Route) -> Stateful<Div> 
 }
 
 /// Bots and deleted users have no profile.
-fn has_profile(login: &str) -> bool {
+pub(crate) fn has_profile(login: &str) -> bool {
     !login.is_empty() && !login.ends_with("[bot]") && login != "ghost" && !login.contains(' ')
 }
 
@@ -274,6 +278,7 @@ pub fn login(account: u64, login: &str) -> AnyElement {
         return name.into_any_element();
     }
     let link = name.id(SharedString::from(format!("who-{login}"))).aria_label(login.to_string());
+    let link = cards::pointed(link, account, Subject::Person { login: login.into() });
     leads_to(link, account, Route::profile(login)).hover(|s| s.underline()).into_any_element()
 }
 
@@ -292,9 +297,8 @@ pub fn face(account: u64, user: &User, size: f32, cx: &App) -> AnyElement {
         return picture;
     }
     let link = div().id(SharedString::from(format!("face-{}", user.login))).flex_none();
-    leads_to(link.aria_label(user.login.clone()), account, Route::profile(&user.login))
-        .child(picture)
-        .into_any_element()
+    let link = leads_to(link.aria_label(user.login.clone()), account, Route::profile(&user.login)).child(picture);
+    cards::pointed(link, account, Subject::Person { login: user.login.clone() }).into_any_element()
 }
 
 /// Someone's picture and name.

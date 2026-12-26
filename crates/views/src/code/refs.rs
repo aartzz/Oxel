@@ -17,6 +17,7 @@ use crate::{
     Page, Route,
     bits::{counter, hstack, icon_button, page_column, row_height, tag, vstack},
     branch_rules::{self, Why},
+    cards::{self, Subject},
     hub,
     releases::{ask, can_write, new_tag},
 };
@@ -587,7 +588,7 @@ impl Render for TagsPage {
                                 .child(t.name.clone()),
                         )
                         .child(div().flex_1())
-                        .child(
+                        .child(cards::pointed(
                             div()
                                 .id(("tag-sha", i))
                                 .role(Role::Link)
@@ -602,7 +603,9 @@ impl Render for TagsPage {
                                     hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
                                 })
                                 .child(short_sha(&t.commit.sha).to_string()),
-                        )
+                            account,
+                            Subject::Commit { repo: self.repo.clone(), rev: t.commit.sha.clone() },
+                        ))
                         .child(
                             Button::new(("tag-zip", i))
                                 .small()

@@ -355,6 +355,7 @@ pub enum Route {
         id: String,
     },
     Drafts,
+    History,
     InboxRules,
     Watching,
     InboxRule {
@@ -841,7 +842,7 @@ pub const MY_PULLS: &str = "is:open author:@me";
 pub const MY_ISSUES: &str = "is:open assignee:@me";
 
 /// In names a `+` is just a plus. It stands for a space only after the `?`.
-fn decode_name(text: &str) -> String {
+pub(crate) fn decode_name(text: &str) -> String {
     decode(&text.replace('+', "%2B"))
 }
 
@@ -1162,6 +1163,7 @@ impl Route {
             Self::NewGist => format!("{GIST}/"),
             Self::EditGist { owner, id } => format!("{GIST}/{owner}/{id}/edit"),
             Self::Drafts => at.into(),
+            Self::History => at.into(),
             Self::InboxRules | Self::InboxRule { .. } => at.into(),
             Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
             Self::Settings(_) => format!("{at}/settings"),
@@ -1365,6 +1367,10 @@ impl Route {
             return Self::from_gist_path(rest);
         }
         let rest = rest.strip_prefix("www.").unwrap_or(rest).strip_prefix("github.com")?;
+        // `github.com.example.org` is somewhere else.
+        if !rest.is_empty() && !rest.starts_with(['/', '?', '#']) {
+            return None;
+        }
         let (rest, fragment) = rest.split_once('#').unwrap_or((rest, ""));
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
         let param = |name: &str| {
@@ -1773,6 +1779,7 @@ impl Route {
             Self::Spaces | Self::NewSpace | Self::Space { .. } => Octicon::Stack,
             Self::Gists { .. } | Self::Gist { .. } | Self::NewGist | Self::EditGist { .. } => Octicon::CodeSquare,
             Self::Drafts => Octicon::Pencil,
+            Self::History => Octicon::History,
             Self::InboxRules | Self::InboxRule { .. } => Octicon::Filter,
             Self::Watching => Octicon::Eye,
             Self::Clones => Octicon::DeviceDesktop,
@@ -1920,6 +1927,7 @@ impl Route {
             Self::NewGist => "New gist".into(),
             Self::EditGist { .. } => "Edit gist".into(),
             Self::Drafts => "Drafts".into(),
+            Self::History => "History".into(),
             Self::InboxRules => "Inbox rules".into(),
             Self::Watching => "Watched repositories".into(),
             Self::InboxRule { index: None, .. } => "New rule".into(),

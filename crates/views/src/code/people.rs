@@ -11,7 +11,8 @@ use ui::{ActiveLook, Button, Octicon, Scrollbar, color};
 use super::{Refresh, page_heading, state_box};
 use crate::{
     Page, Route,
-    bits::{EMPTY_LIST, hstack, leads_to, list_box, page_column, strong},
+    bits::{EMPTY_LIST, has_profile, hstack, leads_to, list_box, page_column, strong},
+    cards::{self, Subject},
     hub, picture,
 };
 
@@ -96,6 +97,12 @@ impl PeoplePage {
             let line = hstack(0.).w_full().h(px(ROW)).justify_center().border_t_1().border_color(color(p.border_muted));
             return line.child(button).into_any_element();
         };
+        let name = strong(user.login.clone()).truncate();
+        let name = if has_profile(&user.login) {
+            cards::pointed(name, self.account, Subject::Person { login: user.login.clone() })
+        } else {
+            name
+        };
         let row = hstack(12.).id(i).aria_label(user.login.clone());
         leads_to(row, self.account, Route::profile(&user.login))
             .w_full()
@@ -104,7 +111,7 @@ impl PeoplePage {
             .when(i > 0, |d| d.border_t_1().border_color(color(p.border_muted)))
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .child(picture(self.account, &user.avatar_url, 32., 16., cx))
-            .child(strong(user.login.clone()).truncate())
+            .child(name)
             .into_any_element()
     }
 }

@@ -47,6 +47,7 @@ fn groups() -> [Vec<Key>; 2] {
         files::keys(),
         gists::keys(),
         drafts_page::keys(),
+        history::keys(),
         rules_page::keys(),
     ];
     [before.into_iter().flatten().collect(), after.into_iter().flatten().collect()]

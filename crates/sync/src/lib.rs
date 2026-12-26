@@ -14,6 +14,7 @@ pub mod automation;
 pub mod automations;
 pub mod branches;
 pub mod bulk;
+pub mod cards;
 pub mod code;
 pub mod codespace_ports;
 pub mod codespace_secrets;

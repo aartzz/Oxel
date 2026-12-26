@@ -49,6 +49,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Button sizes | `crates/ui/src/button.rs` |
 | Spacing, page width, list boxes, chips, avatars | `crates/views/src/bits.rs`, `picture` in `crates/views/src/hub.rs` |
 | An icon | `crates/ui/src/icons.rs` is generated: change `tools/primer/generate.py` |
+| The card when the pointer rests on a name or link | `cards::pointed` and `crates/views/src/cards/mod.rs` (when, where), `cards/draw.rs` (look), `crates/sync/src/cards.rs` (the question to GitHub) |
 | How a comment or README is drawn | `crates/render/src/html.rs` reads it, `crates/views/src/content.rs` draws it |
 | Where a link in a README leads | `crates/render/src/links.rs` |
 | The text field for comments | `crates/views/src/editor.rs` and `crates/views/src/editor/` |
@@ -87,6 +88,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `InboxRule` | `RuleForm` | `rules_page/form.rs` |
 | `Watching` | `WatchingPage` | `watching.rs`, what it sends in `watching/change.rs` |
 | `Drafts` | `DraftsPage` | `drafts_page.rs` |
+| `History` | `HistoryPage` | `history.rs` |
 | `Pulls`, `Issues` | `RepoList` if the search names one repository | `repo_list/mod.rs` |
 | | `SearchView` otherwise | `search.rs` |
 | `Pull`, `Issue` | `ThreadPage` | `thread/mod.rs` |
@@ -227,6 +229,7 @@ Shared by all pages:
 | `ahead.rs` | Fetches the first ten threads of a list that was still for a second |
 | `thread/peek.rs` | The space bar's look at a thread beside a list, `Peeking` in the three lists. Tests of both: `peek_checks.rs` |
 | `page.rs`, `route.rs`, `nav.rs` | What a page offers (`Page::actions` is what the palette lists for it), places and addresses, the row of tabs |
+| `cards/` | Hover cards. `mod.rs` decides when something is asked, when and where a card shows, `draw.rs` draws it, `checks.rs` tests the timing |
 | `bits.rs` | `hstack`, `page_column`, `list_box`, `heading`, `label_chip`, `leads_to`, `icon_button` and more |
 | `pace.rs` | When a page looks for news |
 | `refused.rs` | Errors in words that help, and the way out through `gh` |
@@ -395,6 +398,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `search_counts`, `search_look:<account>:<text>` | Results of each saved search, and which ones an alert has seen | `views/src/saved_news.rs` |
 | `inbox_alert:<account>` | The tag of the last alert that has no page of its own. The next one takes its place | `crates/app/src/alerts.rs` |
 | `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |
+| `history` | Recently visited pages (up to 500) | `views/src/history.rs`, recorded in `workspace.rs` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |
 | `extra_scopes:<account>` | Permissions beyond the usual ones | `crates/sync/src/lib.rs` |

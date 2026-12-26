@@ -13,6 +13,7 @@ use super::{Refresh, page_heading, short_sha, state_box};
 use crate::{
     Page, Route,
     bits::{EMPTY_LIST, counter, hstack, leads_to, list_box, page_column, strong, subheading, tag, vstack},
+    cards::{self, Subject},
     hub, open_link,
 };
 
@@ -452,17 +453,21 @@ impl DeploymentsPage {
             .to_string();
         let title: AnyElement = if !dep.commit_oid.is_empty() {
             let route = Route::Commit { repo: self.repo.clone(), sha: dep.commit_oid.clone() };
-            leads_to(
-                strong(headline.clone())
-                    .id(("deploy-commit", i))
-                    .aria_label(headline)
-                    .flex_initial()
-                    .min_w_0()
-                    .truncate(),
+            cards::pointed(
+                leads_to(
+                    strong(headline.clone())
+                        .id(("deploy-commit", i))
+                        .aria_label(headline)
+                        .flex_initial()
+                        .min_w_0()
+                        .truncate(),
+                    self.account,
+                    route,
+                )
+                .hover(|s| s.text_color(color(p.fg_link))),
                 self.account,
-                route,
+                Subject::Commit { repo: self.repo.clone(), rev: dep.commit_oid.clone() },
             )
-            .hover(|s| s.text_color(color(p.fg_link)))
             .into_any_element()
         } else {
             strong(headline).flex_initial().min_w_0().truncate().into_any_element()

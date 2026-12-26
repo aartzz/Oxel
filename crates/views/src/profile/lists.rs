@@ -10,7 +10,8 @@ use ui::{ActiveLook, Button, DropdownMenu, Input, Octicon, PopupMenuItem, color,
 use super::{FRESH, ProfilePage};
 use crate::{
     Route, avatar,
-    bits::{hstack, language_dot, leads_to, one_line, strong, tag, vstack},
+    bits::{has_profile, hstack, language_dot, leads_to, one_line, strong, tag, vstack},
+    cards::{self, Subject},
     code::{format_count, state_box},
     hub,
     route::ProfileTab,
@@ -139,18 +140,26 @@ impl ProfilePage {
             _ => repo.name().to_string(),
         };
         let link = div().id(("repo", index)).aria_label(repo.name_with_owner.clone()).min_w_0().truncate();
-        let link = leads_to(link, self.account, Route::Repo(repo.name_with_owner.clone()))
-            .text_size(px(20.))
-            .line_height(px(32.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color(p.fg_link))
-            .hover(|s| s.underline())
-            .child(name);
+        let link = cards::pointed(
+            leads_to(link, self.account, Route::Repo(repo.name_with_owner.clone()))
+                .text_size(px(20.))
+                .line_height(px(32.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(p.fg_link))
+                .hover(|s| s.underline())
+                .child(name),
+            self.account,
+            Subject::Repo { repo: repo.name_with_owner.clone() },
+        );
         let small = || div().text_size(px(12.)).text_color(color(p.fg_muted));
         let parent = repo.parent.as_ref().filter(|_| repo.is_fork).map(|parent| {
             let from = parent.name_with_owner.clone();
             let link = div().id(("parent", index)).aria_label(from.clone()).hover(|s| s.underline());
-            let link = leads_to(link, self.account, Route::Repo(from.clone())).child(from);
+            let link = cards::pointed(
+                leads_to(link, self.account, Route::Repo(from.clone())).child(from.clone()),
+                self.account,
+                Subject::Repo { repo: from },
+            );
             small().flex().gap(px(4.)).child("Forked from").child(link)
         });
         let license = repo.license_info.as_ref().map(|l| l.spdx_id.clone().unwrap_or_else(|| l.name.clone()));
@@ -195,23 +204,29 @@ impl ProfilePage {
             .hover(|s| s.text_color(color(p.fg_link)))
             .child(div().text_size(px(16.)).child(some(name).unwrap_or_else(|| login.clone())))
             .child(div().text_color(color(p.fg_muted)).child(login.clone()));
+        let picture =
+            leads_to(picture, self.account, Route::profile(login)).child(avatar(self.account, avatar_url, 48., cx));
+        let title = leads_to(title, self.account, Route::profile(login));
+        let (picture, title) = if has_profile(login) {
+            (
+                cards::pointed(picture, self.account, Subject::Person { login: login.clone() }),
+                cards::pointed(title, self.account, Subject::Person { login: login.clone() }),
+            )
+        } else {
+            (picture, title)
+        };
         div()
             .flex()
             .gap(px(16.))
             .py(px(16.))
             .border_b_1()
             .border_color(color(p.border_muted))
-            .child(leads_to(picture, self.account, Route::profile(login)).child(avatar(
-                self.account,
-                avatar_url,
-                48.,
-                cx,
-            )))
+            .child(picture)
             .child(
                 vstack(4.)
                     .flex_1()
                     .min_w_0()
-                    .child(div().flex().child(leads_to(title, self.account, Route::profile(login))))
+                    .child(div().flex().child(title))
                     .children(some(bio).map(|b| div().text_size(px(12.)).child(b)))
                     .when(facts, |d| {
                         let line = hstack(12.).text_size(px(12.)).text_color(color(p.fg_muted));

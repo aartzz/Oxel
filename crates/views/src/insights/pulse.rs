@@ -15,6 +15,7 @@ use super::{Part, Tries, boxed, card, missing, scrolled, start};
 use crate::{
     Route,
     bits::{grouped, hstack, leads_to, strong, vstack},
+    cards::{self, Subject},
     hub,
     route::{InsightsTab, PERIODS},
 };
@@ -476,16 +477,20 @@ impl Pulse {
             } else {
                 Route::Issue { repo: self.repo.clone(), number: item.number }
             };
-            let title = leads_to(
-                strong(item.title.clone())
-                    .id((id, i))
-                    .aria_label(format!("#{} {}", item.number, item.title))
-                    .flex_initial()
-                    .min_w_0()
-                    .truncate()
-                    .hover(|s| s.text_color(color(p.fg_link)).underline()),
+            let title = cards::pointed(
+                leads_to(
+                    strong(item.title.clone())
+                        .id((id, i))
+                        .aria_label(format!("#{} {}", item.number, item.title))
+                        .flex_initial()
+                        .min_w_0()
+                        .truncate()
+                        .hover(|s| s.text_color(color(p.fg_link)).underline()),
+                    self.account,
+                    route,
+                ),
                 self.account,
-                route,
+                Subject::Thread { repo: self.repo.clone(), number: item.number },
             );
             let ts = match time_verb {
                 "merged" => item.merged_at.as_deref().or(item.closed_at.as_deref()).or(item.created_at.as_deref()),

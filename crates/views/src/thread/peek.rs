@@ -18,6 +18,7 @@ use super::{
 use crate::{
     Route,
     bits::{hstack, label_chip, strong, vstack},
+    cards::{self, Subject as CardSubject},
     content::{Draw, Fold, OnFold, PART},
     hub::{avatar, hub},
     route::Mark,
@@ -269,15 +270,18 @@ impl Peek {
                         .children(resolved);
                     vstack(8.).pl(px(32.)).pr(px(16.)).pt(px(12.)).child(path).children(posts).into_any_element()
                 }
-                Entry::Note(note) => self.event(
-                    hstack(5.)
-                        .flex_wrap()
-                        .children(note.user.as_ref().map(|user| strong(user.login.clone())))
-                        .children(pieces(self.account, &note.text, cx))
-                        .child(time::ago(&note.when, time::now())),
-                    note.icon,
-                    cx,
-                ),
+                Entry::Note(note) => {
+                    let repo = self.subject.as_ref().map_or("", |s| s.repo.as_str());
+                    self.event(
+                        hstack(5.)
+                            .flex_wrap()
+                            .children(note.user.as_ref().map(|user| strong(user.login.clone())))
+                            .children(pieces(self.account, repo, &note.text, cx))
+                            .child(time::ago(&note.when, time::now())),
+                        note.icon,
+                        cx,
+                    )
+                }
                 Entry::Commit { sha, title, .. } => self.event(
                     hstack(8.)
                         .child(div().flex_1().min_w_0().truncate().child(title.clone()))
@@ -307,7 +311,18 @@ impl Peek {
         let p = cx.palette();
         let Some(subject) = &self.subject else { return div() };
         let (icon, tint) = state_icon(subject.is_pull, self.model.state(), p);
-        let labels: Vec<_> = self.model.labels().iter().map(|label| label_chip(label, p)).collect();
+        let labels: Vec<_> = self
+            .model
+            .labels()
+            .iter()
+            .map(|label| {
+                cards::pointed(
+                    label_chip(label, p),
+                    self.account,
+                    CardSubject::Label { repo: subject.repo.clone(), name: label.name.clone() },
+                )
+            })
+            .collect();
         let title = div()
             .text_size(px(20.))
             .line_height(px(26.))
