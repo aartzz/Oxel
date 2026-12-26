@@ -193,6 +193,7 @@ pub struct SearchView {
     /// In the order of the groups, if there are any.
     items: Vec<Issue>,
     shape: Shape,
+    local: crate::local_search::Matches,
     similar: Similar,
     /// GitHub looked for the exact words after all.
     exact: bool,
@@ -278,6 +279,7 @@ impl SearchView {
             input,
             naming: None,
             items: Vec::new(),
+            local: Default::default(),
             similar: Default::default(),
             exact: false,
             shape: Shape::saved(&hub.read(cx).store, account, None, kind_name(pulls)),
@@ -299,6 +301,7 @@ impl SearchView {
             focus,
             many,
         };
+        this.local.load(this.account, &this.query, this.pulls, None, |v| &mut v.local, cx);
         this.reset_keys(cx);
         this.reload(cx);
         this.ask_page(1, FRESH, cx);
@@ -539,6 +542,7 @@ impl SearchView {
     fn restart(&mut self, cx: &mut Context<Self>) {
         self.items.clear();
         self.total_count = None;
+        self.local.load(self.account, &self.query, self.pulls, None, |v| &mut v.local, cx);
         self.pages = 1;
         self.loaded_pages = 0;
         self.exhausted = false;
@@ -1159,6 +1163,7 @@ impl Render for SearchView {
                     .gap(px(16.))
                     .child(self.presets_bar(cx))
                     .child(self.search_bar(cx))
+                    .children(self.local.panel(self.account, cx))
                     .children(self.similar.note(&self.query, self.exact, cx))
                     .children(self.many.read(cx).bar(cx))
                     .child(

@@ -1137,6 +1137,7 @@ impl Render for RepoList {
                     .when(!self.embedded, |d| d.child(self.heading_row(window, cx)))
                     .children(pinned)
                     .when(!self.embedded, |d| d.child(self.search_bar(window, cx)))
+                    .children(self.local.panel(self.account, cx))
                     .children(self.similar.note(&self.query, self.exact, cx))
                     .children(self.many.read(cx).bar(cx))
                     .child(if self.many.read(cx).any() {

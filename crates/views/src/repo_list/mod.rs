@@ -87,6 +87,7 @@ pub struct RepoList {
     /// In the order of the groups, if there are any.
     items: Vec<ListItem>,
     shape: Shape,
+    local: crate::local_search::Matches,
     pub(super) similar: Similar,
     /// GitHub looked for the exact words after all.
     exact: bool,
@@ -231,6 +232,7 @@ impl RepoList {
             input,
             naming: None,
             items: vec![],
+            local: Default::default(),
             similar: Default::default(),
             exact: false,
             shape: Shape::saved(&store, account, Some(&repo), kind_name(pulls, embedded)),
@@ -335,6 +337,9 @@ impl RepoList {
 
     /// Asks for the list from its first page.
     fn start(&mut self, cx: &mut Context<Self>) {
+        if !self.embedded {
+            self.local.load(self.account, &self.query, self.pulls, Some(&self.repo), |v| &mut v.local, cx);
+        }
         self.pages = 1;
         self.exact = false;
         self.keys.clear();

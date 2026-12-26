@@ -39,6 +39,7 @@ mod many;
 mod nav;
 mod seek;
 pub use seek::{SeekPage, Sought};
+pub mod local_search;
 pub mod pace;
 mod packages;
 mod page;

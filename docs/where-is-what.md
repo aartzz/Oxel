@@ -42,6 +42,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Where a notification leads | `target` in `crates/views/src/inbox.rs`, and `seek.rs` where GitHub gives no address |
 | Which page a route shows | `Workspace::build` in `crates/app/src/workspace.rs` |
 | Cmd-K | `crates/app/src/palette/` |
+| On this Mac | `crates/views/src/local_search.rs` shares the cache search between Cmd-K and issue and pull request lists. `crates/store/src/words.rs` indexes answers and returns the latest indexed matches first. |
 | A shortcut of the whole app, or the menu bar | `crates/app/src/keys.rs` |
 | A shortcut of one page | `keys()` in the page module, collected in `crates/views/src/keys.rs` |
 | Mac alerts and their buttons | `crates/app/src/alerts.rs` (`answer` does what was clicked), for workflow runs `run_alerts.rs` |
