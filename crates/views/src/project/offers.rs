@@ -106,7 +106,7 @@ impl ProjectPage {
             return all;
         }
         if item.kind != "REDACTED" {
-            for f in self.editable_picker_fields() {
+            for f in self.editable_picker_fields(item) {
                 let icon = if f.data_type == "ITERATION" { Octicon::Iterations } else { Octicon::SingleSelect };
                 add("set-field", &format!("Set {}…", f.name), icon, Set(f), true);
             }

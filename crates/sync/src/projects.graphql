@@ -13,6 +13,7 @@ query ProjectItems($owner: String!, $number: Int!, $query: String, $after: Strin
             content {
               __typename
               ... on Issue {
+                viewerCanSetFields
                 id number title url state stateReason createdAt updatedAt closedAt
                 author { login avatarUrl }
                 assignees(first: 10) { nodes { login avatarUrl } }

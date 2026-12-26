@@ -86,6 +86,7 @@ impl LinkChange {
         }
         match self {
             Self::Field { id, value } => {
+                crate::projects::set_on_issue(pages, (repo, number), id, value.as_ref())?;
                 return pages.patch(&wants::issue_fields(repo, number), |doc| set_field(doc, id, value.as_ref()));
             }
             Self::Status { id } => {

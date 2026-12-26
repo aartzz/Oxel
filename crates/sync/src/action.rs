@@ -1446,6 +1446,11 @@ impl Action {
                 lists.sort_by_key(|l| std::cmp::Reverse(l.page.fetched_at));
                 lists.into_iter().take(3).map(|l| Want::One(l.key)).collect()
             }
+            Self::Edit { edit: Edit::Link(crate::issue_links::LinkChange::Field { id, .. }), .. } => {
+                let mut wants = self.touches();
+                wants.extend(crate::projects::touched_by_issue(account, store, id));
+                wants
+            }
             Self::Discussion { repo, number, change } => change.touches(account, store, repo, *number),
             Self::Label { repo, change } => change.touches(account, store, repo),
             Self::Me { change } => change.touches_in(account, store),

@@ -244,19 +244,26 @@ pub struct Field {
     /// e.g. `TITLE`, `TEXT`, `SINGLE_SELECT`, `MULTI_SELECT`, `NUMBER`, `DATE`, `ITERATION`.
     pub data_type: String,
     pub is_issue_field: bool,
+    /// The issues' own field behind it, which is where its value is changed.
+    pub issue_field: Option<String>,
     pub options: Vec<Choice>,
     pub iterations: Vec<Iteration>,
     pub completed: Vec<Iteration>,
 }
 
 impl Field {
-    /// Custom project fields whose values can be edited via `updateProjectV2ItemFieldValue`.
+    /// Whether its values can be changed. For a field of the issues it also depends on the item: see [`Item::takes`].
     pub fn editable(&self) -> bool {
-        !self.is_issue_field
+        (!self.is_issue_field || self.issue_field.is_some())
             && matches!(
                 self.data_type.as_str(),
                 "TEXT" | "NUMBER" | "DATE" | "SINGLE_SELECT" | "MULTI_SELECT" | "ITERATION"
             )
+    }
+
+    /// A field that the project made itself, with values that only the project has.
+    pub fn own(&self) -> bool {
+        !self.is_issue_field && self.editable()
     }
 }
 
@@ -285,6 +292,16 @@ struct RawField {
     #[serde(deserialize_with = "or_default")]
     multi_select_options: Vec<Choice>,
     configuration: Option<RawIterationConfig>,
+    issue_field: Option<RawIssueField>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawIssueField {
+    #[serde(deserialize_with = "or_default")]
+    id: String,
+    #[serde(deserialize_with = "or_default")]
+    options: Vec<Choice>,
 }
 
 fn deserialize_fields<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Field>, D::Error> {
@@ -296,7 +313,15 @@ fn deserialize_fields<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Field>, 
         .flatten()
         .filter(|f| !f.id.is_empty())
         .map(|f| {
-            let options = if f.options.is_empty() { f.multi_select_options } else { f.options };
+            let mut options = if f.options.is_empty() { f.multi_select_options } else { f.options };
+            let behind = f.issue_field.filter(|field| f.is_issue_field && !field.id.is_empty());
+            let issue_field = behind.map(|field| {
+                // Items name the options by the ids they have there.
+                if !field.options.is_empty() {
+                    options = field.options;
+                }
+                field.id
+            });
             let (iterations, completed) = match f.configuration {
                 Some(cfg) => (cfg.iterations, cfg.completed_iterations),
                 None => (Vec::new(), Vec::new()),
@@ -306,6 +331,7 @@ fn deserialize_fields<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Field>, 
                 name: f.name,
                 data_type: f.data_type,
                 is_issue_field: f.is_issue_field,
+                issue_field,
                 options,
                 iterations,
                 completed,
@@ -464,6 +490,12 @@ pub struct Item {
 }
 
 impl Item {
+    /// Whether the user may give this item a value in `field`. Only issues have the issues' fields.
+    pub fn takes(&self, field: &Field) -> bool {
+        let issue = || self.content.as_ref().is_some_and(|c| c.kind == "Issue" && c.viewer_can_set_fields);
+        self.kind != "REDACTED" && field.editable() && (!field.is_issue_field || issue())
+    }
+
     /// Custom field value for `field_id`. Built-in columns come from `content`.
     pub fn value(&self, field_id: &str) -> Option<Value> {
         self.field_values
@@ -574,6 +606,8 @@ pub struct Content {
     pub state_reason: Option<String>,
     #[serde(deserialize_with = "or_default")]
     pub is_draft: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub viewer_can_set_fields: bool,
     #[serde(deserialize_with = "or_default")]
     pub created_at: String,
     #[serde(deserialize_with = "or_default")]
@@ -891,7 +925,10 @@ mod tests {
                               "completedIterations": [{ "id": "IT1", "title": "Sprint 1", "startDate": "2026-12-07", "duration": 14 }]
                           } },
                         { "__typename": "ProjectV2SingleSelectField", "id": "F_IF", "name": "Severity", "dataType": "SINGLE_SELECT",
-                          "isIssueField": true }
+                          "isIssueField": true },
+                        { "__typename": "ProjectV2SingleSelectField", "id": "F_IF2", "name": "Effort", "dataType": "SINGLE_SELECT",
+                          "isIssueField": true, "options": [{ "id": "a1", "name": "Low" }],
+                          "issueField": { "id": "IF_2", "options": [{ "id": "IFO_1", "name": "Low", "color": "GRAY" }] } }
                     ]},
                     "views": { "nodes": [{
                         "id": "V1", "number": 1, "name": "Table", "layout": "TABLE_LAYOUT",
@@ -906,7 +943,7 @@ mod tests {
         }"#;
         let answer: ProjectAnswer = serde_json::from_str(raw).unwrap();
         let project = answer.project().unwrap();
-        assert_eq!(project.fields.len(), 6);
+        assert_eq!(project.fields.len(), 7);
         assert!(!project.fields[0].editable());
         assert!(project.fields[1].editable());
         assert!(project.fields[2].editable());
@@ -916,6 +953,14 @@ mod tests {
         assert!(project.fields[4].editable());
         assert_eq!((project.fields[4].iterations.len(), project.fields[4].completed.len()), (1, 1));
         assert!(project.fields[5].is_issue_field && !project.fields[5].editable());
+        let effort = &project.fields[6];
+        assert!(effort.editable() && !effort.own());
+        assert_eq!((effort.issue_field.as_deref(), effort.options[0].id.as_str()), (Some("IF_2"), "IFO_1"));
+        let content = |kind: &str, may| Content { kind: kind.into(), viewer_can_set_fields: may, ..Default::default() };
+        let takes = |content| Item { content: Some(content), ..Default::default() }.takes(effort);
+        assert!(
+            takes(content("Issue", true)) && !takes(content("Issue", false)) && !takes(content("DraftIssue", true))
+        );
 
         let view = &project.views[0];
         assert_eq!(view.fields, vec!["F_TITLE", "F_STATUS"]);

@@ -648,6 +648,7 @@ fn column_head(col: &BoardColumn, ci: usize, can_update: bool, view: WeakEntity<
 impl ProjectPage {
     fn can_drop_on(
         &self,
+        item: &str,
         from_col: &Option<String>,
         from_lane: &Option<String>,
         to_col: &Option<String>,
@@ -659,7 +660,7 @@ impl ProjectPage {
         let Some(project) = &self.project else { return false };
         if to_col != from_col {
             let Some(cf) = resolve_column_field(project, self.active_view()) else { return false };
-            if !cf.editable() {
+            if !self.can_set(item, cf) {
                 return false;
             }
         }
@@ -671,7 +672,7 @@ impl ProjectPage {
                 .and_then(|v| v.group_by.first())
                 .and_then(|fid| project.fields.iter().find(|f| f.id == *fid));
             let Some(gf) = gf else { return false };
-            if !gf.editable() {
+            if !self.can_set(item, gf) {
                 return false;
             }
         }
@@ -691,7 +692,7 @@ impl ProjectPage {
         let Layout::Board(board) = &self.layout else { return };
         let Some(col) = board.columns.get(ci) else { return };
         let to_col = col.key.clone();
-        if !self.can_drop_on(&dragged.from_col, &dragged.from_lane, &to_col, lane_key.as_ref()) {
+        if !self.can_drop_on(&dragged.item_id, &dragged.from_col, &dragged.from_lane, &to_col, lane_key.as_ref()) {
             cx.notify();
             return;
         }
@@ -921,7 +922,7 @@ impl ProjectPage {
                             return;
                         }
                         let d = e.drag(cx);
-                        if !this.can_drop_on(&d.from_col, &d.from_lane, &col_key, None) {
+                        if !this.can_drop_on(&d.item_id, &d.from_col, &d.from_lane, &col_key, None) {
                             if this.drag_target.as_ref().is_some_and(|t| t.col_idx == ci && t.lane_key.is_none()) {
                                 this.drag_target = None;
                                 cx.notify();
@@ -1015,7 +1016,7 @@ impl ProjectPage {
                     return;
                 }
                 let d = e.drag(cx);
-                if !this.can_drop_on(&d.from_col, &d.from_lane, &ck_move, None) {
+                if !this.can_drop_on(&d.item_id, &d.from_col, &d.from_lane, &ck_move, None) {
                     return;
                 }
                 let drop_index = if e.event.position.y < e.bounds.center().y { ri } else { ri + 1 };
@@ -1229,7 +1230,8 @@ impl ProjectPage {
                                             return;
                                         }
                                         let d = e.drag(cx);
-                                        if !this.can_drop_on(&d.from_col, &d.from_lane, &ck_m, Some(&lk_m)) {
+                                        if !this.can_drop_on(&d.item_id, &d.from_col, &d.from_lane, &ck_m, Some(&lk_m))
+                                        {
                                             return;
                                         }
                                         let drop_index =
@@ -1318,7 +1320,7 @@ impl ProjectPage {
                                     return;
                                 }
                                 let d = e.drag(cx);
-                                if !this.can_drop_on(&d.from_col, &d.from_lane, &ck_cell, Some(&lk_cell)) {
+                                if !this.can_drop_on(&d.item_id, &d.from_col, &d.from_lane, &ck_cell, Some(&lk_cell)) {
                                     if this
                                         .drag_target
                                         .as_ref()
@@ -1560,7 +1562,7 @@ impl ProjectPage {
         let Some(project) = &self.project else { return };
         let Layout::Board(board) = &self.layout else { return };
         let Some(col_field) = resolve_column_field(project, self.active_view()).cloned() else { return };
-        if !col_field.editable() {
+        if !self.can_set(&item_id, &col_field) {
             return;
         }
         if let Some(lanes) = &board.lanes {

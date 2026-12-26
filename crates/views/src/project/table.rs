@@ -46,7 +46,6 @@ pub(super) enum TableRow {
         cells: Vec<Cell>,
         route: Option<Route>,
         is_draft: bool,
-        redacted: bool,
     },
     AddItem {
         group_key: Option<String>,
@@ -192,18 +191,17 @@ fn visible_columns(project: &Project, view: Option<&View>) -> Vec<Field> {
 fn make_item_row(item: &Item, row_num: usize, columns: &[Field]) -> TableRow {
     let cells: Vec<Cell> = columns.iter().map(|f| model::cell(item, f)).collect();
     let title = model::title_cell(item);
-    let (route, is_draft, redacted) = match title {
+    let (route, is_draft) = match title {
         Cell::Title { kind: ItemKind::Issue, repo: Some(repo), number: Some(number), .. } => {
-            (Some(Route::Issue { repo, number }), false, false)
+            (Some(Route::Issue { repo, number }), false)
         }
         Cell::Title { kind: ItemKind::PullRequest, repo: Some(repo), number: Some(number), .. } => {
-            (Some(Route::pull(repo, number)), false, false)
+            (Some(Route::pull(repo, number)), false)
         }
-        Cell::Title { kind: ItemKind::Draft, .. } => (None, true, false),
-        Cell::Title { kind: ItemKind::Redacted, .. } => (None, false, true),
-        _ => (None, false, false),
+        Cell::Title { kind: ItemKind::Draft, .. } => (None, true),
+        _ => (None, false),
     };
-    TableRow::Item { item_id: item.id.clone(), row_num, cells, route, is_draft, redacted }
+    TableRow::Item { item_id: item.id.clone(), row_num, cells, route, is_draft }
 }
 
 impl ProjectPage {
@@ -324,7 +322,6 @@ impl ProjectPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = cx.palette();
-        let can_update = self.can_update();
         let super::Layout::Table(table) = &self.layout else { return Empty.into_any_element() };
         let Some(row) = table.rows.get(index) else { return Empty.into_any_element() };
         match row {
@@ -437,7 +434,7 @@ impl ProjectPage {
                     );
                 self.row_drop(index, add, cx).into_any_element()
             }
-            TableRow::Item { item_id, row_num, cells, is_draft, redacted, .. } => {
+            TableRow::Item { item_id, row_num, cells, is_draft, .. } => {
                 let pending = is_pending(item_id);
                 let drag = self.row_drag(index, cx);
                 let row_selected = self.selected.as_deref() == Some(item_id.as_str());
@@ -447,7 +444,6 @@ impl ProjectPage {
                 let item_id_owned = item_id.clone();
                 let row_num = *row_num;
                 let is_draft = *is_draft;
-                let redacted = *redacted;
                 let cells_owned = cells.clone();
                 let view_weak = cx.weak_entity();
                 let ctx_id = item_id_owned.clone();
@@ -489,7 +485,7 @@ impl ProjectPage {
                         let last = col + 1 == cells_owned.len();
                         let cell_selected = selected_col == Some(col);
                         let field = &columns[col];
-                        let editable = can_update && !pending && !redacted && field.editable();
+                        let editable = self.can_set(&item_id_owned, field);
                         let has_picker_chevron = editable
                             && matches!(field.data_type.as_str(), "SINGLE_SELECT" | "MULTI_SELECT" | "ITERATION");
 
@@ -654,7 +650,7 @@ impl ProjectPage {
         let Some(field) = table.columns.get(col) else { return };
         if field.data_type == "TITLE" {
             self.open_item_by_id(&item_id, background, window, cx);
-        } else if field.editable() {
+        } else if self.can_set(&item_id, field) {
             let (widths, _) = table.column_widths(f32::from(window.viewport_size().width));
             let w = widths.get(col).copied().unwrap_or(DEFAULT_COL_WIDTH);
             self.start_edit_table_cell(item_id, col, w, window, cx);

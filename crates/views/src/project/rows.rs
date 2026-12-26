@@ -82,7 +82,7 @@ impl ProjectPage {
     pub(super) fn row_drag(&self, index: usize, _: &App) -> Option<DraggedRow> {
         let Layout::Table(table) = &self.layout else { return None };
         let TableRow::Item { item_id, cells, .. } = table.rows.get(index)? else { return None };
-        let regroup = self.group_field().is_some_and(|f| f.editable());
+        let regroup = self.group_field().is_some_and(|f| self.can_set(item_id, f));
         if !self.can_update() || is_pending(item_id) || self.is_sorted() && !regroup {
             return None;
         }
@@ -124,7 +124,7 @@ impl ProjectPage {
         let Layout::Table(table) = &self.layout else { return false };
         let place = table.place(index, after);
         let same = place.group == dragged.group;
-        if same { !self.is_sorted() } else { self.group_field().is_some_and(|f| f.editable()) }
+        if same { !self.is_sorted() } else { self.group_field().is_some_and(|f| self.can_set(&dragged.item_id, f)) }
     }
 
     fn drop_row(&mut self, dragged: &DraggedRow, cx: &mut Context<Self>) {
@@ -189,7 +189,7 @@ mod tests {
     }
 
     fn item(id: &str) -> TableRow {
-        TableRow::Item { item_id: id.into(), row_num: 1, cells: vec![], route: None, is_draft: false, redacted: false }
+        TableRow::Item { item_id: id.into(), row_num: 1, cells: vec![], route: None, is_draft: false }
     }
 
     #[test]

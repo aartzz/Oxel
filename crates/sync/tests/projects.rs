@@ -15,7 +15,8 @@ use github::{
 use serde_json::{Value, json};
 use store::{OutboxState, Store};
 use sync::{
-    Action, Config, Engine, Priority, Want,
+    Action, Config, Edit, Engine, Priority, Want,
+    issue_links::LinkChange,
     projects::{self, NewValue, ProjectChange},
     wants,
 };
@@ -116,7 +117,7 @@ fn reads_demo_projects_fields_views_and_filters() {
     assert_eq!(proj.fields.len(), 17);
     let editable = |id: &str| proj.fields.iter().find(|f| f.id == id).unwrap().editable();
     assert!(editable("F_STATUS") && editable("F_NOTES"));
-    assert!(!editable("F_SEVERITY") && !editable("F_TITLE"), "values that belong to the issue stay read-only");
+    assert!(editable("F_SEVERITY") && !editable("F_TITLE"));
     let Want::Graph { query, .. } = projects::project("acme", 1) else { panic!() };
     assert!(query.contains("isIssueField"), "without it GitHub never says which fields those are");
     assert_eq!(proj.views.len(), 5);
@@ -625,3 +626,53 @@ fn failed_field_set_after_add_still_shows_github_state_from_refetch() {
 
 #[path = "projects/manage.rs"]
 mod manage;
+
+/// GitHub refuses to change these through the project, so they go to the issue and still show in the project.
+#[test]
+fn a_field_of_the_issues_is_changed_on_the_issue_and_shows_in_the_project() {
+    let world = World::demo();
+    world.fetch(projects::project("acme", 1));
+    world.fetch(projects::items("acme", 1, "", None));
+    let page = world.items("", None);
+    let has = |i: &&github::projects::Item| i.id == "PVTI_3";
+    let item = page.items().unwrap().nodes.iter().flatten().find(has).unwrap().clone();
+    let content = item.content.clone().unwrap();
+    let (repo, number) = (content.repository.unwrap().name_with_owner, content.number.unwrap());
+    let shown = || {
+        let page = world.items("", None);
+        page.items().unwrap().nodes.iter().flatten().find(|i| i.id == item.id).unwrap().value("F_SEVERITY")
+    };
+    let before = shown();
+    let low = Some(FieldVal::Choice { id: "IFO_OPT_SEV_LOW".into(), name: "Low".into(), color: "GRAY".into() });
+    assert_ne!(before, low);
+    let act = |value: Option<NewValue>| {
+        let edit = Edit::Link(LinkChange::Field { id: "IF_severity".into(), value });
+        world.engine.act(1, Action::Edit { repo: repo.clone(), number, edit }).unwrap();
+    };
+    for (value, after) in [(Some(NewValue::Choice("IFO_OPT_SEV_LOW".into())), low), (None, None)] {
+        let before = shown();
+        world.github.refuse_next_change("Not allowed");
+        let held = world.github.hold();
+        act(value.clone());
+        assert_eq!(shown(), after, "at once");
+        drop(held);
+        until("refused", || world.store.outbox(None).unwrap().iter().any(|e| e.state == OutboxState::Failed));
+        until("taken back", || shown() == before);
+        let failed = world.store.outbox(None).unwrap().remove(0);
+        world.engine.discard(&failed).unwrap();
+
+        world.github.clear_requests();
+        act(value);
+        until("sent", || {
+            let left = world.store.outbox(Some(1)).unwrap();
+            assert!(left.iter().all(|e| e.state != OutboxState::Failed), "{left:?}");
+            left.is_empty()
+        });
+        let sent = |r: &testkit::Recorded| r.body.contains("setIssueFieldValue");
+        assert_eq!(world.github.requests().iter().filter(|r| sent(r)).count(), 1);
+        until("asked again", || world.github.requests().iter().any(|r| r.body.contains("query ProjectItems")));
+        let want = projects::items("acme", 1, "", None);
+        until("answered", || !world.engine.page_state(1, &want.key()).loading);
+        assert_eq!(shown(), after, "GitHub says the same");
+    }
+}

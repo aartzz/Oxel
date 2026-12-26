@@ -303,7 +303,7 @@ impl ThreadPage {
         let known = answer.as_deref().and_then(ProjectAnswer::project);
         let editable = about.viewer_can_update && !is_pending(&item.id);
         let fields = |known: &Project| -> Vec<Field> {
-            known.fields.iter().filter(|f| f.editable() && f.name != "Status").cloned().collect()
+            known.fields.iter().filter(|f| f.own() && f.name != "Status").cloned().collect()
         };
         let others = known.map(fields).unwrap_or_default();
         let open = self.unfolded_projects.contains(&item.id);
@@ -337,7 +337,7 @@ impl ThreadPage {
                     },
                 )))
             });
-        let field = known.and_then(|k| k.fields.iter().find(|f| f.name == "Status" && f.editable()));
+        let field = known.and_then(|k| k.fields.iter().find(|f| f.name == "Status" && f.own()));
         let status = (field.is_some() || item.status().is_some()).then(|| {
             let field = field.cloned();
             self.field_row("Status", item, field.filter(|_| editable), item.status(), cx)

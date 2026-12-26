@@ -1,12 +1,17 @@
 //! Editing, pickers, adding items, item menus, draft panel wiring, and refused changes.
 
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use github::projects::{Field, Item};
 use gpui_kit::{prelude::*, *};
 use store::{OutboxEntry, OutboxState};
 use sync::{
-    Action,
+    Action, Edit,
+    issue_links::LinkChange,
     projects::{NewValue, ProjectChange, ViewChange},
 };
 use ui::{ActiveLook, ButtonVariant, Input, InputEvent, InputState, Octicon, Small, WindowExt, color};
@@ -63,12 +68,34 @@ impl ProjectPage {
         self.active_view().is_some_and(|v| !v.sort_by.is_empty())
     }
 
+    /// Whether this item can get a value in `field`, which for a field of the issues depends on the issue.
+    pub(super) fn can_set(&self, item: &str, field: &Field) -> bool {
+        self.can_update() && !is_pending(item) && self.item_by_id(item).is_some_and(|item| item.takes(field))
+    }
+
     pub(super) fn act(&mut self, change: ProjectChange, cx: &mut Context<Self>) {
         let Some(project) = &self.project else { return };
-        let action =
-            Action::Project { owner: self.owner.clone(), number: self.number, project: project.id.clone(), change };
+        let action = self.on_issue(&change).unwrap_or_else(|| Action::Project {
+            owner: self.owner.clone(),
+            number: self.number,
+            project: project.id.clone(),
+            change,
+        });
         let _ = hub(cx).read(cx).engine.act(self.account, action);
         self.reload(None, None, cx);
+    }
+
+    /// The same change made on the issue, if the field is one of the issues'. A project can't write those.
+    fn on_issue(&self, change: &ProjectChange) -> Option<Action> {
+        let (item, field, value) = match change {
+            ProjectChange::Set { item, field, value } => (item, field, Some(value.clone())),
+            ProjectChange::Clear { item, field } => (item, field, None),
+            _ => return None,
+        };
+        let field = self.project.as_ref()?.fields.iter().find(|f| f.id == *field)?.issue_field.clone()?;
+        let content = self.item_by_id(item)?.content.as_ref()?;
+        let (repo, number) = (content.repository.as_ref()?.name_with_owner.clone(), content.number?);
+        Some(Action::Edit { repo, number, edit: Edit::Link(LinkChange::Field { id: field, value }) })
     }
 
     pub(super) fn item_by_id(&self, item_id: &str) -> Option<&Item> {
@@ -333,13 +360,10 @@ impl ProjectPage {
             self.open_item_by_id(&item_id, false, window, cx);
             return;
         }
-        if !field.editable() {
+        if !self.can_set(&item_id, &field) {
             return;
         }
         let Some(item) = self.item_by_id(&item_id).cloned() else { return };
-        if item.kind == "REDACTED" {
-            return;
-        }
         match field.data_type.as_str() {
             "SINGLE_SELECT" | "MULTI_SELECT" | "ITERATION" => {
                 self.open_field_picker(item_id, field, Some(px(col_width)), window, cx);
@@ -439,11 +463,11 @@ impl ProjectPage {
             return;
         }
         let Some(field) = table.columns.get(self.selected_col).cloned() else { return };
-        if !field.editable() {
+        if !self.can_set(&item_id, &field) {
             return;
         }
         let Some(item) = self.item_by_id(&item_id) else { return };
-        if item.kind == "REDACTED" || model::cell(item, &field).is_empty() {
+        if model::cell(item, &field).is_empty() {
             return;
         }
         self.act(ProjectChange::Clear { item: item_id, field: field.id }, cx);
@@ -457,11 +481,7 @@ impl ProjectPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_update() || !field.editable() || is_pending(&item_id) {
-            return;
-        }
-        let Some(item) = self.item_by_id(&item_id) else { return };
-        if item.kind == "REDACTED" {
+        if !self.can_set(&item_id, &field) {
             return;
         }
         // From a menu it opens where the menu was asked for: at the item.
@@ -542,13 +562,23 @@ impl ProjectPage {
         let text = add.input.read(cx).value().to_string();
         let single_repo = single_project_repo(&self.items);
         let Some(target) = parse_add_input(&text, single_repo.as_deref()) else { return };
-        let set = add.set.clone();
+        let fields = self.project.iter().flat_map(|p| &p.fields);
+        let behind: HashMap<_, _> = fields.filter_map(|f| Some((f.id.clone(), f.issue_field.clone()?))).collect();
+        let (on_issue, set): (Vec<_>, Vec<_>) = add.set.clone().into_iter().partition(|(f, _)| behind.contains_key(f));
         let input = add.input.clone();
-        let change = match target {
-            AddTarget::Issue { repo, number } => ProjectChange::Add { repo, item_number: number, set },
-            AddTarget::Draft { title } => ProjectChange::AddDraft { title, set },
-        };
-        self.act(change, cx);
+        match target {
+            AddTarget::Issue { repo, number } => {
+                self.act(ProjectChange::Add { repo: repo.clone(), item_number: number, set }, cx);
+                for (field, value) in on_issue {
+                    let change = LinkChange::Field { id: behind[&field].clone(), value: Some(value) };
+                    let action = Action::Edit { repo: repo.clone(), number, edit: Edit::Link(change) };
+                    let _ = hub(cx).read(cx).engine.act(self.account, action);
+                }
+                self.reload(None, None, cx);
+            }
+            // A draft has no fields of an issue.
+            AddTarget::Draft { title } => self.act(ProjectChange::AddDraft { title, set }, cx),
+        }
         // Clear and keep open for the next item via defer so we never update InputState inside its own subscriber.
         cx.defer_in(window, move |_, window, cx| {
             input.update(cx, |inp, cx| {
@@ -703,7 +733,7 @@ impl ProjectPage {
 
     // Item context menu (shared across table, board, roadmap)
 
-    pub(super) fn editable_picker_fields(&self) -> Vec<Field> {
+    pub(super) fn editable_picker_fields(&self, item: &Item) -> Vec<Field> {
         let Some(project) = &self.project else { return Vec::new() };
         let view_fields: Vec<&Field> = match self.active_view() {
             Some(v) if !v.fields.is_empty() => {
@@ -713,7 +743,7 @@ impl ProjectPage {
         };
         view_fields
             .into_iter()
-            .filter(|f| f.editable() && matches!(f.data_type.as_str(), "SINGLE_SELECT" | "ITERATION"))
+            .filter(|f| item.takes(f) && matches!(f.data_type.as_str(), "SINGLE_SELECT" | "ITERATION"))
             .cloned()
             .collect()
     }
@@ -764,8 +794,16 @@ impl ProjectPage {
             .into_iter()
             .filter(|e| e.state == OutboxState::Failed)
             .filter_map(|entry| {
-                let Action::Project { owner, number, change, .. } = serde_json::from_str(&entry.action).ok()? else {
-                    return None;
+                let (owner, number, change) = match serde_json::from_str(&entry.action).ok()? {
+                    Action::Project { owner, number, change, .. } => (owner, number, change),
+                    Action::Edit { repo, number, edit: Edit::Link(LinkChange::Field { id, .. }) } => {
+                        let field = self.project.as_ref()?.fields.iter().find(|f| f.issue_field == Some(id.clone()))?;
+                        let here = self.items.iter().filter_map(|item| item.content.as_ref()).any(|c| {
+                            c.number == Some(number) && c.repository.as_ref().is_some_and(|r| r.name_with_owner == repo)
+                        });
+                        return here.then(|| (entry, format!("Couldn't change {} of {repo}#{number}", field.name)));
+                    }
+                    _ => return None,
                 };
                 if !owner.eq_ignore_ascii_case(&self.owner) || number != self.number {
                     return None;

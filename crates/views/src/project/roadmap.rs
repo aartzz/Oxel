@@ -1036,10 +1036,11 @@ impl ProjectPage {
                 let dates = dates.map(|dates| held.map_or(dates, |d| moved_bar(dates, d.part, d.by)));
                 let held = held.is_some();
                 let free = self.can_update() && !pending && *kind != ItemKind::Redacted;
+                let item = self.item_by_id(item_id).filter(|_| free);
                 let (start_field, target_field) = self.bar_fields();
-                let can_move = free && can_move_bar(start_field, target_field);
+                let can_move = item.is_some_and(|item| can_move_bar(item, start_field, target_field));
                 let pulls = [(BarPart::Start, start_field), (BarPart::End, target_field)]
-                    .map(|(part, field)| (part, free && can_pull(field)));
+                    .map(|(part, field)| (part, item.is_some_and(|item| can_pull(item, field))));
                 let bar: Option<AnyElement> = dates.map(|(s_day, e_day)| {
                     match bar_geometry(s_day, e_day, view_start, px_per_day, timeline_w) {
                         BarPlacement::OffLeft => {

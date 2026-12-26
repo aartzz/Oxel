@@ -114,6 +114,11 @@ impl<'a> Pages<'a> {
         self.arriving.as_ref().is_none_or(|page| page.key == want.key())
     }
 
+    /// Whether [`Self::patch_under`] could find anything below `prefix`.
+    pub fn may_patch_under(&self, prefix: &str) -> bool {
+        self.arriving.as_ref().is_none_or(|page| page.key.starts_with(prefix))
+    }
+
     /// Whether these pages represent a single arriving answer rather than the saved store.
     pub fn is_arriving(&self) -> bool {
         self.arriving.is_some()

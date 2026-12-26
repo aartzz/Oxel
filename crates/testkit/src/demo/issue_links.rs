@@ -131,6 +131,9 @@ pub fn handle(st: &mut DemoState, query: &str, vars: &Value) -> Option<(u16, Val
             if empty && !clear {
                 return refused("The value does not fit the field");
             }
+            if *id == "IF_severity" {
+                super::projects::set_severity(st, issue_id, change["singleSelectOptionId"].as_str().filter(|_| !clear));
+            }
             let values = st.issue_links.field_values.entry(issue_id.into()).or_default();
             values.retain(|value| value["field"]["id"] != *id);
             if !clear {
@@ -369,7 +372,15 @@ fn field_definitions() -> Vec<Value> {
         json!({ "__typename": "IssueFieldDate", "id": "IF_target", "name": "Target date" }),
         json!({ "__typename": "IssueFieldText", "id": "IF_customer", "name": "Customer" }),
         json!({ "__typename": "IssueFieldMultiSelect", "id": "IF_parts", "name": "Parts", "options": parts }),
+        severity(),
     ]
+}
+
+/// The field that acme's project 1 shows too.
+pub fn severity() -> Value {
+    let options = [("IFO_OPT_SEV_HIGH", "High", "RED"), ("IFO_OPT_SEV_LOW", "Low", "GRAY")];
+    let options = options.map(|(id, name, color)| json!({ "id": id, "name": name, "color": color }));
+    json!({ "__typename": "IssueFieldSingleSelect", "id": "IF_severity", "name": "Severity", "options": options })
 }
 
 fn issue_fields_reply(st: &DemoState, repo: &str, num: u64) -> Value {

@@ -218,15 +218,15 @@ pub fn moved_bar((start, end): (i64, i64), part: BarPart, by: i64) -> (i64, i64)
 }
 
 /// Whether a bar can be pulled at its start or end: only a date can be any day.
-pub fn can_pull(field: Option<&Field>) -> bool {
-    field.is_some_and(|f| f.editable() && f.data_type == "DATE")
+pub fn can_pull(item: &Item, field: Option<&Field>) -> bool {
+    field.is_some_and(|f| item.takes(f) && f.data_type == "DATE")
 }
 
 /// Whether the bar as a whole can be moved: every field it comes from can be written.
-pub fn can_move_bar(start: Option<&Field>, target: Option<&Field>) -> bool {
+pub fn can_move_bar(item: &Item, start: Option<&Field>, target: Option<&Field>) -> bool {
     let fields = [start, target];
     let mut fields = fields.iter().flatten().peekable();
-    fields.peek().is_some() && fields.all(|f| f.editable())
+    fields.peek().is_some() && fields.all(|f| item.takes(f))
 }
 
 /// What to change when a bar in the roadmap was moved. A single day gets longer by getting the
@@ -245,7 +245,7 @@ pub fn bar_changes(
     }
     let mut out: Vec<ProjectChange> = vec![];
     for (field, day, held) in [(start, from, BarPart::Start), (target, to, BarPart::End)] {
-        let Some(field) = field.filter(|f| f.editable()) else { continue };
+        let Some(field) = field.filter(|f| item.takes(f)) else { continue };
         let old = item.value(&field.id);
         let value = match (field.data_type.as_str(), old) {
             ("DATE", old) => {
@@ -661,7 +661,7 @@ mod tests {
         let second = NewValue::Iteration("2".into());
         assert_eq!(go(12), [ProjectChange::Set { item: "A".into(), field: "I".into(), value: second }], "sent once");
         assert!(go(7).is_empty(), "a break is no iteration");
-        assert!(!can_pull(Some(&sprints)) && can_pull(Some(&start)));
-        assert!(can_move_bar(Some(&start), None) && !can_move_bar(None, None));
+        assert!(!can_pull(&item, Some(&sprints)) && can_pull(&item, Some(&start)));
+        assert!(can_move_bar(&item, Some(&start), None) && !can_move_bar(&item, None, None));
     }
 }

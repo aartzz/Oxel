@@ -186,7 +186,7 @@ impl ProjectFieldsPage {
                 self.edit(Some(field), window, cx);
             }
         } else if self.form.is_none() {
-            let first = self.project.iter().flat_map(|p| &p.fields).find(|f| f.editable()).cloned();
+            let first = self.project.iter().flat_map(|p| &p.fields).find(|f| f.own()).cloned();
             if first.is_some() {
                 self.edit(first, window, cx);
             }
@@ -553,7 +553,7 @@ impl ProjectFieldsPage {
                         }))
                 })
         };
-        let (own, others): (Vec<&Field>, Vec<&Field>) = project.fields.iter().partition(|f| f.editable());
+        let (own, others): (Vec<&Field>, Vec<&Field>) = project.fields.iter().partition(|f| f.own());
         vstack(2.)
             .w(px(240.))
             .flex_none()

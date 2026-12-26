@@ -13,11 +13,13 @@ use store::{KeyedPage, Store};
 
 use crate::{Want, action::resolve_node_id, patch::Pages, wants};
 
+mod issue_field;
 mod manage;
 mod setup;
 mod status;
 mod thread;
 
+pub(crate) use issue_field::{set_on_issue, touched_by_issue};
 pub use manage::{NewProject, SettingsChange, more_repositories, workflows};
 pub use setup::{FieldChange, PENDING, Values, ViewChange};
 pub use status::{
@@ -74,8 +76,12 @@ query Project($owner: String!, $number: Int!) {
           nodes {
             __typename
             ... on ProjectV2FieldCommon { id name dataType isIssueField }
-            ... on ProjectV2SingleSelectField { options { id name color description } }
-            ... on ProjectV2MultiSelectField { multiSelectOptions { id name color description } }
+            ... on ProjectV2Field { issueField { ...IssueField } }
+            ... on ProjectV2SingleSelectField { options { id name color description } issueField { ...IssueField } }
+            ... on ProjectV2MultiSelectField {
+              multiSelectOptions { id name color description }
+              issueField { ...IssueField }
+            }
             ... on ProjectV2IterationField {
               configuration {
                 iterations { id title startDate duration }
@@ -96,6 +102,13 @@ query Project($owner: String!, $number: Int!) {
       }
     }
   }
+}
+fragment IssueField on IssueFields {
+  ... on IssueFieldText { id }
+  ... on IssueFieldNumber { id }
+  ... on IssueFieldDate { id }
+  ... on IssueFieldSingleSelect { id options { id name color description } }
+  ... on IssueFieldMultiSelect { id options { id name color description } }
 }";
 
 const DRAFT: &str = "\
@@ -523,26 +536,23 @@ impl ProjectChange {
             Self::Add { repo, item_number, .. } => out.push(thread_projects(repo, *item_number)),
             _ => {}
         }
-        let prefix = items_prefix(owner, number);
-        let Ok(saved) = store.pages_under(account, &prefix) else { return out };
-        let mut by_filter: HashMap<Option<String>, (u64, Vec<String>)> = HashMap::new();
-        for kp in saved {
-            let filter = key_filter(&prefix, &kp.key);
-            let entry = by_filter.entry(filter).or_insert((0, Vec::new()));
-            entry.0 = entry.0.max(kp.page.fetched_at);
-            entry.1.push(kp.key);
-        }
-        let mut groups: Vec<_> = by_filter.into_values().collect();
-        groups.sort_by_key(|g| std::cmp::Reverse(g.0));
-        for (_, keys) in groups.into_iter().take(2) {
-            for key in keys {
-                if let Some(want) = items_from_key(owner, number, &key) {
-                    out.push(want);
-                }
-            }
-        }
+        out.extend(recent_items(account, store, owner, number));
         out
     }
+}
+
+/// The saved pages of the two filters that were asked for last.
+fn recent_items(account: u64, store: &Store, owner: &str, number: u64) -> Vec<Want> {
+    let prefix = items_prefix(owner, number);
+    let mut by_filter: HashMap<Option<String>, (u64, Vec<String>)> = HashMap::new();
+    for saved in store.pages_under(account, &prefix).unwrap_or_default() {
+        let entry = by_filter.entry(key_filter(&prefix, &saved.key)).or_default();
+        entry.0 = entry.0.max(saved.page.fetched_at);
+        entry.1.push(saved.key);
+    }
+    let mut groups: Vec<_> = by_filter.into_values().collect();
+    groups.sort_by_key(|g| std::cmp::Reverse(g.0));
+    groups.iter().take(2).flat_map(|(_, keys)| keys).filter_map(|key| items_from_key(owner, number, key)).collect()
 }
 
 fn send_set(client: &Client, project_id: &str, item: &str, field: &str, value: &NewValue) -> Result<(), ApiError> {

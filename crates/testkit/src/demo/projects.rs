@@ -205,7 +205,7 @@ pub fn build_projects() -> DemoProjects {
             iterations: vec![],
             completed: vec![],
         },
-        // Set on the issue, not in the project, so GitHub refuses to edit it from here.
+        // Belongs to the issues. The project shows it, and GitHub only changes it there.
         DemoField {
             id: "F_SEVERITY".into(),
             name: "Severity".into(),
@@ -259,7 +259,7 @@ pub fn build_projects() -> DemoProjects {
             name: "Table".into(),
             layout: "TABLE_LAYOUT".into(),
             filter: None,
-            fields: default_cols.clone(),
+            fields: default_cols.iter().cloned().chain(["F_SEVERITY".into()]).collect(),
             group_by: vec!["F_PRIORITY".into()],
             columns_by: vec![],
             sort_by: vec![("F_ESTIMATE".into(), true)],
@@ -1149,6 +1149,7 @@ fn project_json(p: &DemoProject) -> Value {
                 "options": f.options.iter().map(|o| json!({
                     "id": o.id, "name": o.name, "color": o.color, "description": o.description
                 })).collect::<Vec<_>>(),
+                "issueField": (f.id == "F_SEVERITY").then(super::issue_links::severity),
             }),
             "MULTI_SELECT" => json!({
                 "__typename": "ProjectV2MultiSelectField",
@@ -1401,6 +1402,27 @@ fn single_select_name<'a>(proj: &'a DemoProject, item: &DemoItem, field_id: &str
     field.options.iter().find(|o| o.id == *opt_id).map(|o| o.name.as_str())
 }
 
+/// Shows an issue's severity in the projects it is in, or none.
+pub fn set_severity(st: &mut DemoState, issue_id: &str, option: Option<&str>) {
+    let DemoState { projects, issues, .. } = st;
+    for item in projects.projects.iter_mut().flat_map(|p| &mut p.items) {
+        let id = match &item.content {
+            Some(DemoContent::Ref { repo, number }) => {
+                issues.get(&(repo.clone(), *number)).and_then(|d| d.issue["node_id"].as_str())
+            }
+            Some(DemoContent::ExtraIssue { id, .. }) => Some(id.as_str()),
+            _ => None,
+        };
+        if id != Some(issue_id) {
+            continue;
+        }
+        match option.and_then(|o| o.strip_prefix("IFO_")) {
+            Some(option) => item.values.insert("F_SEVERITY".into(), DemoValue::SingleSelect(option.into())),
+            None => item.values.remove("F_SEVERITY"),
+        };
+    }
+}
+
 fn item_json(proj: &DemoProject, item: &DemoItem, issues: &HashMap<(String, u64), IssueData>) -> Value {
     let content = match &item.content {
         None => Value::Null,
@@ -1434,6 +1456,7 @@ fn item_json(proj: &DemoProject, item: &DemoItem, issues: &HashMap<(String, u64)
                 "id": id,
                 "number": number,
                 "title": title,
+                "viewerCanSetFields": !is_pr,
                 "url": format!("https://github.com/{repo}/{path}/{number}"),
                 "state": state,
                 "stateReason": null,
@@ -1508,7 +1531,8 @@ fn field_values_json(proj: &DemoProject, item: &DemoItem, with_name: bool) -> Ve
                         "field": fref,
                         "issueFieldValue": {
                             "__typename": "IssueFieldSingleSelectValue",
-                            "optionId": oid, "name": name, "color": color,
+                            // Not the id that the project's own list of options has.
+                            "optionId": format!("IFO_{oid}"), "name": name, "color": color,
                         },
                     })
                 } else {
@@ -1610,6 +1634,7 @@ fn ref_content_json(repo: &str, number: u64, issues: &HashMap<(String, u64), Iss
         json!({
             "__typename": "Issue",
             "id": d.issue["node_id"],
+            "viewerCanSetFields": true,
             "number": number,
             "title": d.issue["title"],
             "url": d.issue["html_url"],
