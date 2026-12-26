@@ -21,7 +21,7 @@ const WIDTH: f32 = 800.;
 const ZOOMS: [f32; 9] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4.];
 /// The most pixels of a page's width that are drawn.
 const SHARPEST: f32 = 4_000.;
-/// Pictures of pages that stay in memory.
+/// Pictures of pages that stay in memory, unless more are in sight.
 const KEPT: usize = 12;
 
 pub struct PdfView {
@@ -31,6 +31,8 @@ pub struct PdfView {
     drawn: HashMap<usize, (u32, Option<Arc<Image>>)>,
     /// The order they came into sight, the newest last.
     order: Vec<usize>,
+    /// The pages of the last frame.
+    in_sight: HashSet<usize>,
     working: HashSet<usize>,
     zoom: usize,
     list: ListState,
@@ -49,6 +51,19 @@ fn look(texts: &[String], needle: &str) -> Vec<usize> {
         return vec![];
     }
     texts.iter().enumerate().flat_map(|(page, text)| text.matches(needle).map(move |_| page)).collect()
+}
+
+/// Takes the pages out of `order` whose pictures can go, the oldest first. One in sight stays: it would be drawn again at
+/// once, push out another, and so on without an end.
+fn let_go(order: &mut Vec<usize>, in_sight: &HashSet<usize>) -> Vec<usize> {
+    let mut over = order.len().saturating_sub(KEPT);
+    let (gone, kept) = order.iter().partition(|page| {
+        let goes = over > 0 && !in_sight.contains(page);
+        over -= usize::from(goes);
+        goes
+    });
+    *order = kept;
+    gone
 }
 
 impl PdfView {
@@ -71,6 +86,7 @@ impl PdfView {
             pages: None,
             drawn: HashMap::new(),
             order: vec![],
+            in_sight: HashSet::new(),
             working: HashSet::new(),
             zoom: 3,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -95,6 +111,7 @@ impl PdfView {
     fn page(&mut self, page: usize, width: u32, cx: &mut Context<Self>) -> Option<Arc<Image>> {
         self.order.retain(|p| *p != page);
         self.order.push(page);
+        self.in_sight.insert(page);
         let known = self.drawn.get(&page).cloned();
         if known.as_ref().is_none_or(|(w, _)| *w != width) && self.working.insert(page) {
             let file = self.file.clone();
@@ -109,8 +126,7 @@ impl PdfView {
                     if let Some((_, Some(old))) = this.drawn.insert(page, (width, image)) {
                         forget(&old, cx);
                     }
-                    while this.order.len() > KEPT {
-                        let far = this.order.remove(0);
+                    for far in let_go(&mut this.order, &this.in_sight) {
                         if let Some((_, Some(old))) = this.drawn.remove(&far) {
                             forget(&old, cx);
                         }
@@ -230,6 +246,7 @@ impl Render for PdfView {
             Some(Err(message)) => return notice(message.clone(), cx),
             Some(Ok(pages)) => pages.clone(),
         };
+        self.in_sight.clear();
         let bar = self.bar(pages.len(), window, cx);
         let p = *cx.palette();
         let sharp = window.scale_factor();
@@ -283,5 +300,14 @@ mod tests {
         let texts = ["burn and burn".to_string(), String::new(), "a burn".into()];
         assert_eq!(look(&texts, "burn"), [0, 0, 2]);
         assert!(look(&texts, "").is_empty() && look(&texts, "coast").is_empty());
+    }
+
+    #[test]
+    fn pictures_in_sight_are_never_let_go() {
+        let mut order: Vec<usize> = (0..20).collect();
+        assert_eq!(let_go(&mut order, &(0..20).collect()), [0; 0]);
+        assert_eq!(let_go(&mut order, &(0..5).collect()), [5, 6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(order.len(), KEPT);
+        assert_eq!(let_go(&mut order, &HashSet::new()), [0; 0]);
     }
 }
