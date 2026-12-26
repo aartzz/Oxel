@@ -180,7 +180,8 @@ impl FileView {
         let Some(symbol) = self.outline.symbols.get(index) else { return };
         let line = symbol.line.min(self.lines.len().saturating_sub(1));
         self.selection = Some((line + 1, line + 1));
-        self.sheet.reveal_at_top(line, symbol.depth.min(STAY));
+        let above = symbol.depth.min(STAY);
+        self.reveal_line_at_top(line, above);
         self.outline.picked = Some((index, None));
         if is_narrow(window) {
             self.outline.over = false;

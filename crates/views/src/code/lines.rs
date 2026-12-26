@@ -3,10 +3,14 @@
 //! A line of a packed script can have a million letters. Shaping one takes longer than a frame, so
 //! only its start is drawn. Once opened it's drawn in parts, each a row of the list.
 
-use std::{collections::HashSet, ops::Range, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+    rc::Rc,
+};
 
 use gpui_kit::{prelude::*, *};
-use ui::{ActiveLook, ContextMenuExt, RichText, Scrollbar, TextBetween, color, keep_selection};
+use ui::{ActiveLook, ContextMenuExt, Octicon, RichText, Scrollbar, TextBetween, color, keep_selection, octicon};
 
 use super::file::{FileView, GUTTER};
 use crate::{bits::grouped, diff_look, hub};
@@ -67,6 +71,8 @@ pub(super) struct Sheet {
     pub wrap: bool,
     rows: Vec<Row>,
     opened: HashSet<usize>,
+    /// Lines that are folded, with the last one that each hides.
+    folded: BTreeMap<usize, usize>,
     /// The widest row, which decides how far the list scrolls sideways.
     widest: usize,
     scroll: UniformListScrollHandle,
@@ -84,6 +90,7 @@ impl Sheet {
             wrap,
             rows: vec![],
             opened: HashSet::new(),
+            folded: BTreeMap::new(),
             widest: 0,
             scroll: UniformListScrollHandle::new(),
             list,
@@ -106,12 +113,21 @@ impl Sheet {
     /// Takes the lines of another file, or of a newer version.
     pub fn set_lines(&mut self, lines: &[String]) {
         self.opened.clear();
+        self.folded.clear();
         self.arrange(lines);
     }
 
     fn arrange(&mut self, lines: &[String]) {
         let opened = &self.opened;
-        self.rows = lines.iter().enumerate().flat_map(|(i, text)| rows_of(i, text, opened.contains(&i))).collect();
+        self.rows.clear();
+        let mut hidden_to = None;
+        for (i, text) in lines.iter().enumerate() {
+            if hidden_to.is_some_and(|to| i <= to) {
+                continue;
+            }
+            self.rows.extend(rows_of(i, text, opened.contains(&i)));
+            hidden_to = self.folded.get(&i).copied();
+        }
         // Letters from about here on, such as Chinese ones, are two columns wide.
         let width = |row: &Row| {
             let text = &lines[row.line][row.shows.clone()];
@@ -119,6 +135,32 @@ impl Sheet {
         };
         self.widest = (0..self.rows.len()).max_by_key(|i| width(&self.rows[*i])).unwrap_or_default();
         self.list.reset(self.rows.len());
+    }
+
+    /// Opens every fold that hides this line. Says whether there was one.
+    fn unfold_to(&mut self, line: usize, lines: &[String]) -> bool {
+        let before = self.folded.len();
+        self.folded.retain(|from, to| !(*from < line && line <= *to));
+        let any = self.folded.len() != before;
+        if any {
+            self.arrange(lines);
+        }
+        any
+    }
+
+    /// The lines between two rows, with those that are folded.
+    fn between(&self, from: usize, to: usize) -> Vec<(usize, Range<usize>)> {
+        let hidden = |row: &Row, next: usize| (row.line + 1..next).map(|line| (line, 0..usize::MAX));
+        let mut out = vec![];
+        for (at, row) in self.rows.iter().enumerate().take(to).skip(from) {
+            if at > from {
+                out.push((row.line, row.shows.clone()));
+            }
+            if let Some(next) = self.rows.get(at + 1) {
+                out.extend(hidden(row, next.line));
+            }
+        }
+        out
     }
 
     fn row_of(&self, line: usize) -> usize {
@@ -227,6 +269,7 @@ impl FileView {
 
     /// Scrolls to a line with a match, and opens it if the match is in what isn't shown.
     pub(super) fn show_match(&mut self, line: usize, needle: &str, cx: &mut Context<Self>) {
+        self.sheet.unfold_to(line, &self.lines);
         let Some(row) = self.sheet.rows.get(self.sheet.row_of(line)) else { return };
         if row.hidden > 0 && !self.lines[line][row.shows.clone()].to_lowercase().contains(needle) {
             self.open_line(line, cx);
@@ -241,31 +284,85 @@ impl FileView {
         }
     }
 
+    /// Scrolls to a line, counted from 0, even if it's folded away.
+    pub(super) fn reveal_line(&mut self, line: usize) {
+        self.sheet.unfold_to(line, &self.lines);
+        self.sheet.reveal(line);
+    }
+
+    pub(super) fn reveal_line_at_top(&mut self, line: usize, above: usize) {
+        self.sheet.unfold_to(line, &self.lines);
+        self.sheet.reveal_at_top(line, above);
+    }
+
+    #[cfg(test)]
+    pub(super) fn rows_shown(&self) -> Vec<usize> {
+        self.sheet.rows.iter().map(|row| row.line).collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn lines_between(&self, from: usize, to: usize) -> Vec<usize> {
+        self.sheet.between(from, to).into_iter().map(|(line, _)| line).collect()
+    }
+
+    pub(super) fn toggle_fold(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some(end) = self.fields.as_ref().and_then(|fields| fields.ends.get(&line)).copied() else { return };
+        if self.sheet.folded.remove(&line).is_none() {
+            self.sheet.folded.insert(line, end);
+        }
+        let top = self.sheet.list.logical_scroll_top();
+        self.sheet.arrange(&self.lines);
+        self.sheet.list.scroll_to(top);
+        cx.notify();
+    }
+
+    /// The field under the pointer, or in the chosen line, below the code.
+    fn field_bar(&self, cx: &App) -> Option<AnyElement> {
+        let fields = self.fields.as_ref()?;
+        let p = cx.palette();
+        let line = self.pointed.or(self.selection.map(|(from, _)| from - 1));
+        let path = line.and_then(|line| fields.paths.get(line)).filter(|path| !path.is_empty()).cloned();
+        let bar = div()
+            .id("field-path")
+            .flex_none()
+            .h(px(28.))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .border_t_1()
+            .border_color(color(p.border_muted))
+            .bg(color(p.bg_muted))
+            .font_family(cx.look().code_font.clone())
+            .text_size(px(12.))
+            .text_color(color(p.fg_muted));
+        Some(bar.child(div().min_w_0().truncate().children(path)).into_any_element())
+    }
+
     pub(super) fn code_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let between: TextBetween = Rc::new(move |from, to, cx| {
             let this = view.read(cx);
-            let rows = this.sheet.rows.get(from as usize + 1..to as usize).unwrap_or_default();
-            rows.iter()
-                .map(|row| {
-                    this.raw_lines
-                        .get(row.line)
-                        .map(|raw| render::tabs::copy_slice(raw, row.shows.clone(), this.tab_width as usize))
-                        .unwrap_or_else(|| this.lines[row.line][row.shows.clone()].to_string())
-                        .into()
-                })
-                .collect()
+            let rows = this.sheet.between(from as usize, to as usize).into_iter();
+            rows.map(|(line, shows)| {
+                let shows = shows.start..shows.end.min(this.lines[line].len());
+                this.raw_lines
+                    .get(line)
+                    .map(|raw| render::tabs::copy_slice(raw, shows.clone(), this.tab_width as usize))
+                    .unwrap_or_else(|| this.lines[line][shows].to_string())
+                    .into()
+            })
+            .collect()
         });
         let names = self.names_on_top(cx);
         let body = div().id("file-code-scroll").relative().flex_1().min_h_0().min_w_0();
         if self.sheet.wrap {
             let draw = cx.processor(|this: &mut Self, row: usize, _, cx| this.code_row(row, cx));
             let rows = list(self.sheet.list.clone(), draw).size_full();
-            return body
+            let body = body
                 .child(keep_selection(format!("lines {}", self.path), between, rows))
                 .children(names)
-                .child(Scrollbar::vertical(&self.sheet.list))
-                .into_any_element();
+                .child(Scrollbar::vertical(&self.sheet.list));
+            return self.with_field_bar(body, cx);
         }
         let draw = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
             range.map(|row| this.code_row(row, cx)).collect::<Vec<_>>()
@@ -275,11 +372,47 @@ impl FileView {
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
             .track_scroll(&self.sheet.scroll)
             .size_full();
-        body.child(keep_selection(format!("lines {}", self.path), between, rows))
+        let body = body
+            .child(keep_selection(format!("lines {}", self.path), between, rows))
             .children(names)
             .child(Scrollbar::vertical(&self.sheet.scroll))
-            .child(Scrollbar::horizontal(&self.sheet.scroll))
-            .into_any_element()
+            .child(Scrollbar::horizontal(&self.sheet.scroll));
+        self.with_field_bar(body, cx)
+    }
+
+    fn with_field_bar(&self, body: Stateful<Div>, cx: &App) -> AnyElement {
+        match self.field_bar(cx) {
+            None => body.into_any_element(),
+            Some(bar) => div().flex_1().min_h_0().min_w_0().flex().flex_col().child(body).child(bar).into_any_element(),
+        }
+    }
+
+    /// The arrow that folds what this line holds.
+    fn fold_arrow(&self, line: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.fields.as_ref()?.ends.get(&line)?;
+        let p = cx.palette();
+        let folded = self.sheet.folded.contains_key(&line);
+        let icon = if folded { Octicon::ChevronRight } else { Octicon::ChevronDown };
+        Some(
+            div()
+                .id(("fold", line))
+                .role(Role::Button)
+                .aria_label(if folded { "Unfold" } else { "Fold" })
+                .aria_expanded(!folded)
+                .absolute()
+                .right_0()
+                .top_0()
+                .h_full()
+                .w(px(14.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_fold(line, cx);
+                }))
+                .child(octicon(icon, p.fg_muted).size(px(12.))),
+        )
     }
 
     /// Where the word searched for is in a text.
@@ -338,6 +471,22 @@ impl FileView {
                 .on_click(cx.listener(move |this, _, _, cx| this.open_line(line, cx)))
                 .child(format!("… {} more characters", grouped(row.hidden as u64)))
         });
+        let folded = self.sheet.folded.get(&line).map(|to| {
+            let says = grouped((to - line) as u64);
+            div()
+                .id(("folded", line))
+                .role(Role::Button)
+                .aria_label("Unfold")
+                .flex_none()
+                .ml(px(8.))
+                .px(px(6.))
+                .rounded(px(4.))
+                .bg(color(p.bg_accent_muted))
+                .text_color(color(p.fg_muted))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(line, cx)))
+                .child(format!("… {says} {}", if *to == line + 1 { "line" } else { "lines" }))
+        });
         // Only the first part of a line has its number.
         let number = (row.shows.start == 0).then(|| {
             div()
@@ -372,9 +521,20 @@ impl FileView {
             .h_full()
             .w(px(GUTTER - 8.))
             .bg(color(p.bg_default))
-            .children(number);
+            .children(number)
+            .children((row.shows.start == 0).then(|| self.fold_arrow(line, cx)).flatten());
         div()
             .id(("line-row", index))
+            .when(self.fields.is_some(), |d| {
+                d.on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if *over {
+                        this.pointed = Some(line);
+                    } else if this.pointed == Some(line) {
+                        this.pointed = None;
+                    }
+                    cx.notify();
+                }))
+            })
             .relative()
             .w_full()
             .bg(color(bg))
@@ -383,9 +543,10 @@ impl FileView {
             .text_size(look.code_size)
             .line_height(line_h)
             .map(|d| match wrap {
-                true => d.min_h(line_h).pl(px(GUTTER)).pr(px(16.)).child(rich).children(more),
+                true => d.min_h(line_h).pl(px(GUTTER)).pr(px(16.)).child(rich).children(more).children(folded),
                 false => {
-                    let text = div().flex_none().pl(px(GUTTER)).pr(px(16.)).flex().child(rich).children(more);
+                    let text =
+                        div().flex_none().pl(px(GUTTER)).pr(px(16.)).flex().child(rich).children(more).children(folded);
                     d.h(line_h).flex().items_center().whitespace_nowrap().child(text)
                 }
             })

@@ -106,6 +106,7 @@ impl Engine {
         }
         if let Sketch::Video { url } = sketch
             && !self.inner.may_load(url)
+            && !self.inner.is_whole(url)
         {
             let failed = Drawing::Failed("it isn't on GitHub".into());
             state.known.insert(key, failed.clone());

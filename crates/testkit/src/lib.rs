@@ -3,6 +3,7 @@
 pub mod demo;
 pub mod wiki;
 
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -380,6 +381,11 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         Some(request) => answer(request, state),
         None => reply(400, json!({"message": "Bad Request"})),
     };
+    // Text can't hold every byte, so a file comes from the demo as base64.
+    let body = match body.strip_prefix(RAW_BYTES) {
+        Some(text) => BASE64_STANDARD.decode(text).unwrap_or_default(),
+        None => body.into_bytes(),
+    };
     let mut head = format!("HTTP/1.1 {status} \r\nConnection: close\r\n");
     if status != 304 && status != 204 {
         head += &format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len());
@@ -387,8 +393,12 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     for (name, value) in headers {
         head += &format!("{name}: {value}\r\n");
     }
-    let _ = stream.write_all(format!("{head}\r\n{body}").as_bytes());
+    let _ = stream.write_all(format!("{head}\r\n").as_bytes());
+    let _ = stream.write_all(&body);
 }
+
+/// Before an answer that isn't text, in base64.
+pub(crate) const RAW_BYTES: &str = "\0base64:";
 
 /// Keeps a release's file. Whoever answers only sees its size, its checksum and where it is.
 fn keep_file(request: &mut Request, state: &Mutex<State>) {

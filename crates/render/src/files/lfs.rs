@@ -2,6 +2,17 @@
 
 /// Original file length for a standard v1 SHA-256 pointer.
 pub fn size(bytes: &[u8]) -> Option<u64> {
+    pointer(bytes).map(|(_, size)| size)
+}
+
+/// Where a clone keeps the object with this checksum, from its `.git` folder on.
+pub fn place(oid: &str) -> Option<String> {
+    let fine = oid.len() == 64 && oid.bytes().all(|c| c.is_ascii_hexdigit());
+    fine.then(|| format!("lfs/objects/{}/{}/{oid}", &oid[..2], &oid[2..4]))
+}
+
+/// The SHA-256 and the length of the original.
+pub fn pointer(bytes: &[u8]) -> Option<(String, u64)> {
     if bytes.len() > 1024 {
         return None;
     }
@@ -17,7 +28,7 @@ pub fn size(bytes: &[u8]) -> Option<u64> {
     if lines.next().is_some() || !length.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    length.parse().ok()
+    Some((oid.to_ascii_lowercase(), length.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -43,5 +54,7 @@ mod tests {
             assert_eq!(size(bad.as_bytes()), None);
         }
         assert_eq!(size(&[0xff]), None);
+        assert_eq!(place(&"ab".repeat(32)).unwrap(), format!("lfs/objects/ab/ab/{}", "ab".repeat(32)));
+        assert_eq!(place("../../x"), None);
     }
 }

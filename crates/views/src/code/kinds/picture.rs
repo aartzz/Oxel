@@ -47,6 +47,27 @@ pub enum From {
     /// GitHub's `contents`, which has the bytes of files up to 1 MB.
     Contents(String),
     Svg(Arc<String>),
+    /// A whole file, of any kind that we or the system can read.
+    File(Arc<Path>),
+    Font(Arc<Path>),
+    Model(Arc<[u8]>),
+    ModelFile(Arc<Path>),
+}
+
+/// Letters and models are drawn in this gray, which can be seen on light and on dark.
+const INK: u32 = 0x7d_8590;
+
+fn drawn_font(bytes: &[u8]) -> Option<(DynamicImage, f32)> {
+    let sheet = render::files::font::sheet(bytes, INK).ok()?;
+    sync::draw_svg(sheet.svg.as_bytes()).and_then(|png| Some((decode(&png)?, 0.5)))
+}
+
+fn drawn_model(path: &str, bytes: &[u8]) -> Option<(DynamicImage, f32)> {
+    use render::stl::Format;
+    let format = if path.to_ascii_lowercase().ends_with(".obj") { Format::Obj } else { Format::Stl };
+    let model = format.draw_bytes(bytes, INK).ok()?;
+    let pixels = image::RgbaImage::from_raw(model.width, model.height, model.pixels)?;
+    Some((pixels.into(), 0.5))
 }
 
 pub enum Shown {
@@ -83,6 +104,14 @@ pub fn read(path: &str, from: From) -> Shown {
     let (picture, there) = match from {
         // Twice as large, so it stays sharp.
         From::Svg(text) => (sync::draw_svg(text.as_bytes()).and_then(|png| Some((decode(&png)?, 0.5))), None),
+        From::File(file) => {
+            let bytes = std::fs::read(file).unwrap_or_default();
+            let ours = decode(&bytes);
+            (ours.or_else(|| decode(&sync::native::system_picture(&bytes)?)).map(|p| (p, 1.)), None)
+        }
+        From::Font(file) => (std::fs::read(file).ok().and_then(|bytes| drawn_font(&bytes)), None),
+        From::Model(bytes) => (drawn_model(path, &bytes), None),
+        From::ModelFile(file) => (std::fs::read(file).ok().and_then(|bytes| drawn_model(path, &bytes)), None),
         From::Contents(text) => {
             let contents: Contents = serde_json::from_str(&text).unwrap_or_default();
             let bytes = contents.content.as_deref().and_then(render::files::decode).unwrap_or_default();
@@ -187,7 +216,7 @@ impl Render for PictureView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (source, size) = match &self.shown {
             None => return div().size_full(),
-            Some(Shown::Broken) => return notice("This picture can't be shown. It may be damaged.", cx),
+            Some(Shown::Broken) => return notice("This file can't be shown. It may be damaged.", cx),
             Some(Shown::Here(image, w, h)) => (img(image.clone()), Some((*w, *h))),
             Some(Shown::There(url)) => match hub(cx).read(cx).engine.image(self.account, url) {
                 Some(picture) => (img(picture.file), picture.size),

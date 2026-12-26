@@ -42,6 +42,10 @@ pub struct BytesView {
     title: String,
     name: String,
     bytes: Arc<Vec<u8>>,
+    /// The whole file, where it's on disk.
+    file: Option<Arc<Path>>,
+    /// Where Quick Look finds a file that isn't. Gone with this view.
+    lent: Option<tempfile::TempDir>,
     /// What came of the last download.
     saved: Option<Result<PathBuf, String>>,
     scroll: UniformListScrollHandle,
@@ -81,9 +85,15 @@ fn read(path: &str, contents: &str) -> (Shown, String, Vec<u8>) {
         };
         return (Shown::Note(note), String::new(), vec![]);
     }
+    let (shown, title) = look(path, &bytes);
+    (shown, title, bytes)
+}
+
+/// What an archive holds, or the first bytes of any other file.
+fn look(path: &str, bytes: &[u8]) -> (Shown, String) {
     let mut damaged = None;
     if archive::is_archive(path) {
-        match archive::list(&bytes) {
+        match archive::list(bytes) {
             Ok(archive) => {
                 let files = archive.entries.iter().filter(|e| !e.folder);
                 let size = files.clone().map(|e| e.size).fold(0, u64::saturating_add);
@@ -96,21 +106,38 @@ fn read(path: &str, contents: &str) -> (Shown, String, Vec<u8>) {
                 if archive.cut {
                     title.push_str(" · This archive is damaged, so files may be missing");
                 }
-                return (Shown::Archive(archive), title, bytes);
+                return (Shown::Archive(archive), title);
             }
             Err(message) => damaged = Some(message),
         }
     }
     let start = if bytes.len() > hex::MAX_BYTES { "The first 64 KB of this file" } else { "The bytes of this file" };
     let title = damaged.map_or(start.to_string(), |message| format!("{message} {start}:"));
-    (Shown::Hex(hex::lines(&bytes)), title, bytes)
+    (Shown::Hex(hex::lines(bytes)), title)
 }
 
 impl BytesView {
     pub fn new(path: &str, contents: String, cx: &mut Context<Self>) -> Self {
+        let owned = path.to_string();
+        Self::with(path, None, cx.background_spawn(async move { read(&owned, &contents) }), cx)
+    }
+
+    pub fn of_file(path: &str, file: Arc<Path>, cx: &mut Context<Self>) -> Self {
+        let (owned, from) = (path.to_string(), file.clone());
+        let work = cx.background_spawn(async move {
+            match std::fs::read(&from) {
+                Ok(bytes) => {
+                    let (shown, title) = look(&owned, &bytes);
+                    (shown, title, vec![])
+                }
+                Err(_) => (Shown::Note("This file can't be read from the disk."), String::new(), vec![]),
+            }
+        });
+        Self::with(path, Some(file), work, cx)
+    }
+
+    fn with(path: &str, file: Option<Arc<Path>>, work: Task<(Shown, String, Vec<u8>)>, cx: &mut Context<Self>) -> Self {
         let name = path.rsplit('/').next().unwrap_or(path).to_string();
-        let path = path.to_string();
-        let work = cx.background_spawn(async move { read(&path, &contents) });
         cx.spawn(async move |this, cx| {
             let (shown, title, bytes) = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -124,6 +151,8 @@ impl BytesView {
             title: String::new(),
             name,
             bytes: Arc::default(),
+            file,
+            lent: None,
             saved: None,
             scroll: UniformListScrollHandle::new(),
         }
@@ -131,7 +160,11 @@ impl BytesView {
 
     fn download(&mut self, cx: &mut Context<Self>) {
         let (name, bytes) = (self.name.clone(), self.bytes.clone());
-        let work = cx.background_spawn(async move { save(&sync::downloads(), &name, &bytes) });
+        let file = self.file.clone();
+        let work = cx.background_spawn(async move {
+            let whole = file.map(std::fs::read).transpose()?;
+            save(&sync::downloads(), &name, whole.as_ref().unwrap_or(&bytes))
+        });
         cx.spawn(async move |this, cx| {
             let saved = work.await.map_err(|e| e.to_string());
             let _ = this.update(cx, |this, cx| {
@@ -140,6 +173,19 @@ impl BytesView {
             });
         })
         .detach();
+    }
+}
+
+impl BytesView {
+    fn quick_look(&mut self, window: &Window) {
+        if self.file.is_none() && self.lent.is_none() {
+            self.lent = tempfile::Builder::new().prefix("oxel-look").tempdir().ok();
+            let folder = self.lent.as_ref().map(|dir| dir.path());
+            self.file = folder.and_then(|folder| save(folder, &self.name, &self.bytes).ok()).map(Into::into);
+        }
+        if let Some(file) = &self.file {
+            ui::quick_look::show(file, window);
+        }
     }
 }
 
@@ -210,6 +256,15 @@ impl Render for BytesView {
                     .text_color(color(p.fg_muted))
                     .child(div().flex_1().min_w_0().truncate().child(self.title.clone()))
                     .children(saved.map(|note| note.flex_none()))
+                    .when(ui::quick_look::HERE, |d| {
+                        d.child(
+                            Button::new("quick-look")
+                                .small()
+                                .icon(Octicon::Eye)
+                                .label("Quick Look")
+                                .on_click(cx.listener(|this, _, window, _| this.quick_look(window))),
+                        )
+                    })
                     .child(
                         Button::new("download-file")
                             .small()

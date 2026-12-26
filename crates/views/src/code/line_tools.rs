@@ -44,7 +44,7 @@ impl FileView {
         self.selection = Some((from, to));
         self.preview_mode = false;
         self.jump = None;
-        self.sheet.reveal(from - 1);
+        self.reveal_line(from - 1);
         cx.notify();
     }
 

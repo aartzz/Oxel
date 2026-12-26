@@ -52,27 +52,61 @@ impl Format {
         }
     }
 
+    /// Draws the bytes of a file. Only an STL may be binary.
+    pub fn draw_bytes(self, bytes: &[u8], color: u32) -> Result<Model, String> {
+        if let Some(tris) = (self == Self::Stl).then(|| binary(bytes)).flatten() {
+            return draw_all(tris, color);
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| "it is damaged")?;
+        draw_all(if self == Self::Stl { parse(text)? } else { obj::parse(text)? }, color)
+    }
+
     pub fn size(self, source: &str) -> Result<[f32; 3], String> {
         normalize(&mut self.triangles(source)?)
     }
 
     /// Draws a model in three orthographic views. `color` is 0xRRGGBB.
     pub fn draw(self, source: &str, color: u32) -> Result<Model, String> {
-        let mut tris = self.triangles(source)?;
-        let size = normalize(&mut tris)?;
-        let rgb = [f64::from((color >> 16) & 0xff), f64::from((color >> 8) & 0xff), f64::from(color & 0xff)];
-        let light = unit([-0.4, 0.6, 0.7]);
-        let mut pixels = vec![0u8; WIDTH * HEIGHT * 4];
-        let mut cbuf = vec![[0u8; 4]; SS_VIEW * SS_VIEW];
-        let mut zbuf = vec![f64::NEG_INFINITY; SS_VIEW * SS_VIEW];
-        for (i, view) in views().iter().enumerate() {
-            cbuf.fill([0, 0, 0, 0]);
-            zbuf.fill(f64::NEG_INFINITY);
-            render_view(&tris, view, rgb, light, &mut cbuf, &mut zbuf);
-            downsample(&cbuf, &mut pixels, i * (VIEW + GAP));
-        }
-        Ok(Model { pixels, width: WIDTH as u32, height: HEIGHT as u32, size })
+        draw_all(self.triangles(source)?, color)
     }
+}
+
+/// The most facets of a binary model.
+const MOST: usize = 1_000_000;
+
+/// The triangles of a binary STL: 80 bytes of anything, how many there are, and 50 bytes for each.
+fn binary(bytes: &[u8]) -> Option<Vec<Tri>> {
+    let count = u32::from_le_bytes(*bytes.get(80..84)?.first_chunk()?) as usize;
+    let facets = bytes.get(84..)?;
+    // Some begin with "solid" as text does, so only the length tells.
+    if count == 0 || count > MOST || facets.len() < count * 50 {
+        return None;
+    }
+    let number = |at: &[u8; 4]| f64::from(f32::from_le_bytes(*at));
+    let tri = |facet: &[u8; 50]| -> Option<Tri> {
+        // The normal comes first. It follows from the corners.
+        let numbers = facet[12..48].as_chunks::<4>().0;
+        let corner = |i: usize| [number(&numbers[i]), number(&numbers[i + 1]), number(&numbers[i + 2])];
+        let tri = [corner(0), corner(3), corner(6)];
+        tri.iter().flatten().all(|n| n.is_finite()).then_some(tri)
+    };
+    facets.as_chunks::<50>().0[..count].iter().map(tri).collect()
+}
+
+fn draw_all(mut tris: Vec<Tri>, color: u32) -> Result<Model, String> {
+    let size = normalize(&mut tris)?;
+    let rgb = [f64::from((color >> 16) & 0xff), f64::from((color >> 8) & 0xff), f64::from(color & 0xff)];
+    let light = unit([-0.4, 0.6, 0.7]);
+    let mut pixels = vec![0u8; WIDTH * HEIGHT * 4];
+    let mut cbuf = vec![[0u8; 4]; SS_VIEW * SS_VIEW];
+    let mut zbuf = vec![f64::NEG_INFINITY; SS_VIEW * SS_VIEW];
+    for (i, view) in views().iter().enumerate() {
+        cbuf.fill([0, 0, 0, 0]);
+        zbuf.fill(f64::NEG_INFINITY);
+        render_view(&tris, view, rgb, light, &mut cbuf, &mut zbuf);
+        downsample(&cbuf, &mut pixels, i * (VIEW + GAP));
+    }
+    Ok(Model { pixels, width: WIDTH as u32, height: HEIGHT as u32, size })
 }
 
 pub fn draw(source: &str, color: u32) -> Result<Model, String> {
@@ -363,6 +397,24 @@ mod tests {
         assert_ne!(c_near, c_far);
         assert_eq!(pixel(&far_first, 240, 240), c_near);
         assert_eq!(pixel(&near_first, 240, 240), c_near);
+    }
+
+    #[test]
+    fn a_binary_model_looks_as_its_text() {
+        let corners: [[f32; 3]; 3] = [[-1., 0., -1.], [1., 0., -1.], [0., 0., 1.]];
+        let mut bytes = b"solid, although it isn't text".to_vec();
+        bytes.resize(80, 0);
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend([0; 12]);
+        bytes.extend(corners.iter().flatten().flat_map(|n| n.to_le_bytes()));
+        bytes.extend([0; 2]);
+        let text = format!("solid s\n{}endsolid s\n", facet([-1., 0., -1.], [1., 0., -1.], [0., 0., 1.]));
+        let want = Format::Stl.draw(&text, 0xeeeeee).unwrap();
+        assert_eq!(Format::Stl.draw_bytes(&bytes, 0xeeeeee).unwrap(), want);
+        assert_eq!(Format::Stl.draw_bytes(text.as_bytes(), 0xeeeeee).unwrap(), want);
+        for end in 0..bytes.len() {
+            assert!(Format::Stl.draw_bytes(&bytes[..end], 0).is_err());
+        }
     }
 
     #[test]

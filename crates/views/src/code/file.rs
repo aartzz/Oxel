@@ -10,9 +10,10 @@ use std::{
 
 use github::code::{ContentEntry, GitTree};
 use gpui_kit::{prelude::*, *};
+use render::files::fields::Fields;
 use render::links::FilePlace;
 use store::Change;
-use sync::{Priority, Want, code as wants, transfers::Wanted};
+use sync::{Priority, Want, code as wants, transfers::Wanted, whole::Whole};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, InputState, Octicon, Palette, Scrollbar, Tooltip, color,
     menu_item, octicon,
@@ -20,7 +21,7 @@ use ui::{
 
 use super::{
     Leave, format_bytes,
-    kinds::{KindView, has_kind},
+    kinds::{self, KindView, has_kind},
     lines::Sheet,
     max_age_for,
     outline::Outline,
@@ -38,6 +39,10 @@ use crate::{
 
 /// Room for the line numbers.
 pub(super) const GUTTER: f32 = 64.;
+/// Files above this size are only loaded when the user says so.
+const ASKED: u64 = 10 << 20;
+/// Longer text is shown as any other file.
+const LONGEST_TEXT: u64 = 25 << 20;
 const MAX_HIGHLIGHT_LINES: usize = 15_000;
 
 type Highlighted = Vec<Vec<(Range<usize>, Hsla)>>;
@@ -84,6 +89,9 @@ pub fn is_image(path: &str) -> bool {
 }
 
 pub fn is_binary_ext(path: &str) -> bool {
+    if kinds::needs_whole(path) {
+        return true;
+    }
     let ext = path.rsplit('.').next().unwrap_or("");
     matches!(
         ext.to_ascii_lowercase().as_str(),
@@ -121,7 +129,7 @@ pub fn is_binary_ext(path: &str) -> bool {
 }
 
 /// Check only small Contents responses. Real binary payloads stay on the background worker.
-fn lfs_in_contents(body: &str) -> Option<u64> {
+fn lfs_in_contents(body: &str) -> Option<(String, u64)> {
     if body.len() > 16 * 1024 {
         return None;
     }
@@ -130,7 +138,7 @@ fn lfs_in_contents(body: &str) -> Option<u64> {
         content: String,
     }
     let pointer: Pointer = serde_json::from_str(body).ok()?;
-    render::files::lfs::size(&render::files::decode(&pointer.content)?)
+    render::files::lfs::pointer(&render::files::decode(&pointer.content)?)
 }
 
 fn strip_cr(line: &str) -> String {
@@ -213,14 +221,23 @@ pub struct FileView {
     theme: &'static str,
     highlighting: bool,
     meta: Option<ContentEntry>,
-    lfs_size: Option<u64>,
+    /// The checksum and size of the original, for a pointer of Git LFS.
+    lfs: Option<(String, u64)>,
     /// Markdown as GitHub draws it.
     preview: Entity<Document>,
     pub(super) preview_mode: bool,
     /// Tables, notebooks, and files without text.
     kind: Option<KindView>,
     too_large: bool,
+    /// The content's name and size, for a file that is loaded whole.
+    whole: Option<(String, u64)>,
+    /// Large ones wait for this.
+    whole_wanted: bool,
     binary: bool,
+    /// Which lines hold others, and which field each is about, in files of data.
+    pub(super) fields: Option<Arc<Fields>>,
+    /// The line under the pointer.
+    pub(super) pointed: Option<usize>,
     /// Selected 1-based line range `(start, end)`.
     pub(super) selection: Option<(usize, usize)>,
     /// Find-in-file state.
@@ -259,7 +276,13 @@ impl FileView {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
                 this.reload(cx);
             }
-            Change::Image(_) | Change::Transfers => cx.notify(),
+            Change::Image(_) => {
+                if this.whole.is_some() && this.kind.is_none() && this.raw.is_none() {
+                    this.take_whole(cx);
+                }
+                cx.notify();
+            }
+            Change::Transfers => cx.notify(),
             _ => {}
         })
         .detach();
@@ -299,11 +322,15 @@ impl FileView {
             theme: "",
             highlighting: false,
             meta: None,
-            lfs_size: None,
+            lfs: None,
             preview: Self::new_preview(account, cx),
             preview_mode,
             kind: None,
             too_large: false,
+            whole: None,
+            whole_wanted: false,
+            fields: None,
+            pointed: None,
             binary: false,
             selection: lines,
             find,
@@ -346,11 +373,15 @@ impl FileView {
             self.colors = None;
             self.highlighting = false;
             self.meta = None;
-            self.lfs_size = None;
+            self.lfs = None;
             self.preview = Self::new_preview(self.account, cx);
             self.preview_mode = has_preview(&self.path);
             self.kind = None;
             self.too_large = false;
+            self.whole = None;
+            self.whole_wanted = false;
+            self.fields = None;
+            self.pointed = None;
             self.binary = false;
             self.selection = None;
             self.jump = None;
@@ -431,7 +462,7 @@ impl FileView {
         let known_size =
             self.tree_data.as_ref().and_then(|t| t.tree.iter().find(|e| e.path == self.path)).and_then(|e| e.size);
         if known_size.is_some_and(|s| s as usize > wants::MAX_BLOB_BYTES) {
-            self.too_large = true;
+            self.want_large(max_age, cx);
             return;
         }
         if is_image(&self.path) {
@@ -448,6 +479,70 @@ impl FileView {
         }
     }
 
+    /// GitHub names the content of a file over 1 MB here, without giving it.
+    fn want_large(&mut self, max_age: u64, cx: &App) {
+        self.too_large = true;
+        self.want(wants::contents(&self.repo, &self.rev, &self.path), max_age, cx);
+    }
+
+    /// Shows the whole file once it's on disk. Asks for it unless it's large and nobody said so.
+    fn take_whole(&mut self, cx: &mut Context<Self>) {
+        let Some((sha, size)) = &self.whole else { return };
+        if *size > ASKED && !self.whole_wanted {
+            return;
+        }
+        let whole = hub(cx).read(cx).engine.whole_file(self.account, &self.repo, &self.path, sha, *size);
+        if let Whole::Here(file) = whole {
+            self.show_file(file, cx);
+        }
+    }
+
+    /// Text is shown as any other. Everything else gets the view of its kind.
+    fn show_file(&mut self, file: Arc<std::path::Path>, cx: &mut Context<Self>) {
+        if is_binary_ext(&self.path) || is_image(&self.path) {
+            self.binary = true;
+            self.kind = Some(KindView::of_file(self.account, &self.path, file, cx));
+            return cx.notify();
+        }
+        let from = file.clone();
+        let work = cx.background_spawn(async move {
+            let small = std::fs::metadata(&from).is_ok_and(|about| about.len() <= LONGEST_TEXT);
+            let text = small.then(|| std::fs::read(&from).ok()).flatten().filter(|bytes| !bytes.contains(&0));
+            text.and_then(|bytes| String::from_utf8(bytes).ok())
+        });
+        let path = self.path.clone();
+        cx.spawn(async move |this, cx| {
+            let text = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.path != path {
+                    return;
+                }
+                match text {
+                    Some(text) => {
+                        (this.too_large, this.whole, this.lfs) = (false, None, None);
+                        this.take_text(text, cx);
+                    }
+                    None => {
+                        this.binary = true;
+                        this.kind = Some(KindView::of_file(this.account, &this.path, file, cx));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The object behind a pointer of Git LFS, if a clone here has it.
+    fn take_lfs(&mut self, cx: &mut Context<Self>) {
+        let Some((oid, size)) = &self.lfs else { return };
+        let Some(clone) = hub(cx).read(cx).clone_of(&self.repo).map(|clone| clone.path.join(".git")) else { return };
+        let Some(file) = render::files::lfs::place(oid).map(|place| clone.join(place)) else { return };
+        if self.kind.is_none() && std::fs::metadata(&file).is_ok_and(|about| about.is_file() && about.len() == *size) {
+            self.show_file(file.into(), cx);
+        }
+    }
+
     /// A file without text comes with GitHub's `contents`, up to 1 MB.
     fn want_bytes(&mut self, max_age: u64, cx: &App) {
         self.binary = true;
@@ -456,17 +551,32 @@ impl FileView {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let store = hub(cx).read(cx).store.clone();
-        if self.binary || is_image(&self.path) || is_binary_ext(&self.path) {
+        if self.too_large || self.binary || is_image(&self.path) || is_binary_ext(&self.path) {
             let key = wants::contents(&self.repo, &self.rev, &self.path).key();
             if let Ok(Some(saved)) = store.page(self.account, &key) {
                 let meta: Option<ContentEntry> = serde_json::from_str(&saved.body).ok();
                 let same = self.meta.as_ref().is_some_and(|old| meta.as_ref().is_some_and(|new| new.sha == old.sha));
                 if self.kind.is_none() || !same {
                     self.meta = meta;
-                    self.lfs_size = lfs_in_contents(&saved.body);
-                    if self.lfs_size.is_some() {
+                    self.lfs = lfs_in_contents(&saved.body);
+                    if self.lfs.is_some() {
                         self.kind = None;
+                        self.take_lfs(cx);
                         cx.notify();
+                        return;
+                    }
+                    let about = self.meta.as_ref().map(|meta| (meta.sha.clone(), meta.size));
+                    let large = about.as_ref().is_some_and(|(_, size)| *size as usize > wants::MAX_BLOB_BYTES);
+                    // GitHub gives large pictures an address of their own.
+                    let whole = if is_image(&self.path) { false } else { large || self.is_whole_kind() };
+                    if whole && self.whole != about {
+                        self.kind = None;
+                        self.whole = about;
+                        self.take_whole(cx);
+                        cx.notify();
+                        return;
+                    }
+                    if whole {
                         return;
                     }
                     self.kind = Some(if is_image(&self.path) {
@@ -482,7 +592,9 @@ impl FileView {
         let raw_key = wants::blob_raw(&self.repo, &self.rev, &self.path).key();
         if let Ok(Some(saved)) = store.page(self.account, &raw_key) {
             if saved.body.len() > wants::MAX_BLOB_BYTES {
-                self.too_large = true;
+                self.want_large(max_age_for(&self.rev), cx);
+                self.reload(cx);
+                return;
             } else if saved.body.as_bytes().contains(&0) {
                 self.want_bytes(max_age_for(&self.rev), cx);
                 self.reload(cx);
@@ -490,45 +602,15 @@ impl FileView {
             } else {
                 let same = self.raw.as_ref().is_some_and(|r| **r == saved.body);
                 if !same {
-                    let raw_lines: Vec<String> = saved.body.split('\n').map(strip_cr).collect();
-                    let lines: Vec<String> = raw_lines.iter().map(|l| expand_line(l, self.tab_width)).collect();
-                    let first = self.raw.is_none();
-                    self.raw = Some(Arc::new(saved.body));
-                    self.raw_lines = Arc::new(raw_lines);
-                    self.sheet.set_lines(&lines);
-                    self.lines = Arc::new(lines);
-                    if let Some((from, _)) = self.selection.filter(|_| first) {
-                        self.sheet.reveal((from - 1).min(self.lines.len().saturating_sub(1)));
-                    }
-                    let raw = self.raw.clone().unwrap_or_default();
-                    self.lfs_size = render::files::lfs::size(raw.as_bytes());
-                    if self.lfs_size.is_some() {
-                        self.kind = None;
-                        self.preview_mode = false;
-                    } else if let Some((kind, limit)) = local_drawing(&self.path) {
-                        self.preview.update(cx, |doc, cx| {
-                            if raw.len() <= limit {
-                                doc.set_drawing(kind, &raw, cx);
-                            } else {
-                                let place = FilePlace::new(&self.repo, &self.rev, &self.path);
-                                doc.set_html(
-                                    "<p>This file is too large to preview. Choose Code to read it.</p>",
-                                    place,
-                                    cx,
-                                );
-                            }
-                        });
-                    }
-                    if self.lfs_size.is_none() {
-                        self.kind = KindView::of_text(self.account, &self.repo, &self.path, &raw, cx);
-                    }
-                    self.colors = None;
-                    self.highlighting = false;
-                    find::refresh(self, cx);
-                    self.start_highlight(cx);
-                    self.find_symbols(cx);
+                    self.take_text(saved.body, cx);
                 }
             }
+        }
+        let refused = |cx: &App| hub(cx).read(cx).engine.page_state(self.account, &raw_key).too_large;
+        if self.raw.is_none() && refused(cx) {
+            self.want_large(max_age_for(&self.rev), cx);
+            self.reload(cx);
+            return;
         }
         if is_rendered(&self.path) {
             let html_key = wants::blob_html(&self.repo, &self.rev, &self.path).key();
@@ -541,6 +623,67 @@ impl FileView {
             }
         }
         cx.notify();
+    }
+
+    fn take_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let raw_lines: Vec<String> = text.split('\n').map(strip_cr).collect();
+        let lines: Vec<String> = raw_lines.iter().map(|l| expand_line(l, self.tab_width)).collect();
+        let first = self.raw.is_none();
+        self.raw = Some(Arc::new(text));
+        self.raw_lines = Arc::new(raw_lines);
+        self.sheet.set_lines(&lines);
+        self.lines = Arc::new(lines);
+        if let Some((from, _)) = self.selection.filter(|_| first) {
+            self.sheet.reveal((from - 1).min(self.lines.len().saturating_sub(1)));
+        }
+        let raw = self.raw.clone().unwrap_or_default();
+        self.lfs = render::files::lfs::pointer(raw.as_bytes());
+        if self.lfs.is_some() {
+            self.kind = None;
+            self.preview_mode = false;
+            self.take_lfs(cx);
+        } else if let Some((kind, limit)) = local_drawing(&self.path) {
+            self.preview.update(cx, |doc, cx| {
+                if raw.len() <= limit {
+                    doc.set_drawing(kind, &raw, cx);
+                } else {
+                    let place = FilePlace::new(&self.repo, &self.rev, &self.path);
+                    doc.set_html("<p>This file is too large to preview. Choose Code to read it.</p>", place, cx);
+                }
+            });
+        }
+        if self.lfs.is_none() {
+            self.kind = KindView::of_text(self.account, &self.repo, &self.path, &raw, cx);
+        }
+        self.colors = None;
+        self.highlighting = false;
+        find::refresh(self, cx);
+        self.start_highlight(cx);
+        self.find_symbols(cx);
+        self.find_fields(cx);
+    }
+
+    /// Looks for what JSON and its like hold in the background. Until then nothing folds.
+    fn find_fields(&mut self, cx: &mut Context<Self>) {
+        self.fields = None;
+        let Some(raw) = self.raw.clone() else { return };
+        let path = self.path.clone();
+        let from = raw.clone();
+        let work = cx.background_spawn(async move { Fields::of(&path, &from) });
+        cx.spawn(async move |this, cx| {
+            let fields = work.await.map(Arc::new);
+            let _ = this.update(cx, |this, cx| {
+                if this.raw.as_ref().is_some_and(|now| Arc::ptr_eq(now, &raw)) {
+                    this.fields = fields;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn is_whole_kind(&self) -> bool {
+        kinds::needs_whole(&self.path) || self.binary && kinds::is_model(&self.path)
     }
 
     fn reexpand_tabs(&mut self, cx: &mut Context<Self>) {
@@ -622,7 +765,7 @@ impl FileView {
     /// This file as a download, once the tree is there and says which content it has.
     fn wanted(&self) -> Option<Wanted> {
         // The Git blob endpoint would save only the pointer under the object's name.
-        if self.lfs_size.is_some() {
+        if self.lfs.is_some() {
             return None;
         }
         let entry = self.tree_data.as_ref()?.tree.iter().find(|e| e.path == self.path && !e.sha.is_empty())?;
@@ -635,7 +778,7 @@ impl FileView {
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let md = self.lfs_size.is_none() && has_preview(&self.path);
+        let md = !self.binary && self.lfs.is_none() && has_preview(&self.path);
         let line_count = self.lines.len();
         let bytes = self.raw.as_ref().map(|r| r.len() as u64).or_else(|| self.meta.as_ref().map(|m| m.size));
         let lines = if line_count == 1 { "line" } else { "lines" };
@@ -645,7 +788,10 @@ impl FileView {
             (false, Some(b)) => format_bytes(b),
             (false, None) => String::new(),
         };
-        let info = self.lfs_size.map_or(info, |size| format!("Git LFS pointer · {} original", format_bytes(size)));
+        let info = match &self.lfs {
+            Some((_, size)) => format!("Git LFS · {}", format_bytes(*size)),
+            None => info,
+        };
         let path_copy = self.path.clone();
         let raw_copy = self.raw.clone();
         let account = self.account;
@@ -918,29 +1064,60 @@ impl FileView {
             .child(Scrollbar::vertical(&self.sidebar_scroll))
     }
 
+    /// Instead of a file that isn't on disk yet.
+    fn loading_whole(&self, sha: &str, size: u64, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.palette();
+        let middle = vstack(12.).flex_1().items_center().justify_center().p(px(32.));
+        let middle = middle.child(octicon(Octicon::FileBinary, p.fg_muted).size(px(28.)));
+        let says = |text: String| div().text_color(color(p.fg_muted)).child(text);
+        if size > ASKED && !self.whole_wanted && size <= sync::whole::LARGEST {
+            let load = Button::new("load-whole").primary().label("Load it").on_click(cx.listener(|this, _, _, cx| {
+                this.whole_wanted = true;
+                this.take_whole(cx);
+                cx.notify();
+            }));
+            return middle.child(says(format!("This file has {}.", format_bytes(size)))).child(load).into_any_element();
+        }
+        match hub(cx).read(cx).engine.whole_file(self.account, &self.repo, &self.path, sha, size) {
+            Whole::Failed(why) => {
+                let (account, path, sha) = (self.account, self.path.clone(), sha.to_string());
+                let again =
+                    Button::new("load-again").label("Try again").on_click(cx.listener(move |this, _, _, cx| {
+                        hub(cx).read(cx).engine.whole_file_again(account, &path, &sha);
+                        this.take_whole(cx);
+                    }));
+                let outside = crate::outside("open-large", "Open in browser", crate::Gap::FileType, self.permalink());
+                middle
+                    .child(says(format!("This file wasn't loaded: {why}")))
+                    .child(hstack(8.).when(size <= sync::whole::LARGEST, |d| d.child(again)).child(outside))
+                    .into_any_element()
+            }
+            Whole::Loading(got) => middle
+                .child(says(format!("Loading… {} of {}", format_bytes(got), format_bytes(size))))
+                .into_any_element(),
+            Whole::Here(_) => middle.into_any_element(),
+        }
+    }
+
     fn main_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
-        let web_url = self.permalink();
-        if let Some(size) = self.lfs_size.filter(|_| self.raw.is_none()) {
+        let shown = self.raw.is_some() || self.kind.is_some();
+        if let Some(size) = self.lfs.as_ref().map(|(_, size)| *size).filter(|_| !shown) {
             return vstack(8.)
                 .flex_1()
                 .items_center()
                 .justify_center()
                 .p(px(24.))
                 .child(format!("Git LFS stores this file separately ({}).", format_bytes(size)))
-                .child(div().text_color(color(p.fg_muted)).child("Only the pointer is available here."))
+                .child(
+                    div()
+                        .text_color(color(p.fg_muted))
+                        .child("Oxel shows it once a clone of this repository on your computer has it."),
+                )
                 .into_any_element();
         }
-        if self.too_large {
-            return vstack(12.)
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .p(px(32.))
-                .child(octicon(Octicon::FileBinary, p.fg_muted).size(px(28.)))
-                .child(div().text_color(color(p.fg_muted)).child("This file is larger than 1 MB and isn't shown here."))
-                .child(crate::outside("open-large", "Open in browser", crate::Gap::FileType, web_url))
-                .into_any_element();
+        if !shown && let Some((sha, size)) = self.whole.clone() {
+            return self.loading_whole(&sha, size, cx);
         }
         if let Some(kind) = self.kind.as_ref().filter(|_| self.preview_mode || self.binary || is_image(&self.path)) {
             return div().flex_1().min_h_0().child(kind.element()).into_any_element();
@@ -951,7 +1128,7 @@ impl FileView {
         if self.raw.is_some() {
             return self.code_body(cx);
         }
-        let key = if self.binary || is_image(&self.path) {
+        let key = if self.too_large || self.binary || is_image(&self.path) {
             wants::contents(&self.repo, &self.rev, &self.path).key()
         } else {
             wants::blob_raw(&self.repo, &self.rev, &self.path).key()
@@ -1192,6 +1369,106 @@ mod tests {
         }
     }
 
+    fn opened(path: &'static str, cx: &mut TestAppContext) -> WindowHandle<FileView> {
+        cx.add_window(move |window, cx| {
+            let pick = Rc::new(|_: String, _: &mut Window, _: &mut App| {});
+            FileView::new(1, "acme/rocket".into(), "main".into(), path.into(), None, None, pick, window, cx)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn every_kind_of_file_gets_its_view(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let _github = crate::code::testing::demo(dir.path(), cx);
+        type Fits = fn(&KindView) -> bool;
+        let kinds: [(&str, Fits); 9] = [
+            ("samples/flight-plan.pdf", |k| matches!(k, KindView::Pdf(_))),
+            ("samples/missions.sqlite", |k| matches!(k, KindView::Database(_))),
+            ("samples/countdown.wav", |k| matches!(k, KindView::Media(_))),
+            ("samples/dial.ttf", |k| matches!(k, KindView::Picture(_))),
+            ("samples/pad.heic", |k| matches!(k, KindView::Picture(_))),
+            ("samples/pad.avif", |k| matches!(k, KindView::Picture(_))),
+            ("samples/cone.stl", |k| matches!(k, KindView::Picture(_))),
+            ("samples/briefing.docx", |k| matches!(k, KindView::Bytes(_))),
+            ("samples/firmware.bin", |k| matches!(k, KindView::Bytes(_))),
+        ];
+        for (path, fits) in kinds {
+            let window = opened(path, cx);
+            crate::code::testing::until(cx, path, |cx| {
+                window.update(cx, |view, _, _| view.kind.as_ref().is_some_and(fits)).unwrap()
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn text_over_a_megabyte_is_loaded_whole(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let _github = crate::code::testing::demo(dir.path(), cx);
+        let window = opened("samples/flight.log", cx);
+        crate::code::testing::until(cx, "the log", |cx| window.update(cx, |view, _, _| view.raw.is_some()).unwrap());
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.too_large && view.kind.is_none());
+                assert_eq!(view.lines.len(), 40_001);
+                assert_eq!(view.lines[39_999], "003999.9 engine 4 burns as planned");
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn fields_fold_and_open_again_for_a_match(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let _github = crate::code::testing::demo(dir.path(), cx);
+        let window = opened("samples/mission.json", cx);
+        crate::code::testing::until(cx, "the fields", |cx| {
+            window.update(cx, |view, _, _| view.fields.is_some()).unwrap()
+        });
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.fields.as_ref().unwrap().paths[10], "stages.second.\"burn time\"");
+                view.toggle_fold(6, cx);
+                assert_eq!(view.rows_shown(), [0, 1, 2, 3, 4, 5, 6, 12, 13, 14]);
+                // What is copied across a fold has its lines.
+                assert_eq!(view.lines_between(5, 7), [6, 7, 8, 9, 10, 11]);
+                view.show_match(10, "162", cx);
+                assert_eq!(view.rows_shown().len(), view.lines.len());
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_clone_with_the_object_shows_a_file_of_git_lfs(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let _github = crate::code::testing::demo(dir.path(), cx);
+        // As the demo's pointer has it.
+        let object = dir.path().join("clone/.git").join(render::files::lfs::place(&"a".repeat(64)).unwrap());
+        std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+        let mut text = "ms,g\n1,2\n".to_string();
+        text.push_str(&" ".repeat(8_388_608 - text.len()));
+        std::fs::write(&object, text).unwrap();
+        cx.update(|cx| {
+            let info = crate::CloneInfo {
+                path: dir.path().join("clone"),
+                name: "rocket".into(),
+                github: Some("acme/rocket".into()),
+                branch: None,
+                ahead: 0,
+                behind: 0,
+                changes: 0,
+            };
+            hub(cx).clone().update(cx, |hub, cx| hub.put_clone(info, cx));
+        });
+        let window = opened("samples/telemetry.csv", cx);
+        crate::code::testing::until(cx, "the original", |cx| {
+            window.update(cx, |view, _, _| view.lines.len() == 3 && view.lfs.is_none()).unwrap()
+        });
+        window.update(cx, |view, _, _| assert!(matches!(view.kind, Some(KindView::Table(_))))).unwrap();
+    }
+
     #[gpui_kit::test]
     fn a_pointer_is_never_downloaded_as_the_original_file(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -1221,11 +1498,11 @@ mod tests {
         });
         window
             .update(cx, |view, _, cx| {
-                assert_eq!(view.lfs_size, Some(8388608));
+                assert_eq!(view.lfs.as_ref().map(|(_, size)| *size), Some(8388608));
                 assert!(view.wanted().is_none());
                 assert!(!view.preview_mode && view.kind.is_none());
                 view.set_target("main".into(), String::new(), "other.csv".into(), None, cx);
-                assert_eq!(view.lfs_size, None);
+                assert_eq!(view.lfs, None);
                 assert!(view.preview_mode);
             })
             .unwrap();
@@ -1235,7 +1512,7 @@ mod tests {
     fn lfs_metadata_in_a_binary_contents_response_has_the_real_size() {
         let encoded = "dmVyc2lvbiBodHRwczovL2dpdC1sZnMuZ2l0aHViLmNvbS9zcGVjL3YxCm9pZCBzaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQpzaXplIDgzODg2MDgK";
         let body = serde_json::json!({"content": encoded, "size": 132}).to_string();
-        assert_eq!(lfs_in_contents(&body), Some(8388608));
+        assert_eq!(lfs_in_contents(&body), Some(("a".repeat(64), 8388608)));
         assert_eq!(lfs_in_contents(r#"{"content":"YWJj"}"#), None);
         assert_eq!(lfs_in_contents(r#"{"content":"!"}"#), None);
         assert_eq!(lfs_in_contents(&"x".repeat(16385)), None);

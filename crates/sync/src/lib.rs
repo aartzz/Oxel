@@ -47,6 +47,7 @@ pub mod lists;
 mod live;
 pub mod me;
 pub mod merge_queue;
+pub mod native;
 pub mod notices;
 pub mod orgs;
 pub mod package_fate;
@@ -83,6 +84,7 @@ pub mod usage;
 mod video;
 pub mod wants;
 pub mod watching;
+pub mod whole;
 pub mod wiki;
 
 use std::{
@@ -252,6 +254,7 @@ struct State {
     merges_version: u64,
     epochs: u64,
     images: images::Images,
+    wholes: whole::Wholes,
     transfers: transfers::Transfers,
     /// Folders of files that an open text field may still need.
     held: Vec<String>,
@@ -398,6 +401,7 @@ impl Engine {
             let result = inner.vault.delete(account).map_err(|e| e.to_string());
             let result = result.and_then(|()| inner.store.remove_account(account).map_err(|e| e.to_string()));
             inner.forget_images(account);
+            inner.forget_wholes(account);
             inner.forget_wikis(account);
             inner.desk.forget(account);
             match result {

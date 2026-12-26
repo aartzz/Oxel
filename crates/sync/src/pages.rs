@@ -74,6 +74,8 @@ pub struct PageState {
     pub needs_scope: bool,
     /// True when GitHub said no to this request itself. Not when it was unreachable, broken or out of requests.
     pub refused: bool,
+    /// True when the answer was longer than what was asked for.
+    pub too_large: bool,
 }
 
 /// Why a page couldn't be fetched.
@@ -134,10 +136,14 @@ impl Engine {
                 || state.wants.iter().any(|j| j.account == account && j.want.key() == key),
             needs_scope: failed.as_ref().is_some_and(|e| e.needs_scope),
             refused: failed.as_ref().is_some_and(|e| e.refused),
+            too_large: failed.as_ref().is_some_and(|e| e.message.contains(TOO_LARGE)),
             error: failed.map(|e| e.message),
         }
     }
 }
+
+/// Why a page isn't kept that was asked for with a limit.
+const TOO_LARGE: &str = "This file is larger than 1 MB";
 
 impl Inner {
     pub(crate) fn want(&self, account: u64, want: Want, priority: Priority, max_age: u64) {
@@ -322,10 +328,7 @@ impl Inner {
                     Ok(Fetched::Unchanged { .. }) => self.store.touch_page(job.account, &key).map_err(local),
                     Ok(Fetched::New(page)) => {
                         if max_bytes.is_some_and(|cap| page.body.len() > cap) {
-                            return Err(ApiError::Status {
-                                status: 413,
-                                message: "This file is larger than 1 MB".into(),
-                            });
+                            return Err(ApiError::Status { status: 413, message: TOO_LARGE.into() });
                         }
                         self.store
                             .save_page(job.account, &key, &page.body, page.etag.as_deref(), page.next.as_deref())

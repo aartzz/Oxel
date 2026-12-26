@@ -279,7 +279,9 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
 - **`thread/files/`**: `load.rs` reads the changes off the main thread, `draw.rs` draws them, `tree.rs` and `filter.rs` choose files,
   `pick.rs` and `review.rs` write comments, `rich.rs` shows pictures and tables, `span.rs` picks commits, `news.rs` handles a push while
   someone reads. The files ending in `checks.rs` are tests in a window, except `thread/checks.rs`.
-- **`code/`**: `folder.rs`, `file.rs` and `documents.rs` draw `CodePage`, `lines.rs` the lines, `kinds/` tables, notebooks, archives and pictures,
+- **`code/`**: `folder.rs`, `file.rs` and `documents.rs` draw `CodePage`, `lines.rs` the lines, `kinds/` tables, notebooks, PDF, databases, sound, archives and pictures.
+  Kinds that need all their bytes, and files over 1 MB, are loaded to disk first (`sync/src/whole.rs`), and PDF and HEIC are read by the
+  system (`sync/src/native.rs`). `ui/src/quick_look.rs` opens Quick Look. `render/src/files/fields.rs` finds what folds.
   `file.rs` also passes Mermaid, GeoJSON, TopoJSON, ASCII STL and Wavefront OBJ files to `document.rs` for local previews.
   `outline.rs` and `uses.rs` symbols, `about.rs` and `title.rs` what is around the files, `clone_search.rs` and `mac_results.rs` the search on this Mac.
 - **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
@@ -395,7 +397,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 
 Pure functions without GPUI: `html.rs` (GitHub's HTML to `Block` and `Inline`), `links.rs` (links to files beside a document), `diff.rs` (diffs, changed words), `tabs.rs` (tab column stops and copy mapping), `reshape.rs` (without whitespace, more
 lines around), `compare.rs` (two versions of a document or table), `paths.rs` (CODEOWNERS, `.gitattributes`), `preview.rs` (Markdown before GitHub's answer),
-`tasks.rs`, `math.rs`, `mermaid.rs`, `map.rs`, `stl.rs`, `swatch.rs`, `junit.rs`, `archive.rs`, and `files/` for CSV, notebooks, archives and bytes.
+`tasks.rs`, `math.rs`, `mermaid.rs`, `map.rs`, `stl.rs`, `swatch.rs`, `junit.rs`, `archive.rs`, and `files/` for CSV, notebooks, fonts, fields of data files, archives and bytes.
 
 ### `ui`
 

@@ -23,9 +23,9 @@ similar = "2.7"
 store = { path = "../store" }
 sync = { path = "../sync" }
 ui = { path = "../ui" }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3"
 
 [dev-dependencies]
-rusqlite = { version = "0.44", features = ["bundled"] }
 testkit = { path = "../testkit" }
 gpui-kit = { workspace = true, features = ["test-support"] }

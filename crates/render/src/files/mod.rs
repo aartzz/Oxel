@@ -4,6 +4,8 @@
 
 pub mod archive;
 pub mod csv;
+pub mod fields;
+pub mod font;
 pub mod hex;
 pub mod lfs;
 pub mod notebook;

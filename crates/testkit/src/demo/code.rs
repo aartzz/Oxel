@@ -626,7 +626,7 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
                 return Some((
                     200,
                     json!({
-                        "name": path.rsplit('/').next(), "path": path, "sha": SHA_HEAD, "size": bytes.len(),
+                        "name": path.rsplit('/').next(), "path": path, "sha": blob_sha(&String::from_utf8_lossy(bytes)), "size": bytes.len(),
                         "type": "file", "encoding": "base64", "content": BASE64_STANDARD.encode(bytes),
                     }),
                 ));

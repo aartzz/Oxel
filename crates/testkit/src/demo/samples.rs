@@ -42,12 +42,41 @@ static FLIGHT: LazyLock<String> = LazyLock::new(|| {
     std::iter::once("ms,g\n".to_string()).chain(rows).collect()
 });
 
+/// Text over the 1 MB that GitHub shows.
+static LOG: LazyLock<String> = LazyLock::new(|| {
+    (0..40_000).map(|i| format!("{:06}.{} engine {} burns as planned\n", i / 10, i % 10, i % 9 + 1)).collect()
+});
+
+const MISSION: &str = r#"{
+  "name": "Flight 12",
+  "pads": [
+    { "id": 4, "clear": true },
+    { "id": 5, "clear": false }
+  ],
+  "stages": {
+    "first": { "engines": 9 },
+    "second": {
+      "engines": 1,
+      "burn time": [162, 397]
+    }
+  }
+}
+"#;
+
 /// Files that aren't text.
-const BYTES: [(&str, &[u8]); 4] = [
+const BYTES: [(&str, &[u8]); 12] = [
     ("samples/calibration.tar", include_bytes!("samples/calibration.tar")),
     ("samples/drawings.zip", include_bytes!("samples/drawings.zip")),
     ("samples/thrust.png", include_bytes!("samples/thrust.png")),
     ("samples/firmware.bin", include_bytes!("samples/firmware.bin")),
+    ("samples/briefing.docx", include_bytes!("samples/briefing.docx")),
+    ("samples/cone.stl", include_bytes!("samples/cone.stl")),
+    ("samples/countdown.wav", include_bytes!("samples/countdown.wav")),
+    ("samples/dial.ttf", include_bytes!("samples/dial.ttf")),
+    ("samples/flight-plan.pdf", include_bytes!("samples/flight-plan.pdf")),
+    ("samples/missions.sqlite", include_bytes!("samples/missions.sqlite")),
+    ("samples/pad.avif", include_bytes!("samples/pad.avif")),
+    ("samples/pad.heic", include_bytes!("samples/pad.heic")),
 ];
 
 pub fn bytes(path: &str) -> Option<&'static [u8]> {
@@ -69,6 +98,8 @@ pub fn add(files: &mut BTreeMap<String, String>) {
     files.insert("samples/nose.stl".into(), include_str!("samples/nose.stl").into());
     files.insert("samples/track.geojson".into(), include_str!("samples/track.geojson").into());
     files.insert("samples/track.topojson".into(), include_str!("samples/track.topojson").into());
+    files.insert("samples/mission.json".into(), MISSION.into());
+    files.insert("samples/flight.log".into(), LOG.clone());
     files.insert("samples/stages.tsv".into(), STAGES.into());
     // Only so that they are listed. Their content comes from `bytes`.
     files.extend(BYTES.iter().map(|(name, _)| (name.to_string(), String::new())));

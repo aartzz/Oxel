@@ -9,6 +9,7 @@ mod highlight;
 pub mod icons;
 mod images;
 mod keep_selection;
+pub mod quick_look;
 mod rich_text;
 mod symbols;
 pub mod theme;

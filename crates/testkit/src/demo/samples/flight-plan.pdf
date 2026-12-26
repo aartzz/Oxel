@@ -1,0 +1,64 @@
+%PDF-1.4
+1 0 obj
+<</Type/Catalog/Pages 2 0 R>>
+endobj
+2 0 obj
+<</Type/Pages/Count 3/Kids[5 0 R 7 0 R 9 0 R]>>
+endobj
+3 0 obj
+<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>
+endobj
+4 0 obj
+<</Length 256>>stream
+BT /F 28 Tf 56 702 Td (Flight plan) Tj ET
+0.03 0.41 0.85 RG 2 w 56 686 m 556 686 l S
+BT /F 14 Tf 56 652 Td (Vehicle: Rocket 1.5) Tj ET
+BT /F 14 Tf 56 630 Td (Pad: 4, range clear from 09:00) Tj ET
+BT /F 14 Tf 56 608 Td (Main engine burn: 162 seconds) Tj ET
+
+endstream
+endobj
+5 0 obj
+<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 3 0 R>>>>>>
+endobj
+6 0 obj
+<</Length 248>>stream
+BT /F 28 Tf 56 702 Td (Trajectory) Tj ET
+0.03 0.41 0.85 RG 2 w 56 686 m 556 686 l S
+BT /F 14 Tf 56 652 Td (Pitch over at 12 seconds) Tj ET
+BT /F 14 Tf 56 630 Td (Max Q at 71 seconds) Tj ET
+0.81 0.13 0.18 RG 3 w 80 200 m 200 480 380 560 540 580 c S
+
+endstream
+endobj
+7 0 obj
+<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 6 0 R/Resources<</Font<</F 3 0 R>>>>>>
+endobj
+8 0 obj
+<</Length 194>>stream
+BT /F 28 Tf 56 522 Td (Abort) Tj ET
+0.03 0.41 0.85 RG 2 w 56 506 m 556 506 l S
+BT /F 14 Tf 56 472 Td (Below 300 m: hold the engine) Tj ET
+BT /F 14 Tf 56 450 Td (Above: separate and glide) Tj ET
+
+endstream
+endobj
+9 0 obj
+<</Type/Page/Parent 2 0 R/MediaBox[0 0 792 612]/Contents 8 0 R/Resources<</Font<</F 3 0 R>>>>>>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000054 00000 n 
+0000000117 00000 n 
+0000000180 00000 n 
+0000000484 00000 n 
+0000000595 00000 n 
+0000000891 00000 n 
+0000001002 00000 n 
+0000001244 00000 n 
+trailer<</Size 10/Root 1 0 R>>
+startxref
+1355
+%%EOF

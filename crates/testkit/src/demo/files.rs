@@ -194,7 +194,8 @@ fn reading(st: &DemoState, repo: &str, rest: &[&str], query: &str, accept: Optio
             let found = sets.flat_map(Files::into_values).find(|f| f.sha() == *sha);
             let Some(file) = found else { return not_found() };
             if raw {
-                return answer(200, json!(String::from_utf8_lossy(&file.bytes)));
+                let encoded = || format!("{}{}", crate::RAW_BYTES, BASE64_STANDARD.encode(&file.bytes));
+                return answer(200, json!(file.text().map_or_else(encoded, str::to_string)));
             }
             let content = BASE64_STANDARD.encode(&file.bytes);
             answer(200, json!({ "sha": sha, "size": file.bytes.len(), "encoding": "base64", "content": content }))
