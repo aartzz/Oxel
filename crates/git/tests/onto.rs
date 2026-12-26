@@ -52,7 +52,7 @@ fn on(w: &World) -> String {
 fn merges_into_a_branch_that_is_not_checked_out() {
     let w = world();
     let (main, topic) = (git(&w.work, &["rev-parse", "main"]), git(&w.work, &["rev-parse", "topic"]));
-    w.repo.merge_into("topic", "main").unwrap();
+    w.repo.merge_into("refs/heads/topic", "main").unwrap();
     assert_eq!(on(&w), "main");
     assert_eq!(git(&w.work, &["rev-parse", "main^1", "main^2"]), format!("{main}\n{topic}"));
     assert_eq!(git(&w.work, &["log", "-1", "--format=%s"]), "Merge branch 'topic'");
@@ -66,7 +66,7 @@ fn merges_into_a_branch_that_is_not_checked_out() {
 fn rebases_a_branch_that_is_not_checked_out() {
     let w = world();
     let (main, topic) = (git(&w.work, &["rev-parse", "main"]), git(&w.work, &["rev-parse", "topic"]));
-    w.repo.rebase_branch("topic", "main").unwrap();
+    w.repo.rebase_branch("topic", "refs/heads/main").unwrap();
     assert_eq!(on(&w), "topic");
     assert_eq!(git(&w.work, &["rev-parse", "topic^"]), main);
     assert_eq!(git(&w.work, &["rev-parse", "main"]), main, "the other branch doesn't move");
@@ -84,7 +84,7 @@ fn a_refusal_goes_back_to_the_branch_before() {
     git(&w.work, &["switch", "-q", "other"]);
     fs::write(w.work.join("topic.txt"), "mine\n").unwrap();
     let before = git(&w.work, &["for-each-ref"]);
-    assert!(w.repo.merge_into("topic", "main").is_err());
+    assert!(w.repo.merge_into("refs/heads/topic", "main").is_err());
     assert_eq!(on(&w), "other");
     assert_eq!(git(&w.work, &["for-each-ref"]), before);
     assert_eq!(fs::read_to_string(w.work.join("topic.txt")).unwrap(), "mine\n");
@@ -94,7 +94,7 @@ fn a_refusal_goes_back_to_the_branch_before() {
 fn changes_on_disk_survive_a_refused_rebase() {
     let w = world();
     fs::write(w.work.join("a.txt"), "changed\n").unwrap();
-    assert!(w.repo.rebase_branch("topic", "main").is_err());
+    assert!(w.repo.rebase_branch("topic", "refs/heads/main").is_err());
     assert_eq!(on(&w), "other");
     assert_eq!(fs::read_to_string(w.work.join("a.txt")).unwrap(), "changed\n");
 }
@@ -105,7 +105,7 @@ fn from_no_branch_a_refusal_goes_back_to_the_commit() {
     git(&w.work, &["switch", "-q", "--detach", "other"]);
     let at = git(&w.work, &["rev-parse", "HEAD"]);
     fs::write(w.work.join("a.txt"), "changed\n").unwrap();
-    assert!(w.repo.rebase_branch("topic", "main").is_err());
+    assert!(w.repo.rebase_branch("topic", "refs/heads/main").is_err());
     assert_eq!(on(&w), "");
     assert_eq!(git(&w.work, &["rev-parse", "HEAD"]), at);
 }
@@ -118,11 +118,11 @@ fn a_conflict_stays_where_it_is_to_be_resolved() {
         commit(&w.work, "a.txt", &format!("{branch}\n"));
     }
     git(&w.work, &["switch", "-q", "other"]);
-    assert!(w.repo.merge_into("topic", "main").is_err());
+    assert!(w.repo.merge_into("refs/heads/topic", "main").is_err());
     assert_eq!(on(&w), "main");
     assert_eq!(w.repo.operation().unwrap(), Some(Operation::Merge));
     let tips = git(&w.work, &["for-each-ref"]);
-    assert!(w.repo.merge_into("topic", "other").is_err(), "one thing at a time");
+    assert!(w.repo.merge_into("refs/heads/topic", "other").is_err(), "one thing at a time");
     assert_eq!(git(&w.work, &["for-each-ref"]), tips);
 }
 
@@ -130,7 +130,7 @@ fn a_conflict_stays_where_it_is_to_be_resolved() {
 fn a_tag_with_the_name_of_the_branch_is_not_meant() {
     let w = world();
     git(&w.work, &["tag", "topic", "other"]);
-    w.repo.merge_into("topic", "main").unwrap();
+    w.repo.merge_into("refs/heads/topic", "main").unwrap();
     assert_eq!(git(&w.work, &["rev-parse", "main^2"]), git(&w.work, &["rev-parse", "refs/heads/topic"]));
 }
 
@@ -139,8 +139,19 @@ fn only_a_local_branch_can_move() {
     let w = world();
     let sha = git(&w.work, &["rev-parse", "main"]);
     git(&w.work, &["update-ref", "refs/remotes/origin/far", &sha]);
-    assert!(w.repo.merge_into("topic", "far").is_err());
+    assert!(w.repo.merge_into("refs/heads/topic", "far").is_err());
     assert_eq!(git(&w.work, &["branch", "--list", "far"]), "", "none is made for it");
-    w.repo.merge_into("origin/far", "topic").unwrap();
+    w.repo.merge_into("refs/remotes/origin/far", "topic").unwrap();
     assert_eq!(on(&w), "topic");
+}
+
+#[test]
+fn a_local_branch_named_like_a_remote_one_is_not_meant() {
+    let w = world();
+    let (topic, main) = (git(&w.work, &["rev-parse", "topic"]), git(&w.work, &["rev-parse", "main"]));
+    git(&w.work, &["update-ref", "refs/remotes/origin/x", &topic]);
+    git(&w.work, &["update-ref", "refs/heads/origin/x", &main]);
+    w.repo.merge_into("refs/remotes/origin/x", "other").unwrap();
+    assert_eq!(git(&w.work, &["rev-parse", "other"]), topic);
+    assert!(w.repo.merge_into("topic", "other").is_err(), "only full names");
 }

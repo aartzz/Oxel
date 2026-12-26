@@ -20,6 +20,13 @@ struct Side {
     upstream: bool,
 }
 
+impl Side {
+    /// A local branch can be called like a remote one.
+    fn full(&self) -> String {
+        format!("refs/{}/{}", if self.local { "heads" } else { "remotes" }, self.name)
+    }
+}
+
 impl From<&git::Branch> for Side {
     fn from(b: &git::Branch) -> Self {
         Self { name: branch_name(b), local: b.remote.is_none(), current: b.is_head, upstream: b.upstream.is_some() }
@@ -132,7 +139,7 @@ impl LocalPage {
                 if !moving.current {
                     why.push_str(&format!("\nOxel switches to {} first and stays there.", short(&moving.name)));
                 }
-                let (page, from, into) = (page.clone(), a.name.clone(), b.name.clone());
+                let (page, from, into) = (page.clone(), a.clone(), b.clone());
                 let choose = Button::new(id).label(label).tooltip(full).on_click(move |_, window, cx| {
                     window.close_dialog(cx);
                     let _ = page.update(cx, |page, cx| {
@@ -144,8 +151,8 @@ impl LocalPage {
                             BusyOp::Branch,
                             true,
                             move |repo| match action {
-                                Action::Merge => repo.merge_into(&a, &b),
-                                Action::Rebase => repo.rebase_branch(&a, &b),
+                                Action::Merge => repo.merge_into(&a.full(), &b.name),
+                                Action::Rebase => repo.rebase_branch(&a.name, &b.full()),
                             },
                             cx,
                         );

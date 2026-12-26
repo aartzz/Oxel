@@ -312,13 +312,17 @@ fn log_refs(repo: &gix::Repository, hidden: &[String]) -> Result<(Labels, HashSe
         if !is_shown(&full) || hidden.contains(&short) {
             continue;
         }
+        let remote_head = full.starts_with("refs/remotes/") && full.ends_with("/HEAD");
+        let leads_to = r.target().try_name().map(|name| name.shorten().to_string());
+        if remote_head && leads_to.is_some_and(|name| hidden.contains(&name)) {
+            continue;
+        }
         let Ok(id) = r.into_fully_peeled_id() else { continue };
         let id = id.detach();
         // A tag can point at a file, and any ref at something that is gone.
         if repo.find_commit(id).is_err() {
             continue;
         }
-        let remote_head = full.starts_with("refs/remotes/") && full.ends_with("/HEAD");
         if remote_head || matches!(full.as_str(), "refs/heads/main" | "refs/heads/master") {
             protected.insert(id);
         }

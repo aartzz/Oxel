@@ -8,6 +8,8 @@ use ui::{ActiveLook, Button, ButtonVariant, Disableable, Octicon, WindowExt, col
 
 /// Conflicts that the list shows at once.
 const MOST_ROWS: usize = 50;
+/// Lines of what git filled in.
+const MOST_LINES: usize = 2000;
 
 /// What the memory has to do with the conflicted file on screen.
 pub(super) struct Memory {
@@ -20,7 +22,13 @@ impl Memory {
     pub(super) fn read(repo: &Repo, path: &str) -> Option<Self> {
         let on = repo.remembers_conflicts().ok()?;
         let filled = repo.solved_from_memory().ok()?.iter().any(|p| p == path);
-        Some(Self { on, filled: filled.then(|| repo.filled_in(path).unwrap_or_default()) })
+        Some(Self {
+            on,
+            filled: filled.then(|| {
+                repo.filled_in(path)
+                    .unwrap_or_else(|_| "Git couldn’t compare this file. Open it to check the solution.".into())
+            }),
+        })
     }
 }
 
@@ -120,7 +128,7 @@ impl LocalPage {
         let p = cx.palette();
         let diff = self.conflicts.memory.as_ref()?.filled.as_ref()?;
         let mut lines = vstack(0.).font_family(cx.look().code_font.clone()).text_size(cx.look().code_size);
-        for line in diff.lines().take(2000) {
+        for line in diff.lines().take(MOST_LINES) {
             let (fg, bg) = match line.as_bytes().first() {
                 Some(b'+') => (p.fg_default, Some(p.bg_success_muted)),
                 Some(b'-') => (p.fg_default, Some(p.bg_danger_muted)),
@@ -135,6 +143,10 @@ impl LocalPage {
                     .when_some(bg, |d, bg| d.bg(color(bg)))
                     .child(line.to_owned()),
             );
+        }
+        let more = diff.lines().count().saturating_sub(MOST_LINES);
+        if more > 0 {
+            lines = lines.child(div().px(px(16.)).child(format!("{more} more lines. Open the file to see them.")));
         }
         Some(
             div()

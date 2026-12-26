@@ -24,7 +24,7 @@ for arg in "$@"; do
         if [ -s "$here/fail" ]; then
             sed -i.old 1d "$here/fail"
             cat "$here/words" >&2
-            exit 128
+            exit $(cat "$here/code")
         fi
         break
     fi
@@ -56,6 +56,8 @@ fn only_a_plain_commit_is_tried_once_more() {
     let repo = Repo::open(&work).unwrap();
     let lost = "error: Could not read 1234\nfatal: could not parse HEAD\n";
     let count = || git(&work, &["rev-list", "--count", "HEAD"]);
+    let code = |code: &str| fs::write(front.join("code"), code).unwrap();
+    code("128");
     let commit = |text: &str, fails: usize, words: &str, amend: bool| {
         fs::write(work.join("a.txt"), text).unwrap();
         git(&work, &["add", "."]);
@@ -74,6 +76,8 @@ fn only_a_plain_commit_is_tried_once_more() {
     let hook = "checking\nfatal: could not parse HEAD\n";
     assert_eq!(commit("three", 1, hook, false), (false, 1), "a hook said it, and would run twice");
     assert_eq!(commit("three", 1, "fatal: something else\n", false), (false, 1));
+    code("1");
+    assert_eq!(commit("three", 1, lost, false), (false, 1), "a hook said it, with the same words");
     assert_eq!(count(), "2");
     assert_eq!(git(&work, &["diff", "--cached", "--name-only"]), "a.txt", "what was staged still is");
 }

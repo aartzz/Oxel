@@ -57,9 +57,9 @@ struct Before {
     files: String,
 }
 
-/// Whether git didn't find HEAD's commit. It looks before any hook runs, so with other words around it, a hook said it.
+/// Whether git didn't find HEAD's commit. It looks before any hook runs. If a hook said it, git ends with 1.
 fn misses_head(status: ExitStatus, said: &str) -> bool {
-    !status.success()
+    status.code() == Some(128)
         && said.contains("fatal: could not parse HEAD")
         && said
             .trim()

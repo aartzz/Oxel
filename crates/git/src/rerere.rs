@@ -44,6 +44,12 @@ impl Repo {
             let auto = self.git_read_raw(["config", "--type=bool", "--get", "rerere.autoupdate"])?;
             if auto.stdout_string().trim() == "true" {
                 self.git_write(["config", "--local", "rerere.autoupdate", "false"])?;
+                let still = self.git_read_raw(["config", "--type=bool", "--get", "rerere.autoupdate"])?;
+                if still.stdout_string().trim() == "true" {
+                    let why = "This worktree has rerere.autoupdate on, which takes solutions without asking. \
+                               Switch that off first";
+                    return Err(GitError::InvalidInput(why.into()));
+                }
             }
         }
         // Not unset to switch it off, because the folder alone switches it on.
@@ -125,17 +131,28 @@ impl Repo {
     /// What such a file has now, compared with our side of the conflict: the lines of a diff.
     pub fn filled_in(&self, path: &str) -> Result<String> {
         let file = format!(":(top,literal){path}");
-        let args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ours", "--", &file];
+        let args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--ours", "--", &file];
         let diff = self.git_read(args)?.stdout_string();
         Ok(diff.find("\n@@").map(|at| diff[at + 1..].to_owned()).unwrap_or_default())
     }
 
-    /// Forgets the solution that git filled into this file, and puts the conflict back.
+    /// Marks a file that git filled in as resolved, as it is on disk.
+    pub fn accept_solution(&self, path: &str) -> Result<()> {
+        if !self.solved_from_memory()?.iter().any(|p| p == path) {
+            return Err(GitError::NotFound(format!("a remembered solution in {path}")));
+        }
+        self.git_write(["add", "--", &format!(":(top,literal){path}")])?;
+        Ok(())
+    }
+
+    /// Forgets the solution that git filled into this file, and puts the conflict back. Keeps a snapshot, since the
+    /// file may have been edited after that.
     pub fn forget_solution(&self, path: &str) -> Result<()> {
         if !self.solved_from_memory()?.iter().any(|p| p == path) {
             return Err(GitError::NotFound(format!("a remembered solution in {path}")));
         }
         let file = format!(":(top,literal){path}");
+        self.take_snapshot("before forgetting a solution")?;
         self.git_write(["rerere", "forget", "--", &file])?;
         self.git_write(["checkout", "--conflict=merge", "--", &file])?;
         Ok(())

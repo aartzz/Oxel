@@ -323,6 +323,11 @@ impl LocalPage {
         if self.conflicts.blocks_left() > 0 {
             return;
         }
+        if self.conflicts.memory.as_ref().is_some_and(|m| m.filled.is_some()) {
+            // What is on disk is the solution, and it needn't be text that was read here.
+            self.run_mutation(BusyOp::Resolve, false, move |repo| repo.accept_solution(&path), cx);
+            return;
+        }
         let content = render_conflicts(&self.conflicts.segments);
         self.run_mutation(BusyOp::Resolve, false, move |repo| repo.resolve(&path, content.as_bytes()), cx);
     }

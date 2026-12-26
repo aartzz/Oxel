@@ -167,3 +167,40 @@ fn switched_off_it_stays_off_and_keeps_what_it_knew() {
     assert_eq!(w.repo.solved_from_memory().unwrap(), Vec::<String>::new());
     assert_eq!(w.repo.remembered_conflicts().unwrap().len(), 1);
 }
+
+#[test]
+fn a_solution_that_is_no_utf8_is_taken_as_it_is_on_disk() {
+    let w = world();
+    w.repo.remember_conflicts(true).unwrap();
+    solve_once(&w);
+    assert!(w.repo.merge("topic", false).is_err());
+    let mine = b"1\nboth\n3\nna\xefve\n";
+    fs::write(w.work.join(FILE), mine).unwrap();
+    w.repo.accept_solution(FILE).unwrap();
+    assert_eq!(fs::read(w.work.join(FILE)).unwrap(), mine);
+    assert_eq!(w.repo.conflicts().unwrap(), vec![]);
+    assert!(w.repo.accept_solution(FILE).is_err(), "it is settled");
+}
+
+#[test]
+fn edits_made_after_git_filled_a_file_in_are_kept_in_a_snapshot() {
+    let w = world();
+    w.repo.remember_conflicts(true).unwrap();
+    solve_once(&w);
+    assert!(w.repo.merge("topic", false).is_err());
+    fs::write(w.work.join(FILE), "1\nboth\n3\nmore work\n").unwrap();
+    w.repo.forget_solution(FILE).unwrap();
+    assert!(text(&w).contains("<<<<<<<"));
+    let kept = git(&w.work, &["for-each-ref", "--format=%(refname)", "refs/oxel/snapshots"]);
+    let kept = kept.lines().last().unwrap();
+    assert_eq!(git(&w.work, &["show", &format!("{kept}:{FILE}")]), "1\nboth\n3\nmore work");
+}
+
+#[test]
+fn a_worktree_that_takes_solutions_by_itself_is_refused() {
+    let w = world();
+    git(&w.work, &["config", "extensions.worktreeConfig", "true"]);
+    git(&w.work, &["config", "--worktree", "rerere.autoupdate", "true"]);
+    assert!(w.repo.remember_conflicts(true).is_err());
+    assert!(!w.repo.remembers_conflicts().unwrap());
+}

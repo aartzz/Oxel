@@ -91,6 +91,8 @@ fn hidden_refs_drop_only_their_own_history_and_labels() {
     let opts = LogOptions { hidden: vec!["origin/topic".into()], ..all() };
     assert_eq!(w.subjects(&opts), ["current", "local", "base"]);
     assert_eq!(w.list(&opts)[1].refs, ["topic"]);
+    w.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/topic"]);
+    assert_eq!(w.subjects(&opts), ["current", "local", "base"], "origin/HEAD doesn't bring it back");
     w.merge("topic");
     let opts = LogOptions { hidden: vec!["topic".into()], ..all() };
     assert!(w.list(&opts).iter().find(|c| c.subject == "local").unwrap().refs.is_empty());

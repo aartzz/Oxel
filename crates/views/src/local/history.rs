@@ -254,7 +254,9 @@ impl LocalPage {
             return;
         }
         if let Some(repo) = self.repo.clone() {
-            self.load_history(repo, self.history.commits.len(), PAGE_SIZE, cx);
+            // Each page draws the graph anew. Larger ones further down keep that in proportion.
+            let loaded = self.history.commits.len();
+            self.load_history(repo, loaded, (loaded / 4).max(PAGE_SIZE), cx);
         }
     }
 
