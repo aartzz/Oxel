@@ -152,6 +152,7 @@ impl Repo {
                     let why = "Skipping would lose these changes. Resolve the conflict, or abort.";
                     return Err(GitError::InvalidInput(why.into()));
                 }
+                self.forget_amends()?;
                 self.rebase_step("--skip")?;
             }
             Some(Operation::Patches { .. }) => self.am_step("--skip")?,
@@ -164,6 +165,20 @@ impl Repo {
             _ => {
                 return Err(GitError::InvalidInput("current operation cannot be skipped".into()));
             }
+        }
+        Ok(())
+    }
+
+    /// Takes out the steps that would change the commit being skipped. They would change the one before it instead.
+    fn forget_amends(&self) -> Result<()> {
+        let path = self.git_dir().join("rebase-merge/git-rebase-todo");
+        let Ok(todo) = fs::read_to_string(&path) else { return Ok(()) };
+        let mut rest = todo.as_str();
+        while rest.starts_with("exec git commit --amend") {
+            rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
+        }
+        if rest.len() != todo.len() {
+            fs::write(&path, rest)?;
         }
         Ok(())
     }

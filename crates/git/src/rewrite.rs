@@ -85,7 +85,7 @@ pub(crate) struct Range {
     pub others: Vec<(String, String)>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Note {
     pub what: String,
     pub branch: String,
@@ -444,7 +444,22 @@ impl Repo {
             });
         }
         match result {
-            Ok(()) => self.rewrite_done(note),
+            Ok(()) => {
+                // Only dropping and a fixup may end with other files. Taking a commit's place in the order can bring back
+                // what one in between removed, without any conflict.
+                let same = matches!(note.what.as_str(), "drop" | "fixup")
+                    || self.tree_in("HEAD")? == self.tree_in(&note.before)?;
+                let again = Note { others: Vec::new(), ..note.clone() };
+                self.rewrite_done(note)?;
+                if same {
+                    return Ok(());
+                }
+                self.undo_last()?;
+                self.stage_again(&again)?;
+                refuse(
+                    "The commits in between change the same lines, and the files would end up different. Nothing was changed.",
+                )
+            }
             Err(err) => {
                 self.rewrite_given_up(&note)?;
                 Err(err)

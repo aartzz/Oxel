@@ -1,6 +1,6 @@
 //! Rewriting earlier commits: messages, authors, squashing, dropping, splitting, and moving files.
 
-use git::{Change, GitError, Operation, Repo, Rewriting, valid_date};
+use git::{Change, GitError, Operation, RebaseAction, Repo, Rewriting, valid_date};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -744,4 +744,54 @@ fn undo_waits_while_a_branch_that_moved_along_is_checked_out() {
     git(dir, &["switch", "-q", "main"]);
     repo.undo_last().expect("undone");
     assert_eq!(git(dir, &["rev-parse", "main", "along"]), before);
+}
+
+#[test]
+fn files_that_would_end_up_different_change_nothing() {
+    let (_folder, repo) = world();
+    let dir = repo.path();
+    write(dir, "x.txt", "x\n");
+    write(dir, "y.txt", "y\n");
+    commit(dir, "Adds x and y");
+    git(dir, &["rm", "-q", "x.txt"]);
+    commit(dir, "Removes x");
+    write(dir, "x.txt", "x\n");
+    write(dir, "z.txt", "z\n");
+    commit(dir, "Brings x back");
+    git(dir, &["branch", "along", "HEAD~1"]);
+    write(dir, "c.txt", "staged\n");
+    git(dir, &["add", "c.txt"]);
+    let state = || (git(dir, &["rev-parse", "main", "along"]), git(dir, &["status", "--porcelain"]));
+    let before = state();
+    let seen = look(&repo, &["HEAD~2", "HEAD"]);
+    assert!(refused(repo.rewrite(&seen, &Change::Squash("Both".into()))).contains("end up different"));
+    assert_eq!(state(), before);
+
+    git(dir, &["commit", "-qm", "Changes c"]);
+    git(dir, &["rm", "-q", "x.txt"]);
+    commit(dir, "Removes x again");
+    write(dir, "c.txt", "last\n");
+    commit(dir, "Last");
+    let before = state();
+    let seen = look(&repo, &["HEAD~3", "HEAD"]);
+    let (from, to) = (seen.commits[0].oid.clone(), seen.commits[1].oid.clone());
+    let change = Change::MoveFiles { files: vec!["x.txt".into()], from, to };
+    assert!(refused(repo.rewrite(&seen, &change)).contains("end up different"));
+    assert_eq!(state(), before);
+}
+
+#[test]
+fn skipping_a_reworded_commit_leaves_the_one_before_alone() {
+    let (_folder, repo) = world();
+    let dir = repo.path();
+    write(dir, "a.txt", "one\ntwo\nthree\nfour\nSIX\n");
+    commit(dir, "Fifth");
+    let mut steps = repo.rebase_plan("HEAD~4").expect("planned");
+    // The last commit needs the third one, which is dropped.
+    steps[1].action = RebaseAction::Drop;
+    steps[3].action = RebaseAction::Reword("Reworded".into());
+    repo.run_rebase("HEAD~4", &steps).expect_err("a conflict");
+    repo.skip_operation().expect("skipped");
+    assert_eq!(repo.operation().expect("known"), None);
+    assert_eq!(subjects(&repo), "Fourth Second First");
 }
