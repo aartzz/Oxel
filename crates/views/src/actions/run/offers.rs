@@ -255,4 +255,52 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(sent(), 1);
     }
+
+    #[gpui_kit::test]
+    fn approve_run_asks(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let github = testing::demo(dir.path(), cx);
+        github.on_write("POST", "/repos/acme/rocket/actions/runs/9002/approve", 201, serde_json::json!({}));
+        let window = Opened::new(cx, |window, cx| RunPage::new(1, "acme/rocket".into(), 9002, None, None, window, cx));
+        testing::until(cx, "the run", |cx| {
+            window.update(cx, |page, _, cx| {
+                let ids: Vec<_> = page.offers(cx).iter().map(|offer| offer.id).collect();
+                ids.contains(&"cancel-run") && ids.contains(&"deploy-approve")
+            })
+        });
+        let approve = window.update(cx, |page, _, cx| {
+            page.run.as_mut().unwrap().conclusion = Some("action_required".into());
+            page.actions(cx).into_iter().find(|a| a.id == "approve-run").unwrap()
+        });
+        assert_eq!(approve.name, "Approve and run…");
+        let sent = || github.requests().into_iter().filter(|r| r.path.ends_with("/approve")).count();
+        // Return right away (Cancel), Esc, and OK after the run is no longer waiting for approval.
+        for (keys, changes) in [("enter", false), ("escape", false), ("tab enter", true)] {
+            window.update(cx, |page, _, _| {
+                page.run.as_mut().unwrap().conclusion = Some("action_required".into());
+            });
+            window.run(cx, &approve);
+            assert!(window.asks(cx));
+            window.update(cx, |page, _, _| {
+                page.run.as_mut().unwrap().conclusion =
+                    if changes { Some("success".into()) } else { Some("action_required".into()) };
+            });
+            window.keys(cx, keys);
+            assert!(!window.asks(cx), "{keys}");
+            std::thread::sleep(Duration::from_millis(200));
+            cx.run_until_parked();
+            assert_eq!(sent(), 0, "{keys}");
+        }
+        window.update(cx, |page, _, _| {
+            page.run.as_mut().unwrap().conclusion = Some("action_required".into());
+        });
+        window.run(cx, &approve);
+        assert!(window.asks(cx));
+        window.keys(cx, "tab enter");
+        testing::until(cx, "the request", |_| sent() > 0);
+        std::thread::sleep(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(sent(), 1);
+    }
 }

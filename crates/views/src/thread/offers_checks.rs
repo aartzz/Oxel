@@ -158,3 +158,41 @@ fn merging_when_ready_asks(cx: &mut TestAppContext) {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].2.contains("AutoMerge"), "{sent:?}");
 }
+
+#[gpui_kit::test]
+fn adding_to_merge_queue_asks(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let github = testing::demo(dir.path(), cx);
+    let window = open_in("acme/website", 7, None, "ready", cx);
+    let ready = listed(&window, "ready", cx);
+    window.run(cx, &ready);
+    testing::until(cx, "auto-merge", |cx| window.update(cx, |page, _, cx| ids(page, cx).contains(&"auto-merge")));
+    let auto = listed(&window, "auto-merge", cx);
+    window.run(cx, &auto);
+    window.keys(cx, "tab enter");
+    testing::until(cx, "merge queue offer", |cx| window.update(cx, |page, _, cx| ids(page, cx).contains(&"merge")));
+    testing::until(cx, "auto-merge request", |_| !sent(&github).is_empty());
+    github.clear_requests();
+    let action = listed(&window, "merge", cx);
+    assert_eq!(action.name, "Add to merge queue…");
+    // Return right away (Cancel) and Esc send nothing.
+    for keys in ["enter", "escape"] {
+        window.run(cx, &action);
+        assert!(window.asks(cx));
+        window.keys(cx, keys);
+        assert!(!window.asks(cx), "{keys}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(sent(&github), [], "{keys}");
+    }
+    window.run(cx, &action);
+    assert!(window.asks(cx));
+    window.keys(cx, "tab enter");
+    testing::until(cx, "the request", |_| !sent(&github).is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let sent = sent(&github);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].2.contains("enqueuePullRequest"), "{sent:?}");
+}

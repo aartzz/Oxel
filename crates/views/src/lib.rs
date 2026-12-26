@@ -62,6 +62,8 @@ mod settings_page;
 mod shape;
 #[cfg(test)]
 mod shape_checks;
+#[cfg(test)]
+mod shape_more_checks;
 mod sign_in;
 mod similar;
 #[cfg(test)]
