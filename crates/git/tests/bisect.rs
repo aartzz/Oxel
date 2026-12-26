@@ -262,3 +262,23 @@ fn one_that_was_started_in_a_terminal_works_too() {
     w.repo.bisect_end().unwrap();
     assert_eq!((w.read("other"), w.repo.stashes().unwrap().len()), ("other\n".into(), 1));
 }
+
+#[test]
+fn one_without_a_checkout_goes_on_in_the_terminal() {
+    let w = World::new(20, 9);
+    w.git(&["bisect", "start", "--no-checkout", "main", &w.commits[0]]);
+    w.write("other", "mine\n");
+    let now = w.at();
+    assert!(now.elsewhere);
+    assert_eq!(now.at.0, w.git(&["rev-parse", "BISECT_HEAD"]));
+    let log = w.read(".git/BISECT_LOG");
+    for at in [&now.at.0, w.commits.last().unwrap()] {
+        assert!(w.repo.bisect_mark(Verdict::Good, at).unwrap_err().to_string().contains("in the terminal"));
+    }
+    assert!(w.run("true").0.unwrap_err().to_string().contains("in the terminal"));
+    assert_eq!(w.read(".git/BISECT_LOG"), log);
+    // It never touched the files, so what was changed stays where it is.
+    w.repo.bisect_end().unwrap();
+    w.is_back();
+    assert_eq!(w.read("other"), "mine\n");
+}

@@ -38,7 +38,7 @@ impl Repo {
         if !local.status.success() {
             return Err(GitError::NotFound(format!("There is no local branch {branch}")));
         }
-        self.switch(branch)?;
+        self.arrive(self.switch(branch), |head| head.branch.as_deref() == Some(branch))?;
         let done = act();
         if done.is_err() && self.operation()?.is_none() {
             // The refusal says more than a failed way back, and the page shows the branch.

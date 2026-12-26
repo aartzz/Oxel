@@ -228,3 +228,18 @@ fn an_ignored_file_beside_others_in_a_folder_stops_a_snapshot() {
     assert!(said.contains("both/z.ign would be overwritten"), "{said}");
     assert_eq!(w.read("both/z.ign"), "mine\n");
 }
+
+#[test]
+fn an_ignored_file_in_a_folder_where_the_snapshot_has_a_file() {
+    let w = World::new();
+    // The snapshot has a file `both`, and so does the index.
+    w.repo.go_back("main", &w.second, &w.first).unwrap();
+    let id = w.repo.snapshots().unwrap()[0].id.clone();
+    w.write(".git/info/exclude", "secret\n");
+    fs::remove_file(w.work.join("both")).unwrap();
+    fs::create_dir(w.work.join("both")).unwrap();
+    w.write("both/secret", "mine\n");
+    let said = w.repo.restore_snapshot(&id).unwrap_err().to_string();
+    assert!(said.contains("both/secret would be overwritten"), "{said}");
+    assert_eq!(w.read("both/secret"), "mine\n");
+}

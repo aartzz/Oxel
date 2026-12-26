@@ -3,6 +3,7 @@ mod ask;
 mod bisect;
 mod branches;
 mod changelist;
+mod check_out;
 mod checks;
 mod clones;
 mod compare;

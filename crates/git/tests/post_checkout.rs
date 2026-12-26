@@ -1,0 +1,101 @@
+//! A `post-checkout` hook that fails, as the one of LFS does without `git-lfs`. Git then ends with an error although
+//! everything is checked out.
+
+use git::{Repo, Verdict, WorktreeFrom};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tempfile::TempDir;
+
+#[track_caller]
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// 16 commits on `main`, `topic` beside the last one, and the hook.
+fn world() -> (TempDir, PathBuf, Repo) {
+    let dir = TempDir::new().unwrap();
+    let work = dir.path().canonicalize().unwrap().join("work");
+    fs::create_dir(&work).unwrap();
+    git(&work, &["init", "-qb", "main"]);
+    for (key, value) in [("user.name", "Ann"), ("user.email", "ann@oxel.dev"), ("commit.gpgsign", "false")] {
+        git(&work, &["config", key, value]);
+    }
+    for i in 1..=16 {
+        if i == 16 {
+            git(&work, &["switch", "-qc", "topic"]);
+            fs::write(work.join("topic.txt"), "t\n").unwrap();
+            git(&work, &["add", "."]);
+            git(&work, &["commit", "-qm", "topic"]);
+            git(&work, &["switch", "-q", "main"]);
+        }
+        fs::write(work.join("n"), format!("{i}\n")).unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-qm", &format!("number {i}")]);
+    }
+    let hook = work.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho 'git-lfs was not found' >&2\nexit 2\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = Repo::open(&work).unwrap();
+    (dir, work, repo)
+}
+
+#[test]
+fn a_bisect_begins_counts_every_answer_and_ends() {
+    let (_dir, work, repo) = world();
+    fs::write(work.join("n"), "mine\n").unwrap();
+    repo.bisect_start("main", "main~15").unwrap();
+    let mut answers = 0;
+    while let Some(now) = repo.bisect(None).unwrap().filter(|now| !now.is_over()) {
+        assert_eq!(now.at.0, git(&work, &["rev-parse", "HEAD"]));
+        let n: u32 = fs::read_to_string(work.join("n")).unwrap().trim().parse().unwrap();
+        repo.bisect_mark(if n >= 6 { Verdict::Bad } else { Verdict::Good }, &now.at.0).unwrap();
+        answers += 1;
+        assert!(answers < 6);
+    }
+    assert_eq!(repo.bisect(None).unwrap().unwrap().found.unwrap().1, "number 6");
+    repo.bisect_end().unwrap();
+    assert_eq!(repo.operation().unwrap(), None);
+    assert_eq!(git(&work, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(fs::read_to_string(work.join("n")).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_branch_that_is_not_checked_out_is_merged_and_rebased() {
+    let (_dir, work, repo) = world();
+    repo.merge_into("refs/heads/main", "topic").unwrap();
+    assert_eq!(git(&work, &["log", "-1", "--format=%P", "topic"]).split(' ').count(), 2);
+    git(&work, &["branch", "-f", "side", "main~3"]);
+    repo.rebase_branch("side", "refs/heads/main").unwrap();
+    assert_eq!(git(&work, &["rev-parse", "side"]), git(&work, &["rev-parse", "main"]));
+    assert_eq!(git(&work, &["symbolic-ref", "HEAD"]), "refs/heads/side");
+}
+
+#[test]
+fn a_worktree_and_a_branch_of_a_remote() {
+    let (dir, work, repo) = world();
+    let path = dir.path().canonicalize().unwrap().join("beside");
+    repo.add_worktree(&path, &WorktreeFrom::Branch("topic".into())).unwrap();
+    assert_eq!(git(&path, &["symbolic-ref", "HEAD"]), "refs/heads/topic");
+    assert!(repo.add_worktree(&path, &WorktreeFrom::Branch("topic".into())).is_err());
+    // The local branch is behind: it is switched to and brought up to date.
+    git(&work, &["update-ref", "refs/remotes/origin/far", "main"]);
+    git(&work, &["branch", "far", "main~2"]);
+    repo.switch_to_remote("origin", "far").unwrap();
+    assert_eq!(git(&work, &["symbolic-ref", "HEAD"]), "refs/heads/far");
+    assert_eq!(git(&work, &["rev-parse", "far"]), git(&work, &["rev-parse", "main"]));
+}
+
+#[test]
+fn discarded_files_can_come_back() {
+    let (_dir, work, repo) = world();
+    fs::write(work.join("n"), "mine\n").unwrap();
+    let gone = repo.discard(&["n"]).unwrap();
+    assert_eq!(fs::read_to_string(work.join("n")).unwrap(), "16\n");
+    repo.undo_discard(&gone).unwrap();
+    assert_eq!(fs::read_to_string(work.join("n")).unwrap(), "mine\n");
+}

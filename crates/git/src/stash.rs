@@ -132,7 +132,7 @@ impl Repo {
         let (old, new): (Vec<&str>, Vec<&str>) = paths.iter().partition(|p| in_head.contains(**p));
         if !old.is_empty() {
             let args = [&["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"], &old[..]];
-            self.git_write(args.concat())?;
+            self.write_files(&args.concat())?;
         }
         let added: Vec<&str> = new.iter().copied().filter(|p| in_index.contains(*p)).collect();
         if !added.is_empty() {

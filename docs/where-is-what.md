@@ -339,6 +339,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `ask.rs` | A commit message from the user's own command: it gets the staged diff, runs only on a click, has a time limit, and nothing it started stays |
 | `hooks.rs` | Committing while the hooks' output is read, stopping it with everything a hook started, and putting back what it changed. A plain commit that fails because git's cleanup hid HEAD for a moment is tried once more |
 | `branches.rs` | Branches and tags |
+| `check_out.rs` | Checking something out although the `post-checkout` hook fails |
 | `stash.rs` | Stashes of everything, some files or some lines, taking some files out, a branch from one, bringing back a dropped one |
 | `guard.rs` | Refuses a command that would replace a file git doesn't know, ignored ones too. Everything that changes the working copy asks here first: `can_check_out`, `can_merge`, `can_apply`, `can_rebase` |
 | `under_way.rs` | The same for Abort, Continue and Skip: `can_abort`, `can_go_on`. Aborting a rebase also refuses if its branch got commits meanwhile that nothing else leads to |

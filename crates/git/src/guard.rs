@@ -134,6 +134,15 @@ impl Repo {
         self.unknown_among(paths.into_iter(), "", true)
     }
 
+    /// The same for bringing back the files of `to`. Only ignored ones, since the others are in every snapshot.
+    pub(crate) fn ignored_on_disk(&self, to: &str) -> Result<Vec<String>> {
+        let tree = self.git_read(["ls-tree", "-r", "-z", "--full-tree", to])?.stdout_string();
+        let files =
+            tree.split('\0').filter(|entry| !entry.starts_with("160000")).filter_map(|entry| entry.split_once('\t'));
+        let saved = self.git_read(["ls-files", "-z", "--others", "--exclude-standard"])?.stdout_string();
+        self.unknown_among(files.map(|(_, path)| path), &saved, true)
+    }
+
     /// The same for bringing the changes of a stash back.
     pub(crate) fn replaced_by_stash(&self, stash: &str) -> Result<Vec<String>> {
         let args = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=AMT"];

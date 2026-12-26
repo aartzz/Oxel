@@ -209,7 +209,7 @@ impl Repo {
             let source = format!("--source={}", before.files);
             let mut args = vec!["--literal-pathspecs", "restore", &source, "--worktree", "--"];
             args.extend(changed.iter().map(String::as_str));
-            self.git_write(args)?;
+            self.write_files(&args)?;
         }
         Ok(changed)
     }

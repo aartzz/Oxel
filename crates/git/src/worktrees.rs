@@ -84,7 +84,7 @@ impl Repo {
             args.extend(options.iter().map(Into::into));
             args.extend(["--".into(), path.into()]);
             args.extend(start.map(Into::into));
-            self.git_write(args).map(drop)
+            self.new_worktree(args, path)
         };
         match from {
             WorktreeFrom::Branch(branch) => {
@@ -111,6 +111,13 @@ impl Repo {
                 Ok(())
             }
         }
+    }
+
+    /// A failed `post-checkout` hook is no reason to say that there is none. If git itself fails, it removes the folder.
+    fn new_worktree(&self, args: Vec<OsString>, path: &Path) -> Result<()> {
+        let made = || path.join(".git").exists();
+        let before = made();
+        self.git_write(args).map(drop).or_else(|err| if !before && made() { Ok(()) } else { Err(err) })
     }
 
     /// What would be lost if this worktree's folder went away.
@@ -190,7 +197,7 @@ impl Repo {
             }
         };
         args.extend(["--".into(), removed.path.clone().into(), start.into()]);
-        self.git_write(args)?;
+        self.new_worktree(args, &removed.path)?;
         match &removed.snapshot {
             Some(id) => Repo::open(&removed.path)?.restore_snapshot(id),
             None => Ok(()),

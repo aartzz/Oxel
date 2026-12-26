@@ -143,7 +143,7 @@ impl Repo {
             // Something may have changed there while git fetched.
             there.refuse_to_leave(&sub.path)?;
             let args = ["-c", "submodule.recurse=false", "checkout", "-q", "--detach", "--no-overwrite-ignore", &to];
-            there.git_write([&args[..], &["--"]].concat())?;
+            there.check_out(&[&args[..], &["--"]].concat(), |head| head.oid.as_ref() == Some(&to))?;
         }
         Ok(true)
     }

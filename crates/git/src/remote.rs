@@ -1,5 +1,5 @@
 use crate::run::validate_name;
-use crate::{GitError, Repo, Result};
+use crate::{GitError, Head, Repo, Result};
 use std::ffi::OsString;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +62,10 @@ pub fn parse_github_url(url: &str) -> Option<String> {
         return None;
     }
     Some(format!("{owner}/{repo}"))
+}
+
+fn on(branch: &str) -> impl Fn(&Head) -> bool {
+    move |head| head.branch.as_deref() == Some(branch)
 }
 
 impl Repo {
@@ -155,7 +159,7 @@ impl Repo {
         match existing {
             None => {
                 self.can_check_out(&fetch_oid)?;
-                self.git_write(["switch", "-c", &branch, &fetch_oid])?;
+                self.check_out(&["switch", "-c", &branch, &fetch_oid], on(&branch))?;
             }
             Some(local_oid) => {
                 let untouched = seen.trim() == local_oid
@@ -170,10 +174,10 @@ impl Repo {
                         self.record_branch_move("checkout_pull", before);
                     } else {
                         self.git_write(["branch", "-f", &branch, &fetch_oid])?;
-                        self.git_write(["switch", &branch])?;
+                        self.check_out(&["switch", &branch], on(&branch))?;
                     }
                 } else {
-                    self.git_write(["switch", &branch])?;
+                    self.check_out(&["switch", &branch], on(&branch))?;
                 }
             }
         }
@@ -189,7 +193,7 @@ impl Repo {
         let theirs = format!("refs/remotes/{remote}/{branch}");
         let Some(local) = self.local_branch_oid(branch) else {
             self.can_check_out(&theirs)?;
-            self.git_write(["switch", "-c", branch, "--track", &theirs])?;
+            self.check_out(&["switch", "-c", branch, "--track", &theirs], on(branch))?;
             return Ok(());
         };
         let behind = self.git_read_raw(["merge-base", "--is-ancestor", &local, &theirs])?.status.success();
@@ -197,7 +201,7 @@ impl Repo {
         if behind {
             self.can_check_out(&theirs)?;
         }
-        self.git_write(["switch", branch])?;
+        self.check_out(&["switch", branch], on(branch))?;
         if behind {
             let before = Some((branch.to_owned(), local));
             self.git_write(["merge", "--ff-only", &theirs])?;

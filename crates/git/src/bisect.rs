@@ -1,6 +1,7 @@
 //! Finding the commit that broke something. Git keeps the state, so it is still there after a restart. What git doesn't
 //! know, the changes that were stashed first, is in `.git/oxel/bisect.json`.
 
+use crate::check_out::NO_HOOKS;
 use crate::hooks::watch;
 use crate::run::validate_name;
 use crate::under_way::once;
@@ -13,6 +14,7 @@ use std::process::Command;
 const STASH: &str = "Before the bisect";
 /// While it exists, git moves it from commit to commit and leaves the files alone.
 const BISECT_HEAD: &str = "BISECT_HEAD";
+const ELSEWHERE: &str = "This bisect was started without checking anything out. Go on in the terminal.";
 const LEFT_OVER: &str = "Changed during the bisect";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,9 @@ pub struct Bisect {
     pub found: Option<(String, String)>,
     /// If only skipped commits are left, it is one of these.
     pub maybe: Vec<(String, String)>,
+    /// Started in a terminal with `--no-checkout`: git goes from commit to commit and leaves the files alone. What is on
+    /// disk says nothing about `at`, so it goes on in the terminal.
+    pub elsewhere: bool,
     /// Changes wait in a stash until the end.
     pub stashed: bool,
     log: String,
@@ -105,6 +110,8 @@ impl Repo {
         if let Some(known) = known.filter(|k| k.log == log && k.at.0 == oid) {
             return Ok(Some(known.clone()));
         }
+        let elsewhere = if self.is_asking()? { None } else { self.bisect_head()? };
+        let (oid, elsewhere) = elsewhere.map_or((oid, false), |at| (at, true));
         let terms = read("BISECT_TERMS");
         let mut terms = terms.lines().map(str::to_owned);
         let bad = terms.next().unwrap_or_else(|| "bad".into());
@@ -128,6 +135,7 @@ impl Repo {
             left,
             found,
             maybe,
+            elsewhere,
             stashed: self.bisect_kept().is_some_and(|k| k.stash.is_some()),
             good,
             bad,
@@ -185,7 +193,7 @@ impl Repo {
         self.stash(Some(STASH), false)?;
         kept.stash = newest()?.filter(|now| Some(now) != before.as_ref());
         let started = self.keep_bisect(&kept).and_then(|()| {
-            self.git_write(["bisect", "start", &bad, &good, "--"])?;
+            self.start_between(&bad, &good)?;
             // Everything after this is added at the end.
             kept.log = self.bisect_log();
             self.keep_bisect(&kept)
@@ -200,6 +208,25 @@ impl Repo {
             return Err(err);
         }
         Ok(())
+    }
+
+    /// After a failed `post-checkout` hook git forgets the bisect, but stays on the commit in the middle.
+    fn start_between(&self, bad: &str, good: &str) -> Result<()> {
+        let args = ["bisect", "start", bad, good, "--"];
+        let before = self.head()?;
+        let Err(err) = self.git_write(args) else { return Ok(()) };
+        let now = self.head()?;
+        if (&now.branch, &now.oid) == (&before.branch, &before.oid) || self.operation()?.is_some() {
+            return Err(err);
+        }
+        let back = match (&before.branch, &before.oid) {
+            (Some(branch), _) => vec!["switch", "-q", branch],
+            (None, Some(oid)) => vec!["switch", "-q", "--detach", oid],
+            (None, None) => return Err(err),
+        };
+        self.git_write([&NO_HOOKS[..], &back].concat())?;
+        // The hook had its turn for this commit.
+        self.git_write([&NO_HOOKS[..], &args].concat()).map(drop)
     }
 
     /// A file on disk that git doesn't track, ignored ones too, and that some commit after `base` up to `bad` replaces.
@@ -217,6 +244,9 @@ impl Repo {
         let Some(now) = self.bisect(None)? else {
             return refuse("The bisect has ended.");
         };
+        if now.elsewhere {
+            return refuse(ELSEWHERE);
+        }
         if now.at.0 != seen {
             return refuse("Another commit is checked out by now. Look at it again.");
         }
@@ -229,19 +259,12 @@ impl Repo {
             Verdict::Skip => "skip",
         };
         // Left by a crash in the middle of what follows. The answer is given again.
-        let asking = self.oxel_dir()?.join("bisect-asking");
-        if asking.exists() {
-            self.git_write_raw(["update-ref", "-d", BISECT_HEAD])?;
-            fs::remove_file(&asking)?;
-        }
-        // One that was started in a terminal without checking anything out.
-        if self.bisect_head()?.is_some() {
-            return self.bisect_answer(word);
-        }
+        self.stop_asking()?;
         let before = self.bisect_state()?;
         // Git doesn't say which commit comes next before it checks it out, and replaces ignored files on the way. With
         // this ref it only moves the ref, so that the files can be looked at first.
-        fs::write(&asking, "")?;
+        let asking = self.asking_file()?;
+        fs::write(&asking, self.bisect_log())?;
         self.git_write(["update-ref", BISECT_HEAD, seen])?;
         let next = self.bisect_answer(word).and_then(|()| self.bisect_head());
         let gone = self.git_write(["update-ref", "-d", BISECT_HEAD]);
@@ -252,7 +275,7 @@ impl Repo {
             gone?;
             let Some(next) = next.filter(|next| next != seen) else { return Ok(()) };
             self.none_in_the_way(self.replaced_from_index(&next)?)?;
-            self.git_write(["checkout", "-q", &next, "--"]).map(|_| ())
+            self.check_out(&["checkout", "-q", &next, "--"], |head| head.oid.as_ref() == Some(&next))
         });
         if moved.is_err() {
             // Without the commit it would be an answer for nothing. It can be given again.
@@ -269,6 +292,27 @@ impl Repo {
                 Some(b) if b.is_over() => Ok(()),
                 _ => Err(err),
             },
+        }
+    }
+
+    /// Exists while `bisect_mark` lets git choose the next commit. In it is git's log from before.
+    fn asking_file(&self) -> Result<PathBuf> {
+        Ok(self.oxel_dir()?.join("bisect-asking"))
+    }
+
+    /// Whether `BISECT_HEAD` is Oxel's own, and not from a bisect that was started with `--no-checkout`.
+    fn is_asking(&self) -> Result<bool> {
+        let before = fs::read_to_string(self.asking_file()?).ok();
+        Ok(before.is_some_and(|before| self.bisect_log().starts_with(&before)))
+    }
+
+    fn stop_asking(&self) -> Result<()> {
+        if self.is_asking()? {
+            self.git_write_raw(["update-ref", "-d", BISECT_HEAD])?;
+        }
+        match fs::remove_file(self.asking_file()?) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+            _ => Ok(()),
         }
     }
 
@@ -317,6 +361,9 @@ impl Repo {
             if now.is_over() {
                 return Ok(BisectRun::Over);
             }
+            if now.elsewhere {
+                return Err(GitError::InvalidInput(ELSEWHERE.into()));
+            }
             let (oid, subject) = &now.at;
             output(&format!("▸ {} {subject}\n", &oid[..oid.len().min(7)]));
             // The user's shell, because an app has no `PATH` of a terminal. Its output goes where it is read at once.
@@ -348,6 +395,12 @@ impl Repo {
             return Err(GitError::InvalidInput("The bisect has ended.".into()));
         }
         let kept = self.bisect_kept().unwrap_or_default();
+        self.stop_asking()?;
+        if self.bisect_head()?.is_some() {
+            // It never touched the files, so there is nothing to put back.
+            self.git_write(["bisect", "reset"])?;
+            return self.bring_back(&kept);
+        }
         let start = fs::read_to_string(self.git_dir().join("BISECT_START")).unwrap_or_default().trim().to_owned();
         let there = |name: &str| -> Result<Option<String>> {
             if name.is_empty() {
@@ -381,10 +434,16 @@ impl Repo {
         {
             self.stash(Some(LEFT_OVER), false)?;
         }
+        let mut reset = vec!["bisect", "reset"];
         if gone && !to.is_empty() {
-            self.git_write(["bisect", "reset", &to])?;
-        } else {
-            self.git_write(["bisect", "reset"])?;
+            reset.push(&to);
+        }
+        if let Err(err) = self.git_write(&reset) {
+            // After a failed `post-checkout` hook the branch is back, but git still has the bisect.
+            if to.is_empty() || self.head()?.oid.as_ref() != Some(&to) {
+                return Err(err);
+            }
+            self.git_write([&NO_HOOKS[..], &reset].concat())?;
         }
         self.bring_back(&kept)
     }
