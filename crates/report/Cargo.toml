@@ -1,0 +1,15 @@
+[package]
+name = "report"
+description = "What Oxel writes down about itself: reports of crashes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

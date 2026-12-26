@@ -64,6 +64,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Whether a change is sent again | `repeatable` of that enum, and `send_one` in `crates/sync/src/action.rs` |
 | How often a page looks for news | `crates/views/src/pace.rs` |
 | How often the inbox is polled | `crates/sync/src/inbox.rs` |
+| What is in the report of a crash | `crates/report/src/crash.rs`. `Route::kind` names the page, `crates/app/build.rs` the commit |
 | An option in the settings file | `crates/settings/src/lib.rs`, its row in a section of `crates/views/src/settings_page/` |
 | Permissions that a sign-in asks for | `SCOPES` in `crates/github/src/auth.rs`, their words in `scopes.rs` |
 | The database | `crates/store/src/schema.rs`. Never edit a step that has shipped |

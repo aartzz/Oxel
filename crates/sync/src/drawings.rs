@@ -178,7 +178,7 @@ fn draw_in_time(sketch: Sketch, limit: Duration) -> Result<Done, String> {
     // Reading the fonts happens once, and doesn't count.
     fonts();
     let run = move || {
-        let done = catch_unwind(AssertUnwindSafe(|| draw(&sketch, limit)));
+        let done = catch_unwind(AssertUnwindSafe(|| report::crash::caught(|| draw(&sketch, limit))));
         let _ = send.send(done.unwrap_or_else(|_| Err("Oxel made a mistake while drawing it".into())));
     };
     let started = thread::Builder::new().name("drawing".into()).stack_size(STACK).spawn(run);

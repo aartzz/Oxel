@@ -6895,6 +6895,7 @@ dependencies = [
  "gpui_platform",
  "libc",
  "objc2-app-kit 0.3.2",
+ "report",
  "serde",
  "serde_json",
  "settings",
@@ -8084,6 +8085,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "report"
+version = "0.1.0-dev1"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9078,6 +9087,7 @@ dependencies = [
  "objc2-core-media",
  "objc2-foundation 0.3.2",
  "render",
+ "report",
  "resvg",
  "serde",
  "serde_json",
@@ -10309,6 +10319,7 @@ dependencies = [
  "image",
  "pulldown-cmark",
  "render",
+ "report",
  "serde",
  "serde-saphyr",
  "serde_json",

@@ -1724,6 +1724,26 @@ impl Route {
         }
     }
 
+    /// The name of the variant, such as "Issue", with nothing of what is in it.
+    pub fn kind(&self) -> String {
+        struct Name(String);
+        impl std::fmt::Write for Name {
+            fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                for c in text.chars() {
+                    if !c.is_ascii_alphanumeric() {
+                        // Enough.
+                        return Err(std::fmt::Error);
+                    }
+                    self.0.push(c);
+                }
+                Ok(())
+            }
+        }
+        let mut name = Name(String::new());
+        let _ = std::fmt::Write::write_fmt(&mut name, format_args!("{self:?}"));
+        name.0
+    }
+
     pub fn icon(&self) -> Octicon {
         match self {
             Self::Codespaces => Octicon::Codespaces,
@@ -1987,6 +2007,17 @@ mod tests {
         ] {
             assert_eq!(route.url(), "https://github.com");
         }
+    }
+
+    #[test]
+    fn the_kind_of_a_page_has_nothing_of_it() {
+        assert_eq!(Route::Issues("acme/rocket".into()).kind(), "Issues");
+        assert_eq!(
+            Route::pull("acme/rocket", 7).kind(),
+            format!("{:?}", Route::pull("acme/rocket", 7)).split(' ').next().unwrap()
+        );
+        assert_eq!(Route::Settings(AppSettings::General).kind(), "Settings");
+        assert_eq!(Route::Home.kind(), "Home");
     }
 
     #[test]

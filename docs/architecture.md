@@ -324,3 +324,11 @@ Read [gpui-notes.md](gpui-notes.md) before writing UI. It lists the traps with f
 | Keychain, service `dev.oxel.Oxel` | One item per account |
 | `.git/oxel/undo.json` in a clone | What can be undone there |
 | `.git/oxel/bisect.json` in a clone | The stash that a bisect brings back |
+
+## When Oxel crashes
+
+`crates/report` depends on nothing of Oxel, so that every other crate can use it. `crash::install` sets a panic hook that writes a report to
+`OXEL_HOME/crashes`, at most ten. **Nothing is sent, and nothing private may get in.** The message of a panic can hold a title, a path or a token, so
+the report never cleans a text. It only takes what was fixed when Oxel was built: messages without values, names of functions, places in Oxel's own files
+and the name of the `Route` variant in front. Oxel deletes the reports of its own run when it quits as usual, since that panic only took a part of it down.
+Code that catches panics on purpose runs in `crash::caught`. A crash outside of Rust, such as a signal, leaves no report.

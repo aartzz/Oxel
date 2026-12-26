@@ -47,6 +47,7 @@ OXEL_HOME=/tmp/oxel-demo OXEL_GITHUB=http://127.0.0.1:4810 OXEL_FAKE_TOKENS=1:de
 | `crates/views/src/`, inside the files | Pure functions, and pages in a test window |
 | `crates/render/src/`, `crates/github/src/`, inside the files | Parsing |
 | `crates/git/tests/` | The git engine on repositories made for the test |
+| `crates/report/tests/` | What a crash leaves behind, and that nothing private is in it |
 | `crates/gh/tests/` | Running `gh`, with `fake_gh.sh` in its place |
 | `crates/settings/tests/` | Reading and editing the settings file |
 

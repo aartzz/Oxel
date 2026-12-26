@@ -1,0 +1,286 @@
+//! A report when Oxel crashes, in a folder of its own. It stays on this computer until the user does something with it.
+//!
+//! The message of a panic can hold anything: the title of a private issue, a path with the user's name, a token. So
+//! nothing is taken out of a text here. What goes in is only what was fixed when Oxel was built, or fits a narrow form.
+
+use std::any::Any;
+use std::backtrace::Backtrace;
+use std::cell::Cell;
+use std::fs;
+use std::panic::{self, PanicHookInfo};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_REPORTS: usize = 10;
+const MAX_FRAMES: usize = 60;
+const MAX_LEN: usize = 16 << 10;
+/// Oxel's own crates.
+const CRATES: [&str; 12] =
+    ["app", "gh", "git", "github", "render", "report", "settings", "store", "sync", "testkit", "ui", "views"];
+
+struct About {
+    folder: PathBuf,
+    /// The first lines, made at the start, so that a crash has less to do.
+    head: String,
+}
+
+static ABOUT: OnceLock<About> = OnceLock::new();
+static PAGE: Mutex<String> = Mutex::new(String::new());
+static COUNT: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static CAUGHT: Cell<bool> = const { Cell::new(false) };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub path: PathBuf,
+    /// Seconds since 1970.
+    pub time: i64,
+    pub text: String,
+}
+
+/// From now on, a panic leaves a report in `folder`. Works once for each process.
+pub fn install(folder: &Path, version: &str, commit: &str) {
+    let head = format!("Oxel {version} ({commit})\n{}\n", crate::system());
+    if ABOUT.set(About { folder: folder.to_owned(), head }).is_err() {
+        return;
+    }
+    let before = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        write(info);
+        before(info);
+    }));
+}
+
+/// Runs `f`, whose panics are caught by the caller and expected. They leave no report.
+pub fn caught<T>(f: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let _ = CAUGHT.try_with(|caught| caught.set(self.0));
+        }
+    }
+    let _back = Back(CAUGHT.replace(true));
+    f()
+}
+
+/// The kind of page in front, such as "Issue". Never its address.
+pub fn on_page(kind: &str) {
+    let kind: String = kind.chars().take_while(char::is_ascii_alphabetic).take(40).collect();
+    if let Ok(mut page) = PAGE.lock()
+        && *page != kind
+    {
+        *page = kind;
+    }
+}
+
+/// Oxel ends in the usual way. A panic before that took only a part of it down, so nothing closed unexpectedly.
+pub fn ended() {
+    let Some(about) = ABOUT.get() else { return };
+    let mine = format!("-{}-", std::process::id());
+    for path in files(&about.folder) {
+        if path.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.contains(&mine)) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// The reports in `folder`, the newest first.
+pub fn reports(folder: &Path) -> Vec<Report> {
+    let mut all: Vec<Report> = files(folder)
+        .into_iter()
+        .filter_map(|path| {
+            let time = path.file_stem()?.to_str()?.split('-').next()?.parse::<i64>().ok()? / 1000;
+            Some(Report { time, text: fs::read_to_string(&path).ok()?, path })
+        })
+        .collect();
+    all.reverse();
+    all
+}
+
+/// The oldest first.
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else { return vec![] };
+    let paths = entries.flatten().map(|entry| entry.path());
+    let mut paths: Vec<PathBuf> = paths.filter(|path| path.extension().is_some_and(|e| e == "txt")).collect();
+    paths.sort();
+    paths
+}
+
+/// Runs inside of the panic. A second panic here would end Oxel at once, and a lock might never open.
+fn write(info: &PanicHookInfo) {
+    let Some(about) = ABOUT.get() else { return };
+    let message = message(info.payload());
+    // What follows a first panic says nothing new.
+    if CAUGHT.try_with(Cell::get).unwrap_or(false) || message.starts_with("panic in a ") {
+        return;
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let place = info
+        .location()
+        .and_then(|at| Some(format!("{}:{}:{}", own_file(at.file())?, at.line(), at.column())))
+        .unwrap_or_else(|| "outside of Oxel's own code".into());
+    let page = match PAGE.try_lock() {
+        Ok(page) if !page.is_empty() => page.clone(),
+        _ => "unknown".into(),
+    };
+    let main = std::thread::current().name() == Some("main");
+    let thread = if main { "the main one" } else { "in the background" };
+    let first = format!(
+        "{}{} UTC\n\nPlace: {place}\nPage: {page}\nThread: {thread}\nMessage: {message}\n",
+        about.head,
+        date(now / 1000)
+    );
+
+    let _ = fs::create_dir_all(&about.folder);
+    let path = about.folder.join(format!("{now:013}-{}-{count}.txt", std::process::id()));
+    // Before the names of the functions, which are looked up behind a lock of Rust's own.
+    let _ = fs::write(&path, &first);
+    let mut old = files(&about.folder);
+    let extra = old.len().saturating_sub(MAX_REPORTS);
+    for path in old.drain(..extra) {
+        let _ = fs::remove_file(path);
+    }
+
+    let mut text = format!("{first}\n{}", functions(&Backtrace::force_capture().to_string()));
+    // Everything in it is ASCII, so this can't be in the middle of a character. `truncate` would panic there.
+    if text.is_ascii() {
+        text.truncate(MAX_LEN);
+        let _ = fs::write(&path, &text);
+    }
+}
+
+/// The message, as far as it is a fixed text.
+fn message(payload: &dyn Any) -> String {
+    // Without values Rust hands over the text from the code itself.
+    if let Some(fixed) = payload.downcast_ref::<&'static str>() {
+        return fixed.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(300).collect();
+    }
+    let Some(text) = payload.downcast_ref::<String>() else { return "of an unknown kind".into() };
+    // Rust's own, up to where the values begin.
+    const KNOWN: [&str; 12] = [
+        "called `Result::unwrap()` on an `Err` value",
+        "index out of bounds",
+        "assertion `left == right` failed",
+        "assertion `left != right` failed",
+        "byte index",
+        "start byte index",
+        "end byte index",
+        "range start index",
+        "range end index",
+        "slice index starts at",
+        "RefCell already borrowed",
+        "RefCell already mutably borrowed",
+    ];
+    match KNOWN.iter().find(|known| text.starts_with(**known)) {
+        Some(known) => format!("{known} (the rest is left out)"),
+        None => "left out, since it can hold something private. The place says which one it is.".into(),
+    }
+}
+
+/// The names of the functions from Rust's text of a backtrace, with the place for those of Oxel.
+fn functions(trace: &str) -> String {
+    let mut out = String::from("Functions, the last one first:\n");
+    let mut count = 0;
+    let mut shown = false;
+    for line in trace.lines() {
+        let line = line.trim();
+        if let Some(at) = line.strip_prefix("at ") {
+            // `file:line:column`, where the file may begin with `C:`.
+            let mut parts = at.rsplitn(3, ':');
+            let (_, row, file) = (parts.next(), parts.next(), parts.next());
+            if shown
+                && let (Some(row), Some(file)) = (row.and_then(|row| row.parse::<u32>().ok()), file.and_then(own_file))
+            {
+                out.push_str(&format!("    {file}:{row}\n"));
+            }
+            continue;
+        }
+        shown = false;
+        let Some((number, name)) = line.split_once(": ") else { continue };
+        if number.parse::<u32>().is_err() || count == MAX_FRAMES || name.contains("report::crash::") {
+            continue;
+        }
+        // No name of a function has these, but a path has. A generic one can be very long.
+        let fits = |c: char| c.is_ascii_alphanumeric() || "_:<>{}()[]&*,;=+-.$# '".contains(c);
+        let name: String = if name.chars().all(fits) { name.chars().take(200).collect() } else { "(unknown)".into() };
+        out.push_str(&format!("  {name}\n"));
+        count += 1;
+        shown = true;
+    }
+    out
+}
+
+/// A file of Oxel's own code, from `crates/` on. Nothing for all others, whose paths can have the user's name.
+fn own_file(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let inside = match path.strip_prefix("crates/") {
+        Some(inside) => inside,
+        None => path.rsplit_once("/crates/")?.1,
+    };
+    let own = CRATES.contains(&inside.split('/').next()?);
+    let plain = inside.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_/.".contains(c));
+    let code = inside.contains("/src/") || inside.contains("/tests/");
+    (own && plain && code && inside.ends_with(".rs") && inside.len() < 120).then(|| format!("crates/{inside}"))
+}
+
+/// Seconds since 1970 as "2026-12-26 04:30:50".
+fn date(seconds: u128) -> String {
+    let (days, rest) = ((seconds / 86400) as i64, seconds % 86400);
+    // Howard Hinnant's `civil_from_days`, for years after 1970.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year}-{month:02}-{day:02} {:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_oxels_own_files_are_named() {
+        let own = |path: &str| own_file(path);
+        assert_eq!(own("crates/views/src/thread/mod.rs").as_deref(), Some("crates/views/src/thread/mod.rs"));
+        assert_eq!(own("/Users/mona/Oxel/crates/git/src/undo.rs").as_deref(), Some("crates/git/src/undo.rs"));
+        assert_eq!(own(r"C:\Users\mona\crates\git\src\undo.rs").as_deref(), Some("crates/git/src/undo.rs"));
+        for other in [
+            "/Users/mona/.cargo/registry/src/index-1/gpui-0.3.0/src/window.rs",
+            "/Users/mona/crates/secret/src/lib.rs",
+            "/Users/mona/crates/git/Mona Lisa/src/lib.rs",
+            "/rustc/abc/library/core/src/str/mod.rs",
+            "crates/git/src/undo.rs/token",
+        ] {
+            assert_eq!(own(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_backtrace_keeps_names_and_own_places() {
+        let trace = "   0: report::crash::write\n             at /Users/mona/Oxel/crates/report/src/crash.rs:1:2\n   \
+                     1: <views::thread::Thread as gpui::Render>::render::{{closure}}\n             at \
+                     /Users/mona/Oxel/crates/views/src/thread/mod.rs:12:5\n   2: core::ops::call\n             at \
+                     /Users/mona/.rustup/core/src/ops.rs:3:4\n   3: /Users/mona/lib.dylib\n";
+        assert_eq!(
+            functions(trace),
+            "Functions, the last one first:\n  <views::thread::Thread as gpui::Render>::render::{{closure}}\n    \
+             crates/views/src/thread/mod.rs:12\n  core::ops::call\n  (unknown)\n"
+        );
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(date(0), "1970-01-01 00:00:00");
+        assert_eq!(date(1_798_245_050), "2026-12-26 00:30:50");
+        assert_eq!(date(1_709_164_800), "2024-02-29 00:00:00");
+    }
+}

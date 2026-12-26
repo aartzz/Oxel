@@ -123,6 +123,7 @@ fn fake_github() -> Option<(String, Arc<dyn Vault>)> {
 fn main() {
     // `OXEL_HOME` moves the cache, for tests.
     let home = std::env::var_os("OXEL_HOME").map_or_else(default_home, PathBuf::from);
+    report::crash::install(&home.join("crashes"), env!("CARGO_PKG_VERSION"), env!("OXEL_COMMIT"));
     let store = match Store::open(&home.join("oxel.db")) {
         Ok(store) => Arc::new(store),
         Err(e) => {
@@ -160,6 +161,7 @@ fn main() {
         shared.update(cx, |hub, _| hub.scratch = scratch);
         let engine = shared.read(cx).engine.clone();
         cx.on_app_quit(move |cx| {
+            report::crash::ended();
             engine.stop_live();
             let saved = views::history::flush(cx);
             async move {

@@ -680,6 +680,7 @@ impl Workspace {
             let observe = cx.observe(&page, |this, _, cx| this.follow(cx));
             (Rc::new(page), observe)
         }
+        report::crash::on_page(&place.route.kind());
         match &place.route {
             Route::Home => {
                 let page = cx.new(|cx| HomePage::new(place.account, window, cx));
@@ -1406,6 +1407,7 @@ impl Render for Workspace {
                 Self::tour(window, cx);
             }
         }
+        report::crash::on_page(&self.tabs[self.active].place.route.kind());
         let page = self.tabs[self.active].page.as_ref().filter(|_| self.sign_in.is_none() && window.is_visible());
         views::pace::set_front(page.map(|page| page.view().entity_id()), cx);
         let p = cx.palette();
