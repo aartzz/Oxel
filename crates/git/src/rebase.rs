@@ -1,3 +1,4 @@
+use crate::check_out::whatever_the_hook_says;
 use crate::history::split_commit_message;
 use crate::names::plain;
 use crate::run::validate_name;
@@ -483,7 +484,8 @@ impl Repo {
             Side::Theirs => (conflict.theirs.is_some(), "--theirs"),
         };
         if exists {
-            self.git_settle(&["--literal-pathspecs", "checkout", flag, "--", path])?;
+            let args = ["--literal-pathspecs", "checkout", flag, "--", path];
+            whatever_the_hook_says(|first| self.git_settle(&[first, &args].concat()))?;
             self.git_settle(&["--literal-pathspecs", "add", "--", path])
         } else {
             self.git_settle(&["--literal-pathspecs", "rm", "-q", "-f", "--", path])

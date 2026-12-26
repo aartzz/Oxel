@@ -479,10 +479,11 @@ impl Repo {
 
         // The snapshot before it has no ignored files, so one of them would be gone.
         self.none_in_the_way(self.ignored_from_index(&snap_oid)?)?;
+        self.none_in_the_way(self.ignored_on_disk(&snap_oid)?)?;
         // What is there now would be lost otherwise.
         self.take_snapshot("before restoring a snapshot")?;
         let source_arg = format!("--source={snap_oid}");
-        self.git_write(["--literal-pathspecs", "restore", &source_arg, "--worktree", "--", "."])?;
+        self.write_files(&["--literal-pathspecs", "restore", &source_arg, "--worktree", "--", "."])?;
         Ok(())
     }
 }

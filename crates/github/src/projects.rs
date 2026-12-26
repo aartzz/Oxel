@@ -16,8 +16,9 @@ fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(from: D)
 #[serde(default, rename_all = "camelCase")]
 pub struct ProjectOwner {
     /// `User` or `Organization`.
-    #[serde(rename = "__typename")]
+    #[serde(rename = "__typename", deserialize_with = "or_default")]
     pub kind: String,
+    #[serde(deserialize_with = "or_default")]
     pub login: String,
 }
 
@@ -38,12 +39,18 @@ pub struct StatusUpdate {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProjectCard {
+    #[serde(deserialize_with = "or_default")]
     pub id: String,
+    #[serde(deserialize_with = "or_default")]
     pub number: u64,
+    #[serde(deserialize_with = "or_default")]
     pub title: String,
     pub short_description: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub closed: bool,
+    #[serde(deserialize_with = "or_default")]
     pub public: bool,
+    #[serde(deserialize_with = "or_default")]
     pub updated_at: String,
     #[serde(deserialize_with = "or_default")]
     pub owner: ProjectOwner,
@@ -61,8 +68,11 @@ impl ProjectCard {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProjectCards {
+    #[serde(deserialize_with = "or_default")]
     pub total_count: u64,
+    #[serde(deserialize_with = "or_default")]
     pub page_info: PageInfo,
+    #[serde(deserialize_with = "or_default")]
     pub nodes: Vec<Option<ProjectCard>>,
 }
 
@@ -108,15 +118,23 @@ pub struct ProjectHolder {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Project {
+    #[serde(deserialize_with = "or_default")]
     pub id: String,
+    #[serde(deserialize_with = "or_default")]
     pub number: u64,
+    #[serde(deserialize_with = "or_default")]
     pub title: String,
     pub short_description: Option<String>,
     pub readme: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub closed: bool,
+    #[serde(deserialize_with = "or_default")]
     pub public: bool,
+    #[serde(deserialize_with = "or_default")]
     pub viewer_can_update: bool,
+    #[serde(deserialize_with = "or_default")]
     pub url: String,
+    #[serde(deserialize_with = "or_default")]
     pub updated_at: String,
     #[serde(deserialize_with = "deserialize_fields")]
     pub fields: Vec<Field>,
@@ -127,9 +145,12 @@ pub struct Project {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Choice {
+    #[serde(deserialize_with = "or_default")]
     pub id: String,
+    #[serde(deserialize_with = "or_default")]
     pub name: String,
     /// `GRAY`, `BLUE`, `GREEN`, `YELLOW`, `ORANGE`, `RED`, `PINK` or `PURPLE`.
+    #[serde(deserialize_with = "or_default")]
     pub color: String,
     pub description: Option<String>,
 }
@@ -137,11 +158,15 @@ pub struct Choice {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Iteration {
+    #[serde(deserialize_with = "or_default")]
     pub id: String,
+    #[serde(deserialize_with = "or_default")]
     pub title: String,
     /// `YYYY-MM-DD`.
+    #[serde(deserialize_with = "or_default")]
     pub start_date: String,
     /// Length in days.
+    #[serde(deserialize_with = "or_default")]
     pub duration: u32,
 }
 
@@ -172,18 +197,26 @@ impl Field {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawIterationConfig {
+    #[serde(deserialize_with = "or_default")]
     iterations: Vec<Iteration>,
+    #[serde(deserialize_with = "or_default")]
     completed_iterations: Vec<Iteration>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawField {
+    #[serde(deserialize_with = "or_default")]
     id: String,
+    #[serde(deserialize_with = "or_default")]
     name: String,
+    #[serde(deserialize_with = "or_default")]
     data_type: String,
+    #[serde(deserialize_with = "or_default")]
     is_issue_field: bool,
+    #[serde(deserialize_with = "or_default")]
     options: Vec<Choice>,
+    #[serde(deserialize_with = "or_default")]
     multi_select_options: Vec<Choice>,
     configuration: Option<RawIterationConfig>,
 }
@@ -236,12 +269,14 @@ pub struct View {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct FieldId {
+    #[serde(deserialize_with = "or_default")]
     id: String,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawSortBy {
+    #[serde(deserialize_with = "or_default")]
     direction: String,
     field: Option<FieldId>,
 }
@@ -249,9 +284,13 @@ struct RawSortBy {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawView {
+    #[serde(deserialize_with = "or_default")]
     id: String,
+    #[serde(deserialize_with = "or_default")]
     number: u64,
+    #[serde(deserialize_with = "or_default")]
     name: String,
+    #[serde(deserialize_with = "or_default")]
     layout: String,
     filter: Option<String>,
     #[serde(deserialize_with = "or_default")]
@@ -332,8 +371,11 @@ pub struct ProjectItemsNode {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ItemsPage {
+    #[serde(deserialize_with = "or_default")]
     pub total_count: u64,
+    #[serde(deserialize_with = "or_default")]
     pub page_info: PageInfo,
+    #[serde(deserialize_with = "or_default")]
     pub nodes: Vec<Option<Item>>,
 }
 
@@ -341,11 +383,14 @@ pub struct ItemsPage {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Item {
+    #[serde(deserialize_with = "or_default")]
     pub id: String,
     /// `ISSUE`, `PULL_REQUEST`, `DRAFT_ISSUE` or `REDACTED`.
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "or_default")]
     pub kind: String,
+    #[serde(deserialize_with = "or_default")]
     pub is_archived: bool,
+    #[serde(deserialize_with = "or_default")]
     pub updated_at: String,
     pub content: Option<Content>,
     #[serde(deserialize_with = "or_default")]
@@ -397,8 +442,10 @@ pub struct ThreadProjects {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct InProject {
+    #[serde(deserialize_with = "or_default")]
     pub id: String,
     /// Oxel's own mark: it is on its way out of the project.
+    #[serde(deserialize_with = "or_default")]
     pub removed: bool,
     #[serde(deserialize_with = "or_default")]
     pub project: ProjectName,
@@ -427,11 +474,17 @@ impl InProject {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProjectName {
+    #[serde(deserialize_with = "or_default")]
     pub id: String,
+    #[serde(deserialize_with = "or_default")]
     pub number: u64,
+    #[serde(deserialize_with = "or_default")]
     pub title: String,
+    #[serde(deserialize_with = "or_default")]
     pub url: String,
+    #[serde(deserialize_with = "or_default")]
     pub closed: bool,
+    #[serde(deserialize_with = "or_default")]
     pub viewer_can_update: bool,
     #[serde(deserialize_with = "or_default")]
     pub owner: ProjectOwner,
@@ -442,17 +495,22 @@ pub struct ProjectName {
 #[serde(default, rename_all = "camelCase")]
 pub struct Content {
     /// `Issue`, `PullRequest` or `DraftIssue`.
-    #[serde(rename = "__typename")]
+    #[serde(rename = "__typename", deserialize_with = "or_default")]
     pub kind: String,
+    #[serde(deserialize_with = "or_default")]
     pub id: String,
     pub number: Option<u64>,
+    #[serde(deserialize_with = "or_default")]
     pub title: String,
     pub url: Option<String>,
     /// `OPEN`, `CLOSED` or `MERGED`.
     pub state: Option<String>,
     pub state_reason: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub is_draft: bool,
+    #[serde(deserialize_with = "or_default")]
     pub created_at: String,
+    #[serde(deserialize_with = "or_default")]
     pub updated_at: String,
     pub closed_at: Option<String>,
     #[serde(alias = "creator")]
@@ -506,14 +564,18 @@ impl Content {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub struct ProjectLabel {
+    #[serde(deserialize_with = "or_default")]
     pub name: String,
+    #[serde(deserialize_with = "or_default")]
     pub color: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProjectMilestone {
+    #[serde(deserialize_with = "or_default")]
     pub title: String,
+    #[serde(deserialize_with = "or_default")]
     pub number: u64,
     pub due_on: Option<String>,
 }
@@ -521,6 +583,7 @@ pub struct ProjectMilestone {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub struct IssueType {
+    #[serde(deserialize_with = "or_default")]
     pub name: String,
     pub color: Option<String>,
 }
@@ -528,25 +591,35 @@ pub struct IssueType {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct ParentIssue {
+    #[serde(deserialize_with = "or_default")]
     pub number: u64,
+    #[serde(deserialize_with = "or_default")]
     pub title: String,
+    #[serde(deserialize_with = "or_default")]
     pub repository: RepoName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SubIssuesSummary {
+    #[serde(deserialize_with = "or_default")]
     pub total: u64,
+    #[serde(deserialize_with = "or_default")]
     pub completed: u64,
+    #[serde(deserialize_with = "or_default")]
     pub percent_completed: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LinkedPr {
+    #[serde(deserialize_with = "or_default")]
     pub number: u64,
+    #[serde(deserialize_with = "or_default")]
     pub state: String,
+    #[serde(deserialize_with = "or_default")]
     pub is_draft: bool,
+    #[serde(deserialize_with = "or_default")]
     pub repository: RepoName,
 }
 
@@ -561,6 +634,7 @@ pub struct ReviewRequest {
 pub struct RequestedReviewer {
     pub login: Option<String>,
     pub name: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub avatar_url: String,
 }
 
@@ -591,15 +665,17 @@ pub enum Value {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FieldRef {
+    #[serde(deserialize_with = "or_default")]
     pub id: String,
     /// Only asked for beside a thread.
+    #[serde(deserialize_with = "or_default")]
     pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FieldValue {
-    #[serde(rename = "__typename")]
+    #[serde(rename = "__typename", deserialize_with = "or_default")]
     pub kind: String,
     pub field: Option<FieldRef>,
     pub text: Option<String>,
@@ -619,7 +695,7 @@ pub struct FieldValue {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct IssueFieldValue {
-    #[serde(rename = "__typename")]
+    #[serde(rename = "__typename", deserialize_with = "or_default")]
     pub kind: String,
     pub text_value: Option<String>,
     pub number_value: Option<f64>,
@@ -846,5 +922,20 @@ mod tests {
         assert_eq!(reviewers[0].name, "ada");
         assert!(reviewers[1].is_team && reviewers[1].name == "Flight ops");
         assert_eq!(reviewers[2].name, "priya-ops");
+    }
+
+    #[test]
+    fn nulls_default_in_projects() {
+        let list: ProjectsAnswer = serde_json::from_str(
+            r#"{"repository":{"openProjects":{"totalCount":null},"projectsV2":{"totalCount":null,"nodes":[{"id":null,"number":null,"closed":null}]}}}"#,
+        )
+        .unwrap();
+        assert!(list.owner.is_some());
+
+        let proj: ProjectAnswer = serde_json::from_str(
+            r#"{"repositoryOwner":{"projectV2":{"id":null,"closed":null,"fields":{"nodes":null},"views":{"nodes":null}}}}"#,
+        )
+        .unwrap();
+        assert!(proj.project().is_some());
     }
 }

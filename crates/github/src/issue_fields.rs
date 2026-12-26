@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 use crate::{
     graph::Nodes,
+    models::null_default,
     projects::{Choice, Field, FieldRef, FieldValue, InProject},
 };
 
@@ -27,24 +28,31 @@ pub struct FieldsRepo {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 struct Definition {
-    #[serde(rename = "__typename")]
+    #[serde(rename = "__typename", deserialize_with = "null_default")]
     kind: String,
+    #[serde(deserialize_with = "null_default")]
     id: String,
+    #[serde(deserialize_with = "null_default")]
     name: String,
+    #[serde(deserialize_with = "null_default")]
     options: Vec<Choice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 struct Status {
+    #[serde(deserialize_with = "null_default")]
     id: String,
+    #[serde(deserialize_with = "null_default")]
     name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct OfIssue {
+    #[serde(deserialize_with = "null_default")]
     viewer_can_set_fields: bool,
+    #[serde(deserialize_with = "null_default")]
     viewer_can_set_status: bool,
     status: Option<Status>,
     issue_field_values: Option<Nodes<FieldValue>>,
@@ -149,5 +157,16 @@ mod tests {
     fn a_repository_without_any_has_none() {
         let answer = json!({ "repository": { "issueFields": null, "planningStatuses": null, "issue": {} } });
         assert_eq!(serde_json::from_value::<IssueFieldsAnswer>(answer).unwrap().read("issue"), None);
+    }
+
+    #[test]
+    fn nulls_default_in_issue_fields() {
+        let answer = json!({ "repository": {
+            "planningStatuses": { "nodes": [{ "id": null, "name": null }] },
+            "issueFields": { "nodes": [{ "__typename": null, "id": null, "name": null, "options": null }] },
+            "issue": { "viewerCanSetFields": null, "viewerCanSetStatus": null, "issueFieldValues": { "nodes": null } }
+        } });
+        let parsed: IssueFieldsAnswer = serde_json::from_value(answer).unwrap();
+        assert!(parsed.read("issue").is_some());
     }
 }

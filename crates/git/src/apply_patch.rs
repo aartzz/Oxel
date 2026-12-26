@@ -3,6 +3,7 @@
 //! A patch is a stranger's. Git itself refuses paths outside the clone, into `.git` and through links. On top of that,
 //! no hook runs, and attributes that the patch brings along don't count until it is applied to its end.
 
+use crate::check_out::whatever_the_hook_says;
 use crate::{GitError, Operation, Repo, Result};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -414,7 +415,7 @@ impl Repo {
         let mut args = SAFELY.to_vec();
         args.extend(["--literal-pathspecs", "restore", &source, "--staged", "--worktree", "--"]);
         args.extend(paths.filter(|p| there.contains(*p)));
-        self.git_write_env(args, &env, None).map(|_| ())
+        whatever_the_hook_says(|first| self.git_write_env([first, &args].concat(), &env, None).map(drop))
     }
 
     /// What has to be so before git touches anything.

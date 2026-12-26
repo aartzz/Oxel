@@ -177,7 +177,7 @@ impl Repo {
         let file = format!(":(top,literal){path}");
         self.take_snapshot("before forgetting a solution")?;
         self.git_write(["rerere", "forget", "--", &file])?;
-        self.git_write(["checkout", "--conflict=merge", "--", &file])?;
+        self.write_files(&["checkout", "--conflict=merge", "--", &file])?;
         Ok(())
     }
 

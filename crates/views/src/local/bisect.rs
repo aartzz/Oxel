@@ -227,11 +227,15 @@ impl LocalPage {
 
     fn confirm_bisect_give_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
+        let what = match self.bisect.now.as_ref().is_some_and(|now| now.elsewhere) {
+            true => "The answers are lost. Your files stay as they are.",
+            false => "Your answers are lost. The branch comes back as it was before, with your changes.",
+        };
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
             dialog
                 .title("Give up the bisect?")
-                .description("Your answers are lost. The branch comes back as it was before, with your changes.")
+                .description(what)
                 .show_cancel(true)
                 .ok_text("Give up")
                 .ok_variant(ButtonVariant::Danger)
@@ -509,6 +513,33 @@ impl LocalPage {
                             )
                         }),
                 )
+        } else if now.elsewhere {
+            banner
+                .child(
+                    hstack(8.)
+                        .flex_wrap()
+                        .child(octicon(Octicon::Alert, p.fg_attention))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(200.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("A bisect that goes on in the terminal"),
+                        )
+                        .child(
+                            Button::new("bisect-give-up")
+                                .small()
+                                .danger()
+                                .label("Abort…")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| this.confirm_bisect_give_up(window, cx))),
+                        ),
+                )
+                .child(div().pl(px(24.)).text_size(px(12.)).text_color(color(p.fg_muted)).child(format!(
+                    "It was started without checking anything out, so the files here aren't those of {}. {}.",
+                    short_oid(&now.at.0),
+                    left_text(now.left).trim_end_matches('.')
+                )))
         } else {
             let seen_good = now.at.0.clone();
             let seen_bad = now.at.0.clone();

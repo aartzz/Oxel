@@ -2,10 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::models::null_default;
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Nodes<T> {
-    #[serde(bound(deserialize = "T: Deserialize<'de>"))]
+    #[serde(deserialize_with = "null_default", bound(deserialize = "T: Deserialize<'de>"))]
     pub nodes: Vec<Option<T>>,
 }
 
@@ -27,9 +29,13 @@ pub struct PullExtraAnswer {
 pub struct PullExtraRepo {
     /// `READ`, `TRIAGE`, `WRITE`, `MAINTAIN` or `ADMIN`.
     pub viewer_permission: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub merge_commit_allowed: bool,
+    #[serde(deserialize_with = "null_default")]
     pub squash_merge_allowed: bool,
+    #[serde(deserialize_with = "null_default")]
     pub rebase_merge_allowed: bool,
+    #[serde(deserialize_with = "null_default")]
     pub auto_merge_allowed: bool,
     /// `MERGE`, `SQUASH` or `REBASE`.
     pub viewer_default_merge_method: Option<String>,
@@ -45,37 +51,58 @@ impl PullExtraRepo {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PullExtra {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_default")]
     pub head_ref_oid: String,
     /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN` while GitHub works it out.
+    #[serde(deserialize_with = "null_default")]
     pub mergeable: String,
     /// `BEHIND`, `BLOCKED`, `CLEAN`, `DIRTY`, `DRAFT`, `HAS_HOOKS`, `UNKNOWN` or `UNSTABLE`.
+    #[serde(deserialize_with = "null_default")]
     pub merge_state_status: String,
     /// `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`. `None` if no review is required.
     pub review_decision: Option<String>,
     /// The base branch only takes changes through a merge queue.
+    #[serde(deserialize_with = "null_default")]
     pub is_merge_queue_enabled: bool,
+    #[serde(deserialize_with = "null_default")]
     pub is_in_merge_queue: bool,
     pub merge_queue_entry: Option<MergeQueueEntry>,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_update: bool,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_apply_suggestion: bool,
     /// Without waiting for reviews and checks.
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_merge_as_admin: bool,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_did_author: bool,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_enable_auto_merge: bool,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_disable_auto_merge: bool,
     pub viewer_subscription: Option<String>,
     pub auto_merge_request: Option<AutoMergeRequest>,
+    #[serde(deserialize_with = "null_default")]
     pub latest_reviews: Nodes<LatestReview>,
+    #[serde(deserialize_with = "null_default")]
     pub latest_opinionated_reviews: Nodes<LatestReview>,
+    #[serde(deserialize_with = "null_default")]
     pub review_requests: Nodes<ReviewRequest>,
     /// Plain list rather than a connection; GitHub may include null entries.
+    #[serde(deserialize_with = "null_default")]
     pub suggested_reviewers: Vec<Option<SuggestedReviewer>>,
+    #[serde(deserialize_with = "null_default")]
     pub review_threads: Nodes<ReviewThread>,
     /// The user's own review that isn't submitted yet.
+    #[serde(deserialize_with = "null_default")]
     pub pending: Nodes<PendingReview>,
+    #[serde(deserialize_with = "null_default")]
     pub files: Nodes<ViewedFile>,
+    #[serde(deserialize_with = "null_default")]
     pub closing_issues_references: Nodes<ClosingIssue>,
+    #[serde(deserialize_with = "null_default")]
     pub commits: Nodes<PullCommit>,
 }
 
@@ -83,12 +110,14 @@ pub struct PullExtra {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct PullCommit {
+    #[serde(deserialize_with = "null_default")]
     pub commit: CommitExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommitExtra {
+    #[serde(deserialize_with = "null_default")]
     pub oid: String,
     pub status_check_rollup: Option<Rollup>,
     pub author: Option<CommitAuthor>,
@@ -98,6 +127,7 @@ pub struct CommitExtra {
 #[serde(default)]
 pub struct Rollup {
     /// `SUCCESS`, `FAILURE`, `ERROR`, `PENDING` or `EXPECTED`.
+    #[serde(deserialize_with = "null_default")]
     pub state: String,
 }
 
@@ -111,7 +141,9 @@ pub struct CommitAuthor {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommitUser {
+    #[serde(deserialize_with = "null_default")]
     pub login: String,
+    #[serde(deserialize_with = "null_default")]
     pub avatar_url: String,
     pub database_id: Option<u64>,
 }
@@ -119,6 +151,7 @@ pub struct CommitUser {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AutoMergeRequest {
+    #[serde(deserialize_with = "null_default")]
     pub merge_method: String,
 }
 
@@ -134,7 +167,9 @@ pub struct MergeQueueEntry {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Actor {
+    #[serde(deserialize_with = "null_default")]
     pub login: String,
+    #[serde(deserialize_with = "null_default")]
     pub avatar_url: String,
 }
 
@@ -142,6 +177,7 @@ pub struct Actor {
 #[serde(default, rename_all = "camelCase")]
 pub struct LatestReview {
     pub database_id: Option<u64>,
+    #[serde(deserialize_with = "null_default")]
     pub state: String,
     pub author: Option<Actor>,
 }
@@ -149,6 +185,7 @@ pub struct LatestReview {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReviewRequest {
+    #[serde(deserialize_with = "null_default")]
     pub as_code_owner: bool,
     pub requested_reviewer: Option<RequestedReviewer>,
 }
@@ -163,29 +200,40 @@ pub struct RequestedReviewer {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SuggestedReviewer {
+    #[serde(deserialize_with = "null_default")]
     pub is_author: bool,
+    #[serde(deserialize_with = "null_default")]
     pub is_commenter: bool,
+    #[serde(deserialize_with = "null_default")]
     pub reviewer: Actor,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReviewThread {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_default")]
     pub is_resolved: bool,
+    #[serde(deserialize_with = "null_default")]
     pub is_outdated: bool,
     /// `LEFT` or `RIGHT`.
     pub diff_side: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_resolve: bool,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_unresolve: bool,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_reply: bool,
     /// Only the first, to match the thread with REST's comments.
+    #[serde(deserialize_with = "null_default")]
     pub comments: Nodes<CommentId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommentId {
+    #[serde(deserialize_with = "null_default")]
     pub database_id: u64,
 }
 
@@ -193,25 +241,32 @@ pub struct CommentId {
 #[serde(default)]
 pub struct PendingReview {
     /// Empty until GitHub has it.
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_default")]
     pub comments: PendingComments,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PendingComments {
+    #[serde(deserialize_with = "null_default")]
     pub total_count: u64,
+    #[serde(deserialize_with = "null_default")]
     pub nodes: Vec<PendingComment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PendingComment {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
     pub database_id: Option<u64>,
+    #[serde(deserialize_with = "null_default")]
     pub body: String,
     #[serde(rename = "bodyHTML")]
     pub body_html: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub path: String,
     /// `None` once the line is gone.
     pub line: Option<u32>,
@@ -228,6 +283,7 @@ pub struct PendingComment {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Oid {
+    #[serde(deserialize_with = "null_default")]
     pub oid: String,
 }
 
@@ -235,7 +291,9 @@ pub struct Oid {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Reacted {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_default")]
     pub reaction_groups: Vec<ReactionGroup>,
 }
 
@@ -243,32 +301,42 @@ pub struct Reacted {
 #[serde(default, rename_all = "camelCase")]
 pub struct ReactionGroup {
     /// Such as `THUMBS_UP`.
+    #[serde(deserialize_with = "null_default")]
     pub content: String,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_has_reacted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ViewedFile {
+    #[serde(deserialize_with = "null_default")]
     pub path: String,
     /// `VIEWED`, `UNVIEWED`, or `DISMISSED` if it changed since.
+    #[serde(deserialize_with = "null_default")]
     pub viewer_viewed_state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ClosingIssue {
+    #[serde(deserialize_with = "null_default")]
     pub number: u64,
+    #[serde(deserialize_with = "null_default")]
     pub title: String,
+    #[serde(deserialize_with = "null_default")]
     pub state: String,
+    #[serde(deserialize_with = "null_default")]
     pub repository: RepoName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RepoName {
+    #[serde(deserialize_with = "null_default")]
     pub name_with_owner: String,
     /// Only where the query asks for it.
+    #[serde(deserialize_with = "null_default")]
     pub is_private: bool,
 }
 
@@ -281,6 +349,7 @@ pub struct IssueExtraAnswer {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct IssueExtraRepo {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
     /// `READ`, `TRIAGE`, `WRITE`, `MAINTAIN` or `ADMIN`.
     pub viewer_permission: Option<String>,
@@ -291,6 +360,7 @@ pub struct IssueExtraRepo {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DefaultBranch {
+    #[serde(deserialize_with = "null_default")]
     pub name: String,
     pub target: Option<Oid>,
 }
@@ -298,19 +368,27 @@ pub struct DefaultBranch {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct IssueExtra {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
     /// `SUBSCRIBED`, `UNSUBSCRIBED` or `IGNORED`.
     pub viewer_subscription: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_delete: bool,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_update: bool,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_can_close: bool,
     /// `COMPLETED`, `NOT_PLANNED`, `REOPENED` or `DUPLICATE`.
     pub state_reason: Option<String>,
     pub parent: Option<LinkedIssue>,
     pub duplicate_of: Option<LinkedIssue>,
+    #[serde(deserialize_with = "null_default")]
     pub blocked_by: LinkedIssues,
+    #[serde(deserialize_with = "null_default")]
     pub blocking: LinkedIssues,
+    #[serde(deserialize_with = "null_default")]
     pub relates_to: LinkedIssues,
+    #[serde(deserialize_with = "null_default")]
     pub linked_branches: Nodes<LinkedBranch>,
     pub closed_by_pull_requests_references: Option<Nodes<LinkedPull>>,
 }
@@ -318,7 +396,9 @@ pub struct IssueExtra {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LinkedIssues {
+    #[serde(deserialize_with = "null_default")]
     pub total_count: u64,
+    #[serde(deserialize_with = "null_default")]
     pub nodes: Vec<Option<LinkedIssue>>,
 }
 
@@ -340,19 +420,25 @@ impl LinkedIssues {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LinkedIssue {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_default")]
     pub number: u64,
+    #[serde(deserialize_with = "null_default")]
     pub title: String,
     /// `OPEN` or `CLOSED`.
+    #[serde(deserialize_with = "null_default")]
     pub state: String,
     /// `COMPLETED`, `NOT_PLANNED`, `REOPENED` or `DUPLICATE`.
     pub state_reason: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub repository: RepoName,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LinkedBranch {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
     pub r#ref: Option<BranchRef>,
 }
@@ -360,19 +446,27 @@ pub struct LinkedBranch {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BranchRef {
+    #[serde(deserialize_with = "null_default")]
     pub name: String,
+    #[serde(deserialize_with = "null_default")]
     pub repository: RepoName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LinkedPull {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_default")]
     pub number: u64,
+    #[serde(deserialize_with = "null_default")]
     pub title: String,
     /// `OPEN`, `CLOSED` or `MERGED`.
+    #[serde(deserialize_with = "null_default")]
     pub state: String,
+    #[serde(deserialize_with = "null_default")]
     pub is_draft: bool,
+    #[serde(deserialize_with = "null_default")]
     pub repository: RepoName,
 }
 
@@ -512,5 +606,22 @@ mod tests {
         let pulls: Vec<_> = issue.closed_by_pull_requests_references.as_ref().unwrap().iter().collect();
         assert_eq!(pulls.len(), 1);
         assert_eq!(pulls[0].number, 42);
+    }
+
+    #[test]
+    fn nulls_default_in_graph_answers() {
+        let pr: PullExtraAnswer = serde_json::from_str(
+            r#"{"repository":{"mergeCommitAllowed":null,"pullRequest":{"id":null,"mergeable":null,"latestReviews":{"nodes":null},"suggestedReviewers":null}}}"#,
+        )
+        .unwrap();
+        let pr = pr.repository.unwrap().pull_request.unwrap();
+        assert!(pr.id.is_empty() && pr.latest_reviews.nodes.is_empty() && pr.suggested_reviewers.is_empty());
+
+        let issue: IssueExtraAnswer = serde_json::from_str(
+            r#"{"repository":{"id":null,"issue":{"id":null,"viewerCanClose":null,"blockedBy":null}}}"#,
+        )
+        .unwrap();
+        let issue = issue.repository.unwrap().issue.unwrap();
+        assert!(issue.id.is_empty() && !issue.viewer_can_close && issue.blocked_by.nodes.is_empty());
     }
 }

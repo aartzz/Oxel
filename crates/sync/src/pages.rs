@@ -279,6 +279,15 @@ impl Inner {
             }
             Want::Graph { query, variables, .. } => {
                 let data: serde_json::Value = client.graphql(query, serde_json::from_str(variables)?)?;
+                if self
+                    .store
+                    .page(job.account, &key)
+                    .map_err(local)?
+                    .and_then(|p| serde_json::from_str::<serde_json::Value>(&p.body).ok())
+                    .is_some_and(|old| lost_cached_graph(&old, &data))
+                {
+                    return Err(ApiError::Status { status: 0, message: "GitHub returned an empty answer".into() });
+                }
                 self.keep(job, &key, &data.to_string(), (None, None))
             }
             Want::Markdown { repo, text } => {
@@ -359,6 +368,45 @@ impl Inner {
     }
 }
 
+/// True when a new GraphQL answer lost the root or main entity that a cached answer had.
+fn lost_cached_graph(old: &serde_json::Value, new: &serde_json::Value) -> bool {
+    let (Some(old_map), Some(new_map)) = (old.as_object(), new.as_object()) else {
+        return old.is_object();
+    };
+    if new_map.is_empty() || new_map.values().all(serde_json::Value::is_null) {
+        return !old_map.is_empty() && !old_map.values().all(serde_json::Value::is_null);
+    }
+    // The rows of a list. Without them it would look as if there were none.
+    let lost_rows = |old: &serde_json::Value, new: &serde_json::Value| {
+        old.get("nodes").is_some_and(serde_json::Value::is_array)
+            && !new.get("nodes").is_some_and(serde_json::Value::is_array)
+    };
+    if let (Some(old), Some(new)) = (old_map.get("search"), new_map.get("search"))
+        && lost_rows(old, new)
+    {
+        return true;
+    }
+    for key in ["repository", "repositoryOwner", "user"] {
+        if let Some(old_inner) = old_map.get(key).and_then(serde_json::Value::as_object) {
+            let Some(new_inner) = new_map.get(key).and_then(serde_json::Value::as_object) else {
+                return true;
+            };
+            if new_inner.is_empty() || new_inner.values().all(serde_json::Value::is_null) {
+                return true;
+            }
+            for entity in ["discussion", "discussions", "pullRequest", "issue", "projectV2", "contributionsCollection"]
+            {
+                let Some(old) = old_inner.get(entity).filter(|old| old.is_object()) else { continue };
+                match new_inner.get(entity).filter(|new| new.is_object()) {
+                    Some(new) if !lost_rows(old, new) => {}
+                    _ => return true,
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Endpoints where 404 means "none configured" rather than an error.
 fn empty_on_404(path: &str) -> Option<&'static str> {
     let base = path.split('?').next().unwrap_or(path);
@@ -388,5 +436,20 @@ mod tests {
         assert!(refused(200, "Semantic search is not available"));
         assert!(!refused(200, "Something went wrong while executing your query. Please include `A1` when reporting."));
         assert!(!refused(502, "Bad gateway"));
+    }
+
+    #[test]
+    fn empty_graph_answer_is_detected_against_cached_page() {
+        let old = serde_json::json!({ "repository": { "viewerPermission": "WRITE", "discussion": { "number": 1 } } });
+        assert!(lost_cached_graph(&old, &serde_json::json!({})));
+        assert!(lost_cached_graph(&old, &serde_json::json!({ "repository": null })));
+        assert!(lost_cached_graph(
+            &old,
+            &serde_json::json!({ "repository": { "viewerPermission": "WRITE", "discussion": null } })
+        ));
+        assert!(!lost_cached_graph(&old, &old));
+        let list = |nodes| serde_json::json!({ "repository": { "discussions": { "totalCount": 1, "nodes": nodes } } });
+        assert!(lost_cached_graph(&list(serde_json::json!([1])), &list(serde_json::Value::Null)));
+        assert!(!lost_cached_graph(&list(serde_json::json!([1])), &list(serde_json::json!([]))));
     }
 }

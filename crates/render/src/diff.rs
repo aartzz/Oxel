@@ -1447,4 +1447,83 @@ diff --git a/c.txt b/c.txt
         eprintln!("Parsed {} rows in {:?}", diff.rows.len(), elapsed);
         assert!(elapsed.as_secs_f64() < 1.0, "took too long: {elapsed:?}");
     }
+
+    #[test]
+    fn random_diffs_never_panic_or_hang() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let pieces = [
+                "diff --git a/x b/y\n",
+                "diff --git \"a/\\303\\251\" \"b/x\"\n",
+                "diff --git a/é b/🚀\n",
+                "diff --cc f\n",
+                "--- a/x\n",
+                "+++ b/y\n",
+                "--- /dev/null\n",
+                "+++ /dev/null\n",
+                "rename from a/é\n",
+                "rename to b/🚀\n",
+                "similarity index 999%\n",
+                "Binary files a and b differ\n",
+                "GIT binary patch\n",
+                "@@ -1,3 +1,4 @@\n",
+                "@@ -0,0 +4294967295,4294967295 @@ fn\n",
+                "@@ -99999999999999999999,1 +1,0 @@\n",
+                "@@@ -1,2 -1,2 +1,3 @@@\n",
+                "@@@@ -1 +1 @@@@\n",
+                "@@ - + @@\n",
+                "@@ -1,2 +1,2",
+                "+",
+                "-",
+                " ",
+                "++",
+                "--",
+                "+-",
+                "\\ No newline at end of file\n",
+                "é",
+                "🚀",
+                "日本語",
+                "\"\\777",
+                "\r\n",
+                "\n",
+            ];
+            let mut buf = String::new();
+            let mut prev = String::new();
+            for i in 0..300 {
+                buf.clear();
+                let count = (next() % 50) as usize + 1;
+                for _ in 0..count {
+                    buf.push_str(pieces[(next() as usize) % pieces.len()]);
+                }
+                if i % 60 == 0 {
+                    buf.push('+');
+                    buf.push_str(&"é🚀x ".repeat(1_000));
+                    buf.push('\n');
+                }
+                let parsed = FileDiff::parse(Arc::from(buf.as_str()));
+                for row in 0..parsed.rows.len() {
+                    let _ = parsed.line(row);
+                }
+                let _ = parsed.split();
+                let _ = parse_git(&buf);
+                let (a, b) = changed_words(&prev, &buf);
+                for r in a {
+                    let _ = &prev[r];
+                }
+                for r in b {
+                    let _ = &buf[r];
+                }
+                std::mem::swap(&mut prev, &mut buf);
+            }
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(4)).expect("diff random run timed out or panicked");
+    }
 }

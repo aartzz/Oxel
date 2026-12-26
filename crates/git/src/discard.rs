@@ -132,7 +132,7 @@ impl Repo {
         let is_in = |list: &[String], path: &str| list.iter().any(|p| p == path);
         let (old, new): (Vec<&str>, Vec<&str>) = paths.iter().partition(|p| is_in(&tracked, p) && !is_in(&intended, p));
         if !old.is_empty() {
-            self.git_write([&["--literal-pathspecs", "checkout", "--"], &old[..]].concat())?;
+            self.write_files(&[&["--literal-pathspecs", "checkout", "--"], &old[..]].concat())?;
         }
         let marked: Vec<&str> = new.iter().copied().filter(|p| is_in(&intended, p)).collect();
         if !marked.is_empty() {

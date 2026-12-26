@@ -564,7 +564,8 @@ fn hooks_commit_msg_and_pre_commit() {
     write_hook(dir, "commit-msg", "#!/bin/sh\necho 'missing ticket number' >&2\nexit 1\n");
     let seen = look(&repo, &["HEAD~2"]);
     let err = repo.rewrite(&seen, &Change::Message("New msg".into())).expect_err("hook failed");
-    assert!(err.to_string().contains("missing ticket number"), "{err}");
+    let git::GitError::Program { what, said } = &err else { panic!("{err:?}") };
+    assert_eq!((&what[..], &said[..]), ("Making the new commit", "missing ticket number\n\nNothing was changed."));
     assert_eq!(repo.operation().expect("op"), None);
     assert_eq!(git(dir, &["rev-parse", "HEAD"]), before_head);
     assert_eq!(git(dir, &["rev-parse", "at-second"]), before_branch);

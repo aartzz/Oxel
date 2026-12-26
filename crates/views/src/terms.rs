@@ -214,13 +214,33 @@ fn words(text: &str) -> Vec<Range<usize>> {
 
 /// Whether the text has words to look for, besides filters and what is left out.
 pub fn has_words(text: &str) -> bool {
-    terms(text).any(|term| {
-        if let Some(inside) = term.strip_prefix('(').and_then(|term| term.strip_suffix(')')) {
-            return has_words(inside);
+    let mut stack = vec![text];
+    while let Some(part) = stack.pop() {
+        for term in terms(part) {
+            if term.starts_with('(') && term.ends_with(')') {
+                let pairs = brackets(term);
+                let (mut start, mut end) = (0, term.len());
+                while pairs.get(&start) == Some(&end) {
+                    start += 1;
+                    end -= 1;
+                }
+                if start > 0 {
+                    stack.push(&term[start..end]);
+                    continue;
+                }
+            }
+            let filter = pair(term).is_some_and(|(_, value)| !value.is_empty());
+            if term.contains(char::is_alphanumeric)
+                && !term.starts_with('-')
+                && !filter
+                && !joins(term)
+                && term != "NOT"
+            {
+                return true;
+            }
         }
-        let filter = pair(term).is_some_and(|(_, value)| !value.is_empty());
-        term.contains(char::is_alphanumeric) && !term.starts_with('-') && !filter && !joins(term) && term != "NOT"
-    })
+    }
+    false
 }
 
 /// The values in the text, which github.com draws in blue.
@@ -357,5 +377,84 @@ mod tests {
         assert_eq!(with_state(&text, "closed"), "state:closed a");
         assert_eq!(state("( category:started  OR category:planned )"), Some("active"));
         assert_eq!(state("(category:planned OR label:x)"), None);
+    }
+
+    #[test]
+    fn deeply_nested_brackets_in_has_words_do_not_overflow() {
+        let deep = format!("{}crash{}", "(".repeat(20_000), ")".repeat(20_000));
+        assert!(has_words(&deep));
+        let empty = format!("{}{}", "(".repeat(20_000), ")".repeat(20_000));
+        assert!(!has_words(&empty));
+    }
+
+    #[test]
+    fn random_terms_never_panic_or_hang() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut state_rng = 0x2545_f491_4f6c_dd1d_u64;
+            let mut next = || {
+                state_rng ^= state_rng << 13;
+                state_rng ^= state_rng >> 7;
+                state_rng ^= state_rng << 17;
+                state_rng
+            };
+            let pieces = [
+                "is:open",
+                "is:pr",
+                "state:closed",
+                "label:\"good first issue\"",
+                "-label:x",
+                "no:milestone",
+                "sort:updated-desc",
+                "repo:a/b",
+                "AND",
+                "OR",
+                "NOT",
+                "(",
+                ")",
+                "\"",
+                "-",
+                ":",
+                " ",
+                "\t",
+                "\n",
+                "category:planned",
+                "category:started",
+                "é",
+                "ß",
+                "🚀",
+                "日本語",
+                "\u{00a0}",
+            ];
+            let mut buf = String::new();
+            for i in 0..300 {
+                buf.clear();
+                let count = (next() % 50) as usize + 1;
+                for _ in 0..count {
+                    buf.push_str(pieces[(next() as usize) % pieces.len()]);
+                }
+                if i % 60 == 0 {
+                    buf.push_str(&"(".repeat(2_000));
+                    buf.push('é');
+                    buf.push_str(&")".repeat(2_000));
+                }
+                if i % 80 == 1 {
+                    buf.push_str(&"label:é🚀 ".repeat(1_000));
+                }
+                let _: Vec<_> = terms(&buf).collect();
+                let _ = values(&buf, "label");
+                let _ = guarded(&buf);
+                let _ = set(&buf, "label", &["label:x".into()]);
+                let _ = state(&buf);
+                let _ = with_state(&buf, "open");
+                let _ = split_kind(&buf);
+                let _ = has_words(&buf);
+                for r in colored(&buf) {
+                    let _ = &buf[r];
+                }
+            }
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(4)).expect("terms random run timed out or panicked");
     }
 }
