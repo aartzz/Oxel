@@ -57,6 +57,7 @@ pub fn bytes(path: &str) -> Option<&'static [u8]> {
 pub fn add(files: &mut BTreeMap<String, String>) {
     files.insert("samples/burn.ipynb".into(), include_str!("samples/burn.ipynb").into());
     files.insert("samples/checklist.rst".into(), CHECKLIST.into());
+    files.insert("samples/launch.mmd".into(), "flowchart LR\n  A[Fuel] --> B{Fine?}\n  B -->|Yes| C((Launch))".into());
     files.insert("samples/engines.csv".into(), ENGINES.into());
     files.insert("samples/flight.csv".into(), FLIGHT.clone());
     files.insert("samples/patch.svg".into(), PATCH.into());

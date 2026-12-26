@@ -56,6 +56,18 @@ impl Document {
         self.html = html.into();
         self.blocks = render::html::parse_at(html, place.as_ref());
         self.place = place;
+        self.refresh(cx);
+    }
+
+    /// A repository file is source for a single drawing. Never parse its contents as HTML.
+    pub(crate) fn set_drawing(&mut self, kind: &str, source: &str, cx: &mut Context<Self>) {
+        self.html.clear();
+        self.place = None;
+        self.blocks = vec![Block::Embed { kind: kind.into(), source: source.into() }];
+        self.refresh(cx);
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
         // Someone who writes looks at the same place again.
         let top = self.list.logical_scroll_top();
         self.list.reset(self.blocks.len());

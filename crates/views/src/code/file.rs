@@ -56,9 +56,18 @@ fn is_rendered(path: &str) -> bool {
     is_markdown(path) || others.contains(&&*ext)
 }
 
+/// File formats handled by the same local renderers as embedded drawings.
+fn local_drawing(path: &str) -> Option<(&'static str, usize)> {
+    let (_, ext) = path.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "mmd" | "mermaid" => Some(("mermaid", render::mermaid::LONGEST)),
+        _ => None,
+    }
+}
+
 /// Whether a file has another form than its text.
 fn has_preview(path: &str) -> bool {
-    is_rendered(path) || has_kind(path)
+    is_rendered(path) || has_kind(path) || local_drawing(path).is_some()
 }
 
 pub fn is_image(path: &str) -> bool {
@@ -440,6 +449,20 @@ impl FileView {
                         self.sheet.reveal((from - 1).min(self.lines.len().saturating_sub(1)));
                     }
                     let raw = self.raw.clone().unwrap_or_default();
+                    if let Some((kind, limit)) = local_drawing(&self.path) {
+                        self.preview.update(cx, |doc, cx| {
+                            if raw.len() <= limit {
+                                doc.set_drawing(kind, &raw, cx);
+                            } else {
+                                let place = FilePlace::new(&self.repo, &self.rev, &self.path);
+                                doc.set_html(
+                                    "<p>This file is too large to preview. Choose Code to read it.</p>",
+                                    place,
+                                    cx,
+                                );
+                            }
+                        });
+                    }
                     self.kind = KindView::of_text(self.account, &self.repo, &self.path, &raw, cx);
                     self.colors = None;
                     self.highlighting = false;
@@ -1000,6 +1023,43 @@ mod tests {
     use github::code::TreeEntry;
 
     use super::*;
+
+    #[gpui_kit::test]
+    fn cached_diagrams_preview_locally_and_line_links_show_source(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        store.save_account(&github::models::User { id: 1, login: "mona".into(), ..Default::default() }).unwrap();
+        let path = "docs/launch.MMD";
+        let source = "flowchart LR\n  A[Fuel] --> B[Launch]";
+        let key = wants::blob_raw("acme/rocket", "main", path).key();
+        store.save_page(1, &key, source, None, None).unwrap();
+        crate::code::testing::start(store, dir.path(), cx);
+        for lines in [None, Some((1, 1))] {
+            let window = cx.add_window(move |window, cx| {
+                FileView::new(
+                    1,
+                    "acme/rocket".into(),
+                    "main".into(),
+                    path.into(),
+                    lines,
+                    None,
+                    Rc::new(|_, _, _| {}),
+                    window,
+                    cx,
+                )
+            });
+            window
+                .update(cx, |view, _, cx| {
+                    assert_eq!(view.showing_preview(cx), lines.is_none());
+                    assert_eq!(view.raw.as_deref().unwrap(), source);
+                    assert!(!view.keys.contains(&wants::blob_html("acme/rocket", "main", path).key()));
+                    assert!(!view.preview.read(cx).is_empty());
+                })
+                .unwrap();
+        }
+        assert_eq!(local_drawing("flow.mermaid").unwrap().0, "mermaid");
+        assert!(local_drawing("flow.mermaid.txt").is_none());
+    }
 
     #[test]
     fn builds_collapsible_sidebar_tree() {
