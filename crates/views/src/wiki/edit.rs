@@ -754,6 +754,7 @@ impl Render for WikiEditPage {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(self.body.read(cx).scroll())
                 .child(page_column(window).pt(px(24.)).pb(px(64.)).child(inner)),
         )
     }

@@ -1,6 +1,7 @@
 //! One gist: its files with the comments below, its revisions, and its forks.
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
@@ -28,7 +29,7 @@ use crate::{
     Page, Route,
     bits::{counter, face, hstack, icon_button, leads_to, line_counts, login, page_column, page_row, strong, vstack},
     code::state_box,
-    content::{Draw, Fold, OnFold, PART},
+    content::{Draw, Fold, OnFold, OnJump, PART, come_into_view},
     editor::{EditorEvent, MarkdownEditor},
     files::text::change,
     hub,
@@ -94,6 +95,8 @@ pub struct GistPage {
     rows: Vec<Row>,
     list: ListState,
     folds: HashSet<Fold>,
+    /// The block of a comment that a link in it leads to, until it was drawn.
+    jump: Cell<Option<(usize, usize)>>,
     theme: &'static str,
     composer: Entity<MarkdownEditor>,
     save: Option<Task<()>>,
@@ -156,6 +159,7 @@ impl GistPage {
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             folds: HashSet::new(),
+            jump: Cell::new(None),
             theme: cx.palette().id,
             composer,
             save: None,
@@ -575,6 +579,15 @@ impl GistPage {
                 let width = (crate::bits::page_room(window) - 66.).max(200.);
                 let mut draw =
                     Draw::new(self.account, f as u64 + 1, &self.folds, on_fold, width).document().at(b, order);
+                draw = draw.jumps(self.on_jump(
+                    move |this, place| {
+                        let block = render::html::place_of(&this.files[f].blocks, place)?;
+                        let row = this.rows.iter().position(|row| *row == Row::Block(f, block))?;
+                        this.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+                        Some(())
+                    },
+                    cx,
+                ));
                 let block = draw.block(&self.files[f].blocks[b], Some(window), cx);
                 let top = if b == 0 { 24. } else { 0. };
                 side().px(px(32.)).pt(px(top)).pb(px(16.)).child(block).into_any_element()
@@ -613,6 +626,14 @@ impl GistPage {
                 this.list.remeasure();
                 cx.notify();
             });
+        })
+    }
+
+    /// What a link within a text does. `go` knows where its place is.
+    fn on_jump(&self, go: impl Fn(&mut Self, &str) -> Option<()> + 'static, cx: &Context<Self>) -> OnJump {
+        let view = cx.weak_entity();
+        Rc::new(move |place, cx| {
+            let _ = view.update(cx, |this, cx| go(this, place).map(|()| cx.notify()));
         })
     }
 
@@ -729,7 +750,24 @@ impl GistPage {
                 // Behind the files, so that both remember their own folds.
                 let doc = 1_000 + c as u64;
                 let mut draw = Draw::new(self.account, doc, &self.folds, self.on_fold(cx), width).at(0, order);
-                draw.blocks(blocks, false, Some(window), cx)
+                draw = draw.jumps(self.on_jump(
+                    move |this, place| {
+                        let body = this.comments.get(c)?.body.clone().unwrap_or_default();
+                        let blocks = this.drawn.get(&wants::markdown(&body).key())?;
+                        this.jump.set(Some((c, render::html::place_of(blocks, place)?)));
+                        Some(())
+                    },
+                    cx,
+                ));
+                let mut drawn = draw.blocks(blocks, false, Some(window), cx);
+                if let Some((_, block)) = self.jump.get().filter(|(at, _)| *at == c) {
+                    self.jump.take();
+                    if block < drawn.len() {
+                        let target = drawn.remove(block);
+                        drawn.insert(block, come_into_view(target));
+                    }
+                }
+                drawn
             }
             None => body.lines().map(|line| div().child(line.to_string()).into_any_element()).collect(),
         };

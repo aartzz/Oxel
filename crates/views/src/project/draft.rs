@@ -542,6 +542,7 @@ impl Render for DraftPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(self.body_editor.read(cx).scroll())
                     .p(px(16.))
                     .child(if self.can_update {
                         Input::new(&self.title_input).disabled(!can_edit).aria_label("Draft title").into_any_element()

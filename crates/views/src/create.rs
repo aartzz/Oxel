@@ -887,58 +887,67 @@ impl Render for NewIssuePage {
             .bg(color(p.bg_default))
             .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
             .child(
-                div().id("new-issue-scroll").flex_1().min_h_0().overflow_y_scroll().py(px(16.)).child(page_row(
-                    window,
-                    hstack(24.)
-                        .items_start()
-                        .child(
-                            vstack(12.)
-                                .flex_1()
-                                .min_w_0()
-                                .child(hstack(8.).child(heading("Create new issue").flex_1()).when(
-                                    !templates.is_empty(),
-                                    |d| {
-                                        d.child(Button::new("switch-template").ghost().label("Templates").on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.template_chosen = false;
-                                                cx.notify();
-                                            }),
-                                        ))
-                                    },
-                                ))
-                                .children(error_banner)
-                                .children(created_banner)
-                                .child(Input::new(&self.title).aria_label("Issue title"))
-                                .child(self.body.clone())
-                                .child(
-                                    hstack(12.)
-                                        .justify_end()
-                                        .child(
-                                            hstack(6.)
-                                                .child(Switch::new("create-more").checked(self.create_more).on_click(
-                                                    cx.listener(|this, checked: &bool, _, cx| {
-                                                        this.create_more = *checked;
-                                                        cx.notify();
-                                                    }),
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.))
-                                                        .text_color(color(p.fg_muted))
-                                                        .child("Create more"),
-                                                ),
-                                        )
-                                        .child(
-                                            Button::new("create-issue")
-                                                .primary()
-                                                .label(if submitting { "Creating…" } else { "Create issue" })
-                                                .disabled(empty_title || submitting)
-                                                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                                        ),
-                                ),
-                        )
-                        .child(self.sidebar(cx)),
-                )),
+                div()
+                    .id("new-issue-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(self.body.read(cx).scroll())
+                    .py(px(16.))
+                    .child(page_row(
+                        window,
+                        hstack(24.)
+                            .items_start()
+                            .child(
+                                vstack(12.)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(hstack(8.).child(heading("Create new issue").flex_1()).when(
+                                        !templates.is_empty(),
+                                        |d| {
+                                            d.child(Button::new("switch-template").ghost().label("Templates").on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.template_chosen = false;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                        },
+                                    ))
+                                    .children(error_banner)
+                                    .children(created_banner)
+                                    .child(Input::new(&self.title).aria_label("Issue title"))
+                                    .child(self.body.clone())
+                                    .child(
+                                        hstack(12.)
+                                            .justify_end()
+                                            .child(
+                                                hstack(6.)
+                                                    .child(
+                                                        Switch::new("create-more").checked(self.create_more).on_click(
+                                                            cx.listener(|this, checked: &bool, _, cx| {
+                                                                this.create_more = *checked;
+                                                                cx.notify();
+                                                            }),
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.))
+                                                            .text_color(color(p.fg_muted))
+                                                            .child("Create more"),
+                                                    ),
+                                            )
+                                            .child(
+                                                Button::new("create-issue")
+                                                    .primary()
+                                                    .label(if submitting { "Creating…" } else { "Create issue" })
+                                                    .disabled(empty_title || submitting)
+                                                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                                            ),
+                                    ),
+                            )
+                            .child(self.sidebar(cx)),
+                    )),
             )
             .children(picker_overlay)
     }
@@ -1863,6 +1872,7 @@ impl Render for NewPullPage {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(self.body.read(cx).scroll())
                     .child(
                         div().py(px(16.)).child(page_row(
                             window,

@@ -364,7 +364,13 @@ impl Render for NewDiscussionPage {
             .bg(color(cx.palette().bg_default))
             .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
             .child(
-                div().id("new-discussion-scroll").flex_1().min_h_0().overflow_y_scroll().child(self.body(window, cx)),
+                div()
+                    .id("new-discussion-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(self.body.read(cx).scroll())
+                    .child(self.body(window, cx)),
             )
     }
 }

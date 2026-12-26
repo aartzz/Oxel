@@ -702,6 +702,7 @@ impl Render for StatusPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .when_some(self.form.as_ref(), |d, form| d.track_scroll(form.body_editor.read(cx).scroll()))
                     .p(px(16.))
                     .children(refused_strip)
                     .children(form_el)

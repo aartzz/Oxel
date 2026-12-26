@@ -57,6 +57,8 @@ repository. Their ideas live on in `crates/ui` and `crates/render`.
   has to wait with `cx.defer`.
 - `scroll_to_reveal_item` guesses the height of rows that were never drawn, and stops too early after many
   were added. `LogView::settle` scrolls over a few frames, by `bounds_for_item`.
+- `window.request_autoscroll(bounds)` only moves a `list`. A plain `overflow_y_scroll` ignores it and needs a `ScrollHandle`
+  through `track_scroll`. `content::come_into_view` is for lists, and the editor's `scroll()` for forms around a preview.
 - What depends on where rows ended up can be drawn in the same frame: a `canvas` after the list
   sees `bounds_for_item` and `max_offset_for_scrollbar`. `RepoList::frame` draws its box so.
 - **A row that loads the next page while it's drawn must only redraw if it really asked for one.** With `cx.defer` and an

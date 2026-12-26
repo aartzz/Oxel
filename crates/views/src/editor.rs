@@ -616,6 +616,7 @@ pub struct MarkdownEditor {
     completion: Option<Completion>,
     find: find::Find,
     files: files::Files,
+    scroll: ScrollHandle,
     /// The text as it will look, while the Preview tab is open.
     preview: Option<preview::Preview>,
     /// Set while the text is open in the user's own editor.
@@ -684,6 +685,7 @@ impl MarkdownEditor {
             completion: None,
             find: Default::default(),
             files: Default::default(),
+            scroll: ScrollHandle::new(),
             preview: None,
             outside: None,
             about,

@@ -49,6 +49,10 @@ mod tests {
             ("classDiagram\n  Animal <|-- Duck\n  Duck : +swim()", "Duck"),
             ("stateDiagram-v2\n  [*] --> Still\n  Still --> Moving", "Moving"),
             ("gantt\n  dateFormat YYYY-MM-DD\n  section Work\n  Build :a, 2026-01-01, 3d", "Build"),
+            ("gitGraph\n  commit id: \"Pad\"\n  branch tests\n  commit\n  checkout main\n  merge tests", "Pad"),
+            ("mindmap\n  root((Rocket))\n    Fuel\n      Tank\n    Crew", "Tank"),
+            ("journey\n  title Launch day\n  section Dawn\n    Wake up: 3: Crew\n    Fly: 5: Crew, Tower", "Wake"),
+            ("timeline\n  title Rockets\n  2024 : Paper\n  2026 : Steel : Orbit", "Orbit"),
             ("pie\n  \"Rust\" : 80\n  \"Shell\" : 20", "Rust"),
         ] {
             for dark in [false, true] {

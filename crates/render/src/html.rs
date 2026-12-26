@@ -200,7 +200,37 @@ pub fn parse_at(html: &str, place: Option<&FilePlace>) -> Vec<Block> {
 
 /// Index of the top-level block that contains `anchor`, at any depth.
 pub fn place_of(blocks: &[Block], anchor: &str) -> Option<usize> {
-    blocks.iter().position(|b| block_has_anchor(b, anchor))
+    blocks.iter().position(|b| block_has_anchor(b, anchor)).or_else(|| heading_called(blocks, anchor))
+}
+
+/// GitHub only names the headings of files. Elsewhere the name is worked out as it does there: a second
+/// heading with the same text gets "-1" behind it.
+fn heading_called(blocks: &[Block], anchor: &str) -> Option<usize> {
+    let mut seen = std::collections::HashMap::new();
+    blocks.iter().position(|block| {
+        let Block::Heading { text, anchor: None, .. } = block else { return false };
+        let words: String = text
+            .iter()
+            .map(|part| match part {
+                Inline::Text(span) => span.text.as_str(),
+                _ => "",
+            })
+            .collect();
+        let name: String = words
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter_map(|c| match c {
+                ' ' => Some('-'),
+                '-' | '_' => Some(c),
+                c => c.is_alphanumeric().then_some(c),
+            })
+            .collect();
+        let count = seen.entry(name.clone()).or_insert(0);
+        let own = if *count == 0 { name } else { format!("{name}-{count}") };
+        *count += 1;
+        own == anchor
+    })
 }
 
 fn inlines_have_anchor(inlines: &[Inline], anchor: &str) -> bool {
@@ -1667,6 +1697,15 @@ mod tests {
                 Block::Para { text: vec![plain_span("Video")], align: Align::Left },
             ]
         );
+    }
+
+    #[test]
+    fn headings_without_a_name_are_found_by_their_text() {
+        let blocks = parse("<h2>What's new?</h2><p>a</p><h2>Step <code>x_1</code> two</h2><h2>What's new?</h2>");
+        assert_eq!(place_of(&blocks, "whats-new"), Some(0));
+        assert_eq!(place_of(&blocks, "step-x_1-two"), Some(2));
+        assert_eq!(place_of(&blocks, "whats-new-1"), Some(3));
+        assert_eq!(place_of(&blocks, "gone"), None);
     }
 
     #[test]

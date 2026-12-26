@@ -186,7 +186,13 @@ pub fn build_gists() -> DemoGists {
         &ada,
         "Meeting notes template",
         true,
-        vec![(40000, vec![("meeting.md", "# Meeting\n\n## Decided\n\n- Nothing yet\n".into())])],
+        vec![(
+            40000,
+            vec![(
+                "meeting.md",
+                format!("# Meeting\n\n## Decided\n\n- Nothing yet\n\n{}", super::rich::with_footnotes("The pad stays")),
+            )],
+        )],
     );
     let comment = |id: u64, who: &Value, minutes: u64, body: &str| json!({"id": id, "user": who, "body": body, "created_at": data::mins_ago(minutes), "updated_at": data::mins_ago(minutes), "author_association": "NONE"});
     all[0].comments = vec![
@@ -198,6 +204,8 @@ pub fn build_gists() -> DemoGists {
         ),
         comment(9002, &mona, 120, "Good idea, I'll do that next."),
     ];
+    let long = super::rich::with_footnotes("What we said last time");
+    all[5].comments = vec![comment(9003, &sam, 60, &long)];
     let starred = HashSet::from([all[3].id.clone(), all[4].id.clone()]);
     DemoGists { all, starred, made: 1000 }
 }

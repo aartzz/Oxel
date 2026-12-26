@@ -20,14 +20,14 @@ use crate::{
     Page, Route, avatar,
     bits::{hstack, leads_to, login, page_room, page_row, strong, tag, vstack},
     code::{FRESH, Refresh, releases_or_tags, state_box},
-    content::{Draw, Fold, OnFold, PART, text_between},
+    content::{Draw, Fold, OnFold, OnJump, PART, text_between},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
     repos::small_note,
     thread::REACTIONS,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum ReleaseRow {
     Head(usize),
     Block(usize, usize),
@@ -466,10 +466,24 @@ impl ReleasesPage {
                         cx.notify();
                     });
                 });
+                let view = cx.weak_entity();
+                let on_jump: OnJump = Rc::new(move |place, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        let Some(block) = this.blocks.get(i).and_then(|b| render::html::place_of(b, place)) else {
+                            return;
+                        };
+                        let Some(row) = this.rows.iter().position(|row| *row == ReleaseRow::Block(i, block)) else {
+                            return;
+                        };
+                        this.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+                        cx.notify();
+                    });
+                });
                 let room = page_room(window) - 34.;
                 let mut draw = Draw::new(account, 100 + i as u64, &self.folds, on_fold, room)
                     .document()
                     .autolinks(crate::autolink::of(account, &self.repo, cx))
+                    .jumps(on_jump)
                     .at(b, ((i as u64) << 16) | b as u64);
                 div()
                     .id(("rel-block", (i << 16) | b))

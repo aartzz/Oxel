@@ -11,7 +11,7 @@ base64 = "0.22"
 flate2 = "1.1"
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
-# With all kinds of diagrams it would add 30 MB to the program, with these less than 15.
+# With all kinds of diagrams it would add 30 MB to the program, with these about 16.
 # No `layout-elk`, and so no default features: its license, EPL-2.0, does not fit to ours.
 merman = { version = "0.13.1", default-features = false, features = [
     "parity-svg",
@@ -23,6 +23,11 @@ merman = { version = "0.13.1", default-features = false, features = [
     "diagram-er",
     "diagram-gantt",
     "diagram-pie",
+    "diagram-git-graph",
+    "diagram-mindmap",
+    "diagram-journey",
+    "diagram-timeline",
+    "layout-cytoscape",
 ] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 ratex-layout = "0.1.16"

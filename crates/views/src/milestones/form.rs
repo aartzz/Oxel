@@ -9,6 +9,13 @@ pub(super) struct Form {
     error: Option<&'static str>,
 }
 
+impl Form {
+    /// What the page scrolls by, so that links in the preview can lead somewhere.
+    pub(super) fn scroll<'a>(&self, cx: &'a App) -> &'a ScrollHandle {
+        self.description.read(cx).scroll()
+    }
+}
+
 fn day(m: &Milestone) -> Option<&str> {
     m.due_on.as_deref()?.get(..10)
 }

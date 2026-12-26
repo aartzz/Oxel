@@ -457,6 +457,7 @@ impl Render for MilestonesPage {
             .track_focus(&self.focus)
             .size_full()
             .overflow_y_scroll()
+            .when_some(self.form.as_ref(), |d, form| d.track_scroll(form.scroll(cx)))
             .bg(color(cx.palette().bg_default))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.issues = None;

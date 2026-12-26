@@ -601,6 +601,7 @@ impl Render for EditReleasePage {
             .children(self.error.clone().map(|e| trouble(e, cx)))
             .child(buttons);
         let inner = form("release-form-page", &self.focus, window, cx, inner)
+            .track_scroll(self.notes.read(cx).scroll())
             .on_action(cx.listener(|this, _: &Submit, window, cx| this.publish(window, cx)));
         frame(inner.into_any_element(), &self.focus.clone())
     }

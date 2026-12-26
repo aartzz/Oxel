@@ -32,6 +32,22 @@ pub type OnConvert = Rc<dyn Fn(usize, &mut App)>;
 /// Goes to a place in the same document, by its name.
 pub type OnJump = Rc<dyn Fn(&str, &mut App)>;
 
+/// Room above the place that a jump leads to. Bars that stay at the top of a page fit in there.
+const ABOVE: f32 = 64.;
+
+/// Makes the list around it scroll until this block shows. For blocks that aren't rows of their own.
+pub fn come_into_view(block: AnyElement) -> AnyElement {
+    let ask = canvas(
+        |bounds, window, _| {
+            let above = size(px(0.), px(ABOVE));
+            let top = point(bounds.left(), bounds.top() - above.height);
+            window.request_autoscroll(Bounds::new(top, bounds.size + above));
+        },
+        |_, (), _, _| {},
+    );
+    div().relative().w_full().child(block).child(ask.absolute().inset_0()).into_any_element()
+}
+
 /// An item of a task list on its way to another place in the same list.
 #[derive(Clone)]
 struct DraggedTask {

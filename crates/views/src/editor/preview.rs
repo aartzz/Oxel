@@ -1,6 +1,12 @@
 //! The Preview tab: the text as GitHub will show it, or a simple version until its answer is here.
 
-use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    ops::Range,
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui_kit::{prelude::*, *};
 use render::html::Block;
@@ -11,7 +17,7 @@ use ui::{ActiveLook, Spinner, TextBetween, color, keep_selection};
 use super::{MarkdownEditor, simple};
 use crate::{
     bits::{hstack, vstack},
-    content::{Draw, Fold, OnFold, text_between},
+    content::{Draw, Fold, OnFold, OnJump, come_into_view, text_between},
     hub,
 };
 
@@ -40,6 +46,10 @@ pub(super) struct Preview {
     focus: FocusHandle,
     /// How wide the text can be, known after the first time it's drawn.
     room: Rc<Cell<f32>>,
+    /// Where the blocks were drawn.
+    places: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// The block that a link in the text leads to, until it was drawn.
+    jump: Option<usize>,
     _changes: Subscription,
     _patience: Task<()>,
 }
@@ -82,6 +92,8 @@ impl MarkdownEditor {
             folds: HashSet::new(),
             focus,
             room: Rc::new(Cell::new(640.)),
+            places: Rc::default(),
+            jump: None,
             _changes: changes,
             _patience: patience,
         });
@@ -124,6 +136,27 @@ impl MarkdownEditor {
         self.preview.as_ref().map(|preview| preview.focus.clone())
     }
 
+    /// Footnotes and headings. A page that scrolls as a whole goes there at once, a list when it's drawn next.
+    fn jump_in_preview(&mut self, place: &str, cx: &mut Context<Self>) {
+        let Some(preview) = &mut self.preview else { return };
+        let Some(block) = render::html::place_of(&preview.blocks, place) else { return };
+        let around = self.scroll.bounds();
+        if around.size.height > px(0.) {
+            let Some(at) = preview.places.borrow().get(block).copied() else { return };
+            let offset = self.scroll.offset();
+            let y = offset.y - (at.top() - around.top() - px(PAD));
+            self.scroll.set_offset(point(offset.x, y.min(px(0.)).max(-self.scroll.max_offset().y)));
+        } else {
+            preview.jump = Some(block);
+        }
+        cx.notify();
+    }
+
+    /// For the page around the field, if it scrolls as a whole: `track_scroll`.
+    pub fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
     pub(super) fn tabs(&self, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let shown = self.preview.is_some();
@@ -157,7 +190,8 @@ impl MarkdownEditor {
             .child(preview.on_click(cx.listener(|this, _, window, cx| this.show_preview(window, cx))))
     }
 
-    pub(super) fn preview_body(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn preview_body(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let jump = self.preview.as_mut()?.jump.take();
         let preview = self.preview.as_ref()?;
         let p = cx.palette();
         let weak = cx.weak_entity();
@@ -170,6 +204,10 @@ impl MarkdownEditor {
                 cx.notify();
             });
         });
+        let weak = cx.weak_entity();
+        let on_jump: OnJump = Rc::new(move |place, cx| {
+            let _ = weak.update(cx, |this, cx| this.jump_in_preview(place, cx));
+        });
         let note = |text: &'static str| div().text_color(color(p.fg_muted)).child(text).into_any_element();
         let body = match preview.source {
             _ if preview.text.trim().is_empty() => note("Nothing to preview"),
@@ -180,9 +218,16 @@ impl MarkdownEditor {
                 let blocks = preview.blocks.iter().enumerate().map(|(i, block)| {
                     let draw =
                         Draw::new(self.account, doc, &preview.folds, on_fold.clone(), preview.room.get() - 2. * PAD);
-                    draw.autolinks(own.clone()).at(i, i as u64).block(block, Some(window), cx)
+                    let mut draw = draw.autolinks(own.clone()).jumps(on_jump.clone()).at(i, i as u64);
+                    let block = draw.block(block, Some(window), cx);
+                    if jump == Some(i) { come_into_view(block) } else { block }
                 });
-                let blocks = vstack(16.).w_full().children(blocks.collect::<Vec<_>>());
+                let blocks = blocks.collect::<Vec<_>>();
+                let places = preview.places.clone();
+                let blocks = vstack(16.)
+                    .on_children_prepainted(move |bounds, _, _| *places.borrow_mut() = bounds)
+                    .w_full()
+                    .children(blocks);
                 let view = cx.entity();
                 let between: TextBetween = Rc::new(move |from, to, cx| {
                     let this = view.read(cx);

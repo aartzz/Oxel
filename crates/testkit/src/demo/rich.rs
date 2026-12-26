@@ -208,11 +208,58 @@ sequenceDiagram
 ```
 
 ```mermaid
+gitGraph
+    commit id: \"Pad\"
+    branch telemetry
+    commit id: \"Sensors\"
+    checkout main
+    commit id: \"Fuel\"
+    merge telemetry tag: \"v1.0\"
+```
+
+```mermaid
+mindmap
+  root((Launch))
+    Crew
+      Training
+      Suits
+    Rocket
+      Engine
+      Tank
+    Weather
+```
+
+```mermaid
+journey
+    title Launch day
+    section Morning
+      Wake up: 3: Crew
+      Breakfast: 5: Crew, Tower
+    section Noon
+      Fly: 5: Crew
+```
+
+```mermaid
+timeline
+    title Rockets so far
+    2024 : Paper : Water
+    2025 : Steel
+    2026 : Orbit
+```
+
+```mermaid
 this is no diagram
 ```
 
 $$\\begin{aligned} a &= \\undefinedcommand{b} \\end{aligned}$$
 ";
+
+/// A text longer than a window, with links to its headings and a footnote at its end.
+pub(crate) fn with_footnotes(first: &str) -> String {
+    let steps: String =
+        (1..=14).map(|n| format!("## Step {n}\n\nCheck valve {n}, then wait for the tower.\n\n")).collect();
+    format!("{first}.[^wait] See [step 9](#step-9).\n\n{steps}[^wait]: Ten seconds are enough.\n")
+}
 
 /// An issue of the signed-in user with one of each.
 pub(crate) fn launch_plan(user: &Value, other: &Value) -> IssueData {

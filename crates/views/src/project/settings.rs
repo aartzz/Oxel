@@ -424,24 +424,30 @@ impl Render for ProjectSettingsPage {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let back = Route::Project { owner: self.owner.clone(), org: self.org, number: self.number, view: None };
         let account = self.account;
-        div().id("project-settings").track_focus(&self.focus).size_full().overflow_y_scroll().child(
-            page_column(w).py(px(24.)).child(
-                vstack(16.)
-                    .child(
-                        hstack(8.)
-                            .child(
-                                icon_button("project-back", Octicon::ArrowLeft, "Back to project", cx.palette())
-                                    .on_click(move |_, _, cx| {
-                                        hub(cx).clone().update(cx, |h, cx| h.open(account, back.clone(), false, cx))
-                                    }),
-                            )
-                            .child(heading("Project settings")),
-                    )
-                    .children(refused::banners(&self.failed, cx))
-                    .children(self.error.clone().map(|e| div().text_color(color(cx.palette().fg_danger)).child(e)))
-                    .child(self.body(cx)),
-            ),
-        )
+        div()
+            .id("project-settings")
+            .track_focus(&self.focus)
+            .size_full()
+            .overflow_y_scroll()
+            .when_some(self.form.as_ref(), |d, form| d.track_scroll(form.readme.read(cx).scroll()))
+            .child(
+                page_column(w).py(px(24.)).child(
+                    vstack(16.)
+                        .child(
+                            hstack(8.)
+                                .child(
+                                    icon_button("project-back", Octicon::ArrowLeft, "Back to project", cx.palette())
+                                        .on_click(move |_, _, cx| {
+                                            hub(cx).clone().update(cx, |h, cx| h.open(account, back.clone(), false, cx))
+                                        }),
+                                )
+                                .child(heading("Project settings")),
+                        )
+                        .children(refused::banners(&self.failed, cx))
+                        .children(self.error.clone().map(|e| div().text_color(color(cx.palette().fg_danger)).child(e)))
+                        .child(self.body(cx)),
+                ),
+            )
     }
 }
 
