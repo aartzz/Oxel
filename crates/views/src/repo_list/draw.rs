@@ -214,7 +214,17 @@ impl RepoList {
             .children(menu)
             .child(div().flex_1().min_w_0().child(self.search_field(window, cx)))
             .children(self.keep_search(cx))
-            .child(self.export.clone())
+            .when(!self.pulls, |d| {
+                let view = cx.weak_entity();
+                d.children(self.similar.switch(&self.query, move |on, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.similar.set(*on);
+                        this.start(cx);
+                    });
+                }))
+            })
+            // The file would hold what the usual search finds.
+            .when(!self.is_similar(), |d| d.child(self.export.clone()))
     }
 
     /// The kit's field has one color for all its text, so github.com's blue values are drawn in
@@ -581,11 +591,17 @@ impl RepoList {
         let active =
             (!self.pulls && !self.embedded && (organization || on)).then(|| state("active", "Active", self.active, on));
         let room = if active.is_some() { room - ACTIVE_TAB } else { room };
+        // GitHub counts the other states by the exact words.
+        let count = |n: Option<u64>, on: bool| match self.is_similar() {
+            true => self.total.filter(|_| on),
+            false => n,
+        };
+        let is_closed = matches!(now, Some("closed" | "merged"));
         let states = hstack(4.)
             .flex_none()
-            .child(state("open", "Open", self.open, now == Some("open")))
+            .child(state("open", "Open", count(self.open, now == Some("open")), now == Some("open")))
             .children(active)
-            .child(state("closed", "Closed", self.closed, matches!(now, Some("closed" | "merged"))));
+            .child(state("closed", "Closed", count(self.closed, is_closed), is_closed));
         let (labels, people) = if self.pulls { ("Label", "Assignee") } else { ("Labels", "Assignees") };
         let projects = hub(cx).read(cx).engine.has_scope(self.account, "project") == Some(true);
         let mut menus = vec![
@@ -631,7 +647,7 @@ impl RepoList {
             .child(states)
             .child(div().flex_1())
             .when(!self.embedded, |d| d.children(menus))
-            .child(self.sort_menu(cx))
+            .when(!self.is_similar(), |d| d.child(self.sort_menu(cx)))
             .child({
                 let view = cx.weak_entity();
                 shape::menu(&self.shape, self.pulls, false, move |new, _, cx| {
@@ -1109,6 +1125,7 @@ impl Render for RepoList {
                     .when(!self.embedded, |d| d.child(self.heading_row(window, cx)))
                     .children(pinned)
                     .when(!self.embedded, |d| d.child(self.search_bar(window, cx)))
+                    .children(self.similar.note(&self.query, self.exact, cx))
                     .children(self.many.read(cx).bar(cx))
                     .child(if self.many.read(cx).any() {
                         self.many.clone().into_any_element()

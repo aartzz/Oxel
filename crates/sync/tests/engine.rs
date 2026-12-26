@@ -409,3 +409,38 @@ fn an_invitation_is_answered_once_also_without_a_clear_reply_or_after_a_restart(
     assert!(matches!(answer(&engine, Answer::AcceptRepo(9)), Outcome::Refused(why) if why.contains("No.")));
     assert!(!engine.answered_invitations(1).contains_key("repo:9"), "a refusal may be tried again");
 }
+
+#[test]
+fn page_state_refused_for_422_only() {
+    let world = World::signed_in();
+    world.github.set("/notifications", json!([]));
+    world.github.fail_next("GET", "/err/422", 422, &[], json!({"message": "Unprocessable"}));
+    world.github.fail_next("GET", "/err/429", 429, &[("Retry-After", "60")], json!({"message": "Too many"}));
+    world.github.fail_next("GET", "/err/500", 500, &[], json!({"message": "Boom"}));
+    let store = world.store();
+    let engine = world.engine(&store, |_| {});
+    until("the account", || engine.status(1).synced_at.is_some());
+
+    for path in ["/err/422", "/err/429", "/err/500"] {
+        engine.want(1, Want::One(path.into()), Priority::Now, 0);
+        until(path, || {
+            let s = engine.page_state(1, path);
+            !s.loading && s.error.is_some()
+        });
+    }
+    assert!(engine.page_state(1, "/err/422").refused);
+    assert!(!engine.page_state(1, "/err/429").refused);
+    assert!(!engine.page_state(1, "/err/500").refused);
+    drop(engine);
+
+    let offline = world.engine(&store, |c| {
+        c.api = "http://127.0.0.1:1".into();
+        c.web = "http://127.0.0.1:1".into();
+    });
+    offline.want(1, Want::One("/err/offline".into()), Priority::Now, 0);
+    until("offline error", || {
+        let s = offline.page_state(1, "/err/offline");
+        !s.loading && s.error.is_some()
+    });
+    assert!(!offline.page_state(1, "/err/offline").refused);
+}

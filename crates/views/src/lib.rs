@@ -63,6 +63,9 @@ mod shape;
 #[cfg(test)]
 mod shape_checks;
 mod sign_in;
+mod similar;
+#[cfg(test)]
+mod similar_checks;
 pub mod terminal;
 mod terms;
 mod thread;

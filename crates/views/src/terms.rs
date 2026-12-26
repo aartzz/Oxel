@@ -212,6 +212,15 @@ fn words(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// Whether the text has words to look for, besides filters and what is left out.
+pub fn has_words(text: &str) -> bool {
+    words(text).into_iter().map(|at| &text[at]).any(|word| {
+        let word = word.trim_matches(['(', ')']);
+        let filter = pair(word).is_some_and(|(_, value)| !value.is_empty());
+        word.contains(char::is_alphanumeric) && !word.starts_with('-') && !filter && !joins(word) && word != "NOT"
+    })
+}
+
 /// The values in the text, which github.com draws in blue.
 pub fn colored(text: &str) -> Vec<Range<usize>> {
     let count = |word: &str, c| word.matches(c).count();
@@ -280,6 +289,16 @@ mod tests {
         let text = "(label:\"a)\" OR (is:pr AND -no:label)) x:f(1)";
         let parts: Vec<_> = colored(text).into_iter().map(|at| &text[at]).collect();
         assert_eq!(parts, ["\"a)\"", "pr", "label", "f(1)"]);
+    }
+
+    #[test]
+    fn filters_are_no_words() {
+        for text in ["", "is:open label:\"good first issue\"", "-crash is:open", "(is:open OR is:closed)", "- ()"] {
+            assert!(!has_words(text), "{text}");
+        }
+        for text in ["crash", "is:open crash", "(label:a OR crash)", "\"exact words\"", "panic: at start"] {
+            assert!(has_words(text), "{text}");
+        }
     }
 
     #[test]

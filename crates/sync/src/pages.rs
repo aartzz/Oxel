@@ -72,6 +72,26 @@ pub struct PageState {
     pub error: Option<String>,
     /// True when the error is a missing OAuth scope and signing in again will fix it.
     pub needs_scope: bool,
+    /// True when GitHub said no to this request itself. Not when it was unreachable, broken or out of requests.
+    pub refused: bool,
+}
+
+/// Why a page couldn't be fetched.
+#[derive(Default, Clone)]
+pub(crate) struct PageError {
+    message: String,
+    needs_scope: bool,
+    refused: bool,
+}
+
+impl From<&ApiError> for PageError {
+    fn from(e: &ApiError) -> Self {
+        Self {
+            message: e.to_string(),
+            needs_scope: matches!(e, ApiError::NeedsScope(_)),
+            refused: matches!(e, ApiError::Status { status, .. } if !matches!(status, 408 | 429 | 500..)),
+        }
+    }
 }
 
 pub(crate) struct Job {
@@ -106,15 +126,13 @@ impl Engine {
     pub fn page_state(&self, account: u64, key: &str) -> PageState {
         let state = self.inner.state();
         let id = (account, key.to_string());
-        let (error, needs_scope) = match state.page_errors.get(&id) {
-            Some((msg, scope)) => (Some(msg.clone()), *scope),
-            None => (None, false),
-        };
+        let failed = state.page_errors.get(&id).cloned();
         PageState {
             loading: state.busy.contains(&id)
                 || state.wants.iter().any(|j| j.account == account && j.want.key() == key),
-            error,
-            needs_scope,
+            needs_scope: failed.as_ref().is_some_and(|e| e.needs_scope),
+            refused: failed.as_ref().is_some_and(|e| e.refused),
+            error: failed.map(|e| e.message),
         }
     }
 }
@@ -198,7 +216,7 @@ impl Inner {
                 state.wants.push_front(Job { account, want, priority, sent: None, after_change: false });
                 self.wake.notify_all();
             } else if let Err(e) = &result {
-                state.page_errors.insert(id.clone(), (e.to_string(), matches!(e, ApiError::NeedsScope(_))));
+                state.page_errors.insert(id.clone(), e.into());
                 if let ApiError::AppBlocked(message) = e
                     && let Some(owner) = blocking_owner(message)
                 {
