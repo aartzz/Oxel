@@ -60,6 +60,7 @@ fn is_rendered(path: &str) -> bool {
 fn local_drawing(path: &str) -> Option<(&'static str, usize)> {
     let (_, ext) = path.rsplit_once('.')?;
     match ext.to_ascii_lowercase().as_str() {
+        "stl" => Some(("stl", render::stl::LONGEST)),
         "geojson" => Some(("geojson", render::map::LONGEST)),
         "topojson" => Some(("topojson", render::map::LONGEST)),
         "mmd" | "mermaid" => Some(("mermaid", render::mermaid::LONGEST)),
@@ -1078,6 +1079,19 @@ mod tests {
             }
         }
         assert!(!has_preview("settings.json"));
+    }
+
+    #[test]
+    fn text_stl_files_use_the_three_view_model_renderer() {
+        let source = include_str!("../../../testkit/src/demo/samples/nose.stl");
+        assert_eq!(local_drawing("nose.STL"), Some(("stl", render::stl::LONGEST)));
+        assert!(!is_binary_ext("nose.stl"));
+        assert!(has_preview("nose.stl"));
+        for color in [0x59636e, 0x9198a1] {
+            let model = render::stl::draw(source, color).unwrap();
+            assert_eq!(model.size, [6., 4., 8.]);
+            assert!(model.pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        }
     }
 
     #[test]

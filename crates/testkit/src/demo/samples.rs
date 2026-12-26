@@ -61,6 +61,7 @@ pub fn add(files: &mut BTreeMap<String, String>) {
     files.insert("samples/engines.csv".into(), ENGINES.into());
     files.insert("samples/flight.csv".into(), FLIGHT.clone());
     files.insert("samples/patch.svg".into(), PATCH.into());
+    files.insert("samples/nose.stl".into(), include_str!("samples/nose.stl").into());
     files.insert("samples/track.geojson".into(), include_str!("samples/track.geojson").into());
     files.insert("samples/track.topojson".into(), include_str!("samples/track.topojson").into());
     files.insert("samples/stages.tsv".into(), STAGES.into());

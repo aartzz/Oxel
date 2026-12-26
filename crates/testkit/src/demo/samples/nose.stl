@@ -1,0 +1,44 @@
+solid nose_cone
+  facet normal 0 0 -1
+    outer loop
+      vertex -3 -2 0
+      vertex 3 2 0
+      vertex 3 -2 0
+    endloop
+  endfacet
+  facet normal 0 0 -1
+    outer loop
+      vertex -3 -2 0
+      vertex -3 2 0
+      vertex 3 2 0
+    endloop
+  endfacet
+  facet normal 0 -0.970143 0.242536
+    outer loop
+      vertex -3 -2 0
+      vertex 3 -2 0
+      vertex 0 0 8
+    endloop
+  endfacet
+  facet normal 0.936329 0 0.351123
+    outer loop
+      vertex 3 -2 0
+      vertex 3 2 0
+      vertex 0 0 8
+    endloop
+  endfacet
+  facet normal 0 0.970143 0.242536
+    outer loop
+      vertex 3 2 0
+      vertex -3 2 0
+      vertex 0 0 8
+    endloop
+  endfacet
+  facet normal -0.936329 0 0.351123
+    outer loop
+      vertex -3 2 0
+      vertex -3 -2 0
+      vertex 0 0 8
+    endloop
+  endfacet
+endsolid nose_cone
