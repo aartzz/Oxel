@@ -8,6 +8,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Lines of a message that start with `#` stay after a conflict. Not where git melts messages together, because it
+/// writes such lines of its own then.
+const KEEP_MESSAGES: [&str; 2] = ["-c", "commit.cleanup=scissors"];
+
 static REBASE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +148,10 @@ impl Repo {
     pub fn skip_operation(&self) -> Result<()> {
         match self.operation()? {
             Some(Operation::Rebase { .. }) => {
+                if self.rewrite_under_way().is_some_and(|note| matches!(note.what.as_str(), "squash" | "move files")) {
+                    let why = "Skipping would lose these changes. Resolve the conflict, or abort.";
+                    return Err(GitError::InvalidInput(why.into()));
+                }
                 self.rebase_step("--skip")?;
             }
             Some(Operation::Patches { .. }) => self.am_step("--skip")?,
@@ -171,7 +179,10 @@ impl Repo {
         let branch = read("head-name").and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned));
         let before = branch.zip(read("orig-head"));
         let note = self.rewrite_under_way();
-        let result = self.git_write(["rebase", flag]);
+        let melting = ["message-squash", "message-fixup", "current-fixups"];
+        let melting = melting.iter().any(|file| self.git_dir().join("rebase-merge").join(file).exists());
+        let keep = KEEP_MESSAGES.into_iter().filter(|_| !melting);
+        let result = self.git_write(["-c", "core.commentChar=#"].into_iter().chain(keep).chain(["rebase", flag]));
         self.clean_rebase_files();
         result?;
         if let Some(note) = note.filter(|_| matches!(self.operation(), Ok(None))) {
@@ -273,6 +284,10 @@ impl Repo {
         }
         for step in steps {
             validate_name(&step.oid, "step oid")?;
+            // Each step is a line that git reads, and one line more could be a command.
+            if step.oid.contains(|c: char| c.is_whitespace() || c.is_control()) {
+                return Err(GitError::InvalidInput("A commit's name can't have spaces or line breaks.".into()));
+            }
         }
         if self.operation()?.is_some() {
             return Err(GitError::InvalidInput("Finish or abort what is under way first.".into()));
@@ -281,6 +296,9 @@ impl Repo {
         self.can_rebase(onto)?;
 
         let oxel_dir = self.oxel_dir()?;
+        if oxel_dir.to_string_lossy().contains(['\n', '\r']) {
+            return Err(GitError::InvalidInput("The clone's folder has a line break in its name.".into()));
+        }
         let seq = REBASE_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let todo_path = oxel_dir.join(format!("rebase-todo-{pid}-{seq}"));
@@ -340,7 +358,13 @@ impl Repo {
 
         let seq_editor = format!("cp {}", shell_single_quote(&todo_path.to_string_lossy()));
         // The steps may leave commits out or put others in their place.
-        let mut args = vec!["-c", "rebase.missingCommitsCheck=ignore", "rebase", "-i"];
+        let mut args = vec!["-c", "rebase.missingCommitsCheck=ignore"];
+        // Otherwise a letter from the user's settings can turn steps into comments.
+        args.extend(["-c", "core.commentChar=#"]);
+        if !steps.iter().any(|step| step.action == RebaseAction::Squash) {
+            args.extend(KEEP_MESSAGES);
+        }
+        args.extend(["rebase", "-i"]);
         if along.is_some() {
             // Without the last one, going on after a hook said no would leave out what it refused.
             args.extend(["--update-refs", "--autostash", "--empty=keep", "--reschedule-failed-exec"]);

@@ -689,3 +689,59 @@ fn rewritable_newest_first_after_last_merge() {
     let list: Vec<String> = repo.rewritable().expect("rewritable").into_iter().map(|(_, s)| s).collect();
     assert_eq!(list, ["After 2", "After 1"]);
 }
+
+#[test]
+fn a_file_that_became_a_folder_goes_with_it_or_not_at_all() {
+    let (_folder, repo) = world();
+    let dir = repo.path();
+    git(dir, &["rm", "-q", "b.txt"]);
+    fs::create_dir(dir.join("b.txt")).expect("a folder");
+    write(dir, "b.txt/in.txt", "inside\n");
+    write(dir, "c.txt", "more\n");
+    commit(dir, "Swap");
+    let before = git(dir, &["rev-parse", "HEAD"]);
+    let split = |files: &[&str]| Change::Split {
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        first: "One".into(),
+        second: "Two".into(),
+    };
+    let seen = look(&repo, &["HEAD"]);
+    assert!(refused(repo.rewrite(&seen, &split(&["b.txt/in.txt"]))).contains("change places"));
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), before);
+    repo.rewrite(&seen, &split(&["b.txt/in.txt", "b.txt"])).expect("both");
+    assert_eq!(files_in(dir, "HEAD"), ["c.txt"]);
+}
+
+#[test]
+fn a_conflict_keeps_lines_with_a_hash_and_a_squash_is_not_skipped() {
+    let (_folder, repo) = world();
+    let dir = repo.path();
+    git(dir, &["config", "core.commentChar", "p"]);
+    write(dir, "a.txt", "one\ntwo\nthree\nfour\nSIX\n");
+    git(dir, &["commit", "-qam", "Fifth\n\n# A heading\n#12 is done"]);
+    let seen = look(&repo, &["HEAD~4", "HEAD"]);
+    repo.rewrite(&seen, &Change::Squash("Both".into())).expect_err("a conflict");
+    assert!(refused(repo.skip_operation()).contains("Skipping would lose"));
+    repo.abort_operation().expect("aborted");
+
+    let seen = look(&repo, &["HEAD~2"]);
+    repo.rewrite(&seen, &Change::Drop).expect_err("a conflict");
+    repo.resolve("a.txt", b"one\ntwo\nthree\nfour\nresolved\n").expect("resolved");
+    repo.continue_operation().expect("went on");
+    assert_eq!(git(dir, &["log", "-1", "--format=%B"]), "Fifth\n\n# A heading\n#12 is done");
+    assert_eq!(subjects(&repo), "Fifth Fourth Second First");
+}
+
+#[test]
+fn undo_waits_while_a_branch_that_moved_along_is_checked_out() {
+    let (_folder, repo) = world();
+    let dir = repo.path();
+    git(dir, &["branch", "along", "HEAD~1"]);
+    let before = git(dir, &["rev-parse", "main", "along"]);
+    repo.rewrite(&look(&repo, &["HEAD~2"]), &Change::Message("New".into())).expect("rewritten");
+    git(dir, &["switch", "-q", "along"]);
+    assert!(refused(repo.undo_last()).contains("along is checked out"));
+    git(dir, &["switch", "-q", "main"]);
+    repo.undo_last().expect("undone");
+    assert_eq!(git(dir, &["rev-parse", "main", "along"]), before);
+}

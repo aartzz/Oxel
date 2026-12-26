@@ -145,6 +145,7 @@ impl LocalPage {
                 RebaseAction::Squash => ("squash", p.fg_done),
                 RebaseAction::Fixup => ("fixup", p.fg_attention),
                 RebaseAction::Drop => ("drop", p.fg_danger),
+                RebaseAction::Amend(_) | RebaseAction::Gone => ("change", p.fg_note),
             };
             let is_rewording = ed.reword_index == Some(i);
             let act_btn = |id: &'static str, label: &'static str, matches_cur: bool, action: RebaseAction| {

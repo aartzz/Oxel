@@ -172,6 +172,11 @@ impl Repo {
             GitError::InvalidInput(why) => GitError::UndoBlocked(why),
             err => err,
         };
+        for other in &entry.also {
+            if self.local_branch_oid(&other.branch).as_deref() == Some(&other.new_oid) {
+                self.not_elsewhere(&other.branch).map_err(blocked)?;
+            }
+        }
         let here = self.head()?.branch.as_deref() == Some(entry.branch.as_str());
         let ref_name = format!("refs/heads/{}", entry.branch);
         // Rewriting mostly ends with the same files. Then what is staged can stay so.

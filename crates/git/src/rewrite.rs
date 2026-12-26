@@ -290,10 +290,12 @@ impl Repo {
         let raw = self.git_read(args)?.stdout;
         let mut parts = raw.split(|b| *b == 0);
         let (mut gone, mut new) = (Vec::new(), Vec::new());
+        let mut wanted: BTreeSet<Vec<u8>> = BTreeSet::new();
         while let (Some(meta), Some(path)) = (parts.next().filter(|m| !m.is_empty()), parts.next()) {
             if !paths.contains(&*String::from_utf8_lossy(path)) {
                 continue;
             }
+            wanted.insert(path.to_vec());
             // `:old-mode new-mode old-oid new-oid status`
             let meta = String::from_utf8_lossy(meta);
             let fields: Vec<&str> = meta.split(' ').collect();
@@ -312,6 +314,15 @@ impl Repo {
             self.git_write_env(["update-index", "-z", "--index-info"], env, Some(&gone))?;
             Ok(self.git_write_env(["write-tree"], env, None)?.stdout_string().trim().to_owned())
         })?;
+        // Where a file became a folder, git also takes out the one that wasn't chosen.
+        let empty = self.git_write_env(["hash-object", "-t", "tree", "--stdin"], &[], Some(b""))?.stdout_string();
+        let below = parent.as_deref().unwrap_or(empty.trim());
+        let args = ["diff-tree", "-r", "-z", "--name-only", "--no-renames", below, &tree, "--"];
+        let changed = self.git_read(args)?.stdout;
+        let changed: BTreeSet<Vec<u8>> = changed.split(|b| *b == 0).filter(|p| !p.is_empty()).map(Vec::from).collect();
+        if changed != wanted {
+            return refuse("A file and a folder change places in this commit. Choose both, or neither.");
+        }
         let env = [("NAME", &commit.author), ("EMAIL", &commit.email), ("DATE", &commit.date)];
         let env = env.map(|(key, value)| (format!("GIT_AUTHOR_{key}"), OsString::from(value)));
         let env: Vec<(&str, OsString)> = env.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
