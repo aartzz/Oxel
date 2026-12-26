@@ -25,6 +25,7 @@ use crate::{
 
 mod focus;
 mod invitations;
+mod offers;
 mod read;
 mod why;
 
@@ -298,6 +299,7 @@ pub struct InboxView {
     list: ListState,
     focus: FocusHandle,
     undo: Option<Undo>,
+    snooze_popup: Option<Entity<PopupMenu>>,
     /// Changes that GitHub refused, and what they were.
     refused: Vec<(OutboxEntry, String)>,
     invitations: invitations::Invitations,
@@ -375,6 +377,7 @@ impl InboxView {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
             undo: None,
+            snooze_popup: None,
             refused: vec![],
             invitations: Default::default(),
         };
@@ -923,46 +926,34 @@ impl InboxView {
                 .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_muted)).child(label))
                 .child(self.read_menu(cx));
         }
-        let read = picked.clone();
-        let save = picked.clone();
-        let mute = picked.clone();
-        let (snooze, view) = (picked.clone(), cx.weak_entity());
-        bar.child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} selected", picked.len())))
-            .child(
-                Button::new("done-all")
-                    .small()
-                    .label("Done")
-                    .icon(Octicon::Check)
-                    .on_click(cx.listener(move |this, _, _, cx| this.mark_done(&picked, cx))),
-            )
-            .child(
-                Button::new("read-all")
-                    .small()
-                    .label("Mark as read")
-                    .icon(Octicon::Read)
-                    .on_click(cx.listener(move |this, _, _, cx| this.mark_read(&read, cx))),
-            )
-            .child(
-                Button::new("save-all")
-                    .small()
-                    .label("Save")
-                    .icon(Octicon::Bookmark)
-                    .on_click(cx.listener(move |this, _, _, cx| this.save(&save, cx))),
-            )
-            .child(
-                Button::new("snooze-all")
-                    .small()
-                    .label("Snooze")
-                    .icon(Octicon::Clock)
-                    .dropdown_menu(move |menu, _, _| Self::snooze_menu(&view, &snooze, menu)),
-            )
-            .child(
-                Button::new("mute-all")
-                    .small()
-                    .label(if mute.iter().all(|t| t.muted) { "Unmute" } else { "Mute" })
-                    .icon(Octicon::Mute)
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_mute(&mute, cx))),
-            )
+        bar.child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} selected", picked.len()))).children(
+            Self::offers(&picked).into_iter().filter_map(|o| {
+                use offers::What::*;
+                let id = match o.what {
+                    Done => "done-all",
+                    Read => "read-all",
+                    Save => "save-all",
+                    Snooze => "snooze-all",
+                    Mute => "mute-all",
+                    Unsubscribe => return None,
+                };
+                let button = Button::new(id).small().label(o.name).icon(o.icon);
+                let threads = picked.clone();
+                if o.what == Snooze {
+                    let view = cx.weak_entity();
+                    return Some(
+                        button
+                            .dropdown_menu(move |menu, _, _| Self::snooze_menu(&view, &threads, menu))
+                            .into_any_element(),
+                    );
+                }
+                Some(
+                    button
+                        .on_click(cx.listener(move |this, _, w, cx| this.take(o, &threads, w, cx)))
+                        .into_any_element(),
+                )
+            }),
+        )
     }
 
     fn check_all(&mut self, cx: &mut Context<Self>) {
@@ -1044,29 +1035,36 @@ impl InboxView {
             .invisible()
             .group_hover(group.clone(), |s| s.visible())
             .when(selected, |d| d.visible())
-            .child(button("done", Octicon::Check, "Done").on_click(on(Self::mark_done)))
-            .child(
-                button(
-                    "save",
-                    if t.saved { Octicon::BookmarkFill } else { Octicon::Bookmark },
-                    if t.saved { "Unsave" } else { "Save" },
-                )
-                .on_click(on(Self::save)),
-            )
-            .when(t.unread, |d| d.child(button("read", Octicon::Read, "Mark as read").on_click(on(Self::mark_read))))
-            .child({
-                let (t, view) = (t.clone(), view.clone());
-                // The menu opens on click, so the row must not open too.
-                div().id("snooze").on_click(|_, _, cx| cx.stop_propagation()).child(
-                    Button::new("snooze-menu")
-                        .ghost()
-                        .small()
-                        .icon(Octicon::Clock)
-                        .tooltip("Snooze")
-                        .dropdown_menu(move |menu, _, _| Self::snooze_menu(&view, std::slice::from_ref(&t), menu)),
-                )
-            })
-            .child(button("unsubscribe", Octicon::BellSlash, "Unsubscribe").on_click(on(Self::unsubscribe)))
+            .children(Self::offers(std::slice::from_ref(t)).into_iter().filter_map(|o| {
+                use offers::What::*;
+                let act: fn(&mut Self, &[Thread], &mut Context<Self>) = match o.what {
+                    Done => Self::mark_done,
+                    Read => Self::mark_read,
+                    Save => Self::save,
+                    Unsubscribe => Self::unsubscribe,
+                    Mute => return None,
+                    Snooze => {
+                        let (t, view) = (t.clone(), view.clone());
+                        return Some(
+                            div()
+                                .id("snooze")
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(
+                                    Button::new("snooze-menu")
+                                        .ghost()
+                                        .small()
+                                        .icon(o.icon)
+                                        .tooltip(o.name)
+                                        .dropdown_menu(move |menu, _, _| {
+                                            Self::snooze_menu(&view, std::slice::from_ref(&t), menu)
+                                        }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                };
+                Some(button(o.id, o.icon, o.name).on_click(on(act)).into_any_element())
+            }))
             .child(self.more_menu(t, cx));
         // Why it is in this list, in one or two words.
         let why = match (&effect.skipped_by, t.snoozed_until) {
@@ -1218,6 +1216,10 @@ impl Focusable for InboxView {
 }
 
 impl Page for InboxView {
+    fn actions(&self, cx: &mut Context<Self>) -> Vec<crate::PageAction> {
+        self.page_actions(cx)
+    }
+
     fn heading(&self, _: &App) -> SharedString {
         "Notifications".into()
     }
@@ -1396,6 +1398,11 @@ impl Render for InboxView {
                     .children(self.undo_note(cx)),
             )
             .children(self.peek.view())
+            .children(
+                self.snooze_popup.clone().map(|menu| {
+                    deferred(div().absolute().top(px(72.)).left(relative(0.4)).child(menu)).with_priority(2)
+                }),
+            )
     }
 }
 

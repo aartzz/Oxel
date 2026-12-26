@@ -66,7 +66,8 @@ use crate::{
     bits::{
         author, folder_tint, gutter, hstack, leads_to, page_column, page_room, page_row, row_height, strong, vstack,
     },
-    content::{Draw, Fold, OnFold, OnJump, text_between},
+    content::{Draw, FindMark, Fold, OnFold, OnJump, scan_block, text_between},
+    find::{self, Find, Findable, LeftOut},
     hub, refused,
     repos::{Making, setup},
 };
@@ -91,20 +92,7 @@ pub use file::is_markdown;
 
 gpui_kit::actions!(
     code,
-    [
-        Next,
-        Previous,
-        Open,
-        GoToFile,
-        CopyPermalink,
-        OpenBlame,
-        EditThis,
-        FindInFile,
-        JumpToLine,
-        Leave,
-        Refresh,
-        SendComment
-    ]
+    [Next, Previous, Open, GoToFile, CopyPermalink, OpenBlame, EditThis, JumpToLine, Leave, Refresh, SendComment]
 );
 
 pub(crate) fn keys() -> Vec<crate::keys::Key> {
@@ -124,7 +112,6 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
         key("b", OpenBlame, nav, "Open blame", "Code"),
         key("l", JumpToLine, nav, "Jump to line", "Code"),
         key("e", EditThis, nav, "Edit file", "Code"),
-        key("cmd-f", FindInFile, page, "Find in file", "Code"),
         key("cmd-r", Refresh, page, "Refresh", "Code"),
         key("escape", Leave, Some("Code > Input"), "Go back", "Code"),
         key("escape", Leave, page, "Go back", "Code"),
@@ -432,6 +419,9 @@ pub struct CodePage {
     finder_files: Vec<String>,
     finder_matches: Vec<usize>,
     finder_selected: usize,
+    find: Find,
+    find_hits: Vec<(usize, usize)>,
+    closed_folds: Vec<Fold>,
     focus: FocusHandle,
 }
 
@@ -538,6 +528,9 @@ impl CodePage {
             finder_files: vec![],
             finder_matches: vec![],
             finder_selected: 0,
+            find: Find::new("Find in document…", window, cx),
+            find_hits: vec![],
+            closed_folds: vec![],
             focus: cx.focus_handle(),
         };
         this.keys.insert(profile::repo_head(&this.repo).key());
@@ -854,10 +847,12 @@ impl CodePage {
                     });
                     let (account, repo, path) = (self.account, self.repo.clone(), self.path.clone());
                     let lines = self.lines;
+                    let page_focus = self.focus.clone();
                     let fv = cx.new(|cx| {
                         let mut f =
                             FileView::new(account, repo, rev.clone(), path, lines, tree_data, on_pick, window, cx);
                         f.set_commit_sha(sha);
+                        f.set_page_focus(page_focus);
                         f
                     });
                     self.file_view = Some(fv);
@@ -866,6 +861,9 @@ impl CodePage {
         }
 
         self.arrange_rows();
+        if !self.is_file {
+            find::refresh(self, cx);
+        }
         cx.notify();
     }
 
@@ -1507,6 +1505,7 @@ impl CodePage {
                             this.folds.insert(fold);
                         }
                         this.list.remeasure();
+                        find::refresh(this, cx);
                         cx.notify();
                     });
                 });
@@ -1523,8 +1522,16 @@ impl CodePage {
                         cx.notify();
                     });
                 });
-                let mut draw =
-                    Draw::new(account, 2, &self.folds, on_fold, room).document().jumps(on_jump).at(b, b as u64);
+                let mark = self.find.active_needle().map(|needle| {
+                    let current =
+                        self.find_hits.get(self.find.current).filter(|(block, _)| *block == b).map(|(_, occ)| *occ);
+                    FindMark { needle, current }
+                });
+                let mut draw = Draw::new(account, 2, &self.folds, on_fold, room)
+                    .document()
+                    .jumps(on_jump)
+                    .find(mark)
+                    .at(b, b as u64);
                 // A heading brings its own room above it.
                 let above = if matches!(block, Block::Heading { .. }) { px(8.) } else { px(0.) };
                 div()
@@ -1639,6 +1646,72 @@ impl Page for CodePage {
     }
 }
 
+impl Findable for CodePage {
+    fn find(&mut self) -> &mut Find {
+        &mut self.find
+    }
+
+    fn look(&mut self, needle: &str, _cx: &mut Context<Self>) -> usize {
+        let prev = self.find_hits.get(self.find.current).copied();
+        self.find_hits.clear();
+        self.closed_folds.clear();
+        if needle.is_empty() {
+            return 0;
+        }
+        for (b, block) in self.readme_blocks.iter().enumerate() {
+            let scan = scan_block(2, b, block, &self.folds, needle);
+            for occ in 0..scan.matches {
+                self.find_hits.push((b, occ));
+            }
+            self.closed_folds.extend(scan.closed_folds);
+        }
+        self.find.current = find::keep_current(prev.as_ref(), &self.find_hits);
+        self.find_hits.len()
+    }
+
+    fn go(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(&(block, _)) = self.find_hits.get(index)
+            && let Some(row) = self.rows.iter().position(|r| *r == BrowseRow::ReadmeBlock(block))
+        {
+            self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+            cx.notify();
+        }
+    }
+
+    fn left_out(&self, cx: &Context<Self>) -> Option<LeftOut> {
+        let count = self.closed_folds.len();
+        if count == 0 {
+            return None;
+        }
+        let text = if count == 1 {
+            "1 folded section isn't searched".into()
+        } else {
+            format!("{count} folded sections aren't searched").into()
+        };
+        let view = cx.weak_entity();
+        Some(LeftOut {
+            text,
+            action: "Unfold".into(),
+            open: Rc::new(move |_, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    for fold in std::mem::take(&mut this.closed_folds) {
+                        if !this.folds.remove(&fold) {
+                            this.folds.insert(fold);
+                        }
+                    }
+                    this.list.remeasure();
+                    find::refresh(this, cx);
+                    cx.notify();
+                });
+            }),
+        })
+    }
+
+    fn give_back_focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.clone().focus(window, cx);
+    }
+}
+
 impl Render for CodePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
@@ -1681,7 +1754,7 @@ impl Render for CodePage {
 
         div()
             .id("code-page")
-            .key_context("Code")
+            .key_context("Code Findable")
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -1735,11 +1808,42 @@ impl Render for CodePage {
                     hub(cx).clone().update(cx, |h, cx| h.open(account, route, false, cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
-                if this.is_file
-                    && let Some(fv) = &this.file_view
-                {
-                    fv.update(cx, |fv, cx| fv.open_find(window, cx));
+            .on_action(cx.listener(|this, _: &find::Open, window, cx| {
+                if this.is_file {
+                    if let Some(fv) = &this.file_view {
+                        fv.update(cx, |fv, cx| fv.open_find(window, cx));
+                    }
+                } else if !this.readme_blocks.is_empty() {
+                    find::open(this, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::Next, _, cx| {
+                if this.is_file {
+                    if let Some(fv) = &this.file_view {
+                        fv.update(cx, |fv, cx| find::step(fv, true, cx));
+                    }
+                } else {
+                    find::step(this, true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::Previous, _, cx| {
+                if this.is_file {
+                    if let Some(fv) = &this.file_view {
+                        fv.update(cx, |fv, cx| find::step(fv, false, cx));
+                    }
+                } else {
+                    find::step(this, false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &find::Close, window, cx| {
+                if this.is_file {
+                    if let Some(fv) = &this.file_view {
+                        fv.update(cx, |fv, cx| {
+                            find::close(fv, window, cx);
+                        });
+                    }
+                } else {
+                    find::close(this, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &JumpToLine, window, cx| {
@@ -1757,6 +1861,10 @@ impl Render for CodePage {
                 }
                 if this.picker_open {
                     this.picker_open = false;
+                    handled = true;
+                }
+                if !this.is_file && this.find.open {
+                    this.find.open = false;
                     handled = true;
                 }
                 if let Some(fv) = &this.file_view {
@@ -1777,6 +1885,7 @@ impl Render for CodePage {
                 cx.notify();
             }))
             .children(save::bar(self.account, &self.zip(), cx))
+            .when(!self.is_file && self.find.open, |d| d.child(find::bar(self, "Find in document", cx)))
             .child(body)
             .when(self.finder_open, |d| {
                 d.child(

@@ -55,6 +55,154 @@ impl Render for DraggedTask {
     }
 }
 
+/// What is being searched for while drawing a block, and which occurrence in that block is current.
+#[derive(Clone, Copy)]
+pub struct FindMark<'a> {
+    pub needle: &'a str,
+    pub current: Option<usize>,
+}
+
+/// Result of scanning a rendered block for a search needle without building GPUI elements.
+#[derive(Default)]
+pub struct Scan {
+    pub matches: usize,
+    pub closed_folds: Vec<Fold>,
+}
+
+/// Counts matches of `needle` (already lowercase) in the visible text of `block` and collects
+/// any closed `<details>` folds that were skipped. Matches the exact traversal and fold IDs of [`Draw`].
+pub fn scan_block(doc: u64, block_ix: usize, block: &Block, folds: &HashSet<Fold>, needle: &str) -> Scan {
+    struct Scanner<'a> {
+        doc: u64,
+        block: usize,
+        folds: &'a HashSet<Fold>,
+        needle: &'a str,
+        next: u32,
+        out: Scan,
+    }
+    impl Scanner<'_> {
+        fn id(&mut self) -> u32 {
+            self.next += 1;
+            self.next
+        }
+        fn text(&mut self, text: &str) {
+            self.id();
+            if !self.needle.is_empty() {
+                self.out.matches += crate::find::matches(text, self.needle).len();
+            }
+        }
+        fn spans(&mut self, spans: &[&Span]) {
+            let mut joined = String::new();
+            for span in spans {
+                joined.push_str(&span.text);
+            }
+            self.text(&joined);
+        }
+        fn inline(&mut self, inline: &[Inline]) {
+            let mut lines: Vec<Vec<&Inline>> = vec![vec![]];
+            for part in inline {
+                match part {
+                    Inline::Break => lines.push(vec![]),
+                    _ => lines.last_mut().expect("starts with one").push(part),
+                }
+            }
+            for line in lines {
+                if line.is_empty() {
+                    continue;
+                }
+                if !line.iter().any(|i| matches!(i, Inline::Image(_)) || is_math(i)) {
+                    let spans: Vec<_> = line
+                        .iter()
+                        .filter_map(|i| match i {
+                            Inline::Text(span) => Some(span),
+                            _ => None,
+                        })
+                        .collect();
+                    self.spans(&spans);
+                    continue;
+                }
+                let pictures = line.iter().any(|i| matches!(i, Inline::Image(_)));
+                for part in line {
+                    match part {
+                        Inline::Image(_) => {
+                            self.id();
+                        }
+                        // Drawn as a picture, with nothing to mark.
+                        Inline::Text(span) if span.style.math => {
+                            self.id();
+                        }
+                        Inline::Text(span) => {
+                            for word in span.text.split_inclusive(' ').filter(|w| !pictures || !w.trim().is_empty()) {
+                                self.text(word);
+                            }
+                        }
+                        Inline::Break => {}
+                    }
+                }
+            }
+        }
+        fn blocks(&mut self, blocks: &[Block]) {
+            for block in blocks {
+                self.block(block);
+            }
+        }
+        fn block(&mut self, block: &Block) {
+            match block {
+                Block::Para { text, .. } | Block::Heading { text, .. } => self.inline(text),
+                Block::Code { text, .. } => {
+                    self.id();
+                    let spans: Vec<_> = text.iter().collect();
+                    self.spans(&spans);
+                }
+                Block::Suggestion { removed, added } => {
+                    self.id();
+                    for line in removed.iter().chain(added) {
+                        let spans: Vec<_> = line.iter().collect();
+                        self.spans(&spans);
+                    }
+                }
+                Block::List { items, .. } => {
+                    for item in items {
+                        self.blocks(&item.blocks);
+                    }
+                }
+                Block::Quote(blocks) | Block::Alert { blocks, .. } => self.blocks(blocks),
+                Block::Table { rows } => {
+                    self.id();
+                    for row in rows {
+                        for cell in row {
+                            self.blocks(&cell.blocks);
+                        }
+                    }
+                }
+                Block::Details { summary, open, blocks } => {
+                    let id = self.id();
+                    let fold = (self.doc, self.block, id);
+                    let shown = *open != self.folds.contains(&fold);
+                    self.inline(summary);
+                    if shown {
+                        let after = self.next;
+                        self.blocks(blocks);
+                        self.next = after;
+                    } else {
+                        self.out.closed_folds.push(fold);
+                    }
+                    self.next += 1000;
+                }
+                // Drawn as a picture too: its source isn't searched.
+                Block::Embed { .. } => {
+                    self.id();
+                    self.id();
+                }
+                Block::Rule => {}
+            }
+        }
+    }
+    let mut scanner = Scanner { doc, block: block_ix, folds, needle, next: 0, out: Scan::default() };
+    scanner.block(block);
+    scanner.out
+}
+
 /// Draws one top-level block, handing out ids and reading order as it goes.
 ///
 /// Long documents are drawn block by block, as rows of a list. The row needs an element id
@@ -81,6 +229,9 @@ pub struct Draw<'a> {
     jump: Option<OnJump>,
     /// The repository's own, for what people write in it. Files don't get them on GitHub either.
     autolinks: Autolinks,
+    /// Optional search term to highlight while drawing, and how many matches were seen in this block.
+    find: Option<FindMark<'a>>,
+    find_seen: usize,
     /// Collects the text with its place in the reading order, when it is wanted for copying.
     read: Option<Vec<(u64, SharedString)>>,
 }
@@ -140,6 +291,8 @@ impl<'a> Draw<'a> {
             boxes: 0,
             jump: None,
             autolinks: None,
+            find: None,
+            find_seen: 0,
             read: None,
         }
     }
@@ -173,6 +326,12 @@ impl<'a> Draw<'a> {
         self
     }
 
+    /// Highlights occurrences of a search term while drawing this block.
+    pub fn find(mut self, mark: Option<FindMark<'a>>) -> Self {
+        self.find = mark;
+        self
+    }
+
     fn task_box(&mut self, done: bool, cx: &App) -> AnyElement {
         let p = cx.palette();
         let index = self.boxes;
@@ -199,7 +358,7 @@ impl<'a> Draw<'a> {
 
     /// Moves to a top-level block.
     pub fn at(mut self, block: usize, order: u64) -> Self {
-        (self.block, self.order, self.next) = (block, order, 0);
+        (self.block, self.order, self.next, self.find_seen) = (block, order, 0, 0);
         self
     }
 
@@ -283,6 +442,17 @@ impl<'a> Draw<'a> {
             }
         }
         marks.retain(|(at, _): &(std::ops::Range<usize>, _)| !at.is_empty());
+        if self.read.is_none()
+            && let Some(find) = self.find
+            && !find.needle.is_empty()
+        {
+            let current = find.current.and_then(|c| c.checked_sub(self.find_seen));
+            let hit_marks = crate::find::highlights(&text, find.needle, current, p);
+            self.find_seen += hit_marks.len();
+            if !hit_marks.is_empty() {
+                marks = combine_highlights(marks, hit_marks).collect();
+            }
+        }
         let text = SharedString::from(text);
         let (id, account) = (self.id(), self.account);
         let order = self.order << PART | u64::from(id);
@@ -318,6 +488,9 @@ impl<'a> Draw<'a> {
     fn image(&mut self, image: &Image, cx: &App) -> AnyElement {
         let p = cx.palette();
         let (id, account) = (self.id(), self.account);
+        if self.read.is_some() {
+            return div().into_any_element();
+        }
         let dark = p.dark;
         if image.only.is_some_and(|only| only != dark) {
             return div().into_any_element();
@@ -362,7 +535,9 @@ impl<'a> Draw<'a> {
     /// A formula between words. Until it is drawn, and if it can't be, its source shows.
     fn math(&mut self, span: &Span, cx: &App) -> AnyElement {
         // Also takes the id and the place that its text would have.
+        let find = self.find.take();
         let source = self.text(&[span], false, cx);
+        self.find = find;
         if self.read.is_some() {
             return source.into_any_element();
         }
@@ -373,6 +548,20 @@ impl<'a> Draw<'a> {
 
     /// A formula on its own line, a diagram, or the source of what Oxel doesn't draw.
     fn embed(
+        &mut self,
+        kind: &str,
+        source: &str,
+        code: impl Fn(Stateful<Div>) -> Stateful<Div>,
+        cx: &App,
+    ) -> AnyElement {
+        // `scan_block` leaves its source out, so nothing in it is marked.
+        let find = self.find.take();
+        let drawn = self.draw_embed(kind, source, code, cx);
+        self.find = find;
+        drawn
+    }
+
+    fn draw_embed(
         &mut self,
         kind: &str,
         source: &str,

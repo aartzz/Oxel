@@ -53,6 +53,7 @@ What every page needs:
 - **Nothing slow in `render`.** Read and sort in `reload`, and keep the result.
 - **GitHub's sizes**, from `crates/views/src/bits.rs` and [gpui-notes.md](gpui-notes.md#sizes-and-spacing).
 - If it should notice news by itself, `pace::keep_looking`.
+- **Find in page (`Cmd-F`):** store a `find::Find`, implement `find::Findable` (`look`, `go`, optional `left_out` and `give_back_focus`), add `Findable` to the page's `key_context`, handle `find::{Open, Next, Previous, Close}`, and render `find::bar` when open. Call `find::refresh` when content changes.
 
 ## A card when pointing at something
 

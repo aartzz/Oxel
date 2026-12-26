@@ -18,6 +18,7 @@ mod drafts_page;
 mod editor;
 mod embed;
 mod files;
+mod find;
 mod gists;
 pub mod history;
 mod home;

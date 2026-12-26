@@ -103,7 +103,6 @@ y code::CopyPermalink Code && !Input
 b code::OpenBlame Code && !Input
 l code::JumpToLine Code && !Input
 e code::EditThis Code && !Input
-cmd-f code::FindInFile Code
 cmd-r code::Refresh Code
 escape code::Leave Code > Input
 escape code::Leave Code
@@ -112,7 +111,6 @@ down actions::Next Actions && !Input
 k actions::Previous Actions && !Input
 up actions::Previous Actions && !Input
 enter actions::OpenRun Actions && !Input
-cmd-f actions::Find Actions
 cmd-r actions::Refresh Actions
 escape actions::Leave Actions > Input
 escape actions::Leave Actions
@@ -280,6 +278,19 @@ fn defaults(cx: &mut TestAppContext) {
                 "escape history::Leave History > Input",
             ]
             .into_iter()
+            .map(str::to_owned),
+        );
+        // One find for files, logs, threads and documents took the place of `code::FindInFile` and `actions::Find`.
+        let last = expected.iter().position(|line| line == "escape menu::Dismiss SideMenu").unwrap();
+        expected.splice(
+            last..last,
+            [
+                "cmd-f find::Open Findable",
+                "cmd-g find::Next Findable",
+                "cmd-shift-g find::Previous Findable",
+                "escape find::Close FindBar",
+                "escape find::Close FindBar > Input",
+            ]
             .map(str::to_owned),
         );
         let mut used = std::collections::HashSet::new();

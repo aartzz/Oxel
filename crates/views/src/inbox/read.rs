@@ -6,7 +6,7 @@ use gpui_kit::*;
 use settings::GroupBy;
 use store::{OutboxEntry, OutboxState, Store};
 use sync::Action;
-use ui::{Button, ButtonVariants, DropdownMenu, Octicon, PopupMenuItem, WindowExt};
+use ui::{Button, ButtonVariants, Disableable, DropdownMenu, Octicon, PopupMenuItem, WindowExt};
 
 use super::{Entry, Filter, Id, InboxView, Row};
 use crate::hub;
@@ -132,7 +132,7 @@ impl InboxView {
         self.filter != Filter::All || !self.search.read(cx).value().trim().is_empty()
     }
 
-    fn ask_to_read(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_to_read(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
         let count = Count::of(self.unread_in(&scope));
         if count.all == 0 {
             return;
@@ -193,7 +193,10 @@ impl InboxView {
     }
 
     /// The button in the toolbar, with everything that can be marked at once.
-    pub(super) fn read_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn read_offers(&self, cx: &App) -> Vec<(String, Scope)> {
+        if !self.checked.is_empty() {
+            return vec![];
+        }
         let mut choices = vec![];
         if self.narrowed(cx) {
             choices.push(("This list".to_string(), Scope::These { heading: String::new(), row: None }));
@@ -202,23 +205,28 @@ impl InboxView {
             choices.push((format!("Everything in {repo}"), Scope::Repo(repo.clone())));
         }
         choices.push(("Everything".into(), Scope::Everything));
-        let choices: Vec<_> = choices
+        choices
             .into_iter()
-            .map(|(name, scope)| {
+            .filter_map(|(name, scope)| {
                 let n = self.unread_in(&scope).count();
-                (format!("{name} ({n})"), scope, n)
+                (n > 0).then(|| (format!("{name} ({n})"), scope))
             })
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn read_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let choices = self.read_offers(cx);
         let view = cx.weak_entity();
         Button::new("mark-all-read")
             .small()
             .label("Mark all as read")
+            .disabled(choices.is_empty())
             .icon(Octicon::Read)
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
-                for (label, scope, n) in choices.clone() {
+                for (label, scope) in choices.clone() {
                     let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(label).disabled(n == 0).on_click(move |_, window, cx| {
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| this.ask_to_read(scope.clone(), window, cx));
                     }));
                 }

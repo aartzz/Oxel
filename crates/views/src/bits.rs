@@ -115,9 +115,26 @@ pub fn code_title(title: &str, cx: &App) -> StyledText {
     code_title_with(title, None, cx)
 }
 
+/// The rendered text of a title (without backtick delimiters), for searching.
+pub fn code_title_text(title: &str) -> String {
+    code_spans(title).0
+}
+
 /// The same with the number behind it, so that both wrap as one text.
 pub fn code_title_with(title: &str, number: Option<u64>, cx: &App) -> StyledText {
+    code_title_with_find(title, number, None, None, cx)
+}
+
+/// Like [`code_title_with`], optionally marking case-insensitive find matches in the title text.
+pub fn code_title_with_find(
+    title: &str,
+    number: Option<u64>,
+    needle: Option<&str>,
+    current: Option<usize>,
+    cx: &App,
+) -> StyledText {
     let (mut text, spans) = code_spans(title);
+    let title_len = text.len();
     let quiet = number.map(|number| {
         let start = text.len();
         text.push_str(&if start == 0 { format!("#{number}") } else { format!(" #{number}") });
@@ -129,9 +146,17 @@ pub fn code_title_with(title: &str, number: Option<u64>, cx: &App) -> StyledText
         (start..text.len(), style)
     });
     let look = cx.look();
-    let mark = HighlightStyle { background_color: Some(color(cx.palette().bg_neutral_muted)), ..Default::default() };
+    let p = cx.palette();
+    let mark = HighlightStyle { background_color: Some(color(p.bg_neutral_muted)), ..Default::default() };
     let fonts: Vec<_> = spans.iter().map(|at| (at.clone(), look.code_font.clone())).collect();
-    let marks = spans.into_iter().map(|at| (at, mark)).chain(quiet);
+    let marks: Vec<_> = spans.into_iter().map(|at| (at, mark)).chain(quiet).collect();
+    let marks: Vec<_> = match needle.filter(|n| !n.is_empty()) {
+        Some(needle) => {
+            let hits = crate::find::highlights(&text[..title_len], needle, current, p);
+            combine_highlights(marks, hits).collect()
+        }
+        None => marks,
+    };
     StyledText::new(text).with_highlights(marks).with_font_family_overrides(fonts)
 }
 

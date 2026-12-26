@@ -571,6 +571,7 @@ impl Workspace {
 
     fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let accounts = hub(cx).read(cx).accounts.clone();
+        views::history::forget_signed_out(cx);
         match (&self.sign_in, accounts.is_empty()) {
             (None, true) => self.start_sign_in(Permissions::default(), window, cx),
             // Not asked for: it was only there because no account was.
@@ -600,6 +601,8 @@ impl Workspace {
                 i += 1;
             }
         }
+        // Nor may Cmd-Shift-T bring them back.
+        self.closed.retain(|c| c.place.account == 0 || accounts.iter().any(|a| a.id == c.place.account));
         cx.notify();
     }
 
@@ -1070,6 +1073,9 @@ impl Workspace {
             self.finish_recent();
         }
         self.recent.retain(|id| self.tabs.iter().any(|tab| tab.id == *id));
+        // A new first tab comes from the settings, not from `insert`.
+        let missing: Vec<_> = self.tabs.iter().map(|tab| tab.id).filter(|id| !self.recent.contains(id)).collect();
+        self.recent.extend(missing);
         let len = self.recent.len();
         if len <= 1 {
             return;
@@ -1344,7 +1350,7 @@ impl Workspace {
 
     fn save(&self, cx: &App) {
         let places = self.tabs.iter().skip(1).map(|t| t.place.clone()).collect();
-        let _ = hub(cx).read(cx).store.set_setting("tabs", &Saved { places, active: self.active });
+        let _ = hub(cx).read(cx).store.set_places("tabs", &Saved { places, active: self.active });
     }
 }
 
@@ -1866,6 +1872,31 @@ mod tests {
         let len = window.update(cx, |this, _, _| this.tabs.len()).unwrap();
         window.update(cx, |this, window, cx| this.cycle(1, window, cx)).unwrap();
         assert_eq!(active(cx), (before + 1) % len);
+    }
+
+    #[gpui_kit::test]
+    fn closed_tabs_go_with_their_account(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = with_tabs(cx, dir.path(), &[Route::pull("acme/rocket", 7), Route::pull("acme/rocket", 8)]);
+        window.update(cx, |this, window, cx| this.close_now(2, window, cx)).unwrap();
+        assert_eq!(window.update(cx, |this, _, _| this.closed.len()).unwrap(), 1);
+        cx.update(|cx| hub(cx).clone().update(cx, |hub, _| hub.accounts.retain(|a| a.id != 1)));
+        window.update(cx, |this, window, cx| this.accounts_changed(window, cx)).unwrap();
+        assert!(window.update(cx, |this, _, _| this.closed.is_empty() && this.tabs.len() == 1).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_tab_reaches_a_first_tab_from_the_settings(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = with_tabs(cx, dir.path(), &[Route::pull("acme/rocket", 7)]);
+        window.update(cx, |this, window, cx| this.show(1, window, cx)).unwrap();
+        cx.update(|cx| hub(cx).clone().update(cx, |hub, cx| hub.set(&["tabs", "first"], "home", cx)));
+        cx.run_until_parked();
+        let (first, active) = window.update(cx, |this, _, _| (this.tabs[0].place.route.clone(), this.active)).unwrap();
+        assert_eq!((first, active), (Route::Home, 1));
+        window.update(cx, |this, _, _| assert!(!this.recent.contains(&this.tabs[0].id))).unwrap();
+        window.update(cx, |this, window, cx| this.cycle_recent(true, window, cx)).unwrap();
+        assert_eq!(window.update(cx, |this, _, _| this.active).unwrap(), 0);
     }
 
     #[gpui_kit::test]

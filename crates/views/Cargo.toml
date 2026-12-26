@@ -26,5 +26,6 @@ ui = { path = "../ui" }
 tempfile = "3"
 
 [dev-dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
 testkit = { path = "../testkit" }
 gpui-kit = { workspace = true, features = ["test-support"] }

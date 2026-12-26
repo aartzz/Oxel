@@ -11,6 +11,7 @@ mod iterations;
 mod list;
 mod local;
 mod model;
+mod offers;
 pub(crate) mod ops;
 mod roadmap;
 mod rows;
@@ -25,13 +26,10 @@ use std::{
 use github::projects::{Item, ItemsAnswer, Project, ProjectAnswer, View};
 use gpui_kit::{prelude::*, *};
 use store::Change;
-use sync::{
-    PageState, Priority, Want,
-    projects::{self as wants, ProjectChange},
-};
+use sync::{PageState, Priority, Want, projects as wants};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, PopupMenuItem, Spinner,
-    Tooltip, WindowExt, color, octicon,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Spinner, Tooltip,
+    WindowExt, color, octicon,
 };
 
 use crate::{
@@ -680,32 +678,16 @@ impl ProjectPage {
         let closed = self.project.as_ref().is_some_and(|pr| pr.closed);
         let desc =
             self.project.as_ref().and_then(|pr| pr.short_description.as_deref()).filter(|s| !s.trim().is_empty());
-        let url = self.github_url();
-
+        let offers = self.offers(None);
         let view = cx.weak_entity();
-        let more_menu = self.can_update().then(|| {
-            Button::new("project-more").ghost().small().icon(Octicon::KebabHorizontal).dropdown_menu(
-                move |menu, _, _| {
-                    let v = view.clone();
-                    let menu = menu.item(PopupMenuItem::new("Fields…").on_click({
-                        let v = v.clone();
-                        move |_, _, cx| {
-                            let _ = v.update(cx, |this, cx| this.open_fields(cx));
-                        }
-                    }));
-                    if closed {
-                        menu.item(PopupMenuItem::new("Reopen project").on_click(move |_, _, cx| {
-                            let _ = v.update(cx, |this, cx| this.act(ProjectChange::Close { closed: false }, cx));
-                        }))
-                    } else {
-                        menu.item(PopupMenuItem::new("Close project").on_click(move |_, window, cx| {
-                            let _ = v.update(cx, |this, cx| this.confirm_close_project(window, cx));
-                        }))
-                    }
-                },
-            )
+        let menu_items = offers.iter().filter(|o| o.menu).cloned().collect::<Vec<_>>();
+        let more_menu = (!menu_items.is_empty()).then(|| {
+            Button::new("project-more")
+                .ghost()
+                .small()
+                .icon(Octicon::KebabHorizontal)
+                .dropdown_menu(move |menu, _, _| Self::offer_menu(menu, &menu_items, &view))
         });
-
         let row1 = hstack(8.)
             .w_full()
             .px(side)
@@ -714,11 +696,11 @@ impl ProjectPage {
             .child(div().min_w_0().truncate().child(heading(title)))
             .when(closed, |d| d.child(tag("Closed", p.fg_done, p.border_done_emphasis)))
             .child(div().flex_1())
-            .child(
-                icon_button("open-project-github", Octicon::LinkExternal, "Open on github.com", p)
+            .children(offers.into_iter().find(|o| o.id == "open-project-github").map(|o| {
+                icon_button(o.id, o.icon, "Open on github.com", p)
                     .tooltip(|window, cx| Tooltip::new("Open on github.com").build(window, cx))
-                    .on_click(move |_, _, cx| crate::leave(&url, crate::Gap::SamePage, cx)),
-            )
+                    .on_click(cx.listener(move |this, _, w, cx| this.take(&o, false, false, w, cx)))
+            }))
             .children(more_menu);
 
         let desc_row = desc.map(|d| {
@@ -784,18 +766,12 @@ impl ProjectPage {
                 .into_any_element()
         };
 
-        let discard = self.filter_is_modified().then(|| {
-            Button::new("discard-filter")
-                .label("Discard")
-                .on_click(cx.listener(|this, _, window, cx| this.discard_filter(window, cx)))
-        });
-        let known = self.active_view().is_some_and(|v| !ops::is_pending(&v.id));
-        let save = (self.filter_is_modified() && self.can_update() && known).then(|| {
-            Button::new("save-filter")
-                .label("Save to view")
-                .on_click(cx.listener(|this, _, _, cx| this.save_filter(cx)))
-        });
-
+        let controls =
+            self.offers(None).into_iter().filter(|o| matches!(o.id, "discard-filter" | "save-filter")).map(|o| {
+                Button::new(o.id)
+                    .label(o.name.clone())
+                    .on_click(cx.listener(move |this, _, w, cx| this.take(&o, false, false, w, cx)))
+            });
         let capped_note = self.capped.then(|| {
             div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child("Showing the first 2,000 items")
         });
@@ -808,8 +784,7 @@ impl ProjectPage {
             .border_b_1()
             .border_color(color(p.border_muted))
             .child(div().key_context("ProjectFilter").flex_1().min_w_0().child(field))
-            .children(discard)
-            .children(save)
+            .children(controls)
             .children(capped_note)
     }
 
@@ -899,6 +874,10 @@ impl Focusable for ProjectPage {
 }
 
 impl Page for ProjectPage {
+    fn actions(&self, cx: &mut Context<Self>) -> Vec<crate::PageAction> {
+        self.page_actions(cx)
+    }
+
     fn route(&self) -> Option<Route> {
         Some(Route::Project { owner: self.owner.clone(), org: self.org, number: self.number, view: self.view_number })
     }

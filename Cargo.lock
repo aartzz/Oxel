@@ -10320,6 +10320,7 @@ dependencies = [
  "pulldown-cmark",
  "render",
  "report",
+ "rusqlite",
  "serde",
  "serde-saphyr",
  "serde_json",

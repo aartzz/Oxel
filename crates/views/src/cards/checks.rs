@@ -259,3 +259,32 @@ fn links_of_strangers_count_only_on_github() {
         assert_eq!(of_link(url), subject, "{url}");
     }
 }
+
+/// A line of text with a link that starts in its middle and goes on below.
+struct Wrapped(Vec<render::html::Block>);
+
+impl Render for Wrapped {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let folds = Default::default();
+        let mut draw = crate::content::Draw::new(1, 7, &folds, Rc::new(|_, _, _| ()), 300.);
+        let text = draw.blocks(&self.0, false, Some(window), cx);
+        div().size_full().child(div().w(px(300.)).line_height(px(20.)).children(text)).child(cards(cx))
+    }
+}
+
+#[gpui_kit::test]
+fn text_beside_a_wrapped_link_is_not_the_link(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let _github = testing::demo(dir.path(), cx);
+    let blocks = render::html::parse(
+        "<p>Words before it <a href=\"https://github.com/acme/rocket/issues/42\">a link with so many words that \
+         it goes on for more than one line of this text</a></p>",
+    );
+    let (_, cx) = cx.add_window_view(|_, _| Wrapped(blocks));
+    let (beside, below) = (point(px(10.), px(10.)), point(px(12.), px(30.)));
+    let resting = |cx: &mut VisualTestContext| cx.update(|_, cx| cards(cx).read(cx).resting.is_some());
+    go(below, cx);
+    assert!(resting(cx), "the second line is the link");
+    go(beside, cx);
+    assert!(!resting(cx), "the text before it isn't");
+}
