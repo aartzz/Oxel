@@ -138,6 +138,20 @@ pub fn migrate(conn: &mut Connection) -> crate::Result<()> {
         }
         tx.pragma_update(None, "user_version", i as i64 + 1)?;
     }
+    // Earlier version-4 caches indexed discussion threads but skipped lists and pins.
+    // The existing tables are sufficient. Keep the marker and the new rows atomic.
+    let first =
+        tx.execute("INSERT OR IGNORE INTO setting(key,value) VALUES ('index:discussion-lists:1','true')", [])?;
+    if first == 1 && done >= 4 {
+        let mut pages = tx.prepare(
+            "SELECT account,key,body FROM page WHERE key GLOB 'graphql:Discussions:*'
+             OR key GLOB 'graphql:DiscussionsAbout:*'",
+        )?;
+        let mut rows = pages.query([])?;
+        while let Some(row) = rows.next()? {
+            crate::words::replace(&tx, row.get(0)?, &row.get::<_, String>(1)?, &row.get::<_, String>(2)?)?;
+        }
+    }
     tx.commit()?;
     Ok(())
 }
@@ -195,6 +209,28 @@ mod tests {
         let hits: i64 =
             conn.query_row("SELECT count(*) FROM words WHERE words MATCH 'countdown'", [], |r| r.get(0)).unwrap();
         assert_eq!(hits, 1);
+    }
+
+    #[test]
+    fn already_cached_discussion_lists_are_indexed_once() {
+        for version in [3, 4] {
+            let mut conn = old(version);
+            conn.execute(
+                "INSERT INTO page(account,key,body,fetched_at,used_at) VALUES (1,?1,?2,1,1)",
+                [
+                    r#"graphql:Discussions:{"owner":"a","name":"b"}"#,
+                    r#"{"repository":{"discussions":{"nodes":[{"number":17,"title":"Launch"}]}}}"#,
+                ],
+            )
+            .unwrap();
+            migrate(&mut conn).unwrap();
+            let changes = conn.total_changes();
+            migrate(&mut conn).unwrap();
+            assert_eq!(conn.total_changes(), changes);
+            let hits: i64 =
+                conn.query_row("SELECT count(*) FROM words WHERE words MATCH 'launch'", [], |r| r.get(0)).unwrap();
+            assert_eq!(hits, 1);
+        }
     }
 
     #[test]
