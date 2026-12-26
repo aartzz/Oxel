@@ -49,8 +49,9 @@ pub enum Sketch {
         source: String,
         colors: render::map::Colors,
     },
-    /// A 3D model in the text format of STL.
+    /// Geometry only, with no external materials.
     Model {
+        format: render::stl::Format,
         source: String,
         color: u32,
     },
@@ -193,8 +194,8 @@ fn draw(sketch: &Sketch, limit: Duration) -> Result<Done, String> {
             pixels(&formula.svg, formula.below)
         }
         Sketch::Map { source, colors } => pixels(&render::map::draw(source, *colors)?, 0.),
-        Sketch::Model { source, color } => {
-            let model = render::stl::draw(source, *color)?;
+        Sketch::Model { format, source, color } => {
+            let model = format.draw(source, *color)?;
             let size = resvg::tiny_skia::IntSize::from_wh(model.width, model.height).ok_or("it is empty")?;
             let picture = resvg::tiny_skia::Pixmap::from_vec(model.pixels, size).ok_or("it is empty")?;
             let png = picture.encode_png().map_err(|e| e.to_string())?;

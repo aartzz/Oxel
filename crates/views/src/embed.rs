@@ -38,19 +38,20 @@ pub fn map(source: &str, cx: &App) -> Drawing {
     hub(cx).read(cx).engine.drawing(&Sketch::Map { source: source.into(), colors })
 }
 
-pub fn model(source: &str, cx: &App) -> Drawing {
+pub fn model(format: render::stl::Format, source: &str, cx: &App) -> Drawing {
     let color = rgb_of(cx.palette().fg_muted);
-    hub(cx).read(cx).engine.drawing(&Sketch::Model { source: source.into(), color })
+    hub(cx).read(cx).engine.drawing(&Sketch::Model { format, source: source.into(), color })
 }
 
 /// Width, depth and height of a 3D model. STL has no unit.
-pub fn size_of_model(source: &str) -> Option<SharedString> {
+pub fn size_of_model(format: render::stl::Format, source: &str) -> Option<SharedString> {
     thread_local! {
         // Rows are drawn often, and the source is long.
         static KNOWN: RefCell<HashMap<u64, Option<SharedString>>> = RefCell::default();
     }
     let key = {
         let mut hasher = DefaultHasher::new();
+        format.hash(&mut hasher);
         source.hash(&mut hasher);
         hasher.finish()
     };
@@ -59,7 +60,7 @@ pub fn size_of_model(source: &str) -> Option<SharedString> {
             known.clear();
         }
         let size = || {
-            let [width, depth, height] = render::stl::size(source).ok()?;
+            let [width, depth, height] = format.size(source).ok()?;
             let short = |n: f32| ((f64::from(n) * 100.).round() / 100.).to_string();
             Some(format!("{} × {} × {}", short(width), short(depth), short(height)).into())
         };

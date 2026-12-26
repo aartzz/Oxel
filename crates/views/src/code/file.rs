@@ -60,6 +60,7 @@ fn is_rendered(path: &str) -> bool {
 fn local_drawing(path: &str) -> Option<(&'static str, usize)> {
     let (_, ext) = path.rsplit_once('.')?;
     match ext.to_ascii_lowercase().as_str() {
+        "obj" => Some(("obj", render::stl::LONGEST)),
         "stl" => Some(("stl", render::stl::LONGEST)),
         "geojson" => Some(("geojson", render::map::LONGEST)),
         "topojson" => Some(("topojson", render::map::LONGEST)),
@@ -1090,6 +1091,20 @@ mod tests {
         for color in [0x59636e, 0x9198a1] {
             let model = render::stl::draw(source, color).unwrap();
             assert_eq!(model.size, [6., 4., 8.]);
+            assert!(model.pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        }
+    }
+
+    #[test]
+    fn wavefront_files_show_the_geometry_without_materials() {
+        let source = include_str!("../../../testkit/src/demo/samples/fin.obj");
+        assert_eq!(local_drawing("fin.OBJ"), Some(("obj", render::stl::LONGEST)));
+        assert!(!is_binary_ext("fin.obj"));
+        assert!(has_preview("fin.obj"));
+        let format = render::stl::Format::Obj;
+        assert_eq!(format.size(source).unwrap(), [4., 0.25, 2.]);
+        for color in [0x59636e, 0x9198a1] {
+            let model = format.draw(source, color).unwrap();
             assert!(model.pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
         }
     }

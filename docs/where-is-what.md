@@ -271,7 +271,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
   `pick.rs` and `review.rs` write comments, `rich.rs` shows pictures and tables, `span.rs` picks commits, `news.rs` handles a push while
   someone reads. The files ending in `checks.rs` are tests in a window, except `thread/checks.rs`.
 - **`code/`**: `folder.rs`, `file.rs` and `documents.rs` draw `CodePage`, `lines.rs` the lines, `kinds/` tables, notebooks, archives and pictures,
-  `file.rs` also passes Mermaid files directly to the drawing renderer in `document.rs`.
+  `file.rs` also passes Mermaid, GeoJSON, TopoJSON, ASCII STL and Wavefront OBJ files to `document.rs` for local previews.
   `outline.rs` and `uses.rs` symbols, `about.rs` and `title.rs` what is around the files, `clone_search.rs` and `mac_results.rs` the search on this Mac.
 - **`project/`**: `model.rs`, `ops.rs` and `dates.rs` are pure functions, `table.rs`, `board.rs` and `roadmap.rs` the three layouts,
   `actions.rs` and `edit.rs` changes, `views.rs` the tabs, `draft.rs` the panel for drafts.

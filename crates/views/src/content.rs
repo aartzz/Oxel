@@ -613,12 +613,13 @@ impl<'a> Draw<'a> {
         let span = Span { text: source.to_string(), style: Style::default() };
         let text = self.text(&[&span], true, cx);
         let size = f32::from(cx.look().text_size) * self.scale;
+        let format = if kind == "obj" { render::stl::Format::Obj } else { render::stl::Format::Stl };
         let drawing = match kind {
             _ if self.read.is_some() => None,
             "math" => Some(embed::formula(source, true, size, p.fg_default, cx)),
             "mermaid" => Some(embed::diagram(source, cx)),
             "geojson" | "topojson" => Some(embed::map(source, cx)),
-            "stl" => Some(embed::model(source, cx)),
+            "stl" | "obj" => Some(embed::model(format, source, cx)),
             "video" => Some(embed::still(source, cx)),
             _ => None,
         };
@@ -652,7 +653,7 @@ impl<'a> Draw<'a> {
                     frame.role(Role::Button).aria_label(label).cursor_pointer()
                 };
                 return match kind {
-                    "stl" => frame
+                    "stl" | "obj" => frame
                         .role(Role::Image)
                         .aria_label("3D model")
                         .flex_col()
@@ -660,7 +661,7 @@ impl<'a> Draw<'a> {
                         .gap(px(4.))
                         .child(picture)
                         .children(
-                            embed::size_of_model(&source)
+                            embed::size_of_model(format, &source)
                                 .map(|size| div().text_size(px(12.)).text_color(color(p.fg_muted)).child(size)),
                         ),
                     "video" => opens(frame, "Play video")
@@ -687,7 +688,7 @@ impl<'a> Draw<'a> {
                 .into_any_element();
             }
             Some(Drawing::Failed(why)) if kind == "math" => format!("Oxel can't draw this formula: {why}"),
-            Some(Drawing::Failed(why)) if kind == "stl" => format!("Oxel can't draw this model: {why}"),
+            Some(Drawing::Failed(why)) if matches!(kind, "stl" | "obj") => format!("Oxel can't draw this model: {why}"),
             Some(Drawing::Failed(why)) if kind == "mermaid" => format!("Oxel can't draw this diagram: {why}"),
             Some(Drawing::Failed(why)) => format!("Oxel can't draw this map: {why}"),
             None => format!("{kind}, shown as source"),

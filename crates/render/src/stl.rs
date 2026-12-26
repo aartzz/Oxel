@@ -1,6 +1,8 @@
-//! 3D models in ASCII STL, drawn on the CPU from three sides.
+//! 3D models in ASCII STL or Wavefront OBJ, drawn on the CPU from three sides.
 
-/// The most STL text that is worth drawing.
+mod obj;
+
+/// The most model text that is worth drawing.
 pub const LONGEST: usize = 50 << 10;
 
 const VIEW: usize = 480;
@@ -33,33 +35,52 @@ pub struct Model {
     pub size: [f32; 3],
 }
 
-/// Draws an ASCII STL model in three orthographic views. `color` is 0xRRGGBB.
-pub fn draw(source: &str, color: u32) -> Result<Model, String> {
-    if source.len() > LONGEST {
-        return Err("it is too long".into());
-    }
-    let mut tris = parse(source)?;
-    let size = normalize(&mut tris)?;
-    let rgb = [f64::from((color >> 16) & 0xff), f64::from((color >> 8) & 0xff), f64::from(color & 0xff)];
-    let light = unit([-0.4, 0.6, 0.7]);
-    let mut pixels = vec![0u8; WIDTH * HEIGHT * 4];
-    let mut cbuf = vec![[0u8; 4]; SS_VIEW * SS_VIEW];
-    let mut zbuf = vec![f64::NEG_INFINITY; SS_VIEW * SS_VIEW];
-    for (i, view) in views().iter().enumerate() {
-        cbuf.fill([0, 0, 0, 0]);
-        zbuf.fill(f64::NEG_INFINITY);
-        render_view(&tris, view, rgb, light, &mut cbuf, &mut zbuf);
-        downsample(&cbuf, &mut pixels, i * (VIEW + GAP));
-    }
-    Ok(Model { pixels, width: WIDTH as u32, height: HEIGHT as u32, size })
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Format {
+    Stl,
+    Obj,
 }
 
-/// Width, depth and height of the object in its own units.
-pub fn size(source: &str) -> Result<[f32; 3], String> {
-    if source.len() > LONGEST {
-        return Err("it is too long".into());
+impl Format {
+    fn triangles(self, source: &str) -> Result<Vec<Tri>, String> {
+        if source.len() > LONGEST {
+            return Err("it is too long".into());
+        }
+        match self {
+            Self::Stl => parse(source),
+            Self::Obj => obj::parse(source),
+        }
     }
-    normalize(&mut parse(source)?)
+
+    pub fn size(self, source: &str) -> Result<[f32; 3], String> {
+        normalize(&mut self.triangles(source)?)
+    }
+
+    /// Draws a model in three orthographic views. `color` is 0xRRGGBB.
+    pub fn draw(self, source: &str, color: u32) -> Result<Model, String> {
+        let mut tris = self.triangles(source)?;
+        let size = normalize(&mut tris)?;
+        let rgb = [f64::from((color >> 16) & 0xff), f64::from((color >> 8) & 0xff), f64::from(color & 0xff)];
+        let light = unit([-0.4, 0.6, 0.7]);
+        let mut pixels = vec![0u8; WIDTH * HEIGHT * 4];
+        let mut cbuf = vec![[0u8; 4]; SS_VIEW * SS_VIEW];
+        let mut zbuf = vec![f64::NEG_INFINITY; SS_VIEW * SS_VIEW];
+        for (i, view) in views().iter().enumerate() {
+            cbuf.fill([0, 0, 0, 0]);
+            zbuf.fill(f64::NEG_INFINITY);
+            render_view(&tris, view, rgb, light, &mut cbuf, &mut zbuf);
+            downsample(&cbuf, &mut pixels, i * (VIEW + GAP));
+        }
+        Ok(Model { pixels, width: WIDTH as u32, height: HEIGHT as u32, size })
+    }
+}
+
+pub fn draw(source: &str, color: u32) -> Result<Model, String> {
+    Format::Stl.draw(source, color)
+}
+
+pub fn size(source: &str) -> Result<[f32; 3], String> {
+    Format::Stl.size(source)
 }
 
 /// Reads triangles from whitespace-separated ASCII STL words, ignoring normals.
