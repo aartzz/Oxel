@@ -84,6 +84,8 @@ pub use people::PeoplePage;
 pub use refs::{BranchesPage, TagsPage};
 pub use symbol_search::{NamedSymbol, best_symbols, symbols_in_clone, symbols_in_file};
 pub use title::page_heading;
+#[cfg(test)]
+pub(crate) use title::refused_repo_actions;
 pub(crate) use title::releases_or_tags;
 use title::repo_title;
 
@@ -424,6 +426,8 @@ pub struct CodePage {
     find: Find,
     find_hits: Vec<(usize, usize)>,
     closed_folds: Vec<Fold>,
+    /// Focus handle for the Star button group, to prefetch star lists on keyboard focus.
+    star_focus: FocusHandle,
     focus: FocusHandle,
 }
 
@@ -470,12 +474,24 @@ impl CodePage {
             Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
                 this.reload(window, cx);
             }
-            Change::Outbox(acc) if *acc == this.account && this.apart.is_some() => this.follow_sync(cx),
+            Change::Outbox(acc) if *acc == this.account => {
+                if this.apart.is_some() {
+                    this.follow_sync(cx);
+                }
+                cx.notify();
+            }
             Change::Image(_) | Change::Transfers => cx.notify(),
             _ => {}
         })
         .detach();
 
+        let star_focus = cx.focus_handle();
+        cx.on_focus(&star_focus, window, |this: &mut Self, _, cx| {
+            if crate::hub(cx).read(cx).engine.has_scope(this.account, sync::me::SCOPE) == Some(true) {
+                this.want(sync::star_lists::for_repo(&this.repo), 60, cx);
+            }
+        })
+        .detach();
         let mut this = Self {
             account,
             repo,
@@ -533,9 +549,11 @@ impl CodePage {
             find: Find::new("Find in document…", window, cx),
             find_hits: vec![],
             closed_folds: vec![],
+            star_focus,
             focus: cx.focus_handle(),
         };
         this.keys.insert(profile::repo_head(&this.repo).key());
+        this.keys.insert(sync::star_lists::for_repo(&this.repo).key());
         if this.path.is_empty() {
             this.want(sync::repos::my_forks(), MY_FORKS_FRESH, cx);
         }
@@ -1438,9 +1456,12 @@ impl CodePage {
         let inner = match row {
             BrowseRow::Title => {
                 let about = (!self.has_about(window)).then(|| self.description()).flatten();
+                let refused_strip = refused::banners(&title::refused_repo_actions(account, &self.repo, cx), cx)
+                    .map(|strip| div().pt(px(12.)).child(strip));
                 div()
                     .w_full()
-                    .child(repo_title(account, &self.repo, cx))
+                    .child(repo_title(account, &self.repo, Some(&self.star_focus), cx))
+                    .children(refused_strip)
                     .children(about.map(|text| {
                         div()
                             .pt(px(16.))

@@ -45,6 +45,11 @@ pub enum Route {
         login: String,
         tab: ProfileTab,
     },
+    /// A user's star list (`github.com/stars/LOGIN/lists/SLUG`).
+    StarList {
+        login: String,
+        slug: String,
+    },
     /// GitHub search text, such as `is:open author:@me`.
     Pulls(String),
     Issues(String),
@@ -989,6 +994,7 @@ impl Route {
                 ProfileTab::People => format!("{at}/orgs/{login}/people"),
                 tab => format!("{at}/{login}?tab={}", tab.name()),
             },
+            Self::StarList { login, slug } => format!("{at}/stars/{login}/lists/{slug}"),
             Self::Pulls(q) => list_url(q, "pulls", "is:pr"),
             Self::Issues(q) => list_url(q, "issues", "is:issue"),
             Self::Seek { repo, sought } => sought.list(repo, None).url(),
@@ -1429,6 +1435,7 @@ impl Route {
             [] | ["dashboard"] => Some(Self::Home),
             ["notifications"] => Some(Self::Inbox),
             ["watching"] => Some(Self::Watching),
+            ["stars", login, "lists", slug] => Some(Self::StarList { login: login.into(), slug: slug.into() }),
             ["orgs", login, "packages"] => Some(Self::Profile { login: login.into(), tab: ProfileTab::Packages }),
             ["users" | "orgs", owner, "packages", kind, "package", name, ref tail @ ..]
                 if tail.is_empty() || matches!(tail, [id] if id.parse::<u64>().is_ok()) =>
@@ -1809,6 +1816,7 @@ impl Route {
             Self::Codespaces => Octicon::Codespaces,
             Self::Home => Octicon::Home,
             Self::Profile { .. } => Octicon::Person,
+            Self::StarList { .. } => Octicon::Star,
             Self::Inbox => Octicon::Inbox,
             Self::Comment { on, .. } => on.icon(),
             Self::Seek { repo, sought } => sought.list(repo, None).icon(),
@@ -1884,6 +1892,7 @@ impl Route {
             Self::Codespaces => "Codespaces".into(),
             Self::Home => "Home".into(),
             Self::Profile { login, .. } => login.clone(),
+            Self::StarList { slug, .. } => slug.clone(),
             Self::Inbox => "Inbox".into(),
             Self::Pulls(query) => list("Pull requests", query),
             Self::Issues(query) => list("Issues", query),
@@ -2120,6 +2129,7 @@ mod tests {
             },
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Projects },
             Route::Profile { login: "mona-dev".into(), tab: ProfileTab::Followers },
+            Route::StarList { login: "mona-dev".into(), slug: "rust-tools".into() },
             Route::Profile { login: "acme".into(), tab: ProfileTab::People },
             Route::Inbox,
             Route::Watching,

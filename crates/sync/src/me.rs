@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use store::Store;
 
-use crate::{Want, cards, patch::Pages, profile};
+use crate::{Want, cards, patch::Pages, profile, star_lists::StarListChange};
 
 /// OAuth scope GitHub requires for changing status and other account fields.
 pub const SCOPE: &str = "user";
@@ -252,6 +252,7 @@ mutation ChangeUserStatus($input: ChangeUserStatusInput!) {
 pub enum MeChange {
     Status(StatusInput),
     Profile(ProfileEdit),
+    StarList(StarListChange),
 }
 
 /// Payload for setting or clearing the viewer's status.
@@ -490,6 +491,7 @@ impl MeChange {
                 }
                 Ok(())
             }
+            Self::StarList(change) => change.apply(pages),
         }
     }
 
@@ -507,30 +509,35 @@ impl MeChange {
                 }
                 Ok(())
             }
+            Self::StarList(change) => change.send(client),
         }
     }
 
     pub(crate) fn touches_in(&self, account: u64, store: &Store) -> Vec<Want> {
-        let Some(login) = account_login(account, store) else {
-            return vec![];
-        };
         match self {
-            Self::Status(_) => vec![profile::profile(&login), cards::card(&cards::Subject::Person { login })],
-            Self::Profile(_) => {
-                vec![profile::profile(&login), cards::card(&cards::Subject::Person { login }), social_accounts()]
-            }
+            Self::StarList(change) => change.touches_in(account, store),
+            Self::Status(_) => account_login(account, store)
+                .map(|login| vec![profile::profile(&login), cards::card(&cards::Subject::Person { login })])
+                .unwrap_or_default(),
+            Self::Profile(_) => account_login(account, store)
+                .map(|login| {
+                    vec![profile::profile(&login), cards::card(&cards::Subject::Person { login }), social_accounts()]
+                })
+                .unwrap_or_default(),
         }
     }
 
     pub(crate) fn repeatable(&self) -> bool {
         match self {
             Self::Status(_) | Self::Profile(_) => true,
+            Self::StarList(change) => change.repeatable(),
         }
     }
 
     pub(crate) fn fine_if_gone(&self) -> bool {
         match self {
             Self::Status(_) | Self::Profile(_) => false,
+            Self::StarList(change) => change.fine_if_gone(),
         }
     }
 
@@ -540,6 +547,7 @@ impl MeChange {
         match (self, older) {
             (Self::Status(_), Self::Status(_)) => Some(self.clone()),
             (Self::Profile(newer), Self::Profile(prev)) => Some(Self::Profile(prev.merged_with(newer))),
+            (Self::StarList(newer), Self::StarList(prev)) => newer.merge_into(prev).map(Self::StarList),
             _ => None,
         }
     }

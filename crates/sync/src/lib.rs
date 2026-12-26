@@ -64,6 +64,7 @@ pub mod rulesets;
 pub mod security;
 pub mod site;
 pub mod spaces;
+pub mod star_lists;
 pub mod suggest;
 pub mod task_issue;
 pub mod tasks;

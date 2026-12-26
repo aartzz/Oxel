@@ -151,7 +151,7 @@ impl Workspace {
                 .into_any_element();
         }
         let text = match (&tab.place.route, &tab.page) {
-            (Route::Profile { login, .. }, _) => login.clone().into(),
+            (Route::Profile { login, .. } | Route::StarList { login, .. }, _) => login.clone().into(),
             (_, Some(page)) => page.heading(cx),
             (route, None) => route.title().into(),
         };

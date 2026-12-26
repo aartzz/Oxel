@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use github::profile::{ListAnswer, Person, RepoCard};
+use github::{
+    profile::{ListAnswer, Person, RepoCard},
+    star_lists::StarListItemsAnswer,
+};
 use gpui_kit::{prelude::*, *};
 use sync::profile as wants;
 use ui::{ActiveLook, Button, DropdownMenu, Input, Octicon, PopupMenuItem, color, octicon, time};
@@ -76,6 +79,23 @@ impl ProfilePage {
         let hub = hub(cx).read(cx);
         (self.repos, self.people, self.next) = (vec![], vec![], None);
         self.loaded = false;
+        if self.star_list_slug.is_some() {
+            let Some(id) = self.star_list_id.as_deref() else {
+                return;
+            };
+            for cursor in &self.cursors {
+                let want = sync::star_lists::list_items(id, cursor.as_deref());
+                let Some(answer) = hub.saved::<StarListItemsAnswer>(self.account, &want) else {
+                    self.next.clone_from(cursor);
+                    return;
+                };
+                self.loaded = true;
+                let Some(node) = &answer.node else { return };
+                self.repos.extend(node.items.nodes.iter().flatten().cloned());
+                self.next = node.items.page_info.end_cursor.clone().filter(|_| node.items.page_info.has_next_page);
+            }
+            return;
+        }
         for cursor in &self.cursors {
             let want = wants::list(&self.login, kind, cursor.as_deref());
             let Some(answer) = hub.saved::<ListAnswer>(self.account, &want) else {
@@ -299,13 +319,28 @@ impl ProfilePage {
             return None;
         }
         let hub = hub(cx).read(cx);
-        let mut state = hub.engine.page_state(self.account, &wants::list(&self.login, kind, None).key());
+        let key = if self.star_list_slug.is_some() {
+            self.star_list_id
+                .as_deref()
+                .map(|id| sync::star_lists::list_items(id, None).key())
+                .unwrap_or_else(|| sync::star_lists::lists(&self.login).key())
+        } else {
+            wants::list(&self.login, kind, None).key()
+        };
+        let mut state = hub.engine.page_state(self.account, &key);
         if self.loaded {
             // What is saved is right until something else arrives.
             state.loading = false;
         }
         let says = match self.tab {
             _ if !self.repos.is_empty() => "No repository matches.",
+            ProfileTab::Stars if self.star_list_slug.is_some() => {
+                if self.star_lists_loaded && self.star_list_id.is_none() {
+                    "This list could not be found."
+                } else {
+                    "No repositories in this list yet."
+                }
+            }
             ProfileTab::Repositories => "No public repositories yet.",
             ProfileTab::Stars => "No starred repositories yet.",
             ProfileTab::Followers => "No followers yet.",

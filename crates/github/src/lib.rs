@@ -36,6 +36,7 @@ pub mod security;
 pub mod session;
 pub mod site;
 pub mod spaces;
+pub mod star_lists;
 pub mod vault;
 pub mod workflow_check;
 pub mod workflow_words;

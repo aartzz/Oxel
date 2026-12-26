@@ -42,6 +42,7 @@ mod security;
 mod settings;
 mod site;
 mod spaces;
+mod star_lists;
 mod starters;
 mod task_issue;
 mod walled;
@@ -113,6 +114,8 @@ pub struct DemoState {
     pub(crate) profile_edits: HashMap<String, Value>,
     /// Social account URLs edited in this demo session, by login.
     pub(crate) social_accounts: HashMap<String, Vec<String>>,
+    /// Star lists of demo users.
+    pub(crate) star_lists: Vec<star_lists::DemoStarList>,
 }
 
 /// REST's and GraphQL's name for each reaction.
@@ -469,6 +472,7 @@ fn handle_request(
         ("GET", ["search", "issues"]) => Some(handle_search(&st, query)),
         ("POST", ["graphql"]) => pending_review(&mut st, &rec.body, &user)
             .or_else(|| projects::handle_graphql(&mut st, &rec.body, &user))
+            .or_else(|| star_lists::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| profile::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| files::handle_graphql(&mut st, &rec.body, &user))
             .or_else(|| activity::handle_graphql(&st, &act, &rec.body))

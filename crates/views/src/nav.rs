@@ -134,6 +134,7 @@ fn profile_items(account: u64, login: &str, at: ProfileTab, cx: &App) -> Vec<Ite
 pub fn page_nav(place: &Place, cx: &App) -> Option<AnyElement> {
     let items = match (&place.route, place.route.section()) {
         (Route::Profile { login, tab }, _) => profile_items(place.account, login, *tab, cx),
+        (Route::StarList { login, .. }, _) => profile_items(place.account, login, ProfileTab::Stars, cx),
         (_, Some((repo, section))) => repo_items(place.account, &repo, section, cx),
         _ => return None,
     };

@@ -6,13 +6,18 @@ mod edit;
 pub mod graph;
 mod lists;
 mod readme;
+mod star_lists;
 mod status;
 
+pub use star_lists::repo_star_menu;
 pub use status::{active_status, open_status_dialog};
 
 use std::{collections::HashSet, rc::Rc};
 
-use github::profile::{Calendar, Contributions, ContributionsAnswer, Person, Profile, ProfileAnswer, RepoCard};
+use github::{
+    profile::{Calendar, Contributions, ContributionsAnswer, Person, Profile, ProfileAnswer, RepoCard},
+    star_lists::{StarList, StarListsAnswer},
+};
 use gpui_kit::{prelude::*, *};
 use render::html::Block;
 use store::{Change, OutboxEntry, OutboxState};
@@ -75,6 +80,8 @@ pub(super) enum Row {
     MoreMonths,
     /// A heading above the list of an organization's repositories.
     ReposHead,
+    /// The user's star lists shown as cards above starred repositories.
+    StarLists,
     Repo(usize),
     Person(usize),
     /// Fetches the rest of a list once it comes into view.
@@ -113,6 +120,11 @@ pub struct ProfilePage {
     language: Option<String>,
     rows: Vec<Row>,
     list: ListState,
+    /// When set, the Stars tab shows only this star list (`Route::StarList`).
+    star_list_slug: Option<String>,
+    star_lists: Vec<StarList>,
+    star_lists_loaded: bool,
+    star_list_id: Option<String>,
     packages: Option<Entity<crate::PackageList>>,
     projects: Option<Entity<ProjectList>>,
     editing: Option<Entity<ProfileEditor>>,
@@ -123,6 +135,27 @@ pub struct ProfilePage {
 
 impl ProfilePage {
     pub fn new(account: u64, login: String, tab: ProfileTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_inner(account, login, tab, None, window, cx)
+    }
+
+    pub fn new_star_list(
+        account: u64,
+        login: String,
+        slug: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_inner(account, login, ProfileTab::Stars, Some(slug), window, cx)
+    }
+
+    fn new_inner(
+        account: u64,
+        login: String,
+        tab: ProfileTab,
+        star_list_slug: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find a repository…"));
         cx.subscribe(&filter, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -175,6 +208,10 @@ impl ProfilePage {
             language: None,
             rows: vec![],
             list: ListState::new(0, ListAlignment::Top, px(600.)),
+            star_list_slug,
+            star_lists: vec![],
+            star_lists_loaded: false,
+            star_list_id: None,
             packages: None,
             projects,
             editing: None,
@@ -223,7 +260,17 @@ impl ProfilePage {
                 self.want(wants::org_readme(&login), max_age, cx);
             }
         }
-        if let Some(list) = self.listed() {
+        if self.tab == ProfileTab::Stars {
+            self.want(sync::star_lists::lists(&login), max_age, cx);
+            if let Some(id) = self.star_list_id.clone() {
+                for cursor in self.cursors.clone() {
+                    self.want(sync::star_lists::list_items(&id, cursor.as_deref()), max_age, cx);
+                }
+            }
+        }
+        if self.star_list_slug.is_none()
+            && let Some(list) = self.listed()
+        {
             for cursor in self.cursors.clone() {
                 self.want(wants::list(&login, list, cursor.as_deref()), max_age, cx);
             }
@@ -252,6 +299,39 @@ impl ProfilePage {
             self.calendar_data.clone_from(&days);
             let year = self.year;
             self.calendar.clone().update(cx, |view, cx| view.set(days, year, cx));
+        }
+        if self.tab == ProfileTab::Stars {
+            let want = sync::star_lists::lists(&login);
+            let saved = hub.read(cx).saved::<StarListsAnswer>(account, &want);
+            self.star_lists_loaded = saved.is_some();
+            self.star_lists = saved
+                .and_then(|a| a.user.as_ref().map(|u| u.lists.nodes.iter().flatten().cloned().collect()))
+                .unwrap_or_default();
+            if let Some(slug) = &self.star_list_slug {
+                // Follow a renamed list by id once known, updating the slug so route and title stay valid.
+                let found = self
+                    .star_list_id
+                    .as_deref()
+                    .and_then(|id| self.star_lists.iter().find(|l| l.id == id))
+                    .or_else(|| self.star_lists.iter().find(|l| l.slug.eq_ignore_ascii_case(slug)));
+                let matched = found.map(|l| (l.id.clone(), l.slug.clone()));
+                match matched {
+                    Some((id, new_slug)) => {
+                        if !new_slug.is_empty() {
+                            self.star_list_slug = Some(new_slug);
+                        }
+                        if self.star_list_id.as_deref() != Some(id.as_str()) {
+                            self.star_list_id = Some(id.clone());
+                            for cursor in self.cursors.clone() {
+                                self.want(sync::star_lists::list_items(&id, cursor.as_deref()), FRESH, cx);
+                            }
+                        }
+                    }
+                    None => {
+                        self.star_list_id = None;
+                    }
+                }
+            }
         }
         self.read_list(cx);
         self.arrange(cx);
@@ -295,6 +375,9 @@ impl ProfilePage {
                     }
                 }
             }
+        }
+        if self.tab == ProfileTab::Stars && self.star_list_slug.is_none() && !self.is_org() {
+            rows.push(Row::StarLists);
         }
         if self.listed().is_some_and(wants::List::is_people) {
             rows.extend((0..self.people.len()).map(Row::Person));
@@ -821,6 +904,27 @@ impl ProfilePage {
                     .child(leads_to(link, self.account, all).hover(|s| s.underline()).child("View all"))
                     .into_any_element()
             }
+            Row::StarLists => {
+                let want = sync::star_lists::lists(&self.login);
+                let state = hub(cx).read(cx).engine.page_state(self.account, &want.key());
+                let view = cx.weak_entity();
+                let retry = Rc::new(move |cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.ask(0, cx);
+                        cx.notify();
+                    });
+                });
+                star_lists::cards_section(
+                    self.account,
+                    &self.login,
+                    profile.is_viewer,
+                    &self.star_lists,
+                    self.star_lists_loaded,
+                    &state,
+                    retry,
+                    cx,
+                )
+            }
             Row::Repo(i) => self.repo_row(i, cx),
             Row::Person(i) => self.person_row(i, cx),
             Row::More => {
@@ -853,6 +957,14 @@ impl ProfilePage {
                 Action::Me { change: sync::me::MeChange::Profile(_) } if is_viewer => {
                     Some((entry, "Couldn't update profile".into()))
                 }
+                Action::Me {
+                    change:
+                        sync::me::MeChange::StarList(
+                            sync::star_lists::StarListChange::Create { .. }
+                            | sync::star_lists::StarListChange::Update { .. }
+                            | sync::star_lists::StarListChange::Delete { .. },
+                        ),
+                } if is_viewer => Some((entry, "Couldn't update star list".into())),
                 _ => None,
             })
             .collect()
@@ -888,10 +1000,24 @@ impl Focusable for ProfilePage {
 
 impl Page for ProfilePage {
     fn route(&self) -> Option<Route> {
-        Some(Route::Profile { login: self.login.clone(), tab: self.tab })
+        match &self.star_list_slug {
+            Some(slug) => Some(Route::StarList { login: self.login.clone(), slug: slug.clone() }),
+            None => Some(Route::Profile { login: self.login.clone(), tab: self.tab }),
+        }
     }
 
     fn title(&self, _: &App) -> SharedString {
+        if let Some(slug) = &self.star_list_slug {
+            let matched = self
+                .star_list_id
+                .as_deref()
+                .and_then(|id| self.star_lists.iter().find(|l| l.id == id))
+                .or_else(|| self.star_lists.iter().find(|l| l.slug.eq_ignore_ascii_case(slug)));
+            if let Some(list) = matched {
+                return list.name.clone().into();
+            }
+            return slug.clone().into();
+        }
         match &self.profile {
             Some(profile) if profile.shown_name() != self.login => {
                 format!("{} ({})", self.login, profile.shown_name()).into()
@@ -988,11 +1114,20 @@ impl Render for ProfilePage {
         } else if let Some(projects) = &self.projects {
             vstack(0.).w(px(width)).flex_none().h_full().min_h_0().pt(px(24.)).child(projects.clone())
         } else {
+            let list_head = self.star_list_slug.as_deref().map(|slug| {
+                let matched = self
+                    .star_list_id
+                    .as_deref()
+                    .and_then(|id| self.star_lists.iter().find(|l| l.id == id))
+                    .or_else(|| self.star_lists.iter().find(|l| l.slug.eq_ignore_ascii_case(slug)));
+                star_lists::detail_header(self.account, &self.login, profile.is_viewer, matched, slug, cx)
+            });
             vstack(0.)
                 .w(px(width))
                 .flex_none()
                 .h_full()
                 .min_h_0()
+                .children(list_head)
                 .when(self.tab != ProfileTab::Overview, |d| d.child(self.list_bar(cx)))
                 .child(match self.empty_list(cx) {
                     Some(empty) => empty,

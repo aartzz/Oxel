@@ -3,7 +3,12 @@
 use std::rc::Rc;
 
 use gpui_kit::{prelude::*, *};
-use sync::{Action, Watching};
+use store::{OutboxEntry, OutboxState};
+use sync::{
+    Action, Priority, Watching,
+    me::{MeChange, SCOPE},
+    star_lists::{self, StarListChange},
+};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Selectable, color, menu_item,
 };
@@ -145,8 +150,29 @@ pub fn key_hint(key: &'static str, p: &Palette) -> Div {
 /// How tall the row with the name is, with the line under it.
 pub const HEIGHT: f32 = 65.;
 
+/// Failed star or star-list changes for `repo`, to show as banners on the repository page.
+pub(crate) fn refused_repo_actions(account: u64, repo: &str, cx: &App) -> Vec<(OutboxEntry, String)> {
+    let entries = hub(cx).read(cx).store.outbox(Some(account)).unwrap_or_default();
+    entries
+        .into_iter()
+        .filter(|e| e.state == OutboxState::Failed)
+        .filter_map(|entry| match serde_json::from_str::<Action>(&entry.action).ok()? {
+            Action::Star { repo: r, starred } if r.eq_ignore_ascii_case(repo) => {
+                let label = if starred { "Couldn't star repository" } else { "Couldn't unstar repository" };
+                Some((entry, label.into()))
+            }
+            Action::Me { change: MeChange::StarList(StarListChange::SetRepo { repo: r, .. }) }
+                if r.eq_ignore_ascii_case(repo) =>
+            {
+                Some((entry, "Couldn't update star lists".into()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The owner's picture, the name, and the buttons on the right, as on github.com.
-pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
+pub fn repo_title(account: u64, repo: &str, star_focus: Option<&FocusHandle>, cx: &App) -> Div {
     let p = cx.palette();
     let name = repo.split('/').next_back().unwrap_or(repo).to_string();
     let head = hub(cx).read(cx).repo_head(account, repo);
@@ -229,6 +255,17 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
             act(account, Action::Star { repo: name_to_star.clone(), starred: !starred }, cx);
         },
     );
+    let star_repo = repo.to_string();
+    let star_group = hstack(2.)
+        .id("star-group")
+        .when_some(star_focus, |d, focus| d.track_focus(focus))
+        .on_hover(move |hovered, _, cx| {
+            if *hovered && hub(cx).read(cx).engine.has_scope(account, SCOPE) == Some(true) {
+                hub(cx).read(cx).engine.want(account, star_lists::for_repo(&star_repo), Priority::Now, 60);
+            }
+        })
+        .child(star)
+        .child(crate::profile::repo_star_menu(account, repo, starred, cx));
     row.child(picture(account, &head.owner.avatar_url, 24., 6., cx))
         .child(title)
         .child(tag(kind, tint.0, tint.1))
@@ -236,7 +273,7 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
         .child(div().flex_1())
         .child(watch)
         .child(fork)
-        .child(star)
+        .child(star_group)
 }
 
 /// The name of a page inside a repository, and a word on what it shows.

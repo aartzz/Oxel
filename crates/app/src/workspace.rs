@@ -601,7 +601,7 @@ impl Workspace {
         }
         let place = &self.tabs[self.active].place;
         let want = match (&place.route, place.route.section()) {
-            (Route::Profile { login, .. }, _) => sync::profile::profile(login),
+            (Route::Profile { login, .. } | Route::StarList { login, .. }, _) => sync::profile::profile(login),
             (_, Some((repo, _))) => sync::profile::repo_head(&repo),
             _ => return false,
         };
@@ -672,6 +672,7 @@ impl Workspace {
                 matches!(
                     t.place.route,
                     Route::Profile { .. }
+                        | Route::StarList { .. }
                         | Route::Projects { .. }
                         | Route::Project { .. }
                         | Route::Package { .. }
@@ -744,6 +745,10 @@ impl Workspace {
             Route::Profile { login, tab } => {
                 wrap(cx.new(|cx| ProfilePage::new(place.account, login.clone(), *tab, window, cx)), cx)
             }
+            Route::StarList { login, slug } => wrap(
+                cx.new(|cx| ProfilePage::new_star_list(place.account, login.clone(), slug.clone(), window, cx)),
+                cx,
+            ),
             Route::Settings(section) => wrap(cx.new(|cx| SettingsPage::new(*section, window, cx)), cx),
             Route::Seek { repo, sought } => {
                 wrap(cx.new(|cx| SeekPage::new(place.account, repo.clone(), sought.clone(), cx)), cx)

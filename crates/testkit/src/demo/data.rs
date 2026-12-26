@@ -214,6 +214,7 @@ pub fn build_state() -> DemoState {
         statuses: HashMap::new(),
         profile_edits: HashMap::new(),
         social_accounts: HashMap::new(),
+        star_lists: super::star_lists::build(),
     }
 }
 
