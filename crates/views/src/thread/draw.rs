@@ -273,7 +273,15 @@ impl ThreadPage {
         // A closed hidden comment needs the room to say why.
         let tags = post.hidden.is_none() || !self.is_closed(post);
         let is_author = author && entry && at != At::Entry(0);
+        let kind = if post.on == Some(Remark::Description) { "Description" } else { "Comment" };
+        let mut description = format!("{kind} by {}", post.user.login);
+        if !post.when.is_empty() {
+            description.push_str(&format!(", {}", time::ago(&post.when, time::now())));
+        }
         let bar = hstack(8.)
+            .id(("comment-header", post.key))
+            .role(Role::Article)
+            .aria_label(description)
             .w_full()
             .min_h(px(38.))
             .child(name)
