@@ -226,6 +226,9 @@ impl Inner {
                 }
             }
             drop(state);
+            if let Err(e) = &result {
+                log_failure(e, false);
+            }
             // Views also need to hear that loading ended without news.
             self.store.announce(store::Change::Page(id.0, id.1));
             match &result {
@@ -446,6 +449,29 @@ fn empty_on_404(path: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+pub(crate) fn log_failure(error: &ApiError, outbox: bool) {
+    use ApiError::*;
+    let (kind, status) = match error {
+        Offline(_) => ("offline", 0),
+        SignedOut => ("signed_out", 0),
+        RateLimited { .. } => ("rate_limited", 0),
+        AppBlocked(_) => ("blocked", 0),
+        NeedsSso { .. } => ("sso", 0),
+        NeedsScope(_) => ("scope", 0),
+        ReadOnly => ("read_only", 0),
+        Gh(_) => ("gh", 0),
+        NotFound => ("not_found", 404),
+        NotReady(_) => ("not_ready", 0),
+        Status { status, .. } => ("refused", *status),
+        Disk(_) | Unreadable(_) => ("file", 0),
+        Canceled => ("canceled", 0),
+        Decode(_) => ("decode", 0),
+        Session(_) => ("session", 0),
+    };
+    let what = if outbox { "Outbox change failed" } else { "GitHub request failed" };
+    report::log::line(what, &[(kind, 1), ("status", status.into())]);
 }
 
 #[cfg(test)]

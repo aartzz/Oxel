@@ -7,6 +7,7 @@ mod access;
 mod advanced;
 mod alerts;
 mod appearance;
+mod diagnostics;
 mod general;
 mod git;
 mod inbox;
@@ -40,6 +41,7 @@ fn icon(section: AppSettings) -> Octicon {
         AppSettings::Git => Octicon::GitBranch,
         AppSettings::Access => Octicon::Key,
         AppSettings::Advanced => Octicon::Sliders,
+        AppSettings::Diagnostics => Octicon::Pulse,
     }
 }
 
@@ -54,6 +56,7 @@ fn make(section: AppSettings, window: &mut Window, cx: &mut App) -> AnyView {
         AppSettings::Git => cx.new(|cx| git::Git::new(window, cx)).into(),
         AppSettings::Access => cx.new(|cx| access::Access::new(window, cx)).into(),
         AppSettings::Advanced => cx.new(|_| advanced::Advanced).into(),
+        AppSettings::Diagnostics => cx.new(diagnostics::Diagnostics::new).into(),
     }
 }
 
@@ -77,6 +80,10 @@ impl SettingsPage {
     fn show(&mut self, section: AppSettings, window: &mut Window, cx: &mut Context<Self>) {
         if self.made.iter().all(|(made, _)| *made != section) {
             self.made.push((section, make(section, window, cx)));
+        }
+        // Only fields need to stay alive. Ask for fresh limits on the next visit.
+        if section != AppSettings::Diagnostics {
+            self.made.retain(|(made, _)| *made != AppSettings::Diagnostics);
         }
         self.section = section;
         // What had the keyboard isn't drawn any more.

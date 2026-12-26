@@ -97,6 +97,7 @@ impl Session {
             other => other?,
         };
         self.vault.save(self.account, &new)?;
+        report::log::line("Sign-in renewed", &[]);
         Ok(new)
     }
 

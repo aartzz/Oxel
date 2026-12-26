@@ -3,6 +3,7 @@
 //! The message of a panic can hold anything: the title of a private issue, a path with the user's name, a token. So
 //! nothing is taken out of a text here. What goes in is only what was fixed when Oxel was built, or fits a narrow form.
 
+use crate::date;
 use std::any::Any;
 use std::backtrace::Backtrace;
 use std::cell::Cell;
@@ -245,21 +246,6 @@ fn now() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
-/// Seconds since 1970 as "2026-12-26 04:30:50".
-fn date(seconds: u128) -> String {
-    let (days, rest) = ((seconds / 86400) as i64, seconds % 86400);
-    // Howard Hinnant's `civil_from_days`, for years after 1970.
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year}-{month:02}-{day:02} {:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,12 +278,5 @@ mod tests {
             "Functions, the last one first:\n  <views::thread::Thread as gpui::Render>::render::{{closure}}\n    \
              crates/views/src/thread/mod.rs:12\n  core::ops::call\n  (unknown)\n"
         );
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(date(0), "1970-01-01 00:00:00");
-        assert_eq!(date(1_798_245_050), "2026-12-26 00:30:50");
-        assert_eq!(date(1_709_164_800), "2024-02-29 00:00:00");
     }
 }

@@ -124,6 +124,9 @@ fn main() {
     // `OXEL_HOME` moves the cache, for tests.
     let home = std::env::var_os("OXEL_HOME").map_or_else(default_home, PathBuf::from);
     report::crash::install(&home.join("crashes"), env!("CARGO_PKG_VERSION"), env!("OXEL_COMMIT"));
+    report::set_commit(env!("OXEL_COMMIT"));
+    report::log::install(&home.join("logs"));
+    report::log::line("Oxel started", &[]);
     let store = match Store::open(&home.join("oxel.db")) {
         Ok(store) => Arc::new(store),
         Err(e) => {
@@ -151,6 +154,14 @@ fn main() {
     app.on_reopen(|cx| workspace::come_back(cx, |_, _| {}));
     app.run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(feature = "driver")]
+        if std::env::var_os("OXEL_CRASH").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                std::panic::panic_any(String::from("Private issue title: Project Cedar launch"));
+            })
+            .detach();
+        }
         let (current, _) = settings.current();
         ui::theme::apply(look(&current), cx.window_appearance(), cx);
         workspace::handle_actions(cx);
@@ -161,6 +172,7 @@ fn main() {
         shared.update(cx, |hub, _| hub.scratch = scratch);
         let engine = shared.read(cx).engine.clone();
         cx.on_app_quit(move |cx| {
+            report::log::line("Oxel ended", &[]);
             report::crash::ended();
             engine.stop_live();
             let saved = views::history::flush(cx);

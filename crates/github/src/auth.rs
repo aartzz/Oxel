@@ -171,3 +171,17 @@ impl TokenReply {
         }
     }
 }
+
+#[test]
+fn debug_keeps_both_tokens_private() {
+    let tokens = Tokens {
+        access: "private-access".into(),
+        refresh: Some("private-refresh".into()),
+        expires_at: None,
+        scopes: String::new(),
+    };
+    for shown in [format!("{tokens:?}"), format!("{tokens:#?}")] {
+        assert!(!shown.contains("private-access"));
+        assert!(!shown.contains("private-refresh"));
+    }
+}

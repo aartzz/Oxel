@@ -274,6 +274,7 @@ pub struct Workspace {
     /// Has the keyboard when nothing on the page does, so shortcuts always work.
     focus: FocusHandle,
     measured: bool,
+    crash_notice: bool,
 }
 
 pub fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Workspace>)>> {
@@ -311,6 +312,17 @@ impl Workspace {
         let hub = hub(cx).clone();
         let store = hub.read(cx).store.clone();
         crate::frame::remember(store.clone(), window, cx);
+        let folder = hub.read(cx).engine.home().join("crashes");
+        let newest = cx.background_spawn(async move {
+            let report = report::crash::reports(&folder).into_iter().next()?;
+            Some(report.path.file_name()?.to_str()?.to_owned())
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(name) = newest.await {
+                let _ = this.update(cx, |this, cx| this.note_crash(name, cx));
+            }
+        })
+        .detach();
         let saved: Saved = store.setting("tabs").ok().flatten().unwrap_or_default();
         let first = first::start(&hub.read(cx).settings.tabs.first, cx);
         let (places, mut active) = first::restored(first.clone(), saved);
@@ -414,6 +426,7 @@ impl Workspace {
             strip: ScrollHandle::new(),
             focus: cx.focus_handle(),
             measured: false,
+            crash_notice: false,
         };
         if forced_local.is_none() {
             this.accounts_changed(window, cx);
@@ -540,6 +553,20 @@ impl Workspace {
         let account = if has_own_tab(&route) { 0 } else { hub(cx).read(cx).main_account().map_or(0, |a| a.id) };
         let how = if background { How::Background } else { How::Here };
         self.open(Place { account, route }, how, window, cx);
+    }
+
+    fn note_crash(&mut self, name: String, cx: &mut Context<Self>) {
+        let store = &hub(cx).read(cx).store;
+        if store.setting::<String>("crash_told").ok().flatten().is_none_or(|old| old < name) {
+            self.crash_notice = true;
+            let _ = store.set_setting("crash_told", &name);
+            cx.notify();
+        }
+    }
+
+    fn see_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.crash_notice = false;
+        self.go(Route::Settings(AppSettings::Diagnostics), false, window, cx);
     }
 
     /// The settings as they were left, if they are open.
@@ -1418,7 +1445,11 @@ impl Render for Workspace {
         views::pace::set_front(page.map(|page| page.view().entity_id()), cx);
         let p = cx.palette();
         let look = cx.look().clone();
-        let content = match &self.sign_in {
+        // The report is available even before the first sign-in.
+        let reading_report = self.sign_in.is_some()
+            && !self.adding
+            && matches!(self.tabs[self.active].place.route, Route::Settings(AppSettings::Diagnostics));
+        let content = match self.sign_in.as_ref().filter(|_| !reading_report) {
             Some(view) => div()
                 .relative()
                 .size_full()
@@ -1448,6 +1479,13 @@ impl Render for Workspace {
                     .children(page_nav(&self.tabs[self.active].place, cx))
                     .children(views::focus_bar(&self.tabs[self.active].place, cx))
             });
+        let top = top.when(self.crash_notice, |d| d.child(self.crash_bar(cx))).when(reading_report, |d| {
+            d.child(
+                ui::Button::new("back-to-sign-in")
+                    .label("Back to sign in")
+                    .on_click(cx.listener(|this, _, window, cx| this.close(this.active, window, cx))),
+            )
+        });
         div()
             .size_full()
             .flex()
@@ -1643,6 +1681,29 @@ mod tests {
             views::Hub::install(store, engine, settings::SettingsFile::open(dir.join("settings.toml")), cx);
         });
         cx.add_window(Workspace::new)
+    }
+
+    #[gpui_kit::test]
+    fn only_a_newer_crash_is_shown(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("crashes");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("2000-b.txt"), "second").unwrap();
+        let window = with_tabs(cx, dir.path(), &[Route::Home]);
+        cx.run_until_parked();
+        window
+            .update(cx, |this, window, cx| {
+                assert!(this.crash_notice);
+                this.crash_notice = false;
+                this.note_crash("2000-b.txt".into(), cx);
+                this.note_crash("1000-a.txt".into(), cx);
+                assert!(!this.crash_notice);
+                this.note_crash("3000-c.txt".into(), cx);
+                assert!(this.crash_notice);
+                this.see_report(window, cx);
+                assert_eq!(this.tabs[this.active].place.route, Route::Settings(AppSettings::Diagnostics));
+            })
+            .unwrap();
     }
 
     #[gpui_kit::test]

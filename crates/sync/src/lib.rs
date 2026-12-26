@@ -263,6 +263,10 @@ const FETCHERS: usize = 4;
 const KEEP_PAGES: u64 = 60;
 
 impl Engine {
+    pub fn home(&self) -> &std::path::Path {
+        &self.inner.config.home
+    }
+
     pub fn start(store: Arc<Store>, vault: Arc<dyn Vault>, config: Config) -> Self {
         let desk = Arc::new(gh::Desk::new(store.clone(), &config));
         let inner = Arc::new(Inner {

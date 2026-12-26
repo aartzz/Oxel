@@ -599,11 +599,12 @@ pub enum AppSettings {
     Git,
     Access,
     Advanced,
+    Diagnostics,
 }
 
 impl AppSettings {
     /// In the order of the list beside them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Appearance,
         Self::Shortcuts,
@@ -613,6 +614,7 @@ impl AppSettings {
         Self::Git,
         Self::Access,
         Self::Advanced,
+        Self::Diagnostics,
     ];
 
     pub fn name(self) -> &'static str {
@@ -626,6 +628,7 @@ impl AppSettings {
             Self::Git => "Git",
             Self::Access => "GitHub access",
             Self::Advanced => "Advanced",
+            Self::Diagnostics => "Diagnostics",
         }
     }
 }

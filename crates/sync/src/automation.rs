@@ -580,6 +580,7 @@ mod tests {
         let value = Hidden::new("hunter2");
         let file = EnvFile { entries: vec![("A".into(), value)], skipped: vec![] };
         assert!(!format!("{file:?}").contains("hunter2"));
+        assert!(!format!("{file:#?}").contains("hunter2"));
     }
 
     #[test]

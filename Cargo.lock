@@ -2580,6 +2580,7 @@ dependencies = [
 name = "github"
 version = "0.1.0-dev1"
 dependencies = [
+ "report",
  "security-framework",
  "serde",
  "serde-saphyr",

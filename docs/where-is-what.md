@@ -64,6 +64,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Whether a change is sent again | `repeatable` of that enum, and `send_one` in `crates/sync/src/action.rs` |
 | How often a page looks for news | `crates/views/src/pace.rs` |
 | How often the inbox is polled | `crates/sync/src/inbox.rs` |
+| Diagnostics | `crates/views/src/settings_page/diagnostics.rs`, `crates/report/src/log.rs`, the notice in `crates/app/src/workspace/header.rs` |
 | What is in the report of a crash | `crates/report/src/crash.rs`. `Route::kind` names the page, `crates/app/build.rs` the commit |
 | An option in the settings file | `crates/settings/src/lib.rs`, its row in a section of `crates/views/src/settings_page/` |
 | Permissions that a sign-in asks for | `SCOPES` in `crates/github/src/auth.rs`, their words in `scopes.rs` |
@@ -401,6 +402,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 
 | Key | What | Owner |
 |---|---|---|
+| `crash_told` | File name of the last crash announced | `workspace.rs` in `app` |
 | `search_counts`, `search_look:<account>:<text>` | Results of each saved search, and which ones an alert has seen | `views/src/saved_news.rs` |
 | `inbox_alert:<account>` | The tag of the last alert that has no page of its own. The next one takes its place | `crates/app/src/alerts.rs` |
 | `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |

@@ -807,6 +807,26 @@ pub struct ApiError {
     pub errors: Vec<serde_json::Value>,
 }
 
+/// The three request budgets shown in Diagnostics.
+#[derive(serde::Deserialize)]
+pub struct RateLimits {
+    pub resources: Resources,
+}
+
+#[derive(serde::Deserialize)]
+pub struct Resources {
+    pub core: RateLimit,
+    pub search: RateLimit,
+    pub graphql: RateLimit,
+}
+
+#[derive(serde::Deserialize)]
+pub struct RateLimit {
+    pub remaining: u64,
+    pub limit: u64,
+    pub reset: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

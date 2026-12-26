@@ -281,6 +281,7 @@ mod tests {
         store.save_inbox_page(1, &store::InboxPage { threads: &threads, after: None, is_last: true }).unwrap();
         let mut config = sync::Config::new(dir.into());
         (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
+        config.hold_changes = true;
         config.gh = Some("/nowhere/gh".into());
         let vault = Arc::new(github::vault::MemoryVault::default());
         let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));

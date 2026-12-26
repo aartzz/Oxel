@@ -209,7 +209,9 @@ impl Inner {
         loop {
             let start = Instant::now();
             self.state().live.running += 1;
+            report::log::line("Event listener started", &[]);
             let over = self.listen(id, account, repo, number);
+            report::log::line("Event listener stopped", &[]);
             self.state().live.running -= 1;
             self.wake.notify_all();
             self.attached(id, false);

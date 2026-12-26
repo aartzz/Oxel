@@ -1701,8 +1701,14 @@ impl Inner {
             // Oxel ends. The next start finds out what became of it.
             return Duration::ZERO;
         }
+        let failed = |e: &ApiError| !(matches!(e, ApiError::NotFound) && action.fine_if_gone());
+        if let Err(e) = &result
+            && failed(e)
+        {
+            crate::pages::log_failure(e, true);
+        }
         match result {
-            Err(e) if !(matches!(e, ApiError::NotFound) && action.fine_if_gone()) => match e {
+            Err(e) if failed(&e) => match e {
                 ApiError::RateLimited { until } => wait(Duration::from_secs(until.saturating_sub(store::now()).max(1))),
                 e if e.may_have_arrived() && !files.is_empty() => {
                     match self.arrived(&client, account, &action, since) {

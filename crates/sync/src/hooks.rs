@@ -246,5 +246,10 @@ mod tests {
         assert!(!without(refuse("hunter2 is too short"), &secret).to_string().contains("hunter2"));
         assert!(without(refuse("no"), &secret).to_string().contains("no"));
         assert!(!format!("{secret:?}").contains("hunter2"));
+        assert!(!format!("{secret:#?}").contains("hunter2"));
+        let change = HookChange::Save { id: None, before: None, setup: Setup::default(), secret };
+        for shown in [format!("{change:?}"), format!("{change:#?}")] {
+            assert!(!shown.contains("hunter2"));
+        }
     }
 }

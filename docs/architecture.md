@@ -331,4 +331,11 @@ Read [gpui-notes.md](gpui-notes.md) before writing UI. It lists the traps with f
 `OXEL_HOME/crashes`, at most ten. **Nothing is sent, and nothing private may get in.** The message of a panic can hold a title, a path or a token, so
 the report never cleans a text. It only takes what was fixed when Oxel was built: messages without values, names of functions, places in Oxel's own files
 and the name of the `Route` variant in front. Oxel deletes the reports of its own run when it quits as usual, since that panic only took a part of it down.
+The workspace header offers to show the newest report once. Diagnostics reads the reports and file sizes off the main thread.
+Opening an issue adds a fenced report to a local draft. The user reviews and sends it.
+
+`report::log::line` accepts only static words and integer fields. Keep names, paths, addresses, error messages and identifiers out.
+At 512 KB the next line moves `logs/oxel.log` to `logs/oxel.old.log`, replacing the previous copy. Diagnostics copies up to
+64 KB of whole lines across both files. It asks for GitHub's limits only when opened.
+
 Code that catches panics on purpose runs in `crash::caught`. A crash outside of Rust, such as a signal, leaves no report.

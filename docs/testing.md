@@ -124,6 +124,7 @@ For Oxel:
 
 | Variable | What |
 |---|---|
+| `OXEL_CRASH=1` | With `driver` only, panic on the main thread after two seconds with an invented private title. Unset it before restarting to see the notice |
 | `OXEL_HOME=DIR` | Another folder for the cache and the settings |
 | `OXEL_GITHUB=http://127.0.0.1:PORT` | Use a fake GitHub. Other addresses are ignored |
 | `OXEL_FAKE_TOKENS=1:demo-1` | Accounts for it, as `id:token`, with commas between them |

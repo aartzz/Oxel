@@ -352,3 +352,12 @@ impl Wiki {
         self.git(["update-ref", &head, commit]).map(drop)
     }
 }
+
+#[test]
+fn debug_keeps_the_login_token_private() {
+    let login = Login { server: "github.com".into(), token: "private-token".into() };
+    let wiki = Wiki::new("dir", "url", Some(login.clone()));
+    for shown in [format!("{login:?}"), format!("{login:#?}"), format!("{wiki:?}"), format!("{wiki:#?}")] {
+        assert!(!shown.contains("private-token"));
+    }
+}

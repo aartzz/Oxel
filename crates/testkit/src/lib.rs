@@ -19,7 +19,7 @@ type Pattern = (String, Option<Query>);
 type Reply = (u16, Headers, String);
 type AnyHook = Arc<dyn Fn(&Recorded) -> Option<(u16, Headers, Value)> + Send + Sync>;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Recorded {
     pub method: String,
     pub path: String,
@@ -28,6 +28,21 @@ pub struct Recorded {
     pub accept: Option<String>,
     pub body: String,
     pub status: u16,
+}
+
+/// Without the token, because a failed test prints the requests.
+impl std::fmt::Debug for Recorded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recorded")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("if_none_match", &self.if_none_match)
+            .field("authorization", &self.authorization.as_ref().map(|_| "hidden"))
+            .field("accept", &self.accept)
+            .field("body", &self.body)
+            .field("status", &self.status)
+            .finish()
+    }
 }
 
 /// An answer that waits until this is dropped, from `FakeGitHub::hold_answer`.
@@ -874,5 +889,21 @@ mod tests {
         let oob = a.get(&url).header("Range", "bytes=10-12").call().unwrap();
         assert_eq!(oob.status(), 416);
         assert_eq!(oob.headers().get("Content-Range").unwrap(), "bytes */10");
+    }
+}
+
+#[test]
+fn debug_keeps_the_authorization_private() {
+    let request = Recorded {
+        method: "GET".into(),
+        path: "/user".into(),
+        if_none_match: None,
+        authorization: Some("Bearer private-token".into()),
+        accept: None,
+        body: String::new(),
+        status: 200,
+    };
+    for shown in [format!("{request:?}"), format!("{request:#?}")] {
+        assert!(!shown.contains("private-token"));
     }
 }

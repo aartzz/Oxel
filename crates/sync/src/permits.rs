@@ -234,3 +234,12 @@ impl Engine {
         rx
     }
 }
+
+#[test]
+fn debug_keeps_the_runner_token_private() {
+    let invite = Invitation { token: Hidden::new("private-token"), expires: String::new() };
+    let token = &invite.token;
+    for shown in [format!("{invite:?}"), format!("{invite:#?}"), format!("{token:?}"), format!("{token:#?}")] {
+        assert!(!shown.contains("private-token"));
+    }
+}

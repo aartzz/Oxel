@@ -29,12 +29,23 @@ const NOT_FROM_US: &[&str] = &[
 const ASK_AGAIN: Duration = Duration::from_millis(200);
 
 /// What a command printed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Output {
     /// `None` if something ended it.
     pub code: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: String,
+}
+
+/// `gh auth token` prints a token, so only the length shows.
+impl std::fmt::Debug for Output {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Output")
+            .field("code", &self.code)
+            .field("stdout", &format_args!("{} bytes", self.stdout.len()))
+            .field("stderr", &self.stderr)
+            .finish()
+    }
 }
 
 impl Output {
@@ -252,5 +263,15 @@ impl Lines {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn debug_keeps_auth_token_output_private() {
+    let output = Output { stdout: b"ghp_private".to_vec(), ..Default::default() };
+    for shown in [format!("{output:?}"), format!("{output:#?}")] {
+        assert!(!shown.contains("ghp_private"));
+        let compact = shown.split_whitespace().collect::<String>();
+        assert!(!compact.contains("103,104,112,95,112,114,105,118,97,116,101"));
     }
 }

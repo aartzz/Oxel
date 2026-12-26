@@ -264,6 +264,25 @@ impl Workspace {
             })
     }
 
+    pub(super) fn crash_bar(&self, cx: &Context<Self>) -> Div {
+        div()
+            .h(px(48.))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child("Oxel closed unexpectedly last time.")
+            .child(Button::new("see-crash").small().label("See the report").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.see_report(window, cx);
+                },
+            )))
+            .child(Button::new("dismiss-crash").small().label("Dismiss").on_click(cx.listener(|this, _, _, cx| {
+                this.crash_notice = false;
+                cx.notify();
+            })))
+    }
+
     pub(super) fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = cx.palette();
         let wide = window.viewport_size().width > px(960.);

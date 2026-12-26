@@ -408,6 +408,17 @@ fn handle_request(
         });
     }
     match (rec.method.as_str(), segs.as_slice()) {
+        ("GET", ["rate_limit"]) => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+            Some((
+                200,
+                json!({"resources": {
+                    "core": {"remaining": 4800, "limit": 5000, "reset": now + 1800},
+                    "search": {"remaining": 24, "limit": 30, "reset": now + 45},
+                    "graphql": {"remaining": 4900, "limit": 5000, "reset": now + 2700}
+                }}),
+            ))
+        }
         ("GET", ["user"]) => Some((200, user)),
         ("GET", ["notifications"]) => {
             let uid = user["id"].as_u64().unwrap_or(1);
