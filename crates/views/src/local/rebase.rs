@@ -269,13 +269,13 @@ impl LocalPage {
                         .border_color(color(p.border_default))
                         .child(octicon(Octicon::GitBranch, p.fg_accent))
                         .child(strong(format!("Interactive rebase onto {short_onto}")))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(12.))
-                                .text_color(color(p.fg_muted))
-                                .child("Keys: p pick · r reword · s squash · f fixup · d drop · ⌥↑/⌥↓ reorder"),
-                        )
+                        .child(div().flex_1().text_size(px(12.)).text_color(color(p.fg_muted)).child(
+                            if cfg!(target_os = "macos") {
+                                "Keys: p pick · r reword · s squash · f fixup · d drop · ⌥↑/⌥↓ reorder"
+                            } else {
+                                "Keys: p pick · r reword · s squash · f fixup · d drop · Alt+↑/↓ reorder"
+                            },
+                        ))
                         .child(Button::new("rb-cancel").small().label("Cancel").disabled(busy).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.rebase = None;

@@ -226,7 +226,7 @@ impl ComparePage {
                         cx.listener(|this, e: &ClickEvent, _, cx| {
                             let route = Route::NewPull { repo: this.repo.clone(), range: this.range() };
                             let account = this.account;
-                            hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                            hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
                         }),
                     ))
                 })
@@ -264,7 +264,7 @@ impl ComparePage {
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .on_click(move |e, _, cx| {
                         let r = route.clone();
-                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                     })
                     .child(avatar(account, &pic, 20., cx))
                     .child(

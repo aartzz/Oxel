@@ -286,7 +286,7 @@ pub fn label_chip(label: &Label, p: &Palette) -> Div {
 pub fn leads_to(el: Stateful<Div>, account: u64, route: Route) -> Stateful<Div> {
     el.role(Role::Link).cursor_pointer().on_click(move |e, _, cx| {
         cx.stop_propagation();
-        let (route, background) = (route.clone(), e.modifiers().platform);
+        let (route, background) = (route.clone(), e.modifiers().secondary(cx));
         hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
     })
 }

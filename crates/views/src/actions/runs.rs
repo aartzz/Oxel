@@ -750,7 +750,7 @@ impl ActionsPage {
                 .hover(|s| s.underline())
                 .on_click(move |e, _, cx| {
                     let route = route.clone();
-                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
                 })
                 .child(w.file().to_string())
         });
@@ -1015,7 +1015,7 @@ impl ActionsPage {
                     return;
                 }
                 this.selected = Some(id);
-                this.open(id, e.modifiers().platform, cx);
+                this.open(id, e.modifiers().secondary(cx), cx);
             }))
             .children(self.marked.as_ref().map(|marked| {
                 let (icon, tint) = match marked.contains(&id) {

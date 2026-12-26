@@ -215,7 +215,10 @@ impl LocalPage {
         let rows = self.remotes.iter().enumerate().map(|(i, remote)| self.render_remote(i, remote, cx));
         let rows: Vec<_> = rows.collect();
         let empty = rows.is_empty().then(|| {
-            div().p(px(24.)).text_color(color(p.fg_muted)).child("No remotes. This repository is only on this Mac.")
+            div()
+                .p(px(24.))
+                .text_color(color(p.fg_muted))
+                .child(ui::mac!("No remotes. This repository is only on this Mac."))
         });
         let list = vstack(0.).child(head).children(rows).children(empty);
         div().id("remotes-scroll").size_full().overflow_y_scroll().child(list).into_any_element()

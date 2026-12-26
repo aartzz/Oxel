@@ -90,7 +90,7 @@ impl Default for Look {
             accent_links: false,
             force_dark: None,
             ui_font: ".SystemUIFont".into(),
-            code_font: if cfg!(target_os = "macos") { "Menlo".into() } else { SharedString::default() },
+            code_font: crate::fonts::default_code_font().into(),
             text_size: px(14.),
             code_size: px(12.),
             code_ligatures: true,

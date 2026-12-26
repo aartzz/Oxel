@@ -641,7 +641,7 @@ impl WikiHistoryPage {
             .primary()
             .label("Compare")
             .disabled(self.picked.is_empty())
-            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| this.open_compare(e.modifiers().platform, cx)));
+            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| this.open_compare(e.modifiers().secondary(cx), cx)));
 
         let count = self.versions.as_ref().map_or(0, Vec::len);
         let rows_height = f32::from(row_height(ROW_HEIGHT, COMPACT_ROW, cx)) * count as f32;

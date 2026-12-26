@@ -177,10 +177,9 @@ impl ReleasesPage {
             return page_row(window, hstack(0.).child(back)).flex_none().pt(px(16.)).pb(px(8.));
         }
         let new = self.offers(None, cx).into_iter().next().map(|o| {
-            Button::new(o.key)
-                .primary()
-                .label(o.name)
-                .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| this.take(&o, e.modifiers().platform, w, cx)))
+            Button::new(o.key).primary().label(o.name).on_click(
+                cx.listener(move |this, e: &ClickEvent, w, cx| this.take(&o, e.modifiers().secondary(cx), w, cx)),
+            )
         });
         releases_or_tags(account, &repo, false, new, window)
     }
@@ -209,7 +208,9 @@ impl ReleasesPage {
                 .label(o.name.trim_end_matches('…'))
                 .when(!compare, |b| b.icon(o.icon))
                 .dropdown_caret(compare)
-                .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| this.take(&o, e.modifiers().platform, w, cx)));
+                .on_click(
+                    cx.listener(move |this, e: &ClickEvent, w, cx| this.take(&o, e.modifiers().secondary(cx), w, cx)),
+                );
             if compare {
                 let open = self.compare.as_ref().filter(|(at, _)| *at == i).map(|(_, picker)| {
                     deferred(div().absolute().top(px(32.)).right_0().child(picker.clone())).with_priority(2)
@@ -445,7 +446,7 @@ impl ReleasesPage {
                                             .cursor_pointer()
                                             .text_color(color(p.fg_link))
                                             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                                                this.take(&o, e.modifiers().platform, w, cx)
+                                                this.take(&o, e.modifiers().secondary(cx), w, cx)
                                             }))
                                     })
                                     .child(octicon(Octicon::Tag, p.fg_muted))

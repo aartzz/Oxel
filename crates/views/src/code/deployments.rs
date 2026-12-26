@@ -224,7 +224,7 @@ pub fn pull_line(account: u64, repo: &str, answer: &Value, cx: &App) -> Option<A
                 .flex_none()
                 .icon(Octicon::LinkExternal)
                 .label("View deployment")
-                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
         });
         hstack(8.)
             .w_full()
@@ -393,7 +393,7 @@ impl DeploymentsPage {
                     .flex_none()
                     .icon(Octicon::LinkExternal)
                     .label("View deployment")
-                    .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                    .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
             });
             hstack(8.)
                 .w_full()
@@ -498,7 +498,7 @@ impl DeploymentsPage {
                 .flex_none()
                 .icon(Octicon::LinkExternal)
                 .label("View deployment")
-                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
         });
         let logs = log_url(dep).map(|url| {
             let url = url.to_string();
@@ -507,7 +507,7 @@ impl DeploymentsPage {
                 .flex_none()
                 .icon(Octicon::Log)
                 .label("Logs")
-                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
         });
         hstack(12.)
             .w_full()

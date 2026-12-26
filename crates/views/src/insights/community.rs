@@ -208,7 +208,7 @@ impl Render for CommunityPart {
                                 .hover(|s| s.underline())
                                 .on_click(move |e, _, cx| {
                                     cx.stop_propagation();
-                                    open_link(account, &url, e.modifiers().platform, cx);
+                                    open_link(account, &url, e.modifiers().secondary(cx), cx);
                                 })
                                 .child(label)
                                 .into_any_element(),
@@ -231,7 +231,7 @@ impl Render for CommunityPart {
                         .label("Add")
                         .on_click(move |e, _, cx| {
                             let route = Route::NewFile { repo: repo.clone(), rev: rev.clone(), folder: folder.clone() };
-                            let background = e.modifiers().platform;
+                            let background = e.modifiers().secondary(cx);
                             hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                         })
                         .into_any_element(),

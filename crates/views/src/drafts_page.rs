@@ -579,7 +579,7 @@ impl DraftsPage {
                     move |this, e: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.selected = Some(open_key.clone());
-                        this.open(&open_key, e.modifiers().platform, cx);
+                        this.open(&open_key, e.modifiers().secondary(cx), cx);
                     },
                 )))
                 .child(Button::new(("draft-delete", index)).small().ghost().label("Delete").on_click(cx.listener(
@@ -606,7 +606,7 @@ impl DraftsPage {
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 this.selected = Some(row_key.clone());
-                this.open(&row_key, e.modifiers().platform, cx);
+                this.open(&row_key, e.modifiers().secondary(cx), cx);
             }))
             .child(octicon(item.kind.icon(), p.fg_muted).size(px(16.)))
             .child(

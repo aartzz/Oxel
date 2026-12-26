@@ -33,7 +33,7 @@ pub(super) fn ask_name(
         ),
         Prompt::NewList => (
             "New changelist",
-            "A group of changed files that you commit on its own. It's kept on this Mac.".into(),
+            ui::mac!("A group of changed files that you commit on its own. It's kept on this Mac.").into(),
             "Create",
             "Name",
         ),

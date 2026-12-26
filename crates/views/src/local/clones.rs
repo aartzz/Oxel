@@ -323,9 +323,9 @@ impl ClonesPage {
             .cursor_pointer()
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .on_click(move |e, _, cx| {
-                hub(cx)
-                    .clone()
-                    .update(cx, |h, cx| h.open(0, Route::Local { path: path.clone() }, e.modifiers().platform, cx));
+                hub(cx).clone().update(cx, |h, cx| {
+                    h.open(0, Route::Local { path: path.clone() }, e.modifiers().secondary(cx), cx)
+                });
             })
             .child(octicon(Octicon::Repo, p.fg_muted).size(px(16.)))
             .child(

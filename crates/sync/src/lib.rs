@@ -54,6 +54,7 @@ mod pages;
 mod patch;
 pub mod patches;
 pub mod permits;
+mod places;
 pub mod profile;
 pub mod projects;
 pub mod properties;
@@ -105,6 +106,7 @@ pub use gh::GhInfo;
 pub use images::{Picture, draw as draw_svg, image_bytes, image_name, image_size};
 pub use live::LiveGuard;
 pub use pages::{PageState, Priority, Want};
+pub use places::downloads;
 
 pub struct Config {
     /// Where images go.
@@ -141,7 +143,7 @@ impl Config {
             pause: action::PAUSE,
             gh: None,
             hold_changes: false,
-            downloads: std::env::home_dir().unwrap_or_default().join("Downloads"),
+            downloads: downloads(),
         }
     }
 }
@@ -331,6 +333,11 @@ impl Engine {
     fn open_account(&self, account: u64) {
         let epoch = self.inner.connect(account);
         self.spawn(move |inner| inner.poll_inbox(account, epoch));
+    }
+
+    /// Whether sign-ins are gone when Oxel ends, because the system has nothing that keeps them.
+    pub fn forgets_sign_ins(&self) -> bool {
+        self.inner.vault.forgets()
     }
 
     /// Starts signing in. Dropping the receiver cancels it.

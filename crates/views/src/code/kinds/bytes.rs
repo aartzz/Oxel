@@ -130,9 +130,8 @@ impl BytesView {
     }
 
     fn download(&mut self, cx: &mut Context<Self>) {
-        let Some(home) = std::env::home_dir() else { return };
         let (name, bytes) = (self.name.clone(), self.bytes.clone());
-        let work = cx.background_spawn(async move { save(&home.join("Downloads"), &name, &bytes) });
+        let work = cx.background_spawn(async move { save(&sync::downloads(), &name, &bytes) });
         cx.spawn(async move |this, cx| {
             let saved = work.await.map_err(|e| e.to_string());
             let _ = this.update(cx, |this, cx| {

@@ -582,7 +582,7 @@ impl<'a> Draw<'a> {
             .cursor_pointer()
             .on_click(move |e, window, cx| match &link {
                 Some(link) if e.modifiers().alt => cx.write_to_clipboard(ClipboardItem::new_string(link.clone())),
-                Some(link) => open_link(account, link, e.modifiers().platform, cx),
+                Some(link) => open_link(account, link, e.modifiers().secondary(cx), cx),
                 None => embed::open_large(embed::Shown::Image { account, url: address.clone() }, window, cx),
             })
             .child(picture)

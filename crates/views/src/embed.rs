@@ -221,7 +221,7 @@ impl Large {
                         }
                     }),
                     button("save", "Save as…").on_click(move |_, _, cx| {
-                        let downloads = std::env::home_dir().unwrap_or_default().join("Downloads");
+                        let downloads = sync::downloads();
                         let (chosen, saved) = (cx.prompt_for_new_path(&downloads, Some(&name)), saved.clone());
                         cx.spawn(async move |_| {
                             if let Ok(Ok(Some(to))) = chosen.await {

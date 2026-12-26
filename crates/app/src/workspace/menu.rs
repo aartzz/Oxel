@@ -62,7 +62,7 @@ impl SideMenu {
             .cursor_pointer()
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .on_click(cx.listener(move |_, e: &ClickEvent, _, cx| {
-                cx.emit(MenuEvent::Go(to.clone(), e.modifiers().platform));
+                cx.emit(MenuEvent::Go(to.clone(), e.modifiers().secondary(cx)));
             }))
             .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(text))

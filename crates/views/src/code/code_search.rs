@@ -273,7 +273,7 @@ impl CodeSearchPage {
                         .cursor_pointer()
                         .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                            this.open_item(index, e.modifiers().platform, cx);
+                            this.open_item(index, e.modifiers().secondary(cx), cx);
                         }))
                         .child(octicon(Octicon::FileCode, p.fg_muted))
                         .when(!repo.is_empty(), |d| {

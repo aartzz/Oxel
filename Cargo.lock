@@ -2544,6 +2544,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2574,12 +2575,15 @@ dependencies = [
  "tempfile",
  "testkit",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "github"
 version = "0.1.0-dev1"
 dependencies = [
+ "async-io",
+ "oo7",
  "report",
  "security-framework",
  "serde",
@@ -2588,6 +2592,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6905,6 +6910,7 @@ name = "oxel"
 version = "0.1.0-dev1"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "github",
  "global-hotkey",
  "gpui-kit",
@@ -9095,6 +9101,7 @@ dependencies = [
  "github",
  "image",
  "imagesize",
+ "jiff 0.2.46",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -9113,6 +9120,7 @@ dependencies = [
  "tempfile",
  "testkit",
  "ureq",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -10064,6 +10072,7 @@ name = "ui"
 version = "0.1.0-dev1"
 dependencies = [
  "gpui-kit",
+ "jiff 0.2.46",
  "libc",
  "lsp-types",
  "objc2 0.6.5",
@@ -10074,7 +10083,9 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "serde_json",
+ "tempfile",
  "tree-sitter",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

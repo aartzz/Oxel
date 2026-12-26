@@ -670,6 +670,11 @@ impl Workspace {
         let view = cx.new(|cx| SignInView::new(ask, cx));
         cx.subscribe_in(&view, window, move |this, _, &SignedIn(account), window, cx| {
             this.sign_in = None;
+            if hub(cx).read(cx).engine.forgets_sign_ins() {
+                let text = "This sign-in lasts until you close Oxel, because no keyring is running. \
+                            GNOME Keyring or KWallet would keep it.";
+                ui::WindowExt::push_notification(window, ui::Notification::warning(text), cx);
+            }
             // The new sign-in may see more of a profile. Other pages can hold unsent words, so
             // they stay, and ask GitHub again the next time they look.
             let rebuild = |t: &&mut Tab| {

@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use gpui_kit::{component::TitleBar, prelude::*, *};
-use ui::{ActiveLook, ContextMenuExt, Octicon, Tooltip, color, menu_item, octicon};
+use ui::{
+    ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, Octicon, Tooltip, color, menu_item, octicon,
+};
 use views::{Place, Route, avatar, hub, picture};
 
 use super::{NewTab, ReopenTab, Workspace, first, route_url};
@@ -33,6 +35,33 @@ fn crowded(room: f32, tabs: usize) -> bool {
 /// past its middle, or two tabs of different widths would keep swapping.
 fn gives_way(dragged: usize, over: usize, x: f32, middle: f32) -> bool {
     (dragged < over && x > middle) || (dragged > over && x < middle)
+}
+
+/// The start of the title bar and its three buttons, as gpui-kit draws them on Linux and Windows.
+const BUTTONS_ON_THE_RIGHT: f32 = 150.;
+
+/// What a Mac shows in its menu bar, behind one button.
+fn app_menu() -> impl IntoElement {
+    Button::new("app-menu")
+        .ghost()
+        .icon(Octicon::KebabHorizontal)
+        .tooltip("Menu")
+        .accessibility_label("Menu")
+        .dropdown_menu(|mut menu, window, cx| {
+            for OwnedMenu { name, items, .. } in cx.get_menus().unwrap_or_default() {
+                menu = menu.submenu(name, window, cx, move |mut menu, _, _| {
+                    for item in &items {
+                        menu = match item {
+                            OwnedMenuItem::Separator => menu.separator(),
+                            OwnedMenuItem::Action { name, action, .. } => menu.menu(name.clone(), action.boxed_clone()),
+                            _ => menu,
+                        };
+                    }
+                    menu
+                });
+            }
+            menu
+        })
 }
 
 impl Workspace {
@@ -223,7 +252,11 @@ impl Workspace {
         let here = &self.tabs[self.active];
         let (back, forward) = (here.back.is_empty(), here.forward.is_empty());
         // The title bar would grow with the tabs instead of making them narrower.
-        let taken = px(80.) + if window.is_fullscreen() { px(12.) } else { px(0.) };
+        // A Mac's buttons are on the left and gpui-kit leaves room for them. Others draw three on the right.
+        let taken = match cfg!(target_os = "macos") {
+            true => px(80.) + if window.is_fullscreen() { px(12.) } else { px(0.) },
+            false => px(BUTTONS_ON_THE_RIGHT),
+        };
         let row = div()
             .h_full()
             .w(window.viewport_size().width - taken)
@@ -240,31 +273,33 @@ impl Workspace {
             let room = f32::from(window.viewport_size().width - taken) - 170.;
             let tight = crowded(room, self.tabs.len() - 1);
             let tabs: Vec<_> = (0..self.tabs.len()).map(|i| self.tab(i, tight, cx)).collect();
-            row.child(
-                self.small_button("back", Octicon::ChevronLeft, "Back", back, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))),
-            )
-            .child(
-                self.small_button("forward", Octicon::ChevronRight, "Forward", forward, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx))),
-            )
-            .child(
-                div()
-                    .id("tabs")
-                    .role(Role::TabList)
-                    .min_w_0()
-                    .pl(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .overflow_x_scroll()
-                    .track_scroll(&self.strip)
-                    .children(tabs),
-            )
-            .child(
-                self.small_button("new-tab", Octicon::Plus, "New tab", false, cx)
-                    .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(NewTab), cx))),
-            )
+            // A Mac has the menus at the top of the screen.
+            row.when(!cfg!(target_os = "macos"), |row| row.child(app_menu()))
+                .child(
+                    self.small_button("back", Octicon::ChevronLeft, "Back", back, cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))),
+                )
+                .child(
+                    self.small_button("forward", Octicon::ChevronRight, "Forward", forward, cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx))),
+                )
+                .child(
+                    div()
+                        .id("tabs")
+                        .role(Role::TabList)
+                        .min_w_0()
+                        .pl(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .overflow_x_scroll()
+                        .track_scroll(&self.strip)
+                        .children(tabs),
+                )
+                .child(
+                    self.small_button("new-tab", Octicon::Plus, "New tab", false, cx)
+                        .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(NewTab), cx))),
+                )
         };
         TitleBar::new().h(px(HEIGHT)).bg(transparent_black()).border_color(transparent_black()).child(row)
     }

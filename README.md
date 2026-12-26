@@ -32,8 +32,8 @@ There's nothing to download yet. The first public version will be **0.1.0-rc1**,
 | | Today |
 |---|---|
 | **macOS** 13 or later | Works. Oxel is developed and used here |
-| **Linux** | In progress. It can't save a sign-in yet, so only the demo below is of use |
-| **Windows** | In progress. It doesn't build at the moment |
+| **Linux** | In progress. Nobody has used it there yet. No videos in the app and no global shortcut |
+| **Windows** | In progress. Nobody has used it there yet. No videos in the app and no global shortcut, and hooks can't be edited |
 
 ## Build it
 
@@ -55,7 +55,7 @@ On a Mac, this builds the app, signs it for your computer and starts it:
 tools/run.sh --release
 ```
 
-On Linux, and on Windows once it builds again:
+On Linux and Windows:
 
 ```bash
 cargo run --release -p oxel
@@ -89,8 +89,8 @@ cargo run -p oxel
 ## Privacy
 
 Oxel has no server and no telemetry. It talks to GitHub directly, and loads the images that pages contain. Your sign-in
-is kept in the macOS Keychain, and will be in the system's own password store on Windows and Linux. The cache stays on your
-computer. Signing out deletes that account's cache.
+is kept in the system's own store: the macOS Keychain, Windows' Credential Manager, or the keyring on Linux. Without a
+keyring it lasts until Oxel closes. The cache stays on your computer. Signing out deletes that account's cache.
 
 ## Contributing
 

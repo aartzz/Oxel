@@ -675,14 +675,14 @@ mod tests {
                 page.update(cx, |this, cx| this.wait.update(cx, |wait, cx| wait.focus(window, cx)))
             })
             .unwrap();
-        cx.simulate_keystrokes(window.into(), "cmd-a");
+        cx.simulate_keystrokes(window.into(), "secondary-a");
         for (typed, field, wait) in [("4", "4", 4), ("5", "45", 45), ("x", "45x", 45)] {
             cx.simulate_input(window.into(), typed);
             assert_eq!(now(cx), (field.into(), wait), "after typing {typed}");
         }
         cx.simulate_keystrokes(window.into(), "backspace");
         // The app can draw before the field says that it changed.
-        cx.simulate_keystrokes(window.into(), "cmd-a");
+        cx.simulate_keystrokes(window.into(), "secondary-a");
         AnyWindowHandle::from(window)
             .update(cx, |_, window, cx| {
                 page.update(cx, |this, cx| {

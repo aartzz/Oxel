@@ -90,7 +90,7 @@ pub(super) fn render(
             d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(color(p.border_accent_emphasis)))
         })
         .cursor_pointer()
-        .on_click(move |e, window, cx| on_open(index, e.modifiers().platform, window, cx));
+        .on_click(move |e, window, cx| on_open(index, e.modifiers().secondary(cx), window, cx));
 
     let inner = match item {
         RowItem::Repo(hit) => repo_row(index, hit, actions.account, actions.now, actions.starred, actions.on_star, cx),
@@ -158,7 +158,7 @@ pub(crate) fn repo_list_row(
             d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(color(p.border_accent_emphasis)))
         })
         .cursor_pointer()
-        .on_click(move |e, window, cx| on_open(index, e.modifiers().platform, window, cx))
+        .on_click(move |e, window, cx| on_open(index, e.modifiers().secondary(cx), window, cx))
         .child(repo_row(index, hit, account, now, overrides, on_star, cx))
         .into_any_element()
 }
@@ -403,7 +403,7 @@ fn commit_row(index: usize, hit: &CommitHit, account: u64, now: i64, cx: &App) -
     let browse = Button::new(("find-browse", index)).xsmall().label("Browse files").on_click(move |e, _, cx| {
         cx.stop_propagation();
         let route = browse_route.clone();
-        let bg = e.modifiers().platform;
+        let bg = e.modifiers().secondary(cx);
         hub(cx).clone().update(cx, |h, cx| h.open(account, route, bg, cx));
     });
 

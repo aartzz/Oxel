@@ -157,7 +157,7 @@ impl Element for RichText {
                 && base::TextSelection::selected_text(window, cx).is_empty()
                 && let Some(url) = link_at(event.position)
             {
-                on_link(&url, event.modifiers.platform, window, cx);
+                on_link(&url, event.modifiers.secondary(cx), window, cx);
             }
         });
     }

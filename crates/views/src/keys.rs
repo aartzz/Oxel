@@ -19,6 +19,7 @@ pub fn key(
     name: &'static str,
     section: &'static str,
 ) -> Key {
+    let keys = shortcut_rules::for_this_system(keys);
     Key { binding: KeyBinding::new(keys, action, context), keys, context, name, section }
 }
 
@@ -107,7 +108,8 @@ pub fn shortcut_for_page_action(name: &str, default_keys: Option<&str>, cx: &App
     if let Some(shortcuts) = cx.try_global::<Shortcuts>()
         && let Some(def) = default_keys
     {
-        let norm = crate::shortcut_rules::normalize_chord(def);
+        let elsewhere = (!cfg!(target_os = "macos")).then(|| crate::shortcut_rules::with_ctrl(def));
+        let norm = crate::shortcut_rules::normalize_chord(elsewhere.as_deref().unwrap_or(def));
         if let Some(entry) = shortcuts
             .defaults
             .iter()
@@ -117,7 +119,10 @@ pub fn shortcut_for_page_action(name: &str, default_keys: Option<&str>, cx: &App
             return shortcuts.active.get(entry.binding.action().name()).cloned();
         }
     }
-    default_keys.map(crate::shortcut_rules::format_chord)
+    default_keys.map(|keys| match cfg!(target_os = "macos") {
+        true => crate::shortcut_rules::format_chord(keys),
+        false => crate::shortcut_rules::format_chord(&crate::shortcut_rules::with_ctrl(keys)),
+    })
 }
 
 pub fn row(name: String, binding: &KeyBinding) -> Stateful<Div> {

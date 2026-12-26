@@ -13,9 +13,9 @@ mod rich_text;
 mod symbols;
 pub mod theme;
 pub mod time;
-#[cfg(target_os = "macos")]
 pub mod trash;
 pub mod video;
+pub mod words;
 
 pub use assets::{Assets, badge, emblem, emblem_on, menu_item, octicon};
 pub use button::{Button, Small};

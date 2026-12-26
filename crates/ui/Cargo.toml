@@ -23,6 +23,7 @@ profiler = ["gpui-kit/profiler"]
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile = "3"
 
 # Plays videos.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -33,3 +34,7 @@ objc2-av-kit = { version = "0.3", default-features = false, features = ["std", "
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL", "NSGeometry", "NSThread"] }
 raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+jiff = "0.2.46"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell"] }

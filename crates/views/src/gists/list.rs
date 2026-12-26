@@ -292,7 +292,7 @@ impl GistsPage {
             .hover(|s| s.border_color(color(p.border_accent_emphasis)))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 this.selected = Some(id.clone());
-                this.open(&id, e.modifiers().platform, cx);
+                this.open(&id, e.modifiers().secondary(cx), cx);
             }))
             .child(
                 div()
@@ -473,7 +473,7 @@ impl Render for GistsPage {
                                 .children(self.offers(cx).map(|id| {
                                     Button::new(id).primary().icon(Octicon::Plus).label("New gist").on_click(
                                         cx.listener(|this, e: &ClickEvent, w, cx| {
-                                            this.create(e.modifiers().platform, w, cx)
+                                            this.create(e.modifiers().secondary(cx), w, cx)
                                         }),
                                     )
                                 })),

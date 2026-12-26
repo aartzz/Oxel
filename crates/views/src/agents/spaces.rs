@@ -216,7 +216,7 @@ impl SpacesPage {
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 this.selected = Some(id.clone());
-                this.open(to.clone(), e.modifiers().platform, cx);
+                this.open(to.clone(), e.modifiers().secondary(cx), cx);
             }))
             .child(octicon(Octicon::Stack, p.fg_muted))
             .child(

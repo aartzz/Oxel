@@ -144,7 +144,7 @@ impl Render for BranchRules {
         let all = Button::new("all-rules").label("All rules").on_click(move |e, window, cx| {
             window.close_dialog(cx);
             let route = Route::RepoSettings { repo: repo.clone(), page: SettingsTab::Rules };
-            let background = e.modifiers().platform;
+            let background = e.modifiers().secondary(cx);
             hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
         });
         let height = (window.viewport_size().height - px(220.)).min(px(480.));

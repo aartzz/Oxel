@@ -129,7 +129,7 @@ pub(super) fn pieces(account: u64, repo: &str, pieces: &[Piece], cx: &App) -> Ve
                     .text_color(color(p.fg_default))
                     .font_weight(FontWeight::MEDIUM)
                     .hover(|s| s.text_color(color(p.fg_link)))
-                    .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                    .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
                     .child(text.clone());
                 match subject {
                     Some(subject) => cards::pointed(link, account, subject),
@@ -1123,7 +1123,9 @@ impl ThreadPage {
                             .hover(|s| s.text_color(color(p.fg_link)))
                             .on_click(move |e, _, cx| {
                                 let route = Route::Issue { repo: repo.clone(), number };
-                                hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                                hub(cx)
+                                    .clone()
+                                    .update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
                             })
                             .child(label),
                     )

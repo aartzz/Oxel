@@ -248,7 +248,7 @@ const NO_ID: &str = "Git doesn't know your name and email yet.";
 fn warning(who: Option<&CommitAs>, counts: impl IntoIterator<Item = Counts>) -> Option<&'static str> {
     let Some(who) = who else { return Some(NO_ID) };
     if who.guessed {
-        return Some("Git made this email up from the name of this Mac.");
+        return Some(ui::mac!("Git made this email up from the name of this Mac."));
     }
     let mut counts = counts.into_iter().peekable();
     (counts.peek().is_some() && counts.all(|c| c == Counts::No))
@@ -917,19 +917,27 @@ impl LocalPage {
             .py(px(10.))
             .text_size(px(12.))
             .children(self.render_target(grouped, cx))
-            .child(hstack(6.).justify_between().child(muted("Commit message (⌘↩)".into())).when(subj_len > 0, |d| {
-                d.child(
-                    div()
-                        .text_color(color(if subj_len > 72 {
-                            p.fg_danger
-                        } else if subj_len > 50 {
-                            p.fg_attention
-                        } else {
-                            p.fg_muted
-                        }))
-                        .child(format!("{subj_len}/50")),
-                )
-            }))
+            .child(
+                hstack(6.)
+                    .justify_between()
+                    .child(muted(format!(
+                        "Commit message ({})",
+                        crate::shortcut_rules::format_chord(crate::shortcut_rules::for_this_system("cmd-enter"))
+                    )))
+                    .when(subj_len > 0, |d| {
+                        d.child(
+                            div()
+                                .text_color(color(if subj_len > 72 {
+                                    p.fg_danger
+                                } else if subj_len > 50 {
+                                    p.fg_attention
+                                } else {
+                                    p.fg_muted
+                                }))
+                                .child(format!("{subj_len}/50")),
+                        )
+                    }),
+            )
             .child(Textarea::new(&f.input).disabled(busy || f.key.is_none()))
             .children(long_line(&msg).map(muted))
             .children(f.stopped.clone().map(muted))

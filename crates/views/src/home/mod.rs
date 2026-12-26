@@ -217,7 +217,7 @@ impl HomePage {
                 Button::new("new-repo").primary().small().icon(Octicon::Repo).label("New").on_click(cx.listener(
                     |this, e: &ClickEvent, _, cx| {
                         let (account, route) = (this.account, Route::NewRepo { template: None });
-                        let background = e.modifiers().platform;
+                        let background = e.modifiers().secondary(cx);
                         crate::hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                     },
                 )),
@@ -305,7 +305,8 @@ impl HomePage {
         let total = found.map_or(0, |page| page.total_count);
         let empty = match (&found, state.error.is_some()) {
             (Some(_), _) => what.empty,
-            (None, true) => "This couldn't be loaded. Press ⌘R to try again.",
+            (None, true) if cfg!(target_os = "macos") => "This couldn't be loaded. Press ⌘R to try again.",
+            (None, true) => "This couldn't be loaded. Press Ctrl+R to try again.",
             (None, false) => "Loading…",
         };
         let account = self.account;

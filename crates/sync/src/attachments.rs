@@ -378,7 +378,7 @@ impl Inner {
         let mut named = HashSet::new();
         for file in files.iter().filter(|f| named.insert(f.url())) {
             if self.attached_file(&file.url()).is_none() {
-                return Err(ApiError::Gh(format!("{} is no longer on this Mac. Add it again", file.name)));
+                return Err(ApiError::Gh(format!("{} is no longer there. Add it again", file.name)));
             }
             args.push(format!("--attach=./{}/{}", file.folder, file.name));
         }

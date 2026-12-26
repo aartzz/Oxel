@@ -757,7 +757,7 @@ impl HistoryPage {
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                         this.selected = Some(place.clone());
-                        this.open(&place, e.modifiers().platform, cx);
+                        this.open(&place, e.modifiers().secondary(cx), cx);
                     }))
                     .child(octicon(entry.place.route.icon(), p.fg_muted).size(px(16.)))
                     .child(

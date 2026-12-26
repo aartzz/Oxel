@@ -68,7 +68,7 @@ impl Palette {
                         if !rows.is_empty() {
                             let at =
                                 this.groups.iter().position(|g| g.0 == "Search GitHub").unwrap_or(this.groups.len());
-                            this.groups.insert(at, ("On this Mac".into(), rows));
+                            this.groups.insert(at, (ui::mac!("On this Mac").into(), rows));
                             cx.notify();
                         }
                     });

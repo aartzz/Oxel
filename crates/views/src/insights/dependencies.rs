@@ -219,7 +219,7 @@ impl Dependencies {
     fn export_spdx(&mut self, cx: &mut Context<Self>) {
         let Some(want) = &self.sbom_want else { return };
         let Ok(Some(page)) = hub(cx).read(cx).store.page(self.account, &want.key()) else { return };
-        let downloads = std::env::home_dir().unwrap_or_default().join("Downloads");
+        let downloads = sync::downloads();
         let name = format!("{}.spdx.json", self.repo.replace('/', "-"));
         let chosen = cx.prompt_for_new_path(&downloads, Some(&name));
         let body = page.body;
@@ -252,7 +252,7 @@ impl Dependencies {
                     .hover(|s| s.text_color(color(p.fg_link)).underline())
                     .on_click(move |e, _, cx| {
                         cx.stop_propagation();
-                        open_link(account, &url, e.modifiers().platform, cx);
+                        open_link(account, &url, e.modifiers().secondary(cx), cx);
                     })
                     .child(pkg.name.clone())
                     .into_any_element()

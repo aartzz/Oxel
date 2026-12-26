@@ -211,7 +211,7 @@ impl NewDiscussionPage {
                     let (account, repo, slug) = (self.account, self.repo.clone(), cat.slug.clone());
                     Button::new(("pick-cat", i)).primary().small().label("Get started").on_click(move |e, _, cx| {
                         let route = Route::NewDiscussion { repo: repo.clone(), category: slug.clone() };
-                        hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                        hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
                     })
                 };
                 hstack(12.)
@@ -245,7 +245,7 @@ impl NewDiscussionPage {
         let (account, repo) = (self.account, self.repo.clone());
         let change = Button::new("change-category").small().label("Change").on_click(move |e, _, cx| {
             let route = Route::NewDiscussion { repo: repo.clone(), category: String::new() };
-            hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+            hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
         });
         let head =
             hstack(12.)

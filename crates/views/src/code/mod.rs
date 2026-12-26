@@ -1015,7 +1015,7 @@ impl CodePage {
         add.accessibility_label("Add file").flex_none().dropdown_menu(move |menu, _, _| {
             let to = |route: Route| {
                 move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    let (route, background) = (route.clone(), e.modifiers().platform);
+                    let (route, background) = (route.clone(), e.modifiers().secondary(cx));
                     hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
                 }
             };
@@ -1400,7 +1400,7 @@ impl CodePage {
             .label(history_label(self.commit_count))
             .on_click(move |e, _, cx| {
                 let r = history.clone();
-                hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
             });
         let checks = self.latest_checks.map(|ch| {
             commit_marks::checks_link("latest-commit-checks", ch, account, self.repo.clone(), c.sha.clone(), cx)

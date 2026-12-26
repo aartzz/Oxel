@@ -49,7 +49,7 @@ impl LocalPage {
             let (page, path) = (page.clone(), path.clone());
             let (own_page, own_path) = (page.clone(), path.clone());
             let menu = ignores(menu, &path, IgnoreFor::Everyone, &page).submenu(
-                "Only on this Mac",
+                ui::mac!("Only on this Mac"),
                 window,
                 cx,
                 move |menu, _, _| ignores(menu, &own_path, IgnoreFor::Me, &own_page),
@@ -185,7 +185,7 @@ impl Render for Clean {
                     .child(
                         Button::new("trash")
                             .danger()
-                            .label(format!("Move {} to the Trash", counted(n, "file", "files")))
+                            .label(ui::words::here(format!("Move {} to the Trash", counted(n, "file", "files"))))
                             .disabled(self.busy || n == 0)
                             .on_click(cx.listener(|this, _, w, cx| this.go(w, cx))),
                     ),

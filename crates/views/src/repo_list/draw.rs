@@ -161,7 +161,7 @@ impl RepoList {
                     .primary()
                     .label(if self.pulls { "New pull request" } else { "New issue" })
                     .on_click(move |e, _, cx| {
-                        let (route, background) = (new.clone(), e.modifiers().platform);
+                        let (route, background) = (new.clone(), e.modifiers().secondary(cx));
                         hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                     }),
             )
@@ -321,7 +321,7 @@ impl RepoList {
                 .cursor_pointer()
                 .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                 .on_click(move |e, _, cx| {
-                    let (route, background) = (route.clone(), e.modifiers().platform);
+                    let (route, background) = (route.clone(), e.modifiers().secondary(cx));
                     hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                 })
                 .child(
@@ -771,7 +771,7 @@ impl RepoList {
             .hover(|s| s.text_color(color(p.fg_accent)))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.open_item(index, PullTab::Checks, e.modifiers().platform, cx);
+                this.open_item(index, PullTab::Checks, e.modifiers().secondary(cx), cx);
             }))
             .child(octicon(icon, tint))
             .children(text.map(|text| div().underline().child(text)));
@@ -830,7 +830,7 @@ impl RepoList {
                     .on_click(move |e, _, cx| {
                         cx.stop_propagation();
                         if let Some(url) = &to {
-                            open_link(account, url, e.modifiers().platform, cx);
+                            open_link(account, url, e.modifiers().secondary(cx), cx);
                         }
                     })
                     .child(octicon(icon, tint))
@@ -987,7 +987,7 @@ impl RepoList {
             .cursor_pointer()
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.focus.clone().focus(window, cx);
-                this.open_item(index, PullTab::Conversation, e.modifiers().platform, cx);
+                this.open_item(index, PullTab::Conversation, e.modifiers().secondary(cx), cx);
             }))
             .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(Many::checkbox(
                 &self.many,

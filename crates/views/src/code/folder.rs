@@ -432,7 +432,7 @@ impl CodePage {
             .when(clickable, |d| {
                 d.cursor_pointer().hover(|s| s.bg(color(p.control_transparent_bg_hover))).on_click(cx.listener(
                     move |this, e: &ClickEvent, window, cx| {
-                        this.open_entry(i, e.modifiers().platform, window, cx);
+                        this.open_entry(i, e.modifiers().secondary(cx), window, cx);
                     },
                 ))
             })

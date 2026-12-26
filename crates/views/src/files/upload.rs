@@ -353,7 +353,7 @@ impl Render for UploadPage {
             page_column(window).flex_1().min_h_0().flex().flex_col().gap(px(16.)).pt(px(16.)).pb(gutter(window));
         let more = note(
             Octicon::Info,
-            "Folders come with everything in them, except .git and hidden files of the Finder.",
+            ui::mac!("Folders come with everything in them, except .git and hidden files of the Finder."),
             cx,
         );
         page.child(

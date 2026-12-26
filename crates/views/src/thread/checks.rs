@@ -89,7 +89,7 @@ impl ThreadPage {
                         .aria_label(check.name.clone())
                         .cursor_pointer()
                         .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                        .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                        .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
                 })
                 .child(octicon(icon, tint))
                 .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(check.name.clone()))

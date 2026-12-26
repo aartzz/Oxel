@@ -433,7 +433,7 @@ impl ProfilePage {
             .cursor_pointer()
             .hover(|s| s.text_color(color(p.fg_link)))
             .on_click(move |e, _, cx| {
-                crate::open_link(account, &url, e.modifiers().platform, cx);
+                crate::open_link(account, &url, e.modifiers().secondary(cx), cx);
             })
             .into_any_element()
     }

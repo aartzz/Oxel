@@ -58,7 +58,7 @@ impl Contents {
         if self.folders.is_empty() {
             return rows;
         }
-        rows = rows.child("Folders to keep on this Mac");
+        rows = rows.child(ui::mac!("Folders to keep on this Mac"));
         for (i, name) in self.folders.iter().enumerate() {
             rows = rows.child(
                 Checkbox::new(("folder", i)).label(name.clone()).checked(self.picked[i]).disabled(busy).on_change(

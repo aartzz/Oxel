@@ -124,7 +124,8 @@ pub fn split_command(input: &str) -> Vec<String> {
                     double_quote = true;
                     in_token = true;
                 }
-                '\\' => {
+                // Windows has it in its paths.
+                '\\' if !cfg!(windows) => {
                     if let Some(next) = chars.next() {
                         current.push(next);
                         in_token = true;
@@ -229,11 +230,8 @@ fn start(command: &mut Command) -> std::io::Result<()> {
 /// plain `open` would run scripts that came with a repository.
 pub fn open_in_editor(editor: &str, target: &Path, line: Option<usize>) -> Result<(), String> {
     if editor.trim().is_empty() {
-        let mut open = Command::new("open");
-        if !target.is_dir() {
-            open.arg("-t");
-        }
-        return start(open.arg(target)).map_err(|e| format!("Could not open {}: {e}", target.display()));
+        let mut open = if target.is_dir() { open_folder(target) } else { open_text(target) };
+        return start(&mut open).map_err(|e| format!("Could not open {}: {e}", target.display()));
     }
     let Some((program, args)) = build_editor_command(editor, target, line) else {
         return Err("Editor command is empty.".into());
@@ -242,9 +240,34 @@ pub fn open_in_editor(editor: &str, target: &Path, line: Option<usize>) -> Resul
     start(Command::new(&resolved).args(&args)).map_err(|e| format!("Could not start editor \"{program}\": {e}"))
 }
 
-/// Reveals a file or folder in Finder on macOS.
-pub fn show_in_finder(path: &Path) -> Result<(), String> {
-    start(Command::new("open").arg("-R").arg(path)).map_err(|e| format!("Could not open Finder: {e}"))
+fn open_folder(folder: &Path) -> Command {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    };
+    let mut open = Command::new(program);
+    open.arg(folder);
+    open
+}
+
+/// Always in a text editor, also what the system would run.
+fn open_text(file: &Path) -> Command {
+    let mut open;
+    if cfg!(target_os = "macos") {
+        open = Command::new("open");
+        open.arg("-t");
+    } else if cfg!(windows) {
+        open = Command::new("notepad.exe");
+    } else {
+        // The desktop knows its text editor by the name of a `.desktop` file.
+        open = Command::new("/bin/sh");
+        open.args(["-c", r#"exec gtk-launch "$(xdg-mime query default text/plain)" "$1""#, "sh"]);
+    }
+    open.arg(file);
+    open
 }
 
 /// Plain-English error message and raw git details (when available) for the error bar.

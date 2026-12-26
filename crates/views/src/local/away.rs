@@ -106,7 +106,7 @@ impl ClonesPage {
             .dropdown_menu(move |menu, _, _| {
                 let (remove, path, page) = (path.clone(), path.clone(), page.clone());
                 menu.item(menu_item("Remove from the list", None).on_click(move |_, _, cx| hide(&remove, true, cx)))
-                    .item(menu_item("Move to the Trash…", Octicon::Trash).on_click(move |_, window, cx| {
+                    .item(menu_item(ui::mac!("Move to the Trash…"), Octicon::Trash).on_click(move |_, window, cx| {
                         let _ = page.update(cx, |this, cx| this.ask_trash(path.clone(), window, cx));
                     }))
             })
@@ -123,7 +123,7 @@ impl ClonesPage {
             let _ = page.update_in(cx, |this, window, cx| match result {
                 Err(e) => this.clone_error(e, cx),
                 Ok((repo, seen)) => {
-                    let title = format!("Move {} to the Trash?", display_path(repo.path()));
+                    let title = ui::words::here(format!("Move {} to the Trash?", display_path(repo.path())));
                     let form = cx.new(|_| TrashClone { repo, seen, error: None, busy: false });
                     window.open_dialog(cx, move |dialog, _, _| {
                         dialog.title(title.clone()).w(px(560.)).child(form.clone())
@@ -251,7 +251,7 @@ impl Render for TrashClone {
                         d.child(
                             Button::new("trash")
                                 .danger()
-                                .label("Move to the Trash")
+                                .label(ui::mac!("Move to the Trash"))
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, w, cx| this.go(w, cx))),
                         )

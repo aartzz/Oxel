@@ -462,7 +462,7 @@ impl ThreadPage {
                         .truncate()
                         .cursor_pointer()
                         .hover(|s| s.text_color(color(p.fg_link)))
-                        .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                        .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
                         .child(name),
                 )
                 // GitHub hasn't named a new one yet.

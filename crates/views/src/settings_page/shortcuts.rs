@@ -74,7 +74,13 @@ pub struct Shortcuts {
 impl Shortcuts {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search actions or keys (cmd-k, ⌘K)…"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if cfg!(target_os = "macos") {
+                "Search actions or keys (cmd-k, ⌘K)…"
+            } else {
+                "Search actions or keys (ctrl-k)…"
+            })
+        });
         cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();

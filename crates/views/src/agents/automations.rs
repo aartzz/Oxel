@@ -222,7 +222,7 @@ impl AutomationsPage {
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 this.selected = Some(id.clone());
-                this.open(to.clone(), e.modifiers().platform, cx);
+                this.open(to.clone(), e.modifiers().secondary(cx), cx);
             }))
             .child(octicon(Octicon::Zap, if one.is_on() { p.fg_success } else { p.fg_muted }))
             .child(

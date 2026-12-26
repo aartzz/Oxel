@@ -274,7 +274,10 @@ impl ThreadPage {
                         .small()
                         .icon(Octicon::GitBranch)
                         .label("Check out")
-                        .tooltip("Check out pull request locally (⇧O)")
+                        .tooltip(format!(
+                            "Check out pull request locally ({})",
+                            crate::shortcut_rules::format_chord("shift-o")
+                        ))
                         .loading(self.checking_out)
                         .disabled(self.checking_out)
                         .on_click(cx.listener(|this, _, window, cx| this.checkout_pull(window, cx))),
@@ -292,7 +295,7 @@ impl ThreadPage {
                 let (account, repo) = (self.subject.account, self.subject.repo.clone());
                 d.child(Button::new("new-issue").primary().small().label("New issue").on_click(move |e, _, cx| {
                     let route = Route::NewIssue(repo.clone());
-                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
                 }))
             })
             .children(self.issue_menu(cx))

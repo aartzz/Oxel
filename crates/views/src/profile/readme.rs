@@ -56,7 +56,7 @@ impl ProfilePage {
                 .tooltip("Edit")
                 .on_click(move |e, _, cx| {
                     let route = Route::EditFile { repo: repo.clone(), rev: String::new(), path: "README.md".into() };
-                    hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, e.modifiers().platform, cx));
+                    hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, e.modifiers().secondary(cx), cx));
                 })
         });
         hstack(6.)

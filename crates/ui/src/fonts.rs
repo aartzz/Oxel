@@ -7,8 +7,6 @@ use std::{
 };
 
 use gpui_kit::{App, Global, SharedString, TextSystem};
-#[cfg(not(target_os = "macos"))]
-use gpui_kit::{font, px};
 
 /// One installed font family on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +32,34 @@ pub fn default_ui_label() -> &'static str {
 
 /// The display name of the built-in code font.
 pub fn default_code_label() -> &'static str {
-    if cfg!(target_os = "macos") { "Menlo" } else { "Monospace" }
+    default_code_font()
+}
+
+/// Linux has no code font that is always there: see `usual_code_font`.
+pub fn default_code_font() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Menlo"
+    } else if cfg!(windows) {
+        "Consolas"
+    } else {
+        "DejaVu Sans Mono"
+    }
+}
+
+/// The code font when none is chosen. On Linux it's the first of the usual ones that is installed, or any other of
+/// one width, once the fonts are known.
+pub fn usual_code_font(cx: &App) -> SharedString {
+    match catalog(cx) {
+        Some(fonts) if cfg!(not(any(target_os = "macos", windows))) => first_code_font(&fonts),
+        _ => default_code_font().into(),
+    }
+}
+
+fn first_code_font(fonts: &[FontFamily]) -> SharedString {
+    let usual = ["DejaVu Sans Mono", "Adwaita Mono", "Noto Sans Mono", "Ubuntu Mono", "Liberation Mono", "Hack"];
+    let name = usual.into_iter().find_map(|name| fonts.iter().find(|f| f.name == name));
+    let name = name.or_else(|| fonts.iter().find(|f| f.fixed_width));
+    name.map_or_else(|| default_code_font().into(), |f| f.name.clone())
 }
 
 /// The loaded font catalog, if discovery has finished.
@@ -283,6 +308,14 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn a_linux_without_the_usual_code_fonts_gets_one_of_one_width() {
+        let font = |name: &'static str, fixed_width| FontFamily { name: name.into(), fixed_width };
+        assert_eq!(first_code_font(&[font("Arial", false), font("Odd Mono", true)]), "Odd Mono");
+        assert_eq!(first_code_font(&[font("Odd Mono", true), font("Noto Sans Mono", true)]), "Noto Sans Mono");
+        assert_eq!(first_code_font(&[]), default_code_font());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

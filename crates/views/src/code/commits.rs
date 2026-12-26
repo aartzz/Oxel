@@ -400,7 +400,7 @@ impl CommitsPage {
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .hover(|s| s.text_color(color(p.fg_link)))
                                                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                                                        this.open_commit(idx, e.modifiers().platform, cx);
+                                                        this.open_commit(idx, e.modifiers().secondary(cx), cx);
                                                     }))
                                                     .child(c.title().to_string()),
                                                 self.account,

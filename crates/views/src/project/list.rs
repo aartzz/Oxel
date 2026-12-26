@@ -438,7 +438,7 @@ impl ProjectList {
             .cursor_pointer()
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.focus.clone().focus(window, cx);
-                this.open_item(index, e.modifiers().platform, cx);
+                this.open_item(index, e.modifiers().secondary(cx), cx);
             }))
             .child(div().flex_none().pt(px(4.)).child(octicon(Octicon::Table, icon_color)))
             .child(

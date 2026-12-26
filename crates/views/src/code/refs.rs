@@ -182,7 +182,7 @@ impl BranchesPage {
                                         let r = code_route.clone();
                                         hub(cx)
                                             .clone()
-                                            .update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                                            .update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                                     })
                                     .child(b.name.clone()),
                             )
@@ -256,7 +256,7 @@ impl BranchesPage {
                         .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                         .on_click(move |e, _, cx| {
                             let r = pr_route.clone();
-                            hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                            hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                         })
                         .child(octicon(icon, tint).size(px(14.)))
                         .child(format!("#{}", pr.number)),
@@ -265,7 +265,7 @@ impl BranchesPage {
             .when(!is_default && !self.default_branch.is_empty(), |d| {
                 d.child(Button::new(("cmp-branch", idx)).small().ghost().label("Compare").on_click(move |e, _, cx| {
                     let r = cmp_route.clone();
-                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                 }))
             })
             .when(self.may_change(cx), |d| d.child(self.branch_menu(&b.name, idx, cx.weak_entity())))
@@ -583,7 +583,9 @@ impl Render for TagsPage {
                                 .hover(|s| s.text_color(color(p.fg_link)))
                                 .on_click(move |e, _, cx| {
                                     let r = code_route.clone();
-                                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                                    hub(cx)
+                                        .clone()
+                                        .update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                                 })
                                 .child(t.name.clone()),
                         )
@@ -600,7 +602,9 @@ impl Render for TagsPage {
                                 .hover(|s| s.text_color(color(p.fg_link)))
                                 .on_click(move |e, _, cx| {
                                     let r = commit_route.clone();
-                                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                                    hub(cx)
+                                        .clone()
+                                        .update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                                 })
                                 .child(short_sha(&t.commit.sha).to_string()),
                             account,

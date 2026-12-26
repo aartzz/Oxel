@@ -111,7 +111,7 @@ impl Ask {
             Self::Delete => &[
                 "The code, wiki, issues, comments, releases and packages of the repository are deleted for good.",
                 "Everybody loses access. Forks of a private repository are deleted too.",
-                "Clones on your Mac stay, but have nowhere to push to.",
+                "Clones on your computer stay, but have nowhere to push to.",
             ],
         }
     }
@@ -334,8 +334,9 @@ impl Render for Decide {
                 return body.child(words).child(buttons.child(look()).child(close("Close")));
             }
             Step::Clones { from, to, folders, error } => {
-                let words =
-                    format!("It's {to} now. These folders on your Mac still lead to {from}. Change their address?");
+                let words = ui::words::here(format!(
+                    "It's {to} now. These folders on your Mac still lead to {from}. Change their address?"
+                ));
                 let list = folders.iter().map(|f| small_note(crate::local::util::display_path(f), cx));
                 let yes = Button::new("clones-follow").primary().label("Change the address");
                 let yes = yes.on_click(cx.listener(|this, _, window, cx| this.follow(window, cx)));

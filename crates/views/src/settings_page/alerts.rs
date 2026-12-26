@@ -10,9 +10,14 @@ pub struct Alerts;
 pub(super) fn render_setting(file_key: &str, cx: &App) -> Option<Div> {
     let s = hub(cx).read(cx).settings.alerts.clone();
     Some(match file_key {
-        "alerts.enabled" => {
-            toggle_row("Enable alerts", "Show macOS notifications.", &["alerts", "enabled"], s.enabled, false, cx)
-        }
+        "alerts.enabled" => toggle_row(
+            "Enable alerts",
+            ui::mac!("Show macOS notifications."),
+            &["alerts", "enabled"],
+            s.enabled,
+            false,
+            cx,
+        ),
         "alerts.review_requests" => toggle_row(
             "Review requests",
             "When your review is requested.",

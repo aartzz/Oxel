@@ -203,7 +203,7 @@ impl Render for BranchForm {
                 ))
             })
             .when(clone.is_none(), |d| {
-                let why = "There is no clone of this repository on this Mac.";
+                let why = ui::mac!("There is no clone of this repository on this Mac.");
                 d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(why))
             });
         let buttons = hstack(8.)

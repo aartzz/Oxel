@@ -175,7 +175,7 @@ fn a_file_that_is_gone_from_this_mac_stops_it_before_a_branch_is_made() {
     let world = World::new();
     let gone = FileChange { content: Content::Upload(Path::new("/nowhere/logo.png").into()), ..text("logo.png", "") };
     let why = world.commit(Commit { new_branch: Some("b".into()), ..change(vec![gone]) }).unwrap_err();
-    assert!(why.contains("logo.png is gone from this Mac"), "{why}");
+    assert!(why.contains("logo.png is gone"), "{why}");
     assert!(world.sent("POST", "/repos/acme/app/git/refs").is_empty());
 }
 

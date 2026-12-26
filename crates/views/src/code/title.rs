@@ -48,15 +48,15 @@ pub fn code_button(
             let https = format!("{web}.git");
             let from = git_address(&repo, false);
             let first = match clone.clone() {
-                Some(path) => {
-                    menu_item("Open the clone on this Mac", Octicon::DeviceDesktop).on_click(move |_, _, cx| {
+                Some(path) => menu_item(ui::mac!("Open the clone on this Mac"), Octicon::DeviceDesktop).on_click(
+                    move |_, _, cx| {
                         let route = Route::Local { path: path.clone() };
                         hub(cx).clone().update(cx, |hub, cx| hub.open_as(How::Tab, 0, route, cx));
-                    })
-                }
+                    },
+                ),
                 None => {
                     let url = from.clone();
-                    menu_item("Clone to this Mac…", Octicon::RepoClone).on_click(move |_, _, cx| {
+                    menu_item(ui::mac!("Clone to this Mac…"), Octicon::RepoClone).on_click(move |_, _, cx| {
                         let url = url.clone();
                         hub(cx).clone().update(cx, |hub, cx| {
                             hub.clone_prefill = Some(url);
@@ -93,7 +93,7 @@ pub fn code_button(
 pub fn use_template(account: u64, repo: &str) -> impl IntoElement + use<> {
     let route = Route::NewRepo { template: Some(repo.into()) };
     Button::new("use-template").primary().label("Use this template").on_click(move |e, _, cx| {
-        let (route, background) = (route.clone(), e.modifiers().platform);
+        let (route, background) = (route.clone(), e.modifiers().secondary(cx));
         hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
     })
 }
@@ -288,7 +288,7 @@ pub fn releases_or_tags(account: u64, repo: &str, tags: bool, new: Option<Button
     let one = |id: &'static str, icon, label: &'static str, on: bool, route: Route| {
         let button = Button::new(id).icon(icon).label(label).when(!on, ButtonVariants::ghost);
         button.selected(on).on_click(move |e, _, cx| {
-            let (route, background) = (route.clone(), e.modifiers().platform);
+            let (route, background) = (route.clone(), e.modifiers().secondary(cx));
             hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
         })
     };

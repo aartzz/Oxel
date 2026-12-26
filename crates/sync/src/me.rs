@@ -426,9 +426,10 @@ pub fn local_offset_at(unix: i64) -> i64 {
     }
 }
 
-#[cfg(not(unix))]
-pub fn local_offset_at(_unix: i64) -> i64 {
-    0
+#[cfg(windows)]
+pub fn local_offset_at(unix: i64) -> i64 {
+    let Ok(at) = jiff::Timestamp::from_second(unix) else { return 0 };
+    i64::from(jiff::tz::TimeZone::system().to_offset(at).seconds())
 }
 
 /// Computes `expiresAt` in UTC for the current local time and system time zone.

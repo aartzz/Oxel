@@ -53,7 +53,7 @@ impl Item {
                 d.child(line.bg(color(p.underline_nav_border_active)))
             })
             .on_click(move |e, _, cx| {
-                let (route, background) = (route.clone(), e.modifiers().platform);
+                let (route, background) = (route.clone(), e.modifiers().secondary(cx));
                 hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
             })
             .into_any_element()

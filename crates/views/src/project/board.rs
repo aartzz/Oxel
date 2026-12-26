@@ -1542,7 +1542,7 @@ impl ProjectPage {
             base.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.selected = Some(item_id.clone());
                 this.focus.clone().focus(window, cx);
-                this.open_item_by_id(&item_id, e.modifiers().platform, window, cx);
+                this.open_item_by_id(&item_id, e.modifiers().secondary(cx), window, cx);
                 cx.notify();
             }))
             .child(row1)

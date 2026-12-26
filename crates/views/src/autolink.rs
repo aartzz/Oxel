@@ -96,7 +96,7 @@ pub fn plain(id: impl Into<ElementId>, text: String, account: u64, repo: &str, c
             if window.modifiers().alt {
                 cx.write_to_clipboard(ClipboardItem::new_string(urls[at].to_string()));
             } else {
-                open_link(account, &urls[at], window.modifiers().platform, cx)
+                open_link(account, &urls[at], window.modifiers().secondary(cx), cx)
             }
         })
         .into_any_element()

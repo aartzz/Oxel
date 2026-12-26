@@ -314,7 +314,7 @@ impl WikiPage {
         let account = self.account;
         let go = |id: &'static str, label: &'static str, route: Route| {
             Button::new(id).small().label(label).on_click(move |event, _, cx| {
-                let (route, background) = (route.clone(), event.modifiers().platform);
+                let (route, background) = (route.clone(), event.modifiers().secondary(cx));
                 hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
             })
         };

@@ -391,7 +391,7 @@ impl BlamePage {
                                         let r = commit_route.clone();
                                         hub(cx)
                                             .clone()
-                                            .update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                                            .update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                                     })
                                     .child(commit.message_headline.clone()),
                                 account,
@@ -423,7 +423,9 @@ impl BlamePage {
                                 .tooltip(|w, cx| Tooltip::new("Blame prior to this change").build(w, cx))
                                 .on_click(move |e, _, cx| {
                                     let r = route.clone();
-                                    hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                                    hub(cx)
+                                        .clone()
+                                        .update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                                 })
                                 .child(octicon(Octicon::History, p.fg_muted).size(px(13.))),
                         )
@@ -568,12 +570,12 @@ impl Render for BlamePage {
                     })
                     .child(Button::new("blame-to-code").small().label("Normal view").on_click(move |e, _, cx| {
                         let r = code_route.clone();
-                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                     }))
                     .child(Button::new("blame-to-history").small().icon(Octicon::History).label("History").on_click(
                         move |e, _, cx| {
                             let r = hist_route.clone();
-                            hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                            hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                         },
                     )),
             )

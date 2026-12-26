@@ -1,4 +1,4 @@
-//! The commit that this program is built from, for reports and "Diagnostics".
+//! The commit that this program is built from, for reports and "Diagnostics", and its icon on Windows.
 
 use std::process::Command;
 
@@ -17,4 +17,8 @@ fn main() {
     }
     let commit = git(&["rev-parse", "--short=10", "HEAD"]).unwrap_or_else(|| "unknown commit".into());
     println!("cargo::rustc-env=OXEL_COMMIT={commit}");
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        println!("cargo::rerun-if-changed=../../assets/Oxel.ico");
+        embed_resource::compile("../../assets/oxel.rc", embed_resource::NONE).manifest_optional().unwrap();
+    }
 }

@@ -99,7 +99,10 @@ pub(crate) fn download_state(transfer: &Transfer, cx: &App) -> Div {
         Stage::Failed { .. } => row.child(again_button(id, "Try again", false)),
         Stage::Done { at, checked } => {
             let show = at.clone().map(|at| {
-                Button::new(("show", id)).small().label("Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&at))
+                Button::new(("show", id))
+                    .small()
+                    .label(ui::mac!("Show in Finder"))
+                    .on_click(move |_, _, cx| cx.reveal_path(&at))
             });
             row.when(*checked, |d| d.child(quiet("Checksum is right", p.fg_success))).children(show)
         }

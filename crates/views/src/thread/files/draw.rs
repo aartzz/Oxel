@@ -214,7 +214,7 @@ impl ThreadPage {
             .children(edit.map(|route| {
                 let name = "Edit this file on the branch of this pull request";
                 icon_button("edit-file", Octicon::Pencil, name, p).on_click(move |e, _, cx| {
-                    let (route, background) = (route.clone(), e.modifiers().platform);
+                    let (route, background) = (route.clone(), e.modifiers().secondary(cx));
                     hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                 })
             }))

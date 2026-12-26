@@ -21,7 +21,9 @@ impl Workspace {
             .ok_or("Copilot works in the folder of a repository. Open a repository first, then try again.")?;
         let clone = hub(cx).read(cx).clone_of(&repo).map(|clone| clone.path.clone());
         clone.ok_or_else(|| {
-            format!("Copilot works in the folder of a repository, and Oxel knows no clone of {repo} on this Mac.")
+            ui::words::here(format!(
+                "Copilot works in the folder of a repository, and Oxel knows no clone of {repo} on this Mac."
+            ))
         })
     }
 

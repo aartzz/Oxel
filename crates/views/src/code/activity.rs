@@ -410,7 +410,7 @@ impl ActivityPage {
             let account = self.account;
             let route = Route::Compare { repo: self.repo.clone(), range };
             Button::new(("compare-push", i)).small().label("Compare").on_click(move |e, _, cx| {
-                let (route, background) = (route.clone(), e.modifiers().platform);
+                let (route, background) = (route.clone(), e.modifiers().secondary(cx));
                 hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
             })
         });

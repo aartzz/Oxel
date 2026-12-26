@@ -39,8 +39,10 @@ fn state_words(s: &Signature, p: &Palette) -> (&'static str, u32, u32, &'static 
     let odd = (p.fg_attention, p.border_attention_muted);
     let bad = (p.fg_danger, p.border_danger_muted);
     let (label, (fg, border), means) = match s.state {
-        SignState::Verified => ("Verified", good, "Signed with a key that this Mac trusts."),
-        SignState::UnknownKey => ("Signed", odd, "The signature fits, but this Mac doesn’t know whose key it is."),
+        SignState::Verified => ("Verified", good, ui::mac!("Signed with a key that this Mac trusts.")),
+        SignState::UnknownKey => {
+            ("Signed", odd, ui::mac!("The signature fits, but this Mac doesn’t know whose key it is."))
+        }
         SignState::Expired => ("Expired", odd, "Signed with a key that has expired."),
         SignState::Revoked => ("Revoked", bad, "Signed with a key that was withdrawn."),
         SignState::Bad => ("Bad signature", bad, "The commit isn’t what was signed."),
@@ -316,7 +318,7 @@ impl Setup {
         let p = cx.palette();
         let file = match plan.scope {
             SignScope::ThisClone => "These settings go in this clone’s own git settings:",
-            SignScope::AllClones => "These settings go in your git settings for all clones on this Mac:",
+            SignScope::AllClones => ui::mac!("These settings go in your git settings for all clones on this Mac:"),
         };
         let mut lines = vstack(2.)
             .p(px(10.))

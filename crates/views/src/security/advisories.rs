@@ -177,7 +177,7 @@ impl Render for Advisories {
         let action_btn = action_label.map(|label| {
             let (account, repo) = (self.account, self.repo.clone());
             Button::new("new-advisory").small().primary().label(label).on_click(move |e, _, cx| {
-                let background = e.modifiers().platform;
+                let background = e.modifiers().secondary(cx);
                 hub(cx)
                     .clone()
                     .update(cx, |hub, cx| hub.open(account, Route::NewAdvisory { repo: repo.clone() }, background, cx));

@@ -592,7 +592,7 @@ impl DiscussionsPage {
             .cursor_pointer()
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.focus.clone().focus(window, cx);
-                this.open_row(at, e.modifiers().platform, cx);
+                this.open_row(at, e.modifiers().secondary(cx), cx);
             }))
             .child(div().pt(px(6.)).child(self.votes(at, row, cx)))
             .child(emoji_tile(&row.category.emoji(), 40., p))
@@ -711,7 +711,7 @@ impl Render for DiscussionsPage {
             (self.account, self.repo.clone(), self.chosen().map(|c| c.slug.clone()).unwrap_or_default());
         let new = Button::new("new-discussion").primary().label("New discussion").on_click(move |e, _, cx| {
             let route = Route::NewDiscussion { repo: repo.clone(), category: category.clone() };
-            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, e.modifiers().platform, cx));
+            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, e.modifiers().secondary(cx), cx));
         });
         let top = hstack(12.).flex_none().child(heading("Discussions").flex_1()).child(new);
         let sidebar = self.sidebar(narrow, cx);

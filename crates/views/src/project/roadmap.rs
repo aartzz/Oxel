@@ -1125,7 +1125,7 @@ impl ProjectPage {
                                     }
                                     this.selected = Some(bar_id.clone());
                                     this.focus.clone().focus(window, cx);
-                                    this.open_item_by_id(&bar_id, e.modifiers().platform, window, cx);
+                                    this.open_item_by_id(&bar_id, e.modifiers().secondary(cx), window, cx);
                                     cx.notify();
                                 }))
                                 .children(accent.map(|fg| div().w(px(3.)).h_full().flex_none().bg(fg)))

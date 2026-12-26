@@ -219,7 +219,7 @@ impl Account {
         let header = hstack(8.)
             .justify_between()
             .child(
-                vstack(2.).child(strong("Add this Mac's key")).child(
+                vstack(2.).child(strong(ui::mac!("Add this Mac's key"))).child(
                     div()
                         .text_size(px(12.))
                         .text_color(color(p.fg_muted))

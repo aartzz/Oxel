@@ -515,7 +515,7 @@ impl SpacePage {
         let leads = route.is_some() || has_text;
         let row = match route {
             Some(route) => row.role(Role::Link).aria_label(title).on_click(move |e: &ClickEvent, _, cx| {
-                let (route, background) = (route.clone(), e.modifiers().platform);
+                let (route, background) = (route.clone(), e.modifiers().secondary(cx));
                 hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
             }),
             None if has_text => row.role(Role::Button).aria_label(title).aria_expanded(open).on_click(cx.listener(

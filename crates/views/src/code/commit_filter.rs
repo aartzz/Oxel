@@ -75,7 +75,7 @@ impl CommitsPage {
         icon_button(("browse-at", index), Octicon::Code, says, cx.palette())
             .tooltip(move |w, cx| Tooltip::new(says).build(w, cx))
             .on_click(move |e, _, cx| {
-                let (route, background) = (route.clone(), e.modifiers().platform);
+                let (route, background) = (route.clone(), e.modifiers().secondary(cx));
                 hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
             })
     }

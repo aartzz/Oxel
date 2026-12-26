@@ -81,7 +81,7 @@ pub fn apply(shortcut: &str, cx: &mut App) -> Option<String> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn apply(shortcut: &str, _: &mut App) -> Option<String> {
-    (!shortcut.is_empty()).then(|| "global_shortcut only works on a Mac so far".into())
+    (!shortcut.is_empty()).then(|| ui::mac!("global_shortcut only works on a Mac so far").into())
 }
 
 #[cfg(all(test, target_os = "macos"))]

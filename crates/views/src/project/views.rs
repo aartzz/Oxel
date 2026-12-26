@@ -405,7 +405,7 @@ impl ProjectPage {
                 menu = menu.separator().item(entry("Visible fields…", Octicon::Eye, Self::pick_fields));
             }
         }
-        menu = menu.separator().label("Only on this Mac");
+        menu = menu.separator().label(ui::mac!("Only on this Mac"));
         if view.layout == "BOARD_LAYOUT" {
             menu = menu.item(entry("Column by…", Octicon::Columns, |this, id, window, cx| {
                 this.pick_group(id, true, window, cx);
@@ -493,7 +493,7 @@ impl ProjectPage {
                                 .rounded_full()
                                 .bg(color(p.fg_accent))
                                 .tooltip(|window, cx| {
-                                    ui::Tooltip::new("Looks different only on this Mac").build(window, cx)
+                                    ui::Tooltip::new(ui::mac!("Looks different only on this Mac")).build(window, cx)
                                 }),
                         )
                     })

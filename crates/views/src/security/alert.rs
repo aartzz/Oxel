@@ -586,7 +586,7 @@ impl AlertPage {
                 .cursor_pointer()
                 .text_color(color(p.fg_link))
                 .hover(|s| s.underline())
-                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
                 .child(name);
             Some(
                 hstack(8.)

@@ -336,8 +336,12 @@ impl FileView {
         let head = self.panel_head(hstack(4.).child(back).child(name), cx).pl(px(6.));
         let says = match (&uses.problem, uses.in_clone) {
             (Some(problem), _) => problem.clone(),
-            (None, true) => "Found by name, not by meaning, in this file and in the clone on this Mac.".into(),
-            (None, false) => "Found by name, not by meaning, in this file only: there is no clone on this Mac.".into(),
+            (None, true) => {
+                ui::mac!("Found by name, not by meaning, in this file and in the clone on this Mac.").into()
+            }
+            (None, false) => {
+                ui::mac!("Found by name, not by meaning, in this file only: there is no clone on this Mac.").into()
+            }
         };
         let tint = if uses.problem.is_some() { p.fg_danger } else { p.fg_muted };
         let more = match (uses.too_many, uses.going) {
@@ -348,7 +352,7 @@ impl FileView {
         let (account, repo, query) = (self.account, self.repo.clone(), uses.name.to_string());
         let search = Button::new("search-name").small().label("Search the repository").on_click(move |e, _, cx| {
             let route = Route::CodeSearch { repo: Some(repo.clone()), query: query.clone() };
-            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, e.modifiers().platform, cx));
+            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, e.modifiers().secondary(cx), cx));
         });
         let draw = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
             range.map(|row| this.use_row(row, cx)).collect::<Vec<_>>()
@@ -410,7 +414,7 @@ impl FileView {
                     .cursor_pointer()
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        this.open_use(file, line, e.modifiers().platform, cx);
+                        this.open_use(file, line, e.modifiers().secondary(cx), cx);
                     }))
                     .child(number.child(line.to_string()))
                     .children(place.kind.map(|kind| kind_word(kind, cx)))

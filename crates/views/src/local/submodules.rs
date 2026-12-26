@@ -190,7 +190,7 @@ impl LocalPage {
                     .title(format!("Remove {}?", sub.path))
                     .description(text.clone())
                     .show_cancel(true)
-                    .ok_text("Move to the Trash")
+                    .ok_text(ui::mac!("Move to the Trash"))
                     .ok_variant(ButtonVariant::Danger)
                     .on_ok(move |_, _, cx| {
                         let (sub, seen) = (sub.clone(), seen.clone());

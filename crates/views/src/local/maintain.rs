@@ -110,8 +110,10 @@ impl LocalPage {
     }
 
     pub(super) fn tidy_rows(&self, space: &Space, busy: bool, cx: &Context<Self>) -> Div {
-        let rows = vstack(8.).child(strong("Space on this Mac")).child(space_words(space, self.tidying.before)).child(
-            if self.busy == Some(BusyOp::Upkeep) {
+        let rows = vstack(8.)
+            .child(strong(ui::mac!("Space on this Mac")))
+            .child(space_words(space, self.tidying.before))
+            .child(if self.busy == Some(BusyOp::Upkeep) {
                 self.stop_tidying(cx)
             } else {
                 hstack(8.)
@@ -139,8 +141,7 @@ impl LocalPage {
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.find_lost(window, cx))),
                     )
-            },
-        );
+            });
         rows.children(self.lost_rows(busy, cx))
     }
 

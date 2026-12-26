@@ -484,7 +484,7 @@ impl AutomationPage {
                 .cursor_pointer()
                 .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                 .on_click(move |e: &ClickEvent, _, cx| {
-                    let (route, background) = (route.clone(), e.modifiers().platform);
+                    let (route, background) = (route.clone(), e.modifiers().secondary(cx));
                     hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
                 })
                 .child(octicon(icon, tint))

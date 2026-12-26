@@ -796,7 +796,7 @@ impl RunPage {
             .hover(|s| s.underline())
             .on_click(move |e, _, cx| {
                 let route = route.clone();
-                hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
             })
             .child(text)
     }
@@ -861,7 +861,7 @@ impl RunPage {
                 .small()
                 .icon(if on { Octicon::BellFill } else { Octicon::Bell })
                 .label(if on { "You'll be told" } else { "Tell me when it ends" })
-                .tooltip(if on { "Click to not be told" } else { "Shows an alert on this Mac" })
+                .tooltip(if on { "Click to not be told" } else { ui::mac!("Shows an alert on this Mac") })
         });
         let delete = of("delete-run").map(|offer| {
             icon_button("delete-run", Octicon::Trash, "Delete run", p)

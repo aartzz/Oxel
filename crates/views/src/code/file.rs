@@ -789,18 +789,18 @@ impl FileView {
             )
             .child(Button::new("open-blame").small().ghost().label("Blame").on_click(move |e, _, cx| {
                 let route = blame_route.clone();
-                hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
             }))
             .child(Button::new("open-history").small().ghost().icon(Octicon::History).label("History").on_click(
                 move |e, _, cx| {
                     let route = history_route.clone();
-                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                    hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
                 },
             ))
             .children(can_change.then(|| {
                 let to = move |route: Route| {
                     move |e: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        let (route, background) = (route.clone(), e.modifiers().platform);
+                        let (route, background) = (route.clone(), e.modifiers().secondary(cx));
                         hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
                     }
                 };

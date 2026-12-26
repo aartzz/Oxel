@@ -1,4 +1,6 @@
-//! Oxel: GitHub as a native Mac app.
+//! Oxel: GitHub as a native app.
+// A program on Windows opens a console otherwise. A debug build keeps it, for what it prints.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod alerts;
 mod frame;
@@ -25,6 +27,12 @@ fn default_home() -> PathBuf {
     let user = std::env::home_dir().unwrap_or_default();
     if cfg!(target_os = "macos") {
         user.join("Library/Application Support/Oxel")
+    } else if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| user.join("AppData/Local"))
+            .join("Oxel")
     } else {
         std::env::var_os("XDG_DATA_HOME").map_or(user.join(".local/share"), PathBuf::from).join("oxel")
     }
@@ -33,6 +41,7 @@ fn default_home() -> PathBuf {
 fn settings_path() -> PathBuf {
     match std::env::var_os("OXEL_HOME") {
         Some(home) => PathBuf::from(home).join("settings.toml"),
+        None if cfg!(windows) => default_home().join("settings.toml"),
         None => std::env::home_dir().unwrap_or_default().join(".config/oxel/settings.toml"),
     }
 }
@@ -50,7 +59,7 @@ pub fn look(settings: &Settings, cx: &App) -> Look {
             Mode::Dark => Some(true),
         },
         ui_font: ui::fonts::resolve(settings.font.ui.as_deref(), default.ui_font, cx),
-        code_font: ui::fonts::resolve(settings.font.code.as_deref(), default.code_font, cx),
+        code_font: ui::fonts::resolve(settings.font.code.as_deref(), ui::fonts::usual_code_font(cx), cx),
         text_size: px(settings.font.size),
         code_size: px(settings.font.code_size),
         code_ligatures: settings.font.ligatures,
@@ -169,7 +178,8 @@ fn main() {
         ui::theme::apply(look(&current, cx), cx.window_appearance(), cx);
         ui::fonts::load(cx, |cx| {
             let settings = hub(cx).read(cx).settings.clone();
-            if ui::fonts::missing(settings.font.ui.as_deref(), cx).is_some()
+            if ui::fonts::usual_code_font(cx) != ui::fonts::default_code_font()
+                || ui::fonts::missing(settings.font.ui.as_deref(), cx).is_some()
                 || ui::fonts::missing(settings.font.code.as_deref(), cx).is_some()
             {
                 ui::theme::apply(look(&settings, cx), cx.window_appearance(), cx);

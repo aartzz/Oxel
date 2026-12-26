@@ -555,7 +555,27 @@ fn displaced_deeper_context_action_stops_firing_and_multi_context_action_binds_e
     });
 
     // Dispatch `cmd-r` in the window with focus inside `Oxel > Thread`: `NewTab` fires.
-    cx.simulate_keystrokes(win.into(), "cmd-r");
+    cx.simulate_keystrokes(win.into(), "secondary-r");
     cx.run_until_parked();
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+/// Linux and Windows have Ctrl where a Mac has Command, and Ctrl is taken more often. This runs on a Mac too.
+#[test]
+fn ctrl_instead_of_command_takes_no_other_shortcut() {
+    let mut all = table(false);
+    all.extend(views::keys::table());
+    all.extend(views::keys::fixed());
+    all.extend(menu_keys());
+    let there: Vec<String> = all.iter().map(|k| views::shortcut_rules::with_ctrl(k.keys)).collect();
+    let mut clashes = vec![];
+    for (i, a) in all.iter().enumerate() {
+        for (b, j) in all[..i].iter().zip(0..) {
+            let here = a.context.is_none() || b.context.is_none() || a.context == b.context;
+            if here && there[i] == there[j] && a.keys != b.keys && !a.binding.action().partial_eq(b.binding.action()) {
+                clashes.push(format!("{}: {} ({}) and {} ({})", there[i], a.name, a.keys, b.name, b.keys));
+            }
+        }
+    }
+    assert!(clashes.is_empty(), "{clashes:#?}");
 }

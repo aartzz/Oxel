@@ -208,9 +208,10 @@ pub fn local_offset_at(unix: i64) -> i64 {
     }
 }
 
-#[cfg(not(unix))]
-pub fn local_offset_at(_: i64) -> i64 {
-    0
+#[cfg(windows)]
+pub fn local_offset_at(unix: i64) -> i64 {
+    let Ok(at) = jiff::Timestamp::from_second(unix) else { return 0 };
+    i64::from(jiff::tz::TimeZone::system().to_offset(at).seconds())
 }
 
 /// Seconds to add to UTC here, now.

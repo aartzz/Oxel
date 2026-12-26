@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn command_becomes_ctrl_and_words_replace_the_signs() {
+    assert_eq!(with_ctrl("cmd-shift-p"), "ctrl-shift-p");
+    assert_eq!(with_ctrl("ctrl-cmd-f"), "ctrl-alt-f");
+    assert_eq!(with_ctrl("cmd-k cmd--"), "ctrl-k ctrl--");
+    assert_eq!(with_ctrl("g n"), "g n");
+    let words = |chord| {
+        let (mods, key) = parse_stroke(chord).unwrap();
+        format_stroke_words(mods, &key)
+    };
+    assert_eq!(words("shift-ctrl-k"), "Ctrl+Shift+K");
+    assert_eq!((words("escape"), words("alt-enter")), ("Esc".into(), "Alt+Enter".into()));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn words_and_glyphs_round_trip_to_canonical_keys() {
     assert_eq!(parse_chord("cmd-k").unwrap(), "cmd-k");
     assert_eq!(format_chord("cmd-k"), "⌘K");
@@ -22,6 +37,7 @@ fn words_and_glyphs_round_trip_to_canonical_keys() {
     assert!(parse_chord("").is_err());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn reserved_macos_shortcuts_are_refused_with_reasons() {
     for key in ["cmd-q", "cmd-h", "alt-cmd-h", "cmd-tab", "cmd-shift-tab", "cmd-space", "cmd-`"] {

@@ -103,7 +103,7 @@ impl Ports {
         let copy = Button::new(id("port-copy")).label("Copy address").small().disabled(!web);
         let name = self.one.name.clone();
         let account = self.account;
-        let forward = Button::new(id("port-forward")).label("Forward to this Mac").small();
+        let forward = Button::new(id("port-forward")).label(ui::mac!("Forward to this Mac")).small();
         hstack(8.)
             .flex_wrap()
             .py(px(8.))

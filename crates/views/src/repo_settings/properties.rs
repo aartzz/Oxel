@@ -431,7 +431,7 @@ mod tests {
         cx.run_until_parked();
         let input = cx.read(|cx| page.read(cx).rows["team"].1.input.clone().unwrap());
         window.update(cx, |_, window, cx| input.update(cx, |field, cx| field.focus(window, cx))).unwrap();
-        cx.simulate_keystrokes(window.into(), "cmd-a");
+        cx.simulate_keystrokes(window.into(), "secondary-a");
         AnyWindowHandle::from(window)
             .update(cx, |_, window, cx| {
                 input.update(cx, |field, cx| field.replace_text_in_range(None, "tools", window, cx));

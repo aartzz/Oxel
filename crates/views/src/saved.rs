@@ -333,9 +333,9 @@ mod tests {
         let read = || fs::read_to_string(dir.path().join("settings.toml")).unwrap();
         window.update(cx, |_, window, cx| rename("a".into(), window, cx)).unwrap();
         cx.run_until_parked();
-        cx.simulate_keystrokes(window.into(), "cmd-a b enter");
+        cx.simulate_keystrokes(window.into(), "secondary-a b enter");
         assert_eq!(read(), FILE);
-        cx.simulate_keystrokes(window.into(), "cmd-a c enter");
+        cx.simulate_keystrokes(window.into(), "secondary-a c enter");
         assert_eq!(read(), FILE.replace("a =", "c ="));
     }
 

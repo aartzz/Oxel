@@ -116,7 +116,7 @@ impl ForkBar<'_> {
         let pull = Route::NewPull { repo: upstream.into(), range: format!("{branch}...{owner}:{branch}") };
         let contribute = Button::new("contribute").icon(Octicon::GitPullRequest).label("Contribute");
         let contribute = contribute.tooltip(format!("Open a pull request in {upstream}")).on_click(move |e, _, cx| {
-            let (pull, background) = (pull.clone(), e.modifiers().platform);
+            let (pull, background) = (pull.clone(), e.modifiers().secondary(cx));
             hub(cx).clone().update(cx, |hub, cx| hub.open(account, pull, background, cx));
         });
         let action = Action::SyncFork { repo: repo.into(), upstream: upstream.into(), branch: branch.into() };
@@ -135,7 +135,7 @@ impl ForkBar<'_> {
             let both = error.contains("409") || error.to_lowercase().contains("conflict");
             let text = if both {
                 format!("GitHub can't sync this branch: you and {upstream} changed the same lines. ")
-                    + "Merge them on this Mac, then push."
+                    + ui::mac!("Merge them on this Mac, then push.")
             } else {
                 format!("GitHub couldn't sync this branch: {}.", refused::why(&error))
             };

@@ -413,8 +413,9 @@ impl PublishPage {
             small_note(text, cx)
         });
         let nothing = first.files.is_empty().then(|| small_note("There are no files in this folder yet.", cx));
-        let left = (!self.left.is_empty())
-            .then(|| small_note("Files without a check mark stay on this Mac. They get a line in .gitignore.", cx));
+        let left = (!self.left.is_empty()).then(|| {
+            small_note(ui::mac!("Files without a check mark stay on this Mac. They get a line in .gitignore."), cx)
+        });
         vstack(8.)
             .child(hstack(8.).child(field_label("First commit", false, cx)).child(small_note(count, cx)))
             .child(Input::new(&self.message).aria_label("Message of the first commit").disabled(self.work.began()))

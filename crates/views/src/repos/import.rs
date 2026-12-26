@@ -113,7 +113,11 @@ impl ImportPage {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        self.work.start(&["Copying it to this Mac", "Creating the repository on GitHub", "Pushing it to GitHub"]);
+        self.work.start(&[
+            ui::mac!("Copying it to this Mac"),
+            "Creating the repository on GitHub",
+            "Pushing it to GitHub",
+        ]);
         self.drop_copy(cx);
         let from = self.from.read(cx).value().trim().to_string();
         let copy = hub(cx).read(cx).scratch.join(format!("import-{}", time::now()));

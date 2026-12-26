@@ -306,7 +306,7 @@ impl Appearance {
             "theme.mode" => setting_row(
                 &["theme", "mode"],
                 "Theme mode",
-                "Match macOS or pick light or dark.",
+                ui::mac!("Match macOS or pick light or dark."),
                 false,
                 segmented(&["theme", "mode"], s.theme.mode, MODES, cx),
                 cx,

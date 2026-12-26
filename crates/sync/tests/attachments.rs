@@ -264,7 +264,7 @@ fn a_refused_upload_posts_nothing_and_keeps_the_file() {
     let text = world.text("Gone");
     std::fs::remove_file(world.engine().attached_file(&attachments(&text)[0].url()).unwrap()).unwrap();
     world.act(comment(PULL, text));
-    assert_eq!(world.refused(), "image.png is no longer on this Mac. Add it again");
+    assert_eq!(world.refused(), "image.png is no longer there. Add it again");
     world.engine().discard(&world.entry()).unwrap();
     until("a clean folder", || world.files() == 0);
 }

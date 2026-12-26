@@ -27,9 +27,9 @@ fn confirm_sign_out(account: u64, login: &str, window: &mut Window, cx: &mut App
     window.open_alert_dialog(cx, move |dialog, _, _| {
         dialog
             .title(title.clone())
-            .description(
-                "This deletes what Oxel saved for this account on this Mac. Drafts stay. Nothing changes on GitHub.",
-            )
+            .description(ui::mac!(
+                "This deletes what Oxel saved for this account on this Mac. Drafts stay. Nothing changes on GitHub."
+            ))
             .show_cancel(true)
             .ok_text("Sign out")
             .on_ok(move |_, _, cx| {
@@ -94,7 +94,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let button = square(id, icon, tip, cx).tooltip(move |window, cx| Tooltip::new(tip).build(window, cx));
         button.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-            this.go(route.clone(), e.modifiers().platform, window, cx);
+            this.go(route.clone(), e.modifiers().secondary(cx), window, cx);
         }))
     }
 
@@ -117,7 +117,7 @@ impl Workspace {
                 .when(last, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     let place = views::Place { account: this.tabs[this.active].place.account, route: route.clone() };
-                    let how = if e.modifiers().platform { How::Background } else { How::Here };
+                    let how = if e.modifiers().secondary(cx) { How::Background } else { How::Here };
                     this.open(place, how, window, cx);
                 }))
                 .child(text)
@@ -370,7 +370,7 @@ impl Workspace {
             .hover(|s| s.opacity(0.8))
             .tooltip(|window, cx| Tooltip::new("Home").build(window, cx))
             .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
-                this.go(Route::Home, e.modifiers().platform, window, cx);
+                this.go(Route::Home, e.modifiers().secondary(cx), window, cx);
             }))
             .child(emblem(32., cx));
         div()

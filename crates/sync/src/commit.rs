@@ -78,7 +78,7 @@ impl FileChange {
             Content::Text(text) => Ok(Some(text.clone().into_bytes())),
             Content::Upload(file) => {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
-                let size = std::fs::metadata(file).map_err(|_| refuse(format!("{name} is gone from this Mac")))?.len();
+                let size = std::fs::metadata(file).map_err(|_| refuse(format!("{name} is gone")))?.len();
                 if size > MAX_UPLOAD {
                     return Err(refuse(format!("{name} is larger than 25 MB")));
                 }

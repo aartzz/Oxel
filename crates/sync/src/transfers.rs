@@ -256,10 +256,31 @@ pub fn name_on_github(name: &str) -> String {
 /// A name that stays inside the folder and isn't hidden, whatever the release calls its file.
 fn safe_name(name: &str) -> String {
     let plain: String = name.chars().map(|c| if "/\\:".contains(c) || c.is_control() { '-' } else { c }).collect();
+    if cfg!(windows) {
+        return windows_name(&plain);
+    }
     match plain.trim_start_matches(['.', ' ']) {
         "" => "download".into(),
         name => name.into(),
     }
+}
+
+// Windows resolves device names even with an extension, including superscript digits.
+fn windows_name(plain: &str) -> String {
+    let name = plain.trim_matches(['.', ' ']).replace(['<', '>', '"', '|', '?', '*'], "-");
+    if name.is_empty() {
+        return "download".into();
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| n.chars().count() == 1 && "123456789¹²³".contains(n))
+    {
+        return format!("_{name}");
+    }
+    name
 }
 
 /// `app.tar.gz`, `app (2).tar.gz`, and so on: nothing in the folder is replaced.
@@ -291,7 +312,14 @@ fn quarantine(file: &Path) -> std::io::Result<()> {
     if said.status.success() { Ok(()) } else { Err(std::io::Error::other("macOS can't mark it as a download")) }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn quarantine(file: &Path) -> std::io::Result<()> {
+    let mut stream = file.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    std::fs::write(stream, b"[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn quarantine(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
@@ -333,9 +361,15 @@ fn free_space(folder: &Path) -> Option<u64> {
     Some(found.f_bavail as u64 * found.f_frsize as u64)
 }
 
-#[cfg(not(unix))]
-fn free_space(_: &Path) -> Option<u64> {
-    None
+#[cfg(windows)]
+fn free_space(folder: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<_> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0;
+    // SAFETY: the path is terminated and available lives through the call. Other outputs are optional.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(available)
 }
 
 /// Why a file of this size doesn't fit.
@@ -760,6 +794,32 @@ mod tests {
             assert_eq!(safe_name(name), safe, "{name}");
         }
         assert_eq!(name_on_github("My app (1).zip"), "My.app.1.zip");
+    }
+
+    #[test]
+    fn windows_names_avoid_devices_and_forbidden_characters() {
+        for (name, expected) in [
+            ("con.txt", "_con.txt"),
+            (".. NUL .zip ", "_NUL .zip"),
+            ("Lpt²", "_Lpt²"),
+            ("com10.txt", "com10.txt"),
+            ("a?*|.zip.", "a---.zip"),
+            ("... ", "download"),
+        ] {
+            assert_eq!(windows_name(name), expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn internet_mark_survives_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("file.part");
+        std::fs::write(&part, "data").unwrap();
+        quarantine(&part).unwrap();
+        std::fs::rename(part, dir.path().join("file")).unwrap();
+        assert!(std::fs::read_to_string(dir.path().join("file:Zone.Identifier")).unwrap().contains("ZoneId=3"));
+        assert!(free_space(dir.path()).is_some());
     }
 
     #[test]

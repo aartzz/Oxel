@@ -270,7 +270,8 @@ impl Render for Edit {
                 .child(field_label("Repositories that get it", false, cx))
                 .child(repos)
                 .children(why.map(|why| wrong(why, cx)));
-            let promise = "The value is encrypted on this Mac so that only GitHub can read it. Oxel doesn't keep it.";
+            let promise =
+                ui::mac!("The value is encrypted on this Mac so that only GitHub can read it. Oxel doesn't keep it.");
             body.children(name).child(value).child(repos).child(small_note(promise, cx))
         };
         let why = if let Step::Refused(why) = &self.step {

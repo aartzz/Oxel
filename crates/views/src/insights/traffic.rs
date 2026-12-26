@@ -197,7 +197,7 @@ impl TrafficPart {
                         .hover(|s| s.underline())
                         .on_click(move |e, _, cx| {
                             cx.stop_propagation();
-                            open_link(account, &url, e.modifiers().platform, cx);
+                            open_link(account, &url, e.modifiers().secondary(cx), cx);
                         })
                         .child(item.path.clone());
                     hstack(12.)
@@ -227,16 +227,16 @@ impl TrafficPart {
     fn history_box(&self, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let has_kept = !self.history.views.is_empty() || !self.history.clones.is_empty();
-        let switch = Switch::new("Keep a longer history on this Mac").checked(self.history.on).on_click(cx.listener(
-            |this, next: &bool, _, cx| {
+        let switch = Switch::new(ui::mac!("Keep a longer history on this Mac")).checked(self.history.on).on_click(
+            cx.listener(|this, next: &bool, _, cx| {
                 hub(cx).read(cx).engine.keep_traffic(this.account, &this.repo, *next);
                 if *next {
                     this.confirm_delete = false;
                 }
                 this.reload(cx);
                 cx.notify();
-            },
-        ));
+            }),
+        );
         let delete = (has_kept && !self.history.on).then(|| {
             let label = if self.confirm_delete { "Really delete?" } else { "Delete the kept history" };
             let btn = Button::new("delete-traffic-history").small().label(label);
@@ -262,12 +262,12 @@ impl TrafficPart {
                         vstack(4.)
                             .flex_1()
                             .min_w_0()
-                            .child(strong("Keep a longer history on this Mac"))
+                            .child(strong(ui::mac!("Keep a longer history on this Mac")))
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(color(p.fg_muted))
-                                    .child("GitHub only keeps 14 days. Oxel can ask once a day while it runs, and keep the numbers in its cache on this Mac. Days it missed show as none."),
+                                    .child(ui::mac!("GitHub only keeps 14 days. Oxel can ask once a day while it runs, and keep the numbers in its cache on this Mac. Days it missed show as none.")),
                             ),
                     )
                     .child(switch),

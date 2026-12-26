@@ -926,7 +926,7 @@ impl SearchView {
             .cursor_pointer()
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.focus.clone().focus(window, cx);
-                this.open_item(index, e.modifiers().platform, cx);
+                this.open_item(index, e.modifiers().secondary(cx), cx);
             }))
             .child(Many::checkbox(&self.many, Some(index), &issue.title, selected, cx))
             .child(div().flex_none().child(octicon(glyph, tint)))

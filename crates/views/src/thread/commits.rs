@@ -48,7 +48,7 @@ impl ThreadPage {
                                 .line_height(px(24.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .hover(|s| s.text_color(color(p.fg_link)))
-                                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
                                 .child(code_title(commit.title(), cx)),
                             account,
                             Subject::Commit { repo: self.subject.repo.clone(), rev: commit.sha.clone() },

@@ -149,7 +149,7 @@ impl Render for Policy {
                     let (account, repo, rev) = (self.account, self.repo.clone(), self.default_branch.clone());
                     Button::new("add-security-policy").small().label("Add a policy").on_click(move |e, _, cx| {
                         let route = Route::NewFile { repo: repo.clone(), rev: rev.clone(), folder: String::new() };
-                        let background = e.modifiers().platform;
+                        let background = e.modifiers().secondary(cx);
                         hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                     })
                 });

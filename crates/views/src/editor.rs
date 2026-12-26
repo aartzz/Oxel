@@ -40,13 +40,7 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
         key("escape", CloseMenu, ctx, "Close menu", "Markdown"),
         key("tab", LevelIn, ctx, "Indent", "Markdown"),
         key("shift-tab", LevelOut, ctx, "Outdent", "Markdown"),
-        key(
-            if cfg!(target_os = "macos") { "cmd-shift-v" } else { "ctrl-shift-v" },
-            PastePlain,
-            ctx,
-            "Paste as plain text",
-            "Markdown",
-        ),
+        key("cmd-shift-v", PastePlain, ctx, "Paste as plain text", "Markdown"),
     ]
 }
 
@@ -1203,7 +1197,7 @@ impl Render for MarkdownEditor {
                         comp.cursor = (comp.cursor + 1).min(comp.items.len().saturating_sub(1));
                         cx.notify();
                     }
-                    "enter" | "tab" if !e.keystroke.modifiers.platform => {
+                    "enter" | "tab" if !e.keystroke.modifiers.secondary(cx) => {
                         cx.stop_propagation();
                         let idx = comp.cursor;
                         this.accept_completion(idx, window, cx);
@@ -1403,7 +1397,7 @@ mod tests {
         assert_eq!(typed("escape enter b", "/tas", window, cx), "/tas\nb");
         // Escape closes the menu and stays in the field.
         window.update(cx, |editor, window, cx| assert!(editor.is_focused(window, cx))).unwrap();
-        assert_eq!(typed("cmd-b b", "a ", window, cx), "a **b**");
+        assert_eq!(typed("secondary-b b", "a ", window, cx), "a **b**");
     }
 
     #[gpui_kit::test]

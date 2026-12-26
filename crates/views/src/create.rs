@@ -866,7 +866,7 @@ impl Render for NewIssuePage {
                         .hover(|s| s.underline())
                         .on_click(move |e, _, cx| {
                             let route = Route::Issue { repo: repo.clone(), number: num };
-                            hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
+                            hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().secondary(cx), cx));
                         })
                         .child("Open"),
                 )

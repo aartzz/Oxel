@@ -442,7 +442,7 @@ impl ThreadPage {
                                 .cursor_pointer()
                                 .text_color(color(p.fg_accent))
                                 .hover(|s| s.underline())
-                                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().platform, cx))
+                                .on_click(move |e, _, cx| open_link(account, &url, e.modifiers().secondary(cx), cx))
                                 .child(label)
                                 .into_any_element(),
                             None => div().child(label).into_any_element(),
@@ -494,7 +494,7 @@ impl ThreadPage {
                         .hover(|s| s.underline())
                         .on_click(move |e, _, cx| {
                             let route = route.clone();
-                            let background = e.modifiers().platform;
+                            let background = e.modifiers().secondary(cx);
                             hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
                         })
                         .child(name.clone());

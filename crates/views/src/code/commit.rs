@@ -181,7 +181,7 @@ impl CommitPage {
                     .hover(|s| s.underline())
                     .on_click(move |e, _, cx| {
                         let r = route.clone();
-                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                     })
                     .child(short_sha(&parent.sha).to_string())
                     .into_any_element()
@@ -211,7 +211,7 @@ impl CommitPage {
                     .children(self.clone_menu(cx))
                     .child(Button::new("browse-files").small().label("Browse files").on_click(move |e, _, cx| {
                         let r = browse_route.clone();
-                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().platform, cx));
+                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
                     })),
             )
             .when_some(commit.description(), |d, body| {

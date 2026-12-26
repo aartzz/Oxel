@@ -1119,7 +1119,7 @@ impl InboxView {
             })
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.focus.clone().focus(window, cx);
-                this.open(&open, e.modifiers().platform, cx);
+                this.open(&open, e.modifiers().secondary(cx), cx);
             }))
             .child(self.checkbox("check", checked, "Select", cx).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();

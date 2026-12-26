@@ -282,7 +282,7 @@ impl CodeSearchPage {
         let (says, tint) = match &self.mac.problem {
             Some(problem) => (problem.clone(), p.fg_danger),
             None if self.running.is_some() => ("Searching…".into(), p.fg_muted),
-            None => ("No code on this Mac matched that search.".into(), p.fg_muted),
+            None => (ui::mac!("No code on this Mac matched that search.").into(), p.fg_muted),
         };
         let says = div().max_w(px(560.)).text_center().text_color(color(tint)).child(says);
         div().flex_1().flex().items_center().justify_center().p(px(24.)).child(says).into_any_element()
@@ -312,7 +312,7 @@ impl CodeSearchPage {
                 .cursor_pointer()
                 .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                 .on_click(move |e, _, cx| {
-                    clone_search::open(account, file.clone(), number, e.modifiers().platform, cx);
+                    clone_search::open(account, file.clone(), number, e.modifiers().secondary(cx), cx);
                 })
                 .child(
                     div()
@@ -379,7 +379,7 @@ impl CodeSearchPage {
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        this.open_found(index, e.modifiers().platform, cx);
+                        this.open_found(index, e.modifiers().secondary(cx), cx);
                     }))
                     .child(file.path.clone()),
             )

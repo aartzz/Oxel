@@ -400,7 +400,7 @@ impl PatchList {
                     .when(on_open.is_some(), |d| {
                         d.cursor_pointer().hover(|s| s.text_color(color(p.fg_link))).on_click(move |e, _, cx| {
                             if let Some(cb) = &on_open {
-                                cb(&open_path, e.modifiers().platform, cx);
+                                cb(&open_path, e.modifiers().secondary(cx), cx);
                             }
                         })
                     })

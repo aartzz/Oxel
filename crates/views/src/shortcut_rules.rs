@@ -160,6 +160,9 @@ fn format_stroke_canonical(mods: Modifiers, key: &str) -> String {
 
 fn format_stroke_display(mods: Modifiers, key: &str) -> String {
     let mut out = String::new();
+    if !cfg!(target_os = "macos") {
+        return format_stroke_words(mods, key);
+    }
     if mods.ctrl {
         out.push('⌃');
     }
@@ -190,6 +193,56 @@ fn format_stroke_display(mods: Modifiers, key: &str) -> String {
         other => out.push_str(&other.to_ascii_uppercase()),
     }
     out
+}
+
+/// `Ctrl+Shift+K`, as Linux and Windows write it.
+fn format_stroke_words(mods: Modifiers, key: &str) -> String {
+    let mut words: Vec<String> = [(mods.ctrl, "Ctrl"), (mods.cmd, "Super"), (mods.alt, "Alt"), (mods.shift, "Shift")]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, word)| word.into())
+        .collect();
+    let mut letters = key.chars();
+    words.push(match (key, letters.next()) {
+        ("escape", _) => "Esc".into(),
+        ("pageup", _) => "PgUp".into(),
+        ("pagedown", _) => "PgDn".into(),
+        (_, Some(first)) => first.to_uppercase().chain(letters).collect(),
+        (_, None) => String::new(),
+    });
+    words.join("+")
+}
+
+/// The shortcuts in the code are a Mac's. Elsewhere Ctrl does what Command does there, and the few that already
+/// have both get Alt.
+pub fn for_this_system(keys: &'static str) -> &'static str {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+    };
+    if cfg!(target_os = "macos") || !keys.contains("cmd") {
+        return keys;
+    }
+    // Pages ask again and again, and each text is made only once.
+    static MADE: LazyLock<Mutex<HashMap<&'static str, &'static str>>> = LazyLock::new(Mutex::default);
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    made.entry(keys).or_insert_with(|| Box::leak(with_ctrl(keys).into_boxed_str()))
+}
+
+pub fn with_ctrl(keys: &str) -> String {
+    let stroke = |stroke: &str| {
+        let mut parts: Vec<&str> = stroke.split('-').collect();
+        let both = parts.contains(&"ctrl");
+        for part in &mut parts {
+            *part = match *part {
+                "cmd" if both => "alt",
+                "cmd" => "ctrl",
+                part => part,
+            };
+        }
+        parts.join("-")
+    };
+    keys.split(' ').map(stroke).collect::<Vec<_>>().join(" ")
 }
 
 /// Parses canonical (`"cmd-k"`, `"g n"`) or display (`"⌘K"`, `"⇧⌘P"`, `"G N"`) text
@@ -250,6 +303,13 @@ pub fn guard_plain_context(context: Option<&str>, chord: &str) -> Option<String>
 pub fn reserved_reason(chord: &str) -> Option<&'static str> {
     let norm = normalize_chord(chord);
     let first = norm.split_whitespace().next()?;
+    if !cfg!(target_os = "macos") {
+        return match first {
+            "alt-f4" => Some("Alt+F4 closes the window."),
+            "alt-tab" | "alt-shift-tab" => Some("Alt+Tab switches between apps."),
+            _ => None,
+        };
+    }
     match first {
         "cmd-q" => Some("⌘Q is reserved by macOS to quit the app."),
         "cmd-h" => Some("⌘H is reserved by macOS to hide the app."),

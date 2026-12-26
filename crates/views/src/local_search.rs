@@ -110,29 +110,33 @@ impl Matches {
             font_weight: Some(FontWeight::SEMIBOLD),
             ..Default::default()
         };
-        Some(vstack(4.).text_size(px(13.)).text_color(color(p.fg_muted)).child("On this Mac · text matches").children(
-            self.rows.iter().take(3).enumerate().map(|(i, row)| {
-                let route = row.route.clone();
-                let text =
-                    StyledText::new(row.excerpt.clone()).with_highlights(row.marks.iter().cloned().map(|r| (r, style)));
-                hstack(8.)
-                    .id(("local-match", i))
-                    .role(Role::Link)
-                    .aria_label(format!("{} · {}", row.detail, row.excerpt))
-                    .min_h(px(24.))
-                    .cursor_pointer()
-                    .rounded(px(4.))
-                    .px(px(6.))
-                    .py(px(3.))
-                    .hover(move |d| d.bg(color(p.bg_muted)))
-                    .child(octicon(route.icon(), p.fg_muted))
-                    .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_default)).child(text))
-                    .child(row.detail.clone())
-                    .on_click(move |_, _, cx| {
-                        hub(cx).clone().update(cx, |h, cx| h.open(account, route.clone(), false, cx))
-                    })
-            }),
-        ))
+        Some(
+            vstack(4.)
+                .text_size(px(13.))
+                .text_color(color(p.fg_muted))
+                .child(ui::mac!("On this Mac · text matches"))
+                .children(self.rows.iter().take(3).enumerate().map(|(i, row)| {
+                    let route = row.route.clone();
+                    let text = StyledText::new(row.excerpt.clone())
+                        .with_highlights(row.marks.iter().cloned().map(|r| (r, style)));
+                    hstack(8.)
+                        .id(("local-match", i))
+                        .role(Role::Link)
+                        .aria_label(format!("{} · {}", row.detail, row.excerpt))
+                        .min_h(px(24.))
+                        .cursor_pointer()
+                        .rounded(px(4.))
+                        .px(px(6.))
+                        .py(px(3.))
+                        .hover(move |d| d.bg(color(p.bg_muted)))
+                        .child(octicon(route.icon(), p.fg_muted))
+                        .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_default)).child(text))
+                        .child(row.detail.clone())
+                        .on_click(move |_, _, cx| {
+                            hub(cx).clone().update(cx, |h, cx| h.open(account, route.clone(), false, cx))
+                        })
+                })),
+        )
     }
 }
 

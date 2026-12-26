@@ -17,7 +17,7 @@ fn cmd_f_focuses_search_escape_clears_it_and_finds_rows_across_sections(cx: &mut
         page.focus.focus(window, cx);
     })
     .unwrap();
-    cx.simulate_keystrokes(win.into(), "cmd-f");
+    cx.simulate_keystrokes(win.into(), "secondary-f");
     cx.run_until_parked();
     cx.simulate_input(win.into(), "diff.tab_width");
     cx.run_until_parked();

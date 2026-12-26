@@ -144,6 +144,8 @@ asks for its icon and its view in `settings_page.rs`. The view is a module in `s
 
 - For the whole app, declare the action in `crates/app/src/workspace.rs`, add a handler and a `key` in `crates/app/src/keys.rs` (`table`). Add a menu item in `set_menus` if needed.
 - For a page, add the action and handler in its module. Return a `key` from its `keys()` with the shortcut, action, context, button name and section. Include a new module in `crates/views/src/keys.rs` in dispatch order. Exclude `Input` for plain letters and sequences.
+- Write it as on a Mac, with `cmd`. Linux and Windows get `ctrl`, or `ctrl-alt` when it has both. A test in `crates/app/src/keys/tests.rs` finds clashes. For clicks use `modifiers().secondary(cx)`.
+- Name things as on a Mac too, in `ui::mac!("…")`: "this Mac", Finder, the Trash.
 - To put an action of a page into the palette, return it from `Page::actions`. Its button and the palette must share one condition, as in `crates/views/src/thread/offers.rs`, and running it looks again whether it still holds.
 - Check the binding order in `crates/app/src/keys/tests.rs`. Settings and the `?` dialog use these names.
 

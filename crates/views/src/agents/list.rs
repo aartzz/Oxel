@@ -631,7 +631,7 @@ impl AgentsPage {
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 this.selected = Some(id.clone());
-                this.open(&id, e.modifiers().platform, cx);
+                this.open(&id, e.modifiers().secondary(cx), cx);
             }))
             .child(octicon(icon, tint))
             .child(

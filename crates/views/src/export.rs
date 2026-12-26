@@ -205,7 +205,7 @@ impl Export {
     }
 
     fn choose(&mut self, format: Format, cx: &mut Context<Self>) {
-        let downloads = std::env::home_dir().unwrap_or_default().join("Downloads");
+        let downloads = sync::downloads();
         let name = if format == Format::Csv { "issues.csv" } else { "issues.md" };
         let name = if self.search.0.contains("is:pr") { name.replace("issues", "pull-requests") } else { name.into() };
         let chosen = cx.prompt_for_new_path(&downloads, Some(&name));

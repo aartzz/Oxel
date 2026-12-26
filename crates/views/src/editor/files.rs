@@ -489,7 +489,7 @@ impl MarkdownEditor {
         let about = match facts {
             Some(FileFacts { bytes, size: Some((w, h)), .. }) => format!("{} · {w} × {h}", format_bytes(*bytes)),
             Some(FileFacts { bytes, .. }) => format!("{} · plays without a description", format_bytes(*bytes)),
-            None => "No longer on this Mac. Add it again".into(),
+            None => ui::mac!("No longer on this Mac. Add it again").into(),
         };
         let about_color = if facts.is_some() { p.fg_muted } else { p.fg_danger };
         let name = div().min_w_0().truncate().child(file.name.clone());

@@ -1,4 +1,5 @@
 //! Making, starting and deleting codespaces against the demo GitHub. Nothing that costs money may go out twice.
+#![cfg(unix)]
 
 use std::{
     sync::Arc,

@@ -59,7 +59,7 @@ fn show_export_dialog(result: ExportResult, window: &mut Window, cx: &mut App) {
             "All your exportable settings are at their defaults. Exporting creates a clean template.".to_string()
         } else {
             let noun = if count == 1 { "setting" } else { "settings" };
-            format!("{count} {noun} will be exported. Nothing from the cache or Keychain is included.")
+            ui::words::here(format!("{count} {noun} will be exported. Nothing from the cache or Keychain is included."))
         };
         let toml_for_save = toml.clone();
         let save_btn = Button::new("confirm-export-settings")

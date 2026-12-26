@@ -510,8 +510,9 @@ impl CommitPage {
         let (path, branch) = (clone.path.clone(), clone.branch.clone().unwrap_or("the current commit".into()));
         let sha = self.full_sha()?;
         let view = cx.weak_entity();
-        let button = Button::new("commit-in-clone").small().icon(Octicon::KebabHorizontal).tooltip("On this Mac");
-        let menu = button.accessibility_label("On this Mac").dropdown_menu(move |menu, _, _| {
+        let button =
+            Button::new("commit-in-clone").small().icon(Octicon::KebabHorizontal).tooltip(ui::mac!("On this Mac"));
+        let menu = button.accessibility_label(ui::mac!("On this Mac")).dropdown_menu(move |menu, _, _| {
             let act = |revert: bool| {
                 let (view, path, sha) = (view.clone(), path.clone(), sha.clone());
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {

@@ -79,7 +79,7 @@ pub fn new_or_import(account: u64, import: bool) -> Div {
     let one = |id: &'static str, icon, label: &'static str, on: bool, route: Route| {
         let button = Button::new(id).icon(icon).label(label).when(!on, ButtonVariants::ghost);
         button.selected(on).on_click(move |e, _, cx| {
-            let (route, background) = (route.clone(), e.modifiers().platform);
+            let (route, background) = (route.clone(), e.modifiers().secondary(cx));
             hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
         })
     };

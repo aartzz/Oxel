@@ -51,16 +51,17 @@ pub fn quick_setup(account: u64, repo: &str, cx: &App) -> Div {
     let (address, for_folder) = (url.clone(), repo.to_string());
     // The real address may be another one, see `git_address`.
     let to_clone = super::git_address(repo, uses_ssh(cx));
-    let clone = Button::new("clone-empty").primary().icon(Octicon::RepoClone).label("Clone to this Mac").on_click(
-        move |_, _, cx| {
-            let url = to_clone.clone();
-            hub(cx).clone().update(cx, |hub, cx| {
-                hub.clone_prefill = Some(url);
-                hub.open_as(How::Tab, 0, Route::Clones, cx);
-            });
-        },
-    );
-    let push = Button::new("push-folder").icon(Octicon::RepoPush).label("Push a folder of this Mac…");
+    let clone =
+        Button::new("clone-empty").primary().icon(Octicon::RepoClone).label(ui::mac!("Clone to this Mac")).on_click(
+            move |_, _, cx| {
+                let url = to_clone.clone();
+                hub(cx).clone().update(cx, |hub, cx| {
+                    hub.clone_prefill = Some(url);
+                    hub.open_as(How::Tab, 0, Route::Clones, cx);
+                });
+            },
+        );
+    let push = Button::new("push-folder").icon(Octicon::RepoPush).label(ui::mac!("Push a folder of this Mac…"));
     let push = push.on_click(move |_, _, cx| choose_folder(account, Some(for_folder.clone()), cx));
     let field = hstack(8.)
         .flex_1()

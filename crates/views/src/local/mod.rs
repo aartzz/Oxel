@@ -60,7 +60,7 @@ use crate::{
     bits::{counter, hstack, strong, vstack},
     hub,
     hub::CloneInfo,
-    local::util::{ago_unix, describe_git_error, display_path, open_in_editor, short_ids, show_in_finder},
+    local::util::{ago_unix, describe_git_error, display_path, open_in_editor, short_ids},
 };
 
 pub use clones::ClonesPage;
@@ -124,7 +124,7 @@ pub(crate) fn fixed_keys() -> Vec<crate::keys::Key> {
         key("s", RebaseSquash, nav, "Rebase: squash", s),
         key("f", RebaseFixup, nav, "Rebase: fixup", s),
         key("d", RebaseDrop, nav, "Rebase: drop", s),
-        key(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, PastePatch, nav, "Paste patch", s),
+        key("cmd-v", PastePatch, nav, "Paste patch", s),
         key("cmd-enter", CommitNow, page, "Commit", s),
         key("cmd-r", RefreshRepo, page, "Refresh", s),
         key("escape", EscapeLocal, page, "Cancel", s),
@@ -1044,7 +1044,7 @@ impl LocalPage {
                         let route = Route::Repo(repo.clone());
                         hub(cx).clone().update(cx, |h, cx| {
                             let account = h.main_account().map_or(0, |a| a.id);
-                            h.open(account, route, e.modifiers().platform, cx);
+                            h.open(account, route, e.modifiers().secondary(cx), cx);
                         });
                     })
             }))
@@ -1067,13 +1067,9 @@ impl LocalPage {
                     .small()
                     .ghost()
                     .icon(Octicon::FileDirectory)
-                    .tooltip("Show in Finder")
-                    .label("Finder")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Err(msg) = show_in_finder(&finder_path) {
-                            this.set_plain_error(msg, cx);
-                        }
-                    })),
+                    .tooltip(ui::mac!("Show in Finder"))
+                    .label(ui::mac!("Finder"))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&finder_path))),
             )
     }
 

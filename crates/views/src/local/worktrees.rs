@@ -13,7 +13,7 @@ use super::{
     BusyOp, LocalPage,
     gone::Gone,
     remotes::{AT_WORK, counted, listed},
-    util::{display_path, expand_tilde, show_in_finder},
+    util::{display_path, expand_tilde},
 };
 use crate::{
     Route,
@@ -72,7 +72,7 @@ fn losses(unsaved: &Unsaved) -> String {
         lines.push(format!("Files that git ignores go for good, Undo doesn't bring them back: {names}."));
     }
     match lines.is_empty() {
-        true => "Its folder goes from this Mac. The branch and its commits stay.".into(),
+        true => ui::mac!("Its folder goes from this Mac. The branch and its commits stay.").into(),
         false => lines.join("\n\n"),
     }
 }
@@ -369,9 +369,9 @@ impl LocalPage {
                         let path = menu_of.path.clone();
                         if !missing {
                             let folder = path.clone();
-                            menu = menu.item(menu_item("Show in Finder", Octicon::FileDirectory).on_click(
-                                move |_, _, _| {
-                                    let _ = show_in_finder(&folder);
+                            menu = menu.item(menu_item(ui::mac!("Show in Finder"), Octicon::FileDirectory).on_click(
+                                move |_, _, cx| {
+                                    cx.reveal_path(&folder);
                                 },
                             ));
                         }
