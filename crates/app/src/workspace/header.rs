@@ -27,7 +27,9 @@ fn confirm_sign_out(account: u64, login: &str, window: &mut Window, cx: &mut App
     window.open_alert_dialog(cx, move |dialog, _, _| {
         dialog
             .title(title.clone())
-            .description("This deletes everything Oxel saved for this account on this Mac. Nothing changes on GitHub.")
+            .description(
+                "This deletes what Oxel saved for this account on this Mac. Drafts stay. Nothing changes on GitHub.",
+            )
             .show_cancel(true)
             .ok_text("Sign out")
             .on_ok(move |_, _, cx| {

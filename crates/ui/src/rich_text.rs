@@ -161,7 +161,7 @@ impl Element for RichText {
     }
 }
 
-/// Called while the pointer moves over a link, with the link and the box around all its visible lines.
+/// Called while the pointer moves over a link, with the link and the visible box of its line under the pointer.
 pub type OnPoint = Rc<dyn Fn(&str, Bounds<Pixels>, &MouseMoveEvent, &mut Window, &mut App)>;
 
 /// Text that also says when the pointer is on one of its links.
@@ -227,10 +227,9 @@ impl Element for Pointing {
             let Ok(index) = layout.index_for_position(event.position) else { return };
             let Some((range, url)) = links.iter().find(|(range, _)| range.contains(&index)) else { return };
             let lines = quads(&layout, range);
-            if lines.iter().any(|line| line.contains(&event.position))
-                && let Some(all) = lines.into_iter().reduce(|all, line| all.union(&line))
-            {
-                on_point(url, all.intersect(&hitbox.content_mask.bounds), event, window, cx);
+            // Only the line under the pointer: a box around all of them has other text in it.
+            if let Some(line) = lines.into_iter().find(|line| line.contains(&event.position)) {
+                on_point(url, line.intersect(&hitbox.content_mask.bounds), event, window, cx);
             }
         });
     }

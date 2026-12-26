@@ -182,7 +182,7 @@ impl Inner {
         let Some(history) = all.get_mut(repo).filter(|h| h.on) else { return };
         let Ok(traffic) = serde_json::from_str::<Traffic>(body) else { return };
         history.add(&traffic, what == "clones");
-        let _ = self.store.set_setting(&histories_key(account), &all);
+        let _ = self.store.set_account_setting(account, &histories_key(account), &all);
     }
 
     /// Asks for the traffic of the repositories whose history is kept, once a day.
@@ -209,7 +209,7 @@ impl Engine {
             let _held = HISTORIES.lock().unwrap_or_else(PoisonError::into_inner);
             let mut all = self.inner.histories(account);
             all.entry(repo.into()).or_default().on = on;
-            let _ = self.inner.store.set_setting(&histories_key(account), &all);
+            let _ = self.inner.store.set_account_setting(account, &histories_key(account), &all);
         }
         for want in [views(repo), clones(repo)] {
             if let Ok(Some(page)) = self.inner.store.page(account, &want.key()) {
@@ -222,7 +222,7 @@ impl Engine {
         let _held = HISTORIES.lock().unwrap_or_else(PoisonError::into_inner);
         let mut all = self.inner.histories(account);
         all.remove(repo);
-        let _ = self.inner.store.set_setting(&histories_key(account), &all);
+        let _ = self.inner.store.set_account_setting(account, &histories_key(account), &all);
     }
 }
 

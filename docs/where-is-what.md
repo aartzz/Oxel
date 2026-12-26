@@ -401,6 +401,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `inbox_alert:<account>` | The tag of the last alert that has no page of its own. The next one takes its place | `crates/app/src/alerts.rs` |
 | `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |
 | `history` | Recently visited pages (up to 500) | `views/src/history.rs`, recorded in `workspace.rs` |
+| `palette.<account>` | What was picked in the palette, for its order | `palette/uses.rs` in `app` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |
 | `extra_scopes:<account>` | Permissions beyond the usual ones | `crates/sync/src/lib.rs` |
@@ -412,6 +413,11 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `pending_names:<repo>#<number>`, `pending_restarted:…` | The review being written | `crates/sync/src/reviews.rs` |
 | `link_outs` | How often something had to open in the browser | `crates/views/src/leave.rs` |
 | `watched-runs` | Workflow runs to give an alert for | `crates/views/src/actions/watched.rs` |
+
+Signing out (`Store::remove_account`) deletes the caches of the account: `palette.`, `traffic:`, `extra_scopes:`,
+`live_events:`, `gh_owners:`, `bulk:` and `search_look:`, and its pages in `history`, `tabs` and `watched-runs`. A new cache of an account belongs in
+`CACHED_FOR_ACCOUNT` there, and is written with `set_account_setting`, so that a late save can't bring it back. Lists of
+pages of all accounts go through `set_places`. Drafts stay, and what keeps something from being sent twice.
 
 Unsent text. A new kind that should show on the Drafts page has to be added to `PREFIXES` in `crates/views/src/drafts_page.rs`:
 

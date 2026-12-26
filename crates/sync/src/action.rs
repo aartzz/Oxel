@@ -1321,10 +1321,7 @@ impl Action {
                     Self::Follow { login, .. } => cards::Subject::Person { login: login.clone() },
                     _ => return self.touches(),
                 };
-                // The card only if someone pointed at it.
-                let card =
-                    Some(cards::card(&card)).filter(|w| store.page(account, &w.key()).is_ok_and(|p| p.is_some()));
-                self.touches().into_iter().chain(card).collect()
+                self.touches().into_iter().chain([cards::card(&card)]).collect()
             }
             _ => self.touches(),
         }

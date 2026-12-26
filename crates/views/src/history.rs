@@ -47,6 +47,9 @@ pub const MAX_ENTRIES: usize = 500;
 
 /// Minimum wait between background saves of the history setting.
 const SAVE_EVERY: Duration = Duration::from_secs(3);
+/// After clearing it failed, for example because the disk is full.
+const RETRY: Duration = Duration::from_secs(20);
+const UNCLEARED: &str = "The history couldn't be cleared on the disk. Oxel keeps trying while it runs.";
 
 const ROW_HEIGHT: f32 = 54.;
 const COMPACT_ROW: f32 = 44.;
@@ -189,8 +192,8 @@ impl History {
     }
 
     /// Writes the history list to `store`.
-    pub fn save(&self, store: &Store) {
-        let _ = store.set_setting(SETTING_KEY, self);
+    pub fn save(&self, store: &Store) -> store::Result<()> {
+        store.set_places(SETTING_KEY, self)
     }
 
     /// Records a visit to `place`, moving an existing entry for the same place to the top.
@@ -247,14 +250,15 @@ struct SaveGate {
 
 impl SaveGate {
     /// Writes `history` to `store` only if `generation` is newer than what was last written.
-    fn write_if_newer(&self, store: &Store, generation: u64, history: &History) -> bool {
+    /// One that fails counts as not written, so it can be tried again.
+    fn write_if_newer(&self, store: &Store, generation: u64, history: &History) -> store::Result<bool> {
         let mut last = self.written.lock().unwrap_or_else(|e| e.into_inner());
         if generation <= *last {
-            return false;
+            return Ok(false);
         }
-        history.save(store);
+        history.save(store)?;
         *last = generation;
-        true
+        Ok(true)
     }
 }
 
@@ -271,6 +275,8 @@ struct HistoryState {
     /// Generation counter for persisted writes (only incremented on mutations to save).
     save_gen: u64,
     gate: Arc<SaveGate>,
+    /// Clearing it didn't reach the disk, where the old visits still are.
+    uncleared: bool,
 }
 
 impl Global for HistoryState {}
@@ -295,6 +301,7 @@ fn ensure_loaded(cx: &mut App) {
             version: 0,
             save_gen: 0,
             gate: Arc::new(SaveGate::default()),
+            uncleared: false,
         });
     }
     let should_load = {
@@ -309,8 +316,10 @@ fn ensure_loaded(cx: &mut App) {
     if should_load {
         let store = hub(cx).read(cx).store.clone();
         cx.spawn(async move |cx| {
-            let disk = cx.background_executor().spawn(async move { History::load(&store) }).await;
+            let mut disk = cx.background_executor().spawn(async move { History::load(&store) }).await;
             cx.update(|cx| {
+                // It may have been read just before somebody signed out.
+                disk.entries = disk.visible(&hub(cx).read(cx).accounts);
                 if !cx.has_global::<HistoryState>() {
                     return;
                 }
@@ -333,6 +342,21 @@ fn ensure_loaded(cx: &mut App) {
             });
         })
         .detach();
+    }
+}
+
+/// Drops the visits of accounts that are signed out. The store has done the same with what is saved.
+pub fn forget_signed_out(cx: &mut App) {
+    if !cx.has_global::<HistoryState>() {
+        return;
+    }
+    let accounts = hub(cx).read(cx).accounts.clone();
+    let state = cx.global_mut::<HistoryState>();
+    let left = state.history.visible(&accounts);
+    if left.len() != state.history.entries.len() {
+        state.history.entries = left;
+        state.version += 1;
+        state.save_gen += 1;
     }
 }
 
@@ -380,7 +404,8 @@ fn schedule_save(cx: &mut App) {
     }
     cx.global_mut::<HistoryState>().saving = true;
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(SAVE_EVERY).await;
+        let wait = cx.update(|cx| if cx.global::<HistoryState>().uncleared { RETRY } else { SAVE_EVERY });
+        cx.background_executor().timer(wait).await;
         let next = cx.update(|cx| {
             let state = cx.global_mut::<HistoryState>();
             state.saving = false;
@@ -395,14 +420,33 @@ fn schedule_save(cx: &mut App) {
             Some((hub(cx).read(cx).store.clone(), gate, generation, snapshot))
         });
         if let Some((store, gate, generation, snapshot)) = next {
-            cx.background_executor()
-                .spawn(async move {
-                    gate.write_if_newer(&store, generation, &snapshot);
-                })
+            let written = cx
+                .background_executor()
+                .spawn(async move { gate.write_if_newer(&store, generation, &snapshot).is_ok() })
                 .await;
+            cx.update(|cx| saved(written, false, cx));
         }
     })
     .detach();
+}
+
+/// A save ended. One that failed is tried again, and the page says so if it was to clear the history.
+fn saved(written: bool, clearing: bool, cx: &mut App) {
+    let state = cx.global_mut::<HistoryState>();
+    if written {
+        if std::mem::take(&mut state.uncleared) {
+            cx.refresh_windows();
+        }
+        return;
+    }
+    state.dirty = true;
+    if clearing {
+        state.uncleared = true;
+        cx.refresh_windows();
+        schedule_save(cx);
+    } else if state.uncleared {
+        schedule_save(cx);
+    }
 }
 
 /// Writes the newest history state off the main thread and waits for any in-flight write
@@ -421,7 +465,7 @@ pub fn flush(cx: &mut App) -> Task<()> {
     };
     let store = hub(cx).read(cx).store.clone();
     cx.background_executor().spawn(async move {
-        gate.write_if_newer(&store, generation, &snapshot);
+        let _ = gate.write_if_newer(&store, generation, &snapshot);
     })
 }
 
@@ -438,11 +482,14 @@ pub fn clear_all(cx: &mut App) {
         (state.save_gen, state.gate.clone())
     };
     let store = hub(cx).read(cx).store.clone();
-    cx.background_executor()
-        .spawn(async move {
-            gate.write_if_newer(&store, generation, &History::default());
-        })
-        .detach();
+    cx.spawn(async move |cx| {
+        let written = cx
+            .background_executor()
+            .spawn(async move { gate.write_if_newer(&store, generation, &History::default()).is_ok() })
+            .await;
+        cx.update(|cx| saved(written, true, cx));
+    })
+    .detach();
 }
 
 fn current_history(cx: &App) -> (History, u64) {
@@ -758,6 +805,7 @@ impl Render for HistoryPage {
         let total = self.all.len();
         let count = self.rows.len();
         let multi_account = hub(cx).read(cx).accounts.len() > 1;
+        let uncleared = cx.try_global::<HistoryState>().is_some_and(|s| s.uncleared);
         let visit_h = f32::from(row_height(ROW_HEIGHT, COMPACT_ROW, cx));
         let rows_height: f32 = self
             .rows
@@ -848,6 +896,21 @@ impl Render for HistoryPage {
                             .flex_none()
                             .child(Input::new(&self.query).small().cleanable(true).aria_label("Filter history")),
                     )
+                    .when(uncleared, |d| {
+                        d.child(
+                            hstack(8.)
+                                .flex_none()
+                                .text_color(color(p.fg_danger))
+                                .child(octicon(Octicon::Alert, p.fg_danger))
+                                .child(div().flex_1().min_w_0().child(UNCLEARED))
+                                .child(
+                                    Button::new("clear-again")
+                                        .small()
+                                        .label("Try again")
+                                        .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                                ),
+                        )
+                    })
                     .child(list_box(if count == 0 { EMPTY_LIST } else { rows_height }, p).child(body)),
             )
     }
@@ -984,8 +1047,8 @@ mod tests {
         old_snapshot.record(place(1, Route::Repo("acme/rocket".into())), "acme/rocket".into(), 100);
 
         // Newer clear (generation 2) writes first, then an older in-flight snapshot (generation 1) arrives.
-        assert!(gate.write_if_newer(&store, 2, &History::default()));
-        assert!(!gate.write_if_newer(&store, 1, &old_snapshot));
+        assert!(gate.write_if_newer(&store, 2, &History::default()).unwrap());
+        assert!(!gate.write_if_newer(&store, 1, &old_snapshot).unwrap());
         assert!(History::load(&store).entries.is_empty());
     }
 
@@ -1000,7 +1063,7 @@ mod tests {
         let issue_place = place(1, Route::Issue { repo: "moon/lander".into(), number: 42 });
         initial.record(repo_place.clone(), "Rocket repo".into(), now - 3600);
         initial.record(issue_place.clone(), "Fix landing gear".into(), now - 60);
-        initial.save(&store);
+        initial.save(&store).unwrap();
 
         testing::start(store.clone(), dir.path(), cx);
         cx.update(crate::bind_keys);
@@ -1072,5 +1135,61 @@ mod tests {
         let flushed = cx.update(flush);
         cx.foreground_executor().block_test(flushed);
         assert!(History::load(&store).entries.is_empty());
+    }
+
+    /// A window with the history page, after two accounts opened a page each.
+    fn page_of_two(cx: &mut TestAppContext) -> (tempfile::TempDir, Arc<Store>, testing::Opened<HistoryPage>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("oxel.db")).unwrap());
+        for (id, login) in [(1, "ana"), (2, "bo")] {
+            store.save_account(&User { id, login: login.into(), ..Default::default() }).unwrap();
+        }
+        let mut initial = History::default();
+        initial.record(place(1, Route::Repo("acme/secret".into())), "secret-plan".into(), time::now() - 60);
+        initial.record(place(2, Route::Repo("bo/other".into())), "bo-stays".into(), time::now() - 50);
+        initial.save(&store).unwrap();
+        testing::start(store.clone(), dir.path(), cx);
+        let window = testing::Opened::new(cx, HistoryPage::new);
+        testing::until(cx, "history load", |cx| window.update(cx, |page, _, _| page.all.len() == 2));
+        (dir, store, window)
+    }
+
+    #[gpui_kit::test]
+    fn clearing_that_fails_says_so_and_is_tried_again(cx: &mut TestAppContext) {
+        let (dir, store, window) = page_of_two(cx);
+        let other = rusqlite::Connection::open(dir.path().join("oxel.db")).unwrap();
+        let refuse = "CREATE TRIGGER full BEFORE INSERT ON setting BEGIN SELECT RAISE(ABORT, 'full'); END";
+        other.execute_batch(refuse).unwrap();
+
+        window.update(cx, |page, _, cx| page.clear(cx));
+        let uncleared = |cx: &mut TestAppContext| cx.update(|cx| cx.global::<HistoryState>().uncleared);
+        testing::until(cx, "the refusal", uncleared);
+        assert_eq!(History::load(&store).entries.len(), 2);
+
+        other.execute_batch("DROP TRIGGER full").unwrap();
+        cx.executor().advance_clock(RETRY);
+        testing::until(cx, "the second try", |cx| !uncleared(cx));
+        assert!(History::load(&store).entries.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn signing_out_takes_visits_out_of_memory_and_off_the_disk(cx: &mut TestAppContext) {
+        let (_dir, store, window) = page_of_two(cx);
+        store.remove_account(1).unwrap();
+        testing::until(cx, "the accounts", |cx| cx.update(|cx| hub(cx).read(cx).accounts.len() == 1));
+        cx.update(forget_signed_out);
+        let titles = |history: &History| history.entries.iter().map(|e| e.title.clone()).collect::<Vec<_>>();
+        assert_eq!(cx.update(|cx| titles(&cx.global::<HistoryState>().history)), ["bo-stays"]);
+        assert_eq!(titles(&History::load(&store)), ["bo-stays"]);
+        // The same account again doesn't bring them back.
+        store.save_account(&User { id: 1, login: "ana".into(), ..Default::default() }).unwrap();
+        testing::until(cx, "the account again", |cx| cx.update(|cx| hub(cx).read(cx).accounts.len() == 2));
+        assert_eq!(
+            window.update(cx, |page, _, cx| {
+                page.reload(cx);
+                page.all.len()
+            }),
+            1
+        );
     }
 }

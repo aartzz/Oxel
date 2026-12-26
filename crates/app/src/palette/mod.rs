@@ -336,7 +336,8 @@ impl Palette {
         let Some((_, rows)) = self.groups.get(at.section) else { return };
         let Some((_, pick, key)) = rows.get(at.row) else { return };
         self.uses.record(key.clone(), store::now());
-        let _ = hub(cx).read(cx).store.set_setting(&format!("palette.{}", self.account), &self.uses);
+        let _ =
+            hub(cx).read(cx).store.set_account_setting(self.account, &format!("palette.{}", self.account), &self.uses);
         match &**pick {
             Pick::Sign(c) => {
                 let sign = c.to_string();

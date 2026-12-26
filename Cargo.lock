@@ -10309,6 +10309,7 @@ dependencies = [
  "image",
  "pulldown-cmark",
  "render",
+ "rusqlite",
  "serde",
  "serde-saphyr",
  "serde_json",

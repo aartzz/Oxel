@@ -139,11 +139,32 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes the account and everything cached for it.
+    /// Deletes the account and everything cached for it. Drafts stay, and what Oxel must remember to not
+    /// send something twice.
     pub fn remove_account(&self, account: u64) -> Result<()> {
         {
-            let conn = self.writer();
-            conn.execute("DELETE FROM account WHERE id = ?1", [account as i64])?;
+            let mut conn = self.writer();
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM account WHERE id = ?1", [account as i64])?;
+            for of in CACHED_FOR_ACCOUNT {
+                tx.execute("DELETE FROM setting WHERE key = ?1", [format!("{of}{account}")])?;
+            }
+            let looks = format!("search_look:{account}:");
+            tx.execute("DELETE FROM setting WHERE substr(key, 1, length(?1)) = ?1", [looks])?;
+            for key in PLACES {
+                let text: Option<String> =
+                    tx.query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| r.get(0)).optional()?;
+                let Some(text) = text else { continue };
+                match serde_json::from_str(&text) {
+                    Ok(mut value) => {
+                        keep_places(&mut value, |of| of != account);
+                        tx.execute("UPDATE setting SET value = ?2 WHERE key = ?1", params![key, value.to_string()])?;
+                    }
+                    // Nobody can read it, so nobody can say whose it is.
+                    Err(_) => drop(tx.execute("DELETE FROM setting WHERE key = ?1", [key])?),
+                }
+            }
+            tx.commit()?;
             // The rows are gone, but their content stays in free pages until this.
             conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         }
@@ -367,6 +388,35 @@ impl Store {
         Ok(())
     }
 
+    /// As `set_setting`, for one of `PLACES`: a list of pages of several accounts. Pages of an account that
+    /// is signed out by now are left out, so a save that was on its way can't bring them back.
+    pub fn set_places<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        debug_assert!(PLACES.contains(&key));
+        let mut value = serde_json::to_value(value)?;
+        let conn = self.writer();
+        let accounts: Vec<i64> = conn
+            .prepare_cached("SELECT id FROM account")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        keep_places(&mut value, |of| accounts.contains(&(of as i64)));
+        conn.prepare_cached(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+        )?
+        .execute(params![key, value.to_string()])?;
+        Ok(())
+    }
+
+    /// As `set_setting`, for something of one account. Does nothing once that is signed out.
+    pub fn set_account_setting<T: Serialize>(&self, account: u64, key: &str, value: &T) -> Result<()> {
+        self.writer()
+            .prepare_cached(
+                "INSERT INTO setting (key, value) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM account WHERE id = ?3)
+                 ON CONFLICT (key) DO UPDATE SET value = ?2",
+            )?
+            .execute(params![key, serde_json::to_string(value)?, account as i64])?;
+        Ok(())
+    }
+
     /// Whether a setting or a change in the outbox has this text in it.
     pub fn mentions(&self, text: &str) -> Result<bool> {
         let sql = "SELECT EXISTS (SELECT 1 FROM setting WHERE instr(value, ?1))
@@ -377,6 +427,26 @@ impl Store {
     pub fn forget_setting(&self, key: &str) -> Result<()> {
         self.writer().execute("DELETE FROM setting WHERE key = ?1", [key])?;
         Ok(())
+    }
+}
+
+/// Settings that are only a cache of one account, whose number follows. They go when it signs out.
+const CACHED_FOR_ACCOUNT: [&str; 6] = ["palette.", "traffic:", "extra_scopes:", "live_events:", "gh_owners:", "bulk:"];
+
+/// Settings with lists of pages of all accounts.
+const PLACES: [&str; 3] = ["history", "tabs", "watched-runs"];
+
+/// Takes the pages of other accounts than those that stay out of the lists in `value`. Account 0 is this Mac.
+fn keep_places(value: &mut serde_json::Value, stays: impl Fn(u64) -> bool) {
+    let lists: Vec<&mut serde_json::Value> = match value {
+        serde_json::Value::Object(o) => o.values_mut().collect(),
+        list => vec![list],
+    };
+    for list in lists.into_iter().filter_map(|v| v.as_array_mut()) {
+        list.retain(|item| {
+            let of = item["account"].as_u64().or_else(|| item["place"]["account"].as_u64());
+            of.is_none_or(|of| of == 0 || stays(of))
+        });
     }
 }
 
@@ -510,6 +580,45 @@ pub(crate) mod tests {
         let under_percent = store.pages_under(1, "graphql:ProjectItems:a%b/1:").unwrap();
         assert_eq!(under_percent.len(), 2);
         assert!(under_percent.iter().all(|p| p.key.starts_with("graphql:ProjectItems:a%b/1:")));
+    }
+
+    #[test]
+    fn signing_out_leaves_no_trace_of_visited_pages_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("oxel.db")).unwrap();
+        for (id, login) in [(1, "ana"), (2, "bo")] {
+            store.save_account(&User { id, login: login.into(), ..Default::default() }).unwrap();
+        }
+        let visit = |account: u64, title: &str| serde_json::json!({ "place": { "account": account, "route": { "repo": title } }, "title": title });
+        let history =
+            serde_json::json!({ "entries": [visit(1, "secret-plan"), visit(2, "bo-stays"), visit(0, "on-disk")] });
+        let tabs = serde_json::json!({ "places": [{ "account": 1, "route": "secret-tab" }, { "account": 2, "route": "bo-tab" }], "active": 1 });
+        store.set_places("history", &history).unwrap();
+        store.set_places("tabs", &tabs).unwrap();
+        store.set_account_setting(1, "palette.1", &"secret-pick").unwrap();
+        store.set_account_setting(2, "palette.2", &"bo-pick").unwrap();
+        store.set_setting("palette.12", &"another").unwrap();
+        let runs = serde_json::json!([{ "account": 1, "repo": "secret-run" }, { "account": 2, "repo": "bo-run" }]);
+        store.set_setting("watched-runs", &runs).unwrap();
+        store.set_setting("draft:1:o/a#5", &"my draft").unwrap();
+        store.set_setting("search_look:1:is:open", &"secret-look").unwrap();
+        store.set_setting("search_look:12:is:open", &"other-look").unwrap();
+
+        store.remove_account(1).unwrap();
+        // Saves that were on their way at that moment.
+        store.set_places("history", &history).unwrap();
+        store.set_places("tabs", &tabs).unwrap();
+        store.set_account_setting(1, "palette.1", &"secret-pick").unwrap();
+
+        let mut on_disk = String::new();
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            on_disk += &String::from_utf8_lossy(&std::fs::read(file.unwrap().path()).unwrap());
+        }
+        assert!(!on_disk.contains("secret-"));
+        for kept in ["bo-stays", "on-disk", "bo-tab", "bo-pick", "another", "my draft", "other-look", "bo-run"] {
+            assert!(on_disk.contains(kept), "{kept}");
+        }
+        assert_eq!(store.setting::<String>("palette.1").unwrap(), None);
     }
 
     #[test]
