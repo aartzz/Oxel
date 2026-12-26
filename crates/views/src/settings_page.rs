@@ -15,6 +15,7 @@ mod preview;
 mod pulls;
 mod rows;
 mod shortcuts;
+mod storage;
 mod themes;
 
 use gpui_kit::{prelude::*, *};
@@ -41,6 +42,7 @@ fn icon(section: AppSettings) -> Octicon {
         AppSettings::Git => Octicon::GitBranch,
         AppSettings::Access => Octicon::Key,
         AppSettings::Advanced => Octicon::Sliders,
+        AppSettings::Storage => Octicon::Server,
         AppSettings::Diagnostics => Octicon::Pulse,
     }
 }
@@ -56,6 +58,7 @@ fn make(section: AppSettings, window: &mut Window, cx: &mut App) -> AnyView {
         AppSettings::Git => cx.new(|cx| git::Git::new(window, cx)).into(),
         AppSettings::Access => cx.new(|cx| access::Access::new(window, cx)).into(),
         AppSettings::Advanced => cx.new(|_| advanced::Advanced).into(),
+        AppSettings::Storage => cx.new(storage::Storage::new).into(),
         AppSettings::Diagnostics => cx.new(diagnostics::Diagnostics::new).into(),
     }
 }
@@ -82,6 +85,9 @@ impl SettingsPage {
             self.made.push((section, make(section, window, cx)));
         }
         // Only fields need to stay alive. Ask for fresh limits on the next visit.
+        if section != AppSettings::Storage {
+            self.made.retain(|(made, _)| *made != AppSettings::Storage);
+        }
         if section != AppSettings::Diagnostics {
             self.made.retain(|(made, _)| *made != AppSettings::Diagnostics);
         }

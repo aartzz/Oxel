@@ -43,6 +43,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Which page a route shows | `Workspace::build` in `crates/app/src/workspace.rs` |
 | Cmd-K | `crates/app/src/palette/` |
 | On this Mac | `crates/views/src/local_search.rs` shares the cache search between Cmd-K and issue and pull request lists. `crates/store/src/words.rs` indexes answers and returns the latest indexed matches first. |
+| Saved page sizes | `crates/views/src/settings_page/storage.rs` and `crates/store/src/storage.rs`. Counts response bytes by account. Clearing a category deletes its index entries too. |
 | A shortcut of the whole app, or the menu bar | `crates/app/src/keys.rs` |
 | A shortcut of one page | `keys()` in the page module, collected in `crates/views/src/keys.rs` |
 | Mac alerts and their buttons | `crates/app/src/alerts.rs` (`answer` does what was clicked), for workflow runs `run_alerts.rs` |
@@ -275,7 +276,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
   `background.rs` fetching open clones by itself (`git.fetch_every`).
   `parts.rs` words of a line, splitting a hunk, selecting only spaces and the menu of a changed file, `stashes.rs` the dialogs for stashes, `remotes.rs`, `worktrees.rs`, `submodules.rs` and `positions.rs` lists beside the branches, `back.rs` the question before a branch goes back, `gone.rs` the banner that brings one back, `edit.rs` editing the lines of a hunk in the file (`Repo::edit_hunk`).
 - **`settings_page/`**: a file per section: `general.rs`, `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
-  `advanced.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
+  `advanced.rs`, `storage.rs`, `diagnostics.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
 
 ### `sync`

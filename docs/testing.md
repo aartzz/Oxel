@@ -163,3 +163,15 @@ So run the three commands in [Before a commit](adding-things.md#before-a-commit)
 background after about 100 loose objects, and the test's next git command could fail. Started without cargo, a test doesn't have it.
 
 `crates/sync/tests/odd_answers.rs` leaves out each field of the demo's answers once, or makes it `null`, and expects no panic and no emptied page. `html.rs`, `diff.rs`, `log.rs` and `terms.rs` each have a short random run with a fixed seed.
+
+## Local search and storage
+
+Run `tools/careful.sh cargo test -p store large_cache -- --ignored --nocapture` to build a temporary cache of
+100,000 synthetic issues and report its size and the median of five searches. The test covers one rare word,
+one common word and a common word narrowed by repository, author and kind. The size includes SQLite side files.
+Storage in Settings counts response bodies alone, so it will show a smaller figure than Diagnostics.
+
+For a manual check, open a thread in the demo, copy a distinctive word from a comment and look it up in
+Cmd-K. Try the same word on the issue list. Cached matches appear under **On this Mac** and work without
+a network connection. Try clearing that category in Settings on a disposable demo account. Search again
+and check that another account's results and any drafts are still there.

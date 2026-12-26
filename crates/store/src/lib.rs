@@ -6,6 +6,8 @@
 mod inbox;
 mod outbox;
 mod schema;
+mod storage;
+pub use storage::Usage;
 mod words;
 
 use std::{

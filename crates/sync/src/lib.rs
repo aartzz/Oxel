@@ -260,7 +260,7 @@ pub struct Engine {
 /// Page fetches at the same time. GitHub asks clients not to send many at once.
 const FETCHERS: usize = 4;
 /// Days until pages nobody looked at are dropped.
-const KEEP_PAGES: u64 = 60;
+pub const KEEP_PAGES: u64 = 60;
 
 impl Engine {
     pub fn home(&self) -> &std::path::Path {
