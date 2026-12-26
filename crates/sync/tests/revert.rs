@@ -139,6 +139,36 @@ fn revert_refusal_keeps_github_sentence_without_repeating() {
     drop(engine);
 }
 
+fn read_request(stream: &mut std::net::TcpStream) -> String {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut expected = None;
+    loop {
+        let n = stream.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        if expected.is_none()
+            && let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let head = String::from_utf8_lossy(&data[..pos]);
+            let len = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                })
+                .unwrap_or(0);
+            expected = Some(pos + 4 + len);
+        }
+        if expected.is_some_and(|want| data.len() >= want) {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&data).into_owned()
+}
+
 fn run_drop_server(
     pulls_json: String,
 ) -> (std::net::SocketAddr, Arc<AtomicUsize>, Arc<AtomicBool>, thread::JoinHandle<()>) {
@@ -154,9 +184,7 @@ fn run_drop_server(
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_request(&mut stream);
                 if req.starts_with("POST /graphql ") && req.contains("revertPullRequest") {
                     mutations.fetch_add(1, Ordering::SeqCst);
                     drop(stream);

@@ -280,3 +280,54 @@ fn person_without_push_rights_does_not_see_revert(cx: &mut TestAppContext) {
         assert!(!ids(page, cx).contains(&"revert"));
     });
 }
+
+#[gpui_kit::test]
+fn merge_blockers_list_known_reasons_and_survive_missing_rulesets_permission(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let _github = testing::demo(dir.path(), cx);
+    let window = open_in("acme/website", 7, Some(Tab::Conversation), "ready", cx);
+    testing::until(cx, "blockers loaded with ruleset name", |cx| {
+        window.update(cx, |page, _, _| {
+            page.model
+                .blockers
+                .reasons
+                .iter()
+                .any(|r| matches!(r, super::blockers::Reason::Ruleset { name, .. } if name == "Merge queue"))
+        })
+    });
+    window.update(cx, |page, _, _| {
+        let reasons = &page.model.blockers.reasons;
+        assert!(reasons.contains(&super::blockers::Reason::Draft), "{reasons:?}");
+        assert!(reasons.contains(&super::blockers::Reason::MissingReviews { approved: 0, required: 1 }), "{reasons:?}");
+        assert!(
+            reasons.contains(&super::blockers::Reason::Ruleset { id: Some(110), name: "Merge queue".into() }),
+            "{reasons:?}"
+        );
+    });
+
+    // A missing permission on rulesets only costs the ruleset name line.
+    let dir2 = tempfile::tempdir().unwrap();
+    let github2 = testing::demo(dir2.path(), cx);
+    github2.fail_next(
+        "GET",
+        "/repos/acme/website/rulesets",
+        403,
+        &[],
+        serde_json::json!({ "message": "Resource not accessible" }),
+    );
+    let window2 = open_in("acme/website", 7, Some(Tab::Conversation), "ready", cx);
+    testing::until(cx, "blockers loaded without rulesets", |cx| {
+        window2.update(cx, |page, _, _| {
+            page.model.blockers.reasons.contains(&super::blockers::Reason::MissingReviews { approved: 0, required: 1 })
+        })
+    });
+    window2.update(cx, |page, _, _| {
+        let reasons = &page.model.blockers.reasons;
+        assert!(reasons.contains(&super::blockers::Reason::Draft), "{reasons:?}");
+        assert!(
+            !reasons.iter().any(|r| matches!(r, super::blockers::Reason::Ruleset { .. })),
+            "ruleset name should be omitted when rulesets endpoint is refused: {reasons:?}"
+        );
+    });
+}

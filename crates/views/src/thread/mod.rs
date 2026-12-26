@@ -1,6 +1,7 @@
 //! A pull request or an issue.
 
 mod aim;
+mod blockers;
 mod branch;
 mod checks;
 mod commits;
@@ -195,6 +196,8 @@ pub struct ThreadPage {
     keys: HashSet<String>,
     /// The commit whose checks were asked for.
     checked: String,
+    /// The base branch whose merge rules were asked for.
+    base_rules: String,
     /// What the user's own reactions were last asked for: how many there were, and of what.
     reacted: Option<(Vec<(String, Reactions)>, usize)>,
     /// The comments on code and reviews that were last asked about, in case they are hidden.
@@ -341,6 +344,7 @@ impl ThreadPage {
             model: Arc::default(),
             keys: HashSet::new(),
             checked: String::new(),
+            base_rules: String::new(),
             maybe_hidden: vec![],
             folded: HashSet::new(),
             shown: HashSet::new(),
@@ -433,6 +437,7 @@ impl ThreadPage {
                 self.want(wants::commits(&repo, number), max_age, cx);
             }
             self.ask_checks(max_age, cx);
+            self.ask_merge_rules(max_age, cx);
             self.want(editing::branches(&repo), 120, cx);
             self.want(wants::review_comments(&repo, number), max_age, cx);
             self.want(wants::pull_extra(&repo, number), max_age, cx);
@@ -483,6 +488,20 @@ impl ThreadPage {
             self.want(wants::check_runs(&self.subject.repo, &sha), max_age, cx);
         }
         self.checked = sha;
+    }
+
+    fn ask_merge_rules(&mut self, max_age: u64, cx: &App) {
+        let Some(pull) = self.model.pull.as_ref().filter(|p| p.is_open()) else { return };
+        let base = pull.base.name.clone();
+        if !base.is_empty() {
+            self.want(sync::rulesets::branch_rules(&self.subject.repo, &base), max_age.max(60), cx);
+            self.want(sync::rulesets::update_rule(&self.subject.repo, &base), max_age.max(60), cx);
+            self.want(sync::rulesets::rulesets(&self.subject.repo), max_age.max(300), cx);
+        }
+        if self.model.blockers.wants_signatures && !self.model.blockers.commits_loaded {
+            self.want(wants::commits(&self.subject.repo, self.subject.number), max_age, cx);
+        }
+        self.base_rules = base;
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -543,6 +562,10 @@ impl ThreadPage {
         }
         if self.checked != self.model.sha() {
             self.ask_checks(FRESH, cx);
+        }
+        let base = self.model.pull.as_ref().filter(|p| p.is_open()).map_or("", |p| p.base.name.as_str());
+        if self.base_rules != base || (self.model.blockers.wants_signatures && !self.model.blockers.commits_loaded) {
+            self.ask_merge_rules(FRESH, cx);
         }
         self.arrange(cx);
     }

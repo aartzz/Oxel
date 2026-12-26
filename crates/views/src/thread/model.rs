@@ -72,6 +72,7 @@ pub struct Model {
     /// Comments on lines, in the order GitHub lists them.
     pub threads: Vec<LineThread>,
     pub checks: Vec<Check>,
+    pub blockers: super::blockers::Blockers,
     pub viewed: HashSet<String>,
     /// Edits that GitHub refused and that have no place of their own in the conversation.
     pub refused: Vec<OutboxEntry>,
@@ -1155,6 +1156,48 @@ impl Model {
             loader.model.checks = checks(store, account, repo, loader.model.sha());
             loader.model.branches = store.list(account, &editing::branches(repo).key()).ok().flatten();
             loader.model.watched = store.page_as(account, &agents::agent_merge(repo, number).key()).ok().flatten();
+            if let Some(pull) = &loader.model.pull
+                && pull.is_open()
+            {
+                let base = &pull.base.name;
+                let branch_rules = (!base.is_empty())
+                    .then(|| {
+                        store
+                            .list::<serde_json::Value>(account, &sync::rulesets::branch_rules(repo, base).key())
+                            .ok()
+                            .flatten()
+                    })
+                    .flatten();
+                let update_rule = (!base.is_empty())
+                    .then(|| {
+                        store
+                            .page_as::<serde_json::Value>(account, &sync::rulesets::update_rule(repo, base).key())
+                            .ok()
+                            .flatten()
+                    })
+                    .flatten();
+                let rulesets =
+                    store.list::<serde_json::Value>(account, &sync::rulesets::rulesets(repo).key()).ok().flatten();
+                let commits = store
+                    .list::<github::models::CommitItem>(account, &wants::commits(repo, number).key())
+                    .ok()
+                    .flatten();
+                let sha = loader.model.sha();
+                let checks_loaded = !sha.is_empty()
+                    && (store.page(account, &wants::check_runs(repo, sha).key()).ok().flatten().is_some()
+                        && store.page(account, &wants::statuses(repo, sha).key()).ok().flatten().is_some());
+                loader.model.blockers = super::blockers::compute(super::blockers::Inputs {
+                    pull,
+                    extra: loader.model.extra.pull_request.as_ref(),
+                    checks: &loader.model.checks,
+                    checks_loaded,
+                    threads: &loader.model.threads,
+                    branch_rules: branch_rules.as_deref(),
+                    update_rule: update_rule.as_ref(),
+                    rulesets: rulesets.as_deref(),
+                    commits: commits.as_deref(),
+                });
+            }
         } else {
             let org = repo.split_once('/').map_or(repo.as_str(), |(o, _)| o);
             loader.model.issue_types =

@@ -269,6 +269,7 @@ impl ThreadPage {
         }
 
         let can_write = self.can_write();
+        let has_extra = self.model.extra.pull_request.is_some();
         let merge_state = extra.merge_state_status.as_str();
         let draft = state == ItemState::Draft;
         let entry = extra.merge_queue_entry.clone().unwrap_or_default();
@@ -277,42 +278,17 @@ impl ThreadPage {
             (Some(at), None) => format!("Number {at} in line."),
             _ => "GitHub merges it when it's its turn.".into(),
         };
-        let (icon, tint, title, text) = match (extra.mergeable.as_str(), merge_state) {
-            _ if draft => (
-                Octicon::GitPullRequestDraft,
-                p.fg_muted,
-                "This is still a draft",
-                "It can't be merged until it's marked as ready for review.",
-            ),
-            _ if extra.is_in_merge_queue => {
-                (Octicon::GitMergeQueue, p.fg_attention, "In the merge queue", queue_text.as_str())
-            }
-            ("CONFLICTING", _) | (_, "DIRTY") => (
-                Octicon::Alert,
-                p.fg_attention,
-                "This branch has conflicts",
-                "They have to be resolved before it can be merged.",
-            ),
-            (_, "BLOCKED") => (
-                Octicon::XCircleFill,
-                p.fg_danger,
-                "Merging is blocked",
-                "The repository's rules for reviews or checks aren't met yet.",
-            ),
-            (_, "BEHIND") => (
-                Octicon::Alert,
-                p.fg_attention,
-                "This branch is out of date",
-                "It has to be updated with the base branch.",
-            ),
-            ("MERGEABLE", _) => (
-                Octicon::CheckCircleFill,
-                p.fg_success,
-                "No conflicts with the base branch",
-                "Merging can happen automatically.",
-            ),
-            _ => (Octicon::Clock, p.fg_muted, "Checking whether this can be merged", ""),
-        };
+        let ready = !draft
+            && !extra.is_in_merge_queue
+            && has_extra
+            && extra.mergeable == "MERGEABLE"
+            && matches!(merge_state, "CLEAN" | "UNSTABLE" | "HAS_HOOKS");
+        let checking = !draft
+            && !extra.is_in_merge_queue
+            && (!has_extra
+                || ((merge_state.is_empty() || merge_state == "UNKNOWN") && extra.mergeable != "CONFLICTING")
+                || ((extra.mergeable.is_empty() || extra.mergeable == "UNKNOWN")
+                    && !matches!(merge_state, "BLOCKED" | "DIRTY" | "BEHIND")));
         let base = self.model.pull.as_ref().map(|pull| pull.base.name.clone());
         let blocked = !draft && merge_state == "BLOCKED" && !extra.is_in_merge_queue;
         let why = base.filter(|_| blocked).map(|base| {
@@ -321,14 +297,44 @@ impl ThreadPage {
                 branch_rules::open(account, &repo, &base, Why::Merge, window, cx);
             })
         });
-        let state = section(icon, tint, title.into(), text.into())
-            .children(why)
-            .children(button("update-branch").map(|offer| offer.button(cx)));
-        parts.push(state.into_any_element());
+        let update_btn = button("update-branch").map(|offer| offer.button(cx));
+        let state_part = if extra.is_in_merge_queue {
+            section(Octicon::GitMergeQueue, p.fg_attention, "In the merge queue".into(), queue_text)
+                .children(update_btn)
+                .into_any_element()
+        } else if ready {
+            section(
+                Octicon::CheckCircleFill,
+                p.fg_success,
+                "No conflicts with the base branch".into(),
+                "Merging can happen automatically.".into(),
+            )
+            .children(update_btn)
+            .into_any_element()
+        } else if checking {
+            section(Octicon::Clock, p.fg_muted, "Checking whether this can be merged".into(), String::new())
+                .children(update_btn)
+                .into_any_element()
+        } else {
+            let (icon, tint, title) = match (draft, extra.mergeable.as_str(), merge_state) {
+                (true, _, _) => (Octicon::GitPullRequestDraft, p.fg_muted, "This is still a draft"),
+                (_, "CONFLICTING", _) | (_, _, "DIRTY") => {
+                    (Octicon::Alert, p.fg_attention, "This branch has conflicts")
+                }
+                (_, _, "BEHIND") => (Octicon::Alert, p.fg_attention, "This branch is out of date"),
+                _ => (Octicon::XCircleFill, p.fg_danger, "Merging is blocked"),
+            };
+            let head = hstack(12.)
+                .child(octicon(icon, tint).size(px(20.)))
+                .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(why)
+                .children(update_btn);
+            vstack(10.).p(px(16.)).child(head).child(self.blocker_list(cx)).into_any_element()
+        };
+        parts.push(state_part);
 
         parts.extend(self.watch_part(cx));
 
-        let ready = matches!(merge_state, "CLEAN" | "UNSTABLE" | "HAS_HOOKS") && !draft;
         if self.model.merging {
             let row = hstack(8.).p(px(16.)).child(ui::Spinner::new()).child("Merging…");
             parts.push(row.into_any_element());
