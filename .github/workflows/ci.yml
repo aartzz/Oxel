@@ -2,7 +2,7 @@ name: CI
 
 # Minutes are short, and one on a Mac counts for several. So nothing runs on an ordinary push.
 # - A version tag (v1.2.3): everything.
-# - A pull request that is ready for review: Linux only.
+# - A pull request that is ready for review: Linux and Windows.
 # - By hand, before something big goes to main: the jobs that are ticked.
 on:
   push:
@@ -17,11 +17,11 @@ on:
         type: boolean
         default: true
       linux:
-        description: Linux (format, clippy, tests)
+        description: Linux (format, clippy, tests, Debian package)
         type: boolean
         default: false
       windows:
-        description: Windows (build only)
+        description: Windows (build, library tests, installer)
         type: boolean
         default: false
 
@@ -41,7 +41,7 @@ jobs:
   check:
     if: github.event_name == 'push' || inputs.linux || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
 
@@ -69,6 +69,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Check tag, release notes and Debian version
+        run: sh tools/check-release.sh
+
       - name: Format check
         run: cargo fmt --all --check
 
@@ -78,10 +81,27 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      - name: Build Debian package
+        if: github.event_name != 'pull_request'
+        run: |
+          sudo apt-get install -y --no-install-recommends desktop-file-utils imagemagick dpkg-dev
+          cargo build --release --locked -p oxel
+          sh tools/package-deb.sh
+          (cd dist && sha256sum *.deb > linux.sha256)
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: oxel-linux-deb
+          path: |
+            dist/*.deb
+            dist/linux.sha256
+          if-no-files-found: error
+          retention-days: 7
+
   mac:
     if: github.event_name == 'push' || inputs.mac
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: macos-15
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -101,21 +121,39 @@ jobs:
       - name: Launch time, page speed, memory with ten tabs
         run: python3 tools/measure.py --demo --check
 
-      - name: Bundle DMG (ad hoc)
+      - name: Build universal executable
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --locked --release -p oxel --target x86_64-apple-darwin
+          mkdir -p target/universal/release
+          lipo -create target/release/oxel target/x86_64-apple-darwin/release/oxel -output target/universal/release/oxel
+          lipo -verify_arch arm64 x86_64 target/universal/release/oxel
+
+      - name: Bundle DMG (ad hoc, no notarization)
+        env:
+          CARGO_TARGET_DIR: target/universal
         run: tools/bundle.sh
+
+      - name: Verify and checksum
+        working-directory: dist
+        run: |
+          hdiutil verify Oxel-*.dmg
+          shasum -a 256 Oxel-*.dmg > SHA256SUMS
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: oxel-macos-dmg
-          path: dist/Oxel-*.dmg
+          path: |
+            dist/Oxel-*.dmg
+            dist/SHA256SUMS
           retention-days: 7
           if-no-files-found: error
 
   windows:
-    if: github.event_name == 'push' || inputs.windows
+    if: github.event_name == 'push' || inputs.windows || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
 
@@ -124,4 +162,66 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build -p oxel
+        run: cargo build --locked -p oxel
+
+      # The rest of the tests use scripts of a Unix shell.
+      - name: Test libraries
+        run: cargo test --workspace --lib --locked
+
+      - name: Build per-user installer
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p oxel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq oxel | Select-Object -ExpandProperty version
+          if (!$version) { throw "Missing Oxel version" }
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          & $compiler "/DVersion=$version" tools/installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash dist/*.exe -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)"
+          } | Set-Content dist/windows.sha256 -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: oxel-windows-installer
+          path: |
+            dist/*.exe
+            dist/windows.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [check, mac, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: oxel-*
+          merge-multiple: true
+          path: packages
+      - name: Prepare draft for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sh tools/release-notes.sh "$GITHUB_REF_NAME" > notes.md
+          cd packages
+          cat linux.sha256 >> SHA256SUMS
+          tr -d '\r' < windows.sha256 >> SHA256SUMS
+          sha256sum --check SHA256SUMS
+          cd ..
+          flags=(--draft --verify-tag)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --title "Oxel $GITHUB_REF_NAME" --notes-file notes.md packages/{*.deb,*.exe,*.dmg,SHA256SUMS}

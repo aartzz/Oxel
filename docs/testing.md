@@ -154,15 +154,25 @@ For the tools: `OXEL_POWER_SAVE=1` (or the file `/tmp/oxel-power-save`) makes `c
 `.github/workflows/ci.yml` doesn't run on an ordinary push, because minutes are short:
 
 - A version tag such as `v1.2.3` runs everything.
-- A pull request that is ready for review runs format, clippy and tests on Linux. Changes to Markdown and `docs/` alone don't.
+- A pull request that is ready for review runs format, clippy and tests on Linux, plus the build and library tests on Windows. Changes to Markdown and `docs/` alone don't.
 - By hand, with a choice of Mac, Linux and Windows.
+
+Manual runs upload packages for the selected systems and never create a release. The Mac job checks the native
+build for speed, then combines it with an Intel build for an ad hoc signed universal DMG. The Windows job uses
+Inno Setup 6 for a per-user x64 installer. Linux builds an amd64 Debian package. These are experimental builds.
+The Windows library tests exclude the integration suites that use Unix permissions and shell fixtures.
+
+A tag must match the workspace version with a leading `v`. Use a heading like `## 0.1.0-rc1` in `CHANGELOG.md`.
+The tag job checks the SHA-256 sums from all three builders before creating a draft. A hyphen in the version
+marks a prerelease. Run `tools/careful.sh sh tools/check-release.sh` to exercise the version and notes checks.
+The separate dependency workflow runs `cargo audit` and `cargo machete` weekly or by hand.
 
 To compare linked test sizes, run `python3 tools/test-size.py -p git` and repeat with `--compact`. Both use
 `careful.sh` and Cargo timings. Omit the package to measure the whole workspace. The byte counts cover the
 test executables Cargo reported for that run. Elapsed time includes build locks and cached work, so compare
 only runs with similar cache state and no competing builds.
 
-So run the three commands in [Before a commit](adding-things.md#before-a-commit) yourself.
+Before committing, run the three commands in [Before a commit](adding-things.md#before-a-commit) yourself.
 
 `.cargo/config.toml` turns off git's cleanup for everything that cargo starts. In a test's repository it would run in the
 background after about 100 loose objects, and the test's next git command could fail. Started without cargo, a test doesn't have it.

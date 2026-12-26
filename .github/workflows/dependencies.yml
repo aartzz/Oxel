@@ -1,0 +1,29 @@
+name: Dependency checks
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [cargo-audit, cargo-machete]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install --locked ${{ matrix.tool }}
+      - if: matrix.tool == 'cargo-audit'
+        run: cargo audit
+      - if: matrix.tool == 'cargo-machete'
+        run: cargo machete

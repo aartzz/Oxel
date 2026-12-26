@@ -308,6 +308,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
 | `watching.rs` | The repositories an account watches. Changing one is `Action::Watch` |
 | `invitations.rs` | Invitations to repositories and organizations. Answers don't go through the outbox: `invitation:<account>:<which>` in the settings table says what was sent |
 | `notices.rs` | Finding what a notification is about by its title |
+| `places.rs` | The Downloads folder of each system |
 | `images.rs`, `video.rs`, `drawings.rs` | Pictures, first frames of videos, formulas and diagrams |
 | `transfers.rs` | Files of releases and artifacts, up and down |
 | `attachments.rs` | Pictures and videos in what the user writes |
@@ -324,7 +325,7 @@ The rest is one file per area: see [Areas across crates](#areas-across-crates).
 | `http.rs` | `Client`, `Way`, `Direct`, `ApiError`, `Budget`, the `Accept` headers |
 | `auth.rs` | The device flow, `CLIENT_ID`, `SCOPES` |
 | `session.rs` | The one place that renews a token |
-| `vault.rs` | The Keychain, and `MemoryVault` for tests |
+| `vault.rs` | The Keychain, and `MemoryVault` for tests. `vault/windows.rs` is Credential Manager, `vault/linux.rs` the Secret Service, or the memory without one |
 | `scopes.rs` | Which permission covers which, and in words |
 | `bin/oxel-login.rs` | Signs in from the terminal |
 
@@ -362,6 +363,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `find.rs` | Searching the history by words, person, dates, path and in the changes, with results as they come. Its page is `views/src/local/find.rs` |
 | `maintain.rs` | The space a clone takes, `git gc` and the tasks of `git maintenance` that throw nothing away, commits that nothing names, closed stashes among them. Git's own waiting times can't be shortened by a setting |
 | `ask.rs` | A commit message from the user's own command: it gets the staged diff, runs only on a click, has a time limit, and nothing it started stays |
+| `process_group.rs`, `shell.rs` | Process groups on Unix, job objects on Windows, and shell selection for bisect and commit messages |
 | `hooks.rs` | Committing while the hooks' output is read, stopping it with everything a hook started, and putting back what it changed. A plain commit that fails because git's cleanup hid HEAD for a moment is tried once more |
 | `branches.rs` | Branches and tags |
 | `check_out.rs` | Checking something out although the `post-checkout` hook fails |
@@ -404,6 +406,7 @@ lines around), `compare.rs` (two versions of a document or table), `paths.rs` (C
 | `button.rs`, `assets.rs` | Buttons in GitHub's sizes. `octicon`, `emblem`, `menu_item` |
 | `rich_text.rs`, `keep_selection.rs` | Text that can be selected, also across a list that scrolls |
 | `chart.rs`, `highlight.rs`, `symbols.rs`, `time.rs`, `video.rs`, `images.rs`, `completions.rs` | Charts, syntax colors, symbols of a file, dates, videos, the picture cache, completion menus |
+| `words.rs`, `trash.rs` | `mac!("Show in Finder")` says what the system calls it, and the Trash of each system |
 
 ### `settings`
 
@@ -411,7 +414,7 @@ lines around), `compare.rs` (two versions of a document or table), `paths.rs` (C
 
 ### `gh`
 
-`lib.rs` finds and starts `gh`, `process.rs` runs it with a time limit, `api.rs` is `gh api`, `event.rs` reads `gh event listen`.
+`lib.rs` finds and starts `gh`, `process.rs` runs it with a time limit (`job.rs` ends all it started on Windows), `api.rs` is `gh api`, `event.rs` reads `gh event listen`.
 
 ### `testkit`
 
