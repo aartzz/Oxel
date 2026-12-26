@@ -8,7 +8,7 @@ use render::{
     html::{AlertKind, Align, Block, Cell, Image, Inline, Span, Style, Syntax},
 };
 use sync::{Drawing, Picture};
-use ui::{ActiveLook, Octicon, Palette, Pointing, RichText, color, octicon};
+use ui::{ActiveLook, ContextMenuExt, Octicon, Palette, Pointing, PopupMenuItem, RichText, color, octicon};
 
 use crate::{
     autolink::{self, Autolinks},
@@ -476,14 +476,48 @@ impl<'a> Draw<'a> {
     }
 
     /// Text whose links show a card when the pointer rests on them.
-    fn linked(&mut self, spans: &[&Span], mono: bool, cx: &App) -> Pointing {
+    fn linked(&mut self, spans: &[&Span], mono: bool, cx: &App) -> AnyElement {
         let account = self.account;
         let on_point: ui::OnPoint = Rc::new(move |url, place, event, window, cx| {
             if let Some(subject) = cards::of_link(url) {
                 cards::over(account, subject, place, event, window, cx);
             }
         });
-        Pointing { text: self.text(spans, mono, cx), on_point }
+        let text = self.text(spans, mono, cx);
+        if text.links.is_empty() {
+            return text.into_any_element();
+        }
+        let layout = text.styled.layout().clone();
+        let links = text.links.clone();
+        let visible = text.text.clone();
+        let id = text.order;
+        div()
+            .id(("linked-text", id as usize))
+            .min_w_0()
+            .child(Pointing { text, on_point })
+            .context_menu(move |menu, window, _| {
+                let Ok(index) = layout.index_for_position(window.mouse_position()) else { return menu };
+                let Some((range, url)) = links.iter().find(|(range, _)| range.contains(&index)) else { return menu };
+                let copy = |name: &'static str, value: String| {
+                    PopupMenuItem::new(name)
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(value.clone())))
+                };
+                let mut menu = menu
+                    .item(copy("Copy link", url.to_string()))
+                    .item(copy("Copy as Markdown", markdown_link(&visible[range.clone()], url)));
+                if let Some(reference) = short_reference(url) {
+                    menu = menu.item(copy("Copy owner/repo#number", reference));
+                }
+                if crate::leave::is_web(url) {
+                    let url = url.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("Open in browser")
+                            .on_click(move |_, _, cx| crate::leave(&url, crate::Gap::SamePage, cx)),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
     }
 
     fn image(&mut self, image: &Image, cx: &App) -> AnyElement {
@@ -1079,6 +1113,22 @@ impl<'a> Draw<'a> {
 }
 
 /// GitHub links every picture to its own file.
+fn short_reference(url: &str) -> Option<String> {
+    use crate::Route;
+    match Route::from_url(url)?.split().0 {
+        Route::Issue { repo, number } | Route::Pull { repo, number, .. } | Route::Discussion { repo, number } => {
+            Some(format!("{repo}#{number}"))
+        }
+        _ => None,
+    }
+}
+
+fn markdown_link(label: &str, url: &str) -> String {
+    let label = label.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]");
+    let url = url.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
+    format!("[{label}]({url})")
+}
+
 fn is_picture_link(link: &str, src: &str) -> bool {
     let bare = |url: &str| url.split(['?', '#']).next().unwrap_or_default().to_string();
     let name = |url: &str| bare(url).rsplit('/').next().unwrap_or_default().to_string();
@@ -1097,6 +1147,13 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn copying_a_link() {
+        assert_eq!(short_reference("https://github.com/o/r/pull/7#issuecomment-8").as_deref(), Some("o/r#7"));
+        assert!(short_reference("https://example.com/o/r/issues/7").is_none());
+        assert_eq!(markdown_link("a[b]", "https://example.com/a (b)"), r"[a\[b\]](https://example.com/a%20%28b%29)");
+    }
 
     #[gpui_kit::test]
     fn boxes_in_a_closed_section_are_counted(cx: &mut TestAppContext) {
