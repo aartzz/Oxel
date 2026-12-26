@@ -19,8 +19,8 @@ pub struct FirstError {
 pub fn first_error(log: &Log, job: &Job) -> Option<FirstError> {
     let failed = job.steps.iter().position(|s| s.conclusion.as_deref() == Some("failure"));
     let within = failed.and_then(|i| log.steps.get(i).cloned()).filter(|r| !r.is_empty());
-    let mut error = |mut range: std::ops::Range<usize>| range.find(|&i| log.lines[i].kind == Kind::Error);
-    let at = within.and_then(&mut error).or_else(|| error(0..log.lines.len()))?;
+    let error = |mut range: std::ops::Range<usize>| range.find(|&i| log.lines[i].kind == Kind::Error);
+    let at = within.and_then(error).or_else(|| error(0..log.lines.len()))?;
     let step = log.steps.iter().position(|r| r.contains(&at)).and_then(|i| job.steps.get(i));
     let start = log.steps.iter().find(|r| r.contains(&at)).map_or(0, |r| r.start);
     // Not the head of the step, which only repeats the command.
