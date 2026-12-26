@@ -37,6 +37,7 @@ pub mod security;
 pub mod session;
 pub mod site;
 pub mod spaces;
+pub mod stacks;
 pub mod star_lists;
 pub mod usage;
 pub mod vault;

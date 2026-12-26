@@ -96,7 +96,10 @@ impl ThreadPage {
         cx.notify();
     }
 
-    fn merge(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn merge(&mut self, cx: &mut Context<Self>) {
+        if self.stack_merge_plan().is_some_and(|plan| plan.blocked_below.is_some()) {
+            return;
+        }
         let (Some(form), sha) = (self.merge_form.take(), self.model.sha().to_string()) else { return };
         let account = self.subject.account;
         let _ = crate::hub(cx).read(cx).store.set_account_setting(
@@ -104,11 +107,20 @@ impl ThreadPage {
             &preference_key(account, &self.subject.repo),
             &form.method,
         );
-        let edit = Edit::Merge {
-            method: form.method.to_lowercase(),
-            title: form.title.read(cx).value().to_string(),
-            message: form.message.read(cx).value().to_string(),
-            sha,
+        let method = form.method.to_lowercase();
+        let title = form.title.read(cx).value().to_string();
+        let message = form.message.read(cx).value().to_string();
+        let edit = match self.stack_merge_plan() {
+            Some(plan) => Edit::MergeAsync {
+                method,
+                action: "default".into(),
+                title,
+                message,
+                sha,
+                below: plan.below,
+                bypass: form.bypass,
+            },
+            None => Edit::Merge { method, title, message, sha, bypass: form.bypass },
         };
         self.act(edit, cx);
         self.list.remeasure();
@@ -436,7 +448,34 @@ impl ThreadPage {
 
         parts.extend(self.watch_part(cx));
 
-        if self.model.merging {
+        let stack_plan = self.stack_merge_plan();
+        if let Some(msg) = stack_plan.as_ref().and_then(|plan| plan.blocked_below.as_ref()) {
+            let row = hstack(12.)
+                .p(px(16.))
+                .child(octicon(Octicon::Alert, p.fg_attention).size(px(20.)))
+                .child(div().flex_1().min_w_0().child(msg.clone()));
+            parts.push(row.into_any_element());
+        }
+
+        let track = self.model.merge_track.as_ref();
+        if let Some(track) = track.filter(|t| t.status == sync::stacks::MergeTrackStatus::Failed) {
+            let repo = self.subject.repo.clone();
+            let number = self.subject.number;
+            let account = self.subject.account;
+            let dismiss = Button::new("dismiss-merge-failed").xsmall().label("Dismiss").on_click(move |_, _, cx| {
+                sync::stacks::clear_merge_track(&crate::hub(cx).read(cx).store, account, &repo, number);
+            });
+            let row = hstack(12.)
+                .p(px(16.))
+                .bg(color(p.bg_danger_muted))
+                .child(octicon(Octicon::Alert, p.fg_danger).size(px(20.)))
+                .child(div().flex_1().min_w_0().child(track.message.clone()))
+                .child(dismiss);
+            parts.push(row.into_any_element());
+        }
+
+        let track_pending = track.is_some_and(|t| t.status == sync::stacks::MergeTrackStatus::Pending);
+        if self.model.merging || track_pending {
             let row = hstack(8.).p(px(16.)).child(ui::Spinner::new()).child("Merging…");
             parts.push(row.into_any_element());
         } else if let Some(form) = &self.merge_form {
@@ -534,12 +573,19 @@ impl ThreadPage {
         if let Some(leave) = button("leave-queue") {
             return hstack(8.).p(px(16.)).bg(color(p.bg_muted)).child(leave.button(cx));
         }
+        let stack_count = self.stack_merge_plan().map(|p| p.open_up_to_here.len()).unwrap_or(1);
         let main = match button("merge") {
+            Some(offer) if stack_count > 1 => offer.button(cx).label(format!("Merge {stack_count} pull requests")),
             Some(offer) => offer.button(cx),
-            None => Button::new("merge").disabled(true).label(match method.as_str() {
-                _ if queue => "Add to merge queue",
-                "MERGE" => "Merge pull request",
-                other => method_name(other),
+            None => Button::new("merge").disabled(true).label(if stack_count > 1 {
+                format!("Merge {stack_count} pull requests")
+            } else {
+                match method.as_str() {
+                    _ if queue => "Add to merge queue",
+                    "MERGE" => "Merge pull request",
+                    other => method_name(other),
+                }
+                .into()
             }),
         };
         let chosen = method;
@@ -579,6 +625,12 @@ impl ThreadPage {
     fn merge_form(&self, form: &MergeForm, cx: &mut Context<Self>) -> Div {
         let p = cx.palette();
         let rebase = form.method == "REBASE";
+        let plan = self.stack_merge_plan();
+        let blocked_below = plan.as_ref().is_some_and(|p| p.blocked_below.is_some());
+        let stack_names = plan.filter(|plan| plan.open_up_to_here.len() > 1).map(|plan| {
+            let list: Vec<String> = plan.open_up_to_here.iter().map(|n| format!("#{n}")).collect();
+            format!("Merges {} pull requests: {}.", list.len(), list.join(", "))
+        });
         let confirm = match form.method.as_str() {
             _ if form.bypass => "Merge without waiting",
             "SQUASH" => "Confirm squash and merge",
@@ -588,6 +640,7 @@ impl ThreadPage {
         vstack(12.)
             .p(px(16.))
             .bg(color(p.bg_muted))
+            .children(stack_names.map(|text| div().font_weight(FontWeight::MEDIUM).child(text)))
             .when(!rebase, |d| d.child(Input::new(&form.title)).child(Textarea::new(&form.message)))
             .when(form.bypass, |d| {
                 let text = "The rules of this repository aren't met yet. You may merge anyway, because you manage it.";
@@ -600,6 +653,7 @@ impl ThreadPage {
                     .child(
                         Button::new("confirm-merge")
                             .map(|b| if form.bypass { b.danger() } else { b.primary() })
+                            .disabled(blocked_below)
                             .label(confirm)
                             .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
                     )

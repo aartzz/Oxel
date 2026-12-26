@@ -691,6 +691,26 @@ impl Client {
         Ok(self.send(method, path, FULL, None, body.as_deref())?.body)
     }
 
+    /// Like `write`, but returns `(status, body)` for 409 Conflict too so callers can inspect the
+    /// conflict body (such as an in-progress async merge's uuid).
+    pub fn write_or_conflict(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, String), ApiError> {
+        self.check_writable()?;
+        let body = body.map(|b| b.to_string());
+        let answer = self.way.send(&Ask { method: &method, path, accept: FULL, etag: None, body: body.as_deref() })?;
+        if !answer.elsewhere {
+            self.note_budget(&answer.headers);
+        }
+        match answer.status {
+            200..=299 | 409 => Ok((answer.status, answer.body)),
+            _ => Err(answer.refusal()),
+        }
+    }
+
     /// Markdown as GitHub shows it in a file of `repo`. Changes nothing, so it works read-only too.
     pub fn markdown(&self, text: &str, repo: &str) -> Result<String, ApiError> {
         let body = serde_json::json!({ "text": text, "mode": "markdown", "context": repo }).to_string();

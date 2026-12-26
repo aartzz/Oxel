@@ -212,7 +212,9 @@ impl ThreadPage {
             }
         }
         let mine = can_write || extra.viewer_did_author;
-        if self.model.merging {
+        let async_busy =
+            self.model.merge_track.as_ref().is_some_and(|t| t.status == sync::stacks::MergeTrackStatus::Pending);
+        if self.model.merging || async_busy {
             return;
         }
         let pull = extra.id.clone();
@@ -236,9 +238,10 @@ impl ThreadPage {
             return add("leave-queue", "Remove from queue", Octicon::GitMergeQueue, queue(false));
         }
         let ready = matches!(merge_state, "CLEAN" | "UNSTABLE" | "HAS_HOOKS");
-        if ready && extra.is_merge_queue_enabled {
+        let stack_blocked = self.stack_merge_plan().is_some_and(|plan| plan.blocked_below.is_some());
+        if ready && !stack_blocked && extra.is_merge_queue_enabled {
             add("merge", "Add to merge queue", Octicon::GitMergeQueue, queue(true));
-        } else if ready {
+        } else if ready && !stack_blocked {
             let name = match self.method() {
                 "MERGE" => "Merge pull request",
                 other => super::merge::method_name(other),

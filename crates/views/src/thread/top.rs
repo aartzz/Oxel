@@ -306,7 +306,8 @@ impl ThreadPage {
         }
         let items: Vec<_> =
             self.offers(cx).into_iter().filter(|offer| matches!(offer.id, "archive-pull" | "unarchive-pull")).collect();
-        if items.is_empty() {
+        let stack_on = self.stack_on_target();
+        if items.is_empty() && stack_on.is_none() {
             return None;
         }
         let view = cx.weak_entity();
@@ -314,6 +315,13 @@ impl ThreadPage {
         Some(
             button
                 .dropdown_menu(move |mut menu, _, _| {
+                    if let Some((parent, stack)) = stack_on {
+                        let view = view.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(format!("Stack on #{parent}")).on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.stack_on(parent, stack, cx));
+                            }));
+                    }
                     for offer in &items {
                         let (view, what) = (view.clone(), offer.what.clone());
                         menu = menu.item(PopupMenuItem::new(offer.name).on_click(move |_, window, cx| {

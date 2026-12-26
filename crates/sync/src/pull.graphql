@@ -27,6 +27,7 @@ query PullExtra($owner: String!, $name: String!, $number: Int!) {
         nodes { commit { oid statusCheckRollup { state } author { user { login avatarUrl databaseId } } } }
       }
       closingIssuesReferences(first: 10) { nodes { number title state repository { nameWithOwner } } }
+      stack { id number size baseRefName entries(first: 100) { nodes { position pullRequest { number title state isDraft mergeable headRefName baseRefName } } } }
     }
   }
 }

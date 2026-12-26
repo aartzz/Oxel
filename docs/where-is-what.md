@@ -266,7 +266,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
 `releases`, `repo_list`, `repo_settings`, `repos`, `security`, `settings_page`, `thread`, `wiki`. In the larger ones:
 
 - **`thread/`**: `mod.rs` holds the page, `model.rs` what it shows, `draw.rs` how. `top.rs` is the head, `side.rs` the sidebar,
-  `merge.rs` the merge box and the last confirmed method per account and repository, `blockers.rs` the list of known reasons why a pull request cannot merge, `revert.rs` reverting a merged pull request, `checks.rs` and `commits.rs` their tabs, `drafts.rs` unsent text, `pending.rs` the review being
+  `merge.rs` the merge box and the last confirmed method per account and repository, `blockers.rs` the list of known reasons why a pull request cannot merge, `revert.rs` reverting a merged pull request, `stack.rs` the stack box, stack actions and stack merge plan, `checks.rs` and `commits.rs` their tabs, `drafts.rs` unsent text, `pending.rs` the review being
   written, `offers.rs` what can be done right now, for the buttons and the palette, `verdict.rs` finished reviews, `live.rs` news while the page is open, `gap.rs` the hidden middle of a long conversation.
   A `Text` in `model.rs` is only parsed when something looks at it.
 - **`thread/files/`**: `load.rs` reads the changes off the main thread, `draw.rs` draws them, `tree.rs` and `filter.rs` choose files,
@@ -307,6 +307,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
 | `attachments.rs` | Pictures and videos in what the user writes |
 | `gh.rs` | The way through the user's `gh`, and who allowed it |
 | `live.rs` | `gh event listen` |
+| `stacks.rs` | Stacked pull requests, async merge tracking (`merge-async:<repo>:<number>`) and 5xx merge fallback |
 
 The rest is one file per area: see [Areas across crates](#areas-across-crates).
 

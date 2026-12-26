@@ -451,6 +451,7 @@ fn merge_puts_method_title_message_and_sha() {
         title: "Fix thing (#7)".into(),
         message: "Details here".into(),
         sha: "deadbeef".into(),
+        bypass: false,
     };
     engine.act(1, Action::edit("o/r", 7, merge)).unwrap();
     until("merge leaves outbox", || store.outbox(None).unwrap().is_empty());
@@ -484,7 +485,13 @@ fn read_only_mode_sends_none_of_these_edits() {
         Edit::Comment { body: "hi".into() },
         Edit::Title { title: "New".into() },
         Edit::Review { verdict: Verdict::Approve, body: "ok".into(), commit: "abc".into(), comments: vec![] },
-        Edit::Merge { method: "squash".into(), title: "t".into(), message: "m".into(), sha: "abc".into() },
+        Edit::Merge {
+            method: "squash".into(),
+            title: "t".into(),
+            message: "m".into(),
+            sha: "abc".into(),
+            bypass: false,
+        },
     ];
     for edit in edits {
         engine.act(1, Action::edit("o/r", 7, edit)).unwrap();

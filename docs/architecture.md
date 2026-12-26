@@ -259,6 +259,7 @@ action `SignInAgain` opens the sign-in.
 | 4 | Pictures |
 | 1 per account | The inbox |
 | 1 | The outbox |
+| 1 | Following asynchronous merges (`stacks.rs`) |
 | 2 | Files of releases and artifacts: one up, one down |
 | 1 | Cleaning up at the start |
 | up to 3 | `gh event listen` for the pull requests on screen |

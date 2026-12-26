@@ -177,6 +177,7 @@ impl ThreadPage {
         let p = cx.palette();
         let content = match row {
             Row::Top => return div().w_full().h(self.room()).into_any_element(),
+            Row::Stack => div().pl(px(GUTTER)).pt(px(24.)).child(self.stack_box(cx)).into_any_element(),
             Row::Head(at) => self.head(at, cx),
             Row::Pinned(entry) => self.pinned_head(entry, cx),
             Row::Block(at, block) => self.block(index, at, block, width, window, cx),
@@ -203,7 +204,8 @@ impl ThreadPage {
             Row::Composer => self.comment_box(cx),
         };
         // The line that ties the timeline together, behind everything.
-        let line = !matches!(row, Row::Composer) && index > 1;
+        let first = if self.rows.get(1) == Some(&Row::Stack) { 2 } else { 1 };
+        let line = !matches!(row, Row::Composer | Row::Stack) && index > first;
         let beside = if has_sidebar(window) { px(SIDEBAR + SIDE_GAP) } else { px(0.) };
         div()
             .id(("row", index))
@@ -376,7 +378,7 @@ impl ThreadPage {
         // Reactions to a review aren't read yet.
         // A closed hidden comment needs the room to say why.
         let hides = post.hidden.is_some() && self.is_closed(post);
-        let react = (!matches!(on, Remark::Review(_)) && !hides).then_some(react);
+        let react = (!matches!(on, Remark::Review(_)) && !hides && !self.is_archived()).then_some(react);
         hstack(0.).flex_none().text_color(color(p.fg_muted)).children(react).child(more).into_any_element()
     }
 
@@ -567,31 +569,34 @@ impl ThreadPage {
         let (left, _) = self.place(at, width);
         let entry = matches!(at, At::Entry(_));
         let mut reactions = vec![];
+        let archived = self.is_archived();
         for (content, emoji, count) in REACTIONS {
             let (n, Some(on)) = (count(&post.reactions), post.on) else { continue };
             if n == 0 {
                 continue;
             }
             let mine = post.mine.contains(&content);
-            reactions.push(
-                hstack(4.)
-                    .id(content)
-                    .role(Role::Button)
+            let pill = hstack(4.)
+                .id(content)
+                .h(px(26.))
+                .px(px(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(color(if mine { p.border_accent_emphasis } else { p.border_default }))
+                .when(mine, |d| d.bg(color(p.bg_accent_muted)).text_color(color(p.fg_accent)))
+                .text_size(px(12.))
+                .tooltip(self.who_reacted(post, content))
+                .child(emoji)
+                .child(n.to_string());
+            reactions.push(if archived {
+                pill
+            } else {
+                pill.role(Role::Button)
                     .aria_label(format!("{content}: {n}{}", if mine { ", including you" } else { "" }))
-                    .h(px(26.))
-                    .px(px(8.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(color(if mine { p.border_accent_emphasis } else { p.border_default }))
-                    .when(mine, |d| d.bg(color(p.bg_accent_muted)).text_color(color(p.fg_accent)))
-                    .text_size(px(12.))
                     .cursor_pointer()
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.react(on, content, cx)))
-                    .tooltip(self.who_reacted(post, content))
-                    .child(emoji)
-                    .child(n.to_string()),
-            );
+            });
         }
         let empty = post.blocks.is_empty() && post.waiting.is_none();
         let none =
@@ -935,6 +940,22 @@ impl ThreadPage {
 
     pub(super) fn thread_foot(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
+        if self.is_archived() {
+            return div()
+                .pl(px(self.thread_left()))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(self.thread_width()))
+                        .h(px(6.))
+                        .border_l_1()
+                        .border_r_1()
+                        .border_b_1()
+                        .border_color(color(p.border_default))
+                        .rounded_b(px(6.)),
+                )
+                .into_any_element();
+        }
         let thread = &self.model.threads[index];
         let root = thread.root;
         let writing = self.writing.as_ref().filter(|w| w.on == Target::Reply(root));

@@ -114,6 +114,53 @@ pub struct PullExtra {
     pub closing_issues_references: Nodes<ClosingIssue>,
     #[serde(deserialize_with = "null_default")]
     pub commits: Nodes<PullCommit>,
+    pub stack: Option<PullStack>,
+}
+
+/// The stack a pull request belongs to, from GraphQL `pullRequest.stack`.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PullStack {
+    #[serde(deserialize_with = "null_default")]
+    pub id: String,
+    #[serde(deserialize_with = "null_default")]
+    pub number: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub size: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub base_ref_name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub entries: Nodes<PullStackEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PullStackEntry {
+    /// 1-based position from the bottom (merged first) upward.
+    #[serde(deserialize_with = "null_default")]
+    pub position: u64,
+    pub pull_request: Option<StackPull>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StackPull {
+    #[serde(deserialize_with = "null_default")]
+    pub number: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub title: String,
+    /// `OPEN`, `CLOSED`, `MERGED`.
+    #[serde(deserialize_with = "null_default")]
+    pub state: String,
+    #[serde(deserialize_with = "null_default")]
+    pub is_draft: bool,
+    /// `MERGEABLE`, `CONFLICTING`, `UNKNOWN`.
+    #[serde(deserialize_with = "null_default")]
+    pub mergeable: String,
+    #[serde(deserialize_with = "null_default")]
+    pub head_ref_name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub base_ref_name: String,
 }
 
 /// A commit of a pull request: what REST's timeline leaves out about it.

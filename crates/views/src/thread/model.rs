@@ -73,6 +73,10 @@ pub struct Model {
     pub threads: Vec<LineThread>,
     pub checks: Vec<Check>,
     pub blockers: super::blockers::Blockers,
+    pub merge_track: Option<sync::stacks::MergeTrack>,
+    /// At most 2 open pull requests whose head branch is this pull request's non-default base branch.
+    pub parent_candidates: Vec<PullRequest>,
+    pub parent_stacks: Option<Vec<github::stacks::RestStack>>,
     pub viewed: HashSet<String>,
     /// Edits that GitHub refused and that have no place of their own in the conversation.
     pub refused: Vec<OutboxEntry>,
@@ -774,7 +778,7 @@ impl Loader<'_> {
                     issue.title = title;
                 }
             }
-            Edit::Merge { .. } => model.merging = true,
+            Edit::Merge { .. } | Edit::MergeAsync { .. } => model.merging = true,
             Edit::Revert { .. } => model.reverting = true,
             Edit::Resolve { thread, resolved } => {
                 for t in model.threads.iter_mut().filter(|t| t.id.as_deref() == Some(&thread)) {
@@ -1181,6 +1185,26 @@ impl Model {
             loader.model.checks = checks(store, account, repo, loader.model.sha());
             loader.model.branches = store.list(account, &editing::branches(repo).key()).ok().flatten();
             loader.model.watched = store.page_as(account, &agents::agent_merge(repo, number).key()).ok().flatten();
+            loader.model.merge_track = sync::stacks::MergeTrack::load(store, account, repo, number);
+            let default_branch =
+                loader.model.templates.as_ref().and_then(|t| t.default_branch_ref.as_ref()).map(|b| b.name.as_str());
+            if let Some(pull) = &loader.model.pull
+                && pull.is_open()
+                && loader.model.extra.pull_request.as_ref().and_then(|e| e.stack.as_ref()).is_none()
+                && let Some(def) = default_branch
+                && !pull.base.name.is_empty()
+                && pull.base.name != def
+            {
+                loader.model.parent_candidates = store
+                    .page_as(account, &sync::stacks::parent_pull(repo, &pull.base.name).key())
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Some(parent) = super::stack::unique_parent_pull(repo, pull, &loader.model.parent_candidates) {
+                    loader.model.parent_stacks =
+                        store.page_as(account, &sync::stacks::stacks_for(repo, parent).key()).ok().flatten();
+                }
+            }
             if let Some(pull) = &loader.model.pull
                 && pull.is_open()
             {

@@ -43,6 +43,7 @@ mod security;
 mod settings;
 mod site;
 mod spaces;
+mod stacks;
 mod star_lists;
 mod starters;
 mod task_issue;
@@ -120,6 +121,8 @@ pub struct DemoState {
     pub(crate) star_lists: Vec<star_lists::DemoStarList>,
     /// Account settings: emails, SSH keys, signing keys, GPG keys.
     pub(crate) account: account::DemoAccount,
+    /// Stacked pull requests and in-progress async merges.
+    pub(crate) stacks: stacks::DemoStacks,
 }
 
 /// REST's and GraphQL's name for each reaction.
@@ -433,6 +436,9 @@ fn handle_request(
         return Some(answer);
     }
     if let Some(answer) = usage::handle(rec.method.as_str(), &segs, query) {
+        return Some(answer);
+    }
+    if let Some(answer) = stacks::handle(&mut st, rec.method.as_str(), &segs, query, &rec.body) {
         return Some(answer);
     }
     match (rec.method.as_str(), segs.as_slice()) {
@@ -1169,6 +1175,7 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                     "files": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": files},
                     "closingIssuesReferences": {"nodes": ex.closing_issues},
                     "commits": {"nodes": commits},
+                    "stack": stacks::graphql_stack(st, repo, num),
                 }
             }
         }
@@ -1660,6 +1667,9 @@ fn list_issues(st: &DemoState, repo: &str, query: &str) -> Value {
 fn list_pulls(st: &DemoState, repo: &str, query: &str) -> Value {
     let params = query_map(query);
     let state_filter = params.get("state").map(String::as_str).unwrap_or("open");
+    let head_filter = params.get("head").map(String::as_str);
+    let base_filter = params.get("base").map(String::as_str);
+    let per_page = params.get("per_page").and_then(|v| v.parse::<usize>().ok());
     let mut items: Vec<Value> = st
         .issues
         .iter()
@@ -1671,10 +1681,25 @@ fn list_pulls(st: &DemoState, repo: &str, query: &str) -> Value {
             if state_filter != "all" && pr["state"].as_str() != Some(state_filter) {
                 return None;
             }
+            if let Some(head) = head_filter {
+                let label = pr["head"]["label"].as_str().unwrap_or_default();
+                let name = pr["head"]["ref"].as_str().unwrap_or_default();
+                if label != head && name != head {
+                    return None;
+                }
+            }
+            if let Some(base) = base_filter
+                && pr["base"]["ref"].as_str() != Some(base)
+            {
+                return None;
+            }
             Some(pr.clone())
         })
         .collect();
     items.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+    if let Some(limit) = per_page {
+        items.truncate(limit);
+    }
     Value::Array(items)
 }
 
@@ -2386,7 +2411,7 @@ mod tests {
 
         let (s3, search) = get_json(&a, &format!("{base}/search/issues?q=is%3Apr+is%3Aopen"), "demo-1");
         assert_eq!(s3, 200);
-        assert_eq!(search["total_count"], 5);
+        assert_eq!(search["total_count"], 9);
 
         let post = a
             .post(format!("{base}/repos/acme/rocket/issues/42/comments"))

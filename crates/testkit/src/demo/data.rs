@@ -144,6 +144,7 @@ pub fn build_state() -> DemoState {
     issues.insert(("acme/website".into(), 9), super::rich::launch_plan(&mona(), &sam()));
     issues.insert(("acme/website".into(), 10), super::rich::landing_site(&mona()));
 
+    super::stacks::seed_pulls(&r_rocket, &mut issues);
     super::walled::add(&mut repos, &mut issues);
 
     let (notifs_1, inbox_items) = notifications_user_1(&repos);
@@ -216,6 +217,7 @@ pub fn build_state() -> DemoState {
         social_accounts: HashMap::new(),
         star_lists: super::star_lists::build(),
         account: super::account::build(),
+        stacks: super::stacks::DemoStacks::build(),
     }
 }
 

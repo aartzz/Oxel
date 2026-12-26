@@ -523,3 +523,151 @@ fn archive_offers_single_stateful_entry_closes_hides_comment_and_respects_triage
         assert!(!ids(page, cx).contains(&"unarchive-pull"));
     });
 }
+
+#[gpui_kit::test]
+fn archived_pull_request_blocks_reactions_and_review_replies(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let github = testing::demo(dir.path(), cx);
+    let window = open(42, Some(Tab::Conversation), "archive-pull", cx);
+    github.clear_requests();
+    window.update(cx, |page, window, cx| {
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        next.extra.pull_request.as_mut().unwrap().is_archived = true;
+        page.model = std::sync::Arc::new(next);
+        assert!(page.is_archived());
+        assert!(!ids(page, cx).contains(&"write-comment"));
+        // Reactions and review thread replies do nothing while archived.
+        page.react(sync::Remark::Description, "+1", cx);
+        page.write(super::Target::Reply(900), "", window, cx);
+        assert!(page.writing.is_none());
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(sent(&github), []);
+}
+
+#[gpui_kit::test]
+fn stack_box_merge_count_draft_below_and_permissions(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let _github = testing::demo(dir.path(), cx);
+    // PR #53 is the top of the 3-PR demo stack (#51 -> #52 -> #53).
+    let window = open(53, Some(Tab::Conversation), "merge", cx);
+    testing::until(cx, "stack loaded on #53", |cx| window.update(cx, |page, _, _| page.stack().is_some()));
+    window.update(cx, |page, _, cx| {
+        assert!(page.rows.contains(&super::Row::Stack));
+        let plan = page.stack_merge_plan().expect("stack merge plan");
+        assert_eq!(plan.open_up_to_here, vec![51, 52, 53]);
+        assert_eq!(plan.below, vec![51, 52]);
+        assert_eq!(plan.blocked_below, None);
+        assert!(ids(page, cx).contains(&"merge"));
+
+        // If #52 below is a draft, the merge button is not offered and #52 is named.
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        let stack = next.extra.pull_request.as_mut().unwrap().stack.as_mut().unwrap();
+        for entry in stack.entries.nodes.iter_mut().flatten() {
+            if let Some(pr) = &mut entry.pull_request
+                && pr.number == 52
+            {
+                pr.is_draft = true;
+            }
+        }
+        page.model = std::sync::Arc::new(next);
+        let plan = page.stack_merge_plan().expect("stack merge plan with draft below");
+        assert!(plan.blocked_below.as_deref().is_some_and(|s| s.contains("#52") && s.contains("draft")));
+        assert!(!ids(page, cx).contains(&"merge"));
+    });
+
+    // PR #54 is unstacked and based on #53's head branch: offers "Stack on #53" only with push rights.
+    let window54 = open(54, Some(Tab::Conversation), "merge", cx);
+    testing::until(cx, "stack_on_target loaded on #54", |cx| {
+        window54.update(cx, |page, _, _| page.stack_on_target() == Some((53, Some(1))))
+    });
+    window54.update(cx, |page, _, cx| {
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        next.extra.viewer_permission = Some("READ".into());
+        if let Some(templates) = &mut next.templates {
+            templates.viewer_permission = Some("READ".into());
+        }
+        page.model = std::sync::Arc::new(next);
+        assert_eq!(page.stack_on_target(), None);
+    });
+}
+
+#[gpui_kit::test]
+fn default_branch_pr_asks_for_neither_parent_nor_candidates(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let github = testing::demo(dir.path(), cx);
+    // PR #42 is based on `main` (the default branch) and is not in a stack.
+    let window = open(42, Some(Tab::Conversation), "merge", cx);
+    testing::until(cx, "templates loaded", |cx| window.update(cx, |page, _, _| page.model.templates.is_some()));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let pull_list_queries: Vec<_> =
+        github.requests().into_iter().filter(|r| r.method == "GET" && r.path == "/repos/acme/rocket/pulls").collect();
+    assert!(pull_list_queries.is_empty(), "default-branch PR should not query pulls list: {pull_list_queries:?}");
+}
+
+#[gpui_kit::test]
+fn closed_stack_and_open_merge_form_blocked_below_and_queue_leave(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let github = testing::demo(dir.path(), cx);
+
+    // Closed stack does not count as the parent's stack on #54.
+    let window54 = open(54, Some(Tab::Conversation), "merge", cx);
+    testing::until(cx, "stack_on_target loaded on #54", |cx| {
+        window54.update(cx, |page, _, _| page.stack_on_target() == Some((53, Some(1))))
+    });
+    window54.update(cx, |page, _, cx| {
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        if let Some(stacks) = &mut next.parent_stacks {
+            for s in stacks.iter_mut() {
+                s.open = false;
+            }
+        }
+        page.model = std::sync::Arc::new(next);
+        assert_eq!(page.stack_on_target(), Some((53, None)));
+    });
+
+    // An open merge form cannot send once a PR below becomes a draft.
+    let window53 = open(53, Some(Tab::Conversation), "merge", cx);
+    testing::until(cx, "stack loaded on #53", |cx| window53.update(cx, |page, _, _| page.stack().is_some()));
+    github.clear_requests();
+    window53.update(cx, |page, window, cx| {
+        page.open_merge_form(false, window, cx);
+        assert!(page.merge_form.is_some());
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        let stack = next.extra.pull_request.as_mut().unwrap().stack.as_mut().unwrap();
+        for entry in stack.entries.nodes.iter_mut().flatten() {
+            if let Some(pr) = &mut entry.pull_request
+                && pr.number == 52
+            {
+                pr.is_draft = true;
+            }
+        }
+        page.model = std::sync::Arc::new(next);
+        page.merge(cx);
+        assert!(page.merge_form.is_some(), "blocked merge form must not submit");
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(sent(&github), []);
+
+    // After enqueued clears the track and the PR leaves the merge queue, the merge button is back.
+    window53.update(cx, |page, _, cx| {
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        next.merge_track = None;
+        next.extra.pull_request.as_mut().unwrap().is_in_merge_queue = false;
+        page.model = std::sync::Arc::new(next);
+        assert!(ids(page, cx).contains(&"merge"));
+    });
+}

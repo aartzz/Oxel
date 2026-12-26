@@ -44,6 +44,7 @@ use crate::{
     repos::{NewFork, NewRepo},
     security::{AlertChange, AlertKind},
     spaces::{self, SpaceChange},
+    stacks::StackChange,
     task_issue,
     tasks::Tick,
     wants,
@@ -225,6 +226,11 @@ pub enum Action {
     Me {
         change: MeChange,
     },
+    /// Something about a pull request stack.
+    Stack {
+        repo: String,
+        change: StackChange,
+    },
 }
 
 /// Which news of a repository reach the user's inbox.
@@ -315,6 +321,20 @@ pub enum Edit {
         title: String,
         message: String,
         sha: String,
+        #[serde(default)]
+        bypass: bool,
+    },
+    /// Asynchronous merge used for stacked pull requests (and as a fallback on uncertain ordinary merges).
+    MergeAsync {
+        method: String,
+        action: String,
+        title: String,
+        message: String,
+        sha: String,
+        #[serde(default)]
+        below: Vec<u64>,
+        #[serde(default)]
+        bypass: bool,
     },
     Resolve {
         thread: String,
@@ -858,7 +878,7 @@ impl Edit {
                 rest(Method::PATCH, &issue, change)
             }
             Self::Title { title } => rest(Method::PATCH, &issue, json!({ "title": title })),
-            Self::Merge { method, title, message, sha } => {
+            Self::Merge { method, title, message, sha, .. } => {
                 let mut merge = json!({ "merge_method": method, "sha": sha });
                 // A rebase has no commit of its own.
                 if method != "rebase" {
@@ -1026,8 +1046,10 @@ impl Edit {
                 json!({ "ref": format!("refs/heads/{name}"), "sha": sha }),
             ),
             Self::Link(change) => change.send(account, store, repo, number, client),
-            // `send_fate`, `send_task` and `Action::send` do these.
-            Self::Fate(_) | Self::Task { .. } | Self::Revert { .. } => Err(ApiError::NotFound),
+            // `send_fate`, `send_task`, `send_merge` and `Action::send` do these.
+            Self::Fate(_) | Self::Task { .. } | Self::Revert { .. } | Self::MergeAsync { .. } => {
+                Err(ApiError::NotFound)
+            }
             Self::Pin { pinned } => {
                 let id = resolve_node_id(account, store, repo, number, client)?;
                 let input = json!({ "issueId": id });
@@ -1071,6 +1093,7 @@ impl Edit {
             Self::State { .. }
             | Self::Title { .. }
             | Self::Merge { .. }
+            | Self::MergeAsync { .. }
             | Self::Draft { .. }
             | Self::Queue { .. }
             | Self::AutoMerge { .. }
@@ -1180,7 +1203,8 @@ impl Action {
             | Self::Agent { .. }
             | Self::Wiki { .. }
             | Self::CreateIssue { .. }
-            | Self::CreatePull { .. } => Ok(()),
+            | Self::CreatePull { .. }
+            | Self::Stack { .. } => Ok(()),
         }
     }
 
@@ -1216,7 +1240,8 @@ impl Action {
             | Self::Release { .. }
             | Self::Label { .. }
             | Self::Milestone { .. }
-            | Self::Me { .. } => Ok(()),
+            | Self::Me { .. }
+            | Self::Stack { .. } => Ok(()),
         }
     }
 
@@ -1286,6 +1311,7 @@ impl Action {
             Self::Label { repo, change } => change.send(repo, client).map(|()| None),
             Self::Milestone { repo, change } => change.send(repo, client),
             Self::Me { change } => change.send(client).map(|()| None),
+            Self::Stack { repo, change } => change.send(repo, client).map(|()| None),
             Self::CreateIssue { repo, title, body, labels, assignees, milestone, kind, .. } => {
                 let mut payload = json!({ "title": title, "body": body });
                 if !labels.is_empty() {
@@ -1376,11 +1402,12 @@ impl Action {
             Self::SyncFork { repo, upstream, branch } => repos::touched_by_sync(repo, upstream, branch),
             Self::Release { repo, change } => change.touches(repo),
             Self::Milestone { repo, change } => change.touches(repo),
+            Self::Stack { repo, change } => change.touches(repo),
             _ => vec![],
         }
     }
 
-    fn touches_in(&self, account: u64, store: &Store) -> Vec<Want> {
+    pub(crate) fn touches_in(&self, account: u64, store: &Store) -> Vec<Want> {
         match self {
             Self::Project { owner, number, change, .. } => change.touches_in(account, store, owner, *number),
             // Which lists the run was in depends on what was looked at. The newest ones are enough.
@@ -1481,6 +1508,9 @@ impl Action {
         if let Self::Me { change } = self {
             return change.repeatable();
         }
+        if let Self::Stack { change, .. } = self {
+            return change.repeatable();
+        }
         !matches!(
             self,
             Self::Edit {
@@ -1496,7 +1526,9 @@ impl Action {
                     | Edit::Task { .. }
                     | Edit::Revert { .. }
                     | Edit::RebaseBranch { .. }
-                    | Edit::Archive { .. },
+                    | Edit::Archive { .. }
+                    | Edit::Merge { .. }
+                    | Edit::MergeAsync { .. },
                 ..
             } | Self::Agent { .. }
                 | Self::CreateIssue { .. }
@@ -1544,6 +1576,9 @@ impl Action {
             return change.fine_if_gone();
         }
         if let Self::Me { change } = self {
+            return change.fine_if_gone();
+        }
+        if let Self::Stack { change, .. } = self {
             return change.fine_if_gone();
         }
         matches!(
@@ -1782,6 +1817,9 @@ impl Inner {
         }
         if let Action::Edit { repo, number, edit: Edit::Task { title } } = &action {
             return self.send_task(&client, entry, &action, ((repo, *number), title));
+        }
+        if matches!(&action, Action::Edit { edit: Edit::Merge { .. } | Edit::MergeAsync { .. }, .. }) {
+            return self.send_merge(&client, entry, &action, UNSURE);
         }
         let wait = |pause| {
             if bulk {

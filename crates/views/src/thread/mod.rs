@@ -25,6 +25,7 @@ mod pending;
 mod projects;
 mod revert;
 pub(crate) mod side;
+mod stack;
 mod suggestions;
 mod tools;
 #[cfg(test)]
@@ -130,6 +131,7 @@ const NEW_SIDE: u64 = 1 << 62;
 enum Row {
     /// Room for the top of the page, which is drawn over the list.
     Top,
+    Stack,
     Head(At),
     Block(At, usize),
     /// Above the timeline: the head of the comment that is pinned to the issue.
@@ -198,6 +200,12 @@ pub struct ThreadPage {
     checked: String,
     /// The base branch whose merge rules were asked for.
     base_rules: String,
+    /// Non-default base branch whose parent pull request was asked for ("Stack on #N").
+    parent_pull_base: String,
+    /// Parent pull request whose stacks were asked for ("Stack on #N").
+    stack_parent_asked: Option<u64>,
+    /// Whether a long stack box (>8 entries) is expanded.
+    stack_expanded: bool,
     /// What the user's own reactions were last asked for: how many there were, and of what.
     reacted: Option<(Vec<(String, Reactions)>, usize)>,
     /// The comments on code and reviews that were last asked about, in case they are hidden.
@@ -347,6 +355,9 @@ impl ThreadPage {
             keys: HashSet::new(),
             checked: String::new(),
             base_rules: String::new(),
+            parent_pull_base: String::new(),
+            stack_parent_asked: None,
+            stack_expanded: false,
             maybe_hidden: vec![],
             folded: HashSet::new(),
             shown: HashSet::new(),
@@ -444,6 +455,7 @@ impl ThreadPage {
             self.want(editing::branches(&repo), 120, cx);
             self.want(wants::review_comments(&repo, number), max_age, cx);
             self.want(wants::pull_extra(&repo, number), max_age, cx);
+            self.keys.insert(sync::stacks::merge_state_key(&repo, number));
             self.want(sync::activity::pull_deployments(&repo, number), max_age, cx);
             self.want(agents::copilot(&repo), 24 * 3600, cx);
             self.ask_watched(max_age, cx);
@@ -570,6 +582,32 @@ impl ThreadPage {
         if self.base_rules != base || (self.model.blockers.wants_signatures && !self.model.blockers.commits_loaded) {
             self.ask_merge_rules(FRESH, cx);
         }
+        if self.subject.is_pull
+            && self.stack().is_none()
+            && let Some(pull) = self.model.pull.clone()
+            && pull.is_open()
+        {
+            let default_branch =
+                self.model.templates.as_ref().and_then(|t| t.default_branch_ref.as_ref()).map(|b| b.name.as_str());
+            let same_repo =
+                pull.head.repo.as_ref().is_some_and(|r| r.full_name.eq_ignore_ascii_case(&self.subject.repo));
+            if same_repo
+                && let Some(def) = default_branch
+                && !pull.base.name.is_empty()
+                && pull.base.name != def
+                && self.parent_pull_base != pull.base.name
+            {
+                let base_name = pull.base.name.clone();
+                self.parent_pull_base = base_name.clone();
+                self.want(sync::stacks::parent_pull(&self.subject.repo, &base_name), 60, cx);
+            }
+            if let Some(parent) = stack::unique_parent_pull(&self.subject.repo, &pull, &self.model.parent_candidates)
+                && self.stack_parent_asked != Some(parent)
+            {
+                self.stack_parent_asked = Some(parent);
+                self.want(sync::stacks::stacks_for(&self.subject.repo, parent), 60, cx);
+            }
+        }
         self.arrange(cx);
     }
 
@@ -596,6 +634,9 @@ impl ThreadPage {
         self.follow_gap();
         let entries = &self.model.entries;
         let mut rows = if entries.is_empty() { vec![] } else { vec![Row::Top] };
+        if !rows.is_empty() && self.subject.is_pull && self.stack().is_some() {
+            rows.push(Row::Stack);
+        }
         let is_commit = |i: usize| matches!(entries.get(i), Some(Entry::Commit { .. })) && !self.is_in_gap(i);
         for (i, entry) in entries.iter().enumerate() {
             if self.is_in_gap(i) {
@@ -678,6 +719,9 @@ impl ThreadPage {
 
     /// Adds the user's reaction, or takes it back.
     fn react(&mut self, on: Remark, content: &'static str, cx: &mut Context<Self>) {
+        if self.is_archived() {
+            return;
+        }
         let Some(post) = self.model.post(on) else { return };
         let (node, remove) = (post.node.clone(), post.mine.contains(&content));
         self.act(Edit::React { on, content: content.into(), node, remove }, cx);
@@ -755,6 +799,9 @@ impl ThreadPage {
     }
 
     fn write(&mut self, on: Target, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_archived() && matches!(on, Target::Reply(_) | Target::Lines(_)) {
+            return;
+        }
         let hint = match on {
             Target::Reply(_) => "Reply",
             Target::Edit(Remark::Review(_)) => "Edit review",

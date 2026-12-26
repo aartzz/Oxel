@@ -66,6 +66,7 @@ pub mod security;
 pub mod site;
 pub mod spaces;
 pub mod ssh_keys;
+pub mod stacks;
 pub mod star_lists;
 pub mod suggest;
 pub mod task_issue;
@@ -235,6 +236,7 @@ struct State {
     /// Invitations that are being answered right now.
     answering: HashSet<(u64, String)>,
     outbox_version: u64,
+    merges_version: u64,
     epochs: u64,
     images: images::Images,
     transfers: transfers::Transfers,
@@ -308,6 +310,7 @@ impl Engine {
             let left_over = engine.inner.store.outbox(None).unwrap_or_default().iter().map(|entry| entry.id).collect();
             engine.spawn(move |inner| inner.send_outbox(left_over));
         }
+        engine.spawn(|inner| inner.follow_merges());
         engine.spawn(move |inner| {
             let _ = inner.store.forget_old_pages(KEEP_PAGES);
             inner.sweep_attachments();
