@@ -263,13 +263,15 @@ mod tests {
     }
 
     /// Files that may open the browser without counting, and why.
-    const MAY: [&str; 5] = [
+    const MAY: [&str; 6] = [
         // Here it is counted.
         "views/src/leave.rs",
         // A link that a person wrote in a comment.
         "views/src/hub.rs",
         // The website that a repository names.
         "views/src/code/about.rs",
+        // The website of a library in Oxel. Nothing on github.com is missing here.
+        "views/src/help.rs",
         // VS Code, which is no website.
         "views/src/codespaces/work.rs",
         // Signing in happens in the browser.
