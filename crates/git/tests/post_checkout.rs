@@ -1,5 +1,6 @@
 //! A `post-checkout` hook that fails, as the one of LFS does without `git-lfs`. Git then ends with an error although
 //! everything is checked out.
+#![cfg(unix)]
 
 use git::{Repo, Verdict, WorktreeFrom};
 use std::fs;

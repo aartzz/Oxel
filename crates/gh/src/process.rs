@@ -79,6 +79,8 @@ impl Output {
 
 pub(crate) struct Running {
     child: Child,
+    #[cfg(windows)]
+    job: crate::job::Job,
     stdout: Receiver<Vec<u8>>,
     stderr: Receiver<Vec<u8>>,
     token: Option<String>,
@@ -116,17 +118,35 @@ pub(crate) fn start(
     // A group of its own, so that what it started ends with it.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    // Nor a console, which would flash by.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(windows)]
+    let job = crate::job::Job::new().map_err(|e| GhError::Failed(format!("it didn't start: {e}")))?;
     let mut child = command.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => GhError::NotThere(program.into()),
         _ => GhError::Failed(format!("it didn't start: {e}")),
     })?;
+    // It may have ended already. Then nothing is left to stop.
+    #[cfg(windows)]
+    let _ = job.take(&child);
     if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), stdin.map(<[u8]>::to_vec)) {
         // On its own thread: gh may print before it has read everything.
         thread::spawn(move || pipe.write_all(&bytes));
     }
     let stdout = child.stdout.take().map_or_else(nothing, pieces);
     let stderr = child.stderr.take().map_or_else(nothing, pieces);
-    Ok(Running { child, stdout, stderr, token: token.map(String::from), said: vec![], over: false })
+    Ok(Running {
+        child,
+        #[cfg(windows)]
+        job,
+        stdout,
+        stderr,
+        token: token.map(String::from),
+        said: vec![],
+        over: false,
+    })
 }
 
 fn nothing() -> Receiver<Vec<u8>> {
@@ -207,6 +227,8 @@ impl Drop for Running {
         unsafe {
             libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL);
         }
+        #[cfg(windows)]
+        self.job.stop();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

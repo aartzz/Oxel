@@ -6,6 +6,8 @@
 
 mod api;
 mod event;
+#[cfg(windows)]
+mod job;
 mod process;
 
 use std::{

@@ -5,7 +5,6 @@ use crate::{
 };
 use std::{
     io::{BufRead, BufReader, Read},
-    os::unix::process::CommandExt,
     process::Stdio,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
@@ -172,11 +171,10 @@ impl Repo {
         ])
         .args(args)
         .env("GIT_FLUSH", "1")
-        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(map_spawn_error)?;
+        let (mut child, group) = crate::process_group::Group::spawn(&mut cmd).map_err(map_spawn_error)?;
         let out = child.stdout.take().unwrap();
         let mut err = child.stderr.take().unwrap();
         let stderr = thread::spawn(move || {
@@ -221,10 +219,7 @@ impl Repo {
             }
         };
         if end != SearchEnd::Complete {
-            // SAFETY: the child leads its own group and hasn't been reaped.
-            unsafe {
-                libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
-            }
+            group.kill();
         }
         drop(rx);
         let status = child.wait()?;

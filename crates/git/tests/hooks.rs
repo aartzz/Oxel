@@ -1,4 +1,5 @@
 //! Commits with hooks: what they print, stopping them, and going without them.
+#![cfg(unix)]
 
 use git::{CommitOptions, Committed, Repo, Stop};
 use std::fs;

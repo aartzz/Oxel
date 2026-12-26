@@ -1,4 +1,5 @@
 //! What helps with a message, and what is checked before a commit. On repositories made for each test.
+#![cfg(unix)]
 
 use git::{Check, CommitOptions, Counts, Finding, Repo, email_counts, with_trailers};
 use std::fs;

@@ -35,8 +35,17 @@ impl Output {
     }
 }
 
+/// A program without a window. Windows would show a console for each, if only for a moment.
+pub(crate) fn quiet(program: impl AsRef<OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
 pub(crate) fn base_command(cwd: &Path, read_only: bool) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = quiet("git");
     cmd.current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").env("LC_ALL", "C");
     crate::signing::never_ask(&mut cmd);
     if read_only {

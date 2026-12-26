@@ -1,4 +1,5 @@
 //! Clones that hold a part, settings of one clone, and what goes to the Trash. On repositories made for each test.
+#![cfg(unix)]
 
 use git::{CloneOptions, HookState, Ignore, IgnoreFor, OnlyHere, PullWay, Repo};
 use std::fs;

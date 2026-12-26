@@ -1,4 +1,5 @@
 //! Adding staged changes to an earlier commit, and finding which one.
+#![cfg(unix)]
 
 use git::{GitError, Operation, Repo};
 use std::fs;

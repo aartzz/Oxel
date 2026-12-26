@@ -9,7 +9,6 @@ use crate::{GitError, Operation, Repo, Result, Stop};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 const STASH: &str = "Before the bisect";
 /// While it exists, git moves it from commit to commit and leaves the files alone.
@@ -383,8 +382,8 @@ impl Repo {
             let (oid, subject) = &now.at;
             output(&format!("▸ {} {subject}\n", &oid[..oid.len().min(7)]));
             // The user's shell, because an app has no `PATH` of a terminal. Its output goes where it is read at once.
-            let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
-            let mut run = Command::new("/bin/sh");
+            let shell = crate::shell::login()?;
+            let mut run = crate::run::quiet(crate::shell::sh()?);
             run.args(["-c", r#"exec "$0" -l -c "$1" 1>&2"#]).arg(shell).arg(command).current_dir(self.path());
             let ended = watch(run, None, None, stop, output)?;
             if stop.is_asked() {

@@ -4,6 +4,7 @@ use crate::run::validate_name;
 use crate::{GitError, Repo, Result};
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -183,6 +184,9 @@ impl Repo {
             let (path, example) = (folder.join(name), folder.join(format!("{name}.sample")));
             let (state, path) = match fs::metadata(&path) {
                 Ok(about) if about.is_file() => {
+                    #[cfg(windows)]
+                    let on = true;
+                    #[cfg(unix)]
                     let on = about.permissions().mode() & 0o111 != 0;
                     (if on { HookState::On } else { HookState::Off }, path)
                 }
@@ -195,6 +199,7 @@ impl Repo {
     }
 
     /// Writes a hook to start from, from git's example if there is one, and returns its path. It stays off.
+    #[cfg(unix)]
     pub fn new_hook(&self, name: &str) -> Result<PathBuf> {
         let hooks = self.own_hooks(name)?;
         let path = hooks.folder.join(name);
@@ -207,6 +212,7 @@ impl Repo {
     }
 
     /// Lets git run a hook. `seen` is what the user was shown: if the file changed since, it stays off.
+    #[cfg(unix)]
     pub fn switch_hook_on(&self, name: &str, seen: &[u8]) -> Result<()> {
         let path = self.own_hook(name)?;
         if fs::read(&path)? != seen {
@@ -218,6 +224,7 @@ impl Repo {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub fn switch_hook_off(&self, name: &str) -> Result<()> {
         let path = self.own_hook(name)?;
         let mode = fs::metadata(&path)?.permissions().mode();
@@ -225,6 +232,7 @@ impl Repo {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn own_hooks(&self, name: &str) -> Result<Hooks> {
         if !HOOKS.contains(&name) {
             return Err(GitError::InvalidInput(format!("git knows no hook {name}")));
@@ -237,6 +245,7 @@ impl Repo {
         Ok(hooks)
     }
 
+    #[cfg(unix)]
     fn own_hook(&self, name: &str) -> Result<PathBuf> {
         let path = self.own_hooks(name)?.folder.join(name);
         let about = fs::symlink_metadata(&path).map_err(|_| GitError::NotFound(format!("hook {name}")))?;
@@ -314,4 +323,24 @@ fn escaped(name: &str) -> String {
     let spaces = out.len() - kept;
     out.truncate(kept);
     out + &"\\ ".repeat(spaces)
+}
+
+// Git for Windows can run a file as soon as it appears under its hook name.
+// Never create a supposedly disabled hook there.
+#[cfg(windows)]
+impl Repo {
+    pub fn new_hook(&self, _: &str) -> Result<PathBuf> {
+        Err(hook_error())
+    }
+    pub fn switch_hook_on(&self, _: &str, _: &[u8]) -> Result<()> {
+        Err(hook_error())
+    }
+    pub fn switch_hook_off(&self, _: &str) -> Result<()> {
+        Err(hook_error())
+    }
+}
+
+#[cfg(windows)]
+fn hook_error() -> GitError {
+    GitError::InvalidInput("Hook editing on Windows requires renaming the hook in Git's hooks directory".into())
 }

@@ -4,6 +4,7 @@ use crate::run::validate_name;
 use crate::{GitError, Operation, Repo, Result};
 use std::ffi::OsString;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -232,7 +233,11 @@ pub fn folder_size(folder: &Path) -> u64 {
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             // Doesn't follow links, so nothing outside counts and nothing goes in circles.
             let Ok(meta) = entry.metadata() else { continue };
-            size += meta.blocks() * 512;
+            #[cfg(unix)]
+            let bytes = meta.blocks() * 512;
+            #[cfg(windows)]
+            let bytes = meta.len();
+            size += bytes;
             if meta.is_dir() {
                 left.push(entry.path());
             }

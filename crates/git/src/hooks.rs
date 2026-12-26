@@ -5,7 +5,6 @@ use crate::{CommitOptions, GitError, Repo, Result};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -239,23 +238,10 @@ pub(crate) fn watch(
         return Ok(None);
     }
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    command.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    // Threads of the app block signals, and git and its hooks would take that over and not hear `SIGTERM`.
-    // SAFETY: both calls are allowed between fork and exec, and only touch a value on the stack.
-    unsafe {
-        command.pre_exec(|| {
-            let mut none = std::mem::zeroed();
-            libc::sigemptyset(&mut none);
-            match libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) {
-                0 => Ok(()),
-                code => Err(std::io::Error::from_raw_os_error(code)),
-            }
-        });
-    }
-    let mut child = command.spawn().map_err(map_spawn_error)?;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut child, group) = crate::process_group::Group::spawn(&mut command).map_err(map_spawn_error)?;
     let started = Instant::now();
     let mut too_long = false;
-    let group = child.id() as libc::pid_t;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     if let Some(mut pipe) = child.stderr.take() {
         std::thread::spawn(move || {
@@ -310,18 +296,18 @@ pub(crate) fn watch(
             status = child.try_wait()?;
             ended_at = status.map(|_| Instant::now());
             if status.is_some() && limit.is_some() {
-                signal(group, libc::SIGKILL);
+                group.kill();
             }
         }
         too_long |= status.is_none() && limit.is_some_and(|limit| started.elapsed() > limit);
         if (stop.is_asked() || too_long) && (status.is_none() || asked_at.is_some()) {
             match asked_at {
                 None => {
-                    signal(group, libc::SIGTERM);
+                    group.stop();
                     asked_at = Some(Instant::now());
                 }
                 Some(at) if at.elapsed() > GRACE && !killed => {
-                    signal(group, libc::SIGKILL);
+                    group.kill();
                     killed = true;
                 }
                 _ => {}
@@ -329,19 +315,13 @@ pub(crate) fn watch(
         }
         let Some(ended) = ended_at else { continue };
         // A hook may outlive git for a moment. What it changes then has to be seen.
-        let alive = asked_at.is_some_and(|at| at.elapsed() < GRACE * 2) && signal(group, 0);
+        let alive = asked_at.is_some_and(|at| at.elapsed() < GRACE * 2) && group.alive();
         if !alive && (!open || ended.elapsed() > LAST_WORDS) {
             break;
         }
     }
     let printed = summary.recv_timeout(LAST_WORDS).unwrap_or_default();
     Ok(status.map(|status| Ended { status, said, printed, too_long }))
-}
-
-/// Whether anything in the group got it. Signal 0 only asks.
-fn signal(group: libc::pid_t, signal: libc::c_int) -> bool {
-    // SAFETY: `killpg` only takes numbers. The group is the one that `watch` started.
-    unsafe { libc::killpg(group, signal) == 0 }
 }
 
 /// Takes the text that is complete, and leaves the start of a character whose rest didn't come yet.

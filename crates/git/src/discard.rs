@@ -3,11 +3,13 @@
 use std::{
     fs,
     io::{self, ErrorKind, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{PermissionsExt, symlink},
-    },
     path::PathBuf,
+};
+
+#[cfg(unix)]
+use std::os::unix::{
+    ffi::OsStrExt,
+    fs::{PermissionsExt, symlink},
 };
 
 use crate::{GitError, Repo, Result, patch::remove_path};
@@ -66,6 +68,18 @@ impl Repo {
         }
         for (i, part) in parts.iter().enumerate() {
             full.push(part);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                // Junctions can redirect a write even when is_symlink() is false.
+                if part.as_os_str().as_encoded_bytes().contains(&b':')
+                    || fs::symlink_metadata(&full)
+                        .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+                {
+                    return Err(GitError::InvalidInput(format!("Cannot safely change {path} on Windows")));
+                }
+            }
             if i + 1 < parts.len() && fs::symlink_metadata(&full).is_ok_and(|m| m.is_symlink()) {
                 return Err(GitError::InvalidInput(format!("{path} is behind a link")));
             }
@@ -82,13 +96,21 @@ impl Repo {
             Err(e) => return Err(e.into()),
         };
         let bytes = if about.is_symlink() {
-            fs::read_link(&full)?.as_os_str().as_bytes().to_vec()
+            #[cfg(windows)]
+            return Err(GitError::InvalidInput(format!("Cannot safely discard a Windows link at {path}")));
+            #[cfg(unix)]
+            {
+                fs::read_link(&full)?.as_os_str().as_bytes().to_vec()
+            }
         } else if about.is_file() {
             fs::read(&full)?
         } else {
             return Err(GitError::InvalidInput(format!("{path} is a folder, and Oxel leaves it alone")));
         };
         let oid = self.git_write_env(["hash-object", "-w", "--no-filters", "--stdin"], &[], Some(&bytes))?;
+        #[cfg(windows)]
+        let mode = u32::from(about.permissions().readonly());
+        #[cfg(unix)]
         let mode = about.permissions().mode() & 0o7777;
         Ok(Some(Kept { oid: oid.stdout_string().trim().into(), mode, link: about.is_symlink() }))
     }
@@ -110,7 +132,14 @@ impl Repo {
         file.write_all(content)?;
         file.set_len(content.len() as u64)?;
         if let Some(mode) = mode {
+            #[cfg(unix)]
             file.set_permissions(fs::Permissions::from_mode(mode))?;
+            #[cfg(windows)]
+            if mode != 0 {
+                let mut permissions = file.metadata()?.permissions();
+                permissions.set_readonly(true);
+                file.set_permissions(permissions)?;
+            }
         }
         Ok(())
     }
@@ -168,6 +197,7 @@ impl Repo {
                         if let Some(folder) = full.parent() {
                             fs::create_dir_all(folder)?;
                         }
+                        #[cfg(unix)]
                         symlink(std::ffi::OsStr::from_bytes(&bytes), &full)?;
                     } else {
                         self.write_file(path, &bytes, Some(kept.mode))?;

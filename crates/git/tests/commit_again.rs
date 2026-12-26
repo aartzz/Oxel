@@ -1,5 +1,6 @@
 //! A commit that fails because git's cleanup had moved HEAD's commit away is tried once more.
 //! Alone in its file: it puts another `git` in front for the whole process.
+#![cfg(unix)]
 
 use git::{CommitOptions, Repo, Stop};
 use std::fs;

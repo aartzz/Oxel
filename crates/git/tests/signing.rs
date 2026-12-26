@@ -1,4 +1,5 @@
 //! Signing with keys made here, in a home of its own. The real `~/.ssh` and settings are never touched.
+#![cfg(unix)]
 
 use git::{CommitOptions, GitError, Repo, SignScope, SignState, SignWith, new_ssh_key, ssh_keys, try_ssh_key};
 use std::fs;

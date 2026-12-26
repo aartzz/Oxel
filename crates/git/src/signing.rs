@@ -5,6 +5,7 @@ use crate::run::{map_spawn_error, run_git};
 use crate::{GitError, Repo, Result};
 use std::collections::HashMap;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -269,9 +270,12 @@ pub fn new_ssh_key(home: &Path, name: &str, comment: &str) -> Result<PublicKey> 
         }
     }
     if !folder.exists() {
+        #[cfg(unix)]
         std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        #[cfg(windows)]
+        std::fs::create_dir(&folder)?;
     }
-    let mut command = Command::new("ssh-keygen");
+    let mut command = crate::run::quiet("ssh-keygen");
     command.args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"]).arg(&path);
     // It would ask before it replaces a file, and gets no answer.
     let out = command.stdin(Stdio::null()).output().map_err(map_spawn_error)?;
@@ -287,7 +291,7 @@ pub fn try_ssh_key(key: &Path) -> Result<()> {
     if read_public(key).is_none() {
         return Err(GitError::InvalidInput(format!("{} isn't a public SSH key", key.display())));
     }
-    let mut command = Command::new("ssh-keygen");
+    let mut command = crate::run::quiet("ssh-keygen");
     command.args(["-Y", "sign", "-n", "git", "-f"]).arg(key);
     never_ask(&mut command);
     command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
@@ -344,7 +348,7 @@ fn public_key(line: &str, path: Option<&Path>) -> Option<PublicKey> {
     if !is_public_line(line) || line.contains(['\n', '\r']) {
         return None;
     }
-    let mut command = Command::new("ssh-keygen");
+    let mut command = crate::run::quiet("ssh-keygen");
     command.args(["-l", "-E", "sha256", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = command.spawn().ok()?;
     child.stdin.take()?.write_all(format!("{line}\n").as_bytes()).ok()?;
@@ -401,7 +405,7 @@ fn ssh_problem(said: &str) -> Option<&'static str> {
     Some(if has("Couldn't load public key") {
         "The SSH key that is set for signing isn't there any more."
     } else if has("UNPROTECTED PRIVATE KEY") {
-        "Other people on this Mac can read the private key, so SSH refuses to use it. Allow only yourself to read it."
+        "Other people on this computer can read the private key, so SSH refuses to use it. Allow only yourself to read it."
     } else if has("incorrect passphrase") {
         "The SSH key has a passphrase, and nothing can ask for it here. Add the key to the agent first, with \
          ssh-add --apple-use-keychain."

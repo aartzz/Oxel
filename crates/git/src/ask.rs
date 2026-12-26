@@ -1,13 +1,16 @@
 //! A commit message from a command that the user set up. Oxel has none of its own.
 
 use crate::{GitError, Repo, Result, Stop, hooks::watch};
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 
 /// Bigger files are only named, as in `check_staged`.
 const READ_UP_TO: &str = "core.bigFileThreshold=10m";
 /// No commit message is longer.
 const MOST: usize = 64 * 1024;
 /// An app that was started from the Dock doesn't know where these programs are.
+#[cfg(not(target_os = "macos"))]
+const MORE_PLACES: &str = "";
+#[cfg(target_os = "macos")]
 const MORE_PLACES: &str = r#"PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"; export PATH"#;
 
 impl Repo {
@@ -33,7 +36,7 @@ impl Repo {
         if diff.is_empty() {
             return Err(GitError::InvalidInput("Nothing is staged, so there is nothing to write about.".into()));
         }
-        let mut shell = Command::new("/bin/sh");
+        let mut shell = crate::run::quiet(crate::shell::sh()?);
         // On a line of its own, so that a comment at the end of the command does no harm.
         shell.arg("-c").arg(format!("{MORE_PLACES}\n{command}\n")).current_dir(self.path());
         let failed = |said: String| GitError::Program { what: "The command for commit messages".into(), said };

@@ -1,4 +1,5 @@
 //! Staging and discarding parts of a file: lines, words and halves of a hunk.
+#![cfg(unix)]
 
 use std::{
     fs,

@@ -1,4 +1,5 @@
 //! Committing only some files: everything else has to stay as it was, whatever happens.
+#![cfg(unix)]
 
 use git::{Check, CommitOptions, Committed, Repo, Stop};
 use std::fs;

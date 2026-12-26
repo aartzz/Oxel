@@ -1,4 +1,5 @@
 //! Rewriting earlier commits: messages, authors, squashing, dropping, splitting, and moving files.
+#![cfg(unix)]
 
 use git::{Change, GitError, Operation, RebaseAction, Repo, Rewriting, valid_date};
 use std::fs;
