@@ -25,6 +25,7 @@ pub const TEMPLATE: &str = "\
 # accent_links = false # true gives links, unread dots, selection and the focus ring the accent too
 # graph = \"github\" # the contribution graph on profiles as \"github\" or \"gitlab\" draws it
 # [tabs]
+# restore = \"all\" # all, pinned or none
 # first = \"inbox\" # the tab that doesn't close: \"inbox\", \"home\", \"pull_requests\", \"issues\", \"profile\" or a repository such as \"rust-lang/rust\"
 # new = \"home\" # what a new tab shows, one of the same
 # [font]
@@ -130,13 +131,14 @@ cfg_enum! {
     Graph { Github, Gitlab }
     Density { Comfortable, Compact }
     GroupBy { Date, Repository, Reason, None }
+    Restore { All, Pinned, None }
     PullMode { Merge, Rebase, Ff }
 }
 cfg_struct! {
     #[derive(Default, Eq)] SavedSearch { query: String, icon: String, color: String, alert: bool }
     #[derive(Default)] Settings { theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
-    #[derive(Eq)] Tabs { first: Start, new: Start }
+    #[derive(Eq)] Tabs { first: Start, new: Start, restore: Restore }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
     #[derive(Eq)] Reviews {
@@ -152,7 +154,7 @@ cfg_struct! {
 }
 defaults!(
     Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into(), accent: "default".into(), accent_links: false, graph: Graph::Github },
-    Tabs => Self { first: Start::Inbox, new: Start::Home },
+    Tabs => Self { restore: Restore::All, first: Start::Inbox, new: Start::Home },
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0 },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
     Reviews => Self { keep_drafts_local: false },
@@ -322,6 +324,7 @@ impl Settings {
                     "accent_links" => c.bool(&mut s.theme.accent_links, "theme.accent_links", v, sp),
                     "graph" => c.en(&mut s.theme.graph, "theme.graph", v, sp, "\"github\" or \"gitlab\"", GRAPHS)),
                 "tabs" => walk!(c, "tabs", item, sp, |c, k, v, sp|
+                    "restore" => c.en(&mut s.tabs.restore,"tabs.restore",v,sp,"all, pinned or none",&[("all",Restore::All),("pinned",Restore::Pinned),("none",Restore::None)]),
                     "first" => c.start(&mut s.tabs.first, "tabs.first", v, sp),
                     "new" => c.start(&mut s.tabs.new, "tabs.new", v, sp)),
                 "font" => walk!(c, "font", item, sp, |c, k, v, sp|

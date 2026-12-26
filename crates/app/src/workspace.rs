@@ -323,7 +323,11 @@ impl Workspace {
             }
         })
         .detach();
-        let saved: Saved = store.setting("tabs").ok().flatten().unwrap_or_default();
+        let saved: Saved = if hub.read(cx).settings.tabs.restore == settings::Restore::All {
+            store.setting("tabs").ok().flatten().unwrap_or_default()
+        } else {
+            Saved::default()
+        };
         let first = first::start(&hub.read(cx).settings.tabs.first, cx);
         let (places, mut active) = first::restored(first.clone(), saved);
         let mut tabs: Vec<_> = places
@@ -1376,7 +1380,13 @@ impl Workspace {
     }
 
     fn save(&self, cx: &App) {
-        let places = self.tabs.iter().skip(1).map(|t| t.place.clone()).collect();
+        // Only the permanent first tab is pinned. It is recreated from tabs.first.
+        let restore = hub(cx).read(cx).settings.tabs.restore;
+        let places = if restore == settings::Restore::All {
+            self.tabs.iter().skip(1).map(|t| t.place.clone()).collect()
+        } else {
+            vec![]
+        };
         let _ = hub(cx).read(cx).store.set_places("tabs", &Saved { places, active: self.active });
     }
 }

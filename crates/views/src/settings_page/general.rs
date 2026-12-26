@@ -5,7 +5,7 @@ use settings::Start;
 use sync::Priority;
 use ui::{ActiveLook, Button, Octicon, color, octicon};
 
-use super::rows::{HasMenus, OpenMenu, group, menu_row, page, set, toggle_row};
+use super::rows::{HasMenus, OpenMenu, group, menu_row, page, row, segmented, set, toggle_row};
 use crate::{
     Route,
     bits::hstack,
@@ -148,7 +148,20 @@ impl Render for General {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = hub(cx).read(cx).settings.clone();
         let tabs = [self.tab_row(Tab::First, &s.tabs.first, cx), self.tab_row(Tab::New, &s.tabs.new, cx)];
-        let groups = [group("Tabs", cx).children(tabs), self.updates(s.updates.check, cx)];
+        use settings::Restore;
+        let restore = row(
+            "Reopen tabs",
+            "Only the first tab is pinned. It always opens at startup.",
+            false,
+            segmented(
+                &["tabs", "restore"],
+                s.tabs.restore,
+                &[("All", "all", Restore::All), ("Pinned", "pinned", Restore::Pinned), ("None", "none", Restore::None)],
+                cx,
+            ),
+            cx,
+        );
+        let groups = [group("Tabs", cx).children(tabs).child(restore), self.updates(s.updates.check, cx)];
         page("general-settings", groups, cx).track_focus(&self.focus)
     }
 }
