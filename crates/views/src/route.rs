@@ -398,6 +398,8 @@ pub enum Route {
         id: String,
     },
     Drafts,
+    /// Changes that GitHub doesn't have yet.
+    Waiting,
     History,
     InboxRules,
     Watching,
@@ -1270,7 +1272,7 @@ impl Route {
             }
             Self::NewGist => format!("{GIST}/"),
             Self::EditGist { owner, id } => format!("{GIST}/{owner}/{id}/edit"),
-            Self::Drafts => at.into(),
+            Self::Drafts | Self::Waiting => at.into(),
             Self::History => at.into(),
             Self::InboxRules | Self::InboxRule { .. } => at.into(),
             Self::Clones | Self::Local { .. } | Self::Publish { .. } => at.into(),
@@ -1956,6 +1958,7 @@ impl Route {
             Self::Spaces | Self::NewSpace | Self::Space { .. } => Octicon::Stack,
             Self::Gists { .. } | Self::Gist { .. } | Self::NewGist | Self::EditGist { .. } => Octicon::CodeSquare,
             Self::Drafts => Octicon::Pencil,
+            Self::Waiting => Octicon::Clock,
             Self::History => Octicon::History,
             Self::InboxRules | Self::InboxRule { .. } => Octicon::Filter,
             Self::Watching => Octicon::Eye,
@@ -2122,6 +2125,7 @@ impl Route {
             Self::NewGist => "New gist".into(),
             Self::EditGist { .. } => "Edit gist".into(),
             Self::Drafts => "Drafts".into(),
+            Self::Waiting => "Waiting to be sent".into(),
             Self::History => "History".into(),
             Self::InboxRules => "Inbox rules".into(),
             Self::Watching => "Watched repositories".into(),

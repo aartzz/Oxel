@@ -620,12 +620,30 @@ impl ThreadPage {
     fn waiting(&self, entry: &OutboxEntry, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         if entry.state != OutboxState::Failed {
+            let held = entry.state == OutboxState::Held;
+            let account = self.subject.account;
             return hstack(6.)
                 .pb(px(12.))
                 .text_size(px(12.))
                 .text_color(color(p.fg_muted))
                 .child(octicon(Octicon::Clock, p.fg_muted).size(px(12.)))
-                .child("Not on GitHub yet")
+                .child(if held { "Written offline. Waits for your OK" } else { "Not on GitHub yet" })
+                .when(held, |d| {
+                    d.child(
+                        div()
+                            .id(("held", entry.id as u64))
+                            .role(Role::Link)
+                            .aria_label("Review and send")
+                            .cursor_pointer()
+                            .text_color(color(p.fg_accent))
+                            .hover(|s| s.underline())
+                            .child("Review and send")
+                            .on_click(move |e, _, cx| {
+                                let background = e.modifiers().secondary(cx);
+                                hub(cx).clone().update(cx, |h, cx| h.open(account, Route::Waiting, background, cx));
+                            }),
+                    )
+                })
                 .into_any_element();
         }
         self.refusal("Not sent", entry, cx).mb(px(16.)).into_any_element()

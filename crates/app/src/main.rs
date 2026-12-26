@@ -107,6 +107,11 @@ fn follow_settings(hub: &Entity<Hub>, cx: &mut App) {
     let key_lines = hub.read(cx).settings_file.key_lines();
     hub.read(cx).engine.set_gh(settings.gh.enabled, &settings.gh.path);
     hub.read(cx).engine.set_live(settings.gh.enabled && settings.gh.events);
+    hub.read(cx).engine.hold_offline(match settings.offline.ask {
+        settings::Hold::Comments => sync::Hold::Words,
+        settings::Hold::Everything => sync::Hold::Everything,
+        settings::Hold::Nothing => sync::Hold::Nothing,
+    });
     let mut problems = unknown_looks(&settings.theme);
     problems.extend(keys::apply(&settings, &key_lines, cx));
     keys::set_menus(cx);

@@ -130,7 +130,7 @@ impl Engine {
             None if cut.contains(&id) => Step::TakenBack,
             None => Step::Sent,
             Some(entry) => match entry.state {
-                OutboxState::Waiting => Step::Waiting,
+                OutboxState::Waiting | OutboxState::Held => Step::Waiting,
                 OutboxState::Sending => Step::Sending,
                 OutboxState::Failed => Step::Refused(entry.error.clone().unwrap_or_default()),
             },

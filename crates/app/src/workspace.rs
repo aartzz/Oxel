@@ -28,8 +28,8 @@ use views::{
     ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage, ProjectSettingsPage, PublishPage, ReleasesPage,
     RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage,
     SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage,
-    TaskPage, TeamPage, ThreadPage, TopicPage, TrendingPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
-    new_gist_with, page_nav,
+    TaskPage, TeamPage, ThreadPage, TopicPage, TrendingPage, UploadPage, WaitingPage, WikiEditPage, WikiHistoryPage,
+    WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -278,6 +278,8 @@ pub struct Workspace {
     focus: FocusHandle,
     measured: bool,
     crash_notice: bool,
+    /// Changes that wait for the user, because they were made offline.
+    held: usize,
 }
 
 pub fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Workspace>)>> {
@@ -367,6 +369,12 @@ impl Workspace {
         })
         .detach();
         cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
+            Change::Outbox(_) => {
+                let held = held(cx);
+                if std::mem::replace(&mut this.held, held) != held {
+                    cx.notify();
+                }
+            }
             Change::Accounts => this.accounts_changed(window, cx),
             Change::Status(_) | Change::Image(_) | Change::Inbox(_) | Change::Transfers => cx.notify(),
             // The numbers next to "Issues" and the like, and the viewer's own status in the header.
@@ -435,6 +443,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             measured: false,
             crash_notice: false,
+            held: held(cx),
         };
         if forced_local.is_none() {
             this.accounts_changed(window, cx);
@@ -942,6 +951,7 @@ impl Workspace {
             }
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
             Route::Drafts => wrap(cx.new(DraftsPage::new), cx),
+            Route::Waiting => wrap(cx.new(WaitingPage::new), cx),
             Route::History => wrap(cx.new(|cx| HistoryPage::new(window, cx)), cx),
             Route::InboxRules => wrap(cx.new(views::RulesPage::new), cx),
             Route::Watching => wrap(cx.new(|cx| views::WatchingPage::new(place.account, window, cx)), cx),
@@ -1493,6 +1503,11 @@ impl Workspace {
     }
 }
 
+fn held(cx: &App) -> usize {
+    let entries = hub(cx).read(cx).store.outbox(None).unwrap_or_default();
+    entries.iter().filter(|entry| entry.state == store::OutboxState::Held).count()
+}
+
 /// Pages that aren't places on github.com. They keep to their own tab.
 fn has_own_tab(route: &Route) -> bool {
     matches!(
@@ -1502,6 +1517,7 @@ fn has_own_tab(route: &Route) -> bool {
             | Route::Clones
             | Route::Local { .. }
             | Route::Drafts
+            | Route::Waiting
             | Route::InboxRules
             | Route::InboxRule { .. }
     )

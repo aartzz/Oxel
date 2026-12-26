@@ -94,6 +94,27 @@ impl General {
         )
     }
 
+    fn offline_row(&self, ask: settings::Hold, cx: &App) -> Div {
+        use settings::Hold;
+        setting_row(
+            &["offline", "ask"],
+            "Ask before sending",
+            "What you do offline and still waits for your OK once GitHub is back.",
+            false,
+            segmented(
+                &["offline", "ask"],
+                ask,
+                &[
+                    ("Comments", "comments", Hold::Comments),
+                    ("Everything", "everything", Hold::Everything),
+                    ("Nothing", "nothing", Hold::Nothing),
+                ],
+                cx,
+            ),
+            cx,
+        )
+    }
+
     fn updates_row(&self, check: bool, cx: &App) -> Div {
         toggle_row(
             "Check for updates",
@@ -111,6 +132,7 @@ impl General {
             "tabs.first" => self.tab_row(Tab::First, &s.tabs.first, cx),
             "tabs.new" => self.tab_row(Tab::New, &s.tabs.new, cx),
             "tabs.restore" => self.restore_row(s.tabs.restore, cx),
+            "offline.ask" => self.offline_row(s.offline.ask, cx),
             "updates.check" => self.updates_row(s.updates.check, cx),
             _ => return None,
         })
@@ -200,7 +222,9 @@ impl Render for General {
                     .on_click(|_, window, cx| super::portable::open_import(window, cx)),
             );
         let file = group("Settings file", cx).child(settings_file(cx)).child(actions);
-        let groups = [group("Tabs", cx).children(tabs).child(restore), self.updates(s.updates.check, cx), file];
+        let offline = group("Offline", cx).child(self.offline_row(s.offline.ask, cx));
+        let groups =
+            [group("Tabs", cx).children(tabs).child(restore), offline, self.updates(s.updates.check, cx), file];
         page("general-settings", groups, cx).track_focus(&self.focus)
     }
 }

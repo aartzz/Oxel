@@ -63,7 +63,7 @@ pub(crate) fn found_at_start(entry: &OutboxEntry) -> Option<&'static str> {
     match entry.state {
         OutboxState::Sending => Some(UNKNOWN),
         OutboxState::Waiting => Some("Oxel ended before this was sent, so nothing happened"),
-        OutboxState::Failed => None,
+        OutboxState::Held | OutboxState::Failed => None,
     }
 }
 

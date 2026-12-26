@@ -98,6 +98,16 @@ pub const CATALOG: &[SettingMeta] = &[
         default_text: "On",
         is_changed: |s| s.updates.check != Settings::default().updates.check,
     },
+    SettingMeta {
+        section: AppSettings::General,
+        heading: "Offline",
+        title: "Ask before sending",
+        help: "What you do offline and still waits for your OK once GitHub is back.",
+        key: &["offline", "ask"],
+        file_key: "offline.ask",
+        default_text: "Comments",
+        is_changed: |s| s.offline.ask != Settings::default().offline.ask,
+    },
     // Appearance
     SettingMeta {
         section: AppSettings::Appearance,

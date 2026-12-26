@@ -71,6 +71,8 @@ pub const TEMPLATE: &str = "\
 # big_files = true
 # line_ends = true
 # todo = false
+# [offline]
+# ask = \"comments\" # what waits for your OK when it was made offline: \"comments\", \"everything\" or \"nothing\"
 # [gh]
 # enabled = true # lets Oxel use GitHub's own gh command for what only that may do
 # events = false # subscribes to events of the pull request on screen through gh
@@ -147,10 +149,12 @@ cfg_enum! {
     PullMode { Merge, Rebase, Ff }
     DiffView { Unified, Split, Width }
     Dates { Relative, Full }
+    // Which changes made offline wait for the user once GitHub is back.
+    Hold { Comments, Nothing, Everything }
 }
 cfg_struct! {
     #[derive(Default, Eq)] SavedSearch { query: String, icon: String, color: String, alert: bool }
-    #[derive(Default)] Settings { merge: Merge, diff: Diff, dates: Dates, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
+    #[derive(Default)] Settings { merge: Merge, diff: Diff, dates: Dates, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, offline: Offline, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
     #[derive(Eq)] Diff { view: DiffView, tab_width: u8, hide_whitespace: bool, context: u8 }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
     #[derive(Eq)] Tabs { first: Start, new: Start, restore: Restore }
@@ -163,6 +167,7 @@ cfg_struct! {
     }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
+    #[derive(Default, Eq)] Offline { ask: Hold }
     #[derive(Eq)] Git { folders: Vec<String>, hidden: Vec<String>, initial_branch: String, editor: String, message_command: String, pull: PullMode, fetch_every: u32, push_after_commit: bool, checks: Checks }
     #[derive(Eq)] Checks { conflict_marks: bool, secrets: bool, secret_files: bool, big_files: bool, line_ends: bool, todo: bool }
     #[derive(Eq)] Gh { enabled: bool, events: bool, path: String }
@@ -330,6 +335,8 @@ impl Settings {
             ("reason", GroupBy::Reason),
             ("none", GroupBy::None),
         ];
+        const HOLDS: &[(&str, Hold)] =
+            &[("comments", Hold::Comments), ("everything", Hold::Everything), ("nothing", Hold::Nothing)];
         const PULLS: &[(&str, PullMode)] =
             &[("merge", PullMode::Merge), ("rebase", PullMode::Rebase), ("ff", PullMode::Ff)];
         const DIFF_VIEWS: &[(&str, DiffView)] =
@@ -393,6 +400,8 @@ impl Settings {
                     "failed_checks" => c.bool(&mut s.alerts.failed_checks, "alerts.failed_checks", v, sp)),
                 "updates" => walk!(c, "updates", item, sp, |c, k, v, sp|
                     "check" => c.bool(&mut s.updates.check, "updates.check", v, sp)),
+                "offline" => walk!(c, "offline", item, sp, |c, k, v, sp|
+                    "ask" => c.en(&mut s.offline.ask, "offline.ask", v, sp, "\"comments\", \"everything\" or \"nothing\"", HOLDS)),
                 "git" => walk!(c, "git", item, sp, |c, k, v, sp|
                     "checks" => walk!(c, "git.checks", v, sp, |c, k, v, sp|
                         "conflict_marks" => c.bool(&mut s.git.checks.conflict_marks, "git.checks.conflict_marks", v, sp),

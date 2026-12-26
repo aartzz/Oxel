@@ -31,6 +31,7 @@ mod insights;
 mod issue_document;
 mod milestones;
 mod rules_page;
+mod waiting;
 mod watching;
 pub use milestones::MilestonesPage;
 mod labels;
@@ -129,6 +130,7 @@ pub use route::{
     SecurityTab, SettingsTab, TeamTab,
 };
 pub use rules_page::{RuleForm, RulesPage};
+pub use waiting::WaitingPage;
 pub use watching::WatchingPage;
 pub use wiki::{WikiEditPage, WikiHistoryPage, WikiPage};
 

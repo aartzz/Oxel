@@ -43,6 +43,7 @@ pub const EXPORTABLE: &[&[&str]] = &[
     &["alerts", "mentions"],
     &["alerts", "failed_checks"],
     &["updates", "check"],
+    &["offline", "ask"],
     &["git", "pull"],
     &["git", "initial_branch"],
     &["git", "fetch_every"],
@@ -319,6 +320,7 @@ fn display_value(norm_path: &[String], s: &Settings) -> String {
         "alerts.mentions" => bool_word(s.alerts.mentions),
         "alerts.failed_checks" => bool_word(s.alerts.failed_checks),
         "updates.check" => bool_word(s.updates.check),
+        "offline.ask" => format!("{:?}", s.offline.ask),
         "git.pull" => format!("{:?}", s.git.pull),
         "git.initial_branch" => {
             if s.git.initial_branch.is_empty() {

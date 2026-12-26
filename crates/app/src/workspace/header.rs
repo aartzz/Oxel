@@ -39,6 +39,16 @@ fn confirm_sign_out(account: u64, login: &str, window: &mut Window, cx: &mut App
     });
 }
 
+/// "14:05" in local time, with the day if it wasn't today.
+fn clock(unix: i64) -> String {
+    let full = ui::time::full_unix(unix);
+    let today = ui::time::full_unix(ui::time::now());
+    match (full.split_once(", "), today.split_once(", ")) {
+        (Some((day, clock)), Some((now, _))) if day == now => clock.into(),
+        _ => full,
+    }
+}
+
 /// An outlined square button, as at the top right of github.com.
 fn square(id: &'static str, icon: Octicon, tip: &'static str, cx: &App) -> Stateful<Div> {
     let p = cx.palette();
@@ -70,7 +80,12 @@ impl Workspace {
             let text = match status.health {
                 Health::Starting | Health::Fine => return None,
                 Health::Offline => {
-                    return Some((Octicon::CloudOffline, p.fg_muted, "Offline. Showing what's saved".into()));
+                    let since = status.offline_since.map(|at| at as i64).unwrap_or_else(ui::time::now);
+                    let text = match ui::time::now() - since {
+                        ..60 => "Offline. Showing what's saved".into(),
+                        _ => format!("Offline since {}", clock(since)),
+                    };
+                    return Some((Octicon::CloudOffline, p.fg_muted, text));
                 }
                 Health::RateLimited { until } => {
                     let minutes = until.saturating_sub(store::now()).div_ceil(60);
@@ -320,6 +335,15 @@ impl Workspace {
                 .child(octicon(icon, tint))
                 .child(text)
         });
+        let held = (self.held > 0).then(|| {
+            let label = if self.held == 1 { "1 to send".into() } else { format!("{} to send", self.held) };
+            Button::new("held")
+                .small()
+                .icon(Octicon::Clock)
+                .label(label)
+                .tooltip("Written offline. Waits for your OK")
+                .on_click(cx.listener(|this, _, window, cx| this.go(Route::Waiting, false, window, cx)))
+        });
         let on_the_way = views::releases::on_the_way(cx);
         let update = hub(cx).read(cx).update().map(|version| {
             Button::new("update").small().icon(Octicon::Download).label(format!("Oxel {version} is out")).on_click(
@@ -385,6 +409,7 @@ impl Workspace {
             .child(self.crumbs(cx))
             .child(div().flex_1())
             .children(trouble)
+            .children(held)
             .children(on_the_way)
             .children(update)
             .child(search)

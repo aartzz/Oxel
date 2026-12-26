@@ -33,6 +33,7 @@ pub mod files;
 pub mod find;
 mod gh;
 pub mod gists;
+pub mod held;
 pub mod hooks;
 mod images;
 mod inbox;
@@ -103,6 +104,7 @@ use store::{Change, Store};
 pub use action::{Action, Created, Edit, LineComment, Remark, Suggestion, Verdict, Watching};
 pub use drawings::{Drawing, Sketch};
 pub use gh::GhInfo;
+pub use held::Hold;
 pub use images::{Picture, draw as draw_svg, image_bytes, image_name, image_size};
 pub use live::LiveGuard;
 pub use pages::{PageState, Priority, Want};
@@ -183,6 +185,8 @@ pub struct Status {
     pub syncing: bool,
     /// When the inbox last matched GitHub, in Unix seconds.
     pub synced_at: Option<u64>,
+    /// Since when GitHub can't be reached, in Unix seconds.
+    pub offline_since: Option<u64>,
 }
 
 /// What a sign-in asks for besides the permissions that every sign-in has.
@@ -240,6 +244,8 @@ struct State {
     /// Invitations that are being answered right now.
     answering: HashSet<(u64, String)>,
     outbox_version: u64,
+    /// Which changes made offline wait for the user.
+    hold: Hold,
     merges_version: u64,
     epochs: u64,
     images: images::Images,
@@ -458,6 +464,8 @@ impl Inner {
         let Some(live) = state.accounts.get_mut(&account) else { return };
         let old = live.status.clone();
         edit(&mut live.status);
+        live.status.offline_since =
+            (live.status.health == Health::Offline).then(|| old.offline_since.unwrap_or_else(store::now));
         let changed = old != live.status;
         drop(state);
         if changed {

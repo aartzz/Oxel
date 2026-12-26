@@ -8,6 +8,8 @@ use crate::{Change, Result, Store, now};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxState {
     Waiting,
+    /// Written offline. It goes out when the user says so.
+    Held,
     /// On its way. Still here after a restart means nobody knows if it arrived.
     Sending,
     /// GitHub refused it. It stays here, with its text, until the user decides.
@@ -40,6 +42,7 @@ impl Store {
                 state: match r.get_ref(3)?.as_str()? {
                     "failed" => OutboxState::Failed,
                     "sending" => OutboxState::Sending,
+                    "held" => OutboxState::Held,
                     _ => OutboxState::Waiting,
                 },
                 error: r.get(4)?,
@@ -50,10 +53,19 @@ impl Store {
     }
 
     pub fn queue(&self, account: u64, action: &str) -> Result<i64> {
+        self.queue_as(account, action, "waiting")
+    }
+
+    /// Queues something that waits for the user.
+    pub fn queue_held(&self, account: u64, action: &str) -> Result<i64> {
+        self.queue_as(account, action, "held")
+    }
+
+    fn queue_as(&self, account: u64, action: &str, state: &str) -> Result<i64> {
         let id = {
             let conn = self.writer();
-            conn.prepare_cached("INSERT INTO outbox (account, action, created_at) VALUES (?1, ?2, ?3)")?
-                .execute(params![account as i64, action, now() as i64])?;
+            conn.prepare_cached("INSERT INTO outbox (account, action, created_at, state) VALUES (?1, ?2, ?3, ?4)")?
+                .execute(params![account as i64, action, now() as i64, state])?;
             conn.last_insert_rowid()
         };
         self.announce(Change::Outbox(account));
@@ -119,6 +131,14 @@ impl Store {
         Ok(claimed > 0)
     }
 
+    /// The user lets a held entry go. Not if it says something else by now.
+    pub fn release(&self, entry: &OutboxEntry) -> Result<()> {
+        let sql = "UPDATE outbox SET state = 'waiting' WHERE id = ?1 AND action = ?2 AND state = 'held'";
+        self.writer().prepare_cached(sql)?.execute(params![entry.id, entry.action])?;
+        self.announce(Change::Outbox(entry.account));
+        Ok(())
+    }
+
     pub fn fail(&self, account: u64, id: i64, error: &str) -> Result<()> {
         self.edit_outbox(account, "UPDATE outbox SET state = 'failed', error = ?2 WHERE id = ?1", id, Some(error))
     }
@@ -126,6 +146,7 @@ impl Store {
     pub fn set_outbox_state(&self, account: u64, id: i64, state: OutboxState) -> Result<()> {
         let sql = match state {
             OutboxState::Waiting => "UPDATE outbox SET state = 'waiting', error = ?2 WHERE id = ?1",
+            OutboxState::Held => "UPDATE outbox SET state = 'held', error = ?2 WHERE id = ?1",
             OutboxState::Sending => "UPDATE outbox SET state = 'sending', error = ?2 WHERE id = ?1",
             OutboxState::Failed => "UPDATE outbox SET state = 'failed', error = ?2 WHERE id = ?1",
         };

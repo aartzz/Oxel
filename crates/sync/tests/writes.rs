@@ -505,3 +505,55 @@ fn read_only_mode_sends_none_of_these_edits() {
     assert!(!writes, "read-only mode sent a write request: {:?}", world.github.requests());
     drop(engine);
 }
+
+#[test]
+fn a_comment_written_offline_waits_for_the_user_and_can_change_first() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    vault.save(1, &tokens("held-token")).unwrap();
+    let store = Arc::new(Store::open(&dir.path().join("oxel.db")).unwrap());
+    store.save_account(&User { id: 1, login: "ana".into(), ..Default::default() }).unwrap();
+    let mut config = Config::new(dir.path().into());
+    config.web = format!("http://127.0.0.1:{port}");
+    config.api = format!("http://127.0.0.1:{port}");
+    config.poll_every = Duration::from_millis(100);
+    config.pause = Duration::from_millis(5);
+    let engine = Arc::new(Engine::start(store.clone(), vault, config));
+    engine.hold_offline(sync::Hold::Words);
+
+    let comment = |body: &str| Action::edit("o/r", 7, Edit::Comment { body: body.into() });
+    // The first one finds out that there is no connection.
+    engine.act(1, comment("first")).unwrap();
+    until("offline", || engine.status(1).health == Health::Offline && engine.status(1).offline_since.is_some());
+    until("the first waits", || store.outbox(None).unwrap()[0].state == OutboxState::Held);
+    engine.act(1, comment("second")).unwrap();
+    engine.act(1, comment("third")).unwrap();
+    engine.act(1, Action::edit("o/r", 7, Edit::Title { title: "Better".into() })).unwrap();
+    let all = store.outbox(None).unwrap();
+    assert_eq!(all.iter().filter(|e| e.state == OutboxState::Held).count(), 3);
+
+    let github = FakeGitHub::start_on(port);
+    github.add_user_with_token(1, "ana", "held-token");
+    github.set("/notifications", json!([]));
+    github.on_write("POST", "/repos/o/r/issues/7/comments", 201, json!({ "id": 1 }));
+    github.on_write("PATCH", "/repos/o/r/issues/7", 200, json!({ "title": "Better" }));
+    until("the title goes out by itself", || store.outbox(None).unwrap().len() == 3);
+    until("back online", || engine.status(1).health == Health::Fine && engine.status(1).offline_since.is_none());
+    let posts = || {
+        let all = github.requests();
+        all.into_iter()
+            .filter(|r| r.method == "POST" && r.path.ends_with("/comments"))
+            .map(|r| r.body)
+            .collect::<Vec<_>>()
+    };
+    assert!(posts().is_empty(), "nothing goes out unasked");
+
+    assert!(engine.rewrite(&all[0], "first, but better").unwrap());
+    assert!(!engine.rewrite(&all[0], "too late").unwrap(), "it says something else by now");
+    assert!(engine.withdraw(&all[1]).unwrap());
+    engine.release(&store.outbox(None).unwrap()[0]).unwrap();
+    until("one is left", || store.outbox(None).unwrap().len() == 1);
+    assert_eq!(posts(), [r#"{"body":"first, but better"}"#]);
+    assert_eq!(store.outbox(None).unwrap()[0].id, all[2].id);
+}

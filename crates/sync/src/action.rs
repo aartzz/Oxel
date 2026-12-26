@@ -1232,7 +1232,7 @@ impl Action {
         }
     }
 
-    fn undo(&self, account: u64, store: &Store) -> store::Result<()> {
+    pub(crate) fn undo(&self, account: u64, store: &Store) -> store::Result<()> {
         match self {
             Self::MarkRead { thread } => store.set_unread(account, thread, true),
             Self::MarkAllRead { threads, .. } => store.set_all_unread(account, threads),
@@ -1721,7 +1721,11 @@ impl Inner {
                     }
                 }
             }
-            self.store.queue(account, &serde_json::to_string(&to_queue)?)?
+            let text = serde_json::to_string(&to_queue)?;
+            match self.holds(account, &to_queue) {
+                true => self.store.queue_held(account, &text)?,
+                false => self.store.queue(account, &text)?,
+            }
         };
         self.outbox_changed();
         Ok(id as u64)
@@ -1930,6 +1934,10 @@ impl Inner {
                     }
                     let _ = self.store.fail(account, id, UNSURE);
                     self.config.pause
+                }
+                e if !bulk && self.holds_after(&action, &e) => {
+                    let _ = self.store.set_outbox_state(account, id, OutboxState::Held);
+                    Duration::ZERO
                 }
                 e if e.is_temporary() => wait(Duration::from_secs(10).min(self.config.poll_every)),
                 e => {

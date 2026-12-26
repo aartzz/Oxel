@@ -87,6 +87,7 @@ impl Render for SideMenu {
             (Octicon::Codespaces, "Codespaces", Route::Codespaces),
             (Octicon::CodeSquare, "Gists", Route::Gists { login: String::new(), tab: GistTab::All }),
             (Octicon::Pencil, "Drafts", Route::Drafts),
+            (Octicon::Clock, "Waiting to be sent", Route::Waiting),
             (Octicon::History, "History", Route::History),
             (Octicon::Shield, "Security alerts", Route::MyAlerts),
             (Octicon::Megaphone, "Advisory database", Route::Advisories { query: String::new() }),

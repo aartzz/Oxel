@@ -93,6 +93,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `InboxRule` | `RuleForm` | `rules_page/form.rs` |
 | `Watching` | `WatchingPage` | `watching.rs`, what it sends in `watching/change.rs` |
 | `Drafts` | `DraftsPage` | `drafts_page.rs` |
+| `Waiting` | `WaitingPage` | `waiting.rs`: every change in the outbox, to edit, take back or send. `sync/src/held.rs` decides what waits for the user (`offline.ask`) |
 | `History` | `HistoryPage` | `history.rs` |
 | `Pulls`, `Issues` | `RepoList` if the search names one repository | `repo_list/mod.rs` |
 | | `SearchView` otherwise | `search.rs` |
@@ -333,7 +334,7 @@ The rest are models, one file per area. `run_graph.rs`, `workflow_check.rs` and 
 
 ### `store`
 
-`lib.rs` has `Store`, accounts, saved pages and settings. `inbox.rs` has threads and items, `outbox.rs` the waiting changes, `schema.rs` the tables. `words.rs` indexes cached pages and searches one account with `repo:`, `author:` and `is:` filters. Migration 4 indexes existing answers on first open. The index holds private text in the same SQLite file as the pages and relies on FileVault for disk encryption.
+`lib.rs` has `Store`, accounts, saved pages and settings. `inbox.rs` has threads and items, `outbox.rs` the waiting changes (`held` ones wait for the user), `schema.rs` the tables. `words.rs` indexes cached pages and searches one account with `repo:`, `author:` and `is:` filters. Migration 4 indexes existing answers on first open. The index holds private text in the same SQLite file as the pages and relies on FileVault for disk encryption.
 
 ### `git`
 
