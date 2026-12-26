@@ -398,12 +398,13 @@ fn lost_cached_graph(old: &serde_json::Value, new: &serde_json::Value) -> bool {
             }
         }
     }
-    lost_rows(&[old], &[new])
+    lost_rows(&[old], &[new], false)
 }
 
 /// True when a list that had its rows, at any depth, is there without them now. It would look as if there were none.
 /// `old` and `new` are everything at one place of the answers. The rows of a list count as one place, since they move.
-fn lost_rows(old: &[&serde_json::Value], new: &[&serde_json::Value]) -> bool {
+/// `in_row` is true for everything below a list.
+fn lost_rows(old: &[&serde_json::Value], new: &[&serde_json::Value], in_row: bool) -> bool {
     fn below<'a>(all: &[&'a serde_json::Value], key: &str) -> Vec<&'a serde_json::Value> {
         let found = all.iter().filter_map(|value| value.get(key));
         found.flat_map(|value| value.as_array().map_or_else(|| vec![value], |rows| rows.iter().collect())).collect()
@@ -415,15 +416,17 @@ fn lost_rows(old: &[&serde_json::Value], new: &[&serde_json::Value]) -> bool {
     let keys: std::collections::BTreeSet<&String> =
         old.iter().filter_map(|value| value.as_object()).flat_map(|map| map.keys()).collect();
     keys.into_iter().any(|key| {
-        // The whole list can only be missed where there is one thing that it belongs to. A row may never have had it.
-        if let ([old], [new]) = (old, new)
+        // A whole list can't be missed in a row, which may be of another kind than the one before.
+        if !in_row
+            && let ([old], [new]) = (old, new)
             && new.is_object()
             && new.get(key).is_none_or(serde_json::Value::is_null)
             && old[key.as_str()]["nodes"].as_array().is_some_and(|rows| !rows.is_empty())
         {
             return true;
         }
-        lost_rows(&below(old, key), &below(new, key))
+        let list = old.iter().any(|value| value.get(key).is_some_and(serde_json::Value::is_array));
+        lost_rows(&below(old, key), &below(new, key), in_row || list)
     })
 }
 
@@ -491,6 +494,9 @@ mod tests {
             // A whole list doesn't vanish from its page. A row may be of another kind, without one.
             assert_eq!(lost_cached_graph(&old, &at(Value::Null)), i < 2, "{i}");
         }
+        // The only card was an issue with labels, and is a draft now.
+        let card = |card: Value| project(json!({ "nodes": [{ "content": card }] }));
+        assert!(!lost_cached_graph(&card(json!({ "labels": { "nodes": [1] } })), &card(json!({ "title": "Draft" }))));
         // The last row may go, and the last of its replies too.
         let none = json!({ "repository": { "discussion": { "comments": { "nodes": [] } } } });
         assert!(!lost_cached_graph(&talk(json!({ "nodes": [1] })), &none));

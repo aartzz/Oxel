@@ -76,8 +76,10 @@ fn a_report_has_nothing_private() {
     assert_eq!(reports.len(), 10);
     assert!(reports.iter().all(|report| report.text != "old") && folder.join("notes.md").exists());
 
-    // Oxel went on after all of them and ends in the usual way. Only one of an earlier run stays.
+    // Oxel went on after all of them and ends in the usual way. Those of earlier runs stay.
     fs::write(folder.join("0000000000002-1-0.txt"), "earlier").unwrap();
+    let same_number = format!("0000000000003-{}-0.txt", std::process::id());
+    fs::write(folder.join(same_number), "earlier too").unwrap();
     crash::ended();
-    assert_eq!(crash::reports(&folder).into_iter().map(|r| r.text).collect::<Vec<_>>(), ["earlier"]);
+    assert_eq!(crash::reports(&folder).into_iter().map(|r| r.text).collect::<Vec<_>>(), ["earlier too", "earlier"]);
 }

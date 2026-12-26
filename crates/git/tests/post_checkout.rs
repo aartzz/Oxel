@@ -160,3 +160,15 @@ fn a_refused_switch_to_the_branch_that_is_there_is_an_error() {
     fs::write(work.join(".git/index.lock"), "").unwrap();
     assert!(repo.switch_to_remote("origin", "main").is_err());
 }
+
+#[test]
+fn the_first_branch_of_a_new_clone_comes_from_a_remote() {
+    let (dir, work, _) = world();
+    let new = dir.path().canonicalize().unwrap().join("new");
+    git(dir.path(), &["init", "-qb", "main", new.to_str().unwrap()]);
+    git(&new, &["remote", "add", "origin", work.to_str().unwrap()]);
+    git(&new, &["fetch", "-q", "origin"]);
+    fs::copy(work.join(".git/hooks/post-checkout"), new.join(".git/hooks/post-checkout")).unwrap();
+    Repo::open(&new).unwrap().switch_to_remote("origin", "main").unwrap();
+    assert_eq!(git(&new, &["rev-parse", "HEAD"]), git(&work, &["rev-parse", "main"]));
+}

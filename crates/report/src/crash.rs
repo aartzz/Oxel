@@ -24,6 +24,8 @@ struct About {
     folder: PathBuf,
     /// The first lines, made at the start, so that a crash has less to do.
     head: String,
+    /// Milliseconds since 1970.
+    since: u128,
 }
 
 static ABOUT: OnceLock<About> = OnceLock::new();
@@ -45,7 +47,7 @@ pub struct Report {
 /// From now on, a panic leaves a report in `folder`. Works once for each process.
 pub fn install(folder: &Path, version: &str, commit: &str) {
     let head = format!("Oxel {version} ({commit})\n{}\n", crate::system());
-    if ABOUT.set(About { folder: folder.to_owned(), head }).is_err() {
+    if ABOUT.set(About { folder: folder.to_owned(), head, since: now() }).is_err() {
         return;
     }
     let before = panic::take_hook();
@@ -80,9 +82,15 @@ pub fn on_page(kind: &str) {
 /// Oxel ends in the usual way. A panic before that took only a part of it down, so nothing closed unexpectedly.
 pub fn ended() {
     let Some(about) = ABOUT.get() else { return };
-    let mine = format!("-{}-", std::process::id());
+    let me = std::process::id().to_string();
+    // An earlier Oxel may have had the same number.
+    let mine = |name: &str| {
+        let mut parts = name.split('-');
+        let time = parts.next().and_then(|time| time.parse::<u128>().ok());
+        time.is_some_and(|time| time >= about.since) && parts.next() == Some(&me)
+    };
     for path in files(&about.folder) {
-        if path.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.contains(&mine)) {
+        if path.file_name().and_then(|n| n.to_str()).is_some_and(mine) {
             let _ = fs::remove_file(path);
         }
     }
@@ -118,7 +126,7 @@ fn write(info: &PanicHookInfo) {
     if CAUGHT.try_with(Cell::get).unwrap_or(false) || message.starts_with("panic in a ") {
         return;
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let now = now();
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let place = info
         .location()
@@ -190,11 +198,16 @@ fn functions(trace: &str) -> String {
     for line in trace.lines() {
         let line = line.trim();
         if let Some(at) = line.strip_prefix("at ") {
-            // `file:line:column`, where the file may begin with `C:`.
-            let mut parts = at.rsplitn(3, ':');
-            let (_, row, file) = (parts.next(), parts.next(), parts.next());
+            // `file:line:column` or `file:line`, where the file may begin with `C:`.
+            let split = |text: &'_ str| -> Option<(String, u32)> {
+                let (rest, number) = text.rsplit_once(':')?;
+                Some((rest.to_owned(), number.parse().ok()?))
+            };
+            let last = split(at);
+            let found = last.as_ref().and_then(|(rest, _)| split(rest)).or(last);
             if shown
-                && let (Some(row), Some(file)) = (row.and_then(|row| row.parse::<u32>().ok()), file.and_then(own_file))
+                && let Some((file, row)) = found
+                && let Some(file) = own_file(&file)
             {
                 out.push_str(&format!("    {file}:{row}\n"));
             }
@@ -226,6 +239,10 @@ fn own_file(path: &str) -> Option<String> {
     let plain = inside.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_/.".contains(c));
     let code = inside.contains("/src/") || inside.contains("/tests/");
     (own && plain && code && inside.ends_with(".rs") && inside.len() < 120).then(|| format!("crates/{inside}"))
+}
+
+fn now() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
 /// Seconds since 1970 as "2026-12-26 04:30:50".
@@ -268,7 +285,7 @@ mod tests {
     fn a_backtrace_keeps_names_and_own_places() {
         let trace = "   0: report::crash::write\n             at /Users/mona/Oxel/crates/report/src/crash.rs:1:2\n   \
                      1: <views::thread::Thread as gpui::Render>::render::{{closure}}\n             at \
-                     /Users/mona/Oxel/crates/views/src/thread/mod.rs:12:5\n   2: core::ops::call\n             at \
+                     /Users/mona/Oxel/crates/views/src/thread/mod.rs:12\n   2: core::ops::call\n             at \
                      /Users/mona/.rustup/core/src/ops.rs:3:4\n   3: /Users/mona/lib.dylib\n";
         assert_eq!(
             functions(trace),

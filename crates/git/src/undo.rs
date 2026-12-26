@@ -377,10 +377,8 @@ impl Repo {
     /// has the staged files.
     pub(crate) fn take_snapshot(&self, reason: &str) -> Result<String> {
         let id = format!("{}-{}", now_millis(), SNAP_COUNTER.fetch_add(1, Ordering::Relaxed));
+        let staged = self.staged_tree()?;
         self.with_own_index(true, |env| {
-            let write_tree = || -> Result<String> {
-                Ok(self.git_write_env(["write-tree"], env, None)?.stdout_string().trim().to_owned())
-            };
             let commit = |tree: &str, parents: &[&str], msg: &str| -> Result<String> {
                 let mut args =
                     vec!["-c", "user.name=Oxel Snapshot", "-c", "user.email=snapshot@oxel.local", "commit-tree", tree];
@@ -388,15 +386,8 @@ impl Repo {
                 args.extend(["-m", msg]);
                 Ok(self.git_write(args)?.stdout_string().trim().to_owned())
             };
-            // Git writes no tree with conflicts. A file with one has no staged version, so what is on disk counts.
-            let conflicts = self.unmerged()?;
-            if !conflicts.is_empty() {
-                let add = ["--literal-pathspecs", "add", "-u", "--pathspec-from-file=-", "--pathspec-file-nul"];
-                self.git_write_env(add, env, Some(conflicts.join("\0").as_bytes()))?;
-            }
-            let staged = write_tree()?;
             self.git_write_env(["add", "-A"], env, None)?;
-            let tree = write_tree()?;
+            let tree = self.git_write_env(["write-tree"], env, None)?.stdout_string().trim().to_owned();
 
             let head = self.head().ok().and_then(|h| h.oid);
             let mut parents: Vec<&str> = head.as_deref().into_iter().collect();
@@ -414,6 +405,18 @@ impl Repo {
         })?;
         self.prune_snapshots();
         Ok(id)
+    }
+
+    /// What is staged. Files with a conflict are left out: they have no staged version, and git writes no tree with them.
+    fn staged_tree(&self) -> Result<String> {
+        let conflicts = self.unmerged()?;
+        self.with_own_index(true, |env| {
+            if !conflicts.is_empty() {
+                let files = conflicts.join("\0") + "\0";
+                self.git_write_env(["update-index", "--force-remove", "-z", "--stdin"], env, Some(files.as_bytes()))?;
+            }
+            Ok(self.git_write_env(["write-tree"], env, None)?.stdout_string().trim().to_owned())
+        })
     }
 
     /// The files with conflicts.
