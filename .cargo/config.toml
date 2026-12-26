@@ -1,0 +1,9 @@
+# Git tidies up in the background after a commit, as soon as about 100 loose objects are there. In a test's repository
+# that can run beside the test's next command and make it fail ("could not parse HEAD"). This reaches every program
+# that cargo starts, and the git that it starts. A built app isn't affected.
+[env]
+GIT_CONFIG_COUNT = "2"
+GIT_CONFIG_KEY_0 = "gc.auto"
+GIT_CONFIG_VALUE_0 = "0"
+GIT_CONFIG_KEY_1 = "maintenance.auto"
+GIT_CONFIG_VALUE_1 = "false"
