@@ -264,6 +264,29 @@ impl LocalPage {
         });
     }
 
+    fn confirm_restore_staged(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            let id = id.clone();
+            dialog
+                .title("Stage what was staged then?")
+                .description(
+                    "Some files were staged and then changed again. Their staged versions are staged again. The files \
+                     on disk stay as they are, and what is staged now is kept as another snapshot.",
+                )
+                .show_cancel(true)
+                .ok_text("Stage")
+                .on_ok(move |_, _, cx| {
+                    let id = id.clone();
+                    let _ = view.update(cx, |this, cx| {
+                        this.run_mutation(BusyOp::Stash, false, move |repo| repo.restore_staged(&id), cx);
+                    });
+                    true
+                })
+        });
+    }
+
     fn load_stash_diff(&mut self, oid: String, snapshot: bool, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else { return };
         self.refs.selected_snapshot = snapshot;
@@ -274,7 +297,7 @@ impl LocalPage {
 
         let work = cx.background_spawn(async move {
             if snapshot {
-                return Ok(to_pull_files(repo.diff_commit(&oid)?));
+                return Ok(to_pull_files(repo.diff_snapshot(&oid)?));
             }
             Ok::<_, git::GitError>(split_patch_to_pull_files(&repo.stash_diff(&oid)?))
         });
@@ -661,7 +684,7 @@ impl LocalPage {
         }
         for (i, s) in self.snapshots.iter().enumerate() {
             let active = self.refs.selected_snapshot && self.refs.selected_stash.as_ref() == Some(&s.oid);
-            let (show, id) = (s.oid.clone(), s.id.clone());
+            let (show, id, staged_id) = (s.oid.clone(), s.id.clone(), s.id.clone());
             let what = s.message.strip_prefix("oxel snapshot: ").unwrap_or(&s.message);
             let mut chars = what.chars();
             let what: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
@@ -681,6 +704,15 @@ impl LocalPage {
                     .on_click(cx.listener(move |this, _, _, cx| this.load_stash_diff(show.clone(), true, cx)))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(what))
                     .child(div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(ago_unix(s.time)))
+                    .when(s.staged, |row| {
+                        row.child(
+                            Button::new(("snapshot-staged", i)).xsmall().label("Staged…").disabled(busy).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.confirm_restore_staged(staged_id.clone(), window, cx)
+                                }),
+                            ),
+                        )
+                    })
                     .child(Button::new(("snapshot-restore", i)).xsmall().label("Restore…").disabled(busy).on_click(
                         cx.listener(move |this, _, window, cx| this.confirm_restore(id.clone(), window, cx)),
                     )),

@@ -331,3 +331,68 @@ fn skipping_keeps_a_snapshot_of_what_was_resolved() {
     let kept = &repo.snapshots().expect("known")[0].oid;
     assert_eq!(git(dir, &["show", &format!("{kept}:a")]), "half resolved");
 }
+
+/// `b` is staged and then changed again, while a rebase stops at a conflict in `a`.
+fn staged_and_changed_again() -> (TempDir, Repo) {
+    let (folder, repo) = apart();
+    let dir = repo.path();
+    write(dir, "b", "first\n");
+    git(dir, &["add", "b"]);
+    commit(dir, "With b");
+    let out = Command::new("git").current_dir(dir).args(["rebase", "other"]).output().expect("git runs");
+    assert!(!out.status.success());
+    write(dir, "b", "staged\n");
+    git(dir, &["add", "b"]);
+    write(dir, "b", "on disk\n");
+    write(dir, "a", "half resolved\n");
+    (folder, repo)
+}
+
+#[test]
+fn giving_up_keeps_what_was_staged_and_changed_again() {
+    for skip in [false, true] {
+        let (_folder, repo) = staged_and_changed_again();
+        let dir = repo.path();
+        let done = if skip { repo.skip_operation() } else { repo.abort_operation() };
+        done.expect("given up");
+        let kept = repo.snapshots().expect("known").remove(0);
+        assert!(kept.staged);
+        let show = |what: &str| git(dir, &["show", what]);
+        assert_eq!(show(&format!("{}:b", kept.oid)), "on disk");
+        assert_eq!(show(&format!("{}:a", kept.oid)), "half resolved");
+        // The page still shows what is on disk against the commit.
+        let mut shown: Vec<String> =
+            repo.diff_snapshot(&kept.oid).expect("a diff").into_iter().map(|(file, _)| file.path).collect();
+        shown.sort();
+        assert_eq!(shown, ["a", "b"]);
+
+        repo.restore_snapshot(&kept.id).expect("restored");
+        assert_eq!(fs::read_to_string(dir.join("b")).expect("there"), "on disk\n");
+        assert_eq!(git(dir, &["diff", "--cached", "--name-only"]), "");
+        repo.restore_staged(&kept.id).expect("staged");
+        assert_eq!(git(dir, &["diff", "--cached", "--name-only"]), "b");
+        assert_eq!(show(":b"), "staged");
+        assert_eq!(fs::read_to_string(dir.join("b")).expect("there"), "on disk\n");
+        // What was staged before that is in a snapshot too.
+        write(dir, "b", "third\n");
+        git(dir, &["add", "b"]);
+        write(dir, "b", "fourth\n");
+        repo.restore_staged(&kept.id).expect("staged");
+        assert_eq!(show(&format!("{}^2:b", repo.snapshots().expect("known")[0].oid)), "third");
+    }
+}
+
+#[test]
+fn a_snapshot_without_a_staged_version_is_as_before() {
+    let (_folder, repo) = apart();
+    let dir = repo.path();
+    repo.cherry_pick(&["other"]).expect_err("a conflict");
+    write(dir, "new", "new\n");
+    git(dir, &["add", "new"]);
+    repo.abort_operation().expect("aborted");
+    let kept = repo.snapshots().expect("known").remove(0);
+    assert!(!kept.staged);
+    assert_eq!(git(dir, &["log", "-1", "--format=%P", &kept.oid]).split(' ').count(), 1);
+    assert!(repo.restore_staged(&kept.id).is_err());
+    assert!(!repo.diff_snapshot(&kept.oid).expect("a diff").is_empty());
+}

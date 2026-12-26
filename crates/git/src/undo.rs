@@ -1,3 +1,5 @@
+use crate::check_out::whatever_the_hook_says;
+use crate::patch::FileChange;
 use crate::run::validate_name;
 use crate::{GitError, Repo, Result};
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,8 @@ pub struct Snapshot {
     pub oid: String,
     pub time: i64,
     pub message: String,
+    /// It also has versions of files that were staged and then changed again, for `restore_staged`.
+    pub staged: bool,
 }
 
 impl UndoEntry {
@@ -369,31 +373,70 @@ impl Repo {
     }
 
     /// Captures the working tree (including untracked files) into `refs/oxel/snapshots/<id>`
-    /// without disturbing the real index or working tree.
+    /// without disturbing the real index or working tree. If a file was staged and then changed again, a second parent
+    /// has the staged files.
     pub(crate) fn take_snapshot(&self, reason: &str) -> Result<String> {
         let id = format!("{}-{}", now_millis(), SNAP_COUNTER.fetch_add(1, Ordering::Relaxed));
         self.with_own_index(true, |env| {
-            self.git_write_env(["add", "-A"], env, None)?;
-            let tree = self.git_write_env(["write-tree"], env, None)?.stdout_string().trim().to_owned();
-
-            let msg = format!("oxel snapshot: {reason}");
-            let mut commit_args =
-                vec!["-c", "user.name=Oxel Snapshot", "-c", "user.email=snapshot@oxel.local", "commit-tree", &tree];
-            let parent_oid = self.head().ok().and_then(|h| h.oid);
-            if let Some(ref p) = parent_oid {
-                commit_args.push("-p");
-                commit_args.push(p);
+            let write_tree = || -> Result<String> {
+                Ok(self.git_write_env(["write-tree"], env, None)?.stdout_string().trim().to_owned())
+            };
+            let commit = |tree: &str, parents: &[&str], msg: &str| -> Result<String> {
+                let mut args =
+                    vec!["-c", "user.name=Oxel Snapshot", "-c", "user.email=snapshot@oxel.local", "commit-tree", tree];
+                args.extend(parents.iter().flat_map(|parent| ["-p", parent]));
+                args.extend(["-m", msg]);
+                Ok(self.git_write(args)?.stdout_string().trim().to_owned())
+            };
+            // Git writes no tree with conflicts. A file with one has no staged version, so what is on disk counts.
+            let conflicts = self.unmerged()?;
+            if !conflicts.is_empty() {
+                let add = ["--literal-pathspecs", "add", "-u", "--pathspec-from-file=-", "--pathspec-file-nul"];
+                self.git_write_env(add, env, Some(conflicts.join("\0").as_bytes()))?;
             }
-            commit_args.push("-m");
-            commit_args.push(&msg);
+            let staged = write_tree()?;
+            self.git_write_env(["add", "-A"], env, None)?;
+            let tree = write_tree()?;
 
-            let snap_oid = self.git_write(commit_args)?.stdout_string().trim().to_owned();
+            let head = self.head().ok().and_then(|h| h.oid);
+            let mut parents: Vec<&str> = head.as_deref().into_iter().collect();
+            let kept;
+            if let Some(head) = &head
+                && !self.staged_apart(head, &staged, &tree)?.is_empty()
+            {
+                kept = commit(&staged, &[head], &format!("oxel staged: {reason}"))?;
+                parents.push(&kept);
+            }
+            let snap_oid = commit(&tree, &parents, &format!("oxel snapshot: {reason}"))?;
             let ref_name = format!("{SNAPSHOT_PREFIX}{id}");
             self.git_write(["update-ref", &ref_name, &snap_oid])?;
             Ok(())
         })?;
         self.prune_snapshots();
         Ok(id)
+    }
+
+    /// The files with conflicts.
+    fn unmerged(&self) -> Result<Vec<String>> {
+        let out = self.git_read(["ls-files", "-u", "-z", "--full-name", "--", ":/"])?.stdout_string();
+        let mut files: Vec<String> =
+            out.split('\0').filter_map(|entry| Some(entry.split_once('\t')?.1.to_owned())).collect();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// The files whose staged version is neither the one of the commit nor the one on disk.
+    fn staged_apart(&self, head: &str, staged: &str, disk: &str) -> Result<Vec<String>> {
+        let changed = |filter: &str, from: &str, to: &str| -> Result<String> {
+            let args = ["diff-tree", "-r", "-z", "--name-only", "--no-renames", filter, from, to, "--"];
+            Ok(self.git_read(args)?.stdout_string())
+        };
+        // Without those whose deletion was staged, since there is no version to lose.
+        let staged_files = changed("--diff-filter=AMT", head, staged)?;
+        let changed_again = changed("--diff-filter=AMTD", staged, disk)?;
+        let changed_again: std::collections::HashSet<&str> = changed_again.split('\0').collect();
+        let both = staged_files.split('\0').filter(|file| !file.is_empty() && changed_again.contains(file));
+        Ok(both.map(str::to_owned).collect())
     }
 
     /// Runs `f` with the environment for an index of its own, so that the real one stays as it is. It starts as a
@@ -449,7 +492,7 @@ impl Repo {
                     continue;
                 };
                 let oid = oid.detach();
-                let (time, message) = match repo.find_commit(oid) {
+                let (time, message, staged) = match repo.find_commit(oid) {
                     Ok(c) => {
                         let t = c.author().ok().map(|a| a.seconds()).unwrap_or(0);
                         let m = c
@@ -457,11 +500,11 @@ impl Repo {
                             .ok()
                             .map(|b| String::from_utf8_lossy(b.as_ref()).trim().to_owned())
                             .unwrap_or_default();
-                        (t, m)
+                        (t, m, c.parent_ids().count() == 2)
                     }
-                    Err(_) => (0, String::new()),
+                    Err(_) => (0, String::new(), false),
                 };
-                snaps.push(Snapshot { id: id.to_owned(), oid: oid.to_string(), time, message });
+                snaps.push(Snapshot { id: id.to_owned(), oid: oid.to_string(), time, message, staged });
             }
         }
         snaps.sort_by(|a, b| b.id.cmp(&a.id));
@@ -470,13 +513,7 @@ impl Repo {
 
     /// Restores working tree files from a previously saved snapshot without moving HEAD.
     pub fn restore_snapshot(&self, id: &str) -> Result<()> {
-        validate_name(id, "snapshot id")?;
-        let ref_name = format!("{SNAPSHOT_PREFIX}{id}");
-        let repo = self.open_gix()?;
-        let mut reference =
-            repo.find_reference(&ref_name).map_err(|_| GitError::NotFound(format!("snapshot '{id}'")))?;
-        let snap_oid = reference.peel_to_id().map_err(|e| GitError::Gix(e.to_string()))?.detach().to_string();
-
+        let snap_oid = self.snapshot_oid(id)?;
         // The snapshot before it has no ignored files, so one of them would be gone.
         self.none_in_the_way(self.ignored_from_index(&snap_oid)?)?;
         self.none_in_the_way(self.ignored_on_disk(&snap_oid)?)?;
@@ -485,6 +522,53 @@ impl Repo {
         let source_arg = format!("--source={snap_oid}");
         self.write_files(&["--literal-pathspecs", "restore", &source_arg, "--worktree", "--", "."])?;
         Ok(())
+    }
+
+    /// Stages again what a snapshot has of files that were staged and then changed again. Files on disk stay.
+    pub fn restore_staged(&self, id: &str) -> Result<()> {
+        let snapshot = self.snapshot_oid(id)?;
+        let Some((head, staged)) = self.snapshot_parents(&snapshot)? else {
+            return Err(GitError::NotFound("a staged version in this snapshot".into()));
+        };
+        let files = self.staged_apart(&head, &staged, &snapshot)?;
+        let conflicts = self.unmerged()?;
+        if let Some(file) = files.iter().find(|file| conflicts.contains(file)) {
+            return Err(GitError::InvalidInput(format!("Resolve the conflict in {file} first.")));
+        }
+        // What is staged now would be lost otherwise.
+        self.take_snapshot("before staging a version from a snapshot")?;
+        let source = format!("--source={staged}");
+        let args = ["--literal-pathspecs", "restore", &source, "--staged", "--pathspec-from-file=-"];
+        let files = files.join("\0");
+        whatever_the_hook_says(|first| {
+            let args = [first, &args, &["--pathspec-file-nul"]].concat();
+            self.git_write_env(args, &[], Some(files.as_bytes())).map(drop)
+        })
+    }
+
+    /// What a snapshot changed against the commit that was checked out.
+    pub fn diff_snapshot(&self, oid: &str) -> Result<Vec<(FileChange, String)>> {
+        match self.snapshot_parents(oid)? {
+            Some((head, _)) => self.diff_range(&head, oid),
+            None => self.diff_commit(oid),
+        }
+    }
+
+    fn snapshot_oid(&self, id: &str) -> Result<String> {
+        validate_name(id, "snapshot id")?;
+        let repo = self.open_gix()?;
+        let mut reference = repo
+            .find_reference(&format!("{SNAPSHOT_PREFIX}{id}"))
+            .map_err(|_| GitError::NotFound(format!("snapshot '{id}'")))?;
+        Ok(reference.peel_to_id().map_err(|e| GitError::Gix(e.to_string()))?.detach().to_string())
+    }
+
+    /// The commit that was checked out and the one with the staged files, if the snapshot has that.
+    fn snapshot_parents(&self, oid: &str) -> Result<Option<(String, String)>> {
+        validate_name(oid, "commit oid")?;
+        let args = ["show", "-s", "--no-show-signature", "--format=%P", oid, "--"];
+        let parents = self.git_read(args)?.stdout_string();
+        Ok(parents.trim().split_once(' ').map(|(head, staged)| (head.to_owned(), staged.to_owned())))
     }
 }
 

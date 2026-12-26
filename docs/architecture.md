@@ -273,7 +273,8 @@ In `views` and `app` the main thread draws. Git, parsing of long files and highl
 `crates/git`. `Repo` is cheap to clone, and **its calls block**, so views run them in the background. Reading uses
 `gix`. Everything that writes runs the user's `git` without a shell (`run.rs`), so hooks, signing and credentials work as
 in the terminal. Before something is thrown away, `undo.rs` takes a snapshot. Its list is in `.git/oxel/undo.json`, and the
-commits are under `refs/oxel/snapshots/`.
+commits are under `refs/oxel/snapshots/`. If a file was staged and then changed again, the
+snapshot's second parent has the staged files, and `restore_staged` stages them again.
 Undoing a commit or an amend only moves the branch, so its changes are staged again. It is offered on the branch that it was
 made on. Undoing anything else moves the files too, after a snapshot.
 Ignored files are in no snapshot, and git replaces them without a word. So whatever changes the working copy asks `guard.rs` first.
