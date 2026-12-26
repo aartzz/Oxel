@@ -172,6 +172,16 @@ pub fn should_record(route: &Route) -> bool {
     }
 }
 
+/// An address with only a number may open as an issue, and then turns out to be a pull request.
+fn same_thread(a: &Place, b: &Place) -> bool {
+    let of = |place: &Place| match &place.route {
+        Route::Issue { repo, number } => Some((place.account, repo.to_lowercase(), *number, false)),
+        Route::Pull { repo, number, .. } => Some((place.account, repo.to_lowercase(), *number, true)),
+        _ => None,
+    };
+    matches!((of(a), of(b)), (Some(a), Some(b)) if a.3 != b.3 && (a.0, &a.1, a.2) == (b.0, &b.1, b.2))
+}
+
 impl History {
     /// Reads the saved history from `store`, returning an empty list if absent or unreadable.
     pub fn load(store: &Store) -> Self {
@@ -190,7 +200,7 @@ impl History {
             return false;
         }
         let title = if title.trim().is_empty() { place.route.title() } else { title };
-        self.entries.retain(|entry| entry.place != place);
+        self.entries.retain(|entry| entry.place != place && !same_thread(&entry.place, &place));
         self.entries.insert(0, Entry { place, title, visited_at: now });
         self.entries.truncate(MAX_ENTRIES);
         true
@@ -300,7 +310,7 @@ fn ensure_loaded(cx: &mut App) {
         let store = hub(cx).read(cx).store.clone();
         cx.spawn(async move |cx| {
             let disk = cx.background_executor().spawn(async move { History::load(&store) }).await;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 if !cx.has_global::<HistoryState>() {
                     return;
                 }
@@ -855,6 +865,17 @@ mod tests {
 
     fn place(account: u64, route: Route) -> Place {
         Place { account, route }
+    }
+
+    #[test]
+    fn an_issue_that_was_a_pull_request_is_listed_once() {
+        let at = |route| Place { account: 1, route };
+        let mut history = History::default();
+        history.record(at(Route::Issue { repo: "acme/rocket".into(), number: 42 }), String::new(), 1);
+        history.record(at(Route::Issue { repo: "acme/rocket".into(), number: 38 }), String::new(), 2);
+        history.record(at(Route::pull("acme/rocket", 42)), "Stream".into(), 3);
+        let titles: Vec<_> = history.entries.iter().map(|entry| entry.title.as_str()).collect();
+        assert_eq!((titles.len(), titles[0]), (2, "Stream"));
     }
 
     #[test]
