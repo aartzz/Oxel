@@ -149,6 +149,7 @@ pub fn should_record(route: &Route) -> bool {
         | Route::Release { .. }
         | Route::Compare { .. }
         | Route::CodeSearch { .. }
+        | Route::Search { .. }
         | Route::Lines { .. }
         | Route::Actions { .. }
         | Route::Run { .. }

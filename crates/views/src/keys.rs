@@ -27,6 +27,7 @@ fn groups() -> [Vec<Key>; 2] {
         inbox::keys(),
         thread::keys(),
         search::keys(),
+        find_all::keys(),
         many::keys(),
         thread::peek::keys(),
         code::keys(),

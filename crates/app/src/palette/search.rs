@@ -248,6 +248,16 @@ fn github(text: &str, p: &ui::Palette) -> Vec<Row> {
         (Octicon::GitPullRequest, pulls, Route::Pulls(rest.clone())),
         (Octicon::IssueOpened, issues, Route::Issues(rest)),
         (Octicon::Code, code, Route::CodeSearch { repo: None, query: text.into() }),
+        (
+            Octicon::Repo,
+            format!("Search repositories for “{text}”"),
+            Route::Search { kind: sync::find::Kind::Repositories, query: text.into() },
+        ),
+        (
+            Octicon::People,
+            format!("Search people for “{text}”"),
+            Route::Search { kind: sync::find::Kind::People, query: text.into() },
+        ),
     ];
     // One word can be someone's name.
     let login = text.trim_start_matches('@');

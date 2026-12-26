@@ -21,13 +21,13 @@ use views::{
     ActionsPage, ActivityPage, AdvisoryDatabasePage, AdvisoryFormPage, AdvisoryPage, AgentsPage, AlertPage, AnyPage,
     AppSettings, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, CloneGone,
     ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage,
-    DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, FocusStep, ForksPage,
-    GistForm, GistPage, GistsPage, HistoryPage, HomePage, How, ImportPage, InboxView, InsightsPage, IssueMoved,
-    KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage,
-    NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList, ProjectPage,
-    PublishPage, ReleasesPage, RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView,
-    SecurityPage, SeekPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage,
-    StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
+    DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, FindPage, FocusStep,
+    ForksPage, GistForm, GistPage, GistsPage, HistoryPage, HomePage, How, ImportPage, InboxView, InsightsPage,
+    IssueMoved, KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage,
+    NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList,
+    ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome,
+    SearchView, SecurityPage, SeekPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
+    SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
     new_gist_with, page_nav,
 };
 
@@ -803,6 +803,9 @@ impl Workspace {
             }
             Route::CodeSearch { repo, query } => {
                 wrap(cx.new(|cx| CodeSearchPage::new(place.account, repo.clone(), query.clone(), window, cx)), cx)
+            }
+            Route::Search { kind, query } => {
+                wrap(cx.new(|cx| FindPage::new(place.account, *kind, query.clone(), window, cx)), cx)
             }
             Route::Actions { repo, workflow, query } => {
                 let (repo, workflow, query) = (repo.clone(), workflow.clone(), query.clone());

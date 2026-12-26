@@ -59,11 +59,7 @@ pub fn handle(st: &mut DemoState, (method, segs, query, body): (&str, &[&str], &
         return Some((200, info));
     }
     if let ("GET", ["search", "topics"]) = (method, segs) {
-        let typed = query.split('&').find_map(|part| part.strip_prefix("q=")).unwrap_or_default();
-        let known = ["rocket", "rocket-science", "rust", "rust-lang", "robotics", "telemetry", "simulation"];
-        let items: Vec<Value> =
-            known.iter().filter(|topic| topic.starts_with(typed)).map(|topic| json!({ "name": topic })).collect();
-        return Some((200, json!({ "total_count": items.len(), "items": items })));
+        return Some(super::find::topics(query));
     }
     let ["repos", owner, name, rest @ ..] = segs else { return None };
     let repo = format!("{owner}/{name}");

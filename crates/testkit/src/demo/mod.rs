@@ -15,6 +15,7 @@ mod completions;
 mod data;
 mod discussions;
 mod files;
+mod find;
 mod gists;
 mod hooks;
 mod inbox;
@@ -384,6 +385,9 @@ fn handle_request(
         return Some(answer);
     }
     if let Some(answer) = insights::handle(&mut st, request, rec.accept.as_deref()) {
+        return Some(answer);
+    }
+    if let Some(answer) = find::handle_rest(rec.method.as_str(), &segs, query) {
         return Some(answer);
     }
     if let Some(answer) = code_pages::handle(&mut st, request) {
@@ -813,6 +817,9 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
         return Some((200, answer));
     }
     if let Some(answer) = settings::handle_graphql(st, query, &vars) {
+        return Some((200, answer));
+    }
+    if let Some(answer) = find::handle_graphql(st, query, &vars) {
         return Some((200, answer));
     }
     if let Some(answer) = lists::handle_graphql(st, query, &vars) {

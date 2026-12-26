@@ -28,6 +28,7 @@ pub mod discussions;
 mod drawings;
 pub mod editing;
 pub mod files;
+pub mod find;
 mod gh;
 pub mod gists;
 pub mod hooks;

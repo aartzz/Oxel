@@ -276,6 +276,26 @@ fn defaults(cx: &mut TestAppContext) {
                 ],
             );
         }
+        let after_search =
+            expected.iter().position(|line| line == "escape search::FocusList Search > Input").unwrap() + 1;
+        expected.splice(
+            after_search..after_search,
+            [
+                "home list_navigation::FirstRow FindAll && !Input",
+                "end list_navigation::LastRow FindAll && !Input",
+                "j find_all::Next FindAll && !Input",
+                "down find_all::Next FindAll && !Input",
+                "k find_all::Previous FindAll && !Input",
+                "up find_all::Previous FindAll && !Input",
+                "enter find_all::Open FindAll && !Input",
+                "cmd-enter find_all::OpenBackground FindAll && !Input",
+                "/ find_all::FocusSearch FindAll && !Input",
+                "cmd-r find_all::Refresh FindAll",
+                "escape find_all::FocusList FindAll > Input",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
         let after_drafts = expected.iter().position(|line| line == "escape drafts::Leave Drafts").unwrap() + 1;
         expected.splice(
             after_drafts..after_drafts,

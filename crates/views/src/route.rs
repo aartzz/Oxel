@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sync::{
     activity::ActivityFilter,
     code::{encode_path, is_full_sha},
+    find::Kind as SearchKind,
     security::AlertKind,
     wants::encode,
 };
@@ -257,6 +258,12 @@ pub enum Route {
     },
     CodeSearch {
         repo: Option<String>,
+        query: String,
+    },
+    /// General GitHub search for repositories, people, commits, topics and discussions.
+    Search {
+        #[serde(default)]
+        kind: SearchKind,
         query: String,
     },
     /// Lines of a file, counted from 1.
@@ -1100,6 +1107,7 @@ impl Route {
             }
             Self::CodeSearch { repo: None, query } => format!("{at}/search?type=code&q={}", encode(query)),
             Self::CodeSearch { repo: Some(repo), query } => format!("{at}/{repo}/search?type=code&q={}", encode(query)),
+            Self::Search { kind, query } => format!("{at}/search?q={}&type={}", encode(query), kind.slug()),
             Self::Actions { repo, workflow, query } => {
                 let mut url = format!("{at}/{repo}/actions");
                 if !workflow.is_empty() {
@@ -1319,6 +1327,7 @@ impl Route {
                 Self::Project { owner: other_owner, org: other_org, number: other_number, .. },
             ) => (owner, org, number) == (other_owner, other_org, other_number),
             (Self::Settings(_), Self::Settings(_)) => true,
+            (Self::Search { .. }, Self::Search { .. }) => true,
             _ => self == other,
         }
     }
@@ -1432,9 +1441,15 @@ impl Route {
             }
             ["pulls"] => Some(Self::Pulls(q.unwrap_or(MY_PULLS.into()))),
             ["issues"] => Some(Self::Issues(q.unwrap_or(MY_ISSUES.into()))),
-            ["search"] if kind_param.as_deref() == Some("code") => {
-                Some(Self::CodeSearch { repo: None, query: q.unwrap_or_default() })
-            }
+            ["search"] => match kind_param.as_deref() {
+                Some("code") => Some(Self::CodeSearch { repo: None, query: q.unwrap_or_default() }),
+                Some("issues") => Some(Self::Issues(q.unwrap_or_default())),
+                Some("pullrequests") => Some(Self::Pulls(q.unwrap_or_default())),
+                None | Some("") => Some(Self::Search { kind: SearchKind::Repositories, query: q.unwrap_or_default() }),
+                Some(other) => {
+                    SearchKind::from_slug(other).map(|kind| Self::Search { kind, query: q.unwrap_or_default() })
+                }
+            },
             ["copilot", "agents"] => Some(Self::Agents { repo: None }),
             ["copilot", "spaces"] => Some(Self::Spaces),
             ["copilot", "spaces", "new"] => Some(Self::NewSpace),
@@ -1792,7 +1807,7 @@ impl Route {
             Self::Branches(_) => Octicon::GitBranch,
             Self::Tags(_) | Self::Releases(_) | Self::Release { .. } | Self::EditRelease { .. } => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
-            Self::CodeSearch { .. } => Octicon::Search,
+            Self::CodeSearch { .. } | Self::Search { .. } => Octicon::Search,
             Self::Actions { .. } | Self::Run { .. } | Self::NewWorkflow(_) => Octicon::Play,
             Self::Artifact { .. } => Octicon::Package,
             Self::Caches(_) => Octicon::Cache,
@@ -1924,6 +1939,10 @@ impl Route {
                 } else {
                     format!("Search: {query}")
                 }
+            }
+            Self::Search { kind, query } => {
+                let query = query.trim();
+                if query.is_empty() { format!("Search · {}", kind.label()) } else { format!("Search: {query}") }
             }
             Self::Actions { repo, .. } => format!("Actions · {}", short_repo(repo)),
             Self::Caches(repo) => format!("Caches · {}", short_repo(repo)),
@@ -2187,6 +2206,11 @@ mod tests {
             Route::Artifact { repo: repo(), run: 7, id: 12 },
             Route::CodeSearch { repo: None, query: "fn main".into() },
             Route::CodeSearch { repo: Some(repo()), query: "Vec<u8>".into() },
+            Route::Search { kind: SearchKind::Repositories, query: "rocket language:rust".into() },
+            Route::Search { kind: SearchKind::People, query: "mona".into() },
+            Route::Search { kind: SearchKind::Commits, query: "fix crash".into() },
+            Route::Search { kind: SearchKind::Topics, query: "rust".into() },
+            Route::Search { kind: SearchKind::Discussions, query: "roadmap".into() },
             Route::Projects { repo: repo(), closed: false, words: String::new() },
             Route::Projects { repo: repo(), closed: true, words: String::new() },
             Route::Projects { repo: repo(), closed: true, words: "launch plan".into() },
@@ -2438,6 +2462,51 @@ mod tests {
         assert_eq!(api("issues/comments/7"), Some(Mark::Comment(7)));
         assert_eq!(api("pulls/comments/7"), Some(Mark::ReviewComment(7)));
         assert_eq!(api("issues/7"), None);
+    }
+
+    #[test]
+    fn search_addresses_pick_the_right_page() {
+        assert_eq!(
+            Route::from_url("https://github.com/search"),
+            Some(Route::Search { kind: SearchKind::Repositories, query: String::new() })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/search?q=rocket"),
+            Some(Route::Search { kind: SearchKind::Repositories, query: "rocket".into() })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/search?q=mona&type=users"),
+            Some(Route::Search { kind: SearchKind::People, query: "mona".into() })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/search?q=fix&type=commits"),
+            Some(Route::Search { kind: SearchKind::Commits, query: "fix".into() })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/search?q=rust&type=topics"),
+            Some(Route::Search { kind: SearchKind::Topics, query: "rust".into() })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/search?q=rfc&type=discussions"),
+            Some(Route::Search { kind: SearchKind::Discussions, query: "rfc".into() })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/search?q=fn+main&type=code"),
+            Some(Route::CodeSearch { repo: None, query: "fn main".into() })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/search?q=crash&type=issues"),
+            Some(Route::Issues("crash".into()))
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/search?q=wip&type=pullrequests"),
+            Some(Route::Pulls("wip".into()))
+        );
+        assert_eq!(Route::from_url("https://github.com/search?q=x&type=marketplace"), None);
+        assert!(
+            Route::Search { kind: SearchKind::Repositories, query: "a".into() }
+                .same_page(&Route::Search { kind: SearchKind::People, query: "b".into() })
+        );
     }
 
     #[test]
