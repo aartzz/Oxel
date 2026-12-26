@@ -178,6 +178,7 @@ pub(crate) struct PullExtraState {
     pub closing_issues: Vec<Value>,
     pub queued: bool,
     pub auto_merge: Option<String>,
+    pub archived: bool,
 }
 
 pub(crate) struct ThreadState {
@@ -955,6 +956,61 @@ fn handle_graphql(st: &mut DemoState, body: &str, user: &Value) -> Option<(u16, 
         let key = if draft { "convertPullRequestToDraft" } else { "markPullRequestReadyForReview" };
         return Some((200, json!({"data": {key: {"pullRequest": {"id": pr_id, "isDraft": draft}}}})));
     }
+    if query.contains("updatePullRequestBranch") {
+        let pr_id = var_str(&vars, "pullRequestId").unwrap_or_default();
+        let expected = var_str(&vars, "expectedHeadOid");
+        let next_id = st.next_id();
+        let Some(d) = st.issues.values_mut().find(|d| {
+            d.extra.as_ref().is_some_and(|e| e.node_id == pr_id)
+                || d.pr.as_ref().and_then(|p| p["node_id"].as_str()) == Some(pr_id.as_str())
+        }) else {
+            return Some((
+                200,
+                json!({"data": null, "errors": [{"type": "NOT_FOUND", "message": "Pull request not found"}]}),
+            ));
+        };
+        let Some(pr) = d.pr.as_mut() else {
+            return Some((
+                200,
+                json!({"data": null, "errors": [{"type": "NOT_FOUND", "message": "Pull request not found"}]}),
+            ));
+        };
+        if let Some(exp) = expected
+            && pr["head"]["sha"].as_str() != Some(exp.as_str())
+        {
+            return Some((200, json!({"data": null, "errors": [{"message": "expected head oid does not match"}]})));
+        }
+        pr["head"]["sha"] = json!(format!("rebased{next_id:033}"));
+        return Some((200, json!({"data": {"updatePullRequestBranch": {"pullRequest": {"id": pr_id}}}})));
+    }
+    if query.contains("archivePullRequest") || query.contains("unarchivePullRequest") {
+        let unarchive = query.contains("unarchivePullRequest");
+        let pr_id = var_str(&vars, "pullRequestId").unwrap_or_default();
+        let Some(d) = st.issues.values_mut().find(|d| {
+            d.extra.as_ref().is_some_and(|e| e.node_id == pr_id)
+                || d.pr.as_ref().and_then(|p| p["node_id"].as_str()) == Some(pr_id.as_str())
+        }) else {
+            return Some((
+                200,
+                json!({"data": null, "errors": [{"type": "NOT_FOUND", "message": "Pull request not found"}]}),
+            ));
+        };
+        if let Some(ex) = &mut d.extra {
+            ex.archived = !unarchive;
+        }
+        if !unarchive {
+            if let Some(pr) = &mut d.pr
+                && pr["state"] == "open"
+            {
+                pr["state"] = json!("closed");
+            }
+            if d.issue["state"] == "open" {
+                d.issue["state"] = json!("closed");
+            }
+        }
+        let key = if unarchive { "unarchivePullRequest" } else { "archivePullRequest" };
+        return Some((200, json!({"data": {key: {"clientMutationId": null}}})));
+    }
     if query.contains("revertPullRequest") {
         return Some(revert_pull_request(st, &vars, user));
     }
@@ -1095,6 +1151,7 @@ fn pull_extra_reply(st: &DemoState, repo: &str, num: u64) -> Value {
                     "mergeQueueEntry": ex.queued.then(|| json!({"position": 2, "estimatedTimeToMerge": 840})),
                     "viewerCanMergeAsAdmin": state == "BLOCKED",
                     "isDraft": pr["draft"],
+                    "isArchived": ex.archived,
                     "viewerCanUpdate": true,
                     "viewerCanApplySuggestion": true,
                     "viewerDidAuthor": pr["user"]["login"].as_str() == Some("mona-dev"),
@@ -1788,6 +1845,7 @@ fn create_pull(st: &mut DemoState, repo: &str, user: &Value, body: &str) -> Opti
         closing_issues: vec![],
         queued: false,
         auto_merge: None,
+        archived: false,
     };
     let files = files::between(st, repo, &base, &head);
     st.issues.insert(
@@ -2033,6 +2091,9 @@ fn patch_pull(st: &mut DemoState, repo: &str, num: u64, body: &str) -> Option<(u
         let owner = repo.split_once('/').map_or(repo, |(o, _)| o);
         pr["base"]["ref"] = json!(base);
         pr["base"]["label"] = json!(format!("{owner}:{base}"));
+    }
+    if let Some(allowed) = payload.get("maintainer_can_modify").and_then(Value::as_bool) {
+        pr["maintainer_can_modify"] = json!(allowed);
     }
     Some((200, pr.clone()))
 }

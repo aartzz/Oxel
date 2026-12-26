@@ -331,3 +331,195 @@ fn merge_blockers_list_known_reasons_and_survive_missing_rulesets_permission(cx:
         );
     });
 }
+
+#[gpui_kit::test]
+fn rebase_branch_asks_sends_once_waits_for_head_change_and_hides_without_rights(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let github = testing::demo(dir.path(), cx);
+    let window = open(42, Some(Tab::Conversation), "merge", cx);
+    window.update(cx, |page, _, cx| {
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        next.extra.pull_request.as_mut().unwrap().merge_state_status = "BEHIND".into();
+        page.model = std::sync::Arc::new(next);
+        assert!(ids(page, cx).contains(&"update-branch"));
+        assert!(ids(page, cx).contains(&"rebase-branch"));
+    });
+    let action = listed(&window, "rebase-branch", cx);
+    github.clear_requests();
+    for keys in ["enter", "escape"] {
+        window.run(cx, &action);
+        assert!(window.asks(cx));
+        window.keys(cx, keys);
+        assert!(!window.asks(cx), "{keys}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(sent(&github), [], "{keys}");
+    }
+    window.run(cx, &action);
+    assert!(window.asks(cx));
+    window.keys(cx, "tab enter");
+    // Immediately after sending, rebase is not offered again for the same head.
+    window.update(cx, |page, _, cx| {
+        assert!(!ids(page, cx).contains(&"rebase-branch"));
+    });
+    testing::until(cx, "rebase mutation", |_| {
+        sent(&github).iter().any(|(_, _, body)| body.contains("updatePullRequestBranch"))
+    });
+    let rebases: Vec<_> =
+        sent(&github).into_iter().filter(|(_, _, body)| body.contains("updatePullRequestBranch")).collect();
+    assert_eq!(rebases.len(), 1, "{rebases:?}");
+    assert!(rebases[0].2.contains("REBASE"), "{rebases:?}");
+
+    // Without push/update rights, neither update-branch nor rebase-branch is offered.
+    window.update(cx, |page, _, cx| {
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        next.extra.viewer_permission = Some("READ".into());
+        if let Some(templates) = &mut next.templates {
+            templates.viewer_permission = Some("READ".into());
+        }
+        let pr = next.extra.pull_request.as_mut().unwrap();
+        pr.merge_state_status = "BEHIND".into();
+        pr.viewer_can_update = false;
+        page.model = std::sync::Arc::new(next);
+        assert!(!ids(page, cx).contains(&"update-branch"));
+        assert!(!ids(page, cx).contains(&"rebase-branch"));
+    });
+}
+
+#[gpui_kit::test]
+fn maintainer_edits_visibility_follows_personal_fork_author_and_push_rights(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let _github = testing::demo(dir.path(), cx);
+    let window = open(42, Some(Tab::Conversation), "merge", cx);
+    window.update(cx, |page, _, cx| {
+        // Same-repo PR: never shown.
+        assert_eq!(page.maintainer_edits_visibility(), None);
+
+        // Personal fork PR where viewer is the author: editable.
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        let pull = next.pull.as_mut().unwrap();
+        let head_repo = pull.head.repo.as_mut().unwrap();
+        head_repo.full_name = "ada/rocket".into();
+        head_repo.owner.kind = "User".into();
+        pull.maintainer_can_modify = true;
+        pull.user = Some(github::models::User { id: 1, login: "mona".into(), ..Default::default() });
+        page.model = std::sync::Arc::new(next);
+        assert_eq!(page.maintainer_edits_visibility(), Some((true, true)));
+
+        // Organization-owned fork PR: hidden even for the author.
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        let pull = next.pull.as_mut().unwrap();
+        let head_repo = pull.head.repo.as_mut().unwrap();
+        head_repo.full_name = "other-org/rocket".into();
+        head_repo.owner.kind = "Organization".into();
+        pull.maintainer_can_modify = true;
+        pull.user = Some(github::models::User { id: 1, login: "mona".into(), ..Default::default() });
+        page.model = std::sync::Arc::new(next);
+        assert_eq!(page.maintainer_edits_visibility(), None);
+
+        // Personal fork PR where viewer is not author, but can push: read-only.
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        let pull = next.pull.as_mut().unwrap();
+        let head_repo = pull.head.repo.as_mut().unwrap();
+        head_repo.full_name = "ada/rocket".into();
+        head_repo.owner.kind = "User".into();
+        pull.maintainer_can_modify = true;
+        pull.user = Some(github::models::User { id: 99, login: "ada".into(), ..Default::default() });
+        next.extra.pull_request.as_mut().unwrap().viewer_did_author = false;
+        page.model = std::sync::Arc::new(next);
+        assert_eq!(page.maintainer_edits_visibility(), Some((true, false)));
+
+        // Personal fork PR where viewer is neither author nor able to push: hidden.
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        let pull = next.pull.as_mut().unwrap();
+        let head_repo = pull.head.repo.as_mut().unwrap();
+        head_repo.full_name = "ada/rocket".into();
+        head_repo.owner.kind = "User".into();
+        pull.user = Some(github::models::User { id: 99, login: "ada".into(), ..Default::default() });
+        next.extra.viewer_permission = Some("READ".into());
+        if let Some(templates) = &mut next.templates {
+            templates.viewer_permission = Some("READ".into());
+        }
+        next.extra.pull_request.as_mut().unwrap().viewer_did_author = false;
+        page.model = std::sync::Arc::new(next);
+        assert_eq!(page.maintainer_edits_visibility(), None);
+    });
+}
+
+#[gpui_kit::test]
+fn archive_offers_single_stateful_entry_closes_hides_comment_and_respects_triage(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let github = testing::demo(dir.path(), cx);
+    let window = open(42, Some(Tab::Conversation), "archive-pull", cx);
+    window.update(cx, |page, _, cx| {
+        assert!(ids(page, cx).contains(&"archive-pull"));
+        assert!(!ids(page, cx).contains(&"unarchive-pull"));
+        assert!(ids(page, cx).contains(&"write-comment"));
+    });
+    let archive = listed(&window, "archive-pull", cx);
+    github.clear_requests();
+    for keys in ["enter", "escape"] {
+        window.run(cx, &archive);
+        assert!(window.asks(cx));
+        window.keys(cx, keys);
+        assert!(!window.asks(cx), "{keys}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(sent(&github), [], "{keys}");
+    }
+    window.run(cx, &archive);
+    assert!(window.asks(cx));
+    window.keys(cx, "tab enter");
+    testing::until(cx, "archive mutation and state update", |cx| {
+        sent(&github).iter().any(|(_, _, body)| body.contains("archivePullRequest"))
+            && window.update(cx, |page, _, cx| ids(page, cx).contains(&"unarchive-pull"))
+    });
+    let archives: Vec<_> =
+        sent(&github).into_iter().filter(|(_, _, body)| body.contains("archivePullRequest")).collect();
+    assert_eq!(archives.len(), 1, "{archives:?}");
+    window.update(cx, |page, _, cx| {
+        assert!(page.is_archived());
+        assert_eq!(page.model.state(), store::ItemState::Closed);
+        assert!(!ids(page, cx).contains(&"archive-pull"));
+        assert!(ids(page, cx).contains(&"unarchive-pull"));
+        assert!(!ids(page, cx).contains(&"write-comment"));
+    });
+
+    // Triage permission still sees unarchive; READ permission sees neither; unloaded PullExtra sees neither.
+    window.update(cx, |page, _, cx| {
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        next.extra.viewer_permission = Some("TRIAGE".into());
+        if let Some(templates) = &mut next.templates {
+            templates.viewer_permission = Some("TRIAGE".into());
+        }
+        page.model = std::sync::Arc::new(next);
+        assert!(ids(page, cx).contains(&"unarchive-pull"));
+
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        next.extra.viewer_permission = Some("READ".into());
+        if let Some(templates) = &mut next.templates {
+            templates.viewer_permission = Some("READ".into());
+        }
+        page.model = std::sync::Arc::new(next);
+        assert!(!ids(page, cx).contains(&"archive-pull"));
+        assert!(!ids(page, cx).contains(&"unarchive-pull"));
+
+        let mut next =
+            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
+        next.extra.pull_request = None;
+        page.model = std::sync::Arc::new(next);
+        assert!(!ids(page, cx).contains(&"archive-pull"));
+        assert!(!ids(page, cx).contains(&"unarchive-pull"));
+    });
+}

@@ -2,7 +2,7 @@
 
 use gpui_kit::{prelude::*, *};
 use store::ItemState;
-use sync::{Edit, Remark, Suggestion, agents};
+use sync::{Action, Edit, Remark, Suggestion, agents};
 use ui::{
     ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, InputState, Octicon, PopupMenuItem, Switch,
     Textarea, TextareaState, WindowExt, badge, color, octicon,
@@ -113,6 +113,107 @@ impl ThreadPage {
         self.act(edit, cx);
         self.list.remeasure();
         cx.notify();
+    }
+
+    pub(super) fn is_archived(&self) -> bool {
+        self.subject.is_pull && self.model.extra.pull_request.as_ref().is_some_and(|e| e.is_archived)
+    }
+
+    pub(super) fn rebase_sent_for(&self, sha: &str) -> bool {
+        if self.model.rebasing_head.as_deref() == Some(sha) {
+            return true;
+        }
+        self.rebased_head
+            .as_ref()
+            .is_some_and(|(id, head)| head == sha && !self.model.refused.iter().any(|entry| entry.id == *id))
+    }
+
+    pub(super) fn confirm_rebase(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (view, edit) = (view.clone(), edit.clone());
+            dialog
+                .title("Update branch with rebase?")
+                .description("This rewrites the commits of the branch onto the base branch.")
+                .show_cancel(true)
+                .ok_text("Update with rebase")
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        let expected_head = match &edit {
+                            Edit::RebaseBranch { expected_head, .. } => Some(expected_head.clone()),
+                            _ => None,
+                        };
+                        let action = Action::edit(&this.subject.repo, this.subject.number, edit.clone());
+                        if let Ok(id) = crate::hub(cx).read(cx).engine.create(this.subject.account, action)
+                            && let Some(head) = expected_head
+                        {
+                            this.rebased_head = Some((id as i64, head));
+                        }
+                        cx.notify();
+                    });
+                    true
+                })
+        });
+    }
+
+    pub(super) fn confirm_archive(
+        &mut self,
+        pull: String,
+        archived: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.weak_entity();
+        let state = self.model.state();
+        let (title, description, ok_text) = if archived {
+            let desc = if matches!(state, ItemState::Open | ItemState::Draft) {
+                "It's closed, hidden from everyone without triage access, and nobody can comment or react."
+            } else {
+                "It's hidden from everyone without triage access, and nobody can comment or react."
+            };
+            ("Archive this pull request?", desc, "Archive")
+        } else {
+            let desc = if state == ItemState::Merged {
+                "Everyone who can see the repository can see it again, and comment."
+            } else {
+                "Everyone who can see the repository can see it again, and comment. It stays closed."
+            };
+            ("Unarchive this pull request?", desc, "Unarchive")
+        };
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (view, pull) = (view.clone(), pull.clone());
+            dialog.title(title).description(description).show_cancel(true).ok_text(ok_text).on_ok(move |_, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.act(Edit::Archive { pull: pull.clone(), archived }, cx);
+                });
+                true
+            })
+        });
+    }
+
+    fn update_branch_control(&self, offers: &[Offer], cx: &mut Context<Self>) -> Option<AnyElement> {
+        let update = offers.iter().find(|offer| offer.id == "update-branch").cloned()?;
+        let rebase = offers.iter().find(|offer| offer.id == "rebase-branch").cloned();
+        let merge_what = update.what.clone();
+        let view = cx.weak_entity();
+        let menu = Button::new("update-branch-method")
+            .dropdown_caret(true)
+            .tooltip("Choose how to update the branch")
+            .accessibility_label("Choose how to update the branch")
+            .dropdown_menu(move |mut menu, _, _| {
+                let (view_m, merge_what) = (view.clone(), merge_what.clone());
+                menu = menu.item(PopupMenuItem::new("Update with merge commit").on_click(move |_, window, cx| {
+                    let _ = view_m.update(cx, |this, cx| this.take(merge_what.clone(), window, cx));
+                }));
+                if let Some(rebase) = &rebase {
+                    let (view_r, rebase_what) = (view.clone(), rebase.what.clone());
+                    menu = menu.item(PopupMenuItem::new("Update with rebase").on_click(move |_, window, cx| {
+                        let _ = view_r.update(cx, |this, cx| this.take(rebase_what.clone(), window, cx));
+                    }));
+                }
+                menu
+            });
+        Some(hstack(4.).child(update.button(cx)).child(menu).into_any_element())
     }
 
     pub(super) fn confirm_delete(&mut self, on: Remark, window: &mut Window, cx: &mut Context<Self>) {
@@ -297,7 +398,7 @@ impl ThreadPage {
                 branch_rules::open(account, &repo, &base, Why::Merge, window, cx);
             })
         });
-        let update_btn = button("update-branch").map(|offer| offer.button(cx));
+        let update_btn = self.update_branch_control(&offers, cx);
         let state_part = if extra.is_in_merge_queue {
             section(Octicon::GitMergeQueue, p.fg_attention, "In the merge queue".into(), queue_text)
                 .children(update_btn)

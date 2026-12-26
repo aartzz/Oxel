@@ -46,6 +46,10 @@ impl PullExtraRepo {
     pub fn can_write(&self) -> bool {
         matches!(self.viewer_permission.as_deref(), Some("WRITE" | "MAINTAIN" | "ADMIN"))
     }
+
+    pub fn can_triage(&self) -> bool {
+        matches!(self.viewer_permission.as_deref(), Some("TRIAGE" | "WRITE" | "MAINTAIN" | "ADMIN"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -72,6 +76,8 @@ pub struct PullExtra {
     pub is_merge_queue_enabled: bool,
     #[serde(deserialize_with = "null_default")]
     pub is_in_merge_queue: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub is_archived: bool,
     pub merge_queue_entry: Option<MergeQueueEntry>,
     #[serde(deserialize_with = "null_default")]
     pub viewer_can_update: bool,

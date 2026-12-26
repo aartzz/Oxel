@@ -414,6 +414,20 @@ pub enum Edit {
     UpdateBranch {
         expected_head: String,
     },
+    /// Updates a pull request branch by rebasing it onto the base branch.
+    RebaseBranch {
+        pull: String,
+        expected_head: String,
+    },
+    /// Whether repository maintainers may push to a fork's pull request branch.
+    MaintainerCanModify {
+        allowed: bool,
+    },
+    /// Archives or unarchives a pull request.
+    Archive {
+        pull: String,
+        archived: bool,
+    },
     /// Only deletes the branch if it still points at `sha`.
     DeleteBranch {
         name: String,
@@ -712,7 +726,7 @@ impl Edit {
                     }
                 })?;
             }
-            Self::UpdateBranch { .. } => {
+            Self::UpdateBranch { .. } | Self::RebaseBranch { .. } => {
                 pages.patch(&extra, |doc| {
                     if let Some(pr) = doc.pointer_mut("/repository/pullRequest")
                         && pr.is_object()
@@ -721,6 +735,27 @@ impl Edit {
                         pr["mergeStateStatus"] = json!("UNKNOWN");
                     }
                 })?;
+            }
+            Self::MaintainerCanModify { allowed } => {
+                pages.patch(&pull, |doc| doc["maintainer_can_modify"] = json!(allowed))?;
+            }
+            Self::Archive { archived, .. } => {
+                pages.patch(&extra, |doc| {
+                    if let Some(pr) = doc.pointer_mut("/repository/pullRequest")
+                        && pr.is_object()
+                    {
+                        pr["isArchived"] = json!(archived);
+                    }
+                })?;
+                if *archived {
+                    let close = |doc: &mut Value| {
+                        if doc["state"] == "open" {
+                            doc["state"] = json!("closed");
+                        }
+                    };
+                    pages.patch(&pull, close)?;
+                    pages.patch(&issue, close)?;
+                }
             }
             Self::DeleteBranch { name, .. } => {
                 pages.patch(&editing::branches(repo), |doc| {
@@ -970,6 +1005,20 @@ impl Edit {
             Self::UpdateBranch { expected_head } => {
                 rest(Method::PUT, &format!("{pull}/update-branch"), json!({ "expected_head_sha": expected_head }))
             }
+            Self::RebaseBranch { pull, expected_head } => graph(
+                "updatePullRequestBranch",
+                "UpdatePullRequestBranchInput",
+                json!({ "pullRequestId": pull, "expectedHeadOid": expected_head, "updateMethod": "REBASE" }),
+            ),
+            Self::MaintainerCanModify { allowed } => {
+                rest(Method::PATCH, &pull, json!({ "maintainer_can_modify": allowed }))
+            }
+            Self::Archive { pull, archived: true } => {
+                graph("archivePullRequest", "ArchivePullRequestInput", json!({ "pullRequestId": pull }))
+            }
+            Self::Archive { pull, archived: false } => {
+                graph("unarchivePullRequest", "UnarchivePullRequestInput", json!({ "pullRequestId": pull }))
+            }
             Self::DeleteBranch { name, sha } => branches::delete(client, repo, name, sha),
             Self::RestoreBranch { name, sha } => rest(
                 Method::POST,
@@ -1024,7 +1073,8 @@ impl Edit {
             | Self::Merge { .. }
             | Self::Draft { .. }
             | Self::Queue { .. }
-            | Self::AutoMerge { .. } => vec![extra, pull, issue, wants::issue_extra(repo, number), timeline],
+            | Self::AutoMerge { .. }
+            | Self::Archive { .. } => vec![extra, pull, issue, wants::issue_extra(repo, number), timeline],
             Self::Labels { .. }
             | Self::Relabel { .. }
             | Self::Assignees { .. }
@@ -1041,7 +1091,10 @@ impl Edit {
             Self::AddSubIssue { .. } | Self::RemoveSubIssue { .. } | Self::Task { .. } => {
                 vec![issue, editing::sub_issues(repo, number), timeline]
             }
-            Self::UpdateBranch { .. } => vec![pull, extra, wants::commits(repo, number), timeline],
+            Self::UpdateBranch { .. } | Self::RebaseBranch { .. } => {
+                vec![pull, extra, wants::commits(repo, number), timeline]
+            }
+            Self::MaintainerCanModify { .. } => vec![pull],
             Self::DeleteBranch { .. } | Self::RestoreBranch { .. } => vec![pull, extra, editing::branches(repo)],
             Self::Revert { .. } => vec![timeline, editing::branches(repo)],
         }
@@ -1441,7 +1494,9 @@ impl Action {
                     | Edit::Fate(_)
                     | Edit::Block { .. }
                     | Edit::Task { .. }
-                    | Edit::Revert { .. },
+                    | Edit::Revert { .. }
+                    | Edit::RebaseBranch { .. }
+                    | Edit::Archive { .. },
                 ..
             } | Self::Agent { .. }
                 | Self::CreateIssue { .. }

@@ -10,7 +10,8 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use sync::{Edit, agents, editing, projects};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Tooltip, color, octicon, time,
+    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Octicon, Palette, PopupMenuItem, Switch, Tooltip,
+    color, octicon, time,
 };
 
 use super::{
@@ -97,6 +98,10 @@ impl ThreadPage {
 
     pub(super) fn can_push(&self) -> bool {
         self.can_write() || self.model.templates.as_ref().is_some_and(|t| t.can_push())
+    }
+
+    pub(super) fn can_triage(&self) -> bool {
+        self.model.extra.can_triage() || self.model.templates.as_ref().is_some_and(|t| t.can_triage())
     }
 
     pub(super) fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -941,6 +946,7 @@ impl ThreadPage {
         let lock_control = lock.or(unlock);
         let pin_control = of("pin-issue").map(|offer| quiet(offer, cx));
         let to_draft = of("to-draft").map(|offer| quiet(offer, cx));
+        let maintainer_edits = self.maintainer_edits_control(cx);
 
         div()
             .id("sidebar")
@@ -1014,9 +1020,55 @@ impl ThreadPage {
                         .child(part_row),
                 )
             })
-            .when(lock_control.is_some() || pin_control.is_some() || to_draft.is_some(), |d| {
-                d.child(vstack(4.).py(px(12.)).children(to_draft).children(lock_control).children(pin_control))
-            })
+            .when(
+                lock_control.is_some() || pin_control.is_some() || to_draft.is_some() || maintainer_edits.is_some(),
+                |d| {
+                    d.child(
+                        vstack(4.)
+                            .py(px(12.))
+                            .children(maintainer_edits)
+                            .children(to_draft)
+                            .children(lock_control)
+                            .children(pin_control),
+                    )
+                },
+            )
+    }
+
+    /// Whether maintainers may push to a personal fork's branch: editable by the author, read-only
+    /// for others who can push. GitHub doesn't offer this for organization-owned forks.
+    pub(super) fn maintainer_edits_visibility(&self) -> Option<(bool, bool)> {
+        if !self.subject.is_pull {
+            return None;
+        }
+        let pull = self.model.pull.as_ref().filter(|p| p.is_open())?;
+        let is_personal_fork = pull.head.repo.as_ref().is_some_and(|r| {
+            !r.full_name.eq_ignore_ascii_case(&self.subject.repo) && !r.owner.kind.eq_ignore_ascii_case("Organization")
+        });
+        if !is_personal_fork {
+            return None;
+        }
+        let is_author = pull.user.as_ref().is_some_and(|u| u.id == self.subject.account)
+            || self.model.extra.pull_request.as_ref().is_some_and(|e| e.viewer_did_author);
+        if !is_author && !self.can_push() {
+            return None;
+        }
+        Some((pull.maintainer_can_modify, is_author))
+    }
+
+    fn maintainer_edits_control(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (allowed, editable) = self.maintainer_edits_visibility()?;
+        let switch = Switch::new("maintainer-can-modify")
+            .accessibility_label("Allow edits by maintainers")
+            .label("Allow edits by maintainers")
+            .checked(allowed)
+            .disabled(!editable)
+            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                if editable {
+                    this.act(Edit::MaintainerCanModify { allowed: *on }, cx);
+                }
+            }));
+        Some(div().py(px(4.)).child(switch).into_any_element())
     }
 
     pub(super) fn subscribed_state(&self) -> bool {

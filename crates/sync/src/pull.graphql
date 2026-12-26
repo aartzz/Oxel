@@ -2,7 +2,7 @@ query PullExtra($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod
     pullRequest(number: $number) {
-      id headRefOid mergeable mergeStateStatus reviewDecision isInMergeQueue isDraft
+      id headRefOid mergeable mergeStateStatus reviewDecision isInMergeQueue isDraft isArchived
       viewerCanUpdate viewerDidAuthor viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerSubscription viewerCanReact viewerCanApplySuggestion
       viewerCanMergeAsAdmin isMergeQueueEnabled mergeQueueEntry { position estimatedTimeToMerge }
       mergeTitle: viewerMergeHeadlineText(mergeType: MERGE)

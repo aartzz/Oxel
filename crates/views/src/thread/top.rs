@@ -4,7 +4,10 @@
 use github::models::BranchRef;
 use gpui_kit::{prelude::*, *};
 use store::ItemState;
-use ui::{ActiveLook, Button, ButtonVariants, Disableable, Input, Octicon, Palette, color, octicon, time};
+use ui::{
+    ActiveLook, Button, ButtonVariants, Disableable, DropdownMenu, Input, Octicon, Palette, PopupMenuItem, color,
+    octicon, time,
+};
 
 use super::{Tab, ThreadPage, model::Outcome, side::PickerKind};
 use crate::{
@@ -292,8 +295,35 @@ impl ThreadPage {
                     hub(cx).clone().update(cx, |h, cx| h.open(account, route, e.modifiers().platform, cx));
                 }))
             })
-            .children(self.issue_menu(cx));
+            .children(self.issue_menu(cx))
+            .children(self.pull_menu(cx));
         div().flex().gap(px(16.)).child(title).child(buttons)
+    }
+
+    fn pull_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.subject.is_pull {
+            return None;
+        }
+        let items: Vec<_> =
+            self.offers(cx).into_iter().filter(|offer| matches!(offer.id, "archive-pull" | "unarchive-pull")).collect();
+        if items.is_empty() {
+            return None;
+        }
+        let view = cx.weak_entity();
+        let button = Button::new("pull-menu").small().icon(Octicon::KebabHorizontal).accessibility_label("More");
+        Some(
+            button
+                .dropdown_menu(move |mut menu, _, _| {
+                    for offer in &items {
+                        let (view, what) = (view.clone(), offer.what.clone());
+                        menu = menu.item(PopupMenuItem::new(offer.name).on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| this.take(what.clone(), window, cx));
+                        }));
+                    }
+                    menu
+                })
+                .into_any_element(),
+        )
     }
 
     fn parent(&self, cx: &App) -> Option<AnyElement> {

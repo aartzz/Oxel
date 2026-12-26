@@ -33,6 +33,11 @@ pub(super) enum What {
         bypass: bool,
     },
     Revert,
+    Rebase(Edit),
+    Archive {
+        pull: String,
+        archived: bool,
+    },
     Fate(Ask),
     Subscribe(bool),
     Review,
@@ -64,7 +69,9 @@ impl ThreadPage {
         let is_pull = self.subject.is_pull;
         let editable = self.can_edit_meta(cx);
 
-        add("write-comment", "Write a comment", Octicon::Comment, What::Comment);
+        if !self.is_archived() {
+            add("write-comment", "Write a comment", Octicon::Comment, What::Comment);
+        }
         if is_pull {
             add("review", "Review changes…", Octicon::Eye, What::Review);
             self.offer_merging(&mut add);
@@ -109,6 +116,27 @@ impl ThreadPage {
             match self.model.issue.as_ref().is_some_and(|i| i.pinned) {
                 true => add("pin-issue", "Unpin issue", Octicon::PinSlash, What::Act(Edit::Pin { pinned: false })),
                 false => add("pin-issue", "Pin issue", Octicon::Pin, What::Act(Edit::Pin { pinned: true })),
+            }
+        }
+        if is_pull
+            && self.can_triage()
+            && let Some(extra) = &self.model.extra.pull_request
+            && !extra.id.is_empty()
+        {
+            if extra.is_archived {
+                add(
+                    "unarchive-pull",
+                    "Unarchive pull request…",
+                    Octicon::Archive,
+                    What::Archive { pull: extra.id.clone(), archived: false },
+                );
+            } else {
+                add(
+                    "archive-pull",
+                    "Archive pull request…",
+                    Octicon::Archive,
+                    What::Archive { pull: extra.id.clone(), archived: true },
+                );
             }
         }
         let known = self.model.issue.as_ref().is_some_and(|issue| !issue.node_id.is_empty());
@@ -177,6 +205,11 @@ impl ThreadPage {
         if merge_state == "BEHIND" && (self.can_push() || extra.viewer_can_update) && !sha.is_empty() {
             let edit = Edit::UpdateBranch { expected_head: sha.clone() };
             add("update-branch", "Update branch", Octicon::Sync, What::Act(edit));
+            let pull_id = self.revert_pull_id();
+            if !pull_id.is_empty() && !self.rebase_sent_for(&sha) {
+                let rebase = Edit::RebaseBranch { pull: pull_id, expected_head: sha.clone() };
+                add("rebase-branch", "Update with rebase…", Octicon::Sync, What::Rebase(rebase));
+            }
         }
         let mine = can_write || extra.viewer_did_author;
         if self.model.merging {
@@ -277,6 +310,8 @@ impl ThreadPage {
                     self.open_revert_form(window, cx);
                 }
             }
+            What::Rebase(edit) => self.confirm_rebase(edit, window, cx),
+            What::Archive { pull, archived } => self.confirm_archive(pull, archived, window, cx),
             What::Subscribe(subscribed) => {
                 let Subject { account, repo, number, .. } = self.subject.clone();
                 let action = Action::edit(repo, number, Edit::Subscribe { subscribed });

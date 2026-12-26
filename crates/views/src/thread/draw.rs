@@ -1172,6 +1172,25 @@ impl ThreadPage {
 
     fn comment_box(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
+        if self.is_archived() {
+            return div()
+                .pl(px(GUTTER))
+                .pt(px(24.))
+                .pb(px(48.))
+                .child(
+                    hstack(8.)
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(color(p.border_muted))
+                        .bg(color(p.bg_muted))
+                        .text_color(color(p.fg_muted))
+                        .child(octicon(Octicon::Archive, p.fg_muted))
+                        .child("This pull request is archived. Nobody can comment or react until it is unarchived."),
+                )
+                .into_any_element();
+        }
         let me = self.me(cx);
         let empty = self.composer.read(cx).value(cx).trim().is_empty();
         let offers = self.offers(cx).into_iter();

@@ -463,6 +463,7 @@ fn pr_ignition(repo: &Value) -> IssueData {
         closing_issues: vec![],
         queued: false,
         auto_merge: None,
+        archived: false,
     };
 
     IssueData {
@@ -598,6 +599,7 @@ fn pr_catalog(repo: &Value) -> IssueData {
         closing_issues: vec![],
         queued: false,
         auto_merge: None,
+        archived: false,
     };
 
     IssueData {

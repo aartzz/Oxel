@@ -796,6 +796,7 @@ fn pr_rocket_42(repo: &Value) -> IssueData {
         })],
         queued: false,
         auto_merge: None,
+        archived: false,
     };
 
     IssueData { issue, pr: Some(pr), timeline, review_comments, files, commits, check_runs, status, extra: Some(extra) }
@@ -871,6 +872,7 @@ fn pr_rocket_40(repo: &Value) -> IssueData {
         closing_issues: vec![],
         queued: false,
         auto_merge: None,
+        archived: false,
     };
     IssueData {
         issue,
@@ -952,6 +954,7 @@ fn pr_website_7(repo: &Value) -> IssueData {
         closing_issues: vec![],
         queued: false,
         auto_merge: None,
+        archived: false,
     };
     IssueData {
         issue,

@@ -404,6 +404,7 @@ fn pr_handbook(repo: &Value) -> IssueData {
         closing_issues: vec![],
         queued: false,
         auto_merge: None,
+        archived: false,
     };
 
     IssueData {

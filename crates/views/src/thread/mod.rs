@@ -251,6 +251,8 @@ pub struct ThreadPage {
     /// What was last chosen for an issue, and its place in the outbox. GitHub's answer about an
     /// issue doesn't say whether the user is subscribed.
     subscribed: Option<(i64, bool)>,
+    /// Outbox entry id and head SHA of the last rebase update sent from this page.
+    rebased_head: Option<(i64, String)>,
     sub_issue_mode: Option<SubIssueMode>,
     /// Existing issue `(repo, number)` waiting to be fetched so we can send `Edit::AddSubIssue { id }`.
     pending_sub_issue: Option<(String, u64)>,
@@ -375,6 +377,7 @@ impl ThreadPage {
             merge_method,
             picker: None,
             subscribed: None,
+            rebased_head: None,
             finder: links::Finder::default(),
             after_branch: None,
             left: None,
@@ -1027,6 +1030,9 @@ impl ThreadPage {
     fn discard(&mut self, entry: &OutboxEntry, cx: &mut Context<Self>) {
         // Once the entry is gone, nothing says anymore that it was refused.
         self.subscribed = self.subscribed.map(|(id, on)| (id, on != (id == entry.id)));
+        if self.rebased_head.as_ref().is_some_and(|(id, _)| *id == entry.id) {
+            self.rebased_head = None;
+        }
         let _ = hub(cx).read(cx).engine.discard(entry);
     }
 

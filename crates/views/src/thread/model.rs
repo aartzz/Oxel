@@ -86,6 +86,8 @@ pub struct Model {
     pub restarted: bool,
     pub merging: bool,
     pub reverting: bool,
+    /// Head SHA of a rebase update currently waiting in the outbox.
+    pub rebasing_head: Option<String>,
     /// It is being deleted or moved.
     pub leaving: Option<sync::issue_fate::IssueFate>,
     /// Task list items that are becoming sub-issues.
@@ -784,6 +786,29 @@ impl Loader<'_> {
             Edit::Draft { draft, .. } => {
                 if let Some(pull) = &mut model.pull {
                     pull.draft = draft;
+                }
+            }
+            Edit::MaintainerCanModify { allowed } => {
+                if let Some(pull) = &mut model.pull {
+                    pull.maintainer_can_modify = allowed;
+                }
+            }
+            Edit::RebaseBranch { expected_head, .. } => model.rebasing_head = Some(expected_head),
+            Edit::Archive { archived, .. } => {
+                if let Some(extra) = &mut model.extra.pull_request {
+                    extra.is_archived = archived;
+                }
+                if archived {
+                    if let Some(pull) = &mut model.pull
+                        && pull.is_open()
+                    {
+                        pull.state = "closed".into();
+                    }
+                    if let Some(issue) = &mut model.issue
+                        && issue.is_open()
+                    {
+                        issue.state = "closed".into();
+                    }
                 }
             }
             Edit::AutoMerge { method, .. } => {
