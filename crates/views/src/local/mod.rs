@@ -35,6 +35,7 @@ mod remotes;
 mod resolution;
 mod rewrite;
 mod signing;
+mod stack;
 mod stashes;
 mod submodules;
 mod tags;
@@ -182,6 +183,7 @@ pub(crate) struct ErrorBar {
 
 #[derive(PartialEq)]
 struct RepoSnapshot {
+    stack_ready: bool,
     resolution: Option<git::Resolution>,
     status: Status,
     info: commit_form::Info,
@@ -200,6 +202,7 @@ struct RepoSnapshot {
 }
 
 pub struct LocalPage {
+    stack_ready: bool,
     resolution: Option<git::Resolution>,
     pub(crate) path: PathBuf,
     pub(crate) repo: Option<Arc<Repo>>,
@@ -282,11 +285,25 @@ impl LocalPage {
             }
         })
         .detach();
+        cx.subscribe(&hub(cx).clone(), |this, _, change: &store::Change, cx| {
+            if let store::Change::Page(_, key) = change
+                && this
+                    .remotes
+                    .iter()
+                    .filter_map(|r| r.github.as_ref())
+                    .any(|slug| sync::code::repository(slug).key() == *key)
+            {
+                this.read_stack_permissions(cx);
+                cx.notify()
+            }
+        })
+        .detach();
         let changes = changes::ChangesState::new();
         let history = history::HistoryState::new(window, cx);
         let bisect = bisect::BisectState::new(window, cx);
         let refs = refs::RefsState::new(window, cx);
         let mut this = Self {
+            stack_ready: false,
             resolution: None,
             path: path.clone(),
             repo: None,
@@ -405,6 +422,7 @@ impl LocalPage {
             let snapshots = repo.snapshots().unwrap_or_default();
             let last_undo = repo.undo_log().ok().and_then(|v| v.into_iter().last());
             Ok::<_, GitError>(RepoSnapshot {
+                stack_ready: repo.pending_stack().is_some(),
                 resolution: repo.resolution(),
                 status,
                 info: commit_form::Info::read(&repo),
@@ -441,6 +459,7 @@ impl LocalPage {
                             this.tab = LocalTab::Changes;
                             this.changes.selected = None;
                         }
+                        this.stack_ready = snap.stack_ready;
                         this.resolution = snap.resolution;
                         this.status = Some(snap.status);
                         this.form.pending = Some(snap.info);
@@ -450,6 +469,7 @@ impl LocalPage {
                             this.target = None;
                         }
                         this.remotes = snap.remotes;
+                        this.ask_stack_permissions(cx);
                         this.branches = snap.branches;
                         this.merged_branches = snap.merged_branches;
                         this.tags = snap.tags;
@@ -728,6 +748,10 @@ impl LocalPage {
             self.set_plain_error("Cannot push while HEAD is detached. Switch to a branch first.".into(), cx);
             return;
         };
+        if branch.starts_with("oxel-stack/") {
+            self.set_plain_error("Use Push rebased stack after resolving the rebase.".into(), cx);
+            return;
+        }
         let set_upstream = head.upstream.is_none();
         let remote = head
             .upstream
@@ -897,7 +921,9 @@ impl LocalPage {
         // Known once the folder was read.
         let nowhere = self.status.is_some() && self.remotes.is_empty();
 
-        let push_label = if let Some(note) = self.resolution.as_ref().filter(|note| note.ready) {
+        let push_label = if self.stack_ready {
+            "Push rebased stack".to_string()
+        } else if let Some(note) = self.resolution.as_ref().filter(|note| note.ready) {
             format!("Push to #{}", note.target.number)
         } else if !has_upstream {
             "Publish".to_string()
@@ -998,7 +1024,13 @@ impl LocalPage {
                         .label(push_label)
                         .loading(self.busy == Some(BusyOp::Push))
                         .disabled(any_busy || self.resolution.as_ref().is_some_and(|n| !n.ready))
-                        .on_click(cx.listener(|this, _, _, cx| this.do_push(false, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.stack_ready {
+                                this.run_mutation(BusyOp::Push, false, git::Repo::push_stack, cx)
+                            } else {
+                                this.do_push(false, cx)
+                            }
+                        })),
                 )
             })
             .children(github.map(|repo| {

@@ -147,6 +147,9 @@ pub enum Action {
         projects: Vec<InTo>,
     },
     CreatePull {
+        /// Parent pull and its stack, when this was requested in the form.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_top: Option<(u64, Option<u64>)>,
         repo: String,
         head: String,
         base: String,
@@ -1893,7 +1896,7 @@ impl Inner {
                             );
                         }
                         self.send_files_of(account, &action, &created);
-                        self.put_in_projects(account, &action, &created);
+                        self.after_creation(account, &action, &created);
                         let _ = self.store.set_setting(&format!("created:{id}"), &created);
                         let _ = self.store.unqueue(account, id);
                         return self.config.pause;
@@ -1946,7 +1949,7 @@ impl Inner {
                 }
             }
             self.send_files_of(account, action, &created);
-            self.put_in_projects(account, action, &created);
+            self.after_creation(account, action, &created);
             let _ = self.store.set_setting(&format!("created:{id}"), &created);
         }
         // Only now, because there is no way back in the pages of all those issues.
@@ -1976,8 +1979,17 @@ impl Inner {
         }
     }
 
-    /// The projects chosen for something new. GitHub takes them only after it exists.
-    fn put_in_projects(&self, account: u64, action: &Action, created: &Created) {
+    /// These changes need the new number, even if the form has closed.
+    fn after_creation(&self, account: u64, action: &Action, created: &Created) {
+        if let Action::CreatePull { on_top: Some((parent, stack)), repo, .. } = action
+            && created.number != 0
+        {
+            let change = match stack {
+                Some(stack) => StackChange::Add { stack: *stack, pull_requests: vec![created.number] },
+                None => StackChange::Create { pull_requests: vec![*parent, created.number] },
+            };
+            let _ = self.queue(account, &Action::Stack { repo: repo.clone(), change });
+        }
         let (Action::CreateIssue { projects, .. } | Action::CreatePull { projects, .. }) = action else { return };
         for InTo { id, owner, number } in projects {
             let change = ProjectChange::Add { repo: created.repo.clone(), item_number: created.number, set: vec![] };
@@ -2036,11 +2048,13 @@ impl Inner {
                 }
                 Some(Created { number: found.number, repo: repo.clone(), is_pr: false })
             }
-            Action::CreatePull { repo, title, .. } => {
+            Action::CreatePull { repo, title, head, base, .. } => {
                 let path = format!("/repos/{repo}/pulls?state=open&sort=created&direction=desc&per_page=30");
                 let items: Vec<PullRequest> = client.get(&path).ok()?;
                 let mut matches = items.into_iter().filter(|p| {
                     p.is_open()
+                        && (p.head.name.is_empty() || p.head.name == *head)
+                        && (p.base.name.is_empty() || p.base.name == *base)
                         && p.title == *title
                         && p.user.as_ref().is_some_and(|u| u.login.eq_ignore_ascii_case(&login))
                         && parse_iso_unix(&p.created_at).is_some_and(|t| t >= since)

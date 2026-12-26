@@ -37,6 +37,7 @@ mod rewrite;
 mod run;
 mod search;
 mod signing;
+pub mod stack;
 mod stash;
 mod status;
 mod submodules;
@@ -153,6 +154,10 @@ impl Repo {
 
     /// Discovers a git repository by searching upwards from `path`.
     pub fn discover(path: impl AsRef<Path>) -> Result<Self> {
+        // gix walks past Git's configured discovery boundary.
+        if std::env::var_os("GIT_CEILING_DIRECTORIES").is_some() {
+            run::run_git(path.as_ref(), ["rev-parse", "--git-dir"], None, &[], true, true)?;
+        }
         let gix_repo = gix::discover(path.as_ref()).map_err(|e| map_open_error(path.as_ref(), e.to_string()))?;
         Ok(Self::from_gix(gix_repo))
     }

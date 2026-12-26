@@ -24,6 +24,7 @@ pub(crate) mod peek;
 mod pending;
 mod projects;
 mod resolution;
+mod restack;
 mod revert;
 pub(crate) mod side;
 mod stack;
@@ -207,6 +208,7 @@ pub struct ThreadPage {
     stack_parent_asked: Option<u64>,
     /// Whether a long stack box (>8 entries) is expanded.
     stack_expanded: bool,
+    restack: restack::State,
     /// What the user's own reactions were last asked for: how many there were, and of what.
     reacted: Option<(Vec<(String, Reactions)>, usize)>,
     /// The comments on code and reviews that were last asked about, in case they are hidden.
@@ -333,7 +335,11 @@ impl ThreadPage {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&hub, |this, _, _: &ClonesChanged, cx| this.clone_ready(cx)).detach();
+        cx.subscribe(&hub, |this, _, _: &ClonesChanged, cx| {
+            this.clone_ready(cx);
+            this.check_stack(cx)
+        })
+        .detach();
         let draft: String = hub.read(cx).store.setting(&draft_key(&subject)).ok().flatten().unwrap_or_default();
         let composer = cx.new(|cx| {
             let mut ed =
@@ -360,6 +366,7 @@ impl ThreadPage {
             parent_pull_base: String::new(),
             stack_parent_asked: None,
             stack_expanded: false,
+            restack: Default::default(),
             maybe_hidden: vec![],
             folded: HashSet::new(),
             shown: HashSet::new(),
@@ -558,6 +565,7 @@ impl ThreadPage {
         }
         self.keep_reading();
         let old = std::mem::replace(&mut self.model, Arc::new(model));
+        self.check_stack(cx);
         self.follow_pending(&old, cx);
         self.check_left(cx);
         self.note_news(&old, cx);

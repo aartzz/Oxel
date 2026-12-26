@@ -219,6 +219,7 @@ fn new_issues_pull_requests_and_descriptions_take_files() {
     assert_eq!((saved.labels[0].name.as_str(), saved.assignees[0].login.as_str()), ("bug", "mona-dev"));
 
     let pull = created(Action::CreatePull {
+        on_top: None,
         repo: REPO.into(),
         head: "feature".into(),
         base: "main".into(),

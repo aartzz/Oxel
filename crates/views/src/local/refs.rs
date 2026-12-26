@@ -26,6 +26,8 @@ pub(crate) enum RefsSubTab {
 
 pub(crate) struct RefsState {
     pub sub: RefsSubTab,
+    pub(super) stack_bases: std::collections::HashMap<(u64, String), String>,
+    pub(super) stack: Option<Entity<super::stack::Builder>>,
     pub new_branch: Entity<InputState>,
     pub renaming: Option<(String, Entity<InputState>)>,
     pub new_tag_name: Entity<InputState>,
@@ -75,6 +77,8 @@ impl RefsState {
         let stash_patch = cx.new(|_| PatchList::new(None));
         Self {
             sub: RefsSubTab::Branches,
+            stack_bases: Default::default(),
+            stack: None,
             new_branch,
             renaming: None,
             new_tag_name,
@@ -509,6 +513,7 @@ impl LocalPage {
                             .border_b_1()
                             .border_color(color(p.border_muted))
                             .child(div().w(px(260.)).child(Input::new(&self.refs.new_branch)))
+                            .children(self.stack_buttons(cx))
                             .child(
                                 Button::new("refs-create-branch")
                                     .primary()

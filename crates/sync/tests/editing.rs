@@ -534,6 +534,7 @@ fn create_saves_setting_before_announcing_outbox() {
         .create(
             1,
             Action::CreatePull {
+                on_top: None,
                 repo: "o/r".into(),
                 head: "feat/x".into(),
                 base: "main".into(),
@@ -699,6 +700,7 @@ fn read_only_blocks_all_new_edits_and_creates() {
             projects: vec![],
         },
         Action::CreatePull {
+            on_top: None,
             repo: "o/r".into(),
             head: "feat/x".into(),
             base: "main".into(),
@@ -780,6 +782,7 @@ fn demo_server_supports_wants_edits_and_creating_issue_and_pr() {
         .create(
             1,
             Action::CreatePull {
+                on_top: None,
                 repo: "acme/rocket".into(),
                 head: "feat/gimbal-v2".into(),
                 base: "main".into(),

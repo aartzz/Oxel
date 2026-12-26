@@ -44,7 +44,7 @@ fn changed() -> GitError {
 }
 
 impl Repo {
-    fn pull_remote(&self, slug: &str) -> Result<Option<String>> {
+    pub(crate) fn pull_remote(&self, slug: &str) -> Result<Option<String>> {
         Ok(self
             .remotes()?
             .into_iter()
@@ -55,7 +55,7 @@ impl Repo {
             .map(|r| r.name))
     }
 
-    fn fetch_side(&self, remote: &str, branch: &str) -> Result<String> {
+    pub(crate) fn fetch_side(&self, remote: &str, branch: &str) -> Result<String> {
         validate_name(remote, "remote")?;
         validate_name(branch, "branch")?;
         let tracking = format!("refs/remotes/{remote}/{branch}");
@@ -78,7 +78,7 @@ impl Repo {
         Ok(tracking)
     }
 
-    fn contains_commit(&self, ancestor: &str, tip: &str) -> Result<bool> {
+    pub(crate) fn contains_commit(&self, ancestor: &str, tip: &str) -> Result<bool> {
         Ok(self.git_read_raw(["merge-base", "--is-ancestor", ancestor, tip])?.status.success())
     }
 

@@ -974,7 +974,9 @@ fn pull_draft_key(account: u64, repo: &str, head: &str) -> String {
     format!("new-pull:{account}:{repo}:{head}")
 }
 
+mod stack;
 pub struct NewPullPage {
+    stack: stack::Choice,
     account: u64,
     repo: String,
     base: String,
@@ -1067,6 +1069,7 @@ impl NewPullPage {
             body,
             title_touched: false,
             body_touched: false,
+            stack: Default::default(),
             draft: false,
             reviewers: vec![],
             assignees: vec![],
@@ -1154,6 +1157,9 @@ impl NewPullPage {
     }
 
     fn ask_compare(&mut self, cx: &App) {
+        if !self.base.is_empty() {
+            self.want(sync::stacks::parent_pull(&self.repo, &self.base), 15, cx);
+        }
         if !self.base.is_empty() && !self.head.is_empty() && self.base != self.head {
             self.want(editing::branch_comparison(&self.repo, &self.base, &self.head), 30, cx);
         }
@@ -1191,6 +1197,7 @@ impl NewPullPage {
             self.ask_compare(cx);
         }
 
+        self.load_parent(cx);
         self.branches =
             store.list(self.account, &editing::branches(&self.repo).key()).ok().flatten().unwrap_or_default();
         self.known_reviewers =
@@ -1261,6 +1268,7 @@ impl NewPullPage {
         let reviewers: Vec<String> =
             self.reviewers.iter().filter_map(|id| id.strip_prefix("user:").map(str::to_string)).collect();
         let action = Action::CreatePull {
+            on_top: self.stack.parent.filter(|_| !self.stack.off),
             repo: self.repo.clone(),
             head: self.head.clone(),
             base: self.base.clone(),
@@ -1867,6 +1875,7 @@ impl Render for NewPullPage {
                                         .children(error_banner)
                                         .child(Input::new(&self.title).aria_label("Pull request title"))
                                         .child(self.body.clone())
+                                        .children(self.stack_switch(cx))
                                         .child(
                                             hstack(4.)
                                                 .justify_end()

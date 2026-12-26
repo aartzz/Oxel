@@ -298,6 +298,7 @@ impl ThreadPage {
             .border_color(color(p.border_muted))
             .child(octicon(Octicon::Stack, p.fg_muted))
             .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).child(header_title))
+            .children(self.restack_button(cx))
             .children(menu);
 
         let mut rows = vstack(0.);

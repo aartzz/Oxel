@@ -512,3 +512,40 @@ fn waiting_for_a_merge_pauses_between_questions() {
     assert!(asked() <= 60, "asked {} times", asked());
     drop(engine);
 }
+
+#[test]
+fn new_pull_queues_the_stack_only_after_its_number_arrives() {
+    for (stack, path, expected) in
+        [(None, "/repos/o/r/stacks", json!([12, 13])), (Some(4), "/repos/o/r/stacks/4/add", json!([13]))]
+    {
+        let (github, _dir, store, engine) = setup();
+        github.on_write("POST", "/repos/o/r/pulls", 201, json!({"number":13}));
+        github.on_write("POST", path, 201, json!({"number":4}));
+        engine
+            .act(
+                1,
+                Action::CreatePull {
+                    repo: "o/r".into(),
+                    base: "middle".into(),
+                    head: "top".into(),
+                    title: "New layer".into(),
+                    body: String::new(),
+                    reviewers: vec![],
+                    projects: vec![],
+                    draft: false,
+                    on_top: Some((12, stack)),
+                },
+            )
+            .unwrap();
+        until("pull and stack sent", || store.outbox(Some(1)).unwrap().is_empty());
+        let posts: Vec<_> = github
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && (r.path == path || r.path == "/repos/o/r/pulls"))
+            .collect();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].path, "/repos/o/r/pulls");
+        assert_eq!(posts[1].path, path);
+        assert_eq!(serde_json::from_str::<Value>(&posts[1].body).unwrap()["pull_requests"], expected);
+    }
+}
