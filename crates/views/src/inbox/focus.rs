@@ -11,13 +11,14 @@ use crate::{How, Hub, Place, Route, hub};
 
 gpui_kit::actions!(focus, [Done, Snooze, Next]);
 
-pub(super) fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let page = Some("Oxel && !Input");
-    cx.bind_keys([
-        KeyBinding::new("shift-e", Done, page),
-        KeyBinding::new("shift-h", Snooze, page),
-        KeyBinding::new("shift-n", Next, page),
-    ]);
+    vec![
+        key("shift-e", Done, page, "Mark as done", "Focus"),
+        key("shift-h", Snooze, page, "Snooze", "Focus"),
+        key("shift-n", Next, page, "Next thread", "Focus"),
+    ]
 }
 
 /// The threads to go through, and where the user is.

@@ -31,8 +31,9 @@ use crate::{
 pub(crate) use form::random_color;
 
 gpui_kit::actions!(labels_page, [Refresh]);
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-r", Refresh, Some("Labels"))]);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    vec![key("cmd-r", Refresh, Some("Labels"), "Refresh", "Labels")]
 }
 
 const SORTS: [&str; 4] = ["Alphabetically", "Reverse alphabetically", "Most issues", "Fewest issues"];

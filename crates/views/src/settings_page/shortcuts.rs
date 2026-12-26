@@ -77,9 +77,22 @@ impl Render for Shortcuts {
         let shortcut = hub(cx).read(cx).settings.global_shortcut.clone();
         let global = cfg!(target_os = "macos").then(|| group("Everywhere", cx).child(self.global_row(&shortcut, cx)));
         let help = "Shortcuts inside Oxel are edited in the settings file, below [keys].";
-        let inside = group("In Oxel", cx)
+        let inside = group("Keyboard shortcuts", cx)
             .child(div().text_color(color(cx.palette().fg_muted)).child(help))
             .child(settings_file(cx));
-        page("shortcut-settings", global.into_iter().chain([inside]), cx).track_focus(&self.focus)
+        let mut groups: Vec<_> = global.into_iter().chain([inside]).collect();
+        if let Some(table) = cx.try_global::<crate::keys::Shortcuts>() {
+            if !table.1.is_empty() {
+                let mine = table.1.iter().map(|(name, binding)| crate::keys::row(name.clone(), binding));
+                groups.push(group("From your settings file, instead of the defaults below", cx).children(mine));
+            }
+            for keys in table.0.chunk_by(|a, b| a.section == b.section) {
+                groups.push(
+                    group(keys[0].section, cx)
+                        .children(keys.iter().map(|k| crate::keys::row(k.name.into(), &k.binding))),
+                );
+            }
+        }
+        page("shortcut-settings", groups, cx).track_focus(&self.focus)
     }
 }

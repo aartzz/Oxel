@@ -25,13 +25,14 @@ use crate::{
 
 gpui_kit::actions!(project_draft, [SaveDraft, CloseDraft]);
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let ctx = Some("DraftPanel");
-    cx.bind_keys([
-        KeyBinding::new("cmd-enter", SaveDraft, ctx),
-        KeyBinding::new("escape", CloseDraft, ctx),
-        KeyBinding::new("escape", CloseDraft, Some("DraftPanel > Input")),
-    ]);
+    vec![
+        key("cmd-enter", SaveDraft, ctx, "Save draft", "Project drafts"),
+        key("escape", CloseDraft, ctx, "Close draft", "Project drafts"),
+        key("escape", CloseDraft, Some("DraftPanel > Input"), "Close draft", "Project drafts"),
+    ]
 }
 
 pub enum DraftPanelEvent {

@@ -8,17 +8,18 @@ use crate::bits::hstack;
 
 gpui_kit::actions!(theme_menu, [Next, Previous, Choose, Dismiss]);
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let here = Some("ThemeMenu");
-    cx.bind_keys([
-        KeyBinding::new("down", Next, here),
-        KeyBinding::new("ctrl-n", Next, here),
-        KeyBinding::new("up", Previous, here),
-        KeyBinding::new("ctrl-p", Previous, here),
-        KeyBinding::new("enter", Choose, here),
-        KeyBinding::new("space", Choose, here),
-        KeyBinding::new("escape", Dismiss, here),
-    ]);
+    vec![
+        key("down", Next, here, "Next theme", "Themes"),
+        key("ctrl-n", Next, here, "Next theme", "Themes"),
+        key("up", Previous, here, "Previous theme", "Themes"),
+        key("ctrl-p", Previous, here, "Previous theme", "Themes"),
+        key("enter", Choose, here, "Choose", "Themes"),
+        key("space", Choose, here, "Choose", "Themes"),
+        key("escape", Dismiss, here, "Dismiss menu", "Themes"),
+    ]
 }
 
 const WIDTH: f32 = 268.;

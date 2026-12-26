@@ -50,30 +50,34 @@ gpui_kit::actions!(
     ]
 );
 
-pub fn bind_keys(cx: &mut App) {
-    focus::bind_keys(cx);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+
     let list = Some("InboxList");
-    cx.bind_keys([
-        KeyBinding::new("j", Next, list),
-        KeyBinding::new("down", Next, list),
-        KeyBinding::new("k", Previous, list),
-        KeyBinding::new("up", Previous, list),
-        KeyBinding::new("enter", OpenThread, list),
-        KeyBinding::new("o", OpenThread, list),
-        KeyBinding::new("e", Done, list),
-        KeyBinding::new("shift-i", MarkRead, list),
-        KeyBinding::new("s", Save, list),
-        KeyBinding::new("shift-m", Unsubscribe, list),
-        KeyBinding::new("m", Mute, list),
-        KeyBinding::new("f", Focus, list),
-        KeyBinding::new("h", Snooze, list),
-        KeyBinding::new("z", UndoSnooze, list),
-        KeyBinding::new("x", Check, list),
-        KeyBinding::new("cmd-a", CheckAll, list),
-        KeyBinding::new("/", Search, list),
-        KeyBinding::new("cmd-f", Search, Some("Inbox")),
-        KeyBinding::new("cmd-r", Refresh, Some("Inbox")),
-    ]);
+    let mut keys = vec![
+        key("j", Next, list, "Next thread", "Inbox"),
+        key("down", Next, list, "Next thread", "Inbox"),
+        key("k", Previous, list, "Previous thread", "Inbox"),
+        key("up", Previous, list, "Previous thread", "Inbox"),
+        key("enter", OpenThread, list, "Open thread", "Inbox"),
+        key("o", OpenThread, list, "Open thread", "Inbox"),
+        key("e", Done, list, "Mark as done", "Inbox"),
+        key("shift-i", MarkRead, list, "Mark read", "Inbox"),
+        key("s", Save, list, "Save", "Inbox"),
+        key("shift-m", Unsubscribe, list, "Unsubscribe", "Inbox"),
+        key("m", Mute, list, "Mute", "Inbox"),
+        key("f", Focus, list, "Focus", "Inbox"),
+        key("h", Snooze, list, "Snooze", "Inbox"),
+        key("z", UndoSnooze, list, "Undo snooze", "Inbox"),
+        key("x", Check, list, "Select thread", "Inbox"),
+        key("cmd-a", CheckAll, list, "Select all threads", "Inbox"),
+        key("/", Search, list, "Search", "Inbox"),
+        key("cmd-f", Search, Some("Inbox"), "Search", "Inbox"),
+        key("cmd-r", Refresh, Some("Inbox"), "Refresh", "Inbox"),
+    ];
+    let mut all = focus::keys();
+    all.append(&mut keys);
+    all
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

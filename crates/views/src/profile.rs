@@ -32,12 +32,13 @@ use lists::Kind;
 
 gpui_kit::actions!(profile, [Refresh, Filter, Leave]);
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-r", Refresh, Some("Profile")),
-        KeyBinding::new("cmd-f", Filter, Some("Profile")),
-        KeyBinding::new("escape", Leave, Some("Profile > Input")),
-    ]);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    vec![
+        key("cmd-r", Refresh, Some("Profile"), "Refresh", "Profile"),
+        key("cmd-f", Filter, Some("Profile"), "Filter", "Profile"),
+        key("escape", Leave, Some("Profile > Input"), "Go back", "Profile"),
+    ]
 }
 
 /// How old a saved answer may be before it's fetched again, in seconds.

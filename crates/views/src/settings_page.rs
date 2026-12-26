@@ -27,7 +27,7 @@ use crate::{
     route::AppSettings,
 };
 
-pub use themes::bind_keys;
+pub(crate) use themes::keys;
 
 fn icon(section: AppSettings) -> Octicon {
     match section {

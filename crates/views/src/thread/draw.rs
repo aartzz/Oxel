@@ -13,7 +13,6 @@ use ui::{
 use super::{
     At, CheckoutPull, Entry, NEW_SIDE, NextTab, PickAssignees, PickLabels, PickMilestone, PickReviewers, PreviousTab,
     Refresh, Row, Send, SubIssueMode, Tab, Target, ThreadPage,
-    links::Relation,
     model::{Note, Piece, Post, REACTIONS, Tone, short},
     side::{PickerKind, SIDE_GAP, SIDEBAR, has_sidebar},
     tools,
@@ -1151,36 +1150,12 @@ impl ThreadPage {
     fn comment_box(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let me = self.me(cx);
-        let state = self.model.state();
         let empty = self.composer.read(cx).value(cx).trim().is_empty();
-        let is_pull = self.subject.is_pull;
-        let may_close = self.model.links.as_ref().is_some_and(|links| links.viewer_can_close);
-        let can_close = (may_close || self.can_change(cx)) && state != ItemState::Merged;
-        let open = matches!(state, ItemState::Open | ItemState::Draft);
-        let label = match (open, is_pull, empty) {
-            (false, _, true) => "Reopen",
-            (false, _, false) => "Reopen with comment",
-            (_, _, false) => "Close with comment",
-            (_, true, _) => "Close pull request",
-            (_, false, _) => "Close issue",
-        };
-        let close = Button::new("close").label(label).on_click(cx.listener(move |this, _, window, cx| {
-            let reason = (open && !is_pull).then(|| "completed".to_string());
-            this.comment(Some(Edit::State { open: !open, reason }), window, cx);
-        }));
-        let not_planned = (open && !is_pull).then(|| {
-            Button::new("not-planned").label("Close as not planned").on_click(cx.listener(|this, _, window, cx| {
-                let edit = Edit::State { open: false, reason: Some("not_planned".into()) };
-                this.comment(Some(edit), window, cx);
-            }))
-        });
-        let duplicate = (open && !is_pull).then(|| {
-            Button::new("duplicate").label("Close as duplicate…").on_click(cx.listener(|this, _, window, cx| {
-                this.open_picker(PickerKind::Tie(Relation::CloseAsDuplicate), window, cx);
-            }))
-        });
-        let closing = |d: Div| d.children(duplicate).children(not_planned).child(close);
-        let buttons = hstack(8.).flex_wrap().justify_end().when(can_close, closing).child(
+        let offers = self.offers(cx).into_iter();
+        // The one that is used most stands last, next to Comment.
+        let closing = offers.filter(|offer| matches!(offer.id, "close" | "not-planned" | "duplicate")).rev();
+        let closing: Vec<_> = closing.map(|offer| offer.button(cx)).collect();
+        let buttons = hstack(8.).flex_wrap().justify_end().children(closing).child(
             Button::new("comment")
                 .primary()
                 .label("Comment")

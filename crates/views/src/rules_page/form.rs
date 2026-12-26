@@ -4,11 +4,12 @@ use settings::{Then, When};
 use ui::{Checkbox, Disableable, Input, InputEvent, InputState};
 
 gpui_kit::actions!(inbox_rule, [Cancel]);
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("escape", Cancel, Some("RuleForm")),
-        KeyBinding::new("escape", Cancel, Some("RuleField > Input")),
-    ]);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    vec![
+        key("escape", Cancel, Some("RuleForm"), "Cancel", "Inbox rules"),
+        key("escape", Cancel, Some("RuleField > Input"), "Cancel", "Inbox rules"),
+    ]
 }
 
 const KINDS: &[(&str, &str)] = &[

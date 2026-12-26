@@ -46,12 +46,61 @@ pub trait Page: Render + Focusable {
     {
         false
     }
+    /// What can be done here right now, for the palette.
+    fn actions(&self, _: &mut Context<Self>) -> Vec<PageAction>
+    where
+        Self: Sized,
+    {
+        vec![]
+    }
     /// Goes to a part of the page that a link points to, once it is there.
     fn point(&mut self, _mark: Mark, _: &mut Window, _: &mut Context<Self>)
     where
         Self: Sized,
     {
     }
+}
+
+/// Something that can be done on a page. `run` looks again whether it still can.
+#[derive(Clone)]
+pub struct PageAction {
+    /// Stays the same, however it is called right now.
+    pub id: &'static str,
+    pub name: SharedString,
+    pub icon: Octicon,
+    pub keys: Option<&'static str>,
+    pub run: Run,
+}
+
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+
+impl PageAction {
+    pub fn new(
+        id: &'static str,
+        name: impl Into<SharedString>,
+        icon: Octicon,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self { id, name: name.into(), icon, keys: None, run: Rc::new(run) }
+    }
+
+    pub fn keys(self, keys: Option<&'static str>) -> Self {
+        Self { keys, ..self }
+    }
+}
+
+/// An action that changes the page it belongs to.
+pub(crate) fn action<V: 'static>(
+    id: &'static str,
+    name: impl Into<SharedString>,
+    icon: Octicon,
+    cx: &Context<V>,
+    run: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> PageAction {
+    let view = cx.weak_entity();
+    PageAction::new(id, name, icon, move |window, cx| {
+        let _ = view.update(cx, |this, cx| run(this, window, cx));
+    })
 }
 
 /// Any page, for a list of tabs.
@@ -65,6 +114,7 @@ pub trait AnyPage {
     fn route(&self, cx: &App) -> Option<Route>;
     fn go(&self, route: &Route, window: &mut Window, cx: &mut App) -> bool;
     fn point(&self, mark: Mark, window: &mut Window, cx: &mut App);
+    fn actions(&self, cx: &mut App) -> Vec<PageAction>;
     fn focus(&self, window: &mut Window, cx: &mut App);
     fn ask_before_closing(&self, window: &mut Window, cx: &mut App, close: CloseTab) -> bool;
 }
@@ -96,6 +146,9 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn point(&self, mark: Mark, window: &mut Window, cx: &mut App) {
         self.update(cx, |page, cx| page.point(mark, window, cx));
+    }
+    fn actions(&self, cx: &mut App) -> Vec<PageAction> {
+        self.update(cx, |page, cx| page.actions(cx))
     }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus_handle(cx).focus(window, cx);

@@ -32,20 +32,21 @@ pub use task::TaskPage;
 
 gpui_kit::actions!(agents, [Next, Previous, OpenTask, Start, Leave, Refresh]);
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let nav = Some("Agents && !Input");
     let page = Some("Agents");
-    cx.bind_keys([
-        KeyBinding::new("j", Next, nav),
-        KeyBinding::new("down", Next, nav),
-        KeyBinding::new("k", Previous, nav),
-        KeyBinding::new("up", Previous, nav),
-        KeyBinding::new("enter", OpenTask, nav),
-        KeyBinding::new("cmd-enter", Start, page),
-        KeyBinding::new("cmd-r", Refresh, page),
-        KeyBinding::new("escape", Leave, Some("Agents > Input")),
-        KeyBinding::new("escape", Leave, page),
-    ]);
+    vec![
+        key("j", Next, nav, "Next task", "Agents"),
+        key("down", Next, nav, "Next task", "Agents"),
+        key("k", Previous, nav, "Previous task", "Agents"),
+        key("up", Previous, nav, "Previous task", "Agents"),
+        key("enter", OpenTask, nav, "Open task", "Agents"),
+        key("cmd-enter", Start, page, "Start", "Agents"),
+        key("cmd-r", Refresh, page, "Refresh", "Agents"),
+        key("escape", Leave, Some("Agents > Input"), "Go back", "Agents"),
+        key("escape", Leave, page, "Go back", "Agents"),
+    ]
 }
 
 /// The models GitHub documents for tasks.

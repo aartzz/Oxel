@@ -26,8 +26,8 @@ use crate::{
     repos::{small_note, trouble},
 };
 
-#[derive(Clone, Copy, PartialEq)]
-enum Ask {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Ask {
     Delete,
     Transfer,
 }
@@ -228,7 +228,7 @@ impl ThreadPage {
         )
     }
 
-    fn ask_fate(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_fate(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.model.issue.as_ref().map(|issue| issue.node_id.clone()) else { return };
         let number = self.subject.number;
         let title = match ask {

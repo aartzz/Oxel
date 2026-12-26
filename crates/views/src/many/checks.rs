@@ -38,8 +38,7 @@ fn install(dir: &std::path::Path, cx: &mut TestAppContext) -> Arc<store::Store> 
     store.save_page(1, &key, &json!({"items":items,"total_count":3}).to_string(), None, None).unwrap();
     crate::code::testing::start(store.clone(), dir, cx);
     cx.update(|cx| {
-        crate::search::bind_keys(cx);
-        bind_keys(cx);
+        crate::bind_keys(cx);
     });
     store
 }

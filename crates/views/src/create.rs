@@ -37,8 +37,9 @@ use crate::{
 
 gpui_kit::actions!(create, [Submit]);
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-enter", Submit, Some("CreatePage"))]);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    vec![key("cmd-enter", Submit, Some("CreatePage"), "Submit", "Create")]
 }
 
 const FRESH: u64 = 120;

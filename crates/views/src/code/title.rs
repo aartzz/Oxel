@@ -10,7 +10,7 @@ use ui::{
 
 use super::format_count;
 use crate::{
-    How, Route,
+    How, PageAction, Route,
     bits::{counter, heading, hstack, leads_to, page_row, tag},
     hub, picture,
     repos::{fork, git_address},
@@ -93,6 +93,41 @@ pub fn use_template(account: u64, repo: &str) -> impl IntoElement + use<> {
     })
 }
 
+const WATCHING: [(Watching, &str, &str); 3] = [
+    (Watching::Unsubscribed, "Participating and @mentions", "Watch: participating and @mentions"),
+    (Watching::Subscribed, "All activity", "Watch: all activity"),
+    (Watching::Ignored, "Ignore", "Watch: ignore"),
+];
+
+/// Star, Watch and Fork, and what a repository's pages can start, for the palette.
+pub fn repo_actions(account: u64, repo: &str, cx: &App) -> Vec<PageAction> {
+    let Some(head) = hub(cx).read(cx).repo_head(account, repo) else { return vec![] };
+    let mut all = vec![];
+    let starred = head.viewer_has_starred;
+    let (icon, name) = if starred { (Octicon::StarFill, "Unstar") } else { (Octicon::Star, "Star") };
+    // What it was called when it was listed is what it does, even if that is so by now.
+    let send =
+        |id, name, icon, action: Action| PageAction::new(id, name, icon, move |_, cx| act(account, action.clone(), cx));
+    all.push(send("star", name, icon, Action::Star { repo: repo.into(), starred: !starred }));
+    let watching = head.viewer_subscription.clone().unwrap_or_default();
+    for (choice, _, name) in WATCHING {
+        if choice.name() != watching {
+            let id = match choice {
+                Watching::Unsubscribed => "watch-mentions",
+                Watching::Subscribed => "watch-all",
+                Watching::Ignored => "watch-ignore",
+            };
+            all.push(send(id, name, Octicon::Eye, Action::Watch { repo: repo.into(), watching: choice }));
+        }
+    }
+    let to_fork = repo.to_string();
+    let name = if fork::my_fork(account, repo, cx).is_some() { "Open your fork" } else { "Fork…" };
+    all.push(PageAction::new("fork", name, Octicon::RepoForked, move |window, cx| {
+        fork::fork_or_open(account, &to_fork, window, cx);
+    }));
+    all
+}
+
 /// The key that does the same, at the end of a field.
 pub fn key_hint(key: &'static str, p: &Palette) -> Div {
     div()
@@ -162,13 +197,8 @@ pub fn repo_title(account: u64, repo: &str, cx: &App) -> Div {
     let watch = small("watch", icon, label, head.watchers.total_count, label.into(), watchers);
     let name_for_menu = repo.to_string();
     let watch = watch.dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
-        let choices = [
-            (Watching::Unsubscribed, "Participating and @mentions"),
-            (Watching::Subscribed, "All activity"),
-            (Watching::Ignored, "Ignore"),
-        ];
         menu = menu.label("Notifications");
-        for (choice, text) in choices {
+        for (choice, text, _) in WATCHING {
             let repo = name_for_menu.clone();
             let item = PopupMenuItem::new(text).checked(choice.name() == watching);
             menu = menu.item(item.on_click(move |_, _, cx| {

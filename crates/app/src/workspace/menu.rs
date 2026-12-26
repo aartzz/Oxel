@@ -11,8 +11,9 @@ const REPOS: usize = 12;
 
 gpui_kit::actions!(menu, [Dismiss]);
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some("SideMenu"))]);
+pub(crate) fn keys() -> Vec<views::keys::Key> {
+    use views::keys::key;
+    vec![key("escape", Dismiss, Some("SideMenu"), "Dismiss menu", "Menu")]
 }
 
 pub struct SideMenu {

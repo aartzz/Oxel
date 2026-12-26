@@ -33,7 +33,7 @@ use views::{
 use crate::palette::{CreateKind, Palette, PaletteEvent};
 use menu::{MenuEvent, SideMenu};
 
-pub use menu::bind_keys;
+pub(crate) use menu::keys as menu_keys;
 
 gpui_kit::actions!(
     oxel,
@@ -53,6 +53,14 @@ gpui_kit::actions!(
         GoToInbox,
         NextReview,
         GoHome,
+        KeyboardShortcuts,
+        GoToCode,
+        GoToIssues,
+        GoToPulls,
+        GoToActions,
+        GoToProjects,
+        GoToWiki,
+        GoToDiscussions,
         ToggleMenu,
         ReopenTab,
         CopyLink,
@@ -369,7 +377,8 @@ impl Workspace {
             return;
         }
         let place = self.tabs[self.active].place.clone();
-        let palette = cx.new(|cx| Palette::new(window, cx).at(place));
+        let actions = self.tabs[self.active].page.clone().map_or(vec![], |page| page.actions(cx));
+        let palette = cx.new(|cx| Palette::new(window, cx).at(place).offering(actions, cx));
         self.show_palette(palette, window, cx);
     }
 
@@ -380,12 +389,20 @@ impl Workspace {
     }
 
     fn show_palette(&mut self, palette: Entity<Palette>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.subscribe_in(&palette, window, |this, _, event: &PaletteEvent, window, cx| {
+        let below = self.tabs[self.active].page.clone();
+        cx.subscribe_in(&palette, window, move |this, _, event: &PaletteEvent, window, cx| {
             this.palette = None;
             this.show(this.active, window, cx);
             match event {
                 PaletteEvent::Close => {}
                 PaletteEvent::Go(route) => this.go(route.clone(), false, window, cx),
+                PaletteEvent::Page(action) => {
+                    // Another page can have come to the front under it.
+                    let front = this.tabs[this.active].page.as_ref();
+                    if front.zip(below.as_ref()).is_some_and(|(front, below)| Rc::ptr_eq(front, below)) {
+                        (action.run)(window, cx);
+                    }
+                }
                 PaletteEvent::Run(action) => window.dispatch_action(action.boxed_clone(), cx),
             }
         })
@@ -443,6 +460,21 @@ impl Workspace {
     }
 
     /// Opens a page as the current account.
+    fn repository_page(&mut self, destination: fn(String) -> Route, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &self.tabs[self.active];
+        let account = tab.place.account;
+        if let Some(repo) = self.repository(cx) {
+            self.open(Place { account, route: destination(repo) }, How::Here, window, cx);
+        }
+    }
+
+    /// The repository that the page in front belongs to.
+    fn repository(&self, cx: &App) -> Option<String> {
+        let tab = &self.tabs[self.active];
+        let route = tab.page.as_ref().and_then(|page| page.route(cx)).unwrap_or_else(|| tab.place.route.clone());
+        route.section().map(|(repo, _)| repo)
+    }
+
     fn go(&mut self, route: Route, background: bool, window: &mut Window, cx: &mut Context<Self>) {
         let account = if has_own_tab(&route) { 0 } else { hub(cx).read(cx).main_account().map_or(0, |a| a.id) };
         let how = if background { How::Background } else { How::Here };
@@ -899,7 +931,12 @@ impl Workspace {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = index.min(self.tabs.len() - 1);
+        let index = index.min(self.tabs.len() - 1);
+        if index != self.active {
+            // It lists what can be done on the page it was opened over.
+            self.palette = None;
+        }
+        self.active = index;
         self.build_tab(self.active, window, cx);
         let mark = self.tabs[self.active].mark.take();
         if let Some(page) = &self.tabs[self.active].page {
@@ -1268,6 +1305,34 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.step(true, window, cx)))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleMenu, window, cx| this.toggle_menu(window, cx)))
+            .on_action(cx.listener(|this, _: &KeyboardShortcuts, window, cx| {
+                crate::keys::show(this.repository(cx).is_some(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToCode, window, cx| this.repository_page(Route::Repo, window, cx)))
+            .on_action(cx.listener(|this, _: &GoToIssues, window, cx| {
+                this.repository_page(|repo| Route::list_of(&repo, false), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToPulls, window, cx| {
+                this.repository_page(|repo| Route::list_of(&repo, true), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToActions, window, cx| {
+                this.repository_page(
+                    |repo| Route::Actions { repo, workflow: String::new(), query: String::new() },
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &GoToProjects, window, cx| {
+                this.repository_page(|repo| Route::Projects { repo, closed: false, words: String::new() }, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToWiki, window, cx| {
+                this.repository_page(|repo| Route::Wiki { repo, page: String::new(), rev: None }, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GoToDiscussions, window, cx| {
+                    this.repository_page(Route::discussions, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &GoHome, window, cx| this.go(Route::Home, false, window, cx)))
             .on_action(cx.listener(|this, _: &PublishFolder, _, cx| {
                 views::repos::setup::choose_folder(this.tabs[this.active].place.account, None, cx);
@@ -1401,6 +1466,69 @@ mod tests {
             views::Hub::install(store, engine, settings::SettingsFile::open(dir.join("settings.toml")), cx);
         });
         cx.add_window(Workspace::new)
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_belongs_to_the_page_below(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = with_tabs(cx, dir.path(), &[Route::Home, Route::Repo("o/r".into())]);
+        let ran = Rc::new(std::cell::Cell::new(0));
+        let count = ran.clone();
+        let action =
+            views::PageAction::new("count", "Count", ui::Octicon::Plus, move |_, _| count.set(count.get() + 1));
+        window
+            .update(cx, |this, window, cx| {
+                this.toggle_palette(window, cx);
+                let palette = this.palette.clone().unwrap();
+                palette.update(cx, |_, cx| cx.emit(PaletteEvent::Page(action.clone())));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(ran.get(), 1);
+        window
+            .update(cx, |this, window, cx| {
+                this.toggle_palette(window, cx);
+                let palette = this.palette.clone().unwrap();
+                let other = (this.active + 1) % this.tabs.len();
+                this.show(other, window, cx);
+                assert!(this.palette.is_none());
+                palette.update(cx, |_, cx| cx.emit(PaletteEvent::Page(action.clone())));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(ran.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn go_to_issues(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Route::Repo("o/r".into());
+        let window = with_tabs(cx, dir.path(), &[Route::Home, repo.clone()]);
+        cx.update(|cx| {
+            crate::keys::apply(&settings::Settings::default(), cx);
+        });
+        cx.run_until_parked();
+        let current = |cx: &mut TestAppContext| {
+            window.update(cx, |this, _, _| (this.active, this.tabs[this.active].place.route.clone())).unwrap()
+        };
+        cx.simulate_keystrokes(window.into(), "g i");
+        assert_eq!(current(cx).1, Route::Home);
+        window
+            .update(cx, |this, window, cx| {
+                let index = this.tabs.iter().position(|tab| tab.place.route == repo).unwrap();
+                this.show(index, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let initial = current(cx);
+        assert_eq!(initial.1, repo);
+        cx.simulate_keystrokes(window.into(), "g");
+        cx.executor().advance_clock(Duration::from_millis(1100));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "i");
+        assert_eq!(current(cx), initial);
+        cx.simulate_keystrokes(window.into(), "g i");
+        assert_eq!(current(cx), (initial.0, Route::list_of("o/r", false)));
     }
 
     fn move_to(window: WindowHandle<Workspace>, to: Option<&str>, cx: &mut TestAppContext) -> (Vec<Route>, String) {

@@ -43,7 +43,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Which page a route shows | `Workspace::build` in `crates/app/src/workspace.rs` |
 | Cmd-K | `crates/app/src/palette/` |
 | A shortcut of the whole app, or the menu bar | `crates/app/src/keys.rs` |
-| A shortcut of one page | `bind_keys` in that page's module |
+| A shortcut of one page | `keys()` in the page module, collected in `crates/views/src/keys.rs` |
 | Mac alerts and their buttons | `crates/app/src/alerts.rs` (`answer` does what was clicked), for workflow runs `run_alerts.rs` |
 | A color, a theme, the accent | `crates/ui/src/theme/` |
 | Button sizes | `crates/ui/src/button.rs` |
@@ -208,7 +208,7 @@ The program. The package and the binary are called `oxel`.
 | `workspace.rs` | The window: tabs, back and forward, which route opens which page |
 | `workspace/first.rs` | The first tab, which doesn't close |
 | `workspace/header.rs`, `menu.rs`, `tabs.rs`, `terminal.rs` | The bar, the side menu, the tabs, Copilot's program in the terminal |
-| `keys.rs` | Shortcuts and the menu bar |
+| `keys.rs` | App shortcuts, VoiceOver, the keyboard shortcuts dialog and the menu bar |
 | `palette/` | Cmd-K. `mod.rs` keys, picking and drawing, `search.rs` the first letters (`>`, `@`, `#`, `/`, `:`, `!`, `$`, `?`) and the groups, `entries.rs` what is read once on opening, `find.rs` matching and marks, `uses.rs` results by use (setting `palette.<account>`), `repository.rs` files, branches and lines |
 | `alerts.rs`, `run_alerts.rs` | Mac alerts for the inbox and for workflow runs |
 | `summon.rs` | The shortcut that works in every app |
@@ -226,7 +226,7 @@ Shared by all pages:
 | `shape.rs` | Groups and columns of a list: the menu, `arrange` (rows into groups), the lines above groups, the foot with "Load more". Kept per list as `lists.shape:<account>:<repo or *>:<kind>`. Tests in a window: `shape_checks.rs` |
 | `ahead.rs` | Fetches the first ten threads of a list that was still for a second |
 | `thread/peek.rs` | The space bar's look at a thread beside a list, `Peeking` in the three lists. Tests of both: `peek_checks.rs` |
-| `page.rs`, `route.rs`, `nav.rs` | What a page offers, places and addresses, the row of tabs |
+| `page.rs`, `route.rs`, `nav.rs` | What a page offers (`Page::actions` is what the palette lists for it), places and addresses, the row of tabs |
 | `bits.rs` | `hstack`, `page_column`, `list_box`, `heading`, `label_chip`, `leads_to`, `icon_button` and more |
 | `pace.rs` | When a page looks for news |
 | `refused.rs` | Errors in words that help, and the way out through `gh` |
@@ -252,7 +252,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`
 
 - **`thread/`**: `mod.rs` holds the page, `model.rs` what it shows, `draw.rs` how. `top.rs` is the head, `side.rs` the sidebar,
   `merge.rs` the merge box, `checks.rs` and `commits.rs` their tabs, `drafts.rs` unsent text, `pending.rs` the review being
-  written, `verdict.rs` finished reviews, `live.rs` news while the page is open, `gap.rs` the hidden middle of a long conversation.
+  written, `offers.rs` what can be done right now, for the buttons and the palette, `verdict.rs` finished reviews, `live.rs` news while the page is open, `gap.rs` the hidden middle of a long conversation.
   A `Text` in `model.rs` is only parsed when something looks at it.
 - **`thread/files/`**: `load.rs` reads the changes off the main thread, `draw.rs` draws them, `tree.rs` and `filter.rs` choose files,
   `pick.rs` and `review.rs` write comments, `rich.rs` shows pictures and tables, `span.rs` picks commits, `news.rs` handles a push while
@@ -421,6 +421,7 @@ Unsent text. A new kind that should show on the Drafts page has to be added to `
 In issue and pull request lists, `x` toggles the row reached with `j` or `k`. Shift-X or Shift-click extends the last
 choice over a range. Cmd-A toggles all loaded rows. Enter confirms a change. Escape cancels it or clears the selection.
 
-Those of the app are in `crates/app/src/keys.rs`. Each page binds its own in `bind_keys`, called from `bind_keys` in `crates/views/src/lib.rs`, and
-only while its key context is on screen: `InboxList`, `Thread`, `Search`, `Code`, `Actions`, `Project`, `Local` and so on. Users add and remove shortcuts in
+The app table is in `crates/app/src/keys.rs`. Page modules return their shortcuts from `keys()`.
+`crates/views/src/keys.rs` collects them in dispatch order. Only `local` still binds its own.
+Settings groups the defaults by section. Press `?` to see the active shortcuts for the focused page, including changes in
 the `[keys]` part of `settings.toml`, which is applied last.

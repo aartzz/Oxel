@@ -8,12 +8,17 @@ use github::{
     models::{Label, Team, User},
 };
 use gpui_kit::{prelude::*, *};
-use sync::{Action, Edit, agents, editing, projects};
+use sync::{Edit, agents, editing, projects};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Tooltip, color, octicon, time,
 };
 
-use super::{Subject, ThreadPage, links::Relation, projects::project_id};
+use super::{
+    ThreadPage,
+    links::Relation,
+    offers::{Offer, lock_label},
+    projects::project_id,
+};
 use crate::{
     avatar,
     bits::{code_title, hstack, icon_button, label_chip, page_column, person, strong, tag, vstack},
@@ -756,8 +761,7 @@ impl ThreadPage {
         };
 
         // 4. Type (issues only, when the org has types or one is set)
-        let show_type = !self.subject.is_pull
-            && (!self.model.issue_types.is_empty() || self.model.issue.as_ref().is_some_and(|i| i.kind.is_some()));
+        let show_type = self.has_types();
         let issue_type_rows: Vec<AnyElement> = self
             .model
             .issue
@@ -846,24 +850,17 @@ impl ThreadPage {
 
         // 7. Notifications
         let subscribed = self.subscribed_state();
-        let notif_btn = Button::new("toggle-subscribe")
-            .small()
-            .icon(if subscribed { Octicon::BellSlash } else { Octicon::Bell })
-            .label(if subscribed { "Unsubscribe" } else { "Subscribe" })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let next = !subscribed;
-                let Subject { account, repo, number, .. } = this.subject.clone();
-                let action = Action::edit(repo, number, Edit::Subscribe { subscribed: next });
-                if let Ok(id) = hub(cx).read(cx).engine.create(account, action) {
-                    this.subscribed = Some((id as i64, next));
-                }
-                cx.notify();
-            }));
+        let offers = self.offers(cx);
+        let quiet = |offer: &Offer, cx: &mut Context<Self>| {
+            offer.clone().button(cx).ghost().justify_start().px_0().small().icon(offer.icon)
+        };
+        let of = |id: &str| offers.iter().find(|offer| offer.id == id);
+        let notif_btn = of("toggle-subscribe").map(|offer| offer.clone().button(cx).small().icon(offer.icon));
         let notif_hint =
             if subscribed { "You're receiving notifications." } else { "You're not receiving notifications." };
         let notifications = vec![
             vstack(6.)
-                .child(notif_btn)
+                .children(notif_btn)
                 .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(notif_hint))
                 .into_any_element(),
         ];
@@ -884,82 +881,32 @@ impl ThreadPage {
         }));
 
         // 9. Lock conversation & Pin issue
-        let locked = self.model.locked();
-        let can_push = self.can_push();
-        let pinned = self.model.issue.as_ref().is_some_and(|i| i.pinned);
+        let locks: Vec<_> = offers.iter().filter(|offer| lock_label(offer.id).is_some()).cloned().collect();
         let view = cx.weak_entity();
-        let lock_control: Option<AnyElement> = editable.then(|| {
-            if locked {
-                Button::new("unlock-conversation")
-                    .ghost()
-                    .justify_start()
-                    .px_0()
-                    .small()
-                    .icon(Octicon::Unlock)
-                    .label("Unlock conversation")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.act(Edit::Lock { locked: false, reason: None }, cx);
-                    }))
-                    .into_any_element()
-            } else {
-                Button::new("lock-conversation")
-                    .ghost()
-                    .justify_start()
-                    .px_0()
-                    .small()
-                    .icon(Octicon::Lock)
-                    .label("Lock conversation")
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (label, reason) in [
-                            ("Lock without reason", None),
-                            ("Off-topic", Some("off-topic")),
-                            ("Too heated", Some("too heated")),
-                            ("Resolved", Some("resolved")),
-                            ("Spam", Some("spam")),
-                        ] {
-                            let view = view.clone();
-                            let reason = reason.map(str::to_string);
-                            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.act(Edit::Lock { locked: true, reason: reason.clone() }, cx);
-                                });
-                            }));
-                        }
-                        menu
-                    })
-                    .into_any_element()
-            }
-        });
-        let pin_control: Option<AnyElement> = (!self.subject.is_pull && can_push).then(|| {
-            Button::new("pin-issue")
+        let lock = (!locks.is_empty()).then(|| {
+            Button::new("lock-conversation")
                 .ghost()
                 .justify_start()
                 .px_0()
                 .small()
-                .icon(if pinned { Octicon::PinSlash } else { Octicon::Pin })
-                .label(if pinned { "Unpin issue" } else { "Pin issue" })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.act(Edit::Pin { pinned: !pinned }, cx);
-                }))
+                .icon(Octicon::Lock)
+                .label("Lock conversation")
+                .dropdown_menu(move |mut menu, _, _| {
+                    for offer in &locks {
+                        let (view, what) = (view.clone(), offer.what.clone());
+                        let label = lock_label(offer.id).unwrap_or(offer.name);
+                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| this.take(what.clone(), window, cx));
+                        }));
+                    }
+                    menu
+                })
                 .into_any_element()
         });
-
-        let extra = self.model.extra.pull_request.as_ref();
-        let open = self.model.pull.as_ref().is_some_and(|p| p.is_open() && !p.draft);
-        let to_draft = extra.filter(|e| open && !e.is_in_merge_queue && (self.can_write() || e.viewer_did_author));
-        let to_draft = to_draft.map(|e| {
-            let pull = e.id.clone();
-            Button::new("to-draft")
-                .ghost()
-                .justify_start()
-                .px_0()
-                .small()
-                .icon(Octicon::GitPullRequestDraft)
-                .label("Convert to draft")
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.act(Edit::Draft { pull: pull.clone(), draft: true }, cx)),
-                )
-        });
+        let unlock = of("unlock-conversation").map(|offer| quiet(offer, cx).into_any_element());
+        let lock_control = lock.or(unlock);
+        let pin_control = of("pin-issue").map(|offer| quiet(offer, cx));
+        let to_draft = of("to-draft").map(|offer| quiet(offer, cx));
 
         div()
             .id("sidebar")
@@ -1038,7 +985,7 @@ impl ThreadPage {
             })
     }
 
-    fn subscribed_state(&self) -> bool {
+    pub(super) fn subscribed_state(&self) -> bool {
         if let Some(pull) = &self.model.extra.pull_request {
             return pull.viewer_subscription.as_deref() == Some("SUBSCRIBED");
         }

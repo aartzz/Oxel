@@ -33,20 +33,21 @@ use crate::{
 
 gpui_kit::actions!(search, [Next, Previous, Open, OpenBackground, FocusSearch, FocusList, Refresh]);
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let nav = Some("Search && !Input");
-    cx.bind_keys([
-        KeyBinding::new("j", Next, nav),
-        KeyBinding::new("down", Next, nav),
-        KeyBinding::new("k", Previous, nav),
-        KeyBinding::new("up", Previous, nav),
-        KeyBinding::new("enter", Open, nav),
-        KeyBinding::new("o", Open, nav),
-        KeyBinding::new("cmd-enter", OpenBackground, nav),
-        KeyBinding::new("/", FocusSearch, nav),
-        KeyBinding::new("cmd-r", Refresh, Some("Search")),
-        KeyBinding::new("escape", FocusList, Some("Search > Input")),
-    ]);
+    vec![
+        key("j", Next, nav, "Next result", "Search"),
+        key("down", Next, nav, "Next result", "Search"),
+        key("k", Previous, nav, "Previous result", "Search"),
+        key("up", Previous, nav, "Previous result", "Search"),
+        key("enter", Open, nav, "Open", "Search"),
+        key("o", Open, nav, "Open", "Search"),
+        key("cmd-enter", OpenBackground, nav, "Open in background", "Search"),
+        key("/", FocusSearch, nav, "Focus search", "Search"),
+        key("cmd-r", Refresh, Some("Search"), "Refresh", "Search"),
+        key("escape", FocusList, Some("Search > Input"), "Focus list", "Search"),
+    ]
 }
 
 /// Saved answers younger than this are shown without asking again.
@@ -1214,7 +1215,7 @@ mod tests {
         let before = "# keep this\n[searches]\na = 'old'\n";
         std::fs::write(&file, before).unwrap();
         crate::code::testing::install(dir.path(), cx);
-        cx.update(bind_keys);
+        cx.update(crate::bind_keys);
         let page = cx.add_window(|window, cx| SearchView::new(1, "three".into(), false, window, cx));
         page.update(cx, |page, window, cx| page.name_search(window, cx)).unwrap();
         cx.run_until_parked();

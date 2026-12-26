@@ -137,11 +137,7 @@ impl RepoList {
                 .when(id != "labels", |d| d.tooltip("Opens github.com"))
                 .on_click(move |_, _, cx| open_list_page(account, &repo, id, cx))
         };
-        let new = if self.pulls {
-            Route::NewPull { repo: self.repo.clone(), range: String::new() }
-        } else {
-            Route::NewIssue(self.repo.clone())
-        };
+        let new = self.new_item();
         let above = self.above.as_ref();
         hstack(8.)
             .flex_none()

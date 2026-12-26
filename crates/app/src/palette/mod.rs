@@ -16,7 +16,7 @@ use uses::Uses;
 use gpui_kit::{component::IndexPath, prelude::*, *};
 use store::{Item, ItemState};
 use ui::{ActiveLook, Command, CommandGroup, CommandItem, CommandState, Octicon, color, octicon};
-use views::{GistTab, NamedSymbol, Place, Route, best_symbols, hub, symbols_in_clone, symbols_in_file};
+use views::{GistTab, NamedSymbol, PageAction, Place, Route, best_symbols, hub, symbols_in_clone, symbols_in_file};
 
 use crate::workspace::*;
 
@@ -45,6 +45,8 @@ enum Pick {
     ChooseRepo(CreateKind),
     FindSymbol,
     Sign(char),
+    /// Something of the page below.
+    Page(PageAction),
 }
 
 pub struct Palette {
@@ -86,6 +88,7 @@ pub enum PaletteEvent {
     Close,
     Go(Route),
     Run(Box<dyn Action>),
+    Page(PageAction),
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -198,6 +201,13 @@ impl Palette {
     /// Says which page is below the palette.
     pub fn at(self, place: Place) -> Self {
         Self { here: Some(place), ..self }
+    }
+
+    /// Lists what can be done on the page below.
+    pub fn offering(mut self, actions: Vec<PageAction>, cx: &mut Context<Self>) -> Self {
+        self.entries.offer(actions, cx.palette());
+        self.search("", cx);
+        self
     }
 
     /// Only asks for a repository, to create something in it.
@@ -332,6 +342,7 @@ impl Palette {
                 self.state.update(cx, |s, cx| s.set_query(sign, window, cx));
             }
             Pick::Go(route) => cx.emit(PaletteEvent::Go(route.clone())),
+            Pick::Page(action) => cx.emit(PaletteEvent::Page(action.clone())),
             Pick::Run(action) => cx.emit(PaletteEvent::Run(action.boxed_clone())),
             Pick::FindSymbol => {
                 self.symbols.asked = true;

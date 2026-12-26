@@ -25,24 +25,29 @@ use slash::{Choice, Command};
 
 gpui_kit::actions!(editor, [Bold, Italic, Code, Link, Quote, GoOn, LevelIn, LevelOut, PastePlain, CloseMenu, Outside]);
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
     let ctx = Some("MarkdownEditor > Input");
-    cx.bind_keys([
-        KeyBinding::new("cmd-b", Bold, ctx),
-        KeyBinding::new("cmd-i", Italic, ctx),
-        KeyBinding::new("cmd-e", Code, ctx),
-        KeyBinding::new("cmd-k", Link, ctx),
-        KeyBinding::new("cmd-shift-.", Quote, ctx),
-        KeyBinding::new("cmd-shift-e", Outside, ctx),
-    ]);
-    // They pass on to the field where they mean nothing special.
-    cx.bind_keys([
-        KeyBinding::new("enter", GoOn, ctx),
-        KeyBinding::new("escape", CloseMenu, ctx),
-        KeyBinding::new("tab", LevelIn, ctx),
-        KeyBinding::new("shift-tab", LevelOut, ctx),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-v" } else { "ctrl-shift-v" }, PastePlain, ctx),
-    ]);
+    vec![
+        key("cmd-b", Bold, ctx, "Bold", "Markdown"),
+        key("cmd-i", Italic, ctx, "Italic", "Markdown"),
+        key("cmd-e", Code, ctx, "Inline code", "Markdown"),
+        key("cmd-k", Link, ctx, "Link", "Markdown"),
+        key("cmd-shift-.", Quote, ctx, "Quote", "Markdown"),
+        key("cmd-shift-e", Outside, ctx, "Open in editor", "Markdown"),
+        // They pass on to the field where they mean nothing special.
+        key("enter", GoOn, ctx, "Continue list", "Markdown"),
+        key("escape", CloseMenu, ctx, "Close menu", "Markdown"),
+        key("tab", LevelIn, ctx, "Indent", "Markdown"),
+        key("shift-tab", LevelOut, ctx, "Outdent", "Markdown"),
+        key(
+            if cfg!(target_os = "macos") { "cmd-shift-v" } else { "ctrl-shift-v" },
+            PastePlain,
+            ctx,
+            "Paste as plain text",
+            "Markdown",
+        ),
+    ]
 }
 
 /// Result of a pure text transformation: new full text and resulting UTF-8 selection range.
@@ -1370,7 +1375,7 @@ mod tests {
     fn keys_go_on_with_lists_and_answer_the_menu(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let window = files::tests::editor(dir.path(), cx);
-        cx.update(bind_keys);
+        cx.update(crate::bind_keys);
         cx.executor().allow_parking();
         assert_eq!(typed("enter b", "- a", window, cx), "- a\n- b");
         assert_eq!(typed("enter enter", "- a", window, cx), "- a\n");
@@ -1393,7 +1398,7 @@ mod tests {
     fn pasting_makes_links_and_tables_unless_it_should_be_plain(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let window = files::tests::editor(dir.path(), cx);
-        cx.update(bind_keys);
+        cx.update(crate::bind_keys);
         cx.executor().allow_parking();
         let clip = |text: &str, cx: &mut TestAppContext| cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
         clip("https://example.com", cx);

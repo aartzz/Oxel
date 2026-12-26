@@ -26,8 +26,9 @@ use ui::{
 };
 
 gpui_kit::actions!(milestones_page, [Refresh]);
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-r", Refresh, Some("Milestones"))]);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    vec![key("cmd-r", Refresh, Some("Milestones"), "Refresh", "Milestones")]
 }
 
 const SORTS: [&str; 6] =

@@ -269,6 +269,14 @@ impl RepoList {
 
     // The search
 
+    /// The form for a new issue or pull request here.
+    fn new_item(&self) -> Route {
+        match self.pulls {
+            true => Route::NewPull { repo: self.repo.clone(), range: String::new() },
+            false => Route::NewIssue(self.repo.clone()),
+        }
+    }
+
     fn kind(&self) -> &'static str {
         if self.embedded {
             ""
@@ -614,6 +622,19 @@ impl Focusable for RepoList {
 }
 
 impl Page for RepoList {
+    fn actions(&self, cx: &mut Context<Self>) -> Vec<crate::PageAction> {
+        let (account, new) = (self.account, self.new_item());
+        let name = if self.pulls { "New pull request here" } else { "New issue here" };
+        vec![
+            crate::PageAction::new("new-item", name, Octicon::Plus, move |_, cx| {
+                hub(cx).clone().update(cx, |hub, cx| hub.open(account, new.clone(), false, cx));
+            }),
+            crate::page::action("search", "Search this list", Octicon::Search, cx, |this, window, cx| {
+                this.input.update(cx, |input, cx| input.focus(window, cx));
+            }),
+        ]
+    }
+
     fn route(&self) -> Option<Route> {
         let query = format!("repo:{} {}", self.repo, self.query).trim().to_string();
         Some(if self.pulls { Route::Pulls(query) } else { Route::Issues(query) })

@@ -28,13 +28,15 @@ pub use upload::UploadPage;
 
 gpui_kit::actions!(files, [CommitChanges]);
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-s", CommitChanges, Some("ChangeFiles")),
-        KeyBinding::new("cmd-enter", CommitChanges, Some("ChangeFiles")),
-        KeyBinding::new("cmd-enter", CommitChanges, Some("ChangeFiles > Input")),
-    ]);
-    commit::bind_keys(cx);
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    use crate::keys::key;
+    let mut keys = vec![
+        key("cmd-s", CommitChanges, Some("ChangeFiles"), "Commit changes", "Files"),
+        key("cmd-enter", CommitChanges, Some("ChangeFiles"), "Commit changes", "Files"),
+        key("cmd-enter", CommitChanges, Some("ChangeFiles > Input"), "Commit changes", "Files"),
+    ];
+    keys.extend(commit::keys());
+    keys
 }
 
 /// What the pages that change files have in common: the branch, what GitHub says about it, and the box
