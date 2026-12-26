@@ -586,16 +586,16 @@ impl RepoList {
                 .child(label)
                 .children(count.map(|n| counter(grouped(n), p).text_color(color(p.fg_default))))
         };
-        let on = now == Some("active");
-        let organization = self.above.as_ref().is_some_and(|repo| repo.is_in_organization);
-        let active =
-            (!self.pulls && !self.embedded && (organization || on)).then(|| state("active", "Active", self.active, on));
-        let room = if active.is_some() { room - ACTIVE_TAB } else { room };
         // GitHub counts the other states by the exact words.
         let count = |n: Option<u64>, on: bool| match self.is_similar() {
             true => self.total.filter(|_| on),
             false => n,
         };
+        let on = now == Some("active");
+        let organization = self.above.as_ref().is_some_and(|repo| repo.is_in_organization);
+        let active = (!self.pulls && !self.embedded && (organization || on))
+            .then(|| state("active", "Active", count(self.active, on), on));
+        let room = if active.is_some() { room - ACTIVE_TAB } else { room };
         let is_closed = matches!(now, Some("closed" | "merged"));
         let states = hstack(4.)
             .flex_none()

@@ -214,10 +214,12 @@ fn words(text: &str) -> Vec<Range<usize>> {
 
 /// Whether the text has words to look for, besides filters and what is left out.
 pub fn has_words(text: &str) -> bool {
-    words(text).into_iter().map(|at| &text[at]).any(|word| {
-        let word = word.trim_matches(['(', ')']);
-        let filter = pair(word).is_some_and(|(_, value)| !value.is_empty());
-        word.contains(char::is_alphanumeric) && !word.starts_with('-') && !filter && !joins(word) && word != "NOT"
+    terms(text).any(|term| {
+        if let Some(inside) = term.strip_prefix('(').and_then(|term| term.strip_suffix(')')) {
+            return has_words(inside);
+        }
+        let filter = pair(term).is_some_and(|(_, value)| !value.is_empty());
+        term.contains(char::is_alphanumeric) && !term.starts_with('-') && !filter && !joins(term) && term != "NOT"
     })
 }
 
@@ -293,7 +295,14 @@ mod tests {
 
     #[test]
     fn filters_are_no_words() {
-        for text in ["", "is:open label:\"good first issue\"", "-crash is:open", "(is:open OR is:closed)", "- ()"] {
+        for text in [
+            "",
+            "is:open label:\"good first issue\"",
+            "-crash is:open",
+            "(is:open OR is:closed)",
+            "- ()",
+            "-(crash OR freeze)",
+        ] {
             assert!(!has_words(text), "{text}");
         }
         for text in ["crash", "is:open crash", "(label:a OR crash)", "\"exact words\"", "panic: at start"] {

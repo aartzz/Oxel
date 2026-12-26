@@ -89,7 +89,9 @@ impl From<&ApiError> for PageError {
         Self {
             message: e.to_string(),
             needs_scope: matches!(e, ApiError::NeedsScope(_)),
-            refused: matches!(e, ApiError::Status { status, .. } if !matches!(status, 408 | 429 | 500..)),
+            // GraphQL answers 200 also when it broke, and only its words say so.
+            refused: matches!(e, ApiError::Status { status, message }
+                if !matches!(status, 408 | 429 | 500..) && !message.starts_with("Something went wrong")),
         }
     }
 }
@@ -372,5 +374,19 @@ fn empty_on_404(path: &str) -> Option<&'static str> {
         Some("false")
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_answer_is_no_refusal() {
+        let refused =
+            |status, message: &str| PageError::from(&ApiError::Status { status, message: message.into() }).refused;
+        assert!(refused(200, "Semantic search is not available"));
+        assert!(!refused(200, "Something went wrong while executing your query. Please include `A1` when reporting."));
+        assert!(!refused(502, "Bad gateway"));
     }
 }

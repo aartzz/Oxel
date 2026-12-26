@@ -41,7 +41,7 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 | Invitations: the cards, and sending an answer once | `crates/views/src/inbox/invitations.rs`, `crates/sync/src/invitations.rs` |
 | Where a notification leads | `target` in `crates/views/src/inbox.rs`, and `seek.rs` where GitHub gives no address |
 | Which page a route shows | `Workspace::build` in `crates/app/src/workspace.rs` |
-| Cmd-K | `crates/app/src/palette.rs` |
+| Cmd-K | `crates/app/src/palette/` |
 | A shortcut of the whole app, or the menu bar | `crates/app/src/keys.rs` |
 | A shortcut of one page | `bind_keys` in that page's module |
 | Mac alerts and their buttons | `crates/app/src/alerts.rs` (`answer` does what was clicked), for workflow runs `run_alerts.rs` |
@@ -209,7 +209,7 @@ The program. The package and the binary are called `oxel`.
 | `workspace/first.rs` | The first tab, which doesn't close |
 | `workspace/header.rs`, `menu.rs`, `tabs.rs`, `terminal.rs` | The bar, the side menu, the tabs, Copilot's program in the terminal |
 | `keys.rs` | Shortcuts and the menu bar |
-| `palette.rs` | Cmd-K |
+| `palette/` | Cmd-K. `mod.rs` keys, picking and drawing, `search.rs` the first letters (`>`, `@`, `#`, `/`, `:`, `!`, `$`, `?`) and the groups, `entries.rs` what is read once on opening, `find.rs` matching and marks, `uses.rs` results by use (setting `palette.<account>`), `repository.rs` files, branches and lines |
 | `alerts.rs`, `run_alerts.rs` | Mac alerts for the inbox and for workflow runs |
 | `summon.rs` | The shortcut that works in every app |
 | `frame.rs` | Remembers where the window was |
@@ -222,6 +222,7 @@ Shared by all pages:
 |---|---|
 | `review_queue.rs` | Next review, shared Home search and review rounds per account. Strip in `thread/top.rs` |
 | `hub.rs` | Store, engine, settings and clones for every page. Opening pages, avatars |
+| `similar.rs` | The switch "Similar words" above lists of issues, for both kinds of list. Off when GitHub refuses, not when offline |
 | `shape.rs` | Groups and columns of a list: the menu, `arrange` (rows into groups), the lines above groups, the foot with "Load more". Kept per list as `lists.shape:<account>:<repo or *>:<kind>`. Tests in a window: `shape_checks.rs` |
 | `ahead.rs` | Fetches the first ten threads of a list that was still for a second |
 | `thread/peek.rs` | The space bar's look at a thread beside a list, `Peeking` in the three lists. Tests of both: `peek_checks.rs` |
