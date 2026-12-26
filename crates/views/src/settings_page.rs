@@ -18,6 +18,7 @@ mod rows;
 mod shortcuts;
 mod storage;
 mod themes;
+mod usage;
 
 use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, Octicon, color};
@@ -36,6 +37,7 @@ fn icon(section: AppSettings) -> Octicon {
     match section {
         AppSettings::General => Octicon::Gear,
         AppSettings::Account => Octicon::Person,
+        AppSettings::Usage => Octicon::Meter,
         AppSettings::Appearance => Octicon::Paintbrush,
         AppSettings::Shortcuts => Octicon::CommandPalette,
         AppSettings::Inbox => Octicon::Inbox,
@@ -53,6 +55,7 @@ fn make(section: AppSettings, window: &mut Window, cx: &mut App) -> AnyView {
     match section {
         AppSettings::General => cx.new(general::General::new).into(),
         AppSettings::Account => cx.new(|cx| account::Account::new(window, cx)).into(),
+        AppSettings::Usage => cx.new(usage::Usage::new).into(),
         AppSettings::Appearance => cx.new(|cx| appearance::Appearance::new(window, cx)).into(),
         AppSettings::Shortcuts => cx.new(shortcuts::Shortcuts::new).into(),
         AppSettings::Inbox => cx.new(|_| inbox::Inbox).into(),
@@ -93,6 +96,9 @@ impl SettingsPage {
         }
         if section != AppSettings::Diagnostics {
             self.made.retain(|(made, _)| *made != AppSettings::Diagnostics);
+        }
+        if section != AppSettings::Usage {
+            self.made.retain(|(made, _)| *made != AppSettings::Usage);
         }
         self.section = section;
         // What had the keyboard isn't drawn any more.

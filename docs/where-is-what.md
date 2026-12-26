@@ -199,7 +199,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Custom properties | `properties.rs` | `properties.rs` | `repo_settings/properties.rs` | `properties.rs` | |
 | Pages, autolinks | `site.rs` | `site.rs` | `repo_settings/pages.rs`, `repo_settings/autolinks.rs` | `site.rs` | |
 | Copilot | `agents.rs`, `automations.rs`, `spaces.rs` | `agents.rs`, `automations.rs`, `spaces.rs` | `agents/` | `agents.rs`, `automations.rs`, `spaces.rs` | `agents.rs`, `automations.rs`, `spaces.rs` |
-| Profiles, home | `profile.rs`, `star_lists.rs`, `feed.rs`, `account.rs` | `profile.rs`, `me.rs`, `account.rs`, `ssh_keys.rs`, `star_lists.rs`, `feed/` | `profile.rs`, `profile/{readme,activity,calendar,graph,lists,status,edit,star_lists}.rs`, `home/`, `settings_page/account/` | `profile.rs`, `star_lists.rs`, `feed.rs`, `account.rs` | `profile.rs`, `me.rs`, `account.rs`, `star_lists.rs`, `feed.rs` |
+| Profiles, home | `profile.rs`, `star_lists.rs`, `feed.rs`, `account.rs`, `usage.rs` | `profile.rs`, `me.rs`, `account.rs`, `ssh_keys.rs`, `usage.rs`, `star_lists.rs`, `feed/` | `profile.rs`, `profile/{readme,activity,calendar,graph,lists,status,edit,star_lists}.rs`, `home/`, `settings_page/account/`, `settings_page/usage.rs` | `profile.rs`, `star_lists.rs`, `feed.rs`, `account.rs`, `usage.rs` | `profile.rs`, `me.rs`, `account.rs`, `usage.rs`, `star_lists.rs`, `feed.rs` |
 | New repositories, forks | `code.rs`, `models.rs` | `repos.rs` | `repos/` | `repos.rs` | `repos.rs` |
 | Writing text | | `completions.rs`, `replies.rs`, `tasks.rs`, `attachments.rs` | `editor.rs`, `editor/` | `completions.rs`, `rich.rs` | `completions.rs`, `replies.rs`, `tasks.rs`, `attachments.rs` |
 | The way through `gh` | | `gh.rs`, `live.rs` | `refused.rs`, `settings_page/access.rs` | `walled.rs` | `gh.rs`, `live.rs` |
@@ -282,7 +282,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
   comes from `git.initial_branch` in Settings → Git, then Git’s `init.defaultBranch`, then `main`.
   Both the folder picker in `local/away.rs` and first-time publishing in `repos/publish.rs` use it.
   `parts.rs` words of a line, splitting a hunk, selecting only spaces and the menu of a changed file, `stashes.rs` the dialogs for stashes, `remotes.rs`, `worktrees.rs`, `submodules.rs` and `positions.rs` lists beside the branches, `back.rs` the question before a branch goes back, `gone.rs` the banner that brings one back, `edit.rs` editing the lines of a hunk in the file (`Repo::edit_hunk`).
-- **`settings_page/`**: a file per section: `general.rs`, `account/` (`mod.rs`, `emails.rs`, `keys.rs`, `blocks.rs`, `checks.rs`), `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
+- **`settings_page/`**: a file per section: `general.rs`, `account/` (`mod.rs`, `emails.rs`, `keys.rs`, `blocks.rs`, `checks.rs`), `usage.rs` (`usage/checks.rs`), `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
   `advanced.rs`, `storage.rs`, `diagnostics.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
 

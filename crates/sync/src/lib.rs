@@ -71,6 +71,7 @@ pub mod suggest;
 pub mod task_issue;
 pub mod tasks;
 pub mod transfers;
+pub mod usage;
 mod video;
 pub mod wants;
 pub mod watching;

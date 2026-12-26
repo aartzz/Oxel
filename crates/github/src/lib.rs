@@ -38,6 +38,7 @@ pub mod session;
 pub mod site;
 pub mod spaces;
 pub mod star_lists;
+pub mod usage;
 pub mod vault;
 pub mod workflow_check;
 pub mod workflow_words;

@@ -44,12 +44,14 @@ pub enum Gap {
     ProjectScope,
     /// Reporting someone's comment to GitHub.
     Report,
+    /// Billing budgets and payment on github.com.
+    Billing,
     /// The user asked for the same page in the browser.
     SamePage,
 }
 
 impl Gap {
-    const ALL: [Gap; 17] = [
+    const ALL: [Gap; 18] = [
         Gap::Discussions,
         Gap::Wiki,
         Gap::Security,
@@ -66,6 +68,7 @@ impl Gap {
         Gap::Access,
         Gap::ProjectScope,
         Gap::Report,
+        Gap::Billing,
         Gap::SamePage,
     ];
 
@@ -88,6 +91,7 @@ impl Gap {
             Gap::Access => ("Asking for access", None),
             Gap::ProjectScope => ("Projects without permission", None),
             Gap::Report => ("Reporting a comment", None),
+            Gap::Billing => ("Budgets and payment", None),
             Gap::SamePage => ("The same page, on purpose", None),
         }
     }

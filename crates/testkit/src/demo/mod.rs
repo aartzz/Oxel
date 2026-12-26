@@ -46,6 +46,7 @@ mod spaces;
 mod star_lists;
 mod starters;
 mod task_issue;
+mod usage;
 mod walled;
 mod watching;
 mod wiki;
@@ -428,6 +429,9 @@ fn handle_request(
         });
     }
     if let Some(answer) = account::handle(&mut st, rec.method.as_str(), &segs, &rec.body) {
+        return Some(answer);
+    }
+    if let Some(answer) = usage::handle(rec.method.as_str(), &segs, query) {
         return Some(answer);
     }
     match (rec.method.as_str(), segs.as_slice()) {

@@ -615,6 +615,7 @@ pub enum AppSettings {
     #[default]
     General,
     Account,
+    Usage,
     Appearance,
     Shortcuts,
     Inbox,
@@ -629,9 +630,10 @@ pub enum AppSettings {
 
 impl AppSettings {
     /// In the order of the list beside them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::General,
         Self::Account,
+        Self::Usage,
         Self::Appearance,
         Self::Shortcuts,
         Self::Inbox,
@@ -648,6 +650,7 @@ impl AppSettings {
         match self {
             Self::General => "General",
             Self::Account => "Account",
+            Self::Usage => "Usage",
             Self::Appearance => "Appearance",
             Self::Shortcuts => "Shortcuts",
             Self::Inbox => "Inbox",
