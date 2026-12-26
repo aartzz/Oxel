@@ -318,7 +318,9 @@ impl Repo {
 
     /// `git reset --keep` keeps the files that `run` doesn't touch, but not that they were staged. Stages them again.
     pub(crate) fn keep_staged(&self, run: impl FnOnce() -> Result<()>) -> Result<()> {
-        let args = ["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD", "--"];
+        // Without files that are only announced with `git add -N`: they would be staged as empty.
+        let args = ["diff-index", "--cached", "--ita-invisible-in-index", "--raw", "-z", "--no-renames"];
+        let args = args.into_iter().chain(["--no-abbrev", "HEAD", "--"]);
         let staged = self.git_read(args)?.stdout;
         run()?;
         let (mut gone, mut there) = (Vec::new(), Vec::new());
@@ -476,7 +478,7 @@ impl Repo {
         let snap_oid = reference.peel_to_id().map_err(|e| GitError::Gix(e.to_string()))?.detach().to_string();
 
         // The snapshot before it has no ignored files, so one of them would be gone.
-        self.none_in_the_way(self.ignored_among(self.replaced_from_index(&snap_oid)?)?)?;
+        self.none_in_the_way(self.ignored_from_index(&snap_oid)?)?;
         // What is there now would be lost otherwise.
         self.take_snapshot("before restoring a snapshot")?;
         let source_arg = format!("--source={snap_oid}");

@@ -343,11 +343,11 @@ mod tests {
         let (next, far) = ("refs/heads/origin/next".to_owned(), "refs/remotes/origin/next".to_owned());
         let branches = || [("refs/heads/main".into(), true), (next.clone(), false), (far.clone(), false)].into_iter();
         c.change_hidden(branches(), Visibility::Toggle(next.clone()));
-        assert_eq!(c.hidden, [next.clone()]);
+        assert_eq!(c.hidden, std::slice::from_ref(&next));
         // Kept by an earlier version.
         c.hidden = vec!["origin/next".into()];
         c.change_hidden(branches(), Visibility::Toggle(next.clone()));
-        assert_eq!(c.hidden, [far.clone()]);
+        assert_eq!(c.hidden, std::slice::from_ref(&far));
     }
     #[test]
     fn avatars() {

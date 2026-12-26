@@ -271,7 +271,7 @@ impl Repo {
     }
 
     /// The branch and its commit before the first patch. One started in a terminal left it in ORIG_HEAD.
-    pub(crate) fn am_started_at(&self) -> Option<(String, String)> {
+    fn am_started_at(&self) -> Option<(String, String)> {
         let (branch, now) = self.current_branch_oid()?;
         let noted = fs::read_to_string(self.git_dir().join("rebase-apply").join(STARTED_AT)).ok();
         if let Some((on, oid)) = noted.as_deref().and_then(|text| text.trim().split_once('\n')) {

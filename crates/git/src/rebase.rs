@@ -168,6 +168,10 @@ impl Repo {
         let operation = self.operation()?;
         if let Some(operation) = &operation {
             self.can_go_on(operation, true)?;
+            // A half resolved conflict would be lost. Patches take their own.
+            if !matches!(operation, Operation::Patches { .. } | Operation::Bisect) {
+                self.take_snapshot("before skipping")?;
+            }
         }
         match operation {
             Some(Operation::Rebase { .. }) => {
@@ -214,7 +218,7 @@ impl Repo {
         // Git's own list of the branches that move along: name, before, after.
         let others = self.of_the_rebase("update-refs").unwrap_or_default();
         let others: Vec<&str> = others.lines().collect();
-        let others = others.chunks_exact(3).filter_map(|c| Some((c[0].strip_prefix("refs/heads/")?, c[1])));
+        let others = others.as_chunks::<3>().0.iter().filter_map(|c| Some((c[0].strip_prefix("refs/heads/")?, c[1])));
         let others = others.map(|(name, old)| (name.to_owned(), old.to_owned())).collect();
         let note = self.rewrite_under_way();
         let melting = ["message-squash", "message-fixup", "current-fixups"];

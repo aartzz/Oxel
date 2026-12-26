@@ -201,3 +201,30 @@ fn a_snapshot_does_not_replace_an_ignored_file() {
     let newest = &w.repo.snapshots().unwrap()[0].oid;
     assert_eq!(git(&w.work, &["show", &format!("{newest}:old")]), "mine");
 }
+
+#[test]
+fn a_file_that_is_only_announced_is_not_staged_as_empty() {
+    let w = World::new();
+    w.write("later", "text\n");
+    git(&w.work, &["add", "-N", "later"]);
+    w.repo.go_back("main", &w.second, &w.first).unwrap();
+    assert_eq!(git(&w.work, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(w.read("later"), "text\n");
+}
+
+#[test]
+fn an_ignored_file_beside_others_in_a_folder_stops_a_snapshot() {
+    let w = World::new();
+    // The snapshot has a file `both`.
+    w.repo.go_back("main", &w.second, &w.first).unwrap();
+    let id = w.repo.snapshots().unwrap()[0].id.clone();
+    git(&w.work, &["rm", "-q", "both"]);
+    git(&w.work, &["commit", "-qm", "third"]);
+    w.write(".git/info/exclude", "z.ign\n");
+    fs::create_dir(w.work.join("both")).unwrap();
+    w.write("both/a.txt", "not ignored\n");
+    w.write("both/z.ign", "mine\n");
+    let said = w.repo.restore_snapshot(&id).unwrap_err().to_string();
+    assert!(said.contains("both/z.ign would be overwritten"), "{said}");
+    assert_eq!(w.read("both/z.ign"), "mine\n");
+}

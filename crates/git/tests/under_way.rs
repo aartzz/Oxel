@@ -246,3 +246,88 @@ fn an_abort_keeps_commits_that_came_meanwhile() {
     repo.abort_operation().expect("aborted");
     assert_eq!(git(dir, &["log", "-1", "--format=%s"]), "Main");
 }
+
+#[test]
+fn a_folder_where_a_conflicted_file_was() {
+    for skip in [false, true] {
+        let (_folder, repo) = apart();
+        let dir = repo.path();
+        repo.cherry_pick(&["other"]).expect_err("a conflict");
+        fs::remove_file(dir.join("a")).expect("removed");
+        fs::create_dir(dir.join("a")).expect("made");
+        write(dir, "a/secret", "mine\n");
+        let done = if skip { repo.skip_operation() } else { repo.abort_operation() };
+        assert!(done.expect_err("refused").to_string().contains("a/secret would be overwritten"));
+        assert_eq!(fs::read_to_string(dir.join("a/secret")).expect("there"), "mine\n");
+    }
+}
+
+#[test]
+fn a_file_that_the_new_base_took_out_and_a_later_commit_changes() {
+    for how in ["--apply", "--rebase-merges"] {
+        let (_folder, repo) = apart();
+        let dir = repo.path();
+        write(dir, "secret", "changed\n");
+        git(dir, &["add", "-f", "secret"]);
+        commit(dir, "Changes it");
+        let out = Command::new("git").current_dir(dir).args(["rebase", how, "other"]).output().expect("git runs");
+        assert!(!out.status.success());
+        write(dir, "secret", "mine\n");
+        write(dir, "a", "both\n");
+        git(dir, &["add", "a"]);
+        refused(&repo, repo.continue_operation());
+    }
+}
+
+#[test]
+fn patches_given_up_without_a_branch() {
+    let (_folder, repo) = apart();
+    let dir = repo.path();
+    // The first takes the file out, the second conflicts.
+    git(dir, &["switch", "-q", "--detach", "main"]);
+    git(dir, &["rm", "-q", "secret"]);
+    commit(dir, "Out");
+    write(dir, "a", "third\n");
+    commit(dir, "Third");
+    git(dir, &["format-patch", "-q", "-2", "-o", ".git/mails"]);
+    git(dir, &["switch", "-q", "--detach", "main~1"]);
+    let mails = ["am", ".git/mails/0001-Out.patch", ".git/mails/0002-Third.patch"];
+    let out = Command::new("git").current_dir(dir).args(mails).output().expect("git runs");
+    assert!(!out.status.success());
+    assert!(!dir.join("secret").exists());
+    write(dir, "secret", "mine\n");
+    refused(&repo, repo.abort_operation());
+}
+
+#[test]
+fn what_the_stopped_pick_brought_can_be_left_out() {
+    let (_folder, repo) = empty();
+    let dir = repo.path();
+    git(dir, &["switch", "-qc", "other"]);
+    write(dir, "a", "other\n");
+    write(dir, "new", "new\n");
+    commit(dir, "One");
+    write(dir, "b", "b\n");
+    commit(dir, "Two");
+    git(dir, &["switch", "-q", "main"]);
+    write(dir, "a", "main\n");
+    commit(dir, "Main");
+    repo.cherry_pick(&["other~1", "other"]).expect_err("a conflict");
+    git(dir, &["rm", "-q", "--cached", "new"]);
+    write(dir, "a", "both\n");
+    git(dir, &["add", "a"]);
+    repo.continue_operation().expect("goes on");
+    assert_eq!(git(dir, &["log", "-2", "--format=%s"]), "Two\nOne");
+    assert_eq!(git(dir, &["status", "--porcelain"]), "?? new");
+}
+
+#[test]
+fn skipping_keeps_a_snapshot_of_what_was_resolved() {
+    let (_folder, repo) = apart();
+    let dir = repo.path();
+    repo.cherry_pick(&["other"]).expect_err("a conflict");
+    write(dir, "a", "half resolved\n");
+    repo.skip_operation().expect("skipped");
+    let kept = &repo.snapshots().expect("known")[0].oid;
+    assert_eq!(git(dir, &["show", &format!("{kept}:a")]), "half resolved");
+}

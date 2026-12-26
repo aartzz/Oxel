@@ -220,14 +220,14 @@ fn solutions_of_the_same_lines_are_forgotten_one_by_one() {
     let second = known.iter().find(|r| r.id == format!("{first}.1")).unwrap();
     assert!(second.solution.as_ref().unwrap().contains("another"));
     assert!(w.repo.forget_conflicts(&[format!("{first}.x")]).is_err());
-    w.repo.forget_conflicts(&[first.clone()]).unwrap();
+    w.repo.forget_conflicts(std::slice::from_ref(&first)).unwrap();
     let left = w.repo.remembered_conflicts().unwrap();
     assert_eq!(left.iter().map(|r| &r.id).collect::<Vec<_>>(), [&second.id]);
     // Git still finds it.
     assert!(w.repo.merge("topic", false).is_err());
     assert_eq!(text(&w), "1\nanother\n3\n");
     w.repo.abort_operation().unwrap();
-    w.repo.forget_conflicts(&[second.id.clone()]).unwrap();
+    w.repo.forget_conflicts(std::slice::from_ref(&second.id)).unwrap();
     assert!(!place.exists());
 }
 
@@ -241,7 +241,7 @@ fn a_conflict_that_is_open_in_another_working_copy_is_not_forgotten() {
     for (open, asked) in [(&w.repo, &there), (&there, &w.repo)] {
         assert!(open.merge("topic", false).is_err());
         let id = asked.remembered_conflicts().unwrap()[0].id.clone();
-        assert!(asked.forget_conflicts(&[id.clone()]).is_err());
+        assert!(asked.forget_conflicts(std::slice::from_ref(&id)).is_err());
         assert!(w.work.join(".git/rr-cache").join(&id).join("preimage").exists());
         open.abort_operation().unwrap();
         asked.forget_conflicts(&[id]).unwrap();

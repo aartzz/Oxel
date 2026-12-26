@@ -16,18 +16,26 @@ impl Repo {
                 self.stays_reachable()?;
                 self.of_the_rebase("orig-head")
             }
-            Operation::Patches { .. } => self.am_started_at().map(|(_, oid)| oid),
+            Operation::Patches { .. } => {
+                // What git goes by, on a branch or not.
+                self.commit_named("ORIG_HEAD").ok()
+            }
             Operation::CherryPick | Operation::Revert => self.in_git_dir("sequencer/head"),
             Operation::Merge | Operation::Bisect => None,
         };
         let mut files = self.replaced_from_index(to.as_deref().unwrap_or("HEAD"))?;
+        files.extend(self.replaced_on_disk()?);
         files.extend(self.replaced_by_autostash(operation)?);
         self.none_in_the_way(once(files))
     }
 
     /// Before the steps that are left. Skipping first puts back what the current one did.
     pub(crate) fn can_go_on(&self, operation: &Operation, skip: bool) -> Result<()> {
-        let mut files = if skip { self.replaced_from_index("HEAD")? } else { Vec::new() };
+        let mut files = Vec::new();
+        if skip {
+            files.extend(self.replaced_from_index("HEAD")?);
+            files.extend(self.replaced_on_disk()?);
+        }
         match operation {
             Operation::Merge | Operation::Bisect => {}
             Operation::Patches { .. } => files.extend(self.replaced_by_patches()?),
@@ -36,7 +44,9 @@ impl Repo {
                 None => files.extend(self.replaced_by_whole_rebase()?),
             },
             Operation::CherryPick | Operation::Revert => {
-                files.extend(self.replaced_by_steps(&self.in_git_dir("sequencer/todo").unwrap_or_default())?);
+                // The first line is the one that it stopped at.
+                let todo = self.in_git_dir("sequencer/todo").unwrap_or_default();
+                files.extend(self.replaced_by_steps(todo.split_once('\n').map_or("", |(_, rest)| rest))?);
             }
         }
         files.extend(self.replaced_by_autostash(operation)?);
@@ -86,7 +96,8 @@ impl Repo {
             return Ok(Vec::new());
         };
         let mut files = self.in_the_way("HEAD", &onto)?;
-        files.extend(self.in_the_way_of(&format!("{onto}..{from}"))?);
+        // Also what they change: where it is gone from the new base, git writes the file for the conflict.
+        files.extend(self.in_the_way_of_changes(&format!("{onto}..{from}"), "--diff-filter=ADMT")?);
         Ok(files)
     }
 
