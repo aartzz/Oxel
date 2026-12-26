@@ -587,13 +587,19 @@ pub fn valid_date(text: &str) -> bool {
 /// Git's advice to go on with the rebase is wrong once it was given up.
 fn without_advice(err: GitError) -> GitError {
     let cut = |text: String| {
-        let said = text.split("warning: execution failed:").next().unwrap_or_default().trim();
+        let said = text.split("warning: execution failed:").next().unwrap_or_default();
+        // How far git is and what it runs. What comes after it is from the hook, or why git refused.
+        let own = |line: &&str| !line.contains("Executing: ") && !line.trim_start().starts_with("Rebasing (");
+        let said = said.split(['\n', '\r']).filter(own).collect::<Vec<_>>().join("\n").trim().to_owned();
         match said.is_empty() {
             true => "A hook or git refused the commit, and didn't say why. Nothing was changed.".to_owned(),
             false => format!("{said}\n\nNothing was changed."),
         }
     };
     match err {
+        GitError::Command { stderr, .. } if stderr.contains("Executing: git commit") => {
+            GitError::Program { what: "Making the new commit".into(), said: cut(stderr) }
+        }
         GitError::Command { what, stderr } => GitError::Command { what, stderr: cut(stderr) },
         GitError::HookFailed(said) => GitError::HookFailed(cut(said)),
         GitError::Signing { why, said } => GitError::Signing { why, said: cut(said) },

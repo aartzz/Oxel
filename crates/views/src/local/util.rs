@@ -276,6 +276,15 @@ pub fn describe_git_error(err: &GitError) -> (String, Option<String>) {
             ("This file changed since it was shown, so nothing was done. Look at it again.".into(), None)
         }
         GitError::UndoBlocked(detail) => (format!("Cannot undo: {detail}"), None),
+        GitError::Command { stderr, .. } if stderr.contains("Your local changes to the following files would be") => {
+            let files: Vec<&str> = stderr.lines().filter_map(|l| l.strip_prefix(['\t', ' '])).map(str::trim).collect();
+            let what = match &files[..] {
+                [file] => format!("Your changes to {file} are"),
+                [file, rest @ ..] => format!("Your changes to {file} and {} more are", rest.len()),
+                [] => "Your changes are".into(),
+            };
+            (format!("{what} in the way. Commit or stash them first."), Some(stderr.clone()))
+        }
         GitError::Command { what, stderr } => {
             (format!("Git {what} failed."), (!stderr.is_empty()).then(|| stderr.clone()))
         }
@@ -350,5 +359,17 @@ mod tests {
         assert_eq!(short_ids(&format!("rebase onto {}", "a6fe8295fc".repeat(4))), "rebase onto a6fe829");
         assert_eq!(short_ids(&"ø".repeat(20)), "ø".repeat(20));
         assert_eq!(short_ids("merge feat/ø"), "merge feat/ø");
+    }
+
+    #[test]
+    fn changes_in_the_way_of_a_merge_are_named() {
+        let said = |files: &str| {
+            let stderr = format!(
+                "error: Your local changes to the following files would be overwritten by merge:\n{files}Merge with strategy ort failed."
+            );
+            describe_git_error(&GitError::Command { what: "merge".into(), stderr }).0
+        };
+        assert_eq!(said("  staged.txt\n"), "Your changes to staged.txt are in the way. Commit or stash them first.");
+        assert_eq!(said("\ta b\n\tc\n\td\n"), "Your changes to a b and 2 more are in the way. Commit or stash them first.");
     }
 }
