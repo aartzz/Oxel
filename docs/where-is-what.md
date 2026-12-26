@@ -229,6 +229,7 @@ Shared by all pages:
 | `ahead.rs` | Fetches the first ten threads of a list that was still for a second |
 | `thread/peek.rs` | The space bar's look at a thread beside a list, `Peeking` in the three lists. Tests of both: `peek_checks.rs` |
 | `page.rs`, `route.rs`, `nav.rs` | What a page offers (`Page::actions` is what the palette lists for it), places and addresses, the row of tabs |
+| Release, gist, inbox and project commands | `releases/list.rs`, `gists/list.rs` and `offers.rs` in `gists/`, `inbox/` and `project/` |
 | `cards/` | Hover cards. `mod.rs` decides when something is asked, when and where a card shows, `draw.rs` draws it, `checks.rs` tests the timing |
 | `bits.rs` | `hstack`, `page_column`, `list_box`, `heading`, `label_chip`, `leads_to`, `icon_button` and more |
 | `pace.rs` | When a page looks for news |
@@ -237,6 +238,7 @@ Shared by all pages:
 | `autolink.rs` | A repository's own autolinks (TICKET-12) in comments, commit messages and descriptions. Not in files or code |
 | `sign_in.rs` | The sign-in, and `SignInAgain` for a missing permission |
 | `content.rs`, `document.rs`, `embed.rs` | GitHub's HTML, a Markdown file as a page, formulas and diagrams |
+| `find.rs` | Find in page (`Cmd-F`): the shared bar, `Find` state, `Findable` trait, and Unicode-safe matching |
 | `patch.rs` | The read-only list of diffs for commits and comparisons |
 | `many/` | `mod.rs` connects both lists, `choice.rs` keeps the selection, `header.rs` draws actions and pickers, `plan.rs` decides what to send, `question.rs` asks for confirmation, `progress.rs` shows results, `checks.rs` tests the window |
 | `picker.rs` | The popover with a filter, for labels, people, branches |

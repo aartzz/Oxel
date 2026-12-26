@@ -30,7 +30,7 @@ use ui::{
 };
 
 use super::{
-    Find, Leave, Next, Previous, Refresh, compare_runs,
+    Leave, Next, Previous, Refresh, compare_runs,
     failures::{self, FirstError},
     graph, later,
     log::Log,
@@ -189,7 +189,12 @@ impl RunPage {
             _ => {}
         })
         .detach();
-        let log = cx.new(|cx| LogView::new(account, repo.clone(), window, cx));
+        let focus = cx.focus_handle();
+        let log = cx.new(|cx| {
+            let mut log = LogView::new(account, repo.clone(), window, cx);
+            log.set_page_focus(focus.clone());
+            log
+        });
         cx.subscribe(&log, |this, _, event: &LogEvent, cx| {
             if let (LogEvent::TryAgain(step), Some(job)) = (event, this.job) {
                 this.tries.remove(&wants::step_log(&this.repo, job, *step).key());
@@ -225,7 +230,7 @@ impl RunPage {
             tries: HashMap::new(),
             tick: None,
             asked: Instant::now(),
-            focus: cx.focus_handle(),
+            focus,
         };
         this.reload(cx);
         this.ask(4, cx);
@@ -1475,7 +1480,7 @@ impl Render for RunPage {
         let p = cx.palette();
         let page = div()
             .id("run-page")
-            .key_context("Actions")
+            .key_context("Actions Findable")
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -1483,10 +1488,23 @@ impl Render for RunPage {
             .bg(color(p.bg_default))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &Find, window, cx| {
+            .on_action(cx.listener(|this, _: &crate::find::Open, window, cx| {
                 if this.job.is_some() {
                     this.log.clone().update(cx, |log, cx| log.focus_find(window, cx));
                 }
+            }))
+            .on_action(cx.listener(|this, _: &crate::find::Next, _, cx| {
+                if this.job.is_some() {
+                    this.log.clone().update(cx, |log, cx| crate::find::step(log, true, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::find::Previous, _, cx| {
+                if this.job.is_some() {
+                    this.log.clone().update(cx, |log, cx| crate::find::step(log, false, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::find::Close, window, cx| {
+                this.focus.clone().focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.ask(0, cx);

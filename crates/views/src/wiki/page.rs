@@ -24,8 +24,9 @@ use crate::{
     Page, Route, SettingsChanged,
     bits::{face, gutter, hstack, leads_to, login, page_column, page_room, strong, vstack},
     code::documents::outline,
-    content::{Draw, OnFold, OnJump, text_between},
+    content::{Draw, FindMark, OnFold, OnJump, scan_block, text_between},
     document::Fold,
+    find::{self, Find, Findable, LeftOut},
     hub,
     search::Refresh,
 };
@@ -55,6 +56,9 @@ pub struct WikiPage {
     filter: Entity<InputState>,
     list: ListState,
     side_scroll: ScrollHandle,
+    find: Find,
+    find_hits: Vec<(usize, usize)>,
+    closed_folds: Vec<Fold>,
     focus: FocusHandle,
     seen: Instant,
 }
@@ -131,6 +135,9 @@ impl WikiPage {
             filter,
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             side_scroll: ScrollHandle::new(),
+            find: Find::new("Find in wiki…", window, cx),
+            find_hits: vec![],
+            closed_folds: vec![],
             focus: cx.focus_handle(),
             seen: Instant::now(),
         };
@@ -199,6 +206,7 @@ impl WikiPage {
                 if top.item_ix < rows {
                     self.list.scroll_to(top);
                 }
+                find::refresh(self, cx);
             }
         }
         cx.notify();
@@ -212,6 +220,7 @@ impl WikiPage {
                     this.folds.insert(fold);
                 }
                 this.list.remeasure();
+                find::refresh(this, cx);
                 cx.notify();
             });
         })
@@ -243,7 +252,11 @@ impl WikiPage {
         let p = cx.palette();
         let beside = beside(window);
         let room = page_room(window) - if beside { SIDE + SIDE_GAP } else { 0. };
-        let draw = Draw::new(self.account, 1, &self.folds, self.on_fold(cx), room).jumps(self.on_jump(cx));
+        let mark = self.find.active_needle().map(|needle| {
+            let current = self.find_hits.get(self.find.current).filter(|(b, _)| *b == i).map(|(_, occ)| *occ);
+            FindMark { needle, current }
+        });
+        let draw = Draw::new(self.account, 1, &self.folds, self.on_fold(cx), room).jumps(self.on_jump(cx)).find(mark);
         let foot = i >= self.blocks.len();
         // What is below every page is smaller, as on github.com.
         let mut draw = if foot { draw } else { draw.document() }.at(i, i as u64);
@@ -584,6 +597,72 @@ impl Page for WikiPage {
     }
 }
 
+impl Findable for WikiPage {
+    fn find(&mut self) -> &mut Find {
+        &mut self.find
+    }
+
+    fn look(&mut self, needle: &str, _cx: &mut Context<Self>) -> usize {
+        let prev = self.find_hits.get(self.find.current).copied();
+        self.find_hits.clear();
+        self.closed_folds.clear();
+        if needle.is_empty() {
+            return 0;
+        }
+        let total = self.blocks.len() + self.footer.blocks.len();
+        for i in 0..total {
+            if let Some(block) = self.block(i) {
+                let scan = scan_block(1, i, block, &self.folds, needle);
+                for occ in 0..scan.matches {
+                    self.find_hits.push((i, occ));
+                }
+                self.closed_folds.extend(scan.closed_folds);
+            }
+        }
+        self.find.current = find::keep_current(prev.as_ref(), &self.find_hits);
+        self.find_hits.len()
+    }
+
+    fn go(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(&(block, _)) = self.find_hits.get(index) {
+            self.scroll_to(block, cx);
+        }
+    }
+
+    fn left_out(&self, cx: &Context<Self>) -> Option<LeftOut> {
+        let count = self.closed_folds.len();
+        if count == 0 {
+            return None;
+        }
+        let text = if count == 1 {
+            "1 folded section isn't searched".into()
+        } else {
+            format!("{count} folded sections aren't searched").into()
+        };
+        let view = cx.weak_entity();
+        Some(LeftOut {
+            text,
+            action: "Unfold".into(),
+            open: Rc::new(move |_, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    for fold in std::mem::take(&mut this.closed_folds) {
+                        if !this.folds.remove(&fold) {
+                            this.folds.insert(fold);
+                        }
+                    }
+                    this.list.remeasure();
+                    find::refresh(this, cx);
+                    cx.notify();
+                });
+            }),
+        })
+    }
+
+    fn give_back_focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.clone().focus(window, cx);
+    }
+}
+
 impl Render for WikiPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let away = self.seen.elapsed() > Duration::from_secs(FRESH);
@@ -591,15 +670,23 @@ impl Render for WikiPage {
         if away {
             cx.defer_in(window, |this, _, cx| this.load(Some(OLD), cx));
         }
+        let body = self.body(window, cx);
         div()
             .id("wiki-page")
-            .key_context("Search Wiki")
+            .key_context("Search Wiki Findable")
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .bg(color(cx.palette().bg_default))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
-            .child(self.body(window, cx))
+            .on_action(cx.listener(|this, _: &find::Open, window, cx| find::open(this, window, cx)))
+            .on_action(cx.listener(|this, _: &find::Next, _, cx| find::step(this, true, cx)))
+            .on_action(cx.listener(|this, _: &find::Previous, _, cx| find::step(this, false, cx)))
+            .on_action(cx.listener(|this, _: &find::Close, window, cx| {
+                find::close(this, window, cx);
+            }))
+            .when(self.find.open, |d| d.child(find::bar(self, "Find in wiki", cx)))
+            .child(body)
     }
 }

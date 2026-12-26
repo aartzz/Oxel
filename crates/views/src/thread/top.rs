@@ -10,7 +10,7 @@ use super::{Tab, ThreadPage, model::Outcome, side::PickerKind};
 use crate::{
     Route,
     bits::{
-        code_title, code_title_with, counter, hstack, icon_button, leads_to, line_counts, line_squares, login,
+        code_title, code_title_with_find, counter, hstack, icon_button, leads_to, line_counts, line_squares, login,
         page_column, vstack,
     },
     cards::{self, Subject},
@@ -245,13 +245,14 @@ impl ThreadPage {
         }
         let is_pull = self.subject.is_pull;
         let (size, line) = if window.viewport_size().width < px(768.) { (24., 32.) } else { (32., 40.) };
+        let (needle, current) = self.title_find_mark();
         let title = div()
             .flex_1()
             .min_w_0()
             .text_size(px(size))
             .line_height(px(line))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(code_title_with(self.model.title(), Some(self.subject.number), cx));
+            .child(code_title_with_find(self.model.title(), Some(self.subject.number), needle, current, cx));
         let buttons = hstack(8.)
             .flex_none()
             .h(px(line))

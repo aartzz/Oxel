@@ -103,7 +103,6 @@ y code::CopyPermalink Code && !Input
 b code::OpenBlame Code && !Input
 l code::JumpToLine Code && !Input
 e code::EditThis Code && !Input
-cmd-f code::FindInFile Code
 cmd-r code::Refresh Code
 escape code::Leave Code > Input
 escape code::Leave Code
@@ -112,7 +111,6 @@ down actions::Next Actions && !Input
 k actions::Previous Actions && !Input
 up actions::Previous Actions && !Input
 enter actions::OpenRun Actions && !Input
-cmd-f actions::Find Actions
 cmd-r actions::Refresh Actions
 escape actions::Leave Actions > Input
 escape actions::Leave Actions
@@ -278,6 +276,20 @@ fn defaults(cx: &mut TestAppContext) {
                 "cmd-f history::FocusFilter History",
                 "/ history::FocusFilter History && !Input",
                 "escape history::Leave History > Input",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        // One find for files, logs, threads and documents took the place of `code::FindInFile` and `actions::Find`.
+        let code = expected.iter().position(|line| line.contains(" code::")).unwrap();
+        expected.splice(
+            code..code,
+            [
+                "cmd-f find::Open Findable && !Input",
+                "cmd-f find::Open FindBar",
+                "cmd-g find::Next Findable",
+                "cmd-shift-g find::Previous Findable",
+                "escape find::Close FindBar",
             ]
             .into_iter()
             .map(str::to_owned),

@@ -8,6 +8,7 @@ mod drafts;
 mod draw;
 mod fate;
 mod files;
+mod find;
 mod gap;
 mod links;
 mod live;
@@ -253,6 +254,9 @@ pub struct ThreadPage {
     checking_out: bool,
     checkout_error: Option<String>,
     focus: FocusHandle,
+    find: crate::find::Find,
+    find_hits: Vec<find::FindHit>,
+    find_left: find::FindLeft,
     live: live::Live,
     reload: Option<Task<()>>,
     reload_again: bool,
@@ -369,6 +373,9 @@ impl ThreadPage {
             checking_out: false,
             checkout_error: None,
             focus: cx.focus_handle(),
+            find: crate::find::Find::new("Find in conversation…", window, cx),
+            find_hits: vec![],
+            find_left: find::FindLeft::default(),
             live: live::Live::new(),
             reload: None,
             reload_again: false,
@@ -607,6 +614,7 @@ impl ThreadPage {
             self.follow_ends(known, cx);
         }
         self.arrange_files(cx);
+        crate::find::refresh(self, cx);
         cx.notify();
     }
 

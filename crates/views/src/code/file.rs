@@ -14,12 +14,12 @@ use render::links::FilePlace;
 use store::Change;
 use sync::{Priority, Want, code as wants, transfers::Wanted};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, Scrollbar,
-    Small, Tooltip, color, menu_item, octicon,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, InputState, Octicon, Palette, Scrollbar, Tooltip, color,
+    menu_item, octicon,
 };
 
 use super::{
-    FindInFile, Leave, format_bytes,
+    Leave, format_bytes,
     kinds::{KindView, has_kind},
     lines::Sheet,
     max_age_for,
@@ -30,6 +30,7 @@ use crate::{
     Route,
     bits::{folder_tint, gutter, hstack, icon_button, row_height, vstack},
     document::Document,
+    find::{self, Find, Findable, LeftOut},
     hub,
     local::util::open_in_editor,
 };
@@ -187,10 +188,10 @@ pub struct FileView {
     /// Selected 1-based line range `(start, end)`.
     pub(super) selection: Option<(usize, usize)>,
     /// Find-in-file state.
-    pub(super) find_open: bool,
-    pub(super) find_input: Entity<InputState>,
+    pub(super) find: Find,
     pub(super) find_matches: Vec<usize>,
-    pub(super) find_current: usize,
+    /// Focus handle of the parent page, restored when the find bar closes.
+    page_focus: Option<FocusHandle>,
     /// The field for a line to jump to, while it's open.
     pub(super) jump: Option<Entity<InputState>>,
     /// Toggleable left file tree.
@@ -215,13 +216,7 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in file…"));
-        cx.subscribe_in(&find_input, window, |this, _, event: &InputEvent, _, cx| match event {
-            InputEvent::Change => this.update_find(cx),
-            InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, cx),
-            _ => {}
-        })
-        .detach();
+        let find = Find::new("Find in file…", window, cx);
 
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
@@ -260,10 +255,9 @@ impl FileView {
             too_large: false,
             binary: false,
             selection: lines,
-            find_open: false,
-            find_input,
+            find,
             find_matches: vec![],
-            find_current: 0,
+            page_focus: None,
             jump: None,
             show_tree: false,
             tree_data,
@@ -308,7 +302,7 @@ impl FileView {
             self.selection = None;
             self.jump = None;
             self.find_matches.clear();
-            self.find_current = 0;
+            self.find.clear_results();
             self.keys.clear();
             expand_ancestors(&self.path, &mut self.expanded_dirs);
             self.rebuild_sidebar();
@@ -324,21 +318,28 @@ impl FileView {
         self.commit_sha = sha;
     }
 
+    pub fn set_page_focus(&mut self, focus: FocusHandle) {
+        self.page_focus = Some(focus);
+    }
+
+    fn showing_preview(&self, cx: &App) -> bool {
+        self.preview_mode && self.kind.is_none() && !self.preview.read(cx).is_empty()
+    }
+
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.kind.as_ref().is_some_and(|kind| self.preview_mode && kind.search(window, cx)) {
             return;
         }
-        self.find_open = true;
-        self.find_input.read(cx).focus_handle(cx).focus(window, cx);
-        cx.notify();
+        find::open(self, window, cx);
     }
 
     /// Closes the fields for finding and for jumping, and the uses of a name. False when none was open.
     pub fn close_find(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.find_open || self.jump.is_some() || self.outline.uses.is_some() {
-            self.find_open = false;
+        if self.find.open || self.jump.is_some() || self.outline.uses.is_some() {
+            self.find.open = false;
             self.jump = None;
             self.outline.uses = None;
+            self.preview.update(cx, |doc, cx| doc.clear_find(cx));
             cx.notify();
             true
         } else {
@@ -436,7 +437,7 @@ impl FileView {
                     self.kind = KindView::of_text(self.account, &self.repo, &self.path, &raw, cx);
                     self.colors = None;
                     self.highlighting = false;
-                    self.update_find(cx);
+                    find::refresh(self, cx);
                     self.start_highlight(cx);
                     self.find_symbols(cx);
                 }
@@ -447,6 +448,9 @@ impl FileView {
             if let Ok(Some(saved)) = store.page(self.account, &html_key) {
                 let place = FilePlace::new(&self.repo, &self.rev, &self.path);
                 self.preview.update(cx, |preview, cx| preview.set_html(&saved.body, place, cx));
+                if self.preview_mode {
+                    find::refresh(self, cx);
+                }
             }
         }
         cx.notify();
@@ -491,38 +495,6 @@ impl FileView {
             self.expanded_dirs.insert(dir_path.to_string());
         }
         self.rebuild_sidebar();
-        cx.notify();
-    }
-
-    fn update_find(&mut self, cx: &mut Context<Self>) {
-        let needle = self.find_input.read(cx).value().to_lowercase();
-        if needle.is_empty() {
-            self.find_matches.clear();
-            self.find_current = 0;
-        } else {
-            self.find_matches = self
-                .lines
-                .iter()
-                .enumerate()
-                .filter_map(|(i, line)| line.to_lowercase().contains(&needle).then_some(i))
-                .collect();
-            self.find_current = 0;
-            if let Some(&line) = self.find_matches.first() {
-                self.show_match(line, &needle, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.find_matches.is_empty() {
-            return;
-        }
-        let len = self.find_matches.len();
-        self.find_current = if forward { (self.find_current + 1) % len } else { (self.find_current + len - 1) % len };
-        let line = self.find_matches[self.find_current];
-        let needle = self.find_input.read(cx).value().to_lowercase();
-        self.show_match(line, &needle, cx);
         cx.notify();
     }
 
@@ -617,12 +589,15 @@ impl FileView {
                         .child(mode_pill("preview-tab", "Preview", self.preview_mode, p).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.preview_mode = true;
+                                find::refresh(this, cx);
                                 cx.notify();
                             },
                         )))
                         .child(mode_pill("code-tab", "Code", !self.preview_mode, p).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.preview_mode = false;
+                                this.preview.update(cx, |doc, cx| doc.clear_find(cx));
+                                find::refresh(this, cx);
                                 cx.notify();
                             },
                         ))),
@@ -747,38 +722,6 @@ impl FileView {
                     .tooltip(|w, cx| Tooltip::new("Open in browser").build(w, cx))
                     .on_click(move |_, _, cx| crate::leave(&web_url, crate::Gap::SamePage, cx)),
             )
-    }
-
-    fn find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = cx.palette();
-        let count_text = if self.find_input.read(cx).value().is_empty() {
-            String::new()
-        } else if self.find_matches.is_empty() {
-            "0 matches".into()
-        } else {
-            format!("{} of {}", self.find_current + 1, self.find_matches.len())
-        };
-        hstack(8.)
-            .flex_none()
-            .px(px(12.))
-            .py(px(6.))
-            .bg(color(p.bg_muted))
-            .border_b_1()
-            .border_color(color(p.border_default))
-            .child(div().w(px(260.)).child(Input::new(&self.find_input).aria_label("Find in file").small()))
-            .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(count_text))
-            .child(
-                icon_button("find-prev", Octicon::ChevronUp, "Previous match", p)
-                    .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
-            )
-            .child(
-                icon_button("find-next", Octicon::ChevronDown, "Next match", p)
-                    .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
-            )
-            .child(div().flex_1())
-            .child(icon_button("find-close", Octicon::X, "Close find", p).on_click(cx.listener(|this, _, _, cx| {
-                this.close_find(cx);
-            })))
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -944,6 +887,65 @@ fn mode_pill(id: &'static str, label: &'static str, active: bool, p: &Palette) -
         .child(label)
 }
 
+impl Findable for FileView {
+    fn find(&mut self) -> &mut Find {
+        &mut self.find
+    }
+
+    fn look(&mut self, needle: &str, cx: &mut Context<Self>) -> usize {
+        if self.showing_preview(cx) {
+            self.find_matches.clear();
+            let (count, current) = self.preview.update(cx, |doc, cx| doc.look(needle, cx));
+            self.find.current = current;
+            return count;
+        }
+        self.preview.update(cx, |doc, cx| doc.clear_find(cx));
+        let prev = self.find_matches.get(self.find.current).copied();
+        if needle.is_empty() {
+            self.find_matches.clear();
+            return 0;
+        }
+        self.find_matches = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| (!find::matches(line, needle).is_empty()).then_some(i))
+            .collect();
+        self.find.current = find::keep_current(prev.as_ref(), &self.find_matches);
+        self.find_matches.len()
+    }
+
+    fn go(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.showing_preview(cx) {
+            self.preview.update(cx, |doc, cx| doc.go(index, cx));
+            return;
+        }
+        if let Some(&line) = self.find_matches.get(index) {
+            let needle = self.find.needle().to_string();
+            self.show_match(line, &needle, cx);
+        }
+    }
+
+    fn left_out(&self, cx: &Context<Self>) -> Option<LeftOut> {
+        if !self.showing_preview(cx) {
+            return None;
+        }
+        let preview = self.preview.clone();
+        let view = cx.weak_entity();
+        self.preview.read(cx).left_out(Rc::new(move |cx| {
+            preview.update(cx, |doc, cx| doc.unfold_closed(cx));
+            let _ = view.update(cx, find::refresh);
+        }))
+    }
+
+    fn give_back_focus(&self, window: &mut Window, cx: &mut App) {
+        self.preview.update(cx, |doc, cx| doc.clear_find(cx));
+        if let Some(focus) = &self.page_focus {
+            focus.clone().focus(window, cx);
+        }
+    }
+}
+
 impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.palette().id;
@@ -957,12 +959,17 @@ impl Render for FileView {
             .size_full()
             .flex()
             .flex_col()
-            .on_action(cx.listener(|this, _: &FindInFile, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &find::Open, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &find::Next, _, cx| find::step(this, true, cx)))
+            .on_action(cx.listener(|this, _: &find::Previous, _, cx| find::step(this, false, cx)))
+            .on_action(cx.listener(|this, _: &find::Close, window, cx| {
+                find::close(this, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Leave, _, cx| {
                 this.close_find(cx);
             }))
             .child(self.toolbar(window, cx))
-            .when(self.find_open, |d| d.child(self.find_bar(cx)))
+            .when(self.find.open, |d| d.child(find::bar(self, "Find in file", cx)))
             .children(self.wanted().and_then(|wanted| save::bar(self.account, &wanted, cx)))
             .children(self.jump.as_ref().map(|input| self.jump_bar(input, cx)))
             .child(
@@ -1009,5 +1016,49 @@ mod tests {
         let expanded = build_sidebar_tree(&tree, &open);
         assert_eq!(expanded.len(), 3);
         assert!(matches!(&expanded[1], SidebarNode::File { path, depth: 1, .. } if path == "src/lib.rs"));
+    }
+
+    #[gpui_kit::test]
+    fn file_find_counts_steps_and_closes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        let me = github::models::User { id: 1, login: "mona".into(), ..Default::default() };
+        store.save_account(&me).unwrap();
+        let key = wants::blob_raw("acme/rocket", "main", "src/lib.rs").key();
+        store.save_page(1, &key, "fn alpha() {}\nfn beta() {}\nfn ALPHA_two() {}\n", None, None).unwrap();
+        crate::code::testing::start(store, dir.path(), cx);
+
+        let window = cx.add_window(|window, cx| {
+            FileView::new(
+                1,
+                "acme/rocket".into(),
+                "main".into(),
+                "src/lib.rs".into(),
+                None,
+                None,
+                Rc::new(|_, _, _| {}),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        window
+            .update(cx, |view, window, cx| {
+                view.open_find(window, cx);
+                assert!(view.find.open);
+                view.find.input.update(cx, |input, cx| input.set_value("alpha", window, cx));
+                find::update(view, cx);
+                assert_eq!(view.find.count, 2);
+                assert_eq!(view.find_matches, vec![0, 2]);
+                assert_eq!(view.find.current, 0);
+                find::step(view, true, cx);
+                assert_eq!(view.find.current, 1);
+                find::step(view, true, cx);
+                assert_eq!(view.find.current, 0);
+                assert!(view.close_find(cx));
+                assert!(!view.find.open);
+            })
+            .unwrap();
     }
 }

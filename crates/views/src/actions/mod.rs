@@ -32,7 +32,7 @@ pub use runs::ActionsPage;
 pub use starters::StartersPage;
 pub use watched::{WatchedRun, watch as watch_run, watched as watched_runs};
 
-gpui_kit::actions!(actions, [Next, Previous, OpenRun, Find, Leave, Refresh]);
+gpui_kit::actions!(actions, [Next, Previous, OpenRun, Leave, Refresh]);
 
 pub(crate) fn keys() -> Vec<crate::keys::Key> {
     use crate::keys::key;
@@ -44,7 +44,6 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
         key("k", Previous, nav, "Previous run or job", "Actions"),
         key("up", Previous, nav, "Previous run or job", "Actions"),
         key("enter", OpenRun, nav, "Open", "Actions"),
-        key("cmd-f", Find, page, "Find in the log", "Actions"),
         key("cmd-r", Refresh, page, "Refresh", "Actions"),
         key("escape", Leave, Some("Actions > Input"), "Leave the field", "Actions"),
         key("escape", Leave, page, "Leave the field", "Actions"),

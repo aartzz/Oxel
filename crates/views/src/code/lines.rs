@@ -253,17 +253,12 @@ impl FileView {
 
     /// Where the word searched for is in a text.
     fn hits(&self, text: &str, cx: &App) -> Vec<(Range<usize>, HighlightStyle)> {
-        let needle = if self.find_open { self.find_input.read(cx).value().to_lowercase() } else { String::new() };
-        if needle.is_empty() {
+        let Some(needle) = self.find.active_needle() else {
             return vec![];
-        }
+        };
         let look =
             HighlightStyle { background_color: Some(color(cx.palette().bg_attention_emphasis)), ..Default::default() };
-        let lower = text.to_lowercase();
-        let found = lower.match_indices(&needle).map(|(at, _)| at..(at + needle.len()).min(text.len()));
-        let whole =
-            found.filter(|at| at.start < at.end && text.is_char_boundary(at.start) && text.is_char_boundary(at.end));
-        whole.map(|at| (at, look)).collect()
+        crate::find::matches(text, needle).into_iter().map(|at| (at, look)).collect()
     }
 
     fn code_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -277,7 +272,7 @@ impl FileView {
         let selected = self.selection.is_some_and(|(a, b)| line_no >= a && line_no <= b);
         let bg = if selected {
             p.bg_attention_muted
-        } else if self.find_matches.get(self.find_current) == Some(&line) {
+        } else if self.find.open && self.find_matches.get(self.find.current) == Some(&line) {
             p.bg_accent_muted
         } else {
             p.bg_default

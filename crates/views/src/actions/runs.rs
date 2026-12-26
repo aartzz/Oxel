@@ -26,7 +26,7 @@ use ui::{
     Octicon, PopupMenuItem, Scrollbar, Small, Spinner, Switch, WindowExt, color, octicon, time,
 };
 
-use super::{Find, Leave, Next, OpenRun, Previous, Refresh, earlier, filter, later, look, refusals, refused, seconds};
+use super::{Leave, Next, OpenRun, Previous, Refresh, earlier, filter, later, look, refusals, refused, seconds};
 use crate::pace::{Pace, on_battery, pause};
 use crate::{
     Page, Route,
@@ -1155,7 +1155,7 @@ impl Render for ActionsPage {
         let picker = self.picker.as_ref().map(|(_, picker)| overlay(140., picker.clone().into_any_element(), 2));
         div()
             .id("actions-page")
-            .key_context("Actions")
+            .key_context("Actions Findable")
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -1168,7 +1168,7 @@ impl Render for ActionsPage {
                     this.open(id, false, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Find, window, cx| {
+            .on_action(cx.listener(|this, _: &crate::find::Open, window, cx| {
                 this.input.read(cx).focus_handle(cx).focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {

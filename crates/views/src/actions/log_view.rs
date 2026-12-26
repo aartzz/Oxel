@@ -11,8 +11,8 @@ use std::{
 use github::actions::{Job, Step};
 use gpui_kit::{prelude::*, *};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, Palette, PopupMenuItem,
-    RichText, Scrollbar, Small, Spinner, Switch, TextBetween, color, keep_selection, octicon, time,
+    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, RichText, Scrollbar, Small,
+    Spinner, Switch, TextBetween, color, keep_selection, octicon, time,
 };
 
 use super::{
@@ -21,7 +21,8 @@ use super::{
 };
 use crate::{
     Route,
-    bits::{hstack, icon_button},
+    bits::hstack,
+    find::{self, Find, Findable},
     open_link,
 };
 
@@ -92,10 +93,12 @@ pub struct LogView {
     rows: Vec<Row>,
     list: ListState,
     times: bool,
-    find: Entity<InputState>,
+    find: Find,
     found: Vec<usize>,
-    current: usize,
     finding: Option<Task<()>>,
+    /// Whether the next finished background search should jump to its result.
+    jump_on_find: bool,
+    page_focus: Option<FocusHandle>,
 }
 
 fn ink(ink: Ink, p: &Palette) -> u32 {
@@ -166,13 +169,7 @@ impl EventEmitter<LogEvent> for LogView {}
 
 impl LogView {
     pub fn new(account: u64, repo: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search log"));
-        cx.subscribe_in(&find, window, |this, _, event: &InputEvent, _, cx| match event {
-            InputEvent::Change => this.search(true, cx),
-            InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, cx),
-            _ => {}
-        })
-        .detach();
+        let find = Find::always_open("Search log", window, cx);
         Self {
             account,
             repo,
@@ -192,9 +189,14 @@ impl LogView {
             times: false,
             find,
             found: vec![],
-            current: 0,
             finding: None,
+            jump_on_find: true,
+            page_focus: None,
         }
+    }
+
+    pub fn set_page_focus(&mut self, focus: FocusHandle) {
+        self.page_focus = Some(focus);
     }
 
     /// Shows a job as it is now, and says what is missing to show more of it.
@@ -206,6 +208,7 @@ impl LogView {
             self.open.clear();
             self.groups.clear();
             self.found.clear();
+            self.find.clear_results();
             self.rows.clear();
             self.list.reset(0);
             self.whole = false;
@@ -263,7 +266,9 @@ impl LogView {
                 if !reading && !this.go_to_failure(cx) && followed {
                     this.settling = SETTLE;
                 }
-                this.search(false, cx);
+                this.jump_on_find = false;
+                find::refresh(this, cx);
+                this.jump_on_find = true;
             });
         }));
     }
@@ -289,7 +294,9 @@ impl LogView {
 
                 this.replace(log, parts, cx);
                 this.keep_up();
-                this.search(false, cx);
+                this.jump_on_find = false;
+                find::refresh(this, cx);
+                this.jump_on_find = true;
                 cx.emit(LogEvent::Needs);
             });
         }));
@@ -315,6 +322,12 @@ impl LogView {
         if let Some(old) = &self.log {
             let place = |line: usize| moved((old, &self.parts), (&log, &parts), line);
             self.groups = self.groups.iter().filter_map(|g| place(*g)).collect();
+            // Remap the current found line so the same match stays current after the log grows.
+            if let Some(&line) = self.found.get(self.find.current)
+                && let Some(moved_line) = place(line)
+            {
+                self.found[self.find.current] = moved_line;
+            }
             // Lines before the end keep their numbers, unless something came in between.
             same = old.lines.is_empty() || place(old.lines.len() - 1) == Some(old.lines.len() - 1);
             kept = match first {
@@ -408,8 +421,8 @@ impl LogView {
         self.log.as_ref()?.steps.get(at).cloned()
     }
 
-    pub fn focus_find(&self, window: &mut Window, cx: &mut App) {
-        self.find.read(cx).focus_handle(cx).focus(window, cx);
+    pub fn focus_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        find::open(self, window, cx);
     }
 
     fn arrange(&mut self, cx: &mut Context<Self>) {
@@ -475,44 +488,31 @@ impl LogView {
         self.arrange(cx);
     }
 
-    /// Looks for the search text again. `go` also shows the first match.
-    fn search(&mut self, go: bool, cx: &mut Context<Self>) {
-        let needle = self.find.read(cx).value().to_string();
+    /// Starts a background search for `needle`. When `go` is true, jumps to the first match.
+    fn start_search(&mut self, needle: String, go: bool, cx: &mut Context<Self>) {
         let Some(log) = self.log.clone().filter(|_| !needle.is_empty()) else {
             (self.found, self.finding) = (vec![], None);
+            self.find.clear_results();
             cx.notify();
             return;
         };
+        let prev_line = (!go).then(|| self.found.get(self.find.current).copied()).flatten();
+        self.find.searching = true;
         let work = cx.background_spawn(async move { log.find(&needle) });
         self.finding = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
+                let current = if go { 0 } else { find::keep_current(prev_line.as_ref(), &found) };
+                let count = found.len();
                 (this.found, this.finding) = (found, None);
-                if go {
-                    this.current = 0;
-                    this.go_to_found(cx);
+                this.find.set_results(count, current);
+                if go && count > 0 {
+                    this.go(current, cx);
                 } else {
-                    this.current = this.current.min(this.found.len().saturating_sub(1));
                     cx.notify();
                 }
             });
         }));
-    }
-
-    fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let count = self.found.len();
-        if count > 0 {
-            self.current = (self.current + if forward { 1 } else { count - 1 }) % count;
-            self.go_to_found(cx);
-        }
-    }
-
-    fn go_to_found(&mut self, cx: &mut Context<Self>) {
-        if let Some(&line) = self.found.get(self.current) {
-            self.stop_following();
-            self.go_to(line, 4, cx);
-        }
-        cx.notify();
     }
 
     /// Unfolds what hides a line and scrolls there. `above` lines before it stay in sight.
@@ -580,15 +580,11 @@ impl LogView {
     }
 
     /// Where the search text is in a line as drawn.
-    fn hits(&self, text: &str, cx: &App) -> Vec<Range<usize>> {
-        let needle = self.find.read(cx).value().to_lowercase();
-        let lower = text.to_lowercase();
-        // Some letters change length in lower case. Then the line is found but not marked.
-        if needle.is_empty() || lower.len() != text.len() {
+    fn hits(&self, text: &str) -> Vec<Range<usize>> {
+        let Some(needle) = self.find.active_needle() else {
             return vec![];
-        }
-        let whole = |r: &Range<usize>| text.is_char_boundary(r.start) && text.is_char_boundary(r.end);
-        lower.match_indices(&needle).map(|(i, m)| i..i + m.len()).filter(whole).collect()
+        };
+        find::matches(text, needle)
     }
 
     fn line_row(&self, step: usize, line: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -620,7 +616,7 @@ impl LogView {
             let style = HighlightStyle { background_color: Some(color(p.bg_attention_emphasis)), ..Default::default() };
             (range, style)
         };
-        let hits = self.hits(&text, cx).into_iter().map(mark);
+        let hits = self.hits(&text).into_iter().map(mark);
         let addresses = links(&text);
         let underlined = addresses.iter().map(|range| {
             let underline = Some(UnderlineStyle { thickness: px(1.), ..Default::default() });
@@ -640,7 +636,7 @@ impl LogView {
             code: vec![],
             on_link: Rc::new(move |url, background, _, cx| open_link(account, url, background, cx)),
         };
-        let current = self.found.get(self.current) == Some(&line);
+        let current = self.found.get(self.find.current) == Some(&line);
         let ground = if current { Some(p.bg_accent_muted) } else { ground };
         let is_group = info.kind == Kind::Group;
         let open = self.groups.contains(&line);
@@ -739,17 +735,9 @@ impl LogView {
         }
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let searching = !self.find.read(cx).value().is_empty();
-        let count = if self.finding.is_some() {
-            "…".to_string()
-        } else if self.found.is_empty() {
-            "0 matches".into()
-        } else {
-            format!("{} of {}", self.current + 1, self.found.len())
-        };
-        let count = if self.whole { count } else { format!("{count} in the steps loaded so far") };
+        let suffix = (!self.whole).then_some(" in the steps loaded so far");
         let running = self.job.id > 0 && !self.job.is_done();
         let web = running.then(|| self.web_address());
         let (view, times, whole) = (cx.weak_entity(), self.times, self.whole);
@@ -793,45 +781,54 @@ impl LogView {
                     menu.separator().item(open)
                 })
             });
+        let follow = self.follow;
+        let reading = self.reading.is_some();
         hstack(6.)
             .flex_none()
             .px(px(16.))
             .py(px(8.))
             .border_b_1()
             .border_color(color(p.border_muted))
-            .child(
-                div().w(px(280.)).child(
-                    Input::new(&self.find)
-                        .small()
-                        .prefix(octicon(Octicon::Search, p.fg_muted))
-                        .aria_label("Search log")
-                        .cleanable(true),
-                ),
-            )
-            .when(searching, |d| {
-                d.child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(count))
-                    .child(
-                        icon_button("log-previous", Octicon::ChevronUp, "Previous match", p)
-                            .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
-                    )
-                    .child(
-                        icon_button("log-next", Octicon::ChevronDown, "Next match", p)
-                            .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
-                    )
-            })
+            .child(find::inline_bar(self, "Search log", suffix, cx))
             .child(div().flex_1())
-            .when(self.reading.is_some(), |d| d.child(Spinner::new().small()))
+            .when(reading, |d| d.child(Spinner::new().small()))
             .when(running, |d| {
                 d.child(
                     Switch::new("log-follow")
                         .small()
                         .label("Follow")
-                        .checked(self.follow)
+                        .checked(follow)
                         .tooltip("Opens each step when it finishes")
                         .on_click(cx.listener(|this, on: &bool, _, cx| this.set_follow(*on, cx))),
                 )
             })
             .child(more)
+    }
+}
+
+impl Findable for LogView {
+    fn find(&mut self) -> &mut Find {
+        &mut self.find
+    }
+
+    fn look(&mut self, needle: &str, cx: &mut Context<Self>) -> usize {
+        let go = std::mem::replace(&mut self.jump_on_find, true);
+        self.start_search(needle.to_string(), go, cx);
+        self.found.len()
+    }
+
+    fn go(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(&line) = self.found.get(index) {
+            self.stop_following();
+            self.go_to(line, 4, cx);
+        }
+        cx.notify();
+    }
+
+    fn give_back_focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(focus) = &self.page_focus {
+            focus.clone().focus(window, cx);
+        }
     }
 }
 
@@ -854,23 +851,37 @@ impl Render for LogView {
             this.rows.iter().filter_map(line).collect()
         });
         let rows = keep_selection(format!("log {} {}", self.job.id, self.version), between, rows);
-        div().id("log").flex_1().min_h_0().w_full().flex().flex_col().child(self.toolbar(cx)).child(
-            div()
-                .id("log-rows")
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .pt(px(6.))
-                // As in a terminal, looking back stops following.
-                .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
-                    if this.follow && e.delta.pixel_delta(window.line_height()).y > px(0.) {
-                        this.stop_following();
-                        cx.notify();
-                    }
-                }))
-                .child(rows)
-                .child(Scrollbar::vertical(&self.list)),
-        )
+        div()
+            .id("log")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .on_action(cx.listener(|this, _: &find::Open, window, cx| find::open(this, window, cx)))
+            .on_action(cx.listener(|this, _: &find::Next, _, cx| find::step(this, true, cx)))
+            .on_action(cx.listener(|this, _: &find::Previous, _, cx| find::step(this, false, cx)))
+            .on_action(cx.listener(|this, _: &find::Close, window, cx| {
+                find::close(this, window, cx);
+            }))
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .id("log-rows")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .pt(px(6.))
+                    // As in a terminal, looking back stops following.
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
+                        if this.follow && e.delta.pixel_delta(window.line_height()).y > px(0.) {
+                            this.stop_following();
+                            cx.notify();
+                        }
+                    }))
+                    .child(rows)
+                    .child(Scrollbar::vertical(&self.list)),
+            )
     }
 }
 
@@ -903,5 +914,54 @@ mod tests {
         // The whole log may cut the steps differently. A line that isn't the same isn't found.
         let other = Log::default().with_step(0, "a\nq\n");
         assert_eq!((moved(from, (&other, &[1]), 1), moved(from, (&other, &[1]), 2)), (None, None));
+    }
+
+    #[gpui_kit::test]
+    fn log_find_unfolds_group_and_steps(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
+        });
+        let window = cx.add_window(|window, cx| LogView::new(1, "acme/rocket".into(), window, cx));
+        cx.run_until_parked();
+
+        let job = Job {
+            id: 1,
+            status: "completed".into(),
+            conclusion: Some("success".into()),
+            steps: vec![step(1, "completed", Some("success"))],
+            ..Default::default()
+        };
+        let raw = "2026-12-20T00:00:01Z ##[group]Build\n\
+                   2026-12-20T00:00:02Z first needle\n\
+                   2026-12-20T00:00:03Z ##[endgroup]\n\
+                   2026-12-20T00:00:04Z second needle\n";
+        window
+            .update(cx, |view, _, cx| {
+                view.show(&job, cx);
+                view.read_whole(raw.into(), cx);
+            })
+            .unwrap();
+        crate::code::testing::until(cx, "log parsed", |cx| window.update(cx, |view, _, _| view.log.is_some()).unwrap());
+        window
+            .update(cx, |view, window, cx| {
+                view.find.input.update(cx, |input, cx| input.set_value("needle", window, cx));
+                find::update(view, cx);
+            })
+            .unwrap();
+        crate::code::testing::until(cx, "log search finished", |cx| {
+            window.update(cx, |view, _, _| !view.find.searching && view.find.count == 2).unwrap()
+        });
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.find.current, 0);
+                // The first match was inside the folded group, so jumping to it unfolded the group.
+                assert!(!view.groups.is_empty());
+                find::step(view, true, cx);
+                assert_eq!(view.find.current, 1);
+                find::step(view, true, cx);
+                assert_eq!(view.find.current, 0);
+            })
+            .unwrap();
     }
 }

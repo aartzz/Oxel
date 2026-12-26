@@ -452,11 +452,13 @@ impl ThreadPage {
                     this.folds.insert(fold);
                 }
                 this.list.remeasure();
+                crate::find::refresh(this, cx);
                 cx.notify();
             });
         });
         let mut draw = Draw::new(self.subject.account, post.key, &self.folds, on_fold, room)
             .autolinks(crate::autolink::of(self.subject.account, &self.subject.repo, cx))
+            .find(self.block_find_mark(post.key, block))
             .at(block, index as u64 | NEW_SIDE >> PART)
             .jumps(self.on_jump(at, cx));
         if let Some(on) = post.on
@@ -1283,14 +1285,31 @@ impl Render for ThreadPage {
         };
         div()
             .id("thread")
-            .key_context("Thread")
+            .key_context("Thread Findable")
             .track_focus(&self.focus)
-            .relative()
             .size_full()
-            // The top of the page moves out at its upper edge.
-            .overflow_hidden()
+            .flex()
+            .flex_col()
             .bg(color(p.bg_default))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.ask(0, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::Open, window, cx| {
+                if this.tab == Tab::Conversation {
+                    crate::find::open(this, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::find::Next, _, cx| {
+                if this.tab == Tab::Conversation {
+                    crate::find::step(this, true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::find::Previous, _, cx| {
+                if this.tab == Tab::Conversation {
+                    crate::find::step(this, false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::find::Close, window, cx| {
+                crate::find::close(this, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(true, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(false, window, cx)))
             .on_action(cx.listener(|this, _: &super::NextFile, _, cx| this.step_file(true, cx)))
@@ -1318,16 +1337,28 @@ impl Render for ThreadPage {
             )
             .on_action(cx.listener(|this, _: &CheckoutPull, window, cx| this.checkout_pull(window, cx)))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
-            .child(div().absolute().top(SLIM).bottom_0().left_0().right_0().flex().flex_col().child(body))
-            .children(
-                crate::Page::route(self)
-                    .filter(|_| !self.model.entries.is_empty())
-                    .and_then(|here| self.aim.notice(&here.url(), Self::aim, cx)),
+            .when(self.tab == Tab::Conversation && self.find.open, |d| {
+                d.child(crate::find::bar(self, "Find in conversation", cx))
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    // The top of the page moves out at its upper edge.
+                    .overflow_hidden()
+                    .child(div().absolute().top(SLIM).bottom_0().left_0().right_0().flex().flex_col().child(body))
+                    .children(
+                        crate::Page::route(self)
+                            .filter(|_| !self.model.entries.is_empty())
+                            .and_then(|here| self.aim.notice(&here.url(), Self::aim, cx)),
+                    )
+                    .children(news.map(|(first, count)| self.news_button(first, count, cx)))
+                    .child(self.whole_top(refused, window, cx))
+                    .child(self.slim_top(window, cx))
+                    .children(self.picker_overlay(window)),
             )
-            .children(news.map(|(first, count)| self.news_button(first, count, cx)))
-            .child(self.whole_top(refused, window, cx))
-            .child(self.slim_top(window, cx))
-            .children(self.picker_overlay(window))
             .into_any_element()
     }
 }

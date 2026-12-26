@@ -117,6 +117,7 @@ impl CodePage {
             let rev = self.effective_rev();
             self.reload_documents(&rev, cx);
             self.arrange_rows();
+            crate::find::refresh(self, cx);
             cx.notify();
         }
     }

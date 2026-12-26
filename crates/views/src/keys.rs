@@ -29,6 +29,7 @@ fn groups() -> [Vec<Key>; 2] {
         search::keys(),
         many::keys(),
         thread::peek::keys(),
+        find::keys(),
         code::keys(),
         actions::keys(),
         agents::keys(),

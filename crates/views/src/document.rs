@@ -7,7 +7,10 @@ use render::{html::Block, links::FilePlace};
 use ui::{Scrollbar, TextBetween, keep_selection};
 
 pub(crate) use crate::content::{Draw, Fold, OnFold};
-use crate::content::{OnJump, text_between};
+use crate::{
+    content::{FindMark, OnJump, scan_block, text_between},
+    find::{self, LeftOut},
+};
 
 pub struct Document {
     account: u64,
@@ -16,12 +19,27 @@ pub struct Document {
     blocks: Vec<Block>,
     list: ListState,
     folds: HashSet<Fold>,
+    find_needle: String,
+    find_hits: Vec<(usize, usize)>,
+    find_current: usize,
+    closed_folds: Vec<Fold>,
 }
 
 impl Document {
     pub fn new(account: u64) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
-        Self { account, html: String::new(), place: None, blocks: vec![], list, folds: HashSet::new() }
+        Self {
+            account,
+            html: String::new(),
+            place: None,
+            blocks: vec![],
+            list,
+            folds: HashSet::new(),
+            find_needle: String::new(),
+            find_hits: vec![],
+            find_current: 0,
+            closed_folds: vec![],
+        }
     }
 
     /// `place` says which file it is, for links to other files.
@@ -39,11 +57,80 @@ impl Document {
         if top.item_ix < self.blocks.len() {
             self.list.scroll_to(top);
         }
+        if !self.find_needle.is_empty() {
+            let needle = self.find_needle.clone();
+            self.look(&needle, cx);
+        }
         cx.notify();
     }
 
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    /// Searches visible blocks for `needle` (lowercase), preserving the current match if still there.
+    pub fn look(&mut self, needle: &str, cx: &mut Context<Self>) -> (usize, usize) {
+        let prev = self.find_hits.get(self.find_current).copied();
+        self.find_needle = needle.to_string();
+        self.find_hits.clear();
+        self.closed_folds.clear();
+        if needle.is_empty() {
+            self.find_current = 0;
+            cx.notify();
+            return (0, 0);
+        }
+        for (b, block) in self.blocks.iter().enumerate() {
+            let scan = scan_block(1, b, block, &self.folds, needle);
+            for occ in 0..scan.matches {
+                self.find_hits.push((b, occ));
+            }
+            self.closed_folds.extend(scan.closed_folds);
+        }
+        self.find_current = find::keep_current(prev.as_ref(), &self.find_hits);
+        cx.notify();
+        (self.find_hits.len(), self.find_current)
+    }
+
+    pub fn go(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.find_current = index;
+        if let Some(&(block, _)) = self.find_hits.get(index) {
+            self.list.scroll_to(ListOffset { item_ix: block, offset_in_item: px(0.) });
+        }
+        cx.notify();
+    }
+
+    pub fn clear_find(&mut self, cx: &mut Context<Self>) {
+        if !self.find_needle.is_empty() || !self.find_hits.is_empty() {
+            self.find_needle.clear();
+            self.find_hits.clear();
+            self.closed_folds.clear();
+            self.find_current = 0;
+            cx.notify();
+        }
+    }
+
+    pub fn left_out(&self, unfold: Rc<dyn Fn(&mut App)>) -> Option<LeftOut> {
+        let count = self.closed_folds.len();
+        if count == 0 {
+            return None;
+        }
+        let text = if count == 1 {
+            "1 folded section isn't searched".into()
+        } else {
+            format!("{count} folded sections aren't searched").into()
+        };
+        Some(LeftOut { text, action: "Unfold".into(), open: Rc::new(move |_, cx| unfold(cx)) })
+    }
+
+    pub fn unfold_closed(&mut self, cx: &mut Context<Self>) {
+        let folds = std::mem::take(&mut self.closed_folds);
+        for fold in folds {
+            if !self.folds.remove(&fold) {
+                self.folds.insert(fold);
+            }
+        }
+        self.list.remeasure();
+        cx.notify();
     }
 
     fn row(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -68,8 +155,15 @@ impl Document {
                 cx.notify();
             });
         });
-        let mut draw =
-            Draw::new(self.account, 1, &self.folds, on_fold, width).document().jumps(on_jump).at(i, i as u64);
+        let mark = (!self.find_needle.is_empty()).then(|| {
+            let current = self.find_hits.get(self.find_current).filter(|(b, _)| *b == i).map(|(_, occ)| *occ);
+            FindMark { needle: &self.find_needle, current }
+        });
+        let mut draw = Draw::new(self.account, 1, &self.folds, on_fold, width)
+            .document()
+            .jumps(on_jump)
+            .find(mark)
+            .at(i, i as u64);
         let column = div().w_full().max_w(px(1012.)).mx_auto().px(px(32.)).flex().flex_col();
         let block = draw.block(block, Some(window), cx);
         div()

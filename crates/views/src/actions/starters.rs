@@ -12,7 +12,7 @@ use ui::{
     color, octicon,
 };
 
-use super::{Find, Leave, Refresh};
+use super::{Leave, Refresh};
 use crate::{
     Page, Route,
     bits::{EMPTY_LIST, heading, hstack, leads_to, list_box, row_height, side_column, vstack},
@@ -484,11 +484,11 @@ impl Render for StartersPage {
         };
         div()
             .id("starters-page")
-            .key_context("Actions")
+            .key_context("Actions Findable")
             .track_focus(&self.focus)
             .size_full()
             .bg(color(p.bg_default))
-            .on_action(cx.listener(|this, _: &Find, window, cx| {
+            .on_action(cx.listener(|this, _: &crate::find::Open, window, cx| {
                 this.input.read(cx).focus_handle(cx).focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {

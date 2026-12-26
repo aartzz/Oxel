@@ -18,7 +18,7 @@ use ui::{
     time,
 };
 
-use super::{Find, Leave, Refresh, refusals, refused};
+use super::{Leave, Refresh, refusals, refused};
 use crate::{
     Page, Route,
     bits::{EMPTY_LIST, heading, hstack, icon_button, leads_to, list_box, row_height, side_column, vstack},
@@ -347,11 +347,11 @@ impl Render for CachesPage {
         };
         div()
             .id("caches-page")
-            .key_context("Actions")
+            .key_context("Actions Findable")
             .track_focus(&self.focus)
             .size_full()
             .bg(color(p.bg_default))
-            .on_action(cx.listener(|this, _: &Find, window, cx| {
+            .on_action(cx.listener(|this, _: &crate::find::Open, window, cx| {
                 this.input.read(cx).focus_handle(cx).focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {

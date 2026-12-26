@@ -31,13 +31,14 @@ use super::{
 use crate::{
     Page, Route, SettingsChanged,
     bits::{
-        code_title_with, face, grouped, gutter, hstack, label_chip, leads_to, login, page_column, page_room, strong,
-        tag, vstack,
+        code_title_text, code_title_with_find, face, grouped, gutter, hstack, label_chip, leads_to, login, page_column,
+        page_room, strong, tag, vstack,
     },
     cards::{self, Subject},
     code::SendComment,
-    content::{Draw, OnFold, text_between},
+    content::{Draw, FindMark, OnFold, scan_block, text_between},
     document::Fold,
+    find::{self, Find, Findable, LeftOut},
     hub,
     route::Mark,
     search::Refresh,
@@ -139,6 +140,19 @@ pub(super) fn emoji(content: &str) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FindHit {
+    Title(usize),
+    Block { id: String, block: usize, index: usize },
+}
+
+#[derive(Default)]
+struct FindLeft {
+    gap: u64,
+    hidden_comments: Vec<String>,
+    closed_folds: Vec<Fold>,
+}
+
 pub struct DiscussionPage {
     pub(super) account: u64,
     pub(super) repo: String,
@@ -164,6 +178,9 @@ pub struct DiscussionPage {
     aim: crate::aim::Aim,
     marked: Option<String>,
     pub(super) talk: Talking,
+    find: Find,
+    find_hits: Vec<FindHit>,
+    find_left: FindLeft,
     focus: FocusHandle,
     seen: Instant,
 }
@@ -206,6 +223,9 @@ impl DiscussionPage {
             aim: Default::default(),
             marked: None,
             talk,
+            find: Find::new("Find in discussion…", window, cx),
+            find_hits: vec![],
+            find_left: FindLeft::default(),
             focus: cx.focus_handle(),
             seen: Instant::now(),
         };
@@ -355,6 +375,7 @@ impl DiscussionPage {
         self.list.remeasure();
         self.lines = lines;
         self.look_for_aimed(cx);
+        find::refresh(self, cx);
         cx.notify();
     }
 
@@ -562,13 +583,25 @@ impl DiscussionPage {
                             this.folds.insert(fold);
                         }
                         this.list.remeasure();
+                        find::refresh(this, cx);
                         cx.notify();
                     });
                 });
                 let indent = if self.posts[at].kind == Kind::Reply { INDENT } else { 0. };
                 let width = (page_room(window) - beside - 34. - indent).max(200.);
+                let mark = self.find.active_needle().map(|needle| {
+                    let id = &self.posts[at].comment.id;
+                    let current = match self.find_hits.get(self.find.current) {
+                        Some(FindHit::Block { id: cur_id, block, index }) if cur_id == id && *block == b => {
+                            Some(*index)
+                        }
+                        _ => None,
+                    };
+                    FindMark { needle, current }
+                });
                 let mut draw = Draw::new(self.account, at as u64 + 1, &self.folds, on_fold, width)
                     .autolinks(crate::autolink::of(self.account, &self.repo, cx))
+                    .find(mark)
                     .at(b, index as u64);
                 div().px(px(16.)).pb(px(12.)).child(draw.block(&self.posts[at].blocks[b], Some(window), cx))
             }
@@ -668,7 +701,18 @@ impl DiscussionPage {
                 _ => None,
             }
         };
-        let title = div().text_size(px(26.)).line_height(px(34.)).child(code_title_with(&d.title, Some(d.number), cx));
+        let title_needle = self.find.active_needle();
+        let title_current = match self.find_hits.get(self.find.current) {
+            Some(FindHit::Title(occ)) => Some(*occ),
+            _ => None,
+        };
+        let title = div().text_size(px(26.)).line_height(px(34.)).child(code_title_with_find(
+            &d.title,
+            Some(d.number),
+            title_needle,
+            title_current,
+            cx,
+        ));
         let meta = hstack(6.)
             .flex_wrap()
             .text_color(color(p.fg_muted))
@@ -813,6 +857,125 @@ impl Page for DiscussionPage {
     }
 }
 
+impl Findable for DiscussionPage {
+    fn find(&mut self) -> &mut Find {
+        &mut self.find
+    }
+
+    fn look(&mut self, needle: &str, _cx: &mut Context<Self>) -> usize {
+        let prev = self.find_hits.get(self.find.current).cloned();
+        self.find_hits.clear();
+        self.find_left = FindLeft::default();
+        if needle.is_empty() {
+            return 0;
+        }
+        if let Some(d) = &self.discussion {
+            let title = code_title_text(&d.title);
+            for occ in 0..find::matches(&title, needle).len() {
+                self.find_hits.push(FindHit::Title(occ));
+            }
+        }
+        let mut seen_blocks: HashSet<(String, usize)> = HashSet::new();
+        let mut seen_hidden: HashSet<String> = HashSet::new();
+        for line in &self.lines {
+            match *line {
+                Line::Block(at, b) => {
+                    let post = &self.posts[at];
+                    if !seen_blocks.insert((post.comment.id.clone(), b)) {
+                        continue;
+                    }
+                    if let Some(block) = post.blocks.get(b) {
+                        let scan = scan_block(at as u64 + 1, b, block, &self.folds, needle);
+                        for occ in 0..scan.matches {
+                            self.find_hits.push(FindHit::Block { id: post.comment.id.clone(), block: b, index: occ });
+                        }
+                        self.find_left.closed_folds.extend(scan.closed_folds);
+                    }
+                }
+                Line::Head(at) => {
+                    let c = &self.posts[at].comment;
+                    if c.deleted_at.is_none()
+                        && c.is_minimized
+                        && !self.shown.contains(&c.id)
+                        && seen_hidden.insert(c.id.clone())
+                    {
+                        self.find_left.hidden_comments.push(c.id.clone());
+                    }
+                }
+                Line::Gap(missing) => {
+                    self.find_left.gap += missing;
+                }
+                _ => {}
+            }
+        }
+        self.find.current = find::keep_current(prev.as_ref(), &self.find_hits);
+        self.find_hits.len()
+    }
+
+    fn go(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.find_hits.get(index) else { return };
+        match hit {
+            FindHit::Title(_) => {
+                self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+            }
+            FindHit::Block { id, block, .. } => {
+                let row = self.lines.iter().position(|line| match *line {
+                    Line::Block(at, b) => b == *block && self.posts[at].comment.id == *id,
+                    _ => false,
+                });
+                if let Some(item_ix) = row {
+                    self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn left_out(&self, cx: &Context<Self>) -> Option<LeftOut> {
+        let gap = self.find_left.gap;
+        let hidden = self.find_left.hidden_comments.len();
+        let folds = self.find_left.closed_folds.len();
+        if gap == 0 && hidden == 0 && folds == 0 {
+            return None;
+        }
+        let folded = hidden + folds;
+        let (text, action) = match (gap, folded) {
+            (g, 0) => (format!("{g} {} not loaded", if g == 1 { "comment is" } else { "comments are" }), "Load more"),
+            (0, f) => {
+                (format!("{f} {} aren't searched", if f == 1 { "folded item" } else { "folded items" }), "Unfold")
+            }
+            (g, f) => (format!("{g} not loaded and {f} folded aren't searched"), "Show"),
+        };
+        let view = cx.weak_entity();
+        Some(LeftOut {
+            text: text.into(),
+            action: action.into(),
+            open: Rc::new(move |_, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    let left = std::mem::take(&mut this.find_left);
+                    for id in left.hidden_comments {
+                        this.shown.insert(id);
+                    }
+                    for fold in left.closed_folds {
+                        if !this.folds.remove(&fold) {
+                            this.folds.insert(fold);
+                        }
+                    }
+                    if left.gap > 0 {
+                        this.load_more(cx);
+                    } else {
+                        this.arrange(cx);
+                    }
+                });
+            }),
+        })
+    }
+
+    fn give_back_focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.clone().focus(window, cx);
+    }
+}
+
 impl Render for DiscussionPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let away = self.seen.elapsed() > Duration::from_secs(FRESH);
@@ -821,9 +984,10 @@ impl Render for DiscussionPage {
             cx.defer_in(window, |this, _, cx| this.load(Some(FRESH), cx));
         }
         let page = Route::Discussion { repo: self.repo.clone(), number: self.number }.url();
+        let body = self.body(window, cx);
         div()
             .id("discussion-page")
-            .key_context("Search Discussion")
+            .key_context("Search Discussion Findable")
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -832,7 +996,14 @@ impl Render for DiscussionPage {
             .bg(color(cx.palette().bg_default))
             .on_action(cx.listener(|this, _: &SendComment, window, cx| this.send_focused(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.load(Some(0), cx)))
-            .child(self.body(window, cx))
+            .on_action(cx.listener(|this, _: &find::Open, window, cx| find::open(this, window, cx)))
+            .on_action(cx.listener(|this, _: &find::Next, _, cx| find::step(this, true, cx)))
+            .on_action(cx.listener(|this, _: &find::Previous, _, cx| find::step(this, false, cx)))
+            .on_action(cx.listener(|this, _: &find::Close, window, cx| {
+                find::close(this, window, cx);
+            }))
+            .when(self.find.open, |d| d.child(find::bar(self, "Find in discussion", cx)))
+            .child(body)
             .children(self.discussion.as_ref().and_then(|_| self.aim.notice(&page, Self::aim, cx)))
     }
 }
