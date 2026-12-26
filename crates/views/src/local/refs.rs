@@ -301,10 +301,7 @@ impl LocalPage {
         let p = cx.palette();
         let busy = self.busy.is_some();
         let is_remote = b.remote.is_some();
-        let full_name = match &b.remote {
-            Some(r) => format!("{r}/{}", b.name),
-            None => b.name.clone(),
-        };
+        let full_name = super::drag_branch::branch_name(b);
         let is_renaming = !is_remote && self.refs.renaming.as_ref().is_some_and(|(old, _)| old == &b.name);
         let merged = !is_remote && self.merged_branches.contains(&b.name);
         let ab = match (b.ahead, b.behind) {
@@ -374,8 +371,7 @@ impl LocalPage {
                 menu
             });
 
-        hstack(10.)
-            .id(("branch-row", ix))
+        Self::branch_drag(hstack(10.).id(("branch-row", ix)), b, cx)
             .px(px(16.))
             .py(px(8.))
             .border_b_1()

@@ -30,6 +30,7 @@ pub(super) struct Data {
     ignored: Vec<String>,
     exclude: PathBuf,
     pub(super) space: Space,
+    pub(super) memory: super::memory::Known,
 }
 
 impl Data {
@@ -43,6 +44,7 @@ impl Data {
             ignored: repo.ignored_files()?,
             exclude: repo.exclude_file()?,
             space: repo.space()?,
+            memory: super::memory::Known::read(repo)?,
         })
     }
 }
@@ -137,6 +139,7 @@ impl LocalPage {
             )
             .child(self.signing_rows(&data.signing, busy, cx))
             .child(pull)
+            .child(self.memory_rows(&data.memory, busy, cx))
             .child(data.contents.rows(busy, cx))
             .child(self.tidy_rows(&data.space, busy, cx))
             .child(self.hook_rows(&data.hooks, cx))

@@ -1,9 +1,11 @@
 //! History tab: commit graph drawn with canvas paths, branch/tag pills, filter, paging, commit menu, and diff viewer.
 
+use super::graph_look::GraphChoice;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
+use std::ops::{Deref, Range};
+use std::sync::Arc;
 
-use git::{Commit, FileChange, GraphRow, Kind, LogOptions, ResetMode};
+use git::{Commit, FileChange, GraphRow, Kind, ResetMode};
 use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use ui::{
@@ -25,9 +27,33 @@ const ROW_HEIGHT: f32 = 34.;
 const LANE_W: f32 = 14.;
 const GRAPH_PAD: f32 = 10.;
 
+#[derive(Default)]
+pub(crate) struct Commits(Arc<Vec<Commit>>);
+
+impl Deref for Commits {
+    type Target = [Commit];
+    fn deref(&self) -> &[Commit] {
+        &self.0
+    }
+}
+
+impl Commits {
+    pub(super) fn clear(&mut self) {
+        self.0 = Arc::default();
+    }
+    pub(super) fn extend(&mut self, batch: Vec<Commit>) {
+        Arc::make_mut(&mut self.0).extend(batch);
+    }
+}
+
 pub(crate) struct HistoryState {
-    pub commits: Vec<Commit>,
+    pub commits: Commits,
+    pub(super) choice: GraphChoice,
+    opened: HashSet<String>,
+    pub(super) email: Option<String>,
+    pub(super) unpushed: Option<git::Unpushed>,
     pub graph: Vec<GraphRow>,
+    max_lanes: usize,
     pub selected: Option<usize>,
     pub filter: Entity<InputState>,
     pub scroll: UniformListScrollHandle,
@@ -53,6 +79,7 @@ pub(crate) struct HistoryState {
 
 impl HistoryState {
     pub fn new(window: &mut Window, cx: &mut Context<LocalPage>) -> Self {
+        cx.defer_in(window, |page, _, cx| page.history.choice = GraphChoice::load(&page.path, cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commits by message, author, or SHA…"));
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -62,8 +89,13 @@ impl HistoryState {
         .detach();
         let patch_list = cx.new(|_| PatchList::new(None));
         Self {
-            commits: vec![],
+            commits: Commits::default(),
+            choice: GraphChoice::default(),
+            opened: HashSet::new(),
+            email: None,
+            unpushed: None,
             graph: vec![],
+            max_lanes: 1,
             selected: None,
             filter,
             scroll: UniformListScrollHandle::new(),
@@ -88,7 +120,7 @@ impl HistoryState {
     }
 }
 
-fn lane_color(idx: usize, p: &ui::Palette) -> u32 {
+pub(super) fn lane_color(idx: usize, p: &ui::Palette) -> u32 {
     const COLORS: [fn(&ui::Palette) -> u32; 6] =
         [|p| p.fg_note, |p| p.fg_success, |p| p.fg_done, |p| p.fg_attention, |p| p.fg_sponsors, |p| p.fg_severe];
     COLORS[idx % COLORS.len()](p)
@@ -203,48 +235,15 @@ impl LocalPage {
                 return;
             }
         }
-        let seq = self.history.seq;
-        self.history.loading = true;
-        self.history.loaded_once = true;
-        let q = self.history.filter.read(cx).value().trim().to_string();
-        let search = (self.history.find.is_none() && !q.is_empty()).then_some(q);
-        let limit = self.history.commits.len().max(PAGE_SIZE);
-        let chosen = self.history.selected.and_then(|i| self.history.commits.get(i)).map(|c| c.oid.clone());
+        self.load_history(repo, 0, self.history.commits.len().max(PAGE_SIZE), cx);
+    }
 
-        let work = cx.background_spawn(async move {
-            let opts = LogOptions { from: vec![], all: true, path: None, skip: 0, limit, search };
-            let commits = repo.log(&opts)?;
-            let graph = git::graph(&commits);
-            Ok::<_, git::GitError>((commits, graph))
-        });
-        cx.spawn(async move |this, cx| {
-            let res = work.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.history.seq != seq {
-                    return;
-                }
-                this.history.loading = false;
-                match res {
-                    Ok((commits, graph)) => {
-                        this.history.has_more = commits.len() >= limit;
-                        let same = commits.iter().position(|c| Some(&c.oid) == chosen.as_ref());
-                        if same.is_none() {
-                            this.clear_history_detail(cx);
-                        }
-                        this.history.selected = same.or((!commits.is_empty()).then_some(0));
-                        this.history.commits = commits;
-                        this.history.graph = graph;
-                        this.read_signatures(cx);
-                        if let Some(ix) = this.history.selected {
-                            this.load_commit_detail(ix, cx);
-                        }
-                    }
-                    Err(err) => this.set_git_error(err, cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    pub(super) fn restart_history(&mut self, cx: &mut Context<Self>) {
+        self.history.seq += 1;
+        self.history.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
+        if let Some(repo) = self.repo.clone() {
+            self.load_history(repo, 0, PAGE_SIZE, cx);
+        }
     }
 
     fn load_more_history(&mut self, cx: &mut Context<Self>) {
@@ -254,16 +253,45 @@ impl LocalPage {
         {
             return;
         }
-        let Some(repo) = self.repo.clone() else { return };
-        let seq = self.history.seq;
-        let skip = self.history.commits.len();
-        self.history.loading = true;
-        let q = self.history.filter.read(cx).value().trim().to_string();
-        let search = (self.history.find.is_none() && !q.is_empty()).then_some(q);
+        if let Some(repo) = self.repo.clone() {
+            self.load_history(repo, self.history.commits.len(), PAGE_SIZE, cx);
+        }
+    }
 
+    fn load_history(&mut self, repo: Arc<git::Repo>, skip: usize, limit: usize, cx: &mut Context<Self>) {
+        let h = &mut self.history;
+        let seq = h.seq;
+        h.loading = true;
+        h.loaded_once = true;
+        let q = h.filter.read(cx).value().trim().to_string();
+        let search = (h.find.is_none() && !q.is_empty()).then_some(q);
+        let mut opts = h.choice.options(search, &h.opened, skip, limit);
+        if let Some(head) = self.branches.iter().find(|b| b.is_head) {
+            opts.hidden.retain(|name| name != &head.name);
+        }
+        let old = (skip > 0).then(|| h.commits.0.clone());
+        let mine = h.choice.mine && skip == 0;
         let work = cx.background_spawn(async move {
-            let opts = LogOptions { from: vec![], all: true, path: None, skip, limit: PAGE_SIZE, search };
-            repo.log(&opts)
+            let page = repo.log(&opts)?;
+            let more = page.len() >= limit;
+            let commits = if let Some(old) = old {
+                let mut all = Arc::unwrap_or_clone(old);
+                all.extend(page);
+                all
+            } else {
+                page
+            };
+            let graph = git::graph_following(&commits, |c| {
+                !opts.first_parent && opts.collapse.as_ref().is_none_or(|open| open.contains(&c.oid))
+            });
+            let max_lanes = graph
+                .iter()
+                .map(|r| r.lanes.iter().map(|l| l.from.max(l.to)).max().unwrap_or(0).max(r.lane) + 1)
+                .max()
+                .unwrap_or(1);
+
+            let email = if mine { repo.identity().ok().and_then(|id| id.own_email.or(id.usual_email)) } else { None };
+            Ok::<_, git::GitError>((commits, graph, max_lanes, more, email))
         });
         cx.spawn(async move |this, cx| {
             let res = work.await;
@@ -272,11 +300,35 @@ impl LocalPage {
                     return;
                 }
                 this.history.loading = false;
-                if let Ok(more) = res {
-                    this.history.has_more = more.len() >= PAGE_SIZE;
-                    this.history.commits.extend(more);
-                    this.history.graph = git::graph(&this.history.commits);
-                    this.read_signatures(cx);
+                match res {
+                    Ok((commits, graph, max_lanes, more, email)) => {
+                        this.history.has_more = more;
+                        if skip == 0 {
+                            let chosen = this.history.selected.and_then(|i| this.history.commits.get(i));
+                            let same = chosen.and_then(|old| commits.iter().position(|c| c.oid == old.oid));
+                            if same.is_none() {
+                                this.clear_history_detail(cx);
+                            }
+                            this.history.selected = same.or((!commits.is_empty()).then_some(0));
+                            this.history.email = email;
+                        }
+                        this.history.commits = Commits(Arc::new(commits));
+                        this.history.graph = graph;
+                        this.history.max_lanes = max_lanes;
+                        if skip == 0 {
+                            this.read_unpushed(cx);
+                        }
+                        this.read_signatures(cx);
+                        if skip == 0
+                            && let Some(ix) = this.history.selected
+                        {
+                            this.load_commit_detail(ix, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.history.has_more = false;
+                        this.set_git_error(err, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -611,13 +663,7 @@ impl LocalPage {
 
         let p = cx.palette();
         let count = self.history.commits.len();
-        let max_lanes = self
-            .history
-            .graph
-            .iter()
-            .map(|r| r.lanes.iter().map(|l| l.from.max(l.to)).max().unwrap_or(0).max(r.lane) + 1)
-            .max()
-            .unwrap_or(1);
+        let max_lanes = self.history.max_lanes;
 
         let new_branch_bar = self.history.new_branch_at.as_ref().map(|(oid, input)| {
             let short = &oid[..oid.len().min(7)];
@@ -668,7 +714,7 @@ impl LocalPage {
             let rows = uniform_list(
                 "history-commits-list",
                 count,
-                cx.processor(move |this, range: Range<usize>, _, cx| {
+                cx.processor(move |this, range: Range<usize>, window, cx| {
                     if range.end + 15 >= this.history.commits.len() && this.history.has_more && !this.history.loading {
                         this.load_more_history(cx);
                     }
@@ -682,16 +728,28 @@ impl LocalPage {
                             let active = this.history.selected == Some(i);
                             let short = &c.oid[..c.oid.len().min(7)];
                             let when = ago_unix(c.time);
-                            let pills = c.refs.iter().take(4).map(|r| {
-                                let (fg, bd) = if r == "HEAD" {
-                                    (p.fg_accent, p.border_accent_emphasis)
-                                } else if this.tags.iter().any(|t| t.name == *r) {
-                                    (p.fg_attention, p.border_attention_muted)
+                            let pills = c.refs.iter().take(4).enumerate().map(|(j, r)| {
+                                let pill = |fg, bd| tag(r.clone(), fg, bd).id(("history-ref", i * 4 + j));
+                                if r == "HEAD" {
+                                    pill(p.fg_accent, p.border_accent_emphasis)
+                                } else if let Some(branch) = this
+                                    .branches
+                                    .iter()
+                                    .filter(|b| b.oid == c.oid && super::drag_branch::branch_name(b) == *r)
+                                    .nth(c.refs[..j].iter().filter(|previous| *previous == r).count())
+                                {
+                                    Self::branch_drag(pill(p.fg_success, p.border_success_muted), branch, cx)
+                                } else if this.tags.iter().any(|t| t.name == *r && t.oid == c.oid) {
+                                    pill(p.fg_attention, p.border_attention_muted)
                                 } else {
-                                    (p.fg_success, p.border_success_muted)
-                                };
-                                tag(r.clone(), fg, bd)
+                                    pill(p.fg_success, p.border_success_muted)
+                                }
                             });
+                            let fold = this.history.choice.collapse
+                                && c.parents.len() > 1
+                                && this.history.find.is_none()
+                                && this.history.file.is_none()
+                                && this.history.filter.read(cx).value().trim().is_empty();
 
                             hstack(6.)
                                 .id(("hist-row", i))
@@ -714,6 +772,24 @@ impl LocalPage {
                                 .when(grow.is_none(), |d| d.pl(px(16.)))
                                 .children(grow.map(|row| graph_canvas(row.clone(), max_lanes, p)))
                                 .children(pills)
+                                .when(fold, |d| {
+                                    let oid = c.oid.clone();
+                                    let open = this.history.opened.contains(&oid);
+                                    d.child(
+                                        Button::new(("fold-merge", i))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(if open { Octicon::Fold } else { Octicon::Unfold })
+                                            .tooltip(if open { "Hide what was merged" } else { "Show what was merged" })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if !this.history.opened.remove(&oid) {
+                                                    this.history.opened.insert(oid.clone());
+                                                }
+                                                this.reload_history(cx);
+                                            })),
+                                    )
+                                })
                                 .child(div().flex_1().min_w_0().truncate().child(c.subject.clone()))
                                 .children(
                                     this.history
@@ -722,13 +798,8 @@ impl LocalPage {
                                         .filter(|s| s.state == git::SignState::Verified)
                                         .map(|_| octicon(Octicon::Verified, p.fg_success)),
                                 )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(12.))
-                                        .text_color(color(p.fg_muted))
-                                        .child(c.author.clone()),
-                                )
+                                .child(this.author_mark(c, window, cx))
+                                .child(this.push_mark(i, c, cx))
                                 .child(
                                     div()
                                         .w(px(62.))
@@ -781,6 +852,7 @@ impl LocalPage {
                     .when_some(self.history.file.as_ref(), |d, file| d.child(file.render(cx)))
                     .when(self.history.find.is_none() && self.history.file.is_none(), |d| {
                         d.child(div().flex_1().max_w(px(360.)).child(Input::new(&self.history.filter)))
+                            .child(self.graph_menu(cx))
                             .child(
                                 Button::new("hist-find")
                                     .small()

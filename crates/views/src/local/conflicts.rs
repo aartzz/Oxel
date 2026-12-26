@@ -7,7 +7,7 @@ use ui::{
     octicon,
 };
 
-use super::{BusyOp, LocalPage};
+use super::{BusyOp, LocalPage, memory::Memory};
 use crate::bits::{hstack, strong, tag, vstack};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +191,7 @@ pub(crate) struct ConflictState {
     text: Option<String>,
     /// One editable result textarea per conflict segment index.
     pub editors: Vec<(usize, Entity<TextareaState>)>,
+    pub(super) memory: Option<Memory>,
     seq: u64,
 }
 
@@ -210,7 +211,16 @@ impl ConflictState {
     }
 
     pub fn new() -> Self {
-        Self { path: None, loading: false, segments: vec![], whole: None, text: None, editors: vec![], seq: 0 }
+        Self {
+            path: None,
+            loading: false,
+            segments: vec![],
+            whole: None,
+            text: None,
+            editors: vec![],
+            memory: None,
+            seq: 0,
+        }
     }
 }
 
@@ -245,7 +255,8 @@ impl LocalPage {
             // `None` for files that aren't text.
             let text = std::fs::read_to_string(repo.path().join(&path)).ok();
             let conflict = repo.conflicts()?.into_iter().find(|c| c.path == path);
-            Ok::<_, git::GitError>((text, conflict))
+            let memory = Memory::read(&repo, &path);
+            Ok::<_, git::GitError>((text, conflict, memory))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
@@ -255,9 +266,11 @@ impl LocalPage {
                 }
                 this.conflicts.loading = false;
                 match result {
-                    Ok((text, conflict)) => {
+                    Ok((text, conflict, memory)) => {
+                        this.conflicts.memory = memory;
                         let segments = text.as_deref().map(parse_conflicts).unwrap_or_default();
-                        this.conflicts.whole = conflict.as_ref().and_then(|c| whole(c, &segments));
+                        let filled = this.conflicts.memory.as_ref().is_some_and(|m| m.filled.is_some());
+                        this.conflicts.whole = conflict.as_ref().filter(|_| !filled).and_then(|c| whole(c, &segments));
                         let blocks = segments.iter().enumerate();
                         let blocks = blocks.filter(|(_, s)| matches!(s, ConflictSegment::Conflict(_)));
                         this.conflicts.editors =
@@ -421,6 +434,17 @@ impl LocalPage {
             let choices = self.whole_file(path, &whole, cx);
             return vstack(0.).flex_1().min_w_0().h_full().child(header).child(choices).into_any_element();
         }
+        let memory = self.memory_bar(path, cx);
+        if let Some(filled) = self.filled_in(cx) {
+            return vstack(0.)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(header)
+                .children(memory)
+                .child(filled)
+                .into_any_element();
+        }
 
         let code_font = cx.look().code_font.clone();
         let code_size = cx.look().code_size;
@@ -557,6 +581,7 @@ impl LocalPage {
             .min_w_0()
             .h_full()
             .child(header)
+            .children(memory)
             .child(div().id("conflicts-scroll").flex_1().min_h_0().overflow_y_scroll().child(content))
             .into_any_element()
     }

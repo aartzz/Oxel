@@ -1,6 +1,6 @@
 //! Remembering how conflicts were solved: switched on and off per clone, looked at, and forgotten.
 
-use git::{Operation, Repo};
+use git::{GitError, Operation, Repo};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,7 +88,7 @@ fn a_remembered_solution_is_filled_in_but_not_marked_as_resolved() {
     assert_eq!(known[0].solution.as_deref(), Some("1\nboth\n3\n"));
     assert!(known[0].time > 1_600_000_000);
 
-    assert!(w.repo.merge("topic", false).is_err(), "still a conflict");
+    assert!(matches!(w.repo.merge("topic", false), Err(GitError::Conflict(_))), "still a conflict");
     assert_eq!(w.repo.operation().unwrap(), Some(Operation::Merge));
     assert_eq!(text(&w), "1\nboth\n3\n");
     assert_eq!(w.repo.conflicts().unwrap().len(), 1, "to be looked at");

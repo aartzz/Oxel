@@ -271,7 +271,9 @@ pub(crate) fn classify_error(what: String, stderr: &str, stdout: &str) -> GitErr
     {
         return GitError::Rejected(combined.to_owned());
     }
+    // Git's memory of conflicts writes to stderr, and the conflict itself stands in stdout.
     if lower.contains("conflict")
+        || stdout.contains("CONFLICT (")
         || lower.contains("could not apply")
         || lower.contains("merge failed")
         || lower.contains("fix conflicts")
