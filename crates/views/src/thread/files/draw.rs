@@ -48,12 +48,20 @@ impl ThreadPage {
             _ => "",
         };
         let hunk = line.kind == RowKind::Hunk;
+        let number_on_side = if old_side { line.old } else { line.new };
+        let label = match (line.kind, number_on_side) {
+            (RowKind::Added, Some(n)) => format!("Added, line {n}"),
+            (RowKind::Removed, Some(n)) => format!("Removed, line {n}"),
+            (RowKind::Context, Some(n)) => format!("Context, line {n}"),
+            (RowKind::Hunk, _) => "Diff section".into(),
+            _ => "No newline at end of file".into(),
+        };
         let group = SharedString::from(format!("line-{f}-{row}-{old_side}"));
         let add = self.takes_comments(f, row, old_side).then(|| {
             div()
                 .id(("add", (f as u64) << 32 | (row as u64) << 1 | u64::from(old_side)))
                 .role(Role::Button)
-                .aria_label("Comment on this line")
+                .aria_label(format!("Comment on this line. {label}"))
                 .absolute()
                 .left(px(-11.))
                 .top_0()
@@ -77,6 +85,7 @@ impl ThreadPage {
         });
         // Next to each other, a selection stays on the side where it started.
         let order = (at as u64) << PART | if old_side && !both { 0 } else { NEW_SIDE };
+        let code = self.code(f, row, order, cx);
         div()
             .group(group)
             .flex()
@@ -108,7 +117,10 @@ impl ThreadPage {
                     .min_w_0()
                     .pr(px(8.))
                     .when(hunk, |d| d.text_color(color(p.diff_blob_hunk_line_fg)))
-                    .child(self.code(f, row, order, cx)),
+                    .id(("diff-text", order))
+                    .role(Role::Group)
+                    .aria_label(format!("{label}. {}", code.text))
+                    .child(code),
             )
     }
 
