@@ -1134,7 +1134,7 @@ mod tests {
         for color in [0x59636e, 0x9198a1] {
             let model = render::stl::draw(source, color).unwrap();
             assert_eq!(model.size, [6., 4., 8.]);
-            assert!(model.pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
+            assert!(model.pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
         }
     }
 
@@ -1148,7 +1148,7 @@ mod tests {
         assert_eq!(format.size(source).unwrap(), [4., 0.25, 2.]);
         for color in [0x59636e, 0x9198a1] {
             let model = format.draw(source, color).unwrap();
-            assert!(model.pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
+            assert!(model.pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
         }
     }
 
