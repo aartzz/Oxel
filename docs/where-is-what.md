@@ -320,7 +320,7 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `patch.rs` | Diffs. Staging and unstaging whole files |
 | `pick.rs` | Lines, words and halves of a hunk, into the index or out of a file. The new content is worked out byte by byte, and nothing is written when the file isn't as drawn (`GitError::Changed`). `edit_hunk` puts another text in a hunk's place, and refuses if anything in the file changed: the patch names the object that was compared |
 | `discard.rs` | Discarding with a way back (`Discarded`, `undo_discard`), files only marked as to be added or assumed unchanged |
-| `history.rs`, `graph.rs` | Log, trees, files at a commit, blame, committing. The lines of the graph |
+| `history.rs`, `graph.rs` | Log with its filters (hidden branches, first parent, merges closed), what isn't pushed, trees, files at a commit, blame, committing. The lines of the graph |
 | `submodules.rs` | Repositories inside a clone: list, update, newest, sync, add, remove. Refuses to touch one with changes, and keeps git's rules for addresses. Its page is `views/src/local/submodules.rs` |
 | `positions.rs` | Where a branch or HEAD was, from the reflog, in words |
 | `file_history.rs` | History and blame from the working copy, following renames and mapping lines to HEAD |
@@ -330,6 +330,8 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `apply_patch.rs` | Reading a stranger's patch, applying it as commits (`git am`) or as changes, taking it back |
 | `tags.rs` | Making, pushing, deleting and restoring tags, tags on a remote, notes at a commit |
 | `fixup.rs` | Adding staged changes to an earlier commit, and finding the commit that they belong to |
+| `onto.rs` | Merging into or rebasing a branch that isn't checked out: switches first, and back if git refuses |
+| `rerere.rs` | Git's memory of solved conflicts: on and off for this clone, list, forget, which files it filled in |
 | `rewrite.rs` | Changing the past: message, author, date, squash, drop, split, moving files between commits. Looks first (`look_at_rewriting`), then `rewrite`. `fixup.rs` runs through it too, and its note in the rebase's folder is what Continue and Abort read |
 | `find.rs` | Searching the history by words, person, dates, path and in the changes, with results as they come. Its page is `views/src/local/find.rs` |
 | `maintain.rs` | The space a clone takes, `git gc` and the tasks of `git maintenance` that throw nothing away, commits that nothing names, closed stashes among them. Git's own waiting times can't be shortened by a setting |

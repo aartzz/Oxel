@@ -4,7 +4,7 @@ use gix::ObjectId;
 use gix::objs::tree::EntryKind;
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
-use std::collections::HashMap;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ffi::OsString;
 
 #[derive(Debug, Clone)]
@@ -23,6 +23,19 @@ pub struct LogOptions {
     pub skip: usize,
     pub limit: usize,
     pub search: Option<String>,
+    /// Refs as `Commit::refs` names them. HEAD's commit shows anyway.
+    pub hidden: Vec<String>,
+    pub first_parent: bool,
+    /// Follows only first parents, except of the merges in here. A branch that such a merge took in isn't shown,
+    /// unless it is HEAD, `main`, `master` or the default branch of a remote.
+    pub collapse: Option<HashSet<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unpushed {
+    pub oids: HashSet<String>,
+    /// Whether these are all, and not only the newest.
+    pub all: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,25 +122,34 @@ impl Repo {
     /// Walks commit history in-process with `gix`.
     pub fn log(&self, opts: &LogOptions) -> Result<Vec<Commit>> {
         let repo = self.open_gix()?;
-        let ref_map = collect_ref_labels(&repo);
-        let tips = resolve_log_tips(&repo, opts)?;
+        let (ref_map, protected) = log_refs(&repo, &opts.hidden)?;
+        let tips = resolve_log_tips(&repo, opts, &ref_map)?;
         if tips.is_empty() {
             return Ok(Vec::new());
         }
 
-        let walk = repo
-            .rev_walk(tips)
-            .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
-            .all()
-            .map_err(|e| GitError::Gix(e.to_string()))?;
+        let walk: Box<dyn Iterator<Item = Result<ObjectId>> + '_> = if opts.first_parent || opts.collapse.is_some() {
+            Box::new(filtered_walk(&repo, tips, protected, opts)?)
+        } else {
+            let walk = repo
+                .rev_walk(tips)
+                .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
+                .all()
+                .map_err(|e| GitError::Gix(e.to_string()))?;
+            Box::new(walk.map(|info| info.map(|i| i.id).map_err(|e| GitError::Gix(e.to_string()))))
+        };
 
         let search_lower = opts.search.as_deref().map(str::to_lowercase);
         let mut results = Vec::new();
         let mut matched = 0usize;
 
-        for info in walk {
-            let info = info.map_err(|e| GitError::Gix(e.to_string()))?;
-            let commit = repo.find_commit(info.id).map_err(|e| GitError::Gix(e.to_string()))?;
+        for id in walk {
+            let id = id?;
+            if matched < opts.skip && opts.path.is_none() && opts.search.is_none() {
+                matched += 1;
+                continue;
+            }
+            let commit = repo.find_commit(id).map_err(|e| GitError::Gix(e.to_string()))?;
 
             if let Some(ref filter_path) = opts.path
                 && !commit_touches_path(&repo, &commit, filter_path)
@@ -153,6 +175,25 @@ impl Repo {
             }
         }
         Ok(results)
+    }
+
+    /// Commits of local branches and HEAD that no remote has, as far as this clone knows. `None` without any remote
+    /// branch, because then nothing can be said.
+    pub fn unpushed(&self, most: usize) -> Result<Option<Unpushed>> {
+        let remote = self.git_read(["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/"])?;
+        if remote.stdout.is_empty() {
+            return Ok(None);
+        }
+        let count = format!("--max-count={}", most.saturating_add(1).min(i32::MAX as usize));
+        let mut args = vec!["rev-list", &count, "--branches"];
+        if self.open_gix()?.head_id().is_ok() {
+            args.push("HEAD");
+        }
+        args.extend(["--not", "--remotes"]);
+        let output = self.git_read(args)?.stdout_string();
+        let mut lines = output.lines();
+        let oids = lines.by_ref().take(most).map(str::to_owned).collect();
+        Ok(Some(Unpushed { oids, all: lines.next().is_none() }))
     }
 
     /// Lists entries in a directory of a tree at `rev` (use `""` for the repository root).
@@ -221,22 +262,12 @@ fn resolve_tree<'a>(repo: &'a gix::Repository, rev: &str) -> Result<gix::Tree<'a
     obj.peel_to_tree().map_err(|e| GitError::Gix(e.to_string()))
 }
 
-fn resolve_log_tips(repo: &gix::Repository, opts: &LogOptions) -> Result<Vec<ObjectId>> {
+type Labels = HashMap<ObjectId, Vec<String>>;
+
+fn resolve_log_tips(repo: &gix::Repository, opts: &LogOptions, labels: &Labels) -> Result<Vec<ObjectId>> {
     if opts.all {
-        let mut tips = Vec::new();
-        if let Ok(head_id) = repo.head_id() {
-            tips.push(head_id.detach());
-        }
-        let platform = repo.references().map_err(|e| GitError::Gix(e.to_string()))?;
-        if let Ok(iter) = platform.all() {
-            for r in iter.flatten().filter(|r| is_shown(&r.name().as_bstr().to_string())) {
-                if let Ok(id) = r.into_fully_peeled_id()
-                    && repo.find_commit(id.detach()).is_ok()
-                {
-                    tips.push(id.detach());
-                }
-            }
-        }
+        let mut tips: Vec<_> = labels.keys().copied().collect();
+        tips.sort_unstable();
         return Ok(tips);
     }
 
@@ -262,28 +293,115 @@ fn is_shown(name: &str) -> bool {
     ["refs/heads/", "refs/remotes/", "refs/tags/"].iter().any(|prefix| name.starts_with(prefix))
 }
 
-pub(crate) fn collect_ref_labels(repo: &gix::Repository) -> HashMap<ObjectId, Vec<String>> {
-    let mut map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-    if let Ok(head_id) = repo.head_id() {
-        map.entry(head_id.detach()).or_default().push("HEAD".into());
+pub(crate) fn collect_ref_labels(repo: &gix::Repository) -> Labels {
+    log_refs(repo, &[]).map(|(labels, _)| labels).unwrap_or_default()
+}
+
+fn log_refs(repo: &gix::Repository, hidden: &[String]) -> Result<(Labels, HashSet<ObjectId>)> {
+    let mut map = Labels::new();
+    let mut protected = HashSet::new();
+    if let Ok(head) = repo.head_id() {
+        protected.insert(head.detach());
+        map.entry(head.detach()).or_default().push("HEAD".into());
     }
-    let Ok(platform) = repo.references() else {
-        return map;
-    };
-    let Ok(iter) = platform.all() else {
-        return map;
-    };
-    for mut r in iter.flatten() {
+    let platform = repo.references().map_err(|e| GitError::Gix(e.to_string()))?;
+    let iter = platform.all().map_err(|e| GitError::Gix(e.to_string()))?;
+    for r in iter.flatten() {
         let full = r.name().as_bstr().to_string();
-        if !is_shown(&full) || full.ends_with("/HEAD") {
+        let short = r.name().shorten().to_string();
+        if !is_shown(&full) || hidden.contains(&short) {
             continue;
         }
-        let short = r.name().shorten().to_string();
-        if let Ok(id) = r.peel_to_id() {
-            map.entry(id.detach()).or_default().push(short);
+        let Ok(id) = r.into_fully_peeled_id() else { continue };
+        let id = id.detach();
+        // A tag can point at a file, and any ref at something that is gone.
+        if repo.find_commit(id).is_err() {
+            continue;
+        }
+        let remote_head = full.starts_with("refs/remotes/") && full.ends_with("/HEAD");
+        if remote_head || matches!(full.as_str(), "refs/heads/main" | "refs/heads/master") {
+            protected.insert(id);
+        }
+        let labels = map.entry(id).or_default();
+        if !remote_head {
+            labels.push(short);
         }
     }
-    map
+    Ok((map, protected))
+}
+
+fn filtered_walk<'a>(
+    repo: &'a gix::Repository,
+    tips: Vec<ObjectId>,
+    protected: HashSet<ObjectId>,
+    opts: &'a LogOptions,
+) -> Result<impl Iterator<Item = Result<ObjectId>> + 'a> {
+    let graph = repo.commit_graph_if_enabled().ok().flatten();
+    let shallow = repo.shallow_commits().map_err(|e| GitError::Gix(e.to_string()))?;
+    let open = opts.collapse.as_ref().filter(|_| !opts.first_parent);
+    let read = move |id: ObjectId, required: bool| -> Result<_> {
+        if let Some(graph) = &graph
+            && let Some(commit) = graph.commit_by_id(id)
+        {
+            let time = commit.committer_timestamp() as i64;
+            let parents = commit
+                .iter_parents()
+                .map(|pos| pos.map(|p| graph.id_at(p).to_owned()))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| GitError::Gix(e.to_string()))?;
+            return Ok((time, required, id, parents));
+        }
+        let commit = repo.find_commit(id).map_err(|e| GitError::Gix(e.to_string()))?;
+        let time = commit.time().map_err(|e| GitError::Gix(e.to_string()))?.seconds;
+        let parents = if shallow.as_ref().is_some_and(|ids| ids.binary_search(&id).is_ok()) {
+            Vec::new()
+        } else {
+            commit.parent_ids().map(|p| p.detach()).collect()
+        };
+        Ok((time, required, id, parents))
+    };
+    let mut queue = BinaryHeap::new();
+    let mut optional = HashSet::new();
+    for id in tips {
+        let required = open.is_none() || protected.contains(&id);
+        if !required {
+            optional.insert(id);
+        }
+        queue.push(read(id, required)?);
+    }
+    let mut seen = HashSet::new();
+    Ok(std::iter::from_fn(move || {
+        loop {
+            let mut node = queue.pop()?;
+            // A merge and its side tip can have the same timestamp.
+            if !node.1 && queue.peek().is_some_and(|next| next.0 == node.0) {
+                let mut tied = vec![node];
+                while queue.peek().is_some_and(|next| next.0 == tied[0].0) {
+                    tied.push(queue.pop().unwrap());
+                }
+                let parents: HashSet<_> = tied.iter().flat_map(|n| n.3.iter().copied()).collect();
+                let index = tied.iter().position(|n| !parents.contains(&n.2)).unwrap_or(0);
+                node = tied.swap_remove(index);
+                queue.extend(tied);
+            }
+            let (_, required, id, parents) = node;
+            if (!required && !optional.remove(&id)) || !seen.insert(id) {
+                continue;
+            }
+            let expand = parents.len() > 1 && open.is_some_and(|ids| ids.contains(&id.to_string()));
+            for (i, parent) in parents.into_iter().enumerate() {
+                if i > 0 && !expand {
+                    optional.remove(&parent);
+                } else if !seen.contains(&parent) {
+                    match read(parent, true) {
+                        Ok(node) => queue.push(node),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+            }
+            return Some(Ok(id));
+        }
+    }))
 }
 
 fn build_commit(commit: &gix::Commit<'_>, ref_map: &HashMap<ObjectId, Vec<String>>) -> Result<Commit> {
