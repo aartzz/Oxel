@@ -29,6 +29,7 @@ mod protection;
 mod rebase;
 mod refs;
 mod remotes;
+mod rewrite;
 mod signing;
 mod stashes;
 mod submodules;
@@ -1289,6 +1290,7 @@ impl LocalPage {
             "commit" => format!("Committed on {}. Undo keeps your changes staged.", entry.branch),
             "amend" => format!("Amended on {}. Undo keeps your changes staged.", entry.branch),
             "fixup" => fixup::undo_banner_text(entry),
+            _ if entry.rewrote() => rewrite::undo_banner_text(entry),
             what => format!("Completed {} on {}.", short_ids(what), entry.branch),
         };
         let has_upstream = head.is_some_and(|h| h.upstream.is_some());

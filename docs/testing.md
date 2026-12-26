@@ -156,3 +156,6 @@ For the tools: `OXEL_POWER_SAVE=1` (or the file `/tmp/oxel-power-save`) makes `c
 - By hand, with a choice of Mac, Linux and Windows.
 
 So run the three commands in [Before a commit](adding-things.md#before-a-commit) yourself.
+
+`.cargo/config.toml` turns off git's cleanup for everything that cargo starts. In a test's repository it would run in the
+background after about 100 loose objects, and the test's next git command could fail. Started without cargo, a test doesn't have it.

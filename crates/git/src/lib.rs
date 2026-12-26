@@ -28,6 +28,7 @@ mod pull;
 mod rebase;
 mod remote;
 mod remotes;
+mod rewrite;
 mod run;
 mod search;
 mod signing;
@@ -67,9 +68,10 @@ pub use pick::{
 pub use positions::{Position, move_words};
 pub use protection::{BlockedSecret, RefusedPush, blocked_secrets, refused_push};
 pub use publish::{BIG, FirstCommit, is_server_address, look_at_folder, looks_secret, without_passwords};
-pub use rebase::{Conflict, RebaseAction, RebaseStep, ResetMode, Side};
+pub use rebase::{Amend, Conflict, RebaseAction, RebaseStep, ResetMode, Side};
 pub use remote::{Progress, PushOptions, Remote, parse_github_url};
 pub use remotes::{QuietFetch, RemovedRemote, other_protocol};
+pub use rewrite::{Change, Rewriting, RewrittenCommit, valid_date};
 pub use search::{FoundLine, FoundLines, Search, StopSearch};
 pub use signing::{
     PublicKey, SettingChange, SignScope, SignState, SignWith, Signature, Signing, SigningPlan, new_ssh_key, ssh_keys,

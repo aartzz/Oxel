@@ -8,12 +8,12 @@ use github::models::PullFile;
 use gpui_kit::{prelude::*, *};
 use ui::{
     ActiveLook, Button, ButtonVariant, ButtonVariants, Disableable, DropdownMenu, Input, InputEvent, InputState,
-    Octicon, PopupMenuItem, Scrollbar, Spinner, WindowExt, color, menu_item, octicon,
+    Octicon, Scrollbar, Spinner, WindowExt, color, menu_item, octicon,
 };
 
 use super::{
     BusyOp, LocalPage, apply_patch::ApplyPatchView, compare::CompareView, file::FileView, find::Find,
-    signing::signature_tag, util::ago_unix,
+    rewrite::RewriteKind, signing::signature_tag, util::ago_unix,
 };
 use crate::{
     bits::{hstack, row_height, strong, tag, vstack},
@@ -427,6 +427,7 @@ impl LocalPage {
             commit.parents.len(),
         );
 
+        let can_rewrite = commit.parents.len() <= 1;
         let commit_for_patch = commit.clone();
 
         Button::new(id)
@@ -435,7 +436,8 @@ impl LocalPage {
             .icon(Octicon::KebabHorizontal)
             .accessibility_label("Commit actions")
             .disabled(busy)
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, window, cx| {
+                let (view, oid, subject) = (view.clone(), oid.clone(), subject.clone());
                 let oid_copy = oid.clone();
                 let oid_br = oid.clone();
                 let oid_tag = oid.clone();
@@ -478,22 +480,6 @@ impl LocalPage {
                         });
                     }));
                 let menu = Self::commit_patch_items(menu, &view, &commit_for_patch);
-                let menu = if in_op {
-                    menu
-                } else {
-                    menu.item(menu_item("It worked here…", Octicon::Check).on_click(move |_, window, cx| {
-                        let _ = v_good.update(cx, |this, cx| {
-                            this.open_bisect_form(None, Some(oid_good.clone()), window, cx);
-                        });
-                    }))
-                    .item(menu_item("It is broken here…", Octicon::X).on_click(
-                        move |_, window, cx| {
-                            let _ = v_bad.update(cx, |this, cx| {
-                                this.open_bisect_form(Some(oid_bad.clone()), None, window, cx);
-                            });
-                        },
-                    ))
-                };
                 let menu = menu
                     .item(menu_item("New branch here…", Octicon::GitBranch).on_click(move |_, window, cx| {
                         let _ = v_br.update(cx, |this, cx| this.start_new_branch_at(oid_br.clone(), window, cx));
@@ -520,15 +506,19 @@ impl LocalPage {
                         let _ = v_rv.update(cx, |this, cx| {
                             this.run_mutation(BusyOp::History, true, move |repo| repo.revert(&oid), cx);
                         });
-                    }))
-                    .separator()
-                    .item(PopupMenuItem::new("Reset branch here (soft)").on_click(move |_, _, cx| {
+                    }));
+                // One long list doesn't fit into a small window.
+                let menu = menu.submenu("Reset branch here", window, cx, move |menu, _, _| {
+                    let (v_rs, v_rm, v_rh) = (v_rs.clone(), v_rm.clone(), v_rh.clone());
+                    let (oid_rs, oid_rm, oid_rh) = (oid_rs.clone(), oid_rm.clone(), oid_rh.clone());
+                    let subj_rh = subj_rh.clone();
+                    menu.item(menu_item("Keep changes staged (soft)", None).on_click(move |_, _, cx| {
                         let oid = oid_rs.clone();
                         let _ = v_rs.update(cx, |this, cx| {
                             this.run_mutation(BusyOp::History, true, move |repo| repo.reset(&oid, ResetMode::Soft), cx);
                         });
                     }))
-                    .item(PopupMenuItem::new("Reset branch here (mixed)").on_click(move |_, _, cx| {
+                    .item(menu_item("Keep changes unstaged (mixed)", None).on_click(move |_, _, cx| {
                         let oid = oid_rm.clone();
                         let _ = v_rm.update(cx, |this, cx| {
                             this.run_mutation(
@@ -539,28 +529,69 @@ impl LocalPage {
                             );
                         });
                     }))
-                    .item(PopupMenuItem::new("Reset branch here (hard)…").on_click(move |_, window, cx| {
-                        let _ = v_rh.update(cx, |this, cx| {
-                            this.confirm_hard_reset(oid_rh.clone(), subj_rh.clone(), window, cx);
-                        });
-                    }))
-                    .separator();
-                let menu = if can_fixup {
-                    menu.item(menu_item("Add staged changes to this commit…", Octicon::DiffAdded).on_click(
+                    .item(menu_item("Discard changes (hard)…", None).on_click(
                         move |_, window, cx| {
-                            let _ = v_fx.update(cx, |this, cx| {
-                                this.ask_add_to_commit(oid_fx.clone(), subj_fx.clone(), window, cx);
+                            let _ = v_rh.update(cx, |this, cx| {
+                                this.confirm_hard_reset(oid_rh.clone(), subj_rh.clone(), window, cx);
                             });
                         },
                     ))
-                } else {
-                    menu
-                };
-                menu.item(menu_item("Rebase commits after this…", Octicon::GitCompare).on_click(
-                    move |_, window, cx| {
-                        let _ = v_rb.update(cx, |this, cx| this.open_interactive_rebase(oid_rb.clone(), window, cx));
-                    },
-                ))
+                });
+                if in_op {
+                    return menu;
+                }
+                let menu = menu.submenu("Find a broken commit", window, cx, move |menu, _, _| {
+                    let (v_good, v_bad) = (v_good.clone(), v_bad.clone());
+                    let (oid_good, oid_bad) = (oid_good.clone(), oid_bad.clone());
+                    menu.item(menu_item("It worked here…", Octicon::Check).on_click(move |_, window, cx| {
+                        let _ = v_good.update(cx, |this, cx| {
+                            this.open_bisect_form(None, Some(oid_good.clone()), window, cx);
+                        });
+                    }))
+                    .item(menu_item("It is broken here…", Octicon::X).on_click(
+                        move |_, window, cx| {
+                            let _ = v_bad.update(cx, |this, cx| {
+                                this.open_bisect_form(Some(oid_bad.clone()), None, window, cx);
+                            });
+                        },
+                    ))
+                });
+                menu.submenu("Change the past", window, cx, move |mut menu, _, _| {
+                    // A merge can't be rewritten without losing what it merged.
+                    if can_rewrite {
+                        for (label, icon, kind) in [
+                            ("Change the message…", Octicon::Pencil, RewriteKind::Message),
+                            ("Change author and date…", Octicon::Person, RewriteKind::Author),
+                            ("Squash with others…", Octicon::Fold, RewriteKind::Squash),
+                            ("Split into two…", Octicon::Unfold, RewriteKind::Split),
+                            ("Move files to another commit…", Octicon::FileMoved, RewriteKind::MoveFiles),
+                            ("Drop…", Octicon::Trash, RewriteKind::Drop),
+                        ] {
+                            let (view, oid) = (view.clone(), oid.clone());
+                            menu = menu.item(menu_item(label, icon).on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| this.open_rewrite(kind, oid.clone(), window, cx));
+                            }));
+                        }
+                        menu = menu.separator();
+                    }
+                    if can_fixup {
+                        let (v_fx, oid_fx, subj_fx) = (v_fx.clone(), oid_fx.clone(), subj_fx.clone());
+                        menu = menu.item(menu_item("Add staged changes to this commit…", Octicon::DiffAdded).on_click(
+                            move |_, window, cx| {
+                                let _ = v_fx.update(cx, |this, cx| {
+                                    this.ask_add_to_commit(oid_fx.clone(), subj_fx.clone(), window, cx);
+                                });
+                            },
+                        ));
+                    }
+                    let (v_rb, oid_rb) = (v_rb.clone(), oid_rb.clone());
+                    menu.item(menu_item("Rebase commits after this…", Octicon::GitCompare).on_click(
+                        move |_, window, cx| {
+                            let _ =
+                                v_rb.update(cx, |this, cx| this.open_interactive_rebase(oid_rb.clone(), window, cx));
+                        },
+                    ))
+                })
             })
     }
 
