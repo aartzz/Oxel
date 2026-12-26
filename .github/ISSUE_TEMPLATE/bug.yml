@@ -1,0 +1,33 @@
+name: Bug report
+description: Describe a reproducible problem in Oxel.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a security concern, follow [the private reporting instructions](https://github.com/froziiik/Oxel/blob/main/SECURITY.md).
+        Remove tokens, names and private repository details from screenshots and logs.
+  - type: input
+    id: build
+    attributes:
+      label: Oxel version and operating system
+      description: Include the commit if you built from source.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Use the demo or a temporary repository where possible.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional details
+      description: For a visual problem, include the window size and theme. For a Git problem, include the Git version.
