@@ -157,6 +157,11 @@ For the tools: `OXEL_POWER_SAVE=1` (or the file `/tmp/oxel-power-save`) makes `c
 - A pull request that is ready for review runs format, clippy and tests on Linux. Changes to Markdown and `docs/` alone don't.
 - By hand, with a choice of Mac, Linux and Windows.
 
+To compare linked test sizes, run `python3 tools/test-size.py -p git` and repeat with `--compact`. Both use
+`careful.sh` and Cargo timings. Omit the package to measure the whole workspace. The byte counts cover the
+test executables Cargo reported for that run. Elapsed time includes build locks and cached work, so compare
+only runs with similar cache state and no competing builds.
+
 So run the three commands in [Before a commit](adding-things.md#before-a-commit) yourself.
 
 `.cargo/config.toml` turns off git's cleanup for everything that cargo starts. In a test's repository it would run in the
