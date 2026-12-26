@@ -104,7 +104,9 @@ fi
 
 # Optionally notarize and staple the DMG.
 if [ -n "${NOTARY_PROFILE:-}" ]; then
-  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+  # In CI the profile is in a keychain of its own.
+  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" \
+    ${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"} --wait
   xcrun stapler staple "$DMG"
 fi
 

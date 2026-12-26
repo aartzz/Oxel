@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oxel: a native desktop app for GitHub</title>
+<meta name="description" content="A fast, native desktop app for GitHub with a full git client. Free software for macOS, Windows and Linux.">
+<link rel="icon" href="icon.webp">
+<!-- One page without scripts, cookies, fonts or pictures from elsewhere. Keep it that way. -->
+<style>
+  :root { color-scheme: light dark; --fg: #1f2328; --muted: #59636e; --bg: #fff; --soft: #f6f8fa; --line: #d1d9e0; --link: #0969da; --button: #1f883d; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #f0f6fc; --muted: #9198a1; --bg: #0d1117; --soft: #151b23; --line: #3d444d; --link: #4493f8; --button: #238636; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 860px; margin: 0 auto; padding: 64px 24px; }
+  header { text-align: center; }
+  h1 { font-size: 40px; line-height: 1.2; margin: 16px 0 8px; }
+  h2 { font-size: 24px; margin: 56px 0 12px; }
+  p.lead { font-size: 20px; color: var(--muted); margin: 0 auto 24px; max-width: 600px; }
+  a { color: var(--link); }
+  a.button { display: inline-block; padding: 10px 20px; border-radius: 6px; background: var(--button); color: #fff; text-decoration: none; font-weight: 600; }
+  a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  ul.grid { list-style: none; padding: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+  ul.grid li { padding: 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); }
+  footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.webp" width="128" height="128" alt="">
+    <h1>Oxel</h1>
+    <p class="lead">A fast, native desktop app for GitHub, with a full git client built in.</p>
+    <a class="button" href="https://github.com/froziiik/Oxel/releases">Download</a>
+  </header>
+
+  <h2>What it does</h2>
+  <ul class="grid">
+    <li><strong>Pages open at once.</strong> They come from a cache on your computer and stay readable offline.</li>
+    <li><strong>One inbox</strong> for all your accounts, with rules, snoozing and desktop alerts.</li>
+    <li><strong>Issues, reviews, Actions, projects and releases</strong> that look and work as on github.com.</li>
+    <li><strong>A full git client:</strong> commit, rebase, resolve conflicts, stashes, worktrees and a graph.</li>
+    <li><strong>Everything from the keyboard,</strong> with a command palette that finds anything.</li>
+    <li><strong>Free software</strong> under the GPL, written in Rust. No webview.</li>
+  </ul>
+
+  <h2>The first start</h2>
+  <p>Preview versions aren't signed with a paid certificate, so your system asks before it opens Oxel for the first time.</p>
+  <ul>
+    <li><strong>macOS:</strong> open Oxel once, then choose Open Anyway in System Settings, under Privacy &amp; Security.</li>
+    <li><strong>Windows:</strong> in the blue window choose More info, then Run anyway.</li>
+    <li><strong>Linux:</strong> install the package with <code>sudo apt install ./oxel_*.deb</code>.</li>
+  </ul>
+  <p>Each release has a file <code>SHA256SUMS</code> to compare your download with.</p>
+
+  <h2>Privacy</h2>
+  <p>Oxel has no server and no telemetry. It talks to GitHub directly and loads the pictures that pages contain.
+     Your sign-in stays in your system's own store. This page has no scripts and no cookies.</p>
+
+  <footer>
+    <a href="https://github.com/froziiik/Oxel">Source code</a> ·
+    <a href="https://github.com/froziiik/Oxel/blob/main/FEATURES.md">All features</a> ·
+    <a href="https://github.com/froziiik/Oxel/issues">Report a bug</a><br>
+    Oxel is an independent project. It isn't affiliated with or endorsed by GitHub.
+  </footer>
+</main>
+</body>
+</html>

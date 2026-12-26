@@ -93,6 +93,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `InboxRule` | `RuleForm` | `rules_page/form.rs` |
 | `Watching` | `WatchingPage` | `watching.rs`, what it sends in `watching/change.rs` |
 | `Drafts` | `DraftsPage` | `drafts_page.rs` |
+| `Help` | `HelpPage` | `help.rs`: the welcome after the first sign-in, help, and the libraries in Oxel |
 | `Waiting` | `WaitingPage` | `waiting.rs`: every change in the outbox, to edit, take back or send. `sync/src/held.rs` decides what waits for the user (`offline.ask`) |
 | `History` | `HistoryPage` | `history.rs` |
 | `Pulls`, `Issues` | `RepoList` if the search names one repository | `repo_list/mod.rs` |

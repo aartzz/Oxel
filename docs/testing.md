@@ -112,6 +112,7 @@ It ends after 40 seconds: `LIMIT=120` allows more.
 | `tools/careful.sh COMMAND` | Runs a heavy command only while there are 6 GB of free disk. Exits with 75 otherwise |
 | `tools/shot.sh` | Drives the app and takes screenshots |
 | `tools/measure.py --demo --check` | Launch time, page speed, memory and idle CPU of a release build. `--check` fails above the limits |
+| `tools/libraries.py` | Writes `assets/libraries.txt`, the list of libraries under Help, and fails on a license that doesn't go with the GPL. Run it after `Cargo.lock` changed: CI fails with `--check` if the list is old |
 | `tools/bundle.sh` | `Oxel.app` and a DMG in `dist/`, from a release build. Set `OXEL_DIST` to an existing folder for an isolated build in a fresh subfolder |
 | `tools/demo_repo.sh DIR` | A clone for the local git pages |
 | `tools/primer/generate.py` | Generates the icons and GitHub's colors in `ui` |
@@ -147,7 +148,7 @@ For the demo:
 | `OXEL_DEMO_UPDATE=v9.0.0` | A newer version of Oxel, to see how it's offered |
 
 For the tools: `OXEL_POWER_SAVE=1` (or the file `/tmp/oxel-power-save`) makes `careful.sh` run one command at a time and stop on a low battery.
-`SIZE` and `LIMIT` are for `shot.sh`. `OXEL_SIGN_IDENTITY` and `NOTARY_PROFILE` are for `bundle.sh`.
+`SIZE` and `LIMIT` are for `shot.sh`. `OXEL_SIGN_IDENTITY`, `NOTARY_PROFILE` and `NOTARY_KEYCHAIN` are for `bundle.sh`.
 
 ## CI
 
@@ -164,7 +165,7 @@ The Windows library tests exclude the integration suites that use Unix permissio
 
 A tag must match the workspace version with a leading `v`. Use a heading like `## 0.1.0-rc1` in `CHANGELOG.md`.
 The tag job checks the SHA-256 sums from all three builders before creating a draft. A hyphen in the version
-marks a prerelease. Run `tools/careful.sh sh tools/check-release.sh` to exercise the version and notes checks.
+marks a prerelease. With the secrets `APPLE_CERTIFICATE` (a Developer ID Application certificate as .p12, in base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` (.p8 in base64), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER`, the Mac job signs and notarizes. Without them it signs ad hoc and warns. Run `tools/careful.sh sh tools/check-release.sh` to exercise the version and notes checks.
 The separate dependency workflow runs `cargo audit` and `cargo machete` weekly or by hand.
 
 To compare linked test sizes, run `python3 tools/test-size.py -p git` and repeat with `--compact`. Both use

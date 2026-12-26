@@ -28,6 +28,29 @@ const DENSITIES: &[(&str, &str, Density)] =
     &[("Comfortable", "comfortable", Density::Comfortable), ("Compact", "compact", Density::Compact)];
 const DATES: &[(&str, &str, Dates)] = &[("Relative", "relative", Dates::Relative), ("Full", "full", Dates::Full)];
 
+/// Light or dark and how close together things are, for the welcome.
+pub fn looks(cx: &App) -> [Div; 2] {
+    let s = &hub(cx).read(cx).settings;
+    [
+        setting_row(
+            &["theme", "mode"],
+            "Light or dark",
+            "System follows the rest of your computer.",
+            false,
+            segmented(&["theme", "mode"], s.theme.mode, MODES, cx),
+            cx,
+        ),
+        setting_row(
+            &["density"],
+            "Density",
+            "Compact fits more rows on the screen.",
+            false,
+            segmented(&["density"], s.density, DENSITIES, cx),
+            cx,
+        ),
+    ]
+}
+
 const GAP: f32 = 32.;
 /// From this width of the window on, the rows keep enough room with the preview next to them.
 const BESIDE: f32 = 1220.;

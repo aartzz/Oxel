@@ -72,6 +72,9 @@ jobs:
       - name: Check tag, release notes and Debian version
         run: sh tools/check-release.sh
 
+      - name: Licenses and the list of libraries
+        run: python3 -I tools/libraries.py --check
+
       - name: Format check
         run: cargo fmt --all --check
 
@@ -129,10 +132,42 @@ jobs:
           lipo -create target/release/oxel target/x86_64-apple-darwin/release/oxel -output target/universal/release/oxel
           lipo -verify_arch arm64 x86_64 target/universal/release/oxel
 
-      - name: Bundle DMG (ad hoc, no notarization)
+      # Without these secrets the app is signed for nobody, and macOS asks before its first start.
+      - name: Bundle DMG
         env:
           CARGO_TARGET_DIR: target/universal
-        run: tools/bundle.sh
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "::warning::No Developer ID here. This DMG is signed ad hoc and not notarized."
+            exec tools/bundle.sh
+          fi
+          chain="$RUNNER_TEMP/oxel.keychain-db"
+          lock=$(uuidgen)
+          trap 'security delete-keychain "$chain"; rm -f "$RUNNER_TEMP/oxel.p12" "$RUNNER_TEMP/notary.p8"' EXIT
+          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/oxel.p12"
+          security create-keychain -p "$lock" "$chain"
+          security set-keychain-settings -lut 7200 "$chain"
+          security unlock-keychain -p "$lock" "$chain"
+          security import "$RUNNER_TEMP/oxel.p12" -k "$chain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$chain" > /dev/null
+          security list-keychains -d user -s "$chain" login.keychain-db
+          OXEL_SIGN_IDENTITY=$(security find-identity -v -p codesigning "$chain" | sed -n 's/.*"\(Developer ID Application.*\)"/\1/p' | head -1)
+          [ -n "$OXEL_SIGN_IDENTITY" ] || { echo "The certificate is not a Developer ID Application one"; exit 1; }
+          export OXEL_SIGN_IDENTITY
+          if [ -n "$NOTARY_KEY" ]; then
+            printf %s "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+            xcrun notarytool store-credentials oxel --keychain "$chain" --key "$RUNNER_TEMP/notary.p8" \
+              --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+            export NOTARY_PROFILE=oxel NOTARY_KEYCHAIN="$chain"
+          else
+            echo "::warning::No key for Apple's notary service. This DMG is signed but not notarized."
+          fi
+          tools/bundle.sh
 
       - name: Verify and checksum
         working-directory: dist
@@ -161,12 +196,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build
-        run: cargo build --locked -p oxel
-
-      # The rest of the tests use scripts of a Unix shell.
-      - name: Test libraries
-        run: cargo test --workspace --lib --locked
+      # The rest of the tests use scripts of a Unix shell. No build of its own before: it would build everything twice.
+      - name: Build and test
+        run: cargo test --workspace --lib --bins --locked
 
       - name: Build per-user installer
         if: github.event_name != 'pull_request'

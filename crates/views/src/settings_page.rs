@@ -24,6 +24,7 @@ mod storage;
 mod themes;
 mod usage;
 
+pub use appearance::looks;
 pub use kept::USUAL;
 
 use gpui_kit::{prelude::*, *};

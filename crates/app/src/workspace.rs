@@ -22,14 +22,14 @@ use views::{
     AppSettings, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, CloneGone,
     ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage,
     DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ExplorePage, FindPage,
-    FocusStep, ForksPage, GistForm, GistPage, GistsPage, HistoryPage, HomePage, How, ImportPage, InboxView,
-    InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage,
-    NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage,
-    ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage, ProjectSettingsPage, PublishPage, ReleasesPage,
-    RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage,
-    SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage,
-    TaskPage, TeamPage, ThreadPage, TopicPage, TrendingPage, UploadPage, WaitingPage, WikiEditPage, WikiHistoryPage,
-    WikiPage, hub, new_gist_with, page_nav,
+    FocusStep, ForksPage, GistForm, GistPage, GistsPage, HelpPage, HelpTopic, HistoryPage, HomePage, How, ImportPage,
+    InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage,
+    NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place,
+    ProfilePage, ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage, ProjectSettingsPage, PublishPage,
+    ReleasesPage, RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage,
+    SeekPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage,
+    TagsPage, TaskPage, TeamPage, ThreadPage, TopicPage, TrendingPage, UploadPage, WaitingPage, WikiEditPage,
+    WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -711,6 +711,14 @@ impl Workspace {
                 this.insert(this.tabs.len(), Place { account, route: Route::Home });
                 this.tabs.len() - 1
             });
+            // Only once, after the first sign-in there ever was. Home is in the tab before it.
+            let store = hub(cx).read(cx).store.clone();
+            let first = hub(cx).read(cx).accounts.len() == 1;
+            if first && store.setting::<bool>("welcomed").ok().flatten().is_none() {
+                let _ = store.set_setting("welcomed", &true);
+                this.insert(home + 1, Place { account, route: Route::Help(HelpTopic::Welcome) });
+                return this.show(home + 1, window, cx);
+            }
             this.show(home, window, cx);
         })
         .detach();
@@ -952,6 +960,7 @@ impl Workspace {
             Route::Forks(repo) => wrap(cx.new(|cx| ForksPage::new(place.account, repo.clone(), cx)), cx),
             Route::Drafts => wrap(cx.new(DraftsPage::new), cx),
             Route::Waiting => wrap(cx.new(WaitingPage::new), cx),
+            Route::Help(topic) => wrap(cx.new(|cx| HelpPage::new(*topic, cx)), cx),
             Route::History => wrap(cx.new(|cx| HistoryPage::new(window, cx)), cx),
             Route::InboxRules => wrap(cx.new(views::RulesPage::new), cx),
             Route::Watching => wrap(cx.new(|cx| views::WatchingPage::new(place.account, window, cx)), cx),

@@ -23,6 +23,7 @@ mod files;
 mod find;
 mod find_all;
 mod gists;
+mod help;
 pub mod history;
 mod home;
 mod hub;
@@ -106,6 +107,7 @@ pub use explore::{ExplorePage, TopicPage, TrendingPage};
 pub use files::{DeletePage, EditPage, UploadPage};
 pub use find_all::FindPage;
 pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};
+pub use help::{HelpPage, HelpTopic};
 pub use history::HistoryPage;
 pub use home::{HomePage, Search as SearchFromHome};
 pub use hub::{

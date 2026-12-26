@@ -178,6 +178,7 @@ pub fn should_record(route: &Route) -> bool {
         | Route::Gist { .. }
         | Route::Drafts
         | Route::Waiting
+        | Route::Help(_)
         | Route::Watching
         | Route::Codespaces
         | Route::Clones

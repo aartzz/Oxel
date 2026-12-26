@@ -16,7 +16,9 @@ use uses::Uses;
 use gpui_kit::{component::IndexPath, prelude::*, *};
 use store::{Item, ItemState};
 use ui::{ActiveLook, Command, CommandGroup, CommandItem, CommandState, Octicon, color, octicon};
-use views::{GistTab, NamedSymbol, PageAction, Place, Route, best_symbols, hub, symbols_in_clone, symbols_in_file};
+use views::{
+    GistTab, HelpTopic, NamedSymbol, PageAction, Place, Route, best_symbols, hub, symbols_in_clone, symbols_in_file,
+};
 
 use crate::workspace::*;
 
@@ -127,6 +129,7 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ("Inbox rules", Octicon::Filter, Pick::Go(Route::InboxRules)),
         ("Watched repositories", Octicon::Eye, Pick::Go(Route::Watching)),
         ("Drafts", Octicon::Pencil, Pick::Go(Route::Drafts)),
+        ("Help", Octicon::Question, Pick::Go(Route::Help(HelpTopic::Help))),
         ("Waiting to be sent", Octicon::Clock, Pick::Go(Route::Waiting)),
         ("History", Octicon::History, Pick::Run(Box::new(OpenHistory))),
         ("Security alerts", Octicon::Shield, Pick::Go(Route::MyAlerts)),

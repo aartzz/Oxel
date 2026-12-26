@@ -92,6 +92,7 @@ impl Render for SideMenu {
             (Octicon::Shield, "Security alerts", Route::MyAlerts),
             (Octicon::Megaphone, "Advisory database", Route::Advisories { query: String::new() }),
             (Octicon::DeviceDesktop, "Local repositories", Route::Clones),
+            (Octicon::Question, "Help", Route::Help(views::HelpTopic::Help)),
         ];
         let unread = self.unread;
         let places = places.map(|(icon, name, to)| {
