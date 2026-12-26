@@ -67,7 +67,12 @@ fn read(path: &str, contents: &str) -> (Shown, String, Vec<u8>) {
     let Ok(contents) = serde_json::from_str::<Contents>(contents) else {
         return (Shown::Note("GitHub's answer can't be read."), String::new(), vec![]);
     };
-    let bytes = contents.content.as_deref().and_then(render::files::decode).unwrap_or_default();
+    let Some(bytes) = render::files::decode(contents.content.as_deref().unwrap_or_default()) else {
+        return (Shown::Note("GitHub sent invalid base64 for this file."), String::new(), vec![]);
+    };
+    if !bytes.is_empty() && contents.size > 0 && bytes.len() as u64 != contents.size {
+        return (Shown::Note("The file size differs from what GitHub reported."), String::new(), vec![]);
+    }
     if bytes.is_empty() {
         let note = if contents.size > 0 {
             "This file is larger than 1 MB and isn't shown here."
@@ -243,6 +248,15 @@ mod tests {
         };
         assert_eq!([save("a.zip"), save("a.zip"), save("a")], ["a.zip", "a 2.zip", "a"]);
         assert_eq!(save("../../.b"), "-..-.b");
+    }
+
+    #[test]
+    fn broken_contents_are_never_offered_as_a_download() {
+        for body in [r#"{"size": 1, "content": "!bad"}"#, r#"{"size": 9, "content": "aGVsbG8="}"#] {
+            let (shown, _, bytes) = read("broken.bin", body);
+            assert!(matches!(shown, Shown::Note(note) if !note.contains("larger than")));
+            assert!(bytes.is_empty());
+        }
     }
 
     #[test]
