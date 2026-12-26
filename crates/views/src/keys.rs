@@ -81,3 +81,36 @@ pub fn row(name: String, binding: &KeyBinding) -> Stateful<Div> {
         .child(name)
         .child(bits::hstack(4.).children(strokes.iter().map(|s| Kbd::new(s.inner().clone()))))
 }
+
+gpui_kit::actions!(list_navigation, [FirstRow, LastRow]);
+
+pub(crate) enum Movement {
+    First,
+    Last,
+    Step(isize),
+}
+
+impl Movement {
+    pub fn index(self, selected: Option<usize>, count: usize) -> Option<usize> {
+        let last = count.checked_sub(1)?;
+        Some(match self {
+            Self::First => 0,
+            Self::Last => last,
+            Self::Step(delta) => selected.map_or(0, |i| i.saturating_add_signed(delta).min(last)),
+        })
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::Movement::*;
+    #[test]
+    fn bounds_and_initial_position() {
+        assert_eq!(Last.index(None, 0), None);
+        assert_eq!(Last.index(None, 3), Some(2));
+        assert_eq!(First.index(Some(2), 3), Some(0));
+        assert_eq!(Step(-1).index(Some(0), 3), Some(0));
+        assert_eq!(Step(1).index(None, 3), Some(0));
+        assert_eq!(Step(1).index(Some(9), 3), Some(2));
+    }
+}

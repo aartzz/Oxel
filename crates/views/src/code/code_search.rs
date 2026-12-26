@@ -201,15 +201,9 @@ impl CodeSearchPage {
         hub(cx).clone().update(cx, |h, cx| h.open(account, route, background, cx));
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+    fn step(&mut self, by: crate::keys::Movement, cx: &mut Context<Self>) {
         let count = if self.on_mac { self.mac.files.len() } else { self.items.len() };
-        if count == 0 {
-            return;
-        }
-        let next = match self.selected {
-            Some(i) => i.saturating_add_signed(by).min(count - 1),
-            None => 0,
-        };
+        let Some(next) = by.index(self.selected, count) else { return };
         self.selected = Some(next);
         self.list.scroll_to_reveal_item(next);
         cx.notify();
@@ -372,14 +366,18 @@ impl Render for CodeSearchPage {
 
         div()
             .id("code-search-page")
-            .key_context("Code")
+            .key_context("Code CodeSearchList")
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .bg(color(p.bg_default))
-            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::keys::FirstRow, _, cx| this.step(crate::keys::Movement::First, cx)),
+            )
+            .on_action(cx.listener(|this, _: &crate::keys::LastRow, _, cx| this.step(crate::keys::Movement::Last, cx)))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(crate::keys::Movement::Step(1), cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(crate::keys::Movement::Step(-1), cx)))
             .on_action(cx.listener(|this, _: &Open, _, cx| {
                 if let Some(i) = this.selected {
                     this.open_item(i, false, cx);

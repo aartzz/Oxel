@@ -38,6 +38,8 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
     use crate::keys::key;
     let nav = Some("Search && !Input");
     vec![
+        key("home", crate::keys::FirstRow, nav, "First row", "Search"),
+        key("end", crate::keys::LastRow, nav, "Last loaded row", "Search"),
         key("j", Next, nav, "Next result", "Search"),
         key("down", Next, nav, "Next result", "Search"),
         key("k", Previous, nav, "Previous result", "Search"),
@@ -583,14 +585,8 @@ impl SearchView {
         cx.defer(move |cx| view.update(cx, |this, cx| this.reload(cx)));
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        if self.items.is_empty() {
-            return;
-        }
-        let next = match self.selected {
-            Some(i) => i.saturating_add_signed(by).min(self.items.len() - 1),
-            None => 0,
-        };
+    fn step(&mut self, by: crate::keys::Movement, cx: &mut Context<Self>) {
+        let Some(next) = by.index(self.selected, self.items.len()) else { return };
         self.selected = Some(next);
         self.preload(next, cx);
         self.peek.follow(self.account, self.route_of(next), cx);
@@ -1143,8 +1139,12 @@ impl Render for SearchView {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::keys::FirstRow, _, cx| this.step(crate::keys::Movement::First, cx)),
+            )
+            .on_action(cx.listener(|this, _: &crate::keys::LastRow, _, cx| this.step(crate::keys::Movement::Last, cx)))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(crate::keys::Movement::Step(1), cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(crate::keys::Movement::Step(-1), cx)))
             .on_action(cx.listener(|this, _: &Open, _, cx| {
                 if let Some(i) = this.selected {
                     this.open_item(i, false, cx);

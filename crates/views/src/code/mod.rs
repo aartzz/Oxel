@@ -102,6 +102,8 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
     vec![
         key("cmd-enter", SendComment, Some("Code"), "Send comment", "Code"),
         key("cmd-enter", SendComment, Some("Discussion"), "Send comment", "Code"),
+        key("home", crate::keys::FirstRow, Some("CodeSearchList && !Input"), "First row", "Code"),
+        key("end", crate::keys::LastRow, Some("CodeSearchList && !Input"), "Last loaded row", "Code"),
         key("j", Next, nav, "Next item", "Code"),
         key("down", Next, nav, "Next item", "Code"),
         key("k", Previous, nav, "Previous item", "Code"),

@@ -57,6 +57,8 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
 
     let list = Some("InboxList");
     let mut keys = vec![
+        key("home", crate::keys::FirstRow, list, "First row", "Inbox"),
+        key("end", crate::keys::LastRow, list, "Last loaded row", "Inbox"),
         key("j", Next, list, "Next thread", "Inbox"),
         key("down", Next, list, "Next thread", "Inbox"),
         key("k", Previous, list, "Previous thread", "Inbox"),
@@ -504,15 +506,9 @@ impl InboxView {
         Some((thread.account, target(thread).ok()))
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+    fn step(&mut self, by: crate::keys::Movement, cx: &mut Context<Self>) {
         let shown: Vec<(usize, Id)> = self.shown().map(|(row, t)| (row, (t.account, t.id.clone()))).collect();
-        if shown.is_empty() {
-            return;
-        }
-        let next = match self.selected_position() {
-            Some(i) => i.saturating_add_signed(by).min(shown.len() - 1),
-            None => 0,
-        };
+        let Some(next) = by.index(self.selected_position(), shown.len()) else { return };
         let (row, id) = shown[next].clone();
         if let Some(Ok(route)) = self.shown().nth(next).map(|(_, t)| target(t)) {
             hub(cx).clone().update(cx, |hub, cx| hub.preload(id.0, &route, cx));
@@ -1314,7 +1310,7 @@ impl Render for InboxView {
                                         return cx.propagate();
                                     }
                                     if this.selected_position().is_none() && !this.peek.is_open() {
-                                        this.step(1, cx);
+                                        this.step(crate::keys::Movement::Step(1), cx);
                                     }
                                     let at = this.selected_place();
                                     this.peek.toggle(at, cx);
@@ -1334,8 +1330,18 @@ impl Render for InboxView {
                                         cx.propagate();
                                     }
                                 }))
-                                .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
-                                .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+                                .on_action(cx.listener(|this, _: &crate::keys::FirstRow, _, cx| {
+                                    this.step(crate::keys::Movement::First, cx)
+                                }))
+                                .on_action(cx.listener(|this, _: &crate::keys::LastRow, _, cx| {
+                                    this.step(crate::keys::Movement::Last, cx)
+                                }))
+                                .on_action(
+                                    cx.listener(|this, _: &Next, _, cx| this.step(crate::keys::Movement::Step(1), cx)),
+                                )
+                                .on_action(cx.listener(|this, _: &Previous, _, cx| {
+                                    this.step(crate::keys::Movement::Step(-1), cx)
+                                }))
                                 .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
                                     let id = this.selected.clone();
                                     let found = this

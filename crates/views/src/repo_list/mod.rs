@@ -552,9 +552,8 @@ impl RepoList {
 
     // Moving around
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(last) = self.items.len().checked_sub(1) else { return };
-        let next = self.selected.map_or(0, |at| at.saturating_add_signed(by).min(last));
+    fn step(&mut self, by: crate::keys::Movement, cx: &mut Context<Self>) {
+        let Some(next) = by.index(self.selected, self.items.len()) else { return };
         self.selected = Some(next);
         self.list.scroll_to_reveal_item(next);
         if let Some(route) = self.route_of(next, PullTab::Conversation) {

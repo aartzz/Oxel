@@ -264,6 +264,18 @@ fn defaults(cx: &mut TestAppContext) {
             }
         }
         expected.splice(30..30, NEW.trim().lines().map(str::to_owned));
+        for (module, context) in
+            [("inbox", "InboxList"), ("search", "Search && !Input"), ("code", "CodeSearchList && !Input")]
+        {
+            let at = expected.iter().position(|line| line.starts_with(&format!("j {module}::Next "))).unwrap();
+            expected.splice(
+                at..at,
+                [
+                    format!("home list_navigation::FirstRow {context}"),
+                    format!("end list_navigation::LastRow {context}"),
+                ],
+            );
+        }
         let after_drafts = expected.iter().position(|line| line == "escape drafts::Leave Drafts").unwrap() + 1;
         expected.splice(
             after_drafts..after_drafts,
