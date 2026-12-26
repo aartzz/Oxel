@@ -12,14 +12,18 @@ pub struct Usage {
     pub waiting: bool,
 }
 
-const CATEGORY:&str="CASE
+const CATEGORY: &str = "CASE
     WHEN key LIKE 'inbox#%' THEN 'Inbox sync'
     WHEN key LIKE '/search/%' OR key LIKE 'graphql:%Search:%' THEN 'Search results'
     WHEN key LIKE 'graphql:Discussion%' THEN 'Discussions'
     WHEN key LIKE '%/actions/%' OR key LIKE 'text:%' THEN 'Actions and logs'
-    WHEN key LIKE '%/issues/%' OR key LIKE '%/pulls/%' OR key LIKE 'graphql:PullExtra:%' OR key LIKE 'graphql:IssueExtra:%' THEN 'Issues and pull requests'
+    WHEN key LIKE '%/contents/%' THEN 'Files and commits'
+    WHEN key LIKE '%/issues/%' OR key LIKE '%/pulls/%'
+      OR key LIKE '%/issues' OR key LIKE '%/issues?%' OR key LIKE '%/issues#%'
+      OR key LIKE '%/pulls' OR key LIKE '%/pulls?%' OR key LIKE '%/pulls#%'
+      OR key LIKE 'graphql:PullExtra:%' OR key LIKE 'graphql:IssueExtra:%' THEN 'Issues and pull requests'
     WHEN key LIKE '%/releases%' THEN 'Releases'
-    WHEN key LIKE '%/readme%' OR key LIKE '%/contents/%' OR key LIKE '%/git/%' OR key LIKE '%/commits%' THEN 'Files and commits'
+    WHEN key LIKE '%/readme%' OR key LIKE '%/git/%' OR key LIKE '%/commits%' THEN 'Files and commits'
     ELSE 'Other responses' END";
 
 impl Store {
@@ -51,6 +55,20 @@ impl Store {
         );
         Ok(self.writer().execute(&sql, params![account as i64, category])?)
     }
+}
+
+#[test]
+fn clearing_thread_lists_includes_paginated_collections_but_keeps_similarly_named_files() {
+    let (_dir, store) = crate::tests::open();
+    for suffix in ["issues", "issues?state=open#2", "pulls", "pulls?page=1", "pulls#2", "issues/5"] {
+        store.save_page(1, &format!("/repos/a/b/{suffix}"), "[]", None, None).unwrap();
+    }
+    let file = "/repos/a/b/contents/docs/issues/README.md";
+    store.save_page(1, file, "[]", None, None).unwrap();
+    let kind = "Issues and pull requests";
+    assert_eq!(store.cache_usage().unwrap().iter().find(|u| u.category == kind).unwrap().pages, 6);
+    assert_eq!(store.clear_cached_pages(1, kind).unwrap(), 6);
+    assert!(store.page(1, file).unwrap().is_some());
 }
 
 #[test]
