@@ -556,7 +556,11 @@ impl<'a> Draw<'a> {
         div()
             .id(("image", id))
             .role(Role::Link)
-            .aria_label(if image.alt.is_empty() { "Image".into() } else { image.alt.clone() })
+            .aria_label(if image.alt.trim().is_empty() {
+                "Picture without a description".into()
+            } else {
+                image.alt.clone()
+            })
             .max_w_full()
             .cursor_pointer()
             .on_click(move |e, window, cx| match &link {
