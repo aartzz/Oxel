@@ -1,4 +1,5 @@
 use crate::history::split_commit_message;
+use crate::names::plain;
 use crate::run::validate_name;
 use crate::status::Operation;
 use crate::{GitError, Repo, Result};
@@ -67,26 +68,40 @@ pub enum ResetMode {
 }
 
 impl Repo {
+    /// `name` is a commit, or a branch by its full name, such as `refs/heads/topic`.
     pub fn merge(&self, name: &str, no_ff: bool) -> Result<()> {
-        validate_name(name, "branch or revision")?;
+        let (name, words) = (&self.exact(name)?, plain(name));
         self.can_merge(name)?;
         let before = self.current_branch_oid();
         let mut args = vec!["merge", "--no-edit"];
         if no_ff {
             args.push("--no-ff");
         }
+        // Git would write the full name into the message.
+        let kind = if name.starts_with("refs/heads/") { "branch" } else { "remote-tracking branch" };
+        let message = match name.starts_with("refs/") {
+            true => {
+                let line = format!("{}\t\t{kind} '{words}' of .\n", self.commit_named(name)?);
+                self.git_write_env(["fmt-merge-msg"], &[], Some(line.as_bytes()))?.stdout_string()
+            }
+            false => String::new(),
+        };
+        if !message.is_empty() {
+            args.extend(["-m", message.trim_end()]);
+        }
         args.push(name);
         self.git_write(args)?;
-        self.record_branch_move(&format!("merge {name}"), before);
+        self.record_branch_move(&format!("merge {words}"), before);
         Ok(())
     }
 
+    /// `onto` is a commit, or a branch by its full name.
     pub fn rebase(&self, onto: &str) -> Result<()> {
-        validate_name(onto, "onto revision")?;
+        let (onto, words) = (&self.exact(onto)?, plain(onto));
         self.can_rebase(Some(onto))?;
-        let before = self.current_branch_oid();
+        let (before, others) = (self.current_branch_oid(), self.may_move_along()?);
         self.git_write(["rebase", onto])?;
-        self.record_branch_move(&format!("rebase onto {onto}"), before);
+        self.record_rebase(&format!("rebase onto {words}"), before, others);
         Ok(())
     }
 
@@ -196,6 +211,11 @@ impl Repo {
         let branch =
             self.of_the_rebase("head-name").and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned));
         let before = branch.zip(self.of_the_rebase("orig-head"));
+        // Git's own list of the branches that move along: name, before, after.
+        let others = self.of_the_rebase("update-refs").unwrap_or_default();
+        let others: Vec<&str> = others.lines().collect();
+        let others = others.chunks_exact(3).filter_map(|c| Some((c[0].strip_prefix("refs/heads/")?, c[1])));
+        let others = others.map(|(name, old)| (name.to_owned(), old.to_owned())).collect();
         let note = self.rewrite_under_way();
         let melting = ["message-squash", "message-fixup", "current-fixups"];
         let melting = melting.iter().any(|file| self.git_dir().join("rebase-merge").join(file).exists());
@@ -206,7 +226,7 @@ impl Repo {
         if let Some(note) = note.filter(|_| matches!(self.operation(), Ok(None))) {
             return self.rewrite_done(note);
         }
-        self.record_branch_move("rebase", before);
+        self.record_rebase("rebase", before, others);
         Ok(())
     }
 

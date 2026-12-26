@@ -157,7 +157,7 @@ impl Repo {
         self.fetch(remote, &mut |_| {})?;
         self.git_read(["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{upstream}")])?;
         self.rename_branch(old, new)?;
-        self.set_upstream(new, Some(&upstream))?;
+        self.set_upstream(new, Some(&format!("refs/remotes/{upstream}")))?;
         // What `origin` alone stands for. Not every clone has it.
         let _ = self.git_write(["remote", "set-head", remote, new]);
         Ok(())
@@ -175,7 +175,7 @@ impl Repo {
         if !self.has_head_commit() {
             return Ok(std::collections::HashSet::new());
         }
-        let out = self.git_read(["branch", "--merged", "HEAD", "--format=%(refname:short)"])?;
+        let out = self.git_read(["branch", "--merged", "HEAD", "--format=%(refname:lstrip=2)"])?;
         Ok(out.stdout_string().lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
     }
 

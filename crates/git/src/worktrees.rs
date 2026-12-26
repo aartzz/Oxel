@@ -93,9 +93,7 @@ impl Repo {
             }
             WorktreeFrom::NewBranch { name, start } => {
                 validate_name(name, "branch name")?;
-                if let Some(start) = start {
-                    validate_name(start, "start")?;
-                }
+                let start = start.as_deref().map(|start| self.branch_first(start)).transpose()?;
                 add(&["-b", name], start.as_deref())
             }
             WorktreeFrom::Pull { remote, number, head } => {

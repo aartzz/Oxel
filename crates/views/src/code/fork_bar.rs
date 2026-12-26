@@ -89,7 +89,7 @@ fn merge_upstream(clone: &Repo, upstream: &str, branch: &str) -> Result<(), GitE
     if clone.head()?.branch.as_deref() != Some(branch) {
         clone.switch(branch)?;
     }
-    clone.merge(&format!("{remote}/{branch}"), false)
+    clone.merge(&format!("refs/remotes/{remote}/{branch}"), false)
 }
 
 impl ForkBar<'_> {

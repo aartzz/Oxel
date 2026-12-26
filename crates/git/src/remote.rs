@@ -100,7 +100,8 @@ impl Repo {
             args.push(OsString::from(format!("--force-with-lease=refs/heads/{}:{expected}", opts.branch)));
         }
         args.push(OsString::from(&opts.remote));
-        args.push(OsString::from(&opts.branch));
+        // The whole name, because a tag or another branch could be meant by the short one.
+        args.push(OsString::from(format!("refs/heads/{}", opts.branch)));
         match self.git_write_progress(args, progress) {
             Ok(_) => Ok(()),
             Err(GitError::Rejected(why)) if self.rewrote(&opts.remote, &opts.branch, &why) => {
@@ -185,7 +186,7 @@ impl Repo {
     pub fn switch_to_remote(&self, remote: &str, branch: &str) -> Result<()> {
         validate_name(remote, "remote")?;
         validate_name(branch, "branch")?;
-        let theirs = format!("{remote}/{branch}");
+        let theirs = format!("refs/remotes/{remote}/{branch}");
         let Some(local) = self.local_branch_oid(branch) else {
             self.can_check_out(&theirs)?;
             self.git_write(["switch", "-c", branch, "--track", &theirs])?;

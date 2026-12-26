@@ -155,3 +155,99 @@ fn a_local_branch_named_like_a_remote_one_is_not_meant() {
     assert_eq!(git(&w.work, &["rev-parse", "other"]), topic);
     assert!(w.repo.merge_into("topic", "other").is_err(), "only full names");
 }
+
+/// Two branches where git takes the short name of the second for the first.
+fn alike() -> (World, String) {
+    let w = world();
+    git(&w.work, &["switch", "-qc", "heads/topic", "other"]);
+    commit(&w.work, "right.txt", "r\n");
+    git(&w.work, &["switch", "-q", "other"]);
+    let right = git(&w.work, &["rev-parse", "refs/heads/heads/topic"]);
+    (w, right)
+}
+
+#[test]
+fn a_branch_with_heads_in_its_name_is_not_another_one() {
+    let (w, right) = alike();
+    w.repo.merge_into("refs/heads/heads/topic", "main").unwrap();
+    assert_eq!(git(&w.work, &["rev-parse", "main^2"]), right);
+    assert_eq!(git(&w.work, &["log", "-1", "--format=%s", "main"]), "Merge branch 'heads/topic'");
+    assert_eq!(w.repo.undo_log().unwrap()[0].what, "merge heads/topic");
+    w.repo.undo_last().unwrap();
+    w.repo.rebase_branch("main", "refs/heads/heads/topic").unwrap();
+    assert_eq!(git(&w.work, &["rev-parse", "main~1"]), right);
+    // And the ordinary one has git's own message.
+    w.repo.merge_into("refs/heads/topic", "main").unwrap();
+    assert_eq!(git(&w.work, &["log", "-1", "--format=%s", "main"]), "Merge branch 'topic'");
+}
+
+#[test]
+fn pushing_takes_the_branch_that_is_meant() {
+    let (w, right) = alike();
+    git(&w.work, &["init", "-q", "--bare", "remote"]);
+    git(&w.work, &["remote", "add", "origin", "remote"]);
+    git(&w.work, &["tag", "main", "other"]);
+    for (branch, oid) in [("heads/topic", right), ("main", git(&w.work, &["rev-parse", "refs/heads/main"]))] {
+        let options = git::PushOptions {
+            remote: "origin".into(),
+            branch: branch.into(),
+            set_upstream: true,
+            force_with_lease: false,
+        };
+        w.repo.push(&options, &mut |_| {}).unwrap();
+        assert_eq!(
+            git(&w.work, &["ls-remote", "remote", &format!("refs/heads/{branch}")]),
+            format!("{oid}\trefs/heads/{branch}")
+        );
+        assert_eq!(git(&w.work, &["config", &format!("branch.{branch}.merge")]), format!("refs/heads/{branch}"));
+    }
+    assert_eq!(git(&w.work, &["ls-remote", "remote"]).lines().count(), 2, "nothing else");
+}
+
+/// `top` stands on `low`, both after the first commit, and git moves both. Another one stands beside them.
+fn stacked(file: &str) -> World {
+    let w = world();
+    git(&w.work, &["config", "rebase.updateRefs", "true"]);
+    git(&w.work, &["switch", "-qc", "low", "other"]);
+    commit(&w.work, file, "low\n");
+    git(&w.work, &["switch", "-qc", "top"]);
+    commit(&w.work, "top.txt", "top\n");
+    w
+}
+
+fn branches(w: &World) -> String {
+    git(&w.work, &["for-each-ref", "refs/heads"])
+}
+
+#[test]
+fn undo_puts_back_the_branches_that_moved_along() {
+    for conflict in [false, true] {
+        let w = stacked(if conflict { "main.txt" } else { "low.txt" });
+        let (before, low) = (branches(&w), git(&w.work, &["rev-parse", "low"]));
+        let done = w.repo.rebase_branch("top", "refs/heads/main");
+        if conflict {
+            done.unwrap_err();
+            fs::write(w.work.join("main.txt"), "both\n").unwrap();
+            git(&w.work, &["add", "main.txt"]);
+            w.repo.continue_operation().unwrap();
+        } else {
+            done.unwrap();
+        }
+        assert_eq!(git(&w.work, &["rev-parse", "low"]), git(&w.work, &["rev-parse", "top~1"]), "git moved it");
+        let entry = w.repo.undo_log().unwrap().pop().unwrap();
+        assert_eq!(entry.also.iter().map(|m| (&m.branch[..], &m.old_oid)).collect::<Vec<_>>(), [("low", &low)]);
+        w.repo.undo_last().unwrap();
+        assert_eq!(branches(&w), before);
+        assert_eq!(git(&w.work, &["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn undo_leaves_a_branch_that_went_on_since() {
+    let w = stacked("low.txt");
+    w.repo.rebase_branch("top", "refs/heads/main").unwrap();
+    git(&w.work, &["branch", "-f", "low", "other"]);
+    let low = git(&w.work, &["rev-parse", "low"]);
+    w.repo.undo_last().unwrap();
+    assert_eq!(git(&w.work, &["rev-parse", "low"]), low);
+}

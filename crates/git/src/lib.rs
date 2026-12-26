@@ -19,6 +19,7 @@ mod hooks;
 mod maintain;
 mod make_patch;
 mod message;
+mod names;
 mod onto;
 mod patch;
 mod pick;

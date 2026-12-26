@@ -150,7 +150,7 @@ impl Repo {
             return refuse("Finish or abort what is in progress first.".into());
         }
         let commit = |name: &str| -> Result<String> {
-            validate_name(name, "commit")?;
+            let name = self.branch_first(name)?;
             let out = self.git_read_raw(["rev-parse", "-q", "--verify", &format!("{name}^{{commit}}")])?;
             if !out.status.success() {
                 return Err(GitError::InvalidInput(format!("There is no commit “{name}”.")));

@@ -155,3 +155,18 @@ fn the_settings_for_forwarding() {
     commit(dir, "c.txt", "Mine");
     repo.pull(false, &mut none).expect("merged");
 }
+
+#[test]
+fn undo_puts_back_the_branches_that_moved_along() {
+    let (_folder, repo) = world();
+    let dir = repo.path();
+    git(dir, &["config", "rebase.updateRefs", "true"]);
+    commit(dir, "low.txt", "Low");
+    git(dir, &["branch", "low"]);
+    commit(dir, "top.txt", "Top");
+    let before = git(dir, &["for-each-ref", "refs/heads"]);
+    repo.pull(true, &mut none).expect("pulled");
+    assert_eq!(git(dir, &["rev-parse", "low"]), git(dir, &["rev-parse", "main~1"]), "git moved it");
+    repo.undo_last().expect("undone");
+    assert_eq!(git(dir, &["for-each-ref", "refs/heads"]), before);
+}

@@ -110,6 +110,22 @@ impl Repo {
 
     /// Records a branch move if HEAD stayed on the same branch and its OID changed.
     pub(crate) fn record_branch_move(&self, what: &str, before: Option<(String, String)>) {
+        self.record_rebase(what, before, Vec::new());
+    }
+
+    /// The branches that git moves along with a rebase, if the user has set it so: all of them, before it starts.
+    pub(crate) fn may_move_along(&self) -> Result<Vec<(String, String)>> {
+        let on = self.git_read_raw(["config", "--type=bool", "rebase.updateRefs"])?.stdout_string();
+        if on.trim() != "true" {
+            return Ok(Vec::new());
+        }
+        let all = self.git_read(["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads/"])?;
+        let all = all.stdout_string();
+        Ok(all.lines().filter_map(|l| l.split_once(' ')).map(|(oid, name)| (name.into(), oid.into())).collect())
+    }
+
+    /// Records a rebase, and those of `others`, with their commits before, that it moved along.
+    pub(crate) fn record_rebase(&self, what: &str, before: Option<(String, String)>, others: Vec<(String, String)>) {
         let Some((branch, old_oid)) = before else {
             return;
         };
@@ -122,7 +138,20 @@ impl Repo {
         let Ok(mut entries) = self.undo_log() else {
             return;
         };
-        entries.push(UndoEntry::now(what, &branch, &old_oid, &new_oid));
+        let inside = |oid: &str, tip: &str| {
+            self.git_read_raw(["merge-base", "--is-ancestor", oid, tip]).is_ok_and(|out| out.status.success())
+        };
+        let also = others.into_iter().filter(|(name, _)| *name != branch).filter_map(|(name, old)| {
+            let new = self.local_branch_oid(&name).filter(|new| *new != old)?;
+            // Somebody else may have moved one meanwhile.
+            (inside(&old, &old_oid) && inside(&new, &new_oid)).then_some(Moved {
+                branch: name,
+                old_oid: old,
+                new_oid: new,
+            })
+        });
+        let also = also.collect();
+        entries.push(UndoEntry { also, ..UndoEntry::now(what, &branch, &old_oid, &new_oid) });
         if entries.len() > MAX_UNDO_ENTRIES {
             let drain = entries.len() - MAX_UNDO_ENTRIES;
             entries.drain(0..drain);
