@@ -17,6 +17,8 @@ const LOOK: Duration = Duration::from_millis(50);
 const GRACE: Duration = Duration::from_secs(2);
 /// A program that a hook left running keeps the pipe open, so its end isn't waited for.
 const LAST_WORDS: Duration = Duration::from_millis(300);
+/// Git's own cleanup in the background can move HEAD's commit away for a moment.
+const AGAIN: Duration = Duration::from_millis(400);
 /// Of stdout.
 const MOST_PRINTED: u64 = 1 << 20;
 /// Hooks that run for a commit.
@@ -53,6 +55,16 @@ struct Before {
     index: Option<(Vec<u8>, SystemTime)>,
     staged: Vec<u8>,
     files: String,
+}
+
+/// Whether git didn't find HEAD's commit. It looks before any hook runs, so with other words around it, a hook said it.
+fn misses_head(status: ExitStatus, said: &str) -> bool {
+    !status.success()
+        && said.contains("fatal: could not parse HEAD")
+        && said
+            .trim()
+            .lines()
+            .all(|line| ["fatal: ", "error: ", "warning: "].iter().any(|start| line.starts_with(start)))
 }
 
 impl Repo {
@@ -100,7 +112,15 @@ impl Repo {
             args.push("--no-verify".into());
         }
 
-        let ended = self.run_group(&args, only.map_or(&[], |(_, env)| env), stop, output)?;
+        let env = only.map_or(&[][..], |(_, env)| env);
+        let mut ended = self.run_group(&args, env, stop, output)?;
+        let plain = !opts.amend && only.is_none();
+        if plain && !stop.is_asked() && ended.as_ref().is_some_and(|(status, said)| misses_head(*status, said)) {
+            std::thread::sleep(AGAIN);
+            if self.head()?.oid == before.head && self.staged_entries()? == before.staged {
+                ended = self.run_group(&args, env, stop, output)?;
+            }
+        }
         let head = self.head()?.oid;
         if let Some(oid) = head.clone().filter(|_| head != before.head) {
             self.record_commit(opts.amend, branch);
