@@ -257,8 +257,10 @@ impl Store {
 
     /// Drops answers that weren't refreshed for a long time. They can be fetched again.
     pub fn forget_old_pages(&self, days: u64) -> Result<usize> {
-        let before = now().saturating_sub(days * 24 * 60 * 60);
-        let sql = "DELETE FROM page WHERE fetched_at < ?1 AND used_at < ?1 AND key NOT LIKE 'inbox#%'";
+        let before = now().saturating_sub(days.saturating_mul(86_400));
+        // As with manual clearing, keep the context needed to review or undo queued edits.
+        let sql = "DELETE FROM page WHERE fetched_at < ?1 AND used_at < ?1 AND key NOT LIKE 'inbox#%'
+                   AND NOT EXISTS (SELECT 1 FROM outbox WHERE account=page.account)";
         Ok(self.writer().execute(sql, [before as i64])?)
     }
 
@@ -531,6 +533,27 @@ pub(crate) mod tests {
             store.save_account(&User { id, login: login.into(), ..Default::default() }).unwrap();
         }
         (dir, store)
+    }
+
+    #[test]
+    fn cache_expiry_waits_for_each_accounts_outbox() {
+        let (_dir, store) = open();
+        let key = "/repos/a/b/issues/7";
+        for id in [1, 2] {
+            store.save_page(id, key, r#"{"title":"orbit"}"#, None, None).unwrap();
+            store.save_page(id, "inbox#1", "42", None, None).unwrap();
+        }
+        store.writer().execute("UPDATE page SET fetched_at=0, used_at=0", []).unwrap();
+        store.writer().execute("INSERT INTO outbox(account,action,created_at) VALUES (1,'{}',0)", []).unwrap();
+        assert_eq!(store.forget_old_pages(u64::MAX).unwrap(), 0);
+        assert_eq!(store.forget_old_pages(60).unwrap(), 1);
+        assert_eq!(store.search_local(1, "orbit").unwrap().len(), 1);
+        assert!(store.search_local(2, "orbit").unwrap().is_empty());
+        store.writer().execute("DELETE FROM outbox WHERE account=1", []).unwrap();
+        assert_eq!(store.forget_old_pages(60).unwrap(), 1);
+        assert!(store.search_local(1, "orbit").unwrap().is_empty());
+        assert!(store.page(1, "inbox#1").unwrap().is_some());
+        assert!(store.page(2, "inbox#1").unwrap().is_some());
     }
 
     #[test]
