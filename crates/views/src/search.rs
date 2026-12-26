@@ -196,6 +196,7 @@ pub struct SearchView {
     local: crate::local_search::Matches,
     similar: Similar,
     /// GitHub looked for the exact words after all.
+    incomplete: bool,
     exact: bool,
     heads: Heads,
     /// How many different ones are here.
@@ -281,6 +282,7 @@ impl SearchView {
             items: Vec::new(),
             local: Default::default(),
             similar: Default::default(),
+            incomplete: false,
             exact: false,
             shape: Shape::saved(&hub.read(cx).store, account, None, kind_name(pulls)),
             heads: Heads::new(),
@@ -350,12 +352,14 @@ impl SearchView {
         let mut total_count = None;
         let mut loaded_pages = 0;
         let mut exhausted = false;
+        self.incomplete = false;
         let mut exact = false;
         let mut ids = vec![];
         for page in 1..=self.pages {
             let key = self.want_for(page).key();
             let saved = store.page_as::<SearchPage<Issue>>(self.account, &key).ok().flatten();
             let Some(saved) = saved else { break };
+            self.incomplete |= saved.incomplete_results;
             loaded_pages = page;
             if total_count.is_none() {
                 total_count = Some(saved.total_count);
@@ -1091,6 +1095,13 @@ impl Page for SearchView {
     }
 }
 
+pub(crate) fn incomplete_notice(cx: &App) -> Div {
+    div()
+        .text_size(px(13.))
+        .text_color(color(cx.palette().fg_muted))
+        .child("GitHub stopped searching early. Some results may be missing.")
+}
+
 impl Render for SearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.look_ahead(cx);
@@ -1163,6 +1174,7 @@ impl Render for SearchView {
                     .gap(px(16.))
                     .child(self.presets_bar(cx))
                     .child(self.search_bar(cx))
+                    .when(self.incomplete, |d| d.child(incomplete_notice(cx)))
                     .children(self.local.panel(self.account, cx))
                     .children(self.similar.note(&self.query, self.exact, cx))
                     .children(self.many.read(cx).bar(cx))

@@ -39,6 +39,7 @@ pub struct CodeSearchPage {
     keys: HashSet<String>,
     pub(super) input: Entity<InputState>,
     items: Vec<CodeSearchItem>,
+    incomplete: bool,
     pub(super) total_count: Option<u64>,
     pub(super) selected: Option<usize>,
     pub(super) list: ListState,
@@ -88,6 +89,7 @@ impl CodeSearchPage {
             keys: HashSet::new(),
             input,
             items: vec![],
+            incomplete: false,
             total_count: None,
             selected: None,
             list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -137,8 +139,10 @@ impl CodeSearchPage {
             return;
         }
         let store = hub(cx).read(cx).store.clone();
+        self.incomplete = false;
         let key = wants::code_search(self.repo.as_deref(), &self.query, self.page).key();
         if let Ok(Some(page)) = store.page_as::<SearchPage<CodeSearchItem>>(self.account, &key) {
+            self.incomplete = page.incomplete_results;
             self.total_count = Some(page.total_count);
             self.items = page.items;
             self.list.reset(self.items.len() + usize::from(self.pages() > 1));
@@ -410,7 +414,10 @@ impl Render for CodeSearchPage {
                                     },
                                 ))),
                         )
-                        .child(self.below_field(cx)),
+                        .child(self.below_field(cx))
+                        .when(self.incomplete && !self.on_mac && !self.query.trim().is_empty(), |d| {
+                            d.child(crate::search::incomplete_notice(cx))
+                        }),
                 )
                 .flex_none(),
             )
