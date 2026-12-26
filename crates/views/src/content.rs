@@ -127,7 +127,10 @@ pub fn scan_block(doc: u64, block_ix: usize, block: &Block, folds: &HashSet<Fold
                         Inline::Image(_) => {
                             self.id();
                         }
-                        Inline::Text(span) if span.style.math => self.text(&span.text),
+                        // Drawn as a picture, with nothing to mark.
+                        Inline::Text(span) if span.style.math => {
+                            self.id();
+                        }
                         Inline::Text(span) => {
                             for word in span.text.split_inclusive(' ').filter(|w| !pictures || !w.trim().is_empty()) {
                                 self.text(word);
@@ -186,9 +189,10 @@ pub fn scan_block(doc: u64, block_ix: usize, block: &Block, folds: &HashSet<Fold
                     }
                     self.next += 1000;
                 }
-                Block::Embed { source, .. } => {
+                // Drawn as a picture too: its source isn't searched.
+                Block::Embed { .. } => {
                     self.id();
-                    self.text(source);
+                    self.id();
                 }
                 Block::Rule => {}
             }
@@ -531,7 +535,9 @@ impl<'a> Draw<'a> {
     /// A formula between words. Until it is drawn, and if it can't be, its source shows.
     fn math(&mut self, span: &Span, cx: &App) -> AnyElement {
         // Also takes the id and the place that its text would have.
+        let find = self.find.take();
         let source = self.text(&[span], false, cx);
+        self.find = find;
         if self.read.is_some() {
             return source.into_any_element();
         }
@@ -542,6 +548,20 @@ impl<'a> Draw<'a> {
 
     /// A formula on its own line, a diagram, or the source of what Oxel doesn't draw.
     fn embed(
+        &mut self,
+        kind: &str,
+        source: &str,
+        code: impl Fn(Stateful<Div>) -> Stateful<Div>,
+        cx: &App,
+    ) -> AnyElement {
+        // `scan_block` leaves its source out, so nothing in it is marked.
+        let find = self.find.take();
+        let drawn = self.draw_embed(kind, source, code, cx);
+        self.find = find;
+        drawn
+    }
+
+    fn draw_embed(
         &mut self,
         kind: &str,
         source: &str,

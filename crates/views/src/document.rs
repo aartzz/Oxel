@@ -25,6 +25,11 @@ pub struct Document {
     closed_folds: Vec<Fold>,
 }
 
+/// A part of it was opened or closed by hand, so a search has other matches.
+pub struct Folded;
+
+impl EventEmitter<Folded> for Document {}
+
 impl Document {
     pub fn new(account: u64) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
@@ -142,6 +147,7 @@ impl Document {
                     this.folds.insert(fold);
                 }
                 this.list.remeasure();
+                cx.emit(Folded);
                 cx.notify();
             });
         });

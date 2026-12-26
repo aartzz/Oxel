@@ -281,17 +281,16 @@ fn defaults(cx: &mut TestAppContext) {
             .map(str::to_owned),
         );
         // One find for files, logs, threads and documents took the place of `code::FindInFile` and `actions::Find`.
-        let code = expected.iter().position(|line| line.contains(" code::")).unwrap();
+        let last = expected.iter().position(|line| line == "escape menu::Dismiss SideMenu").unwrap();
         expected.splice(
-            code..code,
+            last..last,
             [
-                "cmd-f find::Open Findable && !Input",
-                "cmd-f find::Open FindBar",
+                "cmd-f find::Open Findable",
                 "cmd-g find::Next Findable",
                 "cmd-shift-g find::Previous Findable",
                 "escape find::Close FindBar",
+                "escape find::Close FindBar > Input",
             ]
-            .into_iter()
             .map(str::to_owned),
         );
         let mut used = std::collections::HashSet::new();

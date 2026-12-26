@@ -601,6 +601,8 @@ impl Workspace {
                 i += 1;
             }
         }
+        // Nor may Cmd-Shift-T bring them back.
+        self.closed.retain(|c| c.place.account == 0 || accounts.iter().any(|a| a.id == c.place.account));
         cx.notify();
     }
 
@@ -1868,6 +1870,17 @@ mod tests {
         let len = window.update(cx, |this, _, _| this.tabs.len()).unwrap();
         window.update(cx, |this, window, cx| this.cycle(1, window, cx)).unwrap();
         assert_eq!(active(cx), (before + 1) % len);
+    }
+
+    #[gpui_kit::test]
+    fn closed_tabs_go_with_their_account(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = with_tabs(cx, dir.path(), &[Route::pull("acme/rocket", 7), Route::pull("acme/rocket", 8)]);
+        window.update(cx, |this, window, cx| this.close_now(2, window, cx)).unwrap();
+        assert_eq!(window.update(cx, |this, _, _| this.closed.len()).unwrap(), 1);
+        cx.update(|cx| hub(cx).clone().update(cx, |hub, _| hub.accounts.retain(|a| a.id != 1)));
+        window.update(cx, |this, window, cx| this.accounts_changed(window, cx)).unwrap();
+        assert!(window.update(cx, |this, _, _| this.closed.is_empty() && this.tabs.len() == 1).unwrap());
     }
 
     #[gpui_kit::test]

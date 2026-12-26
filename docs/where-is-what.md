@@ -417,7 +417,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `watched-runs` | Workflow runs to give an alert for | `crates/views/src/actions/watched.rs` |
 
 Signing out (`Store::remove_account`) deletes the caches of the account: `palette.`, `traffic:`, `extra_scopes:`,
-`live_events:`, `gh_owners:`, `bulk:` and `search_look:`, and its pages in `history`, `tabs` and `watched-runs`. A new cache of an account belongs in
+`live_events:`, `gh_owners:`, `bulk:`, `alerted:`, `inbox_alert:`, `search_look:` and `started:`, and its pages in `history`, `tabs` and `watched-runs`. A new cache of an account belongs in
 `CACHED_FOR_ACCOUNT` there, and is written with `set_account_setting`, so that a late save can't bring it back. Lists of
 pages of all accounts go through `set_places`. Drafts stay, and what keeps something from being sent twice.
 

@@ -249,7 +249,7 @@ impl FileView {
             theme: "",
             highlighting: false,
             meta: None,
-            preview: cx.new(|_| Document::new(account)),
+            preview: Self::new_preview(account, cx),
             preview_mode,
             kind: None,
             too_large: false,
@@ -294,7 +294,7 @@ impl FileView {
             self.colors = None;
             self.highlighting = false;
             self.meta = None;
-            self.preview = cx.new(|_| Document::new(self.account));
+            self.preview = Self::new_preview(self.account, cx);
             self.preview_mode = has_preview(&self.path);
             self.kind = None;
             self.too_large = false;
@@ -334,6 +334,12 @@ impl FileView {
     }
 
     /// Closes the fields for finding and for jumping, and the uses of a name. False when none was open.
+    fn new_preview(account: u64, cx: &mut Context<Self>) -> Entity<Document> {
+        let preview = cx.new(|_| Document::new(account));
+        cx.subscribe(&preview, |this, _, _: &crate::document::Folded, cx| find::refresh(this, cx)).detach();
+        preview
+    }
+
     pub fn close_find(&mut self, cx: &mut Context<Self>) -> bool {
         if self.find.open || self.jump.is_some() || self.outline.uses.is_some() {
             self.find.open = false;

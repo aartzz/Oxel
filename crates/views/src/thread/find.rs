@@ -65,10 +65,9 @@ impl ThreadPage {
                 self.folds.insert(fold);
             }
         }
+        self.arrange(cx);
         if let Some(first) = left.gap_first {
             self.load_more(first, cx);
-        } else {
-            self.arrange(cx);
         }
     }
 }

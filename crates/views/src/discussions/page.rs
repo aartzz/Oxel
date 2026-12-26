@@ -961,10 +961,9 @@ impl Findable for DiscussionPage {
                             this.folds.insert(fold);
                         }
                     }
+                    this.arrange(cx);
                     if left.gap > 0 {
                         this.load_more(cx);
-                    } else {
-                        this.arrange(cx);
                     }
                 });
             }),

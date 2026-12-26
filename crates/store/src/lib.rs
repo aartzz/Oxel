@@ -149,8 +149,11 @@ impl Store {
             for of in CACHED_FOR_ACCOUNT {
                 tx.execute("DELETE FROM setting WHERE key = ?1", [format!("{of}{account}")])?;
             }
-            let looks = format!("search_look:{account}:");
-            tx.execute("DELETE FROM setting WHERE substr(key, 1, length(?1)) = ?1", [looks])?;
+            // These have more behind the account: a search, a workflow.
+            for of in ["search_look:", "started:"] {
+                let of = format!("{of}{account}:");
+                tx.execute("DELETE FROM setting WHERE substr(key, 1, length(?1)) = ?1", [of])?;
+            }
             for key in PLACES {
                 let text: Option<String> =
                     tx.query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| r.get(0)).optional()?;
@@ -431,7 +434,8 @@ impl Store {
 }
 
 /// Settings that are only a cache of one account, whose number follows. They go when it signs out.
-const CACHED_FOR_ACCOUNT: [&str; 6] = ["palette.", "traffic:", "extra_scopes:", "live_events:", "gh_owners:", "bulk:"];
+const CACHED_FOR_ACCOUNT: [&str; 8] =
+    ["palette.", "traffic:", "extra_scopes:", "live_events:", "gh_owners:", "bulk:", "inbox_alert:", "alerted:"];
 
 /// Settings with lists of pages of all accounts.
 const PLACES: [&str; 3] = ["history", "tabs", "watched-runs"];
@@ -602,6 +606,7 @@ pub(crate) mod tests {
         store.set_setting("watched-runs", &runs).unwrap();
         store.set_setting("draft:1:o/a#5", &"my draft").unwrap();
         store.set_setting("search_look:1:is:open", &"secret-look").unwrap();
+        store.set_setting("started:1:o/a:ci.yml", &"secret-input").unwrap();
         store.set_setting("search_look:12:is:open", &"other-look").unwrap();
 
         store.remove_account(1).unwrap();

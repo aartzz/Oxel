@@ -29,7 +29,6 @@ fn groups() -> [Vec<Key>; 2] {
         search::keys(),
         many::keys(),
         thread::peek::keys(),
-        find::keys(),
         code::keys(),
         actions::keys(),
         agents::keys(),
@@ -50,6 +49,8 @@ fn groups() -> [Vec<Key>; 2] {
         drafts_page::keys(),
         history::keys(),
         rules_page::keys(),
+        // Last, so that its Esc wins over those of the pages.
+        find::keys(),
     ];
     [before.into_iter().flatten().collect(), after.into_iter().flatten().collect()]
 }

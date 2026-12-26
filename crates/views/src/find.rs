@@ -12,11 +12,12 @@ gpui_kit::actions!(find, [Open, Next, Previous, Close]);
 pub(crate) fn keys() -> Vec<crate::keys::Key> {
     use crate::keys::key;
     vec![
-        key("cmd-f", Open, Some("Findable && !Input"), "Find in page", "Find"),
-        key("cmd-f", Open, Some("FindBar"), "Find in page", "Find"),
+        key("cmd-f", Open, Some("Findable"), "Find in page", "Find"),
         key("cmd-g", Next, Some("Findable"), "Next match", "Find"),
         key("cmd-shift-g", Previous, Some("Findable"), "Previous match", "Find"),
         key("escape", Close, Some("FindBar"), "Close find", "Find"),
+        // Pages have Esc for their fields too. This one is about the field of the bar.
+        key("escape", Close, Some("FindBar > Input"), "Close find", "Find"),
     ]
 }
 

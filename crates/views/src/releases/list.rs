@@ -197,9 +197,9 @@ impl ReleasesPage {
     }
 
     /// Compare for everybody, and the rest for who may change it.
-    fn buttons(&self, i: usize, cx: &mut Context<Self>) -> Div {
+    fn buttons(&self, i: usize, offers: Vec<Offer>, cx: &mut Context<Self>) -> Div {
         let mut row = hstack(8.).flex_none();
-        for o in self.offers(Some(i), cx) {
+        for o in offers {
             if o.what == What::Tag {
                 continue;
             }
@@ -391,7 +391,8 @@ impl ReleasesPage {
                 };
                 let who = r.author.as_ref().map(|u| u.login.clone()).unwrap_or_default();
                 let pic = r.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
-                let tag_offer = self.offers(Some(i), cx).into_iter().find(|o| o.what == What::Tag);
+                let offers = self.offers(Some(i), cx);
+                let tag_offer = offers.iter().find(|o| o.what == What::Tag).cloned();
                 vstack(8.)
                     .mt(px(if i == 0 { 8. } else { 0. }))
                     .px(px(16.))
@@ -422,7 +423,7 @@ impl ReleasesPage {
                                 )
                             })
                             .child(div().flex_1())
-                            .child(self.buttons(i, cx)),
+                            .child(self.buttons(i, offers, cx)),
                     )
                     .child(
                         hstack(8.)

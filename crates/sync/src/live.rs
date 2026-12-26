@@ -218,7 +218,7 @@ impl Inner {
                 Err(_) | Ok(Over::Unwanted) => return,
                 Ok(Over::Again) => tries = 0,
                 Ok(Over::NotSwitchedOn) => {
-                    let _ = self.store.set_setting(&key(account), &now());
+                    let _ = self.store.set_account_setting(account, &key(account), &now());
                     return;
                 }
                 Ok(Over::Broken) => {
