@@ -154,7 +154,7 @@ mod tests {
         let token = server.add_user(1, "reader");
         let vault = Arc::new(MemoryVault::default());
         vault.save(1, &Tokens { access: token, refresh: None, expires_at: None, scopes: String::new() }).unwrap();
-        let session = Arc::new(Session::new(1, AuthClient::new(&server.url()), vault, std::env::temp_dir()));
+        let session = Arc::new(Session::new(1, AuthClient::new(server.url()), vault, std::env::temp_dir()));
         let client = Client::with_base(session, &server.url());
         let file = "/repos/o/r/contents/icon.webp?ref=main";
         let runs = "/repos/o/r/actions/workflows/ci.yml/runs?per_page=1";
