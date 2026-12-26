@@ -1,6 +1,6 @@
 //! The database layout. Add a step to change it; never edit one that has shipped.
 
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, TransactionBehavior};
 
 const STEPS: &[&str] = &[
     // 1: accounts, inbox, pages, outbox
@@ -92,16 +92,53 @@ const STEPS: &[&str] = &[
     ",
     // 3: threads muted until the user says otherwise
     "ALTER TABLE thread_mark ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;",
+    // 4: offline pins and searchable text. Each page can supply several hits.
+    "
+    CREATE TABLE pinned (
+        account INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        repo TEXT NOT NULL COLLATE NOCASE,
+        what TEXT NOT NULL,
+        synced_at INTEGER,
+        PRIMARY KEY (account, repo, what)
+    ) STRICT, WITHOUT ROWID;
+    CREATE VIRTUAL TABLE words USING fts5(
+        account UNINDEXED, kind UNINDEXED, repo UNINDEXED, number UNINDEXED,
+        title, body, author, updated UNINDEXED,
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    INSERT INTO words(words, rank) VALUES ('secure-delete', 1);
+    CREATE TABLE word_source (
+        id INTEGER PRIMARY KEY,
+        account INTEGER NOT NULL,
+        key TEXT NOT NULL,
+        FOREIGN KEY (account, key) REFERENCES page(account, key) ON DELETE CASCADE ON UPDATE CASCADE
+    ) STRICT;
+    CREATE INDEX source_page ON word_source(account, key);
+    CREATE TRIGGER forget_words AFTER DELETE ON word_source BEGIN
+        DELETE FROM words WHERE rowid = OLD.id;
+    END;
+    ",
 ];
 
-pub fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
-    let done: usize = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?.max(0) as usize;
-    for (i, step) in STEPS.iter().enumerate().skip(done) {
-        let tx: Transaction = conn.transaction()?;
-        tx.execute_batch(step)?;
-        tx.pragma_update(None, "user_version", i as i64 + 1)?;
-        tx.commit()?;
+pub fn migrate(conn: &mut Connection) -> crate::Result<()> {
+    // Serialize the version check with changes from another process.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let done: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if !(0..=STEPS.len() as i64).contains(&done) {
+        return Err(crate::StoreError::UnsupportedVersion(done));
     }
+    for (i, step) in STEPS.iter().enumerate().skip(done as usize) {
+        tx.execute_batch(step)?;
+        if i == 3 {
+            let mut pages = tx.prepare("SELECT account,key,body FROM page WHERE key LIKE '/repos/%' OR key LIKE 'graphql:Discussion%' OR key LIKE 'application/vnd.github.html+json:/repos/%/readme%'")?;
+            let mut rows = pages.query([])?;
+            while let Some(row) = rows.next()? {
+                crate::words::replace(&tx, row.get(0)?, &row.get::<_, String>(1)?, &row.get::<_, String>(2)?)?;
+            }
+        }
+        tx.pragma_update(None, "user_version", i as i64 + 1)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -143,6 +180,31 @@ mod tests {
         assert_eq!(one("SELECT count(*) FROM page WHERE body = '{}' AND used_at = 6"), 1);
         assert_eq!(one("SELECT count(*) FROM outbox WHERE state = 'waiting' AND action = '{\"a\":1}'"), 1);
         assert_eq!(one("SELECT count(*) FROM setting WHERE value = 'dark'"), 1);
+    }
+
+    #[test]
+    fn migration_indexes_saved_pages_once() {
+        let mut conn = old(3);
+        conn.execute(
+            "INSERT INTO page(account,key,body,fetched_at,used_at) VALUES (1,?1,?2,1,1)",
+            ["/repos/acme/rocket/releases", r#"[{"name":"Launch","body":"Countdown"}]"#],
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        migrate(&mut conn).unwrap();
+        let hits: i64 =
+            conn.query_row("SELECT count(*) FROM words WHERE words MATCH 'countdown'", [], |r| r.get(0)).unwrap();
+        assert_eq!(hits, 1);
+    }
+
+    #[test]
+    fn newer_cache_is_left_alone() {
+        let mut conn = old(STEPS.len());
+        conn.pragma_update(None, "user_version", 999).unwrap();
+        assert!(migrate(&mut conn).unwrap_err().to_string().contains("newer Oxel"));
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 999);
+        conn.pragma_update(None, "user_version", STEPS.len() as i64).unwrap();
+        check(&conn);
     }
 
     #[test]

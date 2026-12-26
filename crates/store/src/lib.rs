@@ -6,6 +6,7 @@
 mod inbox;
 mod outbox;
 mod schema;
+mod words;
 
 use std::{
     path::Path,
@@ -19,9 +20,12 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use inbox::{Check, InboxPage, Item, ItemState, Thread};
 pub use outbox::{OutboxEntry, OutboxState};
+pub use words::LocalHit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error("Unsupported cache version {0}. Open it with a newer Oxel.")]
+    UnsupportedVersion(i64),
     #[error("the local cache failed: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("the local cache holds something unreadable: {0}")]
@@ -77,6 +81,8 @@ pub struct Store {
     write: Mutex<Connection>,
     /// Views read through this one, so a long write never makes them wait.
     read: Mutex<Connection>,
+    // A broad full-text search must never hold up a view reading a page.
+    search: Mutex<Connection>,
     listeners: Mutex<Vec<async_channel::Sender<Change>>>,
 }
 
@@ -95,7 +101,14 @@ impl Store {
         schema::migrate(&mut write)?;
         let read = connect(path)?;
         read.pragma_update(None, "query_only", true)?;
-        Ok(Self { write: Mutex::new(write), read: Mutex::new(read), listeners: Mutex::default() })
+        let search = connect(path)?;
+        search.pragma_update(None, "query_only", true)?;
+        Ok(Self {
+            search: Mutex::new(search),
+            write: Mutex::new(write),
+            read: Mutex::new(read),
+            listeners: Mutex::default(),
+        })
     }
 
     fn writer(&self) -> MutexGuard<'_, Connection> {
@@ -253,7 +266,8 @@ impl Store {
 
     pub fn save_page(&self, account: u64, key: &str, body: &str, etag: Option<&str>, next: Option<&str>) -> Result<()> {
         let changed = {
-            let conn = self.writer();
+            let mut writer = self.writer();
+            let conn = writer.transaction()?;
             let old: Option<String> = conn
                 .prepare_cached("SELECT body FROM page WHERE account = ?1 AND key = ?2")?
                 .query_row(params![account as i64, key], |r| r.get(0))
@@ -264,7 +278,12 @@ impl Store {
                  ON CONFLICT (account, key) DO UPDATE SET body = ?3, etag = ?4, next = ?5, fetched_at = ?6",
             )?
             .execute(params![account as i64, key, body, etag, next, now() as i64])?;
-            old.as_deref() != Some(body)
+            let changed = old.as_deref() != Some(body);
+            if changed {
+                words::replace(&conn, account as i64, key, body)?;
+            }
+            conn.commit()?;
+            changed
         };
         if changed {
             let root = key.split_once('#').map_or(key, |(root, _)| root);
@@ -309,7 +328,8 @@ impl Store {
                     tx.execute("UPDATE OR IGNORE setting SET key = ?2 WHERE key = ?1", [&key, &to])?;
                 }
             }
-            for table in ["item", "thread"] {
+            tx.execute("UPDATE words SET repo = ?2 WHERE repo = ?1 COLLATE NOCASE", [old, new])?;
+            for table in ["item", "thread", "pinned"] {
                 tx.execute(&format!("UPDATE OR IGNORE {table} SET repo = ?2 WHERE repo = ?1"), [old, new])?;
             }
             tx.commit()?;

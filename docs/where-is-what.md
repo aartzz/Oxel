@@ -314,7 +314,7 @@ The rest are models, one file per area. `run_graph.rs`, `workflow_check.rs` and 
 
 ### `store`
 
-`lib.rs` has `Store`, accounts, saved pages and settings. `inbox.rs` has threads and items, `outbox.rs` the waiting changes, `schema.rs` the tables.
+`lib.rs` has `Store`, accounts, saved pages and settings. `inbox.rs` has threads and items, `outbox.rs` the waiting changes, `schema.rs` the tables. `words.rs` indexes cached pages and searches one account with `repo:`, `author:` and `is:` filters. Migration 4 indexes existing answers on first open. The index holds private text in the same SQLite file as the pages and relies on FileVault for disk encryption.
 
 ### `git`
 
