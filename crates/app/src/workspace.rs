@@ -1101,30 +1101,46 @@ impl Workspace {
         cx.notify();
     }
 
-    /// For `tools/measure.py`: shows every open tab once and prints how long each took to draw.
-    fn tour(window: &mut Window, cx: &mut Context<Self>) {
+    /// For `tools/measure.py`: shows every open tab, `rounds` times, and prints how long each took to draw. With
+    /// `scroll` it then scrolls each and prints how its frames went.
+    fn tour(rounds: usize, scroll: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A page that is only passed by needs less time than one that is measured.
+        let pause = Duration::from_millis(if rounds > 1 { 120 } else { 1200 });
         cx.spawn_in(window, async move |this, cx| {
-            for index in 1.. {
-                cx.background_executor().timer(Duration::from_millis(1200)).await;
-                let more = this.update_in(cx, |this, window, cx| {
-                    if index >= this.tabs.len() {
-                        return false;
-                    }
+            let tabs = this.update(cx, |this, _| this.tabs.len()).unwrap_or(0);
+            for index in (0..rounds).flat_map(|_| 1..tabs) {
+                cx.background_executor().timer(pause).await;
+                let shown = this.update_in(cx, |this, window, cx| {
                     let start = std::time::Instant::now();
                     this.show(index, window, cx);
                     // The first of these runs before the page is drawn, the second after.
                     window.on_next_frame(move |window, _| {
                         window.on_next_frame(move |_, _| {
-                            println!("tab {index} after {} ms", start.elapsed().as_millis())
+                            if rounds == 1 {
+                                println!("tab {index} after {} ms", start.elapsed().as_millis())
+                            }
                         });
                     });
-                    true
                 });
-                if !more.unwrap_or(false) {
-                    println!("tabs done");
+                if shown.is_err() {
                     return;
                 }
+                if scroll {
+                    // Until what it shows has been loaded and laid out.
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                    let (done, wait) = async_channel::bounded(1);
+                    let start = std::time::Instant::now();
+                    let begun = cx.update(|window, _| scroll_on(SCROLLED, start, vec![], done, window));
+                    let Some(mut frames) = (if begun.is_ok() { wait.recv().await.ok() } else { None }) else { return };
+                    frames.sort_by(f32::total_cmp);
+                    let late = frames.iter().filter(|ms| **ms > 17.).count();
+                    let (middle, slowest) = (frames[frames.len() / 2], frames[frames.len() - 1]);
+                    println!("scrolled {index}: median {middle:.1} ms, slowest {slowest:.1} ms, {late} late");
+                }
             }
+            // The last page still has to be drawn.
+            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            println!("tabs done");
         })
         .detach();
     }
@@ -1566,6 +1582,37 @@ fn route_url(route: &Route, cx: &App) -> String {
     route.url()
 }
 
+/// Frames of one measured scroll.
+const SCROLLED: usize = 240;
+
+/// Turns the wheel once each frame, `left` times, and sends how many milliseconds were between the frames.
+fn scroll_on(
+    left: usize,
+    last: std::time::Instant,
+    mut frames: Vec<f32>,
+    done: async_channel::Sender<Vec<f32>>,
+    window: &mut Window,
+) {
+    window.on_next_frame(move |window, cx| {
+        let now = std::time::Instant::now();
+        frames.push(now.duration_since(last).as_secs_f32() * 1000.);
+        if left == 0 {
+            let _ = done.try_send(frames);
+            return;
+        }
+        let size = window.viewport_size();
+        let wheel = ScrollEvent {
+            position: point(size.width * 0.6, size.height * 0.7),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-180.))),
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::Scroll(wheel), cx);
+        // Without anything to draw there would be no next frame, such as at the end of a page.
+        window.refresh();
+        scroll_on(left - 1, now, frames, done, window);
+    });
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !std::mem::replace(&mut self.measured, true) && std::env::var_os("OXEL_TIMING").is_some() {
@@ -1573,8 +1620,11 @@ impl Render for Workspace {
             window.on_next_frame(move |_, _| {
                 println!("first frame after {:.0} ms with {threads} threads", crate::since_launch());
             });
-            if std::env::var("OXEL_TIMING").is_ok_and(|v| v == "tabs") {
-                Self::tour(window, cx);
+            let how = std::env::var("OXEL_TIMING").unwrap_or_default();
+            match how.strip_prefix("rounds:").and_then(|n| n.parse().ok()) {
+                Some(rounds) => Self::tour(rounds, false, window, cx),
+                None if how == "tabs" || how == "scroll" => Self::tour(1, how == "scroll", window, cx),
+                None => {}
             }
         }
         report::crash::on_page(&self.tabs[self.active].place.route.kind());

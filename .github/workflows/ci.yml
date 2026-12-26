@@ -122,7 +122,10 @@ jobs:
         run: cargo build --release -p oxel -p testkit
 
       - name: Launch time, page speed, memory with ten tabs
-        run: python3 tools/measure.py --demo --check
+        run: |
+          python3 tools/measure.py --demo --check
+          python3 tools/measure.py --large --check
+          python3 tools/measure.py --rounds 100 --check
 
       - name: Build universal executable
         run: |

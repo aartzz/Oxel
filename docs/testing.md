@@ -112,8 +112,10 @@ It ends after 40 seconds: `LIMIT=120` allows more.
 | `tools/careful.sh COMMAND` | Runs a heavy command only while there are 6 GB of free disk. Exits with 75 otherwise |
 | `tools/shot.sh` | Drives the app and takes screenshots |
 | `tools/measure.py --demo --check` | Launch time, page speed, memory and idle CPU of a release build. `--check` fails above the limits |
+| `tools/measure.py --large --check` | Scrolls very long pages of the demo and prints how long their frames took |
+| `tools/measure.py --rounds 100 --check` | Changes the page 1,000 times and compares the memory with 100 changes |
 | `tools/libraries.py` | Writes `assets/libraries.txt`, the list of libraries under Help, and fails on a license that doesn't go with the GPL. Run it after `Cargo.lock` changed: CI fails with `--check` if the list is old |
-| `tools/bundle.sh` | `Oxel.app` and a DMG in `dist/`, from a release build. Set `OXEL_DIST` to an existing folder for an isolated build in a fresh subfolder |
+| `tools/bundle.sh` | `Oxel.app` and a DMG in `dist/`, from a release build. Set `OXEL_DIST` to an existing folder for an isolated build in a fresh subfolder. `OXEL_DMG_LOOK=1` arranges the DMG's window with the Finder, as CI does |
 | `tools/demo_repo.sh DIR` | A clone for the local git pages |
 | `tools/primer/generate.py` | Generates the icons and GitHub's colors in `ui` |
 
@@ -134,13 +136,14 @@ For Oxel:
 | `OXEL_LOCAL=DIR` | Opens a clone in a tab |
 | `OXEL_DROP=FILE:FOLDER` | Hands files to the first upload page, as if they were dropped |
 | `OXEL_GIT=DIR` | A folder that takes the place of the git server, with a fake GitHub |
-| `OXEL_TIMING=1` or `tabs` | Prints how long the launch, or each tab, took |
+| `OXEL_TIMING=1`, `tabs`, `scroll` or `rounds:100` | Prints how long the launch, each tab, or the frames of a scrolled page took. The last goes through all tabs so often |
 
 For the demo:
 
 | Variable | What |
 |---|---|
 | `DEMO_LOG=1` or `all` | Prints every change that arrives, or everything, also what is read |
+| `DEMO_LONG_LOG=100000` | Makes the logs of finished jobs so many lines longer |
 | `DEMO_PATCH=FILE` | What the demo sends as the patch of any pull request, for "Apply a patch…" in a clone |
 | `DEMO_SCOPES="repo gist"` | Without `project` in it, projects answer that the permission is missing |
 | `DEMO_COPILOT=none`, `personal` or `business` | What kind of Copilot the user has |

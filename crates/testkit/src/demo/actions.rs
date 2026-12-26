@@ -575,7 +575,11 @@ impl DemoActions {
             }
             ("GET", ["actions", "jobs", job, "logs"]) => {
                 let job = self.jobs.iter().find(|j| Some(j.id) == id(job))?;
-                (job.show()["status"] == "completed").then(|| (200, Value::String(job.log())))
+                // For measuring: a log as long as the largest that GitHub shows.
+                let more = std::env::var("DEMO_LONG_LOG").ok().and_then(|lines| lines.parse().ok()).unwrap_or(0);
+                let more: String =
+                    (0..more).map(|i| format!("2026-01-02T03:04:05.1234567Z burn {i}: thrust nominal\n")).collect();
+                (job.show()["status"] == "completed").then(|| (200, Value::String(job.log() + &more)))
             }
             ("GET", ["actions", "jobs", job, "steps", step, "logs"]) => {
                 let job = self.jobs.iter().find(|j| Some(j.id) == id(job))?;

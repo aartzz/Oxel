@@ -7,6 +7,7 @@
 //! `POST /demo/push/OWNER/REPO/NUMBER` is a force push to a pull request.
 //! `DEMO_LOG=1` prints every change that arrives, as `status method path body`. `DEMO_LOG=all` prints what is read too.
 //! `DEMO_COPILOT` is `none`, `personal` (only `gh` starts tasks) or `business` (the default).
+//! `DEMO_LONG_LOG=100000` makes the logs of finished jobs so many lines longer.
 //! `DEMO_REFUSE="PUT /notifications"` refuses that change. Several are separated by commas,
 //! and `PUT /notifications=502` answers with that status instead of 403.
 

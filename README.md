@@ -19,7 +19,7 @@ Oxel replaces the browser tab you keep open for GitHub. It looks and works like 
 cache on your computer, so they open at once and stay readable offline. It's written in Rust with
 [GPUI](https://www.gpui.rs) and has no webview.
 
-- **Quick.** With ten tabs open on an M2 Pro: 0.2 seconds to launch, 23 ms to open a cached page, 110 MB of memory.
+- **Quick.** With ten tabs open on an M2 Pro: 0.2 seconds to launch, 25 ms to open a cached page, 123 MB of memory.
 - **One inbox** for all your accounts, with rules, snoozing and desktop alerts.
 - **From issue to merged pull request** without leaving the app, apart from your editor.
 

@@ -88,7 +88,52 @@ mkdir -p "$STAGING"
 cp -R "$APP" "$STAGING/Oxel.app"
 ln -s /Applications "$STAGING/Applications"
 
-hdiutil create -volname "Oxel" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
+# Places the icons over a picture, which only the Finder can do. It opens a window for that, so only CI does it by
+# itself. `OXEL_DMG_LOOK=1` does it here, too. A window that can't be arranged costs only its look.
+arrange() {
+  volume=$(hdiutil attach "$1" -readwrite -noverify -noautoopen | awk -F'\t' '/\/Volumes\//{print $NF}')
+  [ -n "$volume" ] || return 1
+  done=0
+  osascript - "$(basename "$volume")" <<'LOOK' || done=1
+on run {volume}
+  with timeout of 60 seconds
+    tell application "Finder" to tell disk volume
+      open
+      set w to container window
+      set current view of w to icon view
+      set toolbar visible of w to false
+      set statusbar visible of w to false
+      set bounds of w to {200, 200, 800, 628}
+      set o to icon view options of w
+      set arrangement of o to not arranged
+      set icon size of o to 112
+      set background picture of o to file ".look:dmg.tiff"
+      set position of item "Oxel.app" to {160, 190}
+      set position of item "Applications" to {440, 190}
+      update without registering applications
+      delay 2
+      close
+    end tell
+  end timeout
+end run
+LOOK
+  sync
+  hdiutil detach "$volume" >/dev/null || { sleep 5; hdiutil detach -force "$volume" >/dev/null; }
+  return $done
+}
+
+if [ -n "${CI:-}${OXEL_DMG_LOOK:-}" ]; then
+  mkdir "$STAGING/.look"
+  cp "$ROOT/assets/dmg.tiff" "$STAGING/.look/dmg.tiff"
+  DRAFT="$DIST/.draft.dmg"
+  rm -f "$DRAFT"
+  hdiutil create -volname "Oxel" -srcfolder "$STAGING" -ov -format UDRW -fs HFS+ "$DRAFT" >/dev/null
+  arrange "$DRAFT" || echo "warning: the DMG's window has no picture, because the Finder didn't answer" >&2
+  hdiutil convert "$DRAFT" -ov -format UDZO -o "$DMG" >/dev/null
+  rm -f "$DRAFT"
+else
+  hdiutil create -volname "Oxel" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
+fi
 
 # Sign the DMG when using a real signing identity.
 if [ "$IDENTITY" != "-" ]; then
