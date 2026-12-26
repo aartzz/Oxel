@@ -1766,4 +1766,100 @@ mod tests {
         let blocks = parse(&html);
         assert_eq!(blocks, vec![Block::Para { text: vec![plain_span("deep text")], align: Align::Left }]);
     }
+
+    #[test]
+    fn random_html_never_panics_or_hangs() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut state = 0x517c_c1b7_2722_0a95_u64;
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let pieces = [
+                "<p>",
+                "</p>",
+                "<div>",
+                "</div>",
+                "<div class=\"markdown-alert markdown-alert-note\">",
+                "<pre lang=\"rust\"><code>",
+                "</code></pre>",
+                "<table><tr><td>",
+                "</td></tr></table>",
+                "<details open><summary>",
+                "</summary></details>",
+                "<ul><li>",
+                "<ol start=\"999999999999\"><li>",
+                "<input type=\"checkbox\" checked>",
+                "<blockquote>",
+                "</blockquote>",
+                "<h1>",
+                "</h1>",
+                "<a href=\"../a.md#x\" class=\"user-mention\">",
+                "</a>",
+                "<hr>",
+                "<br>",
+                "<img src=\"a.png\" width=\"99999999\" height=\"-5\" srcset=\"a.png 2x, b.png\">",
+                "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"d.png\"></picture>",
+                "<span class=\"pl-k\">",
+                "</span>",
+                "<math>",
+                "</math>",
+                "<!--",
+                "-->",
+                "<script>x</script>",
+                "<svg>",
+                "</svg>",
+                "<",
+                ">",
+                "</",
+                "&amp;",
+                "&lt;",
+                "&#x10ffff;",
+                "&#999999999;",
+                "&bogus",
+                "&#;",
+                "&",
+                "é",
+                "ß",
+                "日本語",
+                "🚀",
+                "\u{feff}",
+                "a\u{0301}",
+                " ",
+                "\n",
+                "\"",
+                "'",
+                "=",
+            ];
+            let place = FilePlace::new("acme/rocket", "main", "docs/readme.md");
+            let mut buf = String::new();
+            for i in 0..250 {
+                buf.clear();
+                let count = (next() % 60) as usize + 1;
+                for _ in 0..count {
+                    buf.push_str(pieces[(next() as usize) % pieces.len()]);
+                }
+                if i % 50 == 0 {
+                    for _ in 0..400 {
+                        buf.push_str("<div><blockquote>");
+                    }
+                    buf.push_str("é🚀");
+                    for _ in 0..400 {
+                        buf.push_str("</blockquote></div>");
+                    }
+                }
+                if i % 80 == 1 {
+                    buf.push_str(&"é🚀a".repeat(2_000));
+                }
+                let blocks = parse(&buf);
+                let _ = place_of(&blocks, "a");
+                let _ = parse_at(&buf, Some(&place));
+            }
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(4)).expect("html random run timed out or panicked");
+    }
 }

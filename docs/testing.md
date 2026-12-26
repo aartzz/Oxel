@@ -159,3 +159,5 @@ So run the three commands in [Before a commit](adding-things.md#before-a-commit)
 
 `.cargo/config.toml` turns off git's cleanup for everything that cargo starts. In a test's repository it would run in the
 background after about 100 loose objects, and the test's next git command could fail. Started without cargo, a test doesn't have it.
+
+`crates/sync/tests/odd_answers.rs` leaves out each field of the demo's answers once, or makes it `null`, and expects no panic and no emptied page. `html.rs`, `diff.rs`, `log.rs` and `terms.rs` each have a short random run with a fixed seed.

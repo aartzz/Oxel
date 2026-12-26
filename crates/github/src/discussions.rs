@@ -187,9 +187,11 @@ impl List {
             Some(search) => (search, "discussionCount"),
             None => (answer.pointer("/repository/discussions")?, "totalCount"),
         };
-        let info = PageInfo::deserialize(list.get("pageInfo")?).ok()?;
+        let info = list.get("pageInfo").and_then(|v| PageInfo::deserialize(v).ok()).unwrap_or_default();
+        // Without them it would look as if there were none.
         let rows = list.get("nodes")?.as_array()?.iter().filter_map(|row| Row::deserialize(row).ok()).collect();
-        Some(Self { total: list[total].as_u64()?, next: info.end_cursor.filter(|_| info.has_next_page), rows })
+        let count = list.get(total).and_then(Value::as_u64).unwrap_or(0);
+        Some(Self { total: count, next: info.end_cursor.filter(|_| info.has_next_page), rows })
     }
 }
 
@@ -221,6 +223,17 @@ mod tests {
         let list = List::read(&of_repo).unwrap();
         assert_eq!((list.total, list.next.as_deref(), list.rows.len()), (9, Some("x"), 2));
         assert_eq!(List::read(&found), Some(list));
+    }
+
+    #[test]
+    fn lists_handle_missing_or_null_fields() {
+        let answer = json!({ "repository": { "discussions": {
+            "totalCount": null, "pageInfo": null, "nodes": [{ "number": 4 }]
+        } } });
+        let list = List::read(&answer).unwrap();
+        assert_eq!((list.total, list.next, list.rows.len()), (0, None, 1));
+        assert_eq!(List::read(&json!({ "repository": { "discussions": { "totalCount": 3 } } })), None);
+        assert_eq!(List::read(&json!({ "repository": { "discussions": null } })), None);
     }
 
     #[test]

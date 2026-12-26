@@ -12,6 +12,7 @@ pub(crate) fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Total {
+    #[serde(deserialize_with = "or_default")]
     pub total_count: u64,
 }
 
@@ -26,10 +27,12 @@ pub struct ProfileAnswer {
 #[serde(default, rename_all = "camelCase")]
 pub struct Profile {
     /// `User` or `Organization`.
-    #[serde(rename = "__typename")]
+    #[serde(rename = "__typename", deserialize_with = "or_default")]
     pub kind: String,
+    #[serde(deserialize_with = "or_default")]
     pub login: String,
     pub name: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub avatar_url: String,
     /// What a person says about themselves.
     pub bio: Option<String>,
@@ -41,10 +44,15 @@ pub struct Profile {
     pub website_url: Option<String>,
     pub twitter_username: Option<String>,
     pub email: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub created_at: String,
+    #[serde(deserialize_with = "or_default")]
     pub is_viewer: bool,
+    #[serde(deserialize_with = "or_default")]
     pub is_following_viewer: bool,
+    #[serde(deserialize_with = "or_default")]
     pub viewer_is_following: bool,
+    #[serde(deserialize_with = "or_default")]
     pub is_verified: bool,
     pub status: Option<Status>,
     #[serde(deserialize_with = "or_default")]
@@ -85,6 +93,7 @@ pub struct Status {
     #[serde(rename = "emojiHTML")]
     pub emoji_html: Option<String>,
     pub message: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub indicates_limited_availability: bool,
 }
 
@@ -100,14 +109,18 @@ impl Status {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Social {
+    #[serde(deserialize_with = "or_default")]
     pub provider: String,
+    #[serde(deserialize_with = "or_default")]
     pub display_name: String,
+    #[serde(deserialize_with = "or_default")]
     pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Years {
+    #[serde(deserialize_with = "or_default")]
     pub contribution_years: Vec<i32>,
 }
 
@@ -115,7 +128,9 @@ pub struct Years {
 #[serde(default, rename_all = "camelCase")]
 pub struct Showcase {
     /// Otherwise these are just the most popular ones.
+    #[serde(deserialize_with = "or_default")]
     pub has_pinned_items: bool,
+    #[serde(deserialize_with = "or_default")]
     pub items: Nodes<RepoCard>,
 }
 
@@ -123,14 +138,21 @@ pub struct Showcase {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RepoCard {
+    #[serde(deserialize_with = "or_default")]
     pub name_with_owner: String,
     pub description: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub is_private: bool,
+    #[serde(deserialize_with = "or_default")]
     pub is_archived: bool,
+    #[serde(deserialize_with = "or_default")]
     pub is_fork: bool,
+    #[serde(deserialize_with = "or_default")]
     pub is_template: bool,
     pub parent: Option<RepoName>,
+    #[serde(deserialize_with = "or_default")]
     pub stargazer_count: u64,
+    #[serde(deserialize_with = "or_default")]
     pub fork_count: u64,
     pub primary_language: Option<Language>,
     pub license_info: Option<LicenseName>,
@@ -156,6 +178,7 @@ impl RepoCard {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct Language {
+    #[serde(deserialize_with = "or_default")]
     pub name: String,
     /// Such as `#dea584`.
     pub color: Option<String>,
@@ -172,6 +195,7 @@ impl Language {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LicenseName {
+    #[serde(deserialize_with = "or_default")]
     pub name: String,
     pub spdx_id: Option<String>,
 }
@@ -179,8 +203,10 @@ pub struct LicenseName {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Person {
+    #[serde(deserialize_with = "or_default")]
     pub login: String,
     pub name: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub avatar_url: String,
     pub bio: Option<String>,
     pub company: Option<String>,
@@ -190,6 +216,7 @@ pub struct Person {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageInfo {
+    #[serde(deserialize_with = "or_default")]
     pub has_next_page: bool,
     pub end_cursor: Option<String>,
 }
@@ -197,16 +224,22 @@ pub struct PageInfo {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct People {
+    #[serde(deserialize_with = "or_default")]
     pub total_count: u64,
+    #[serde(deserialize_with = "or_default")]
     pub page_info: PageInfo,
+    #[serde(deserialize_with = "or_default")]
     pub nodes: Vec<Option<Person>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Repos {
+    #[serde(deserialize_with = "or_default")]
     pub total_count: u64,
+    #[serde(deserialize_with = "or_default")]
     pub page_info: PageInfo,
+    #[serde(deserialize_with = "or_default")]
     pub nodes: Vec<Option<RepoCard>>,
 }
 
@@ -236,32 +269,43 @@ pub struct ContributionsAnswer {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Contributor {
+    #[serde(deserialize_with = "or_default")]
     pub contributions_collection: Contributions,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Contributions {
+    #[serde(deserialize_with = "or_default")]
     pub contribution_calendar: Calendar,
     /// In repositories this sign-in can't see, which GitHub only counts.
+    #[serde(deserialize_with = "or_default")]
     pub restricted_contributions_count: u64,
+    #[serde(deserialize_with = "or_default")]
     pub commit_contributions_by_repository: Vec<InRepo>,
+    #[serde(deserialize_with = "or_default")]
     pub issue_contributions_by_repository: Vec<InRepo>,
+    #[serde(deserialize_with = "or_default")]
     pub pull_request_contributions_by_repository: Vec<InRepo>,
+    #[serde(deserialize_with = "or_default")]
     pub pull_request_review_contributions_by_repository: Vec<InRepo>,
+    #[serde(deserialize_with = "or_default")]
     pub repository_contributions: NewRepos,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Calendar {
+    #[serde(deserialize_with = "or_default")]
     pub total_contributions: u64,
+    #[serde(deserialize_with = "or_default")]
     pub weeks: Vec<Week>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Week {
+    #[serde(deserialize_with = "or_default")]
     pub contribution_days: Vec<Day>,
 }
 
@@ -269,11 +313,15 @@ pub struct Week {
 #[serde(default, rename_all = "camelCase")]
 pub struct Day {
     /// `2026-12-23`
+    #[serde(deserialize_with = "or_default")]
     pub date: String,
+    #[serde(deserialize_with = "or_default")]
     pub contribution_count: u64,
     /// `NONE`, or `FIRST_QUARTILE` to `FOURTH_QUARTILE`.
+    #[serde(deserialize_with = "or_default")]
     pub contribution_level: String,
     /// From 0 for Sunday.
+    #[serde(deserialize_with = "or_default")]
     pub weekday: u8,
 }
 
@@ -293,21 +341,27 @@ impl Day {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct InRepo {
+    #[serde(deserialize_with = "or_default")]
     pub repository: RepoName,
+    #[serde(deserialize_with = "or_default")]
     pub contributions: Total,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NewRepos {
+    #[serde(deserialize_with = "or_default")]
     pub total_count: u64,
+    #[serde(deserialize_with = "or_default")]
     pub nodes: Vec<Option<NewRepo>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NewRepo {
+    #[serde(deserialize_with = "or_default")]
     pub occurred_at: String,
+    #[serde(deserialize_with = "or_default")]
     pub repository: RepoCard,
 }
 
@@ -320,6 +374,7 @@ pub struct RepoHeadAnswer {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct BranchName {
+    #[serde(deserialize_with = "or_default")]
     pub name: String,
 }
 
@@ -327,24 +382,28 @@ pub struct BranchName {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct MyForks {
+    #[serde(deserialize_with = "or_default")]
     pub viewer: ForkOwner,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct ForkOwner {
+    #[serde(deserialize_with = "or_default")]
     pub repositories: ForkList,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct ForkList {
+    #[serde(deserialize_with = "or_default")]
     pub nodes: Vec<Fork>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Fork {
+    #[serde(deserialize_with = "or_default")]
     pub name_with_owner: String,
     /// GitHub leaves it out if the user can't see it any more.
     pub parent: Option<RepoName>,
@@ -362,20 +421,29 @@ impl MyForks {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RepoHead {
+    #[serde(deserialize_with = "or_default")]
     pub name_with_owner: String,
+    #[serde(deserialize_with = "or_default")]
     pub is_private: bool,
+    #[serde(deserialize_with = "or_default")]
     pub is_archived: bool,
+    #[serde(deserialize_with = "or_default")]
     pub is_fork: bool,
     pub parent: Option<RepoName>,
+    #[serde(deserialize_with = "or_default")]
     pub is_template: bool,
     /// Nobody has pushed a commit yet.
+    #[serde(deserialize_with = "or_default")]
     pub is_empty: bool,
     #[serde(rename = "defaultBranchRef")]
     pub default_branch: Option<BranchName>,
+    #[serde(deserialize_with = "or_default")]
     pub viewer_has_starred: bool,
     /// `SUBSCRIBED`, `UNSUBSCRIBED` or `IGNORED`.
     pub viewer_subscription: Option<String>,
+    #[serde(deserialize_with = "or_default")]
     pub stargazer_count: u64,
+    #[serde(deserialize_with = "or_default")]
     pub fork_count: u64,
     #[serde(deserialize_with = "or_default")]
     pub watchers: Total,
@@ -385,9 +453,13 @@ pub struct RepoHead {
     pub pull_requests: Total,
     #[serde(deserialize_with = "or_default")]
     pub discussions: Total,
+    #[serde(deserialize_with = "or_default")]
     pub has_issues_enabled: bool,
+    #[serde(deserialize_with = "or_default")]
     pub has_discussions_enabled: bool,
+    #[serde(deserialize_with = "or_default")]
     pub has_wiki_enabled: bool,
+    #[serde(deserialize_with = "or_default")]
     pub has_projects_enabled: bool,
     #[serde(deserialize_with = "or_default")]
     pub branches: Total,
@@ -395,6 +467,7 @@ pub struct RepoHead {
     pub tags: Total,
     #[serde(deserialize_with = "or_default")]
     pub releases: Total,
+    #[serde(deserialize_with = "or_default")]
     pub owner: Actor,
 }
 
@@ -455,5 +528,20 @@ mod tests {
         assert_eq!(Language { name: "?".into(), color: Some("#fff".into()) }.hex(), None);
         let repo = RepoCard { name_with_owner: "mona/tool".into(), is_archived: true, ..Default::default() };
         assert_eq!((repo.name(), repo.visibility().as_str()), ("tool", "Public archive"));
+    }
+
+    #[test]
+    fn nulls_default_in_profile_and_calendar() {
+        let profile: ProfileAnswer = serde_json::from_str(
+            r#"{"repositoryOwner":{"__typename":null,"login":null,"avatarUrl":null,"isViewer":null,"contributionsCollection":{"contributionYears":null}}}"#,
+        )
+        .unwrap();
+        assert!(profile.repository_owner.is_some());
+
+        let cal: ContributionsAnswer = serde_json::from_str(
+            r#"{"user":{"contributionsCollection":{"contributionCalendar":{"totalContributions":null,"weeks":null}}}}"#,
+        )
+        .unwrap();
+        assert!(cal.user.is_some());
     }
 }

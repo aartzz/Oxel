@@ -105,8 +105,8 @@ impl Log {
             at += line.len();
             let line = line.trim_end_matches(['\n', '\r']);
             let stamp = stamp_len(line);
-            // Not `+ 1`: an empty line may end right after its time.
-            let skip = stamp.map_or(0, |n| (n + 1).min(line.len()));
+            // Not `+ 1`: an empty line may end right after its time, or a non-space char may follow.
+            let skip = stamp.map_or(0, |n| if line.as_bytes().get(n) == Some(&b' ') { n + 1 } else { n });
             let text = &line[skip..];
             if let Some(n) = stamp
                 && let Some(now) = time::parse(&line[..n])
@@ -530,5 +530,100 @@ not stamped
         let log = Log::parse(raw, &[step("Set up job", 27, 28), step("Test", 27, 59)]);
         assert_eq!((log.lines.len(), log.find("line 99999")), (100_000, vec![99_999]));
         assert!(start.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn multibyte_char_right_after_timestamp_does_not_panic() {
+        let log = Log::parse("2026-12-23T03:11:27Z🚀hello\n".into(), &[]);
+        assert_eq!(log.lines.len(), 1);
+        assert_eq!(log.text(0), "🚀hello");
+    }
+
+    #[test]
+    fn random_logs_never_panic_or_hang() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut state = 0xd1b5_4a32_d192_ed03_u64;
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let pieces = [
+                "\u{feff}",
+                "2026-12-23T03:11:27.2984615Z ",
+                "2026-12-23T03:11:27Z",
+                "2026-12-23T03:11:27Zé",
+                "2026-12-23T03:11:27Z🚀",
+                "9999-99-99T99:99:99Z ",
+                "2026-12-23T03:11:",
+                "##[group]",
+                "##[endgroup]",
+                "##[error]",
+                "##[warning]",
+                "##[notice]",
+                "##[debug]",
+                "##[command]",
+                "[command]",
+                "##[start-action x]",
+                "##[end-action x]",
+                "\u{1b}[31m",
+                "\u{1b}[38;2;255;0;128m",
+                "\u{1b}[38;5;200m",
+                "\u{1b}[99999;99999;99999m",
+                "\u{1b}[",
+                "\u{1b}[31",
+                "\u{1b}[31é",
+                "\u{1b}]8;;https://a.b\u{7}",
+                "\u{1b}]8;;\u{1b}\\",
+                "\u{1b}]8;;\u{1b}é",
+                "\u{1b}]8;;",
+                "\u{1b}",
+                "\u{1b}é",
+                "https://example.com/a(b))",
+                "http://x",
+                "https://é🚀/a)",
+                "é",
+                "🚀",
+                "日本語",
+                "\t",
+                "\r\n",
+                "\n",
+                "\0",
+            ];
+            let steps = [step("Set up job", 27, 28), step("Run test", 28, 40)];
+            let mut buf = String::new();
+            for i in 0..300 {
+                buf.clear();
+                let count = (next() % 50) as usize + 1;
+                for _ in 0..count {
+                    buf.push_str(pieces[(next() as usize) % pieces.len()]);
+                }
+                if i % 60 == 0 {
+                    buf.push_str(&"\u{1b}[31mé🚀".repeat(1_000));
+                    buf.push('\n');
+                }
+                let log = Log::parse(buf.clone(), &steps);
+                for idx in 0..log.lines.len() {
+                    let line = log.text(idx);
+                    let _ = log.clock(idx);
+                    let (out, painted) = spans(line);
+                    for (r, _) in painted {
+                        let _ = &out[r];
+                    }
+                    for r in links(line) {
+                        let _ = &line[r];
+                    }
+                }
+                let _ = log.find("é");
+                let _ = log.copy(0..log.lines.len().min(4));
+                if i % 25 == 0 {
+                    let _ = log.with_step(0, &buf);
+                }
+            }
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(4)).expect("log random run timed out or panicked");
     }
 }

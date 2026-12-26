@@ -370,6 +370,9 @@ mod tests {
             describe_git_error(&GitError::Command { what: "merge".into(), stderr }).0
         };
         assert_eq!(said("  staged.txt\n"), "Your changes to staged.txt are in the way. Commit or stash them first.");
-        assert_eq!(said("\ta b\n\tc\n\td\n"), "Your changes to a b and 2 more are in the way. Commit or stash them first.");
+        assert_eq!(
+            said("\ta b\n\tc\n\td\n"),
+            "Your changes to a b and 2 more are in the way. Commit or stash them first."
+        );
     }
 }
