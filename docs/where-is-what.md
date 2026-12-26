@@ -335,7 +335,9 @@ Methods of `Repo`, one file per subject. Most have no `//!` line, so:
 | `hooks.rs` | Committing while the hooks' output is read, stopping it with everything a hook started, and putting back what it changed |
 | `branches.rs` | Branches and tags |
 | `stash.rs` | Stashes of everything, some files or some lines, taking some files out, a branch from one, bringing back a dropped one |
-| `remote.rs` | Fetch, pull, push, checking out a pull request, reading GitHub addresses |
+| `guard.rs` | Refuses a command that would replace a file git doesn't know, ignored ones too. Everything that changes the working copy asks here first: `can_check_out`, `can_merge`, `can_apply`, `can_rebase` |
+| `pull.rs` | Pull: fetches, looks what would be replaced, then merges or rebases as `git pull` does |
+| `remote.rs` | Fetch, push, checking out a pull request, reading GitHub addresses |
 | `remotes.rs` | Adding, changing, removing and pruning remotes, and bringing them back. Fetching in the background, without ever asking |
 | `worktrees.rs` | Worktrees from a branch or a pull request, what would be lost with one, removing and bringing back |
 | `positions.rs` | Recent positions of a branch or HEAD, going back and starting a branch there |

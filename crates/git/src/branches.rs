@@ -107,6 +107,7 @@ impl Repo {
         if switch {
             let mut args = vec!["switch", "-c", name];
             if let Some(base) = from {
+                self.can_check_out(base)?;
                 args.push(base);
             }
             self.git_write(args)?;
@@ -122,12 +123,22 @@ impl Repo {
 
     pub fn switch(&self, name: &str) -> Result<()> {
         validate_name(name, "branch name")?;
+        // Without a branch of this name, git makes one from a remote's.
+        let local = format!("refs/heads/{name}");
+        let found =
+            self.git_read(["for-each-ref", "--format=%(refname)", &local, &format!("refs/remotes/*/{name}")])?;
+        let found = found.stdout_string();
+        match found.lines().find(|r| *r == local) {
+            Some(local) => self.can_check_out(local)?,
+            None => found.lines().try_for_each(|theirs| self.can_check_out(theirs))?,
+        }
         self.git_write(["switch", name])?;
         Ok(())
     }
 
     pub fn switch_detached(&self, oid: &str) -> Result<()> {
         validate_name(oid, "commit oid")?;
+        self.can_check_out(oid)?;
         self.git_write(["switch", "--detach", oid])?;
         Ok(())
     }

@@ -87,24 +87,6 @@ impl Repo {
         Ok(())
     }
 
-    pub fn pull(&self, rebase: bool, progress: &mut dyn FnMut(Progress)) -> Result<()> {
-        let before = self.current_branch_oid();
-        let mut args = vec!["pull", "--progress"];
-        if rebase {
-            args.push("--rebase");
-        }
-        self.git_write_progress(args, progress)?;
-        self.record_branch_move("pull", before);
-        Ok(())
-    }
-
-    pub fn pull_ff_only(&self, progress: &mut dyn FnMut(Progress)) -> Result<()> {
-        let before = self.current_branch_oid();
-        self.git_write_progress(["pull", "--progress", "--ff-only"], progress)?;
-        self.record_branch_move("pull", before);
-        Ok(())
-    }
-
     /// Pushes a branch. Force pushes always use `--force-with-lease=<ref>:<expected>`.
     pub fn push(&self, opts: &PushOptions, progress: &mut dyn FnMut(Progress)) -> Result<()> {
         validate_name(&opts.remote, "remote")?;
@@ -171,11 +153,13 @@ impl Repo {
         let existing = self.local_branch_oid(&branch);
         match existing {
             None => {
+                self.can_check_out(&fetch_oid)?;
                 self.git_write(["switch", "-c", &branch, &fetch_oid])?;
             }
             Some(local_oid) => {
                 let untouched = seen.trim() == local_oid
                     || self.git_read_raw(["merge-base", "--is-ancestor", &local_oid, &fetch_oid])?.status.success();
+                self.can_check_out(if untouched { &fetch_oid } else { &local_oid })?;
                 if untouched && local_oid != fetch_oid {
                     let on_branch = self.head()?.branch.as_deref() == Some(branch.as_str());
                     if on_branch {
@@ -202,11 +186,17 @@ impl Repo {
         validate_name(branch, "branch")?;
         let theirs = format!("{remote}/{branch}");
         let Some(local) = self.local_branch_oid(branch) else {
+            self.can_check_out(&theirs)?;
             self.git_write(["switch", "-c", branch, "--track", &theirs])?;
             return Ok(());
         };
+        let behind = self.git_read_raw(["merge-base", "--is-ancestor", &local, &theirs])?.status.success();
+        self.can_check_out(&local)?;
+        if behind {
+            self.can_check_out(&theirs)?;
+        }
         self.git_write(["switch", branch])?;
-        if self.git_read_raw(["merge-base", "--is-ancestor", &local, &theirs])?.status.success() {
+        if behind {
             let before = Some((branch.to_owned(), local));
             self.git_write(["merge", "--ff-only", &theirs])?;
             self.record_branch_move("update", before);

@@ -1,0 +1,187 @@
+//! Ignored files are in no commit and no snapshot, and git replaces them without a word. Every command that changes the
+//! working copy asks here first, before anything moves.
+
+use crate::{GitError, Repo, Result};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+impl Repo {
+    /// Refuses if there are any, and names the first.
+    pub(crate) fn none_in_the_way(&self, files: Vec<String>) -> Result<()> {
+        let [first, rest @ ..] = &files[..] else { return Ok(()) };
+        let more = if rest.is_empty() { String::new() } else { format!(" and {} more", rest.len()) };
+        Err(GitError::InvalidInput(format!(
+            "{first}{more} would be overwritten, and git doesn't know this file. Move it first."
+        )))
+    }
+
+    /// Before the files of `to` are checked out.
+    pub(crate) fn can_check_out(&self, to: &str) -> Result<()> {
+        let files = match self.head()?.oid {
+            Some(now) => self.in_the_way(&now, to)?,
+            None => {
+                let all = self.git_read(["ls-tree", "-r", "-z", "--name-only", "--full-tree", to])?.stdout_string();
+                self.untracked_among(all.split('\0'))?
+            }
+        };
+        self.none_in_the_way(files)
+    }
+
+    /// Before a hard reset, which also brings back what was only taken out of the index.
+    pub(crate) fn can_reset(&self, to: &str) -> Result<()> {
+        self.can_check_out(to)?;
+        let all = self.git_read(["ls-tree", "-r", "-z", "--name-only", "--full-tree", to])?.stdout_string();
+        self.none_in_the_way(self.untracked_among(all.split('\0'))?)
+    }
+
+    /// Before `theirs` is merged.
+    pub(crate) fn can_merge(&self, theirs: &str) -> Result<()> {
+        // Without an answer, for example from an old git, every file that is new there counts.
+        let to = self.merged_tree(None, theirs)?;
+        self.can_check_out(to.as_deref().unwrap_or(theirs))
+    }
+
+    /// Before these commits are applied to what is checked out, or taken back.
+    pub(crate) fn can_apply(&self, oids: &[&str], backwards: bool) -> Result<()> {
+        if let [oid] = oids {
+            let parent = format!("{oid}^");
+            let (base, theirs) = if backwards { (*oid, &parent[..]) } else { (&parent[..], *oid) };
+            if let Some(tree) = self.merged_tree(Some(base), theirs)? {
+                return self.can_check_out(&tree);
+            }
+        }
+        // Each one builds on the one before, so whatever they write counts.
+        let filter = if backwards { "--diff-filter=DMT" } else { "--diff-filter=AMT" };
+        let mut written = String::new();
+        for oid in oids {
+            let args =
+                ["diff-tree", "-r", "-z", "--root", "--no-commit-id", "--name-only", "--no-renames", filter, oid];
+            written.push_str(&self.git_read(args)?.stdout_string());
+        }
+        self.none_in_the_way(self.untracked_among(written.split('\0'))?)
+    }
+
+    /// Before the commits after `onto` are applied to it, one after the other. Without it, all of them.
+    pub(crate) fn can_rebase(&self, onto: Option<&str>) -> Result<()> {
+        let mut files = match onto {
+            Some(onto) => self.in_the_way("HEAD", onto)?,
+            None => Vec::new(),
+        };
+        files.extend(self.in_the_way_of(&onto.map_or("HEAD".into(), |onto| format!("{onto}..HEAD")))?);
+        let mut seen = HashSet::new();
+        files.retain(|file| seen.insert(file.clone()));
+        self.none_in_the_way(files)
+    }
+
+    /// The files that a merge into HEAD leaves on disk, conflicts too. None if git can't tell.
+    fn merged_tree(&self, base: Option<&str>, theirs: &str) -> Result<Option<String>> {
+        let base = base.map(|base| format!("--merge-base={base}"));
+        let mut args = vec!["merge-tree", "--write-tree", "--name-only", "--no-messages"];
+        args.extend(base.as_deref());
+        args.extend(["HEAD", theirs]);
+        let out = self.git_write_raw(args)?;
+        // 1 is a conflict.
+        let told = matches!(out.status.code(), Some(0 | 1));
+        let tree = out.stdout_string().lines().next().unwrap_or_default().to_owned();
+        Ok((told && tree.len() >= 40 && tree.bytes().all(|b| b.is_ascii_hexdigit())).then_some(tree))
+    }
+
+    /// Files on disk that git doesn't track, ignored ones too, where `to` has a file. Git replaces ignored ones
+    /// without a word, and no snapshot has them.
+    pub(crate) fn in_the_way(&self, now: &str, to: &str) -> Result<Vec<String>> {
+        let args = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=AT", now, to, "--"];
+        self.replaced_by(&self.git_read(args)?.stdout_string())
+    }
+
+    /// The same for commits that are checked out one after the other: whatever one of them adds or removes.
+    pub(crate) fn in_the_way_of(&self, range: &str) -> Result<Vec<String>> {
+        let args = ["log", "--no-show-signature", "--format=", "--raw", "-z", "-m", "--no-renames"];
+        let args = args.into_iter().chain(["--root", "--diff-filter=ADT", range, "--"]);
+        self.replaced_by(&self.git_read(args)?.stdout_string())
+    }
+
+    /// What the changes of git's `--raw -z` would replace.
+    fn replaced_by(&self, raw: &str) -> Result<Vec<String>> {
+        let mut fields = raw.split('\0');
+        let (mut paths, mut found) = (Vec::new(), Vec::new());
+        while let Some(about) = fields.next() {
+            let Some(about) = about.trim_start_matches('\n').strip_prefix(':') else { continue };
+            let Some(path) = fields.next() else { break };
+            let mut modes = about.split(' ').map(|mode| mode == "160000");
+            let (was_submodule, submodule) = (modes.next() == Some(true), modes.next() == Some(true));
+            let folder = fs::symlink_metadata(self.path().join(path)).is_ok_and(|m| m.is_dir());
+            match about.ends_with('T') {
+                // Everything in the submodule's folder goes when a file takes its place.
+                true if was_submodule && folder => found.extend(first_unknown(self.path(), path, &|_| false)?),
+                true => {}
+                // Git leaves the folder of a submodule alone, on the way out and back in.
+                false if (submodule || was_submodule) && folder => {}
+                false => paths.push(path),
+            }
+        }
+        found.extend(self.untracked_among(paths.into_iter())?);
+        Ok(found)
+    }
+
+    /// Files on disk that git doesn't track, ignored ones too, and that writing these paths would replace: the file
+    /// itself, a file where a folder has to be, or files in a folder where a file has to be.
+    pub(crate) fn untracked_among<'a>(&self, paths: impl Iterator<Item = &'a str>) -> Result<Vec<String>> {
+        let mut paths = paths.filter(|p| !p.is_empty()).peekable();
+        if paths.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        // Where `Foo` and `foo` are one file, git may know it by the other name.
+        let one = self.git_read_raw(["config", "--type=bool", "core.ignorecase"])?.stdout_string().trim() == "true";
+        let name = |path: &str| if one { path.to_lowercase() } else { path.to_owned() };
+        let tracked = self.git_read(["ls-files", "-z"])?.stdout_string();
+        let exact: HashSet<&str> = tracked.split('\0').collect();
+        let tracked: HashSet<String> = tracked.split('\0').map(name).collect();
+        let known = |path: &str| tracked.contains(&name(path));
+
+        let mut folders: HashMap<&str, bool> = HashMap::new();
+        let mut found = Vec::new();
+        for path in paths.filter(|p| !exact.contains(p)) {
+            let mut below_a_file = false;
+            for above in path.match_indices('/').map(|(i, _)| &path[..i]) {
+                let folder = *folders
+                    .entry(above)
+                    .or_insert_with(|| !fs::symlink_metadata(self.path().join(above)).is_ok_and(|m| !m.is_dir()));
+                if !folder {
+                    below_a_file = true;
+                    if !known(above) {
+                        found.push(above.to_owned());
+                    }
+                    break;
+                }
+            }
+            let Some(there) = fs::symlink_metadata(self.path().join(path)).ok().filter(|_| !below_a_file) else {
+                continue;
+            };
+            if there.is_dir() {
+                found.extend(first_unknown(self.path(), path, &known)?);
+            } else if !known(path) {
+                found.push(path.to_owned());
+            }
+        }
+        let mut seen = HashSet::new();
+        found.retain(|path| seen.insert(path.clone()));
+        Ok(found)
+    }
+}
+
+/// A file below this folder that git doesn't know. What Finder leaves everywhere doesn't count.
+fn first_unknown(root: &Path, folder: &str, known: &dyn Fn(&str) -> bool) -> Result<Option<String>> {
+    for entry in fs::read_dir(root.join(folder))? {
+        let entry = entry?;
+        let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
+        if entry.file_type()?.is_dir() {
+            if let Some(found) = first_unknown(root, &path, known)? {
+                return Ok(Some(found));
+            }
+        } else if entry.file_name() != ".DS_Store" && !known(&path) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
