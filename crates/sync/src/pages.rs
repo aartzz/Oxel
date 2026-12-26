@@ -368,23 +368,17 @@ impl Inner {
     }
 }
 
-/// True when a new GraphQL answer lost the root or main entity that a cached answer had.
+/// True when a new GraphQL answer lost the root, the main entity or the rows of a list that a cached answer had.
 fn lost_cached_graph(old: &serde_json::Value, new: &serde_json::Value) -> bool {
     let (Some(old_map), Some(new_map)) = (old.as_object(), new.as_object()) else {
         return old.is_object();
     };
+    // What was asked for by its ID is gone, such as a deleted comment.
+    if new_map.get("node").is_some_and(serde_json::Value::is_null) {
+        return false;
+    }
     if new_map.is_empty() || new_map.values().all(serde_json::Value::is_null) {
         return !old_map.is_empty() && !old_map.values().all(serde_json::Value::is_null);
-    }
-    // The rows of a list. Without them it would look as if there were none.
-    let lost_rows = |old: &serde_json::Value, new: &serde_json::Value| {
-        old.get("nodes").is_some_and(serde_json::Value::is_array)
-            && !new.get("nodes").is_some_and(serde_json::Value::is_array)
-    };
-    if let (Some(old), Some(new)) = (old_map.get("search"), new_map.get("search"))
-        && lost_rows(old, new)
-    {
-        return true;
     }
     for key in ["repository", "repositoryOwner", "user"] {
         if let Some(old_inner) = old_map.get(key).and_then(serde_json::Value::as_object) {
@@ -396,15 +390,41 @@ fn lost_cached_graph(old: &serde_json::Value, new: &serde_json::Value) -> bool {
             }
             for entity in ["discussion", "discussions", "pullRequest", "issue", "projectV2", "contributionsCollection"]
             {
-                let Some(old) = old_inner.get(entity).filter(|old| old.is_object()) else { continue };
-                match new_inner.get(entity).filter(|new| new.is_object()) {
-                    Some(new) if !lost_rows(old, new) => {}
-                    _ => return true,
+                if old_inner.get(entity).is_some_and(serde_json::Value::is_object)
+                    && !new_inner.get(entity).is_some_and(serde_json::Value::is_object)
+                {
+                    return true;
                 }
             }
         }
     }
-    false
+    lost_rows(&[old], &[new])
+}
+
+/// True when a list that had its rows, at any depth, is there without them now. It would look as if there were none.
+/// `old` and `new` are everything at one place of the answers. The rows of a list count as one place, since they move.
+fn lost_rows(old: &[&serde_json::Value], new: &[&serde_json::Value]) -> bool {
+    fn below<'a>(all: &[&'a serde_json::Value], key: &str) -> Vec<&'a serde_json::Value> {
+        let found = all.iter().filter_map(|value| value.get(key));
+        found.flat_map(|value| value.as_array().map_or_else(|| vec![value], |rows| rows.iter().collect())).collect()
+    }
+    let has_rows = |value: &&serde_json::Value| value.get("nodes").is_some_and(serde_json::Value::is_array);
+    if old.iter().any(has_rows) && new.iter().any(|value| value.is_object() && !has_rows(value)) {
+        return true;
+    }
+    let keys: std::collections::BTreeSet<&String> =
+        old.iter().filter_map(|value| value.as_object()).flat_map(|map| map.keys()).collect();
+    keys.into_iter().any(|key| {
+        // The whole list can only be missed where there is one thing that it belongs to. A row may never have had it.
+        if let ([old], [new]) = (old, new)
+            && new.is_object()
+            && new.get(key).is_none_or(serde_json::Value::is_null)
+            && old[key.as_str()]["nodes"].as_array().is_some_and(|rows| !rows.is_empty())
+        {
+            return true;
+        }
+        lost_rows(&below(old, key), &below(new, key))
+    })
 }
 
 /// Endpoints where 404 means "none configured" rather than an error.
@@ -451,5 +471,36 @@ mod tests {
         let list = |nodes| serde_json::json!({ "repository": { "discussions": { "totalCount": 1, "nodes": nodes } } });
         assert!(lost_cached_graph(&list(serde_json::json!([1])), &list(serde_json::Value::Null)));
         assert!(!lost_cached_graph(&list(serde_json::json!([1])), &list(serde_json::json!([]))));
+    }
+
+    #[test]
+    fn rows_are_missed_at_any_depth() {
+        use serde_json::{Value, json};
+        let issues = |list: Value| json!({ "list": list, "repository": { "viewerPermission": "READ" } });
+        let project = |items: Value| json!({ "repositoryOwner": { "projectV2": { "title": "Plan", "items": items } } });
+        let talk = |replies: Value| json!({ "repository": { "discussion": { "comments": { "nodes": [{ "id": 1 }, { "id": 2, "replies": replies }] } } } });
+        let places: [&dyn Fn(Value) -> Value; 3] = [&issues, &project, &talk];
+        for (i, at) in places.into_iter().enumerate() {
+            let old = at(json!({ "totalCount": 2, "nodes": [{ "id": 1 }, { "id": 2 }] }));
+            for broken in [json!({ "totalCount": 2 }), json!({ "totalCount": 2, "nodes": null }), json!({})] {
+                assert!(lost_cached_graph(&old, &at(broken.clone())), "{i} {broken}");
+            }
+            for fine in [json!({ "totalCount": 0, "nodes": [] }), json!({ "totalCount": 1, "nodes": [{ "id": 9 }] })] {
+                assert!(!lost_cached_graph(&old, &at(fine.clone())), "{i} {fine}");
+            }
+            // A whole list doesn't vanish from its page. A row may be of another kind, without one.
+            assert_eq!(lost_cached_graph(&old, &at(Value::Null)), i < 2, "{i}");
+        }
+        // The last row may go, and the last of its replies too.
+        let none = json!({ "repository": { "discussion": { "comments": { "nodes": [] } } } });
+        assert!(!lost_cached_graph(&talk(json!({ "nodes": [1] })), &none));
+    }
+
+    #[test]
+    fn a_deleted_comment_loses_its_versions() {
+        let old = serde_json::json!({ "node": { "userContentEdits": { "nodes": [{ "id": "a" }] } } });
+        assert!(!lost_cached_graph(&old, &serde_json::json!({ "node": null })));
+        assert!(lost_cached_graph(&old, &serde_json::json!({})));
+        assert!(lost_cached_graph(&old, &serde_json::json!({ "node": { "userContentEdits": {} } })));
     }
 }

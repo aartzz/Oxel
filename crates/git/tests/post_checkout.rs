@@ -123,3 +123,40 @@ fn a_switch_that_failed_before_the_first_commit_is_an_error() {
     assert!(Repo::open(&new).unwrap().switch_to_remote("origin", "main").is_err());
     assert_eq!(fs::read_to_string(new.join("n")).unwrap(), "mine\n");
 }
+
+#[test]
+fn an_ignored_file_that_the_hook_made_stays_when_a_bisect_does_not_begin() {
+    let (_dir, work, repo) = world();
+    // The newest commit has `made`. The others ignore it.
+    git(&work, &["config", "core.excludesFile", work.join(".git/ignored").to_str().unwrap()]);
+    fs::write(work.join(".git/ignored"), "made\n").unwrap();
+    fs::write(work.join("made"), "tracked\n").unwrap();
+    git(&work, &["add", "-f", "made"]);
+    git(&work, &["commit", "-qm", "made"]);
+    fs::write(work.join("n"), "mine\n").unwrap();
+    let hook = "#!/bin/sh\n[ -e made ] || echo hook > made\nexit 1\n";
+    fs::write(work.join(".git/hooks/post-checkout"), hook).unwrap();
+    let said = repo.bisect_start("main", "main~15").unwrap_err().to_string();
+    assert!(said.contains("made would be overwritten") && said.contains("in the stash"), "{said}");
+    assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "hook\n");
+    assert_eq!(repo.stashes().unwrap().len(), 1);
+    // As it says: move the file, switch back, and take the stash.
+    fs::remove_file(work.join("made")).unwrap();
+    git(&work, &["-c", "core.hooksPath=/dev/null", "switch", "-q", "main"]);
+    git(&work, &["stash", "pop", "-q"]);
+    assert_eq!(fs::read_to_string(work.join("n")).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_refused_switch_to_the_branch_that_is_there_is_an_error() {
+    let (dir, work, repo) = world();
+    let bare = dir.path().canonicalize().unwrap().join("bare");
+    git(&work, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&work, &["push", "-q", "origin", "main~1:refs/heads/main"]);
+    git(&work, &["fetch", "-q", "origin"]);
+    // Only the hook fails.
+    repo.switch_to_remote("origin", "main").unwrap();
+    fs::write(work.join(".git/index.lock"), "").unwrap();
+    assert!(repo.switch_to_remote("origin", "main").is_err());
+}

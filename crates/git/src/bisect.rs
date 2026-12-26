@@ -184,7 +184,7 @@ impl Repo {
         }
 
         let head = self.head()?;
-        let mut kept = Kept { stash: None, tip: head.oid.unwrap_or_default(), log: String::new() };
+        let mut kept = Kept { stash: None, tip: head.oid.clone().unwrap_or_default(), log: String::new() };
         if self.status()?.files.iter().any(|f| f.conflicted) {
             return refuse("Resolve the conflicts first.".into());
         }
@@ -202,8 +202,14 @@ impl Repo {
             // As if it had never begun.
             if self.operation()? == Some(Operation::Bisect) {
                 self.bisect_end()?;
-            } else {
+            } else if self.head()?.oid == head.oid {
                 self.bring_back(&kept)?;
+            } else {
+                // The changes belong to where it began, not to this commit.
+                let _ = fs::remove_file(self.bisect_file()?);
+                if kept.stash.is_some() {
+                    return Err(GitError::InvalidInput(format!("{err} Your changes are in the stash “{STASH}”.")));
+                }
             }
             return Err(err);
         }
@@ -220,6 +226,14 @@ impl Repo {
         }
         let now = self.head()?;
         if (&now.branch, &now.oid) != (&before.branch, &before.oid) {
+            // The hook may have made a file that git ignores here and would replace on the way back.
+            if let Some(file) = self.replaced_from_index(before.oid.as_deref().unwrap_or("HEAD"))?.first() {
+                let to = before.branch.as_deref().or(before.oid.as_deref()).unwrap_or_default();
+                return Err(GitError::InvalidInput(format!(
+                    "The bisect didn’t begin, because a hook failed. {file} would be overwritten on the way back to {to}. \
+                     Move it, then switch back."
+                )));
+            }
             let back = match (&before.branch, &before.oid) {
                 (Some(branch), _) => vec!["switch", "-q", branch],
                 (None, Some(oid)) => vec!["switch", "-q", "--detach", oid],

@@ -14,9 +14,14 @@ pub(crate) fn whatever_the_hook_says<T>(run: impl Fn(&[&str]) -> Result<T>) -> R
 impl Repo {
     /// Checks out a commit or a branch. Git moves HEAD last, so if HEAD `arrived`, the files are there too.
     pub(crate) fn check_out(&self, args: &[&str], arrived: impl Fn(&Head) -> bool) -> Result<()> {
+        if arrived(&self.head()?) {
+            // HEAD was there before, so it can't say whether git did anything. Once more doesn't hurt.
+            return whatever_the_hook_says(|first| self.git_write([first, args].concat()).map(drop));
+        }
         self.arrive(self.git_write(args).map(drop), arrived)
     }
 
+    /// Only for a HEAD that wasn't there before.
     pub(crate) fn arrive(&self, done: Result<()>, arrived: impl Fn(&Head) -> bool) -> Result<()> {
         done.or_else(|err| if self.head().is_ok_and(|head| arrived(&head)) { Ok(()) } else { Err(err) })
     }
