@@ -24,6 +24,9 @@ for arg in "$@"; do
         if [ -s "$here/fail" ]; then
             sed -i.old 1d "$here/fail"
             cat "$here/words" >&2
+            if [ -e "$here/elsewhere" ]; then
+                PATH=${PATH#*:} git --git-dir="$here/../work/.git" symbolic-ref HEAD refs/heads/other
+            fi
             exit $(cat "$here/code")
         fi
         break
@@ -80,4 +83,11 @@ fn only_a_plain_commit_is_tried_once_more() {
     assert_eq!(commit("three", 1, lost, false), (false, 1), "a hook said it, with the same words");
     assert_eq!(count(), "2");
     assert_eq!(git(&work, &["diff", "--cached", "--name-only"]), "a.txt", "what was staged still is");
+
+    // Somebody switched meanwhile, to a branch on the same commit.
+    git(&work, &["branch", "-f", "other", "main"]);
+    let main = git(&work, &["rev-parse", "main"]);
+    fs::write(front.join("elsewhere"), "").unwrap();
+    assert_eq!(commit("four", 1, lost, false), (false, 1), "not on another branch");
+    assert_eq!(git(&work, &["rev-parse", "main", "other"]), format!("{main}\n{main}"));
 }

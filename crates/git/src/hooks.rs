@@ -117,7 +117,11 @@ impl Repo {
         let plain = !opts.amend && only.is_none();
         if plain && !stop.is_asked() && ended.as_ref().is_some_and(|(status, said)| misses_head(*status, said)) {
             std::thread::sleep(AGAIN);
-            if self.head()?.oid == before.head && self.staged_entries()? == before.staged {
+            // Another branch can be on the same commit.
+            if self.branch_to_commit_on() == branch
+                && self.head()?.oid == before.head
+                && self.staged_entries()? == before.staged
+            {
                 ended = self.run_group(&args, env, stop, output)?;
             }
         }

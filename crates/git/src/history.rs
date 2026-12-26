@@ -23,7 +23,8 @@ pub struct LogOptions {
     pub skip: usize,
     pub limit: usize,
     pub search: Option<String>,
-    /// Refs as `Commit::refs` names them. HEAD's commit shows anyway.
+    /// Full ref names (`refs/heads/...`, `refs/remotes/...`, `refs/tags/...`), or short names as `Commit::refs`
+    /// names them. HEAD's commit shows anyway.
     pub hidden: Vec<String>,
     pub first_parent: bool,
     /// Follows only first parents, except of the merges in here. A branch that such a merge took in isn't shown,
@@ -297,7 +298,12 @@ pub(crate) fn collect_ref_labels(repo: &gix::Repository) -> Labels {
     log_refs(repo, &[]).map(|(labels, _)| labels).unwrap_or_default()
 }
 
+fn is_hidden(full: &str, short: &str, hidden: &HashSet<&str>) -> bool {
+    hidden.contains(full) || (!short.starts_with("refs/") && hidden.contains(short))
+}
+
 fn log_refs(repo: &gix::Repository, hidden: &[String]) -> Result<(Labels, HashSet<ObjectId>)> {
+    let hidden: HashSet<&str> = hidden.iter().map(String::as_str).collect();
     let mut map = Labels::new();
     let mut protected = HashSet::new();
     if let Ok(head) = repo.head_id() {
@@ -309,12 +315,12 @@ fn log_refs(repo: &gix::Repository, hidden: &[String]) -> Result<(Labels, HashSe
     for r in iter.flatten() {
         let full = r.name().as_bstr().to_string();
         let short = r.name().shorten().to_string();
-        if !is_shown(&full) || hidden.contains(&short) {
+        if !is_shown(&full) || is_hidden(&full, &short, &hidden) {
             continue;
         }
         let remote_head = full.starts_with("refs/remotes/") && full.ends_with("/HEAD");
-        let leads_to = r.target().try_name().map(|name| name.shorten().to_string());
-        if remote_head && leads_to.is_some_and(|name| hidden.contains(&name)) {
+        let leads_to = r.target().try_name().map(|name| (name.as_bstr().to_string(), name.shorten().to_string()));
+        if remote_head && leads_to.is_some_and(|(t_full, t_short)| is_hidden(&t_full, &t_short, &hidden)) {
             continue;
         }
         let Ok(id) = r.into_fully_peeled_id() else { continue };
@@ -334,6 +340,148 @@ fn log_refs(repo: &gix::Repository, hidden: &[String]) -> Result<(Labels, HashSe
     Ok((map, protected))
 }
 
+const UNKNOWN_GEN: u32 = u32::MAX;
+/// Commits that git's commit-graph file doesn't have, so they are read one by one.
+const MOST_UNCACHED: usize = 5_000;
+const SATURATED_GEN: u32 = 0x3fff_ffff;
+
+/// Lazily scans ancestors in topological order so closed merges suppress side tips regardless of committer dates.
+struct CollapseScanner {
+    open: HashSet<ObjectId>,
+    uncached_done: bool,
+    uncached_roots: Vec<ObjectId>,
+    heap: BinaryHeap<(u32, ObjectId)>,
+    seen: HashSet<ObjectId>,
+    required: HashSet<ObjectId>,
+}
+
+impl CollapseScanner {
+    fn new(open: HashSet<ObjectId>, tips: &[(ObjectId, u32, bool)]) -> Self {
+        let mut uncached_roots = Vec::new();
+        let mut heap = BinaryHeap::new();
+        let mut required = HashSet::new();
+        for &(id, level, req) in tips {
+            if req {
+                required.insert(id);
+            }
+            if level == UNKNOWN_GEN {
+                uncached_roots.push(id);
+            } else {
+                heap.push((level, id));
+            }
+        }
+        Self { open, uncached_done: false, uncached_roots, heap, seen: HashSet::new(), required }
+    }
+
+    fn advance_past(
+        &mut self,
+        target_gen: u32,
+        optional: &mut HashSet<ObjectId>,
+        read: &impl Fn(ObjectId) -> Result<(i64, u32, Vec<ObjectId>)>,
+    ) -> Result<()> {
+        if !self.uncached_done {
+            self.uncached_done = true;
+            self.scan_uncached(optional, read)?;
+        }
+        if target_gen == UNKNOWN_GEN {
+            return Ok(());
+        }
+        while self.heap.peek().is_some_and(|&(g, _)| g > target_gen) {
+            let (_, id) = self.heap.pop().unwrap();
+            if !self.seen.insert(id) || (!self.required.contains(&id) && !optional.contains(&id)) {
+                continue;
+            }
+            let (_, _, parents) = read(id)?;
+            let expand = parents.len() > 1 && self.open.contains(&id);
+            for (i, parent) in parents.into_iter().enumerate() {
+                if i > 0 && !expand {
+                    optional.remove(&parent);
+                } else {
+                    self.required.insert(parent);
+                    if !self.seen.contains(&parent) {
+                        let (_, p_gen, _) = read(parent)?;
+                        self.heap.push((p_gen, parent));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn scan_uncached(
+        &mut self,
+        optional: &mut HashSet<ObjectId>,
+        read: &impl Fn(ObjectId) -> Result<(i64, u32, Vec<ObjectId>)>,
+    ) -> Result<()> {
+        if self.uncached_roots.is_empty() {
+            return Ok(());
+        }
+        let mut nodes: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+        let mut boundary_gen: HashMap<ObjectId, u32> = HashMap::new();
+        // The newest first, and only so many: what is left out is decided by the dates alone.
+        let mut heap = BinaryHeap::new();
+        for id in std::mem::take(&mut self.uncached_roots) {
+            heap.push((read(id)?.0, id));
+        }
+        while let Some((_, id)) = heap.pop().filter(|_| nodes.len() < MOST_UNCACHED) {
+            if nodes.contains_key(&id) {
+                continue;
+            }
+            let (_, _, parents) = read(id)?;
+            let expand = parents.len() > 1 && self.open.contains(&id);
+            for (i, &p) in parents.iter().enumerate() {
+                if i > 0 && !expand {
+                    continue;
+                }
+                if !nodes.contains_key(&p) && !boundary_gen.contains_key(&p) {
+                    let (time, p_gen, _) = read(p)?;
+                    if p_gen == UNKNOWN_GEN {
+                        heap.push((time, p));
+                    } else {
+                        boundary_gen.insert(p, p_gen);
+                    }
+                }
+            }
+            nodes.insert(id, parents);
+        }
+
+        let mut in_deg: HashMap<ObjectId, usize> = nodes.keys().map(|&id| (id, 0)).collect();
+        for parents in nodes.values() {
+            for p in parents {
+                if let Some(deg) = in_deg.get_mut(p) {
+                    *deg += 1;
+                }
+            }
+        }
+
+        let mut ready: Vec<ObjectId> = in_deg.iter().filter(|&(_, &d)| d == 0).map(|(&id, _)| id).collect();
+        while let Some(id) = ready.pop() {
+            let parents = &nodes[&id];
+            let active = self.required.contains(&id) || optional.contains(&id);
+            let expand = parents.len() > 1 && self.open.contains(&id);
+            for (i, &p) in parents.iter().enumerate() {
+                if active {
+                    if i > 0 && !expand {
+                        optional.remove(&p);
+                    } else {
+                        self.required.insert(p);
+                        if let Some(&p_gen) = boundary_gen.get(&p) {
+                            self.heap.push((p_gen, p));
+                        }
+                    }
+                }
+                if let Some(deg) = in_deg.get_mut(&p) {
+                    *deg -= 1;
+                    if *deg == 0 {
+                        ready.push(p);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn filtered_walk<'a>(
     repo: &'a gix::Repository,
     tips: Vec<ObjectId>,
@@ -342,18 +490,24 @@ fn filtered_walk<'a>(
 ) -> Result<impl Iterator<Item = Result<ObjectId>> + 'a> {
     let graph = repo.commit_graph_if_enabled().ok().flatten();
     let shallow = repo.shallow_commits().map_err(|e| GitError::Gix(e.to_string()))?;
-    let open = opts.collapse.as_ref().filter(|_| !opts.first_parent);
-    let read = move |id: ObjectId, required: bool| -> Result<_> {
+    let open: Option<HashSet<ObjectId>> = opts
+        .collapse
+        .as_ref()
+        .filter(|_| !opts.first_parent)
+        .map(|ids| ids.iter().filter_map(|s| ObjectId::from_hex(s.as_bytes()).ok()).collect());
+    let read = move |id: ObjectId| -> Result<(i64, u32, Vec<ObjectId>)> {
         if let Some(graph) = &graph
             && let Some(commit) = graph.commit_by_id(id)
         {
             let time = commit.committer_timestamp() as i64;
+            let g = commit.generation();
+            let level = if g > 0 && g < SATURATED_GEN { g } else { UNKNOWN_GEN };
             let parents = commit
                 .iter_parents()
                 .map(|pos| pos.map(|p| graph.id_at(p).to_owned()))
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(|e| GitError::Gix(e.to_string()))?;
-            return Ok((time, required, id, parents));
+            return Ok((time, level, parents));
         }
         let commit = repo.find_commit(id).map_err(|e| GitError::Gix(e.to_string()))?;
         let time = commit.time().map_err(|e| GitError::Gix(e.to_string()))?.seconds;
@@ -362,43 +516,48 @@ fn filtered_walk<'a>(
         } else {
             commit.parent_ids().map(|p| p.detach()).collect()
         };
-        Ok((time, required, id, parents))
+        Ok((time, UNKNOWN_GEN, parents))
     };
     let mut queue = BinaryHeap::new();
     let mut optional = HashSet::new();
+    let mut initial_tips = Vec::new();
     for id in tips {
         let required = open.is_none() || protected.contains(&id);
+        let (time, level, parents) = read(id)?;
         if !required {
             optional.insert(id);
         }
-        queue.push(read(id, required)?);
+        if open.is_some() {
+            initial_tips.push((id, level, required));
+        }
+        queue.push((time, required, id, level, parents));
     }
+    let mut scanner: Option<CollapseScanner> = None;
     let mut seen = HashSet::new();
     Ok(std::iter::from_fn(move || {
         loop {
-            let mut node = queue.pop()?;
-            // A merge and its side tip can have the same timestamp.
-            if !node.1 && queue.peek().is_some_and(|next| next.0 == node.0) {
-                let mut tied = vec![node];
-                while queue.peek().is_some_and(|next| next.0 == tied[0].0) {
-                    tied.push(queue.pop().unwrap());
+            let (_, required, id, level, parents) = queue.pop()?;
+            if !required {
+                if let Some(open) = &open {
+                    let s = scanner.get_or_insert_with(|| CollapseScanner::new(open.clone(), &initial_tips));
+                    if let Err(e) = s.advance_past(level, &mut optional, &read) {
+                        return Some(Err(e));
+                    }
                 }
-                let parents: HashSet<_> = tied.iter().flat_map(|n| n.3.iter().copied()).collect();
-                let index = tied.iter().position(|n| !parents.contains(&n.2)).unwrap_or(0);
-                node = tied.swap_remove(index);
-                queue.extend(tied);
+                if !optional.contains(&id) {
+                    continue;
+                }
             }
-            let (_, required, id, parents) = node;
-            if (!required && !optional.remove(&id)) || !seen.insert(id) {
+            if !seen.insert(id) {
                 continue;
             }
-            let expand = parents.len() > 1 && open.is_some_and(|ids| ids.contains(&id.to_string()));
+            let expand = parents.len() > 1 && open.as_ref().is_some_and(|ids| ids.contains(&id));
             for (i, parent) in parents.into_iter().enumerate() {
                 if i > 0 && !expand {
                     optional.remove(&parent);
                 } else if !seen.contains(&parent) {
-                    match read(parent, true) {
-                        Ok(node) => queue.push(node),
+                    match read(parent) {
+                        Ok((time, p_gen, p_parents)) => queue.push((time, true, parent, p_gen, p_parents)),
                         Err(e) => return Some(Err(e)),
                     }
                 }
