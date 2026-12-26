@@ -1,14 +1,16 @@
 //! People and organizations: who they are, what they pinned, and what they did.
 
+mod activity;
 mod calendar;
 pub mod graph;
 mod lists;
+mod readme;
 
 use std::{collections::HashSet, rc::Rc};
 
-use github::profile::{Contributions, ContributionsAnswer, InRepo, NewRepo, Person, Profile, ProfileAnswer, RepoCard};
+use github::profile::{Calendar, Contributions, ContributionsAnswer, Person, Profile, ProfileAnswer, RepoCard};
 use gpui_kit::{prelude::*, *};
-use render::{html::Block, links::FilePlace};
+use render::html::Block;
 use store::{Change, OutboxEntry, OutboxState};
 use sync::{Action, Priority, Want, code, profile as wants};
 use ui::{
@@ -21,14 +23,14 @@ use crate::{
     bits::{has_profile, hstack, language_dot, leads_to, one_line, strong, tag, vstack},
     cards::{self, Subject},
     code::{format_count, state_box},
-    content::{Draw, Fold, OnFold, text_between},
+    content::{Draw, Fold, text_between},
     hub, picture,
     project::ProjectList,
     refused,
     route::ProfileTab,
     sign_in::SignInAgain,
 };
-use calendar::CalendarView;
+use calendar::{CalendarView, DaySelected};
 use lists::Kind;
 
 gpui_kit::actions!(profile, [Refresh, Filter, Leave]);
@@ -47,19 +49,21 @@ const FRESH: u64 = 60;
 const SIDE: f32 = 296.;
 
 /// Beside the name of a repository that not everyone can see.
-fn private_mark(cx: &App) -> Stateful<Div> {
+pub(super) fn private_mark(cx: &App) -> Stateful<Div> {
     let lock = octicon(Octicon::Lock, cx.palette().fg_muted).size(px(12.));
     div().id("private").role(Role::Image).aria_label("Private").flex_none().child(lock)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Row {
+pub(super) enum Row {
     ReadmeHead,
     ReadmeBlock(usize),
     /// The boxes of the first six repositories.
     Pinned,
     Calendar,
-    /// What happened in one month, counted back from the newest one shown.
+    /// Filtered single-day contribution activity.
+    Day,
+    /// What happened in one month, indexed into `shown_months`.
     Month(usize),
     MoreMonths,
     /// A heading above the list of an organization's repositories.
@@ -81,7 +85,15 @@ pub struct ProfilePage {
     /// `None` is the last twelve months.
     year: Option<i32>,
     calendar: Entity<CalendarView>,
+    calendar_data: Option<Calendar>,
+    /// Months currently shown, newest first.
+    shown_months: Vec<(i32, u32)>,
     months: Vec<Option<Contributions>>,
+    /// Selected UTC day (`YYYY-MM-DD`) when filtering activity from the graph.
+    selected_day: Option<String>,
+    day_activity: Option<Contributions>,
+    /// Folded activity sections, keyed by `"{period}:{kind}"`.
+    collapsed: HashSet<String>,
     /// The pages of the list asked for so far, by what they start after.
     cursors: Vec<Option<String>>,
     /// Where the list goes on. `None` once all of it is here.
@@ -116,8 +128,14 @@ impl ProfilePage {
             _ => {}
         })
         .detach();
+        let calendar = cx.new(|_| CalendarView::default());
+        cx.subscribe(&calendar, |this: &mut Self, _, event: &DaySelected, cx| {
+            this.select_day(event.0.clone(), cx);
+        })
+        .detach();
         let projects = (tab == ProfileTab::Projects)
             .then(|| cx.new(|cx| ProjectList::new_owner(account, login.clone(), false, window, cx)));
+        let first_month = wants::newest_month(None, activity::today_utc());
         let mut this = Self {
             account,
             login,
@@ -127,8 +145,13 @@ impl ProfilePage {
             readme: vec![],
             folds: HashSet::new(),
             year: None,
-            calendar: cx.new(|_| CalendarView::default()),
+            calendar,
+            calendar_data: None,
+            shown_months: vec![first_month],
             months: vec![None],
+            selected_day: None,
+            day_activity: None,
+            collapsed: HashSet::new(),
             cursors: vec![None],
             next: None,
             loaded: false,
@@ -148,7 +171,7 @@ impl ProfilePage {
         this
     }
 
-    fn want(&mut self, want: Want, max_age: u64, cx: &App) {
+    pub(super) fn want(&mut self, want: Want, max_age: u64, cx: &App) {
         self.keys.insert(want.key());
         hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
     }
@@ -166,34 +189,20 @@ impl ProfilePage {
         })
     }
 
-    fn is_org(&self) -> bool {
+    pub(super) fn is_org(&self) -> bool {
         self.profile.as_ref().is_some_and(Profile::is_org)
-    }
-
-    /// The month that is `back` months before the newest one shown.
-    fn month(&self, back: usize) -> (i32, u32) {
-        let (this_year, this_month) = time::month_of(time::now());
-        let (year, month) = match self.year {
-            Some(year) if year != this_year => (year, 12),
-            _ => (this_year, this_month),
-        };
-        let months = year * 12 + month as i32 - 1 - back as i32;
-        (months.div_euclid(12), months.rem_euclid(12) as u32 + 1)
     }
 
     fn ask(&mut self, max_age: u64, cx: &App) {
         let login = self.login.clone();
         self.want(wants::profile(&login), max_age, cx);
         if self.tab == ProfileTab::Overview {
-            // Until it's known which of the two this is, both are asked for. One of them won't exist.
+            // Until it's known which of the two this is, person wants are asked; org switches once loaded.
             let org = self.profile.as_ref().map(Profile::is_org);
             if org != Some(true) {
                 self.want(code::readme(&format!("{login}/{login}"), ""), max_age, cx);
                 self.want(wants::calendar(&login, self.year), max_age, cx);
-                for back in 0..self.months.len() {
-                    let (year, month) = self.month(back);
-                    self.want(wants::activity(&login, year, month), max_age, cx);
-                }
+                self.ask_activity(max_age == 0, cx);
             }
             if org == Some(true) {
                 self.want(wants::org_readme(&login), max_age, cx);
@@ -219,26 +228,13 @@ impl ProfilePage {
         if was_org != Some(true) && self.is_org() {
             self.ask(FRESH, cx);
         }
-        let hub = hub.read(cx);
         if self.tab == ProfileTab::Overview {
-            let (readme, place) = if self.is_org() {
-                (wants::org_readme(&login), FilePlace::new(&format!("{login}/.github"), "", "profile/README.md"))
-            } else {
-                let repo = format!("{login}/{login}");
-                (code::readme(&repo, ""), FilePlace::new(&repo, "", "README.md"))
-            };
-            let readme = hub.store.page(account, &readme.key()).ok().flatten();
-            let readme = readme.map(|page| render::html::parse_at(&page.body, Some(&place)));
-            self.readme = readme.unwrap_or_default();
-            let months = (0..self.months.len()).map(|back| {
-                let (year, month) = self.month(back);
-                let answer = hub.saved::<ContributionsAnswer>(account, &wants::activity(&login, year, month))?;
-                answer.user.as_ref().map(|u| u.contributions_collection.clone())
-            });
-            self.months = months.collect();
-            let days = hub.saved::<ContributionsAnswer>(account, &wants::calendar(&login, self.year));
+            self.reload_readme(cx);
+            self.reload_activity(cx);
+            let days = hub.read(cx).saved::<ContributionsAnswer>(account, &wants::calendar(&login, self.year));
             let days =
                 days.and_then(|a| a.user.as_ref().map(|u| u.contributions_collection.contribution_calendar.clone()));
+            self.calendar_data.clone_from(&days);
             let year = self.year;
             self.calendar.clone().update(cx, |view, cx| view.set(days, year, cx));
         }
@@ -246,9 +242,14 @@ impl ProfilePage {
         self.arrange(cx);
     }
 
-    /// Shows the squares and activity of another year.
+    /// Shows the squares and activity of another year, clearing any selected day filter.
     fn set_year(&mut self, year: Option<i32>, cx: &mut Context<Self>) {
         self.year = year;
+        self.selected_day = None;
+        self.day_activity = None;
+        self.calendar_data = None;
+        self.calendar.update(cx, |view, cx| view.set_selected(None, cx));
+        self.shown_months = vec![wants::newest_month(year, activity::today_utc())];
         self.months = vec![None];
         self.ask(FRESH, cx);
         self.reload(cx);
@@ -270,8 +271,14 @@ impl ProfilePage {
                 rows.push(Row::ReposHead);
             } else {
                 rows.push(Row::Calendar);
-                rows.extend((0..self.months.len()).map(Row::Month));
-                rows.push(Row::MoreMonths);
+                if self.selected_day.is_some() {
+                    rows.push(Row::Day);
+                } else {
+                    rows.extend((0..self.shown_months.len()).map(Row::Month));
+                    if self.can_show_more_activity() {
+                        rows.push(Row::MoreMonths);
+                    }
+                }
             }
         }
         if self.listed().is_some_and(wants::List::is_people) {
@@ -294,7 +301,7 @@ impl ProfilePage {
 
     // Drawing
 
-    fn box_label(text: impl Into<SharedString>) -> Div {
+    pub(super) fn box_label(text: impl Into<SharedString>) -> Div {
         div().text_size(px(16.)).child(text.into())
     }
 
@@ -694,44 +701,24 @@ impl ProfilePage {
         let beside = width > 700. && !years.is_empty();
         let room = if beside { width - 120. } else { width };
         self.calendar.update(cx, |view, _| view.width = room);
-        div()
-            .flex()
-            .gap(px(24.))
-            .pb(px(24.))
-            .child(div().w(px(room)).flex_none().child(self.calendar.clone()))
-            .when(beside, |d| d.child(vstack(4.).children(years)))
-            .into_any_element()
+        if beside {
+            div()
+                .flex()
+                .gap(px(24.))
+                .pb(px(24.))
+                .child(div().w(px(room)).flex_none().child(self.calendar.clone()))
+                .child(vstack(4.).children(years))
+                .into_any_element()
+        } else {
+            vstack(8.)
+                .pb(px(24.))
+                .child(div().w(px(room)).flex_none().child(self.calendar.clone()))
+                .when(!years.is_empty(), |d| d.child(hstack(4.).flex_wrap().children(years)))
+                .into_any_element()
+        }
     }
 
-    /// A line of what happened in a month, with the repositories it happened in.
-    fn event(&self, icon: Octicon, text: String, details: Vec<AnyElement>, cx: &App) -> AnyElement {
-        let p = cx.palette();
-        div()
-            .relative()
-            .flex()
-            .gap(px(12.))
-            .pb(px(20.))
-            .child(div().absolute().left(px(15.)).top_0().bottom_0().w(px(2.)).bg(color(p.border_muted)))
-            .child(
-                div()
-                    .size(px(32.))
-                    .flex_none()
-                    .rounded_full()
-                    .border_2()
-                    .border_color(color(p.bg_default))
-                    .bg(color(p.timeline_badge_bg))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(octicon(icon, p.fg_muted)),
-            )
-            .child(
-                vstack(8.).flex_1().min_w_0().pt(px(4.)).child(div().text_size(px(16.)).child(text)).children(details),
-            )
-            .into_any_element()
-    }
-
-    fn repo_link(&self, id: impl Into<ElementId>, repo: &str, cx: &App) -> Stateful<Div> {
+    pub(super) fn repo_link(&self, id: impl Into<ElementId>, repo: &str, cx: &App) -> Stateful<Div> {
         let p = cx.palette();
         let link = div().id(id).aria_label(repo.to_string()).min_w_0().truncate();
         cards::pointed(
@@ -746,182 +733,33 @@ impl ProfilePage {
 
     /// Whether to offer a new sign-in in this month: GitHub names the viewer's private repositories
     /// only with a permission that Oxel didn't ask for at first. Said once, in the newest month.
-    fn names_need_sign_in(&self, back: usize, cx: &App) -> bool {
+    pub(super) fn names_need_sign_in(&self, back: usize, cx: &App) -> bool {
         let hides = |m: &Option<Contributions>| m.as_ref().is_some_and(|m| m.restricted_contributions_count > 0);
         self.profile.as_ref().is_some_and(|p| p.is_viewer)
             && self.months.iter().position(hides) == Some(back)
             && hub(cx).read(cx).engine.has_scope(self.account, "read:user") == Some(false)
     }
 
-    fn month_row(&self, back: usize, cx: &App) -> AnyElement {
-        let p = cx.palette();
-        let (year, month) = self.month(back);
-        let title = hstack(8.)
-            .pb(px(16.))
-            .text_size(px(12.))
-            .child(strong(time::month_name(year, month)))
-            .child(div().flex_1().h(px(1.)).bg(color(p.border_muted)));
-        let plural = |n: u64, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
-        let several = |n: u64, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
-        let mut events = vec![];
-        if let Some(did) = self.months.get(back).and_then(Option::as_ref) {
-            let sum = |rows: &[InRepo]| rows.iter().map(|r| r.contributions.total_count).sum::<u64>();
-            let rows = |kind: usize, rows: &[InRepo], one: &str, bar: bool| -> Vec<AnyElement> {
-                let most = rows.iter().map(|r| r.contributions.total_count).max().unwrap_or(1).max(1);
-                let line = |(i, row): (usize, &InRepo)| {
-                    let n = row.contributions.total_count;
-                    let id = SharedString::from(format!("did-{back}-{kind}-{i}"));
-                    hstack(8.)
-                        .text_size(px(14.))
-                        .child(self.repo_link(id, &row.repository.name_with_owner, cx))
-                        .when(row.repository.is_private, |d| d.child(private_mark(cx)))
-                        .child(div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(plural(n, one)))
-                        .child(div().flex_1())
-                        .when(bar, |d| {
-                            let share = (n as f32 / most as f32).max(0.03);
-                            let bar = div().h(px(8.)).rounded(px(2.)).w(px(160. * share));
-                            d.child(div().flex_none().w(px(160.)).child(bar.bg(color(p.button_primary_bg_rest))))
-                        })
-                        .into_any_element()
-                };
-                rows.iter().enumerate().map(line).collect()
-            };
-            let commits = &did.commit_contributions_by_repository;
-            if !commits.is_empty() {
-                let text = format!(
-                    "Created {} in {}",
-                    plural(sum(commits), "commit"),
-                    several(commits.len() as u64, "repository", "repositories")
-                );
-                events.push(self.event(Octicon::RepoPush, text, rows(0, commits, "commit", true), cx));
-            }
-            let made = &did.repository_contributions;
-            if made.total_count > 0 {
-                let line = |(i, new): (usize, &NewRepo)| {
-                    let repo = &new.repository;
-                    let id = SharedString::from(format!("made-{back}-{i}"));
-                    let language = repo.primary_language.as_ref();
-                    let when = time::day(&new.occurred_at).unwrap_or_default();
-                    hstack(8.)
-                        .text_size(px(14.))
-                        .child(octicon(if repo.is_fork { Octicon::RepoForked } else { Octicon::Repo }, p.fg_muted))
-                        .child(self.repo_link(id, &repo.name_with_owner, cx))
-                        .when(repo.is_private, |d| d.child(private_mark(cx)))
-                        .child(div().flex_1())
-                        .children(
-                            language.map(|l| language_dot(&l.name, l.hex().unwrap_or(p.fg_muted)).text_size(px(12.))),
-                        )
-                        .child(div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(when))
-                        .into_any_element()
-                };
-                let lines = made.nodes.iter().flatten().enumerate().map(line).collect();
-                let text = format!("Created {}", several(made.total_count, "repository", "repositories"));
-                events.push(self.event(Octicon::Repo, text, lines, cx));
-            }
-            let kinds = [
-                (Octicon::GitPullRequest, "Opened", "pull request", &did.pull_request_contributions_by_repository),
-                (Octicon::Eye, "Reviewed", "pull request", &did.pull_request_review_contributions_by_repository),
-                (Octicon::IssueOpened, "Opened", "issue", &did.issue_contributions_by_repository),
-            ];
-            for (kind, (icon, verb, what, list)) in kinds.into_iter().enumerate().filter(|(_, k)| !k.3.is_empty()) {
-                let repos = several(list.len() as u64, "repository", "repositories");
-                let text = format!("{verb} {} in {repos}", plural(sum(list), what));
-                events.push(self.event(icon, text, rows(kind + 1, list, what, false), cx));
-            }
-            let hidden = did.restricted_contributions_count;
-            if hidden > 0 {
-                let text = format!("{} in private repositories", plural(hidden, "contribution"));
-                let hint = self.names_need_sign_in(back, cx).then(|| {
-                    div()
-                        .id("sign-in-again")
-                        .role(Role::Button)
-                        .aria_label("Sign in again")
-                        .cursor_pointer()
-                        .text_color(color(p.fg_link))
-                        .hover(|s| s.underline())
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(SignInAgain::default()), cx))
-                        .child("Sign in again to see which ones")
-                        .into_any_element()
-                });
-                events.push(self.event(Octicon::Lock, text, hint.into_iter().collect(), cx));
-            }
-            if events.is_empty() {
-                let text = format!("{} had no activity during this period.", self.login);
-                let text = div().pb(px(20.)).text_center().text_color(color(p.fg_muted)).child(text);
-                events.push(text.into_any_element());
-            }
-        } else {
-            let text = div().pb(px(20.)).text_center().text_color(color(p.fg_muted)).child("Loading…");
-            events.push(text.into_any_element());
-        }
-        let first = (back == 0).then(|| div().pb(px(12.)).child(Self::box_label("Contribution activity")));
-        vstack(0.).children(first).child(title).children(events).into_any_element()
-    }
-
     fn row(&mut self, index: usize, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
-        let (Some(row), Some(profile)) = (self.rows.get(index).copied(), &self.profile) else {
+        let (Some(row), Some(profile)) = (self.rows.get(index).copied(), self.profile.clone()) else {
             return div().into_any_element();
         };
         match row {
-            Row::ReadmeHead => {
-                let from = if profile.is_org() { "README.md".into() } else { format!("{} / README.md", self.login) };
-                hstack(6.)
-                    .px(px(24.))
-                    .pt(px(16.))
-                    .pb(px(12.))
-                    .rounded_t(px(6.))
-                    .border_1()
-                    .border_b_0()
-                    .border_color(color(p.border_default))
-                    .text_size(px(12.))
-                    .font_family(cx.look().code_font.clone())
-                    .child(from)
-                    .into_any_element()
-            }
-            Row::ReadmeBlock(b) => {
-                let Some(block) = self.readme.get(b) else { return div().into_any_element() };
-                let last = b + 1 == self.readme.len();
-                let view = cx.weak_entity();
-                let on_fold: OnFold = Rc::new(move |fold, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        if !this.folds.remove(&fold) {
-                            this.folds.insert(fold);
-                        }
-                        this.list.remeasure();
-                        cx.notify();
-                    });
-                });
-                let mut draw = Draw::new(self.account, 2, &self.folds, on_fold, width - 50.).document().at(b, b as u64);
-                div()
-                    .when(last, |d| d.pb(px(24.)))
-                    .child(
-                        div()
-                            // Without this a heading's margin leaks out, and with it the border ends.
-                            .flex()
-                            .flex_col()
-                            .px(px(24.))
-                            .pb(px(16.))
-                            .border_l_1()
-                            .border_r_1()
-                            .border_color(color(p.border_default))
-                            .when(last, |d| d.border_b_1().rounded_b(px(6.)).pb(px(24.)))
-                            .child(draw.block(block, Some(window), cx)),
-                    )
-                    .into_any_element()
-            }
-            Row::Pinned => self.pinned(profile, width, cx),
-            Row::Calendar => self.calendar_row(profile, width, cx),
+            Row::ReadmeHead => self.readme_head(&profile, cx),
+            Row::ReadmeBlock(b) => self.readme_block(b, width, window, cx),
+            Row::Pinned => self.pinned(&profile, width, cx),
+            Row::Calendar => self.calendar_row(&profile, width, cx),
+            Row::Day => self.day_row(cx),
             Row::Month(back) => self.month_row(back, cx),
             Row::MoreMonths => div()
                 .pb(px(32.))
-                .child(Button::new("more-months").w_full().label("Show more activity").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.months.push(None);
-                        this.ask(FRESH, cx);
-                        this.reload(cx);
-                    },
-                )))
+                .child(
+                    Button::new("more-months")
+                        .w_full()
+                        .label("Show more activity")
+                        .on_click(cx.listener(|this, _, _, cx| this.show_more_activity(cx))),
+                )
                 .into_any_element(),
             Row::ReposHead => {
                 let all = Route::Profile { login: self.login.clone(), tab: ProfileTab::Repositories };

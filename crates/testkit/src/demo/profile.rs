@@ -138,21 +138,169 @@ fn calendar(login: &str, vars: &Value) -> Value {
 }
 
 fn activity(login: &str, vars: &Value) -> Value {
-    let month: usize = vars["from"].as_str().and_then(|f| f.get(5..7)?.parse().ok()).unwrap_or(1);
-    let rows = |rows: &[(&str, usize)]| -> Vec<Value> {
-        let row = |(repo, n): &(&str, usize)| json!({"repository": {"nameWithOwner": repo, "isPrivate": *repo == "moonbase/api"}, "contributions": {"totalCount": n}});
-        rows.iter().map(row).collect()
+    let from = vars["from"].as_str().unwrap_or_default();
+    let to = vars["to"].as_str().unwrap_or_default();
+    let from_day = from.get(..10).unwrap_or("2026-12-01");
+    let to_day = to.get(..10).unwrap_or(from_day);
+    let single_day = from_day == to_day;
+    let month: usize = from_day.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
+    let year_month = from_day.get(..7).unwrap_or("2026-12");
+
+    let commit_rows = |rows: &[(&str, usize)]| -> Vec<Value> {
+        rows.iter()
+            .map(|(repo, n)| {
+                json!({
+                    "repository": {"nameWithOwner": repo, "isPrivate": *repo == "moonbase/api"},
+                    "contributions": {"totalCount": n},
+                })
+            })
+            .collect()
     };
+
+    if single_day {
+        // A single-day query returns focused activity for that specific UTC date.
+        let day_num: u64 = from_day.get(8..10).and_then(|d| d.parse().ok()).unwrap_or(1);
+        let at = format!("{from_day}T14:30:00Z");
+        return json!({
+            "restrictedContributionsCount": 1,
+            "hasActivityInThePast": true,
+            "commitContributionsByRepository": commit_rows(&[("acme/rocket", (day_num % 5 + 2) as usize)]),
+            "issueContributionsByRepository": [{
+                "repository": {"nameWithOwner": "acme/rocket", "isPrivate": false},
+                "contributions": {
+                    "totalCount": 1,
+                    "nodes": [{
+                        "occurredAt": at,
+                        "issue": {"number": 400 + day_num, "title": format!("Telemetry spike on {from_day}"), "state": "OPEN"},
+                    }],
+                },
+            }],
+            "pullRequestContributionsByRepository": [{
+                "repository": {"nameWithOwner": "acme/rocket", "isPrivate": false},
+                "contributions": {
+                    "totalCount": 1,
+                    "nodes": [{
+                        "occurredAt": at,
+                        "pullRequest": {"number": 300 + day_num, "title": format!("Guidance tweak for {from_day}"), "state": "MERGED", "isDraft": false},
+                    }],
+                },
+            }],
+            "pullRequestReviewContributionsByRepository": [],
+            "repositoryContributions": {"totalCount": 0, "nodes": []},
+        });
+    }
+
+    // Three distinct months of activity of every kind, cycling by month.
+    let (pr_titles, review_titles, issue_titles, commits) = match month % 3 {
+        0 => (
+            [
+                ("acme/rocket", 142, "Stabilize gimbal loop at high thrust", "MERGED", false),
+                ("acme/rocket", 148, "WIP: adaptive propellant valve timing", "OPEN", true),
+                ("moonbase/cli", 27, "Add lunar ephemeris subcommand", "OPEN", false),
+            ],
+            [
+                ("acme/rocket", 139, "Reduce telemetry frame overhead", "MERGED", false),
+                ("acme/rocket", 145, "Retry uplink handshake on timeout", "OPEN", false),
+            ],
+            [
+                ("acme/rocket", 204, "Sensor calibration drifts below -40C", "OPEN"),
+                ("acme/rocket", 198, "Log file rotation drops last packet", "CLOSED"),
+            ],
+            [("acme/rocket", 31 + month), ("moonbase/api", 9), ("acme/website", 2)],
+        ),
+        1 => (
+            [
+                ("acme/rocket", 121, "Throttle curve interpolation table", "MERGED", false),
+                ("acme/website", 54, "Update launch schedule timeline", "CLOSED", false),
+                ("moonbase/cli", 19, "Cache orbit predictions locally", "MERGED", false),
+            ],
+            [
+                ("acme/rocket", 118, "Switch watchdog timer to monotonic clock", "MERGED", false),
+                ("moonbase/api", 63, "Validate crater coordinates", "MERGED", false),
+            ],
+            [
+                ("acme/rocket", 180, "Cold-start latency in stage two", "CLOSED"),
+                ("moonbase/cli", 14, "Color output on dumb terminals", "OPEN"),
+            ],
+            [("acme/rocket", 24 + month), ("moonbase/api", 6), ("acme/website", 4)],
+        ),
+        _ => (
+            [
+                ("acme/rocket", 104, "Zero-copy telemetry decoder", "MERGED", false),
+                ("acme/rocket", 109, "Draft: dual-redundant IMU fusion", "OPEN", true),
+                ("moonbase/api", 41, "Stream surface temperature readings", "MERGED", false),
+            ],
+            [
+                ("acme/rocket", 101, "Fix checksum mismatch on fragmented packets", "MERGED", false),
+                ("acme/website", 48, "Mission patch gallery layout", "MERGED", false),
+            ],
+            [
+                ("acme/rocket", 162, "Document thruster test bench wiring", "CLOSED"),
+                ("acme/website", 44, "Mobile nav overlaps mission clock", "OPEN"),
+            ],
+            [("acme/rocket", 18 + month), ("moonbase/api", 11), ("acme/website", 3)],
+        ),
+    };
+
+    let pr_groups = |items: &[(&str, u64, &str, &str, bool)]| -> Vec<Value> {
+        let mut by_repo: Vec<(&str, Vec<Value>)> = vec![];
+        for (i, &(repo, num, title, state, draft)) in items.iter().enumerate() {
+            let node = json!({
+                "occurredAt": format!("{year_month}-{:02}T10:00:00Z", 20usize.saturating_sub(i * 4).max(1)),
+                "pullRequest": {"number": num, "title": title, "state": state, "isDraft": draft},
+            });
+            if let Some(entry) = by_repo.iter_mut().find(|(r, _)| *r == repo) {
+                entry.1.push(node);
+            } else {
+                by_repo.push((repo, vec![node]));
+            }
+        }
+        by_repo
+            .into_iter()
+            .map(|(repo, nodes)| {
+                json!({
+                    "repository": {"nameWithOwner": repo, "isPrivate": repo == "moonbase/api"},
+                    "contributions": {"totalCount": nodes.len(), "nodes": nodes},
+                })
+            })
+            .collect()
+    };
+
+    let issue_groups = |items: &[(&str, u64, &str, &str)]| -> Vec<Value> {
+        let mut by_repo: Vec<(&str, Vec<Value>)> = vec![];
+        for (i, &(repo, num, title, state)) in items.iter().enumerate() {
+            let node = json!({
+                "occurredAt": format!("{year_month}-{:02}T09:00:00Z", 18usize.saturating_sub(i * 5).max(1)),
+                "issue": {"number": num, "title": title, "state": state},
+            });
+            if let Some(entry) = by_repo.iter_mut().find(|(r, _)| *r == repo) {
+                entry.1.push(node);
+            } else {
+                by_repo.push((repo, vec![node]));
+            }
+        }
+        by_repo
+            .into_iter()
+            .map(|(repo, nodes)| {
+                json!({
+                    "repository": {"nameWithOwner": repo, "isPrivate": repo == "moonbase/api"},
+                    "contributions": {"totalCount": nodes.len(), "nodes": nodes},
+                })
+            })
+            .collect()
+    };
+
     let created = &own_repos(login)[month % 6];
     json!({
         "restrictedContributionsCount": 1 + month % 4,
-        "commitContributionsByRepository": rows(&[("acme/rocket", 31 + month), ("moonbase/api", 9), ("acme/website", 2)]),
-        "issueContributionsByRepository": rows(&[("acme/rocket", 3)]),
-        "pullRequestContributionsByRepository": rows(&[("acme/rocket", 4), ("moonbase/cli", 1)]),
-        "pullRequestReviewContributionsByRepository": rows(&[("acme/rocket", 6)]),
+        "hasActivityInThePast": true,
+        "commitContributionsByRepository": commit_rows(&commits),
+        "issueContributionsByRepository": issue_groups(&issue_titles),
+        "pullRequestContributionsByRepository": pr_groups(&pr_titles),
+        "pullRequestReviewContributionsByRepository": pr_groups(&review_titles),
         "repositoryContributions": {
             "totalCount": 1,
-            "nodes": [{"occurredAt": vars["to"], "repository": created}],
+            "nodes": [{"occurredAt": to, "repository": created}],
         },
     })
 }
@@ -299,9 +447,17 @@ const README: &str = "<h3>Hi, I'm Mona 👋</h3><p>I write <strong>flight softwa
     <ul><li>🔭 Working on <a href=\"https://github.com/acme/rocket\">rocket</a></li>\
     <li>🌱 Learning orbital mechanics, slowly</li></ul>";
 
+/// Acme's organization profile README (`acme/.github/profile/README.md`).
+const ORG_README: &str = "<h3>Acme Propulsion</h3><p>Open flight software and ground tools built for \
+    <a href=\"https://github.com/acme/rocket\">reliable launches</a>.</p>\
+    <ul><li>Flight controllers in Rust</li><li>Telemetry decoders and test benches</li></ul>";
+
 pub fn handle_rest(st: &mut DemoState, method: &str, segs: &[&str], body: &str) -> Option<(u16, Value)> {
     match (method, segs) {
         ("GET", ["repos", "mona-dev", "mona-dev", "readme"]) => Some((200, Value::String(README.into()))),
+        ("GET", ["repos", "acme", ".github", "contents", "profile", "README.md"]) => {
+            Some((200, Value::String(ORG_README.into())))
+        }
         ("GET", ["user", "repos"]) => {
             let seen = st.repos.iter().filter(|(name, _)| *name != super::walled::REPO);
             let mut repos: Vec<_> = seen.map(|(_, repo)| repo.clone()).collect();

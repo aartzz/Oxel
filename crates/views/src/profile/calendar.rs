@@ -15,6 +15,10 @@ use crate::{bits::hstack, hub};
 const DAYS_WIDTH: f32 = 32.;
 const PAD: f32 = 16.;
 
+/// Emitted when the user clicks a day square (or clicks the selected day again to clear it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaySelected(pub Option<String>);
+
 #[derive(Default)]
 pub struct CalendarView {
     days: Option<Calendar>,
@@ -26,10 +30,14 @@ pub struct CalendarView {
     drawn: Rc<Cell<Bounds<Pixels>>>,
     /// Week and weekday under the pointer.
     over: Option<(usize, usize)>,
+    /// Selected UTC date (`YYYY-MM-DD`), if filtering activity to a single day.
+    selected: Option<String>,
     scroll: ScrollHandle,
     /// The style and the year that were scrolled to the end.
     placed: Option<(Graph, Option<i32>)>,
 }
+
+impl EventEmitter<DaySelected> for CalendarView {}
 
 /// `12,345`
 pub fn grouped(n: u64) -> String {
@@ -71,6 +79,18 @@ impl CalendarView {
         }
         self.over = None;
         cx.notify();
+    }
+
+    pub fn set_selected(&mut self, day: Option<String>, cx: &mut Context<Self>) {
+        if self.selected != day {
+            self.selected = day;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn drawn_bounds(&self) -> Bounds<Pixels> {
+        self.drawn.get()
     }
 
     /// The side of a square, and the first week there is room for.
@@ -130,7 +150,21 @@ impl Render for CalendarView {
             self.scroll.set_offset(point(px(shown - wide), px(0.)));
         }
         let scrolled = if style.scrolls { f32::from(self.scroll.offset().x) } else { 0. };
-        let painted = Squares { style, shades, size, over: self.over, ring: color(p.fg_muted), dark: p.dark };
+        let selected_cell = self.selected.as_deref().and_then(|date| {
+            weeks.iter().enumerate().find_map(|(w, week)| {
+                week.contribution_days.iter().find(|d| d.date == date).map(|d| (w, d.weekday as usize))
+            })
+        });
+        let painted = Squares {
+            style,
+            shades,
+            size,
+            over: self.over,
+            ring: color(p.fg_muted),
+            selected: selected_cell,
+            selected_ring: color(p.border_accent_emphasis),
+            dark: p.dark,
+        };
         let drawn = self.drawn.clone();
         let squares = canvas(
             move |bounds, _, _| drawn.set(bounds),
@@ -175,11 +209,12 @@ impl Render for CalendarView {
         });
         let grid = div()
             .id("contributions")
-            .role(Role::Image)
+            .role(Role::Button)
             .aria_label(heading.clone())
             .relative()
             .h(px(7. * step))
             .w(px(wide))
+            .cursor_pointer()
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 let at = e.position - this.drawn.get().origin;
                 let index = |v: Pixels| (f32::from(v) / step).floor().max(0.) as usize;
@@ -189,6 +224,25 @@ impl Render for CalendarView {
                     this.over = over;
                     cx.notify();
                 }
+            }))
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                let bounds = this.drawn.get();
+                if !bounds.contains(&e.position()) {
+                    return;
+                }
+                let at = e.position() - bounds.origin;
+                let week = (f32::from(at.x) / step).floor().max(0.) as usize;
+                let weekday = ((f32::from(at.y) / step).floor().max(0.) as usize).min(6);
+                let clicked = this
+                    .days
+                    .as_ref()
+                    .and_then(|cal| cal.weeks.get(first + week))
+                    .and_then(|w| w.contribution_days.iter().find(|d| d.weekday as usize == weekday))
+                    .map(|d| d.date.clone());
+                let Some(date) = clicked else { return };
+                this.selected = if this.selected.as_deref() == Some(date.as_str()) { None } else { Some(date) };
+                cx.emit(DaySelected(this.selected.clone()));
+                cx.notify();
             }))
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 if !inside {

@@ -156,6 +156,9 @@ pub struct Squares {
     /// The day under the pointer, and the color of its ring.
     pub over: Option<(usize, usize)>,
     pub ring: Hsla,
+    /// The day clicked to filter activity, and the color of its outline.
+    pub selected: Option<(usize, usize)>,
+    pub selected_ring: Hsla,
     pub dark: bool,
 }
 
@@ -165,10 +168,11 @@ impl Squares {
         for &(week, day, level) in days {
             let at = origin + point(px(week as f32 * step), px(day as f32 * step));
             let cell = Bounds::new(at, gpui_kit::size(px(self.size), px(self.size)));
-            let (wide, edge) = match self.over == Some((week, day)) {
-                true => (self.style.ring, self.ring),
-                false if self.style.line => (1., line(self.dark)),
-                false => (0., transparent_black()),
+            let (wide, edge) = match () {
+                () if self.selected == Some((week, day)) => (2., self.selected_ring),
+                () if self.over == Some((week, day)) => (self.style.ring, self.ring),
+                () if self.style.line => (1., line(self.dark)),
+                () => (0., transparent_black()),
             };
             let fill = color(self.shades[level]);
             window.paint_quad(quad(cell, px(self.style.corner), fill, px(wide), edge, BorderStyle::Solid));
@@ -203,8 +207,16 @@ pub fn sample(style: &'static GraphStyle, p: &Palette, accent: Accent, room: f32
             (i / 7, i % 7, (style.level)(count, level))
         })
         .collect();
-    let squares =
-        Squares { style, shades: (style.shades)(p, accent), size, over: None, ring: transparent_black(), dark: p.dark };
+    let squares = Squares {
+        style,
+        shades: (style.shades)(p, accent),
+        size,
+        over: None,
+        ring: transparent_black(),
+        selected: None,
+        selected_ring: transparent_black(),
+        dark: p.dark,
+    };
     div()
         .flex_none()
         .h(px(7. * step - style.gap))

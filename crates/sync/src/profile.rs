@@ -1,8 +1,14 @@
 //! API wants for profiles, repository headers and the home page.
 
+use github::profile::Calendar;
 use serde_json::{Value, json};
 
 use crate::Want;
+
+/// How often the running month or today's activity is re-fetched (5 minutes).
+pub const RUNNING_MONTH_MAX_AGE: u64 = 5 * 60;
+/// How often a completed past month or past day is re-fetched (1 day).
+pub const PAST_MONTH_MAX_AGE: u64 = 24 * 60 * 60;
 
 const PROFILE: &str = include_str!("profile.graphql");
 
@@ -48,13 +54,21 @@ query Activity($login: String!, $from: DateTime!, $to: DateTime!) {
   user(login: $login) {
     contributionsCollection(from: $from, to: $to) {
       restrictedContributionsCount
+      hasActivityInThePast
       commitContributionsByRepository(maxRepositories: 25) { ...In contributions(first: 1) { totalCount } }
-      issueContributionsByRepository(maxRepositories: 25) { ...Issues contributions(first: 1) { totalCount } }
-      pullRequestContributionsByRepository(maxRepositories: 25) { ...Pulls contributions(first: 1) { totalCount } }
-      pullRequestReviewContributionsByRepository(maxRepositories: 25) {
-        ...Reviews contributions(first: 1) { totalCount }
+      issueContributionsByRepository(maxRepositories: 25) {
+        ...Issues
+        contributions(first: 10) { totalCount nodes { occurredAt issue { number title state } } }
       }
-      repositoryContributions(first: 25) { totalCount nodes { occurredAt repository { ...Card } } }
+      pullRequestContributionsByRepository(maxRepositories: 25) {
+        ...Pulls
+        contributions(first: 10) { totalCount nodes { occurredAt pullRequest { number title state isDraft } } }
+      }
+      pullRequestReviewContributionsByRepository(maxRepositories: 25) {
+        ...Reviews
+        contributions(first: 10) { totalCount nodes { occurredAt pullRequest { number title state isDraft } } }
+      }
+      repositoryContributions(first: 20) { totalCount nodes { occurredAt repository { ...Card } } }
     }
   }
 }
@@ -84,17 +98,108 @@ pub fn calendar(login: &str, year: Option<i32>) -> Want {
     graph("Calendar", CALENDAR.into(), &variables)
 }
 
-/// What someone did in one month, counted from 1.
-pub fn activity(login: &str, year: i32, month: u32) -> Want {
+/// Number of days in a calendar month (1..=12), accounting for leap years.
+pub fn days_in_month(year: i32, month: u32) -> u32 {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
+    match month {
         2 if leap => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
+    }
+}
+
+/// The month immediately before `(year, month)`.
+pub fn prev_month(year: i32, month: u32) -> (i32, u32) {
+    if month <= 1 { (year - 1, 12) } else { (year, month - 1) }
+}
+
+/// The newest `(year, month)` to show for `chosen_year`, given UTC `today = (year, month, day)`.
+pub fn newest_month(chosen_year: Option<i32>, today: (i32, u32, u32)) -> (i32, u32) {
+    match chosen_year {
+        Some(y) if y != today.0 => (y, 12),
+        _ => (today.0, today.1),
+    }
+}
+
+/// How old a cached month's activity may be before re-fetching.
+pub fn month_max_age(year: i32, month: u32, today: (i32, u32, u32)) -> u64 {
+    if (year, month) >= (today.0, today.1) { RUNNING_MONTH_MAX_AGE } else { PAST_MONTH_MAX_AGE }
+}
+
+/// How old a cached single-day activity may be before re-fetching.
+pub fn day_max_age(day: &str, today: (i32, u32, u32)) -> u64 {
+    let today_iso = format!("{:04}-{:02}-{:02}", today.0, today.1, today.2);
+    if day >= today_iso.as_str() { RUNNING_MONTH_MAX_AGE } else { PAST_MONTH_MAX_AGE }
+}
+
+/// Total contributions in `(year, month)` from a loaded calendar, or `None` if the calendar
+/// contains no days in that month.
+pub fn month_activity_in_calendar(calendar: &Calendar, year: i32, month: u32) -> Option<u64> {
+    let prefix = format!("{year:04}-{month:02}-");
+    let mut found = false;
+    let mut total = 0u64;
+    for week in &calendar.weeks {
+        for day in &week.contribution_days {
+            if day.date.starts_with(&prefix) {
+                found = true;
+                total = total.saturating_add(day.contribution_count);
+            }
+        }
+    }
+    found.then_some(total)
+}
+
+/// The next earlier month after `after` that has contributions (using `calendar` to skip empty
+/// months so we never request them). Returns `None` once the chosen year or calendar ends.
+pub fn next_active_month(
+    after: (i32, u32),
+    chosen_year: Option<i32>,
+    calendar: Option<&Calendar>,
+    today: (i32, u32, u32),
+) -> Option<(i32, u32)> {
+    // At most 12 months back in the rolling window when no calendar is loaded yet.
+    let rolling_floor = {
+        let m = today.0 * 12 + today.1 as i32 - 1 - 12;
+        (m.div_euclid(12), m.rem_euclid(12) as u32 + 1)
     };
-    let from = format!("{year}-{month:02}-01T00:00:00Z");
-    let to = format!("{year}-{month:02}-{days}T23:59:59Z");
+    let mut cur = prev_month(after.0, after.1);
+    for _ in 0..14 {
+        if let Some(y) = chosen_year
+            && cur.0 < y
+        {
+            return None;
+        }
+        if let Some(cal) = calendar {
+            match month_activity_in_calendar(cal, cur.0, cur.1) {
+                Some(0) => {
+                    cur = prev_month(cur.0, cur.1);
+                    continue;
+                }
+                Some(_) => return Some(cur),
+                None => return None,
+            }
+        }
+        if chosen_year.is_none() && cur < rolling_floor {
+            return None;
+        }
+        return Some(cur);
+    }
+    None
+}
+
+/// What someone did in one month, counted from 1.
+pub fn activity(login: &str, year: i32, month: u32) -> Want {
+    let days = days_in_month(year, month);
+    let from = format!("{year:04}-{month:02}-01T00:00:00Z");
+    let to = format!("{year:04}-{month:02}-{days:02}T23:59:59Z");
+    graph("Activity", format!("{ACTIVITY}{CARD}"), &json!({ "login": login, "from": from, "to": to }))
+}
+
+/// What someone did on a single UTC day (`YYYY-MM-DD`).
+pub fn activity_day(login: &str, day: &str) -> Want {
+    let from = format!("{day}T00:00:00Z");
+    let to = format!("{day}T23:59:59Z");
     graph("Activity", format!("{ACTIVITY}{CARD}"), &json!({ "login": login, "from": from, "to": to }))
 }
 

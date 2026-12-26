@@ -313,9 +313,14 @@ impl Inner {
             Want::Accept { path, accept, max_bytes } => {
                 let saved = self.store.page(job.account, &key).map_err(local)?;
                 let etag = saved.as_ref().and_then(|p| p.etag.as_deref());
-                match client.fetch(path, accept, etag)? {
-                    Fetched::Unchanged { .. } => self.store.touch_page(job.account, &key).map_err(local),
-                    Fetched::New(page) => {
+                match client.fetch(path, accept, etag) {
+                    Err(ApiError::NotFound) => match empty_on_404(path) {
+                        Some(empty) => self.store.save_page(job.account, &key, empty, None, None).map_err(local),
+                        None => Err(ApiError::NotFound),
+                    },
+                    Err(e) => Err(e),
+                    Ok(Fetched::Unchanged { .. }) => self.store.touch_page(job.account, &key).map_err(local),
+                    Ok(Fetched::New(page)) => {
                         if max_bytes.is_some_and(|cap| page.body.len() > cap) {
                             return Err(ApiError::Status {
                                 status: 413,
@@ -446,6 +451,12 @@ fn empty_on_404(path: &str) -> Option<&'static str> {
     } else if base.ends_with("/vulnerability-alerts") {
         // On is 204, off is 404.
         Some("false")
+    } else if base.starts_with("/repos/")
+        && ((base.ends_with("/readme") && base.split('/').count() == 5)
+            || base.ends_with("/.github/contents/profile/README.md"))
+    {
+        // A repository or profile without a README returns 404.
+        Some("")
     } else {
         None
     }

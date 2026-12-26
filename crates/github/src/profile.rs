@@ -303,13 +303,15 @@ pub struct Contributions {
     #[serde(deserialize_with = "or_default")]
     pub restricted_contributions_count: u64,
     #[serde(deserialize_with = "or_default")]
+    pub has_activity_in_the_past: bool,
+    #[serde(deserialize_with = "or_default")]
     pub commit_contributions_by_repository: Vec<InRepo>,
     #[serde(deserialize_with = "or_default")]
-    pub issue_contributions_by_repository: Vec<InRepo>,
+    pub issue_contributions_by_repository: Vec<IssueInRepo>,
     #[serde(deserialize_with = "or_default")]
-    pub pull_request_contributions_by_repository: Vec<InRepo>,
+    pub pull_request_contributions_by_repository: Vec<PrInRepo>,
     #[serde(deserialize_with = "or_default")]
-    pub pull_request_review_contributions_by_repository: Vec<InRepo>,
+    pub pull_request_review_contributions_by_repository: Vec<PrInRepo>,
     #[serde(deserialize_with = "or_default")]
     pub repository_contributions: NewRepos,
 }
@@ -366,6 +368,86 @@ pub struct InRepo {
     pub repository: RepoName,
     #[serde(deserialize_with = "or_default")]
     pub contributions: Total,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PrInRepo {
+    #[serde(deserialize_with = "or_default")]
+    pub repository: RepoName,
+    #[serde(deserialize_with = "or_default")]
+    pub contributions: PrContribs,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PrContribs {
+    #[serde(deserialize_with = "or_default")]
+    pub total_count: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub nodes: Vec<Option<PrContrib>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PrContrib {
+    #[serde(deserialize_with = "or_default")]
+    pub occurred_at: String,
+    #[serde(deserialize_with = "or_default")]
+    pub pull_request: ContribPr,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContribPr {
+    #[serde(deserialize_with = "or_default")]
+    pub number: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub title: String,
+    /// `OPEN`, `CLOSED` or `MERGED`.
+    #[serde(deserialize_with = "or_default")]
+    pub state: String,
+    #[serde(deserialize_with = "or_default")]
+    pub is_draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IssueInRepo {
+    #[serde(deserialize_with = "or_default")]
+    pub repository: RepoName,
+    #[serde(deserialize_with = "or_default")]
+    pub contributions: IssueContribs,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IssueContribs {
+    #[serde(deserialize_with = "or_default")]
+    pub total_count: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub nodes: Vec<Option<IssueContrib>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IssueContrib {
+    #[serde(deserialize_with = "or_default")]
+    pub occurred_at: String,
+    #[serde(deserialize_with = "or_default")]
+    pub issue: ContribIssue,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContribIssue {
+    #[serde(deserialize_with = "or_default")]
+    pub number: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub title: String,
+    /// `OPEN` or `CLOSED`.
+    #[serde(deserialize_with = "or_default")]
+    pub state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -560,9 +642,11 @@ mod tests {
         assert!(profile.repository_owner.is_some());
 
         let cal: ContributionsAnswer = serde_json::from_str(
-            r#"{"user":{"contributionsCollection":{"contributionCalendar":{"totalContributions":null,"weeks":null}}}}"#,
+            r#"{"user":{"contributionsCollection":{"hasActivityInThePast":null,"contributionCalendar":{"totalContributions":null,"weeks":null},"pullRequestContributionsByRepository":[{"repository":null,"contributions":{"totalCount":null,"nodes":[null,{"occurredAt":null,"pullRequest":{"number":null,"title":null,"state":null,"isDraft":null}}]}}],"issueContributionsByRepository":[{"repository":{"nameWithOwner":"a/b"},"contributions":{"totalCount":1,"nodes":[{"occurredAt":"2026-12-03T10:00:00Z","issue":{"number":7,"title":"Fix","state":"OPEN"}}]}}]}}}"#,
         )
         .unwrap();
-        assert!(cal.user.is_some());
+        let cc = &cal.user.unwrap().contributions_collection;
+        assert!(!cc.has_activity_in_the_past);
+        assert_eq!(cc.issue_contributions_by_repository[0].contributions.nodes[0].as_ref().unwrap().issue.number, 7);
     }
 }
