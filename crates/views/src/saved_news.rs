@@ -375,7 +375,7 @@ mod tests {
 
     fn page(ids: &[u64], total: u64) -> SearchPage<Issue> {
         let made = |id: &u64| Issue { id: *id, created_at: "2026-01-01T00:00:00Z".into(), ..Default::default() };
-        SearchPage { total_count: total, incomplete_results: false, items: ids.iter().map(made).collect() }
+        SearchPage { total_count: total, items: ids.iter().map(made).collect(), ..Default::default() }
     }
 
     fn ids(issues: &[Issue]) -> Vec<u64> {

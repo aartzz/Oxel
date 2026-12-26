@@ -5,11 +5,11 @@ query RepoPulls($owner: String!, $name: String!, $text: String!, $open: String!,
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
-        number title state isDraft createdAt mergedAt closedAt authorAssociation reviewDecision totalCommentsCount
+        number title state isDraft createdAt updatedAt mergedAt closedAt authorAssociation reviewDecision totalCommentsCount
         author { __typename login avatarUrl }
         labels(first: 20) { nodes { name color } }
-        assignees(first: 5) { nodes { login avatarUrl } }
-        milestone { number title }
+        assignees(first: 10) { nodes { login avatarUrl } }
+        milestone { number title dueOn }
         closingIssuesReferences(first: 5) { totalCount nodes { number title state repository { nameWithOwner } } }
       }
     }

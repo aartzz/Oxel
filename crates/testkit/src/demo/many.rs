@@ -31,17 +31,19 @@ pub(super) fn subscribe(st: &mut DemoState, n: u64, vars: &Value) -> Option<(u16
 }
 
 pub(super) fn rest(row: &Value) -> Value {
+    let repo = row["repo"].as_str().unwrap_or(REPO);
     let number = &row["number"];
     let state = if row["state"] == "OPEN" { "open" } else { "closed" };
+    let node_id = row["id"].as_str().map(String::from).unwrap_or_else(|| format!("list-{number}"));
     let mut issue = json!({
-        "id":number,"node_id":format!("list-{number}"),"number":number,"title":row["title"],
+        "id":number,"node_id":node_id,"number":number,"title":row["title"],
         "state":state,"state_reason":row["stateReason"].as_str().map(str::to_lowercase),
         "milestone":row["milestone"],"user":row["author"],"body":row["body"],
         "labels":row["labels"]["nodes"],"assignees":row["assignees"]["nodes"],
         "created_at":row["createdAt"],"updated_at":row["updatedAt"],"closed_at":row["closedAt"],
         "comments":row["totalCommentsCount"],"draft":row["isDraft"],
-        "repository_url":format!("https://api.github.com/repos/{REPO}"),
-        "html_url":format!("https://github.com/{REPO}/issues/{number}")
+        "repository_url":format!("https://api.github.com/repos/{repo}"),
+        "html_url":format!("https://github.com/{repo}/issues/{number}")
     });
     if row["pull"] == true {
         issue["pull_request"] = json!({"merged_at":row["mergedAt"]});

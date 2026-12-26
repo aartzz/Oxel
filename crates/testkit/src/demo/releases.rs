@@ -165,6 +165,10 @@ pub fn handle(st: &mut DemoState, method: &str, segs: &[&str], query: &str, body
                 return Some((502, json!({ "message": "Bad Gateway" })));
             }
             files.push(file.clone());
+            // All of it is there, only the answer gets lost.
+            if name.contains("lost") {
+                return Some((502, json!({ "message": "Bad Gateway" })));
+            }
             Some((201, file))
         }
         ("GET", ["releases", id, "reactions"]) => {

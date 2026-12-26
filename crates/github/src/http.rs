@@ -291,7 +291,8 @@ struct Counted<'a> {
 
 impl Read for Counted<'_> {
     fn read(&mut self, piece: &mut [u8]) -> std::io::Result<usize> {
-        if !(self.progress)(self.sent) {
+        // Once GitHub has all of it, nothing is left to stop: its answer says what became of the file.
+        if !(self.progress)(self.sent) && (self.sent < self.length || self.length == 0) {
             self.stopped.store(true, Ordering::Relaxed);
             return Err(std::io::Error::other("canceled"));
         }

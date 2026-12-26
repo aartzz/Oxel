@@ -367,8 +367,8 @@ mod tests {
         };
         let page = |ids: std::ops::Range<u64>, total| SearchPage {
             total_count: total,
-            incomplete_results: false,
             items: ids.map(|id| item(id, "x")).collect(),
+            ..Default::default()
         };
         let mut run = new();
         assert!(!run.take(page(0..50, 80)));

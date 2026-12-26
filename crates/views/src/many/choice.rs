@@ -1,4 +1,5 @@
-//! Selection follows issues when the list changes order.
+//! Selection follows issues when the list changes order. A list in groups can have an issue twice: both
+//! rows are chosen, and it counts once.
 
 use std::collections::HashSet;
 
@@ -14,14 +15,19 @@ fn key(row: &Target) -> Key {
 pub(super) struct Choice {
     pub rows: Vec<Target>,
     chosen: HashSet<Key>,
-    anchor: Option<Key>,
+    /// Where the last click was, and on what.
+    anchor: Option<(usize, Key)>,
 }
 
 impl Choice {
     pub fn set_rows(&mut self, rows: Vec<Target>) {
         let shown: HashSet<_> = rows.iter().map(key).collect();
         self.chosen.retain(|k| shown.contains(k));
-        self.anchor = self.anchor.take().filter(|k| shown.contains(k));
+        // Of two rows with the same issue, the one nearer to where the click was.
+        self.anchor = self.anchor.take().and_then(|(was, k)| {
+            let places = rows.iter().enumerate().filter(|(_, r)| key(r) == k).map(|(at, _)| at);
+            places.min_by_key(|at| at.abs_diff(was)).map(|at| (at, k))
+        });
         self.rows = rows;
     }
 
@@ -34,7 +40,13 @@ impl Choice {
     }
 
     pub fn targets(&self) -> Vec<Target> {
-        self.rows.iter().filter(|r| self.chosen.contains(&key(r))).cloned().collect()
+        let mut seen = HashSet::new();
+        self.rows.iter().filter(|r| self.chosen.contains(&key(r)) && seen.insert(key(r))).cloned().collect()
+    }
+
+    /// Whether every row is chosen.
+    pub fn full(&self) -> bool {
+        !self.rows.is_empty() && self.rows.iter().all(|r| self.chosen.contains(&key(r)))
     }
 
     pub fn clear(&mut self) {
@@ -43,7 +55,7 @@ impl Choice {
     }
 
     pub fn all(&mut self) {
-        let full = self.len() == self.rows.len();
+        let full = self.full();
         self.clear();
         if !full {
             self.chosen.extend(self.rows.iter().map(key));
@@ -52,12 +64,9 @@ impl Choice {
 
     pub fn toggle(&mut self, i: usize, shift: bool) {
         let Some(row) = self.rows.get(i) else { return };
-        if shift
-            && let Some(anchor) = &self.anchor
-            && let Some(at) = self.rows.iter().position(|r| key(r) == *anchor)
-        {
+        if shift && let Some((at, anchor)) = &self.anchor {
             let on = self.chosen.contains(anchor);
-            for row in &self.rows[at.min(i)..=at.max(i)] {
+            for row in &self.rows[i.min(*at)..=i.max(*at)] {
                 if on {
                     self.chosen.insert(key(row));
                 } else {
@@ -69,7 +78,7 @@ impl Choice {
             if !self.chosen.remove(&k) {
                 self.chosen.insert(k.clone());
             }
-            self.anchor = Some(k);
+            self.anchor = Some((i, k));
         }
     }
 }
@@ -106,6 +115,24 @@ mod tests {
         c.set_rows(rows(&[1, 3]));
         c.toggle(1, true);
         assert_eq!(c.targets(), rows(&[1, 3]));
+    }
+
+    #[test]
+    fn a_row_in_two_groups_counts_once() {
+        let mut c = Choice::default();
+        c.set_rows(rows(&[1, 2, 1, 3]));
+        c.toggle(2, false);
+        assert!(c.has(0) && c.has(2));
+        c.toggle(3, true);
+        assert_eq!(c.targets(), rows(&[1, 3]), "the range starts where the click was");
+        c.set_rows(rows(&[1, 9, 2, 1, 3]));
+        c.toggle(4, true);
+        assert_eq!(c.targets(), rows(&[1, 3]), "and moves with its row");
+        c.set_rows(rows(&[1, 2, 1, 3]));
+        c.all();
+        assert_eq!((c.len(), c.full()), (3, true));
+        c.all();
+        assert_eq!(c.len(), 0);
     }
 
     #[test]

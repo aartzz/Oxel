@@ -1,0 +1,33 @@
+# Review, size and checks of pull requests found across repositories.
+query PullDetails($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequest {
+      id
+      number
+      reviewDecision
+      additions
+      deletions
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              state
+              contexts(first: 100) {
+                totalCount
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    status
+                    conclusion
+                    checkSuite { databaseId app { databaseId } workflowRun { event workflow { databaseId } } }
+                  }
+                  ... on StatusContext { state }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

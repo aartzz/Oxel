@@ -533,8 +533,9 @@ impl Inner {
             Err(e) => Stage::Failed { why: e.to_string(), taken: false },
         };
         let is_up = transfer.is_upload() && matches!(stage, Stage::Done { .. });
-        // The page of the release has the file before its row among the uploads goes.
-        if let Some(client) = client.filter(|_| is_up && !stop) {
+        // The page of the release has the file before its row among the uploads goes. GitHub may also have one
+        // that was canceled or whose answer got lost.
+        if let Some(client) = client.filter(|_| transfer.is_upload() && !stop) {
             for want in [code::releases(&transfer.repo), releases::release(&transfer.repo, &transfer.tag)] {
                 if self.store.page(transfer.account, &want.key()).is_ok_and(|p| p.is_some()) {
                     self.refetch(&client, transfer.account, want, None);

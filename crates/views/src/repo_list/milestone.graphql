@@ -5,20 +5,20 @@ query RepoIssues($text: String!, $open: String!, $closed: String!, $after: Strin
     nodes {
       __typename
       ... on PullRequest {
-        number title state isDraft createdAt mergedAt closedAt authorAssociation reviewDecision totalCommentsCount
+        number title state isDraft createdAt updatedAt mergedAt closedAt authorAssociation reviewDecision totalCommentsCount
         author { __typename login avatarUrl }
         labels(first: 20) { nodes { name color } }
-        assignees(first: 5) { nodes { login avatarUrl } }
-        milestone { number title }
+        assignees(first: 10) { nodes { login avatarUrl } }
+        milestone { number title dueOn }
         closingIssuesReferences(first: 5) { totalCount nodes { number title state repository { nameWithOwner } } }
       }
       ... on Issue {
-        number title state stateReason createdAt closedAt authorAssociation
+        number title state stateReason createdAt updatedAt closedAt authorAssociation
         author { __typename login avatarUrl }
         issueType { name color }
         labels(first: 20) { nodes { name color } }
-        assignees(first: 5) { nodes { login avatarUrl } }
-        milestone { number title }
+        assignees(first: 10) { nodes { login avatarUrl } }
+        milestone { number title dueOn }
         issueDependenciesSummary { blockedBy }
         comments { totalCount }
         closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
