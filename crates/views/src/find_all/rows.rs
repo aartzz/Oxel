@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use github::find::{CommitHit, DiscussionHit, PersonHit, RepoHit, TopicHit};
 use gpui_kit::{prelude::*, *};
-use sync::{Action, find::Kind};
+use sync::Action;
 use ui::{ActiveLook, Button, Octicon, color, octicon, time};
 
 use crate::{
@@ -42,16 +42,15 @@ impl RowItem {
             Self::Person(u) => (!u.login.is_empty()).then(|| Route::profile(&u.login)),
             Self::Commit(c) => (!c.repository.full_name.is_empty() && !c.sha.is_empty())
                 .then(|| Route::Commit { repo: c.repository.full_name.clone(), sha: c.sha.clone() }),
-            Self::Topic(t) => (!t.name.is_empty())
-                .then(|| Route::Search { kind: Kind::Repositories, query: format!("topic:{}", t.name) }),
+            Self::Topic(t) => (!t.name.is_empty()).then(|| Route::Topic(t.name.clone())),
             Self::Discussion(d) => (!d.repository.name_with_owner.is_empty() && d.number > 0)
                 .then(|| Route::Discussion { repo: d.repository.name_with_owner.clone(), number: d.number }),
         }
     }
 }
 
-pub(super) type OnOpen = Box<dyn Fn(usize, bool, &mut Window, &mut App)>;
-pub(super) type OnToggle = Box<dyn Fn(String, bool, &mut App)>;
+pub(crate) type OnOpen = Box<dyn Fn(usize, bool, &mut Window, &mut App)>;
+pub(crate) type OnToggle = Box<dyn Fn(String, bool, &mut App)>;
 
 pub(super) struct RowActions<'a> {
     pub account: u64,
@@ -123,7 +122,48 @@ fn aria_label(item: &RowItem) -> String {
     }
 }
 
-fn repo_row(
+/// Reusable repository row with click-to-open, border, hover and star button.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn repo_list_row(
+    index: usize,
+    total: usize,
+    selected: bool,
+    hit: &RepoHit,
+    account: u64,
+    now: i64,
+    overrides: &HashMap<String, bool>,
+    on_open: OnOpen,
+    on_star: OnToggle,
+    cx: &App,
+) -> AnyElement {
+    let p = cx.palette();
+    let aria = match hit.card.description.as_deref().filter(|d| !d.trim().is_empty()) {
+        Some(desc) => format!("{} — {}", hit.card.name_with_owner, one_line(desc)),
+        None => hit.card.name_with_owner.clone(),
+    };
+    div()
+        .id(("repo-list-row", index))
+        .role(Role::ListItem)
+        .aria_label(aria)
+        .aria_selected(selected)
+        .relative()
+        .w_full()
+        .px(px(16.))
+        .py(px(14.))
+        .when(index + 1 < total, |d| d.border_b_1())
+        .border_color(color(p.border_muted))
+        .bg(color(if selected { p.control_transparent_bg_selected } else { p.bg_default }))
+        .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+        .when(selected, |d| {
+            d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(color(p.border_accent_emphasis)))
+        })
+        .cursor_pointer()
+        .on_click(move |e, window, cx| on_open(index, e.modifiers().platform, window, cx))
+        .child(repo_row(index, hit, account, now, overrides, on_star, cx))
+        .into_any_element()
+}
+
+pub(crate) fn repo_row(
     index: usize,
     hit: &RepoHit,
     account: u64,
@@ -197,7 +237,7 @@ fn repo_row(
                 .line_height(px(18.))
                 .hover(|s| s.underline())
                 .child(topic.to_string());
-            leads_to(chip, account, Route::Search { kind: Kind::Repositories, query: format!("topic:{topic}") })
+            leads_to(chip, account, Route::Topic(topic.to_string()))
         })
         .collect();
 
@@ -508,7 +548,7 @@ fn discussion_row(index: usize, hit: &DiscussionHit, account: u64, now: i64, cx:
         .into_any_element()
 }
 
-pub(super) fn send_star(account: u64, repo: String, starred: bool, cx: &App) {
+pub(crate) fn send_star(account: u64, repo: String, starred: bool, cx: &App) {
     let _ = hub(cx).read(cx).engine.act(account, Action::Star { repo, starred });
 }
 

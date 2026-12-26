@@ -15,6 +15,67 @@ pub fn has_rest_page(page: u64) -> bool {
     page > 0 && page.saturating_mul(PER_PAGE) <= MAX_RESULTS
 }
 
+/// Time window for "New and popular" (Trending).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Since {
+    #[default]
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+impl Since {
+    pub const ALL: [Self; 3] = [Self::Daily, Self::Weekly, Self::Monthly];
+
+    /// As github.com's `since=` parameter writes it.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        match slug.to_ascii_lowercase().as_str() {
+            "daily" => Some(Self::Daily),
+            "weekly" => Some(Self::Weekly),
+            "monthly" => Some(Self::Monthly),
+            _ => None,
+        }
+    }
+
+    /// A repository created today rarely has stars yet, so each window looks further back.
+    pub fn days(self) -> i64 {
+        match self {
+            Self::Daily => 7,
+            Self::Weekly => 30,
+            Self::Monthly => 90,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Daily => "Last 7 days",
+            Self::Weekly => "Last 30 days",
+            Self::Monthly => "Last 90 days",
+        }
+    }
+
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Self::Daily => "Repositories created in the last 7 days, by stars. GitHub's own trending list has no API.",
+            Self::Weekly => {
+                "Repositories created in the last 30 days, by stars. GitHub's own trending list has no API."
+            }
+            Self::Monthly => {
+                "Repositories created in the last 90 days, by stars. GitHub's own trending list has no API."
+            }
+        }
+    }
+}
+
 /// What a general GitHub search looks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Kind {
@@ -119,6 +180,16 @@ query FindCounts($query: String!, $issues: String!, $pulls: String!) {
   pulls: search(type: ISSUE_ADVANCED, query: $pulls, first: 1) { issueCount }
 }";
 
+const TOPIC_INFO: &str = "\
+query TopicInfo($name: String!) {
+  topic(name: $name) {
+    name
+    relatedTopics(first: 10) { name stargazerCount }
+    stargazerCount
+    viewerHasStarred
+  }
+}";
+
 /// Repositories matching `query` (including any `sort:...` word), 30 at a time.
 pub fn repositories(query: &str, after: Option<&str>) -> Want {
     graph("FindRepositories", REPOSITORIES, json!({ "query": query, "after": after }))
@@ -149,6 +220,31 @@ pub fn commits(query: &str, page: u64) -> Want {
 pub fn topics(query: &str, page: u64) -> Want {
     let clean = strip_sort(query);
     Want::One(format!("/search/topics?q={}&per_page={PER_PAGE}&page={page}", encode(&clean)))
+}
+
+/// Featured topics for the Explore page.
+pub fn featured_topics() -> Want {
+    topics("is:featured", 1)
+}
+
+/// GraphQL details and related topics for one topic name.
+pub fn topic(name: &str) -> Want {
+    graph("TopicInfo", TOPIC_INFO, json!({ "name": name.to_ascii_lowercase() }))
+}
+
+/// Repository search query for "New and popular", using day granularity so answers stay cached all day.
+pub fn trending_query(created_after: &str, language: Option<&str>) -> String {
+    match language.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(lang) => {
+            let term = if lang.contains(char::is_whitespace) {
+                format!("language:\"{lang}\"")
+            } else {
+                format!("language:{lang}")
+            };
+            format!("created:>{created_after} {term} sort:stars-desc")
+        }
+        None => format!("created:>{created_after} sort:stars-desc"),
+    }
 }
 
 /// Counts for repositories, people, discussions, issues and pull requests in one GraphQL request.

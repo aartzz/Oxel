@@ -2,7 +2,9 @@
 
 use serde_json::{Value, json};
 
-use super::{DemoState, pct_decode_lossy, query_map};
+use super::{DemoState, data::ago, pct_decode_lossy, query_map};
+
+const DAY: u64 = 86_400;
 
 struct RepoRow {
     name: String,
@@ -13,6 +15,7 @@ struct RepoRow {
     topics: Vec<&'static str>,
     stars: u64,
     forks: u64,
+    created_at: String,
     pushed_at: String,
     is_fork: bool,
     is_archived: bool,
@@ -58,6 +61,8 @@ struct TopicRow {
     short_description: &'static str,
     featured: bool,
     curated: bool,
+    stars: u64,
+    related: &'static [&'static str],
 }
 
 const PEOPLE: &[PersonRow] = &[
@@ -222,6 +227,8 @@ const TOPICS: &[TopicRow] = &[
         short_description: "Flight software, propulsion models and launch telemetry.",
         featured: true,
         curated: true,
+        stars: 14_200,
+        related: &["rocket-science", "propulsion", "telemetry", "rust", "simulation"],
     },
     TopicRow {
         name: "rocket-science",
@@ -229,6 +236,8 @@ const TOPICS: &[TopicRow] = &[
         short_description: "Orbital mechanics, guidance and trajectory solvers.",
         featured: false,
         curated: true,
+        stars: 6_400,
+        related: &["rocket", "simulation", "propulsion"],
     },
     TopicRow {
         name: "rust",
@@ -236,6 +245,8 @@ const TOPICS: &[TopicRow] = &[
         short_description: "Systems programming language focused on safety and speed.",
         featured: true,
         curated: true,
+        stars: 98_400,
+        related: &["rust-lang", "embedded", "cli", "webassembly", "compilers"],
     },
     TopicRow {
         name: "rust-lang",
@@ -243,6 +254,8 @@ const TOPICS: &[TopicRow] = &[
         short_description: "Tools, crates and compilers for the Rust ecosystem.",
         featured: false,
         curated: true,
+        stars: 12_100,
+        related: &["rust", "compilers", "cli"],
     },
     TopicRow {
         name: "robotics",
@@ -250,20 +263,107 @@ const TOPICS: &[TopicRow] = &[
         short_description: "Autonomous control, actuators and sensor fusion.",
         featured: true,
         curated: true,
+        stars: 34_800,
+        related: &["embedded", "simulation", "telemetry", "rocket"],
     },
     TopicRow {
         name: "telemetry",
         display_name: "Telemetry",
         short_description: "Streaming metrics, traces and ground station decoders.",
-        featured: false,
+        featured: true,
         curated: true,
+        stars: 9_800,
+        related: &["rocket", "observability", "distributed-systems"],
     },
     TopicRow {
         name: "simulation",
         display_name: "Simulation",
         short_description: "Physics engines and numerical solvers for flight tests.",
-        featured: false,
+        featured: true,
         curated: false,
+        stars: 11_300,
+        related: &["rocket", "rocket-science", "graphics"],
+    },
+    TopicRow {
+        name: "propulsion",
+        display_name: "Propulsion",
+        short_description: "Nozzle flow, thrust curves and stage separation models.",
+        featured: true,
+        curated: true,
+        stars: 4_700,
+        related: &["rocket", "rocket-science", "embedded"],
+    },
+    TopicRow {
+        name: "embedded",
+        display_name: "Embedded",
+        short_description: "Firmware, real-time kernels and bare-metal drivers.",
+        featured: true,
+        curated: true,
+        stars: 41_500,
+        related: &["rust", "robotics", "propulsion"],
+    },
+    TopicRow {
+        name: "cli",
+        display_name: "Command Line",
+        short_description: "Terminal utilities, shells and developer workflows.",
+        featured: true,
+        curated: true,
+        stars: 52_300,
+        related: &["rust", "dev-tools", "compilers"],
+    },
+    TopicRow {
+        name: "webassembly",
+        display_name: "WebAssembly",
+        short_description: "Portable binary instruction format for web and edge runtimes.",
+        featured: true,
+        curated: true,
+        stars: 28_900,
+        related: &["rust", "compilers", "distributed-systems"],
+    },
+    TopicRow {
+        name: "compilers",
+        display_name: "Compilers",
+        short_description: "Parsers, type checkers and code generation toolchains.",
+        featured: true,
+        curated: true,
+        stars: 31_200,
+        related: &["rust", "webassembly", "dev-tools"],
+    },
+    TopicRow {
+        name: "distributed-systems",
+        display_name: "Distributed Systems",
+        short_description: "Consensus protocols, replication and fault-tolerant storage.",
+        featured: true,
+        curated: true,
+        stars: 44_600,
+        related: &["telemetry", "observability", "rust"],
+    },
+    TopicRow {
+        name: "graphics",
+        display_name: "Graphics",
+        short_description: "GPU shaders, rendering pipelines and visualization tools.",
+        featured: true,
+        curated: true,
+        stars: 27_400,
+        related: &["simulation", "rust", "dev-tools"],
+    },
+    TopicRow {
+        name: "observability",
+        display_name: "Observability",
+        short_description: "Logs, metrics and traces for reliable production systems.",
+        featured: true,
+        curated: true,
+        stars: 19_500,
+        related: &["telemetry", "distributed-systems", "dev-tools"],
+    },
+    TopicRow {
+        name: "dev-tools",
+        display_name: "Developer Tools",
+        short_description: "Editors, debuggers and build systems that speed up work.",
+        featured: true,
+        curated: true,
+        stars: 36_100,
+        related: &["cli", "compilers", "rust"],
     },
 ];
 
@@ -278,6 +378,7 @@ fn all_repos() -> Vec<RepoRow> {
             topics: vec!["rocket", "rust", "telemetry"],
             stars: 4_280,
             forks: 312,
+            created_at: ago(3 * DAY),
             pushed_at: "2026-12-25T18:00:00Z".into(),
             is_fork: false,
             is_archived: false,
@@ -293,6 +394,7 @@ fn all_repos() -> Vec<RepoRow> {
             topics: vec!["rocket", "rust", "cli"],
             stars: 1_940,
             forks: 145,
+            created_at: ago(5 * DAY),
             pushed_at: "2026-12-24T12:00:00Z".into(),
             is_fork: false,
             is_archived: false,
@@ -308,6 +410,7 @@ fn all_repos() -> Vec<RepoRow> {
             topics: vec!["rocket", "simulation", "rocket-science"],
             stars: 2_610,
             forks: 228,
+            created_at: ago(4 * DAY),
             pushed_at: "2026-12-23T09:30:00Z".into(),
             is_fork: false,
             is_archived: false,
@@ -323,6 +426,7 @@ fn all_repos() -> Vec<RepoRow> {
             topics: vec!["telemetry", "api"],
             stars: 870,
             forks: 64,
+            created_at: ago(14 * DAY),
             pushed_at: "2026-12-22T15:00:00Z".into(),
             is_fork: false,
             is_archived: false,
@@ -338,6 +442,7 @@ fn all_repos() -> Vec<RepoRow> {
             topics: vec!["rocket", "telemetry"],
             stars: 1_120,
             forks: 88,
+            created_at: ago(2 * DAY),
             pushed_at: "2026-12-20T14:00:00Z".into(),
             is_fork: false,
             is_archived: false,
@@ -359,6 +464,11 @@ fn all_repos() -> Vec<RepoRow> {
         let license = licenses[(i as usize) % licenses.len()];
         let owner = owners[(i as usize) % owners.len()];
         let day = (i % 25) + 1;
+        let created_days = match i {
+            1..=8 => (i % 6) + 1,
+            9..=22 => 10 + (i % 18),
+            _ => 35 + (i % 50),
+        };
         out.push(RepoRow {
             name: format!("{owner}/rocket-part-{i:02}"),
             description: format!("Invented rocket module #{i} written in {lang}."),
@@ -368,6 +478,7 @@ fn all_repos() -> Vec<RepoRow> {
             topics: vec!["rocket", extra],
             stars: 500u64.saturating_sub(i * 9) + 15,
             forks: 90u64.saturating_sub(i) + 2,
+            created_at: ago(created_days * DAY),
             pushed_at: format!("2026-11-{day:02}T10:00:00Z"),
             is_fork: i % 11 == 0,
             is_archived: i % 17 == 0,
@@ -385,6 +496,7 @@ struct Parsed {
     languages: Vec<String>,
     licenses: Vec<String>,
     stars: Vec<String>,
+    created: Vec<String>,
     pushed: Vec<String>,
     archived: Option<bool>,
     fork: Option<String>,
@@ -428,6 +540,8 @@ fn parse_query(q: &str) -> Parsed {
             parsed.licenses.push(v.to_string());
         } else if let Some(v) = lower.strip_prefix("stars:") {
             parsed.stars.push(v.to_string());
+        } else if let Some(v) = lower.strip_prefix("created:") {
+            parsed.created.push(v.to_string());
         } else if let Some(v) = lower.strip_prefix("pushed:") {
             parsed.pushed.push(v.to_string());
         } else if let Some(v) = lower.strip_prefix("archived:") {
@@ -506,6 +620,7 @@ fn filter_repos(q: &str) -> Vec<RepoRow> {
                 && p.languages.iter().all(|l| r.language.eq_ignore_ascii_case(l))
                 && p.licenses.iter().all(|l| r.license.eq_ignore_ascii_case(l))
                 && p.stars.iter().all(|expr| matches_range(r.stars, expr))
+                && p.created.iter().all(|expr| matches_date(&r.created_at, expr))
                 && p.pushed.iter().all(|expr| matches_date(&r.pushed_at, expr))
                 && p.archived.is_none_or(|a| r.is_archived == a)
                 && p.template.is_none_or(|t| r.is_template == t)
@@ -646,17 +761,30 @@ pub(crate) fn topics(query: &str) -> (u16, Value) {
     let q = params.get("q").map(|s| pct_decode_lossy(s)).unwrap_or_default().trim().to_ascii_lowercase();
     let per_page = params.get("per_page").and_then(|s| s.parse::<usize>().ok()).unwrap_or(30).clamp(1, 100);
     let page = params.get("page").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1).max(1);
+    let mut need_featured = false;
+    let mut need_curated = false;
+    let mut words = Vec::new();
+    for token in split_tokens(&q) {
+        match token.as_str() {
+            "is:featured" => need_featured = true,
+            "is:curated" => need_curated = true,
+            _ => words.push(token),
+        }
+    }
+    let needle = words.join(" ");
     let mut matched: Vec<&TopicRow> = TOPICS
         .iter()
         .filter(|t| {
-            q.is_empty()
-                || t.name.contains(&q)
-                || t.display_name.to_ascii_lowercase().contains(&q)
-                || t.short_description.to_ascii_lowercase().contains(&q)
+            (!need_featured || t.featured)
+                && (!need_curated || t.curated)
+                && (needle.is_empty()
+                    || t.name.contains(&needle)
+                    || t.display_name.to_ascii_lowercase().contains(&needle)
+                    || t.short_description.to_ascii_lowercase().contains(&needle))
         })
         .collect();
-    // Keep prefix matches first so topic autocomplete keeps its order.
-    matched.sort_by_key(|t| !t.name.starts_with(&q));
+    // Keep exact and prefix matches first so topic autocomplete and TopicPage lookup find the right item.
+    matched.sort_by_key(|t| (t.name != needle, !t.name.starts_with(&needle)));
     let total = matched.len();
     let start = (page - 1).saturating_mul(per_page).min(total);
     let end = (start + per_page).min(total);
@@ -667,6 +795,7 @@ pub(crate) fn topics(query: &str) -> (u16, Value) {
                 "name": t.name,
                 "display_name": t.display_name,
                 "short_description": t.short_description,
+                "description": t.short_description,
                 "featured": t.featured,
                 "curated": t.curated,
             })
@@ -675,8 +804,26 @@ pub(crate) fn topics(query: &str) -> (u16, Value) {
     (200, json!({ "total_count": total, "incomplete_results": false, "items": items }))
 }
 
-/// GraphQL `FindRepositories`, `FindPeople`, `FindDiscussions`, and `FindCounts`.
+/// GraphQL `TopicInfo`, `FindRepositories`, `FindPeople`, `FindDiscussions`, and `FindCounts`.
 pub(crate) fn handle_graphql(st: &DemoState, query: &str, vars: &Value) -> Option<Value> {
+    if query.contains("query TopicInfo") {
+        let name = vars["name"].as_str().unwrap_or_default().trim().to_ascii_lowercase();
+        let topic = TOPICS.iter().find(|t| t.name == name).map(|t| {
+            let related: Vec<Value> = t
+                .related
+                .iter()
+                .filter_map(|rel| TOPICS.iter().find(|other| other.name == *rel))
+                .map(|other| json!({ "name": other.name, "stargazerCount": other.stars }))
+                .collect();
+            json!({
+                "name": t.name,
+                "stargazerCount": t.stars,
+                "viewerHasStarred": false,
+                "relatedTopics": related,
+            })
+        });
+        return Some(json!({ "data": { "topic": topic } }));
+    }
     if query.contains("query FindCounts") {
         let q = vars["query"].as_str().unwrap_or_default();
         let issues_q = vars["issues"].as_str().unwrap_or("is:issue");

@@ -107,7 +107,10 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Branches`, `Tags` | `BranchesPage`, `TagsPage` | `code/refs.rs` |
 | `Compare` | `ComparePage` | `code/compare.rs` |
 | `CodeSearch` | `CodeSearchPage` | `code/code_search.rs` |
-| `Search` | `FindPage` | `find_all/mod.rs`, `find_all/rows.rs`, `find_all/kinds.rs`, `find_all/filters.rs`, `find_all/words.rs`, `find_all/suggest.rs` |
+| `Search` | `FindPage` | `find_all/mod.rs`, `find_all/rows.rs`, `find_all/paging.rs`, `find_all/kinds.rs`, `find_all/filters.rs`, `find_all/words.rs`, `find_all/suggest.rs` |
+| `Explore` | `ExplorePage` | `explore/mod.rs` |
+| `Topic` | `TopicPage` | `explore/topic.rs` |
+| `Trending` | `TrendingPage` | `explore/trending.rs` |
 | `Activity` | `ActivityPage` | `code/activity.rs` |
 | `Deployments` | `DeploymentsPage` | `code/deployments.rs` |
 | `Stargazers`, `Watchers` | `PeoplePage` | `code/people.rs` |
@@ -174,7 +177,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Relations of issues | `issue_fields.rs`, `issue_suggestions.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` | `thread/links.rs`, `thread/fate.rs`, `thread/branch.rs` | `issue_links.rs`, `issue_suggestions.rs`, `task_issue.rs` | `issue_links.rs`, `issue_fate.rs`, `task_issue.rs` |
 | Repository labels and milestones | `labels.rs`, `models.rs` | `labels.rs`, `editing.rs` | `labels.rs`, `labels/`, `milestones.rs`, `milestones/`, `picker.rs` | `labels.rs` | `labels.rs` |
 | Change several issues or pull requests | | `bulk.rs`, `action.rs` | `many/` | `many.rs`, `lists.rs` | `views/many/checks.rs` |
-| Lists and search | `lists.rs`, `find.rs` | `lists.rs`, `wants.rs`, `find.rs` | `repo_list/`, `search.rs`, `find_all/`, `terms.rs` | `lists.rs`, `find.rs` | `lists.rs`, `find.rs` |
+| Lists and search | `lists.rs`, `find.rs` | `lists.rs`, `wants.rs`, `find.rs` | `repo_list/`, `search.rs`, `find_all/`, `explore/`, `terms.rs` | `lists.rs`, `find.rs` | `lists.rs`, `find.rs`, `explore.rs` |
 | New issue, new pull request | `editing.rs` | `editing.rs`, `action.rs` | `create.rs` | `mod.rs` | `editing.rs` |
 | Code, commits, branches | `code.rs` | `code.rs`, `branches.rs`, `about.rs`, `commit_talk.rs` | `code/` | `code.rs`, `code_pages.rs` | `code_pages.rs`, `commit_talk.rs` |
 | Changing files | `code.rs` | `files.rs`, `commit.rs` | `files/` | `files.rs` | `files.rs`, `commit.rs` |
@@ -257,7 +260,7 @@ Shared by all pages:
 
 `state_box` for loading, empty and failed is in `code/mod.rs`, with `format_bytes`, `format_count` and `short_sha`.
 
-Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `files`, `gists`, `insights`, `local`, `packages`, `profile`, `project`,
+Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explore`, `files`, `find_all`, `gists`, `insights`, `local`, `packages`, `profile`, `project`,
 `releases`, `repo_list`, `repo_settings`, `repos`, `security`, `settings_page`, `thread`, `wiki`. In the larger ones:
 
 - **`thread/`**: `mod.rs` holds the page, `model.rs` what it shows, `draw.rs` how. `top.rs` is the head, `side.rs` the sidebar,

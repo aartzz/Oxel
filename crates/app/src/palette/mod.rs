@@ -107,6 +107,12 @@ fn actions() -> Vec<(&'static str, Octicon, Pick)> {
         ("New tab", Octicon::Plus, Pick::Run(Box::new(NewTab))),
         ("Go home", Octicon::Home, Pick::Run(Box::new(GoHome))),
         ("Go to inbox", Octicon::Inbox, Pick::Run(Box::new(GoToInbox))),
+        ("Explore", Octicon::Telescope, Pick::Go(Route::Explore)),
+        (
+            "New and popular",
+            Octicon::Flame,
+            Pick::Go(Route::Trending { language: String::new(), since: sync::find::Since::Daily }),
+        ),
         ("My pull requests", Octicon::GitPullRequest, Pick::Go(Route::Pulls(views::MY_PULLS.into()))),
         (
             "Pull requests waiting for my review",

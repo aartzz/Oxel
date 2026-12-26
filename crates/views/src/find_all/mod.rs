@@ -2,29 +2,26 @@
 
 mod filters;
 mod kinds;
-mod rows;
+pub(crate) mod paging;
+pub(crate) mod rows;
 mod suggest;
-mod words;
+pub(crate) mod words;
 
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
 
-use github::{
-    find::{CommitHit, CountsAnswer, DiscussionHit, GraphAnswer, PersonHit, RepoHit, TopicHit},
-    models::SearchPage,
-};
+use github::find::{CommitHit, CountsAnswer, DiscussionHit, PersonHit, RepoHit, TopicHit};
 use gpui_kit::{prelude::*, *};
-use serde::de::DeserializeOwned;
-use store::{Change, OutboxEntry, OutboxState, Store};
+use store::{Change, OutboxEntry, OutboxState};
 use sync::{
     Action, Health, Priority, Want,
-    find::{self as wants, Kind, MAX_RESULTS, PER_PAGE, has_rest_page},
+    find::{self as wants, Kind},
 };
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, InputEvent, InputState, Octicon, PopupMenuItem, Scrollbar,
-    Spinner, color, octicon, time,
+    color, octicon, time,
 };
 
 use crate::{
@@ -37,6 +34,7 @@ use crate::{
 
 use filters::{FilterActions, Filters};
 use kinds::Counts;
+use paging::Paging;
 use rows::{RowActions, RowItem};
 use suggest::{Suggest, Suggestion};
 
@@ -82,12 +80,12 @@ const FRESH: u64 = 30;
 const NARROW_AT: f32 = 900.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SortOption {
-    id: &'static str,
-    label: &'static str,
+pub(crate) struct SortOption {
+    pub id: &'static str,
+    pub label: &'static str,
 }
 
-const REPO_SORTS: &[SortOption] = &[
+pub(crate) const REPO_SORTS: &[SortOption] = &[
     SortOption { id: "", label: "Best match" },
     SortOption { id: "stars-desc", label: "Most stars" },
     SortOption { id: "stars-asc", label: "Fewest stars" },
@@ -157,23 +155,6 @@ fn with_sort(kind: Kind, query: &str, sort_id: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum EndRow {
-    Loading,
-    Failed(String),
-    Limit,
-}
-
-struct PageLoad {
-    items: Vec<RowItem>,
-    total_count: Option<u64>,
-    incomplete: bool,
-    loaded_pages: u64,
-    exhausted: bool,
-    next_cursor: Option<String>,
-    hit_limit: bool,
-}
-
 pub struct FindPage {
     account: u64,
     kind: Kind,
@@ -183,16 +164,7 @@ pub struct FindPage {
     total_count: Option<u64>,
     incomplete: bool,
     counts: Counts,
-    /// GraphQL cursors requested so far (`None` for the first page).
-    cursors: Vec<Option<String>>,
-    /// Next cursor reported by the last loaded GraphQL page.
-    next_cursor: Option<String>,
-    /// REST pages (1..=pages) requested so far.
-    pages: u64,
-    loaded_pages: u64,
-    exhausted: bool,
-    hit_limit: bool,
-    end_row: Option<EndRow>,
+    paging: Paging,
     /// Store keys belonging to the current `(kind, query)` and counts. Old answers are ignored.
     keys: HashSet<String>,
     /// Optimistic local star / follow overrides while the outbox sends.
@@ -203,7 +175,6 @@ pub struct FindPage {
     filters: Filters,
     suggest: Suggest,
     selected: Option<usize>,
-    scroll: ListState,
     focus: FocusHandle,
 }
 
@@ -257,13 +228,7 @@ impl FindPage {
             total_count: None,
             incomplete: false,
             counts: Counts::default(),
-            cursors: vec![None],
-            next_cursor: None,
-            pages: 1,
-            loaded_pages: 0,
-            exhausted: false,
-            hit_limit: false,
-            end_row: None,
+            paging: Paging::new(),
             keys: HashSet::new(),
             starred: HashMap::new(),
             following: HashMap::new(),
@@ -271,7 +236,6 @@ impl FindPage {
             filters,
             suggest: Suggest::default(),
             selected: None,
-            scroll: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
         };
         this.reset_keys();
@@ -311,14 +275,10 @@ impl FindPage {
     /// The want of the last requested later page (page 2+), if one was requested.
     fn later_page_want(&self) -> Option<Want> {
         if self.is_graph() {
-            (self.cursors.len() > 1).then(|| self.want_for_graph(self.cursors.last().and_then(|c| c.as_deref())))
+            self.paging.last_cursor().map(|c| self.want_for_graph(Some(c)))
         } else {
-            (self.pages > 1).then(|| self.want_for_rest(self.pages))
+            (self.paging.pages > 1).then(|| self.want_for_rest(self.paging.pages))
         }
-    }
-
-    fn requested_pages(&self) -> u64 {
-        if self.is_graph() { self.cursors.len() as u64 } else { self.pages }
     }
 
     fn reset_keys(&mut self) {
@@ -328,11 +288,11 @@ impl FindPage {
         }
         self.keys.insert(wants::counts(&self.query).key());
         if self.is_graph() {
-            for cursor in &self.cursors {
+            for cursor in &self.paging.cursors {
                 self.keys.insert(self.want_for_graph(cursor.as_deref()).key());
             }
         } else {
-            for page in 1..=self.pages {
+            for page in 1..=self.paging.pages {
                 self.keys.insert(self.want_for_rest(page).key());
             }
         }
@@ -363,11 +323,7 @@ impl FindPage {
         if self.query.trim().is_empty() {
             return;
         }
-        self.cursors = vec![None];
-        self.next_cursor = None;
-        self.pages = 1;
-        self.exhausted = false;
-        self.hit_limit = false;
+        self.paging.reset_for_refresh();
         self.reset_keys();
         self.ask_first(0, cx);
         self.update_end_row(cx);
@@ -406,15 +362,8 @@ impl FindPage {
         self.items.clear();
         self.total_count = None;
         self.incomplete = false;
-        self.cursors = vec![None];
-        self.next_cursor = None;
-        self.pages = 1;
-        self.loaded_pages = 0;
-        self.exhausted = false;
-        self.hit_limit = false;
-        self.end_row = None;
+        self.paging.reset();
         self.selected = None;
-        self.scroll.reset(0);
         self.reset_keys();
         self.reload(cx);
         self.sync_outbox(cx);
@@ -424,92 +373,13 @@ impl FindPage {
         cx.notify();
     }
 
-    fn load_graph<T: Default + DeserializeOwned>(&self, store: &Store, wrap: impl Fn(T) -> RowItem) -> PageLoad {
-        let mut items = Vec::new();
-        let mut seen = HashSet::new();
-        let mut total_count = None;
-        let mut loaded_pages = 0u64;
-        let mut exhausted = false;
-        let mut next_cursor = None;
-        let mut hit_limit = false;
-
-        for cursor in &self.cursors {
-            let key = self.want_for_graph(cursor.as_deref()).key();
-            let Some(ans) = store.page_as::<GraphAnswer<T>>(self.account, &key).ok().flatten() else {
-                break;
-            };
-            loaded_pages += 1;
-            if total_count.is_none() {
-                total_count = Some(ans.search.total_count());
-            }
-            for node in ans.search.nodes.into_iter().flatten() {
-                let row = wrap(node);
-                if seen.insert(row.dedup_key()) {
-                    items.push(row);
-                }
-            }
-            if ans.search.page_info.has_next_page && ans.search.page_info.end_cursor.is_some() {
-                next_cursor = ans.search.page_info.end_cursor;
-            } else {
-                next_cursor = None;
-                exhausted = true;
-            }
-        }
-        if items.len() as u64 >= MAX_RESULTS {
-            items.truncate(MAX_RESULTS as usize);
-            hit_limit = next_cursor.is_some() || total_count.is_some_and(|t| t > MAX_RESULTS);
-            exhausted = true;
-            next_cursor = None;
-        }
-        PageLoad { items, total_count, incomplete: false, loaded_pages, exhausted, next_cursor, hit_limit }
-    }
-
-    fn load_rest<T: Default + DeserializeOwned>(&self, store: &Store, wrap: impl Fn(T) -> RowItem) -> PageLoad {
-        let mut items = Vec::new();
-        let mut seen = HashSet::new();
-        let mut total_count = None;
-        let mut incomplete = false;
-        let mut loaded_pages = 0u64;
-        let mut exhausted = false;
-
-        for page in 1..=self.pages {
-            let key = self.want_for_rest(page).key();
-            let Some(ans) = store.page_as::<SearchPage<T>>(self.account, &key).ok().flatten() else {
-                break;
-            };
-            loaded_pages = page;
-            incomplete |= ans.incomplete_results;
-            if total_count.is_none() {
-                total_count = Some(ans.total_count);
-            }
-            if (ans.items.len() as u64) < PER_PAGE {
-                exhausted = true;
-            }
-            for item in ans.items {
-                let row = wrap(item);
-                if seen.insert(row.dedup_key()) {
-                    items.push(row);
-                }
-            }
-        }
-        let capped = !has_rest_page(self.pages + 1) && !exhausted;
-        let hit_limit =
-            (capped || items.len() as u64 >= MAX_RESULTS) && total_count.is_some_and(|t| t > items.len() as u64);
-        if items.len() as u64 >= MAX_RESULTS || capped {
-            items.truncate(MAX_RESULTS as usize);
-            exhausted = true;
-        }
-        PageLoad { items, total_count, incomplete, loaded_pages, exhausted, next_cursor: None, hit_limit }
-    }
-
     fn reload(&mut self, cx: &mut Context<Self>) {
         if self.query.trim().is_empty() {
             self.items.clear();
             self.total_count = None;
             self.incomplete = false;
             self.counts = Counts::default();
-            self.end_row = None;
-            self.scroll.reset(0);
+            self.paging.reset();
             cx.notify();
             return;
         }
@@ -525,11 +395,41 @@ impl FindPage {
         }
 
         let loaded = match self.kind {
-            Kind::Repositories => self.load_graph::<RepoHit>(&store, RowItem::Repo),
-            Kind::People => self.load_graph::<PersonHit>(&store, RowItem::Person),
-            Kind::Discussions => self.load_graph::<DiscussionHit>(&store, RowItem::Discussion),
-            Kind::Commits => self.load_rest::<CommitHit>(&store, RowItem::Commit),
-            Kind::Topics => self.load_rest::<TopicHit>(&store, RowItem::Topic),
+            Kind::Repositories => self.paging.load_graph::<RepoHit, _>(
+                &store,
+                self.account,
+                |c| self.want_for_graph(c),
+                RowItem::Repo,
+                RowItem::dedup_key,
+            ),
+            Kind::People => self.paging.load_graph::<PersonHit, _>(
+                &store,
+                self.account,
+                |c| self.want_for_graph(c),
+                RowItem::Person,
+                RowItem::dedup_key,
+            ),
+            Kind::Discussions => self.paging.load_graph::<DiscussionHit, _>(
+                &store,
+                self.account,
+                |c| self.want_for_graph(c),
+                RowItem::Discussion,
+                RowItem::dedup_key,
+            ),
+            Kind::Commits => self.paging.load_rest::<CommitHit, _>(
+                &store,
+                self.account,
+                |p| self.want_for_rest(p),
+                RowItem::Commit,
+                RowItem::dedup_key,
+            ),
+            Kind::Topics => self.paging.load_rest::<TopicHit, _>(
+                &store,
+                self.account,
+                |p| self.want_for_rest(p),
+                RowItem::Topic,
+                RowItem::dedup_key,
+            ),
         };
 
         if let Some(n) = loaded.total_count {
@@ -542,58 +442,30 @@ impl FindPage {
             }
         }
 
-        let old_list_len = self.items.len() + usize::from(self.end_row.is_some());
+        let old_list_len = self.paging.list_len(self.items.len());
         // On Cmd-R refresh, keep the previous rows on screen until page 1 arrives.
         if loaded.loaded_pages > 0 || self.items.is_empty() {
             self.items = loaded.items;
             self.total_count = loaded.total_count;
             self.incomplete = loaded.incomplete;
-            self.loaded_pages = loaded.loaded_pages;
-            self.exhausted = loaded.exhausted;
-            self.next_cursor = loaded.next_cursor;
-            self.hit_limit = loaded.hit_limit;
+            self.paging.apply_meta(loaded.loaded_pages, loaded.exhausted, loaded.next_cursor, loaded.hit_limit);
             if let Some(sel) = self.selected {
                 self.selected = self.items.len().checked_sub(1).map(|last| sel.min(last));
             }
         }
-        self.end_row = self.compute_end_row(cx);
-        let new_list_len = self.items.len() + usize::from(self.end_row.is_some());
-        self.sync_list_len(old_list_len, new_list_len);
+        let later = self.later_page_want();
+        let is_graph = self.is_graph();
+        self.paging.end_row = self.paging.compute_end_row(self.items.len(), self.account, later, is_graph, cx);
+        let new_list_len = self.paging.list_len(self.items.len());
+        self.paging.sync_list_len(old_list_len, new_list_len);
         self.sync_outbox(cx);
         cx.notify();
     }
 
-    fn sync_list_len(&mut self, old_len: usize, new_len: usize) {
-        if new_len > old_len {
-            self.scroll.splice(old_len..old_len, new_len - old_len);
-        } else if new_len < old_len {
-            // Remove trailing rows without resetting scroll position to the top.
-            self.scroll.splice(new_len..old_len, 0);
-        }
-        self.scroll.remeasure();
-    }
-
-    fn compute_end_row(&self, cx: &App) -> Option<EndRow> {
-        if self.items.is_empty() {
-            return None;
-        }
-        if let Some(want) = self.later_page_want() {
-            let state = hub(cx).read(cx).engine.page_state(self.account, &want.key());
-            if let Some(err) = state.error {
-                return Some(EndRow::Failed(err.to_string()));
-            }
-            if state.loading || self.loaded_pages < self.requested_pages() {
-                return Some(EndRow::Loading);
-            }
-        }
-        self.hit_limit.then_some(EndRow::Limit)
-    }
-
     fn update_end_row(&mut self, cx: &App) {
-        let old_len = self.items.len() + usize::from(self.end_row.is_some());
-        self.end_row = self.compute_end_row(cx);
-        let new_len = self.items.len() + usize::from(self.end_row.is_some());
-        self.sync_list_len(old_len, new_len);
+        let later = self.later_page_want();
+        let is_graph = self.is_graph();
+        self.paging.update_end_row(self.items.len(), self.account, later, is_graph, cx);
     }
 
     /// Reads failed Star / Follow outbox entries for rows on this page and drops refused overrides.
@@ -636,19 +508,7 @@ impl FindPage {
     }
 
     fn can_load_more(&self) -> bool {
-        if self.exhausted || self.items.is_empty() || (self.items.len() as u64) >= MAX_RESULTS {
-            return false;
-        }
-        if let Some(total) = self.total_count
-            && (self.items.len() as u64) >= total.min(MAX_RESULTS)
-        {
-            return false;
-        }
-        if self.is_graph() {
-            self.loaded_pages == self.cursors.len() as u64 && self.next_cursor.is_some()
-        } else {
-            self.loaded_pages == self.pages && has_rest_page(self.pages + 1)
-        }
+        self.paging.can_load_more(self.items.len(), self.total_count, self.is_graph())
     }
 
     fn maybe_load_more(&mut self, seen: usize, cx: &mut Context<Self>) {
@@ -663,19 +523,13 @@ impl FindPage {
                     return;
                 }
                 if this.is_graph() {
-                    if let Some(cursor) = this.next_cursor.take() {
+                    if let Some(cursor) = this.paging.take_next_graph() {
                         let want = this.want_for_graph(Some(&cursor));
-                        this.cursors.push(Some(cursor));
                         this.keys.insert(want.key());
                         this.fetch(want, FRESH, cx);
                     }
-                } else {
-                    let next = this.pages + 1;
-                    if !has_rest_page(next) {
-                        return;
-                    }
-                    this.pages = next;
-                    let want = this.want_for_rest(this.pages);
+                } else if let Some(next) = this.paging.take_next_rest() {
+                    let want = this.want_for_rest(next);
                     this.keys.insert(want.key());
                     this.fetch(want, FRESH, cx);
                 }
@@ -742,40 +596,18 @@ impl FindPage {
     fn step(&mut self, by: crate::keys::Movement, cx: &mut Context<Self>) {
         let Some(next) = by.index(self.selected, self.items.len()) else { return };
         self.selected = Some(next);
-        self.scroll.scroll_to_reveal_item(next);
+        self.paging.scroll.scroll_to_reveal_item(next);
         cx.notify();
     }
 
     fn render_end_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = cx.palette();
-        let Some(end) = &self.end_row else {
-            return Empty.into_any_element();
-        };
-        let inner = match end {
-            EndRow::Loading => hstack(8.)
-                .justify_center()
-                .text_size(px(13.))
-                .text_color(color(p.fg_muted))
-                .child(Spinner::new())
-                .child("Loading…")
-                .into_any_element(),
-            EndRow::Failed(why) => hstack(10.)
-                .justify_center()
-                .child(div().text_size(px(13.)).text_color(color(p.fg_danger)).child(why.clone()))
-                .child(
-                    Button::new("find-retry-more")
-                        .small()
-                        .label("Try again")
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_later_page(cx))),
-                )
-                .into_any_element(),
-            EndRow::Limit => div()
-                .text_size(px(13.))
-                .text_color(color(p.fg_muted))
-                .child("GitHub only gives the first 1,000 results.")
-                .into_any_element(),
-        };
-        div().w_full().py(px(14.)).px(px(16.)).flex().justify_center().child(inner).into_any_element()
+        let view = cx.entity().downgrade();
+        self.paging.render_end_row(
+            move |cx| {
+                let _ = view.update(cx, |this, cx| this.retry_later_page(cx));
+            },
+            cx,
+        )
     }
 
     fn header_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -874,7 +706,7 @@ impl FindPage {
         let now = time::now();
         let view = cx.entity();
         let total = self.items.len();
-        let rows = list(self.scroll.clone(), move |i, _, cx| {
+        let rows = list(self.paging.scroll.clone(), move |i, _, cx| {
             view.update(cx, |this, cx| {
                 if i == this.items.len() {
                     return this.render_end_row(cx);
@@ -932,7 +764,7 @@ impl FindPage {
             .flex_1()
             .min_h_0()
             .child(rows)
-            .child(Scrollbar::vertical(&self.scroll))
+            .child(Scrollbar::vertical(&self.paging.scroll))
             .into_any_element()
     }
 }

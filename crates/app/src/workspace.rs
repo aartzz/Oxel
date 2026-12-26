@@ -21,14 +21,14 @@ use views::{
     ActionsPage, ActivityPage, AdvisoryDatabasePage, AdvisoryFormPage, AdvisoryPage, AgentsPage, AlertPage, AnyPage,
     AppSettings, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, CloneGone,
     ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage,
-    DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, FindPage, FocusStep,
-    ForksPage, GistForm, GistPage, GistsPage, HistoryPage, HomePage, How, ImportPage, InboxView, InsightsPage,
-    IssueMoved, KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage, NewIssuePage,
-    NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage, ProjectFieldsPage, ProjectList,
-    ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome,
-    SearchView, SecurityPage, SeekPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage,
-    SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub,
-    new_gist_with, page_nav,
+    DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ExplorePage, FindPage,
+    FocusStep, ForksPage, GistForm, GistPage, GistsPage, HistoryPage, HomePage, How, ImportPage, InboxView,
+    InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage,
+    NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage,
+    ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved, RepoSettingsPage,
+    Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage, SettingsChanged, SettingsPage, SignInAgain,
+    SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, TopicPage, TrendingPage,
+    UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -806,6 +806,11 @@ impl Workspace {
             }
             Route::Search { kind, query } => {
                 wrap(cx.new(|cx| FindPage::new(place.account, *kind, query.clone(), window, cx)), cx)
+            }
+            Route::Explore => wrap(cx.new(|cx| ExplorePage::new(place.account, cx)), cx),
+            Route::Topic(name) => wrap(cx.new(|cx| TopicPage::new(place.account, name.clone(), cx)), cx),
+            Route::Trending { language, since } => {
+                wrap(cx.new(|cx| TrendingPage::new(place.account, language.clone(), *since, cx)), cx)
             }
             Route::Actions { repo, workflow, query } => {
                 let (repo, workflow, query) = (repo.clone(), workflow.clone(), query.clone());

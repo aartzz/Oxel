@@ -59,6 +59,13 @@ fn own_repos(login: &str) -> Vec<Value> {
 
 fn card(repo: &Value, starred: bool) -> Value {
     let rust = repo["language"] == "Rust";
+    let topics: Vec<Value> = repo["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|t| json!({"topic": {"name": t}}))
+        .collect();
     json!({
         "nameWithOwner": repo["full_name"],
         "description": repo["description"],
@@ -69,6 +76,7 @@ fn card(repo: &Value, starred: bool) -> Value {
         "primaryLanguage": {"name": repo["language"], "color": if rust { "#dea584" } else { "#3178c6" }},
         "pushedAt": repo["pushed_at"],
         "licenseInfo": {"name": "MIT License", "spdxId": "MIT"},
+        "repositoryTopics": {"nodes": topics},
     })
 }
 

@@ -134,6 +134,21 @@ pub struct Showcase {
     pub items: Nodes<RepoCard>,
 }
 
+/// A topic attached to a repository.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct RepoTopic {
+    #[serde(deserialize_with = "or_default")]
+    pub topic: TopicName,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct TopicName {
+    #[serde(deserialize_with = "or_default")]
+    pub name: String,
+}
+
 /// What a list or a pinned box shows of a repository.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -157,11 +172,17 @@ pub struct RepoCard {
     pub primary_language: Option<Language>,
     pub license_info: Option<LicenseName>,
     pub pushed_at: Option<String>,
+    #[serde(deserialize_with = "or_default")]
+    pub repository_topics: Nodes<RepoTopic>,
 }
 
 impl RepoCard {
     pub fn name(&self) -> &str {
         self.name_with_owner.split_once('/').map_or(&self.name_with_owner, |(_, name)| name)
+    }
+
+    pub fn topics(&self) -> Vec<&str> {
+        self.repository_topics.iter().map(|t| t.topic.name.as_str()).filter(|name| !name.is_empty()).collect()
     }
 
     /// The word in the little outlined tag, as github.com writes it.

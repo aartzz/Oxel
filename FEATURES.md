@@ -23,6 +23,7 @@ What GitHub offers, and where [Oxel](README.md) stands on a Mac. [Windows and Li
 | **Actions** | Runs, jobs, logs, also step by step while a job runs, starting a workflow by hand, re-running, cancelling, approving deployments, switching workflows on or off, deleting artifacts, graph of a run, looking inside artifacts, downloading them, test results, caches, comparing two runs, starter workflows, checks and completions for workflow files |
 | **Repositories** | Creating, from a template too, forking, syncing a fork, importing, publishing a local folder |
 | **Search** | Searching repositories, people, commits, topics and discussions with counts by kind, sidebar filters, qualifier and recent-search completions, search syntax help, sorting, starring and following from results, and links to code, issue and pull request searches |
+| **Explore** | Explore page with new and popular repositories this week, topics of your stars, and featured topics; topic pages with related topics, sorting and repository lists; new and popular repositories filtered by language and time window |
 | **Code** | Repository page, files, README, highlighting, CSV and TSV tables, Jupyter notebooks, rendered AsciiDoc/reStructuredText/Org, images with zoom and backgrounds, symbols of a file, definitions and uses of a name (by name, in clones on this Mac), zip and tar listings, hex view of binary files, blame, history, commits, branches, tags (creating and deleting), compare, code search, wrapping and very long lines, jumping to a line, documents and license summary, contributors, submodules and links, ignored revisions in blame, checks and signatures beside commits, making, renaming, deleting and restoring branches, editing About, citing, downloading files and zips, stargazers and watchers, comments on commits and their lines, activity with restoring of lost commits, deployments, instant search in your clones on any branch |
 | **Releases** | Reading, writing, editing, publishing, deleting, generating notes, uploading and downloading files with checksum verification, verifying with `gh`, comparing releases, reactions |
 | **Changing files** | Writing, uploading, moving and deleting files without a clone, on a branch, with a pull request or in a fork |
@@ -52,7 +53,7 @@ What GitHub offers, and where [Oxel](README.md) stands on a Mac. [Windows and Li
 | **Code** | Replacing in files, more file types such as PDF, SQLite, fonts, video, audio, 3D models and Quick Look |
 | **Actions** | An alert for every run you start, progress in the Dock |
 | **Releases** | Verifying without the `gh` command |
-| **Home** | Activity feed, Explore, topics, new and popular repositories |
+| **Home** | Activity feed |
 | **Your account** | Editing your profile, status, star lists, SSH and GPG keys, usage |
 | **Organizations** | Teams, managing people, settings |
 | **Repository settings** | Teams and apps that may bypass a rule |

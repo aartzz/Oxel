@@ -2,9 +2,10 @@
 
 use serde::Deserialize;
 
+pub use crate::profile::{RepoTopic, TopicName};
 use crate::{
     discussions::{Author as DiscussionAuthor, Category},
-    graph::{Nodes, RepoName},
+    graph::RepoName,
     models::{User, null_default},
     profile::{PageInfo, RepoCard, Total, or_default},
 };
@@ -86,31 +87,16 @@ pub struct RepoHit {
     #[serde(deserialize_with = "or_default")]
     pub viewer_has_starred: bool,
     pub updated_at: Option<String>,
-    #[serde(deserialize_with = "or_default")]
-    pub repository_topics: Nodes<RepoTopic>,
 }
 
 impl RepoHit {
     pub fn topics(&self) -> Vec<&str> {
-        self.repository_topics.iter().map(|t| t.topic.name.as_str()).filter(|name| !name.is_empty()).collect()
+        self.card.topics()
     }
 
     pub fn last_changed(&self) -> Option<&str> {
         self.card.pushed_at.as_deref().or(self.updated_at.as_deref()).filter(|s| !s.is_empty())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default)]
-pub struct RepoTopic {
-    pub topic: TopicName,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default)]
-pub struct TopicName {
-    #[serde(deserialize_with = "or_default")]
-    pub name: String,
 }
 
 /// A person or organization in search results.
@@ -235,6 +221,35 @@ impl TopicHit {
     pub fn summary(&self) -> Option<&str> {
         self.short_description.as_deref().or(self.description.as_deref()).map(str::trim).filter(|s| !s.is_empty())
     }
+}
+
+/// A topic from GraphQL `topic(name:)`.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TopicAnswer {
+    pub topic: Option<TopicInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TopicInfo {
+    #[serde(deserialize_with = "or_default")]
+    pub name: String,
+    #[serde(deserialize_with = "or_default")]
+    pub stargazer_count: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub viewer_has_starred: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub related_topics: Vec<Option<RelatedTopic>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RelatedTopic {
+    #[serde(deserialize_with = "or_default")]
+    pub name: String,
+    #[serde(deserialize_with = "or_default")]
+    pub stargazer_count: u64,
 }
 
 #[cfg(test)]

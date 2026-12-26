@@ -76,8 +76,10 @@ impl CodePage {
                 .child(div().min_w_0().truncate().child(url))
         });
         let topics = info.filter(|r| !r.topics.is_empty()).map(|r| {
-            hstack(4.).flex_wrap().children(r.topics.iter().map(|topic| {
-                div()
+            hstack(4.).flex_wrap().children(r.topics.iter().enumerate().map(|(i, topic)| {
+                let chip = div()
+                    .id(("about-topic", i))
+                    .aria_label(format!("Topic {topic}"))
                     .px(px(10.))
                     .rounded_full()
                     .bg(color(p.bg_accent_muted))
@@ -85,7 +87,9 @@ impl CodePage {
                     .text_size(px(12.))
                     .line_height(px(22.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(topic.clone())
+                    .hover(|s| s.underline())
+                    .child(topic.clone());
+                leads_to(chip, self.account, Route::Topic(topic.clone()))
             }))
         });
         let license = info.and_then(|r| r.license.as_ref()).filter(|l| !l.name.is_empty());

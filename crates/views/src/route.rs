@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sync::{
     activity::ActivityFilter,
     code::{encode_path, is_full_sha},
-    find::Kind as SearchKind,
+    find::{Kind as SearchKind, Since},
     security::AlertKind,
     wants::encode,
 };
@@ -265,6 +265,17 @@ pub enum Route {
         #[serde(default)]
         kind: SearchKind,
         query: String,
+    },
+    /// Explore: new and popular, topics of your stars, and featured topics.
+    Explore,
+    /// One GitHub topic and its repositories.
+    Topic(String),
+    /// "New and popular" repositories, optionally filtered by language and time window.
+    Trending {
+        #[serde(default)]
+        language: String,
+        #[serde(default)]
+        since: Since,
     },
     /// Lines of a file, counted from 1.
     Lines {
@@ -1108,6 +1119,20 @@ impl Route {
             Self::CodeSearch { repo: None, query } => format!("{at}/search?type=code&q={}", encode(query)),
             Self::CodeSearch { repo: Some(repo), query } => format!("{at}/{repo}/search?type=code&q={}", encode(query)),
             Self::Search { kind, query } => format!("{at}/search?q={}&type={}", encode(query), kind.slug()),
+            Self::Explore => format!("{at}/explore"),
+            Self::Topic(name) => format!("{at}/topics/{}", encode_name(name)),
+            Self::Trending { language, since } => {
+                let lang = if language.is_empty() {
+                    String::new()
+                } else {
+                    format!("/{}", encode_name(&language.to_ascii_lowercase()))
+                };
+                let qs = match since {
+                    Since::Daily => String::new(),
+                    other => format!("?since={}", other.slug()),
+                };
+                format!("{at}/trending{lang}{qs}")
+            }
             Self::Actions { repo, workflow, query } => {
                 let mut url = format!("{at}/{repo}/actions");
                 if !workflow.is_empty() {
@@ -1328,6 +1353,7 @@ impl Route {
             ) => (owner, org, number) == (other_owner, other_org, other_number),
             (Self::Settings(_), Self::Settings(_)) => true,
             (Self::Search { .. }, Self::Search { .. }) => true,
+            (Self::Trending { .. }, Self::Trending { .. }) => true,
             _ => self == other,
         }
     }
@@ -1464,6 +1490,19 @@ impl Route {
             ["new", "import"] => Some(Self::Import),
             ["advisories"] => Some(Self::Advisories { query: param("query").unwrap_or_default() }),
             ["advisories", ghsa] => Some(Self::KnownAdvisory { ghsa: decode_name(ghsa) }),
+            ["explore"] | ["topics"] => Some(Self::Explore),
+            ["topics", name] => {
+                let name = decode_name(name).to_ascii_lowercase();
+                (!name.is_empty()).then_some(Self::Topic(name))
+            }
+            ["trending"] => Some(Self::Trending {
+                language: String::new(),
+                since: param("since").as_deref().and_then(Since::from_slug).unwrap_or_default(),
+            }),
+            ["trending", lang] => Some(Self::Trending {
+                language: decode_name(lang).to_ascii_lowercase(),
+                since: param("since").as_deref().and_then(Since::from_slug).unwrap_or_default(),
+            }),
             [owner, ..] if is_reserved_owner(owner) => None,
             // Apps have a page of another kind.
             [login] if !login.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') => {
@@ -1808,6 +1847,9 @@ impl Route {
             Self::Tags(_) | Self::Releases(_) | Self::Release { .. } | Self::EditRelease { .. } => Octicon::Tag,
             Self::Compare { .. } => Octicon::GitCompare,
             Self::CodeSearch { .. } | Self::Search { .. } => Octicon::Search,
+            Self::Explore => Octicon::Telescope,
+            Self::Topic(_) => Octicon::Tag,
+            Self::Trending { .. } => Octicon::Flame,
             Self::Actions { .. } | Self::Run { .. } | Self::NewWorkflow(_) => Octicon::Play,
             Self::Artifact { .. } => Octicon::Package,
             Self::Caches(_) => Octicon::Cache,
@@ -1943,6 +1985,15 @@ impl Route {
             Self::Search { kind, query } => {
                 let query = query.trim();
                 if query.is_empty() { format!("Search · {}", kind.label()) } else { format!("Search: {query}") }
+            }
+            Self::Explore => "Explore".into(),
+            Self::Topic(name) => format!("Topic · {name}"),
+            Self::Trending { language, .. } => {
+                if language.is_empty() {
+                    "New and popular".into()
+                } else {
+                    format!("New and popular · {language}")
+                }
             }
             Self::Actions { repo, .. } => format!("Actions · {}", short_repo(repo)),
             Self::Caches(repo) => format!("Caches · {}", short_repo(repo)),
@@ -2211,6 +2262,14 @@ mod tests {
             Route::Search { kind: SearchKind::Commits, query: "fix crash".into() },
             Route::Search { kind: SearchKind::Topics, query: "rust".into() },
             Route::Search { kind: SearchKind::Discussions, query: "roadmap".into() },
+            Route::Explore,
+            Route::Topic("rust".into()),
+            Route::Topic("rocket-science".into()),
+            Route::Trending { language: String::new(), since: Since::Daily },
+            Route::Trending { language: String::new(), since: Since::Weekly },
+            Route::Trending { language: "rust".into(), since: Since::Monthly },
+            Route::Trending { language: "c++".into(), since: Since::Weekly },
+            Route::Trending { language: "jupyter-notebook".into(), since: Since::Daily },
             Route::Projects { repo: repo(), closed: false, words: String::new() },
             Route::Projects { repo: repo(), closed: true, words: String::new() },
             Route::Projects { repo: repo(), closed: true, words: "launch plan".into() },
@@ -2395,17 +2454,14 @@ mod tests {
             "github.com/o/r/pull/x",
             "https://github.com/settings/profile",
             "https://github.com/orgs/acme/teams",
-            "https://github.com/explore",
             "https://github.com/dependabot[bot]",
             "https://github.com/marketplace/actions",
-            "https://github.com/topics/rust",
             "https://github.com/explore/email",
             "https://github.com/sponsors/mona",
             "https://github.com/features/actions",
             "https://github.com/login/oauth",
             "https://github.com/about/team",
             "https://github.com/collections/made-in-india",
-            "https://github.com/trending/rust",
             "https://github.com/stars/mona",
             "https://github.com/organizations/new",
             "https://github.com/users/mona",
@@ -2513,5 +2569,32 @@ mod tests {
     fn a_list_says_whose_it_is() {
         assert_eq!(Route::Issues("repo:acme/rocket is:open".into()).title(), "Issues · rocket");
         assert_eq!(Route::Pulls("is:open author:@me".into()).title(), "Pull requests");
+    }
+
+    #[test]
+    fn explore_topic_and_trending_addresses_parse() {
+        assert_eq!(Route::from_url("https://github.com/explore"), Some(Route::Explore));
+        assert_eq!(Route::from_url("https://github.com/topics"), Some(Route::Explore));
+        assert_eq!(Route::from_url("https://github.com/topics/Rust"), Some(Route::Topic("rust".into())));
+        assert_eq!(
+            Route::from_url("https://github.com/trending"),
+            Some(Route::Trending { language: String::new(), since: Since::Daily })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/trending/c%2B%2B?since=monthly"),
+            Some(Route::Trending { language: "c++".into(), since: Since::Monthly })
+        );
+        assert_eq!(
+            Route::from_url("https://github.com/trending/jupyter-notebook?since=weekly"),
+            Some(Route::Trending { language: "jupyter-notebook".into(), since: Since::Weekly })
+        );
+        assert_eq!(
+            Route::Trending { language: "c++".into(), since: Since::Monthly }.url(),
+            "https://github.com/trending/c%2B%2B?since=monthly"
+        );
+        assert_eq!(
+            Route::Trending { language: "jupyter-notebook".into(), since: Since::Daily }.url(),
+            "https://github.com/trending/jupyter-notebook"
+        );
     }
 }

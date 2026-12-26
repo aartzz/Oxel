@@ -111,6 +111,9 @@ pub fn should_record(route: &Route) -> bool {
         | Route::EditGist { .. } => false,
 
         Route::Home
+        | Route::Explore
+        | Route::Topic(_)
+        | Route::Trending { .. }
         | Route::Inbox
         | Route::Profile { .. }
         | Route::Pulls(_)

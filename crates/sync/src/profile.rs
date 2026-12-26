@@ -10,6 +10,7 @@ const CARD: &str = "\
 fragment Card on Repository {
   nameWithOwner description isPrivate isArchived isFork isTemplate parent { nameWithOwner }
   stargazerCount forkCount primaryLanguage { name color } pushedAt licenseInfo { name spdxId }
+  repositoryTopics(first: 10) { nodes { topic { name } } }
 }";
 
 const REPO_HEAD: &str = "\

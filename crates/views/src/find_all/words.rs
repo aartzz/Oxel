@@ -17,7 +17,7 @@ pub(super) struct Qualifier {
 pub(super) const TOP_LANGUAGES: &[&str] =
     &["TypeScript", "Python", "JavaScript", "Java", "C#", "C++", "Go", "Rust", "PHP", "Swift"];
 
-pub(super) const MORE_LANGUAGES: &[&str] = &[
+pub(crate) const MORE_LANGUAGES: &[&str] = &[
     "TypeScript",
     "Python",
     "JavaScript",
