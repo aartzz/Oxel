@@ -36,6 +36,7 @@ pub const TEMPLATE: &str = "\
 # code = \"SF Mono\"
 # size = 14.0 # 10..=24
 # code_size = 12.0 # 9..=24
+# ligatures = true # joins code pairs such as -> and != in fonts that have them
 # [inbox]
 # group_by = \"date\" # \"date\", \"repository\", \"reason\" or \"none\"
 # mark_read_on_open = true
@@ -153,7 +154,7 @@ cfg_struct! {
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
     #[derive(Eq)] Tabs { first: Start, new: Start, restore: Restore }
     #[derive(Default,Eq)] Merge { method: MergeMethod }
-    Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32 }
+    Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32, ligatures: bool }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
     #[derive(Eq)] Reviews {
         /// Whether line comments wait in Oxel alone until the review is sent, instead of in a pending review on GitHub.
@@ -170,7 +171,7 @@ defaults!(
     Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into(), accent: "default".into(), accent_links: false, graph: Graph::Github },
     Diff => Self { view: DiffView::Unified, tab_width: 4, hide_whitespace: false, context: 3 },
     Tabs => Self { restore: Restore::All, first: Start::Inbox, new: Start::Home },
-    Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0 },
+    Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0, ligatures: true },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
     Reviews => Self { keep_drafts_local: false },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
@@ -357,7 +358,8 @@ impl Settings {
                     "ui" => c.set(&mut s.font.ui, v, sp, v.as_str().map(|x| Some(x.into())), "font.ui must be a string."),
                     "code" => c.set(&mut s.font.code, v, sp, v.as_str().map(|x| Some(x.into())), "font.code must be a string."),
                     "size" => c.num(&mut s.font.size, "font.size", v, sp, 10.0, 24.0),
-                    "code_size" => c.num(&mut s.font.code_size, "font.code_size", v, sp, 9.0, 24.0)),
+                    "code_size" => c.num(&mut s.font.code_size, "font.code_size", v, sp, 9.0, 24.0),
+                    "ligatures" => c.bool(&mut s.font.ligatures, "font.ligatures", v, sp)),
                 "density" => c.en(&mut s.density, "density", item, sp, "\"comfortable\" or \"compact\"", DENS),
                 "global_shortcut" => c.set(
                     &mut s.global_shortcut,

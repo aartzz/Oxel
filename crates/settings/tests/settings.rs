@@ -115,6 +115,7 @@ fn defaults_and_missing_file_not_created() {
     assert_eq!(s.font.code, None);
     assert_eq!(s.font.size, 14.0);
     assert_eq!(s.font.code_size, 12.0);
+    assert!(s.font.ligatures);
     assert_eq!(s.density, Density::Comfortable);
     assert_eq!(s.inbox.group_by, GroupBy::Date);
     assert!(s.inbox.mark_read_on_open);
@@ -158,6 +159,7 @@ fn template_uncommented_is_valid() {
     assert_eq!(s.theme.mode, Mode::System);
     assert_eq!(s.font.size, 14.0);
     assert_eq!(s.font.code_size, 12.0);
+    assert!(s.font.ligatures);
     assert_eq!(s.density, Density::Comfortable);
     assert_eq!(s.inbox.group_by, GroupBy::Date);
     assert!(s.inbox.mark_read_on_open);
@@ -296,6 +298,35 @@ fn syntax_error_reports_line_and_defaults() {
     assert_eq!(s, Settings::default());
     assert_eq!(probs.len(), 1);
     assert_eq!(probs[0].line, 3);
+}
+
+#[test]
+fn font_ligatures_and_file_comments_are_kept() {
+    let (s, probs) = Settings::parse("[font]\nligatures = false");
+    assert!(probs.is_empty(), "{probs:?}");
+    assert!(!s.font.ligatures);
+
+    let (s, probs) = Settings::parse("[font]\nligatures = \"yes\"");
+    assert!(s.font.ligatures);
+    assert_eq!(probs.len(), 1);
+    assert_eq!(probs[0].line, 2);
+
+    let tmp = TempDir::new("font-comments");
+    let path = tmp.path().join("settings.toml");
+    fs::write(&path, "# my header\n[font]\n# keep this note\nsize = 14\nui = \"Helvetica\" # inline\n").unwrap();
+    let file = SettingsFile::open(path.clone());
+    file.edit(&["font", "ligatures"], false).unwrap();
+    file.edit(&["font", "ui"], "Georgia").unwrap();
+    let edited = fs::read_to_string(&path).unwrap();
+    assert!(edited.contains("# inline"), "{edited}");
+    file.remove(&["font", "ui"]).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# my header"), "{text}");
+    assert!(text.contains("# keep this note"), "{text}");
+    let (reloaded, probs) = Settings::parse(&text);
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(reloaded.font.ui, None);
+    assert!(!reloaded.font.ligatures);
 }
 
 #[test]

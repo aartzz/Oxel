@@ -19,6 +19,10 @@ pub fn set(key: &[&str], value: impl Into<settings::Value>, cx: &mut App) {
     hub(cx).clone().update(cx, |hub, cx| hub.set(key, value, cx));
 }
 
+pub fn remove(key: &[&str], cx: &mut App) {
+    hub(cx).clone().update(cx, |hub, cx| hub.change_settings(|file| file.remove(key), cx));
+}
+
 /// The groups of a section, which scroll as a whole. Above them is what's wrong in the settings
 /// file, whichever section is open.
 pub fn page(id: &'static str, groups: impl IntoIterator<Item = Div>, cx: &App) -> Stateful<Div> {
@@ -78,8 +82,11 @@ pub fn toggle_row(
     disabled: bool,
     cx: &App,
 ) -> Div {
-    let switch =
-        Switch::new(title).checked(checked).disabled(disabled).on_click(move |next: &bool, _, cx| set(key, *next, cx));
+    let switch = Switch::new(title)
+        .accessibility_label(title)
+        .checked(checked)
+        .disabled(disabled)
+        .on_click(move |next: &bool, _, cx| set(key, *next, cx));
     row(title, desc, disabled, switch, cx)
 }
 
@@ -122,6 +129,7 @@ pub fn stepper(name: &'static str, key: &'static [&'static str], value: f32, min
         Button::new((name, idx))
             .small()
             .icon(icon)
+            .accessibility_label(tip.clone())
             .tooltip(tip)
             .disabled(disabled)
             .on_click(move |_, _, cx| set(key, f64::from(next), cx))
@@ -138,6 +146,7 @@ pub fn int_stepper(name: &'static str, key: &'static [&'static str], value: i32,
         Button::new((name, idx))
             .small()
             .icon(icon)
+            .accessibility_label(tip.clone())
             .tooltip(tip)
             .disabled(disabled)
             .on_click(move |_, _, cx| set(key, i64::from(next), cx))

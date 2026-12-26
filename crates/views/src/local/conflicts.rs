@@ -468,6 +468,7 @@ impl LocalPage {
                                 .rounded(px(6.))
                                 .bg(color(p.bg_muted))
                                 .font_family(code_font.clone())
+                                .font_features(cx.look().code_features())
                                 .text_size(code_size)
                                 .text_color(color(p.fg_muted))
                                 .child(preview),
@@ -500,6 +501,7 @@ impl LocalPage {
                                 div()
                                     .p(px(8.))
                                     .font_family(code_font.clone())
+                                    .font_features(cx.look().code_features())
                                     .text_size(code_size)
                                     .child(if body.is_empty() { "(empty)".to_string() } else { body }),
                             )

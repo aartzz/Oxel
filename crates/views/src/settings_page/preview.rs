@@ -31,13 +31,23 @@ pub struct Trying {
     pub side: Option<bool>,
     /// The one under the pointer in the open menu.
     pub theme: Option<&'static Palette>,
+    /// Font under the pointer in an open font menu: `Some(None)` previews the default.
+    pub ui_font: Option<Option<SharedString>>,
+    pub code_font: Option<Option<SharedString>>,
     accent: Option<Accent>,
     mode: Mode,
 }
 
 impl Trying {
     pub fn new(cx: &App) -> Self {
-        Self { side: None, theme: None, accent: None, mode: hub(cx).read(cx).settings.theme.mode }
+        Self {
+            side: None,
+            theme: None,
+            ui_font: None,
+            code_font: None,
+            accent: None,
+            mode: hub(cx).read(cx).settings.theme.mode,
+        }
     }
 
     /// The settings changed. With another mode the preview goes along again.
@@ -104,14 +114,39 @@ impl Appearance {
             .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_muted)).child(shown.name))
             .child(side("Light", false))
             .child(side("Dark", true));
-        vstack(8.).child(bar).child(oxel(&shown, self.trying.accent(&settings.theme), settings, shape, cx))
+        vstack(8.).child(bar).child(oxel(
+            &shown,
+            self.trying.accent(&settings.theme),
+            &self.trying,
+            settings,
+            shape,
+            cx,
+        ))
     }
 }
 
 /// Tabs and header, a list with an unread and a merged pull request, the main button, the
 /// contribution graph and a diff, in a theme that needn't be the one in use.
-fn oxel(p: &Palette, accent: Accent, settings: &Settings, shape: Shape, cx: &App) -> impl IntoElement + use<> {
+fn oxel(
+    p: &Palette,
+    accent: Accent,
+    trying: &Trying,
+    settings: &Settings,
+    shape: Shape,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let (fg, muted) = (color(p.fg_default), color(p.fg_muted));
+    let look = ui::Look { code_ligatures: settings.font.ligatures, ..ui::Look::default() };
+    let ui_font = match &trying.ui_font {
+        Some(Some(name)) => name.clone(),
+        Some(None) => look.ui_font.clone(),
+        None => ui::fonts::resolve(settings.font.ui.as_deref(), look.ui_font.clone(), cx),
+    };
+    let code_font = match &trying.code_font {
+        Some(Some(name)) => name.clone(),
+        Some(None) => look.code_font.clone(),
+        None => ui::fonts::resolve(settings.font.code.as_deref(), look.code_font.clone(), cx),
+    };
     // A bit smaller than in the app, but every step shows.
     let text = settings.font.size * 12. / 14.;
     let code = settings.font.code_size * 11. / 12.;
@@ -135,12 +170,14 @@ fn oxel(p: &Palette, accent: Accent, settings: &Settings, shape: Shape, cx: &App
         .overflow_hidden()
         .bg(color(p.bg_default))
         .text_color(fg)
+        .font_family(ui_font)
         .child(top(p, text.min(14.)))
         .child(body.p(px(12.)).child(half().child(title(p, text)).child(pulls(p, text, compact))).child(
             half().child(graph::sample(graph::style(settings.theme.graph), p, accent, room)).child(diff(
                 p,
                 code,
-                cx.look().code_font.clone(),
+                code_font,
+                look.code_features(),
                 muted,
             )),
         ))
@@ -263,7 +300,7 @@ fn pulls(p: &Palette, text: f32, compact: bool) -> Div {
         .child(pull(Octicon::GitMerge, p.fg_done, "Count down from ten", "#41 by grace, fixes\u{a0}", "#38", false))
 }
 
-fn diff(p: &Palette, text: f32, font: SharedString, muted: Hsla) -> Div {
+fn diff(p: &Palette, text: f32, font: SharedString, features: FontFeatures, muted: Hsla) -> Div {
     let high = px((text * 1.64).round());
     // `(what, color)` for every word of a line.
     let line = |number: &'static str, colors: Option<(u32, u32)>, words: &[(&'static str, u32)]| {
@@ -304,10 +341,19 @@ fn diff(p: &Palette, text: f32, font: SharedString, muted: Hsla) -> Div {
     ];
     boxed(p)
         .font_family(font)
+        .font_features(features)
         .text_size(px(text))
         .line_height(high)
-        .child(line("7", None, &[("fn\u{a0}", keyword), ("launch", entity), ("() {", plain)]))
-        .child(line("8", removed, &[("\u{a0}\u{a0}countdown", entity), ("(", plain), ("3", number), (");", plain)]))
+        .child(line(
+            "7",
+            None,
+            &[("fn\u{a0}", keyword), ("launch", entity), ("() -> ", plain), ("bool", keyword), (" {", plain)],
+        ))
+        .child(line(
+            "8",
+            removed,
+            &[("\u{a0}\u{a0}countdown", entity), ("(", plain), ("3", number), (") != ", plain), ("0", number)],
+        ))
         .child(line("8", added, &new))
         .child(line("9", None, &[("}\u{a0}", plain), ("// and up", p.prettylights_syntax_comment)]))
 }

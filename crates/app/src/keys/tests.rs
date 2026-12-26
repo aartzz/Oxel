@@ -200,6 +200,12 @@ ctrl-p theme_menu::Previous ThemeMenu
 enter theme_menu::Choose ThemeMenu
 space theme_menu::Choose ThemeMenu
 escape theme_menu::Dismiss ThemeMenu
+down font_menu::Next FontMenu > Input
+ctrl-n font_menu::Next FontMenu > Input
+up font_menu::Previous FontMenu > Input
+ctrl-p font_menu::Previous FontMenu > Input
+escape font_menu::Dismiss FontMenu > Input
+escape font_menu::Dismiss FontMenu
 down picker::Next Picker > Input
 ctrl-n picker::Next Picker > Input
 up picker::Previous Picker > Input

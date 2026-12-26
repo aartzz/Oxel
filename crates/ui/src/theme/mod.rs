@@ -8,7 +8,7 @@ mod schemes;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use gpui_kit::{
-    App, Global, Hsla, Pixels, SharedString, Window, WindowAppearance,
+    App, FontFeatures, Global, Hsla, Pixels, SharedString, Window, WindowAppearance,
     component::{Theme, ThemeMode},
     px, rgba,
 };
@@ -77,6 +77,7 @@ pub struct Look {
     pub code_font: SharedString,
     pub text_size: Pixels,
     pub code_size: Pixels,
+    pub code_ligatures: bool,
     pub compact: bool,
 }
 
@@ -92,6 +93,7 @@ impl Default for Look {
             code_font: if cfg!(target_os = "macos") { "Menlo".into() } else { SharedString::default() },
             text_size: px(14.),
             code_size: px(12.),
+            code_ligatures: true,
             compact: false,
         }
     }
@@ -101,6 +103,18 @@ impl Look {
     /// A theme with the user's accent.
     pub fn applied(&self, theme: &Palette) -> Palette {
         self.accent.applied(theme, self.accent_links)
+    }
+
+    /// OpenType features for code: leaves the font's defaults when ligatures are on,
+    /// or turns off contextual alternates (`calt`) and standard ligatures (`liga`).
+    pub fn code_features(&self) -> FontFeatures {
+        if self.code_ligatures {
+            FontFeatures::default()
+        } else {
+            static OFF: LazyLock<FontFeatures> =
+                LazyLock::new(|| FontFeatures(Arc::new(vec![("calt".into(), 0), ("liga".into(), 0)])));
+            OFF.clone()
+        }
     }
 }
 

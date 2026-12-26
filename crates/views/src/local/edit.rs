@@ -117,6 +117,7 @@ impl Render for Edit {
         let same = self.input.read(cx).value().as_ref() == self.text;
         let field = div()
             .font_family(look.code_font.clone())
+            .font_features(look.code_features())
             .text_size(look.code_size)
             .child(Textarea::new(&self.input).aria_label("Lines").disabled(self.saving));
         let words = "This changes the file. Nothing is staged.";

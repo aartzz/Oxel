@@ -3,12 +3,13 @@
 use std::mem::take;
 
 use gpui_kit::{prelude::*, *};
-use settings::{Dates, Density, Mode, Theme};
-use ui::{Accent, ActiveLook, Button, Input, InputEvent, InputState, Tooltip, color, theme};
+use settings::{Dates, Density, Font, Mode, Theme};
+use ui::{Accent, ActiveLook, Button, Input, InputEvent, InputState, Octicon, Tooltip, color, fonts, octicon, theme};
 
 use super::{
+    fonts::{FontEvent, FontMenu},
     preview::{self, Shape, Trying},
-    rows::{EDGE, HasMenus, OpenMenu, group, menu_row, page, row, segmented, set, stepper, toggle_row},
+    rows::{EDGE, HasMenus, OpenMenu, card, group, menu_row, page, remove, row, segmented, set, stepper, toggle_row},
     themes::{ThemeEvent, ThemeMenu, swatch},
 };
 use crate::{
@@ -28,14 +29,22 @@ const GAP: f32 = 32.;
 /// From this width of the window on, the rows keep enough room with the preview next to them.
 const BESIDE: f32 = 1220.;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    LightTheme,
+    DarkTheme,
+    UiFont,
+    CodeFont,
+}
+
 pub struct Appearance {
     accent_input: Entity<InputState>,
     /// What was typed there last is not a color.
     accent_wrong: bool,
-    /// For the dark theme, or for the light one.
-    menu: OpenMenu<bool>,
+    menu: OpenMenu<Menu>,
     /// What the preview shows in place of the settings.
     pub(super) trying: Trying,
+    scroll: ScrollHandle,
     focus: FocusHandle,
 }
 
@@ -88,11 +97,16 @@ impl Appearance {
             cx.notify();
         })
         .detach();
+        let weak = cx.weak_entity();
+        fonts::load(cx, move |cx| {
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        });
         Self {
             accent_input: accent_input(window, cx),
             accent_wrong: false,
             menu: OpenMenu::none(),
             trying: Trying::new(cx),
+            scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         }
     }
@@ -191,55 +205,151 @@ impl Appearance {
 
     fn theme_row(&self, dark: bool, chosen: &str, cx: &mut Context<Self>) -> Div {
         let chosen = theme::choose(chosen, dark);
-        let (title, help) = match dark {
-            false => ("Light theme", "Used in light mode."),
-            true => ("Dark theme", "Used in dark mode."),
+        let (title, help, setting) = match dark {
+            false => ("Light theme", "Used in light mode.", Menu::LightTheme),
+            true => ("Dark theme", "Used in dark mode.", Menu::DarkTheme),
         };
         let button = Button::new(title)
             .accessibility_label(format!("{title}: {}", chosen.name))
             .child(swatch(chosen))
             .child(chosen.name);
-        menu_row(&self.menu, dark, title, help, button, cx)
+        menu_row(&self.menu, setting, title, help, button, cx)
+    }
+
+    fn missing_font_notice(code: bool, chosen: Option<&str>, cx: &App) -> Option<String> {
+        let missing = fonts::missing(chosen, cx)?;
+        let fallback = if code { fonts::default_code_label() } else { fonts::default_ui_label() };
+        Some(format!("Not installed: {missing}. Using {fallback}."))
+    }
+
+    fn font_row(&self, code: bool, font_cfg: &Font, cx: &mut Context<Self>) -> Div {
+        let p = cx.palette();
+        let default_look = ui::Look { code_ligatures: font_cfg.ligatures, ..ui::Look::default() };
+        let (title, help, setting, chosen, default_label, default_family, sample_text, size) = match code {
+            false => (
+                "Interface font",
+                "Menus, lists, headings and comments.",
+                Menu::UiFont,
+                font_cfg.ui.as_deref(),
+                fonts::default_ui_label(),
+                default_look.ui_font.clone(),
+                "The quick brown fox jumps over the lazy dog — 0123456789",
+                font_cfg.size,
+            ),
+            true => (
+                "Code font",
+                "Files, diffs, code blocks and the editor.",
+                Menu::CodeFont,
+                font_cfg.code.as_deref(),
+                fonts::default_code_label(),
+                default_look.code_font.clone(),
+                "fn launch(n: usize) -> bool { n != 0 && n <= 42 }",
+                font_cfg.code_size,
+            ),
+        };
+        let chosen_non_empty = chosen.filter(|s| !s.is_empty());
+        let button_text = match chosen_non_empty {
+            Some(name) => name.to_string(),
+            None => format!("Default ({default_label})"),
+        };
+        let button = Button::new(title)
+            .accessibility_label(format!("{title}: {button_text}"))
+            .child(div().max_w(px(200.)).truncate().child(button_text));
+        let missing = Self::missing_font_notice(code, chosen, cx);
+        let preview_family = match if code { &self.trying.code_font } else { &self.trying.ui_font } {
+            Some(Some(name)) => name.clone(),
+            Some(None) => default_family,
+            None => fonts::resolve(chosen, default_family, cx),
+        };
+        let sample = card(10., p.bg_muted, p.border_default, div())
+            .w_full()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .truncate()
+            .font_family(preview_family)
+            .when(code, |d| d.font_features(default_look.code_features()))
+            .text_size(px(size))
+            .text_color(color(p.fg_default))
+            .child(sample_text);
+        let notice = missing.map(|msg| {
+            hstack(6.)
+                .text_size(px(12.))
+                .text_color(color(p.fg_attention))
+                .child(octicon(Octicon::Alert, p.fg_attention).size(px(14.)))
+                .child(msg)
+        });
+        vstack(8.).child(menu_row(&self.menu, setting, title, help, button, cx)).children(notice).child(sample)
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu.close();
         self.trying.theme = None;
+        self.trying.ui_font = None;
+        self.trying.code_font = None;
         self.focus.focus(window, cx);
         cx.notify();
     }
 }
 
 impl HasMenus for Appearance {
-    type Setting = bool;
+    type Setting = Menu;
 
-    fn menu(&mut self) -> &mut OpenMenu<bool> {
+    fn menu(&mut self) -> &mut OpenMenu<Menu> {
         &mut self.menu
     }
 
-    fn open_menu(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let themes = &hub(cx).read(cx).settings.theme;
-        let (key, chosen) = if dark { ("dark", &themes.dark) } else { ("light", &themes.light) };
-        let chosen = theme::choose(chosen, dark);
-        let menu = cx.new(|cx| ThemeMenu::new(chosen, dark, cx));
-        cx.subscribe_in(&menu, window, move |this, _, event: &ThemeEvent, window, cx| {
-            match event {
-                ThemeEvent::Pointed(theme) => {
-                    this.trying.theme = Some(*theme);
-                    return cx.notify();
-                }
-                ThemeEvent::Chosen(id) => {
-                    this.trying.side = Some(dark);
-                    set(&["theme", key], *id, cx);
-                }
-                ThemeEvent::Closed => {}
+    fn open_menu(&mut self, setting: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        match setting {
+            Menu::LightTheme | Menu::DarkTheme => {
+                let dark = setting == Menu::DarkTheme;
+                let themes = &hub(cx).read(cx).settings.theme;
+                let (key, chosen) = if dark { ("dark", &themes.dark) } else { ("light", &themes.light) };
+                let chosen = theme::choose(chosen, dark);
+                let menu = cx.new(|cx| ThemeMenu::new(chosen, dark, cx));
+                cx.subscribe_in(&menu, window, move |this, _, event: &ThemeEvent, window, cx| {
+                    match event {
+                        ThemeEvent::Pointed(theme) => {
+                            this.trying.theme = Some(*theme);
+                            return cx.notify();
+                        }
+                        ThemeEvent::Chosen(id) => {
+                            this.trying.side = Some(dark);
+                            set(&["theme", key], *id, cx);
+                        }
+                        ThemeEvent::Closed => {}
+                    }
+                    this.close_menu(window, cx);
+                })
+                .detach();
+                self.trying.theme = Some(chosen);
+                menu.focus_handle(cx).focus(window, cx);
+                self.menu.show(setting, menu.into());
             }
-            this.close_menu(window, cx);
-        })
-        .detach();
-        self.trying.theme = Some(chosen);
-        menu.focus_handle(cx).focus(window, cx);
-        self.menu.show(dark, menu.into());
+            Menu::UiFont | Menu::CodeFont => {
+                let code = setting == Menu::CodeFont;
+                let font = &hub(cx).read(cx).settings.font;
+                let (key, chosen) = if code { ("code", font.code.clone()) } else { ("ui", font.ui.clone()) };
+                let menu = cx.new(|cx| FontMenu::new(code, chosen, window, cx));
+                cx.subscribe_in(&menu, window, move |this, _, event: &FontEvent, window, cx| {
+                    match event {
+                        FontEvent::Pointed(family) => {
+                            if code {
+                                this.trying.code_font = Some(family.clone());
+                            } else {
+                                this.trying.ui_font = Some(family.clone());
+                            }
+                            return cx.notify();
+                        }
+                        FontEvent::Chosen(Some(family)) => set(&["font", key], family.as_ref(), cx),
+                        FontEvent::Chosen(None) => remove(&["font", key], cx),
+                        FontEvent::Closed => {}
+                    }
+                    this.close_menu(window, cx);
+                })
+                .detach();
+                self.menu.show(setting, menu.into());
+            }
+        }
         cx.notify();
     }
 }
@@ -262,18 +372,31 @@ impl Render for Appearance {
 
         let size = stepper("interface size", &["font", "size"], s.font.size, 10, 24);
         let code_size = stepper("code size", &["font", "code_size"], s.font.code_size, 9, 24);
+        let ligatures = toggle_row(
+            "Code ligatures",
+            "Join pairs such as -> and != in files, diffs and the editor.",
+            &["font", "ligatures"],
+            s.font.ligatures,
+            false,
+            cx,
+        );
         let density = segmented(&["density"], s.density, DENSITIES, cx);
         let dates = segmented(&["dates"], s.dates, DATES, cx);
         let sizes = group("Text and spacing", cx)
+            .child(self.font_row(false, &s.font, cx))
             .child(row("Interface size", "Menus, lists and comments.", false, size, cx))
+            .child(self.font_row(true, &s.font, cx))
             .child(row("Code size", "Diffs and code blocks.", false, code_size, cx))
+            .child(ligatures)
             .child(row("Density", "Adjust spacing in lists and toolbars.", false, density, cx))
             .child(row("Dates", "Show \"3 days ago\" or the full local date and time.", false, dates, cx));
 
         let profiles = group("Profiles", cx).child(self.graph_row(&s.theme, cx));
 
         let groups = above.into_iter().chain([theme, sizes, profiles]);
-        let page = page("appearance-settings", groups, cx).when(beside, |d| d.pr(px(preview::WIDTH + GAP)));
+        let page = page("appearance-settings", groups, cx)
+            .track_scroll(&self.scroll)
+            .when(beside, |d| d.pr(px(preview::WIDTH + GAP)));
         // The preview lies over the page, so the wheel scrolls the settings from there too.
         let aside = aside.map(|preview| div().absolute().top_0().right_0().w(px(preview::WIDTH)).child(preview));
         div().track_focus(&self.focus).relative().size_full().child(page).children(aside)
@@ -307,7 +430,7 @@ mod tests {
             page.update(cx, shown).unwrap()
         };
         let open = |cx: &mut TestAppContext| {
-            page.update(cx, |page, window, cx| page.open_menu(true, window, cx)).unwrap();
+            page.update(cx, |page, window, cx| page.open_menu(Menu::DarkTheme, window, cx)).unwrap();
             cx.run_until_parked();
         };
         let file = dir.path().join("settings.toml");
@@ -339,5 +462,136 @@ mod tests {
         cx.simulate_keystrokes(page.into(), "down enter");
         assert_eq!(seen(cx).id, pointed.id);
         assert!(std::fs::read_to_string(&file).unwrap().contains(pointed.id));
+    }
+
+    #[gpui_kit::test]
+    fn missing_font_shows_notice_uses_default_and_leaves_file_untouched(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let original = "# keep me\n[font]\nui = \"GhostSans\"\ncode = \"NoSuchMono\"\n";
+        std::fs::write(&file, original).unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        cx.update(|cx| {
+            fonts::set_installed(
+                vec![
+                    fonts::FontFamily { name: "Georgia".into(), fixed_width: false },
+                    fonts::FontFamily { name: "Menlo".into(), fixed_width: true },
+                ],
+                cx,
+            );
+        });
+        let page = cx.add_window(Appearance::new);
+        cx.run_until_parked();
+
+        page.update(cx, |_, _, cx| {
+            let font = &hub(cx).read(cx).settings.font;
+            let ui_msg = Appearance::missing_font_notice(false, font.ui.as_deref(), cx);
+            let code_msg = Appearance::missing_font_notice(true, font.code.as_deref(), cx);
+            assert_eq!(
+                ui_msg.as_deref(),
+                Some(format!("Not installed: GhostSans. Using {}.", fonts::default_ui_label()).as_str())
+            );
+            assert_eq!(
+                code_msg.as_deref(),
+                Some(format!("Not installed: NoSuchMono. Using {}.", fonts::default_code_label()).as_str()),
+            );
+            let default = ui::Look::default();
+            assert_eq!(fonts::resolve(font.ui.as_deref(), default.ui_font.clone(), cx), default.ui_font);
+            assert_eq!(fonts::resolve(font.code.as_deref(), default.code_font.clone(), cx), default.code_font);
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    #[gpui_kit::test]
+    fn code_font_menu_lists_fixed_width_first_searches_and_keeps_comments(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        std::fs::write(&file, "# user comment\n[font]\nsize = 14\n").unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        cx.update(crate::bind_keys);
+        cx.update(|cx| {
+            fonts::set_installed(
+                vec![
+                    fonts::FontFamily { name: "Fira Code".into(), fixed_width: true },
+                    fonts::FontFamily { name: "Georgia".into(), fixed_width: false },
+                    fonts::FontFamily { name: "Helvetica".into(), fixed_width: false },
+                    fonts::FontFamily { name: "Menlo".into(), fixed_width: true },
+                ],
+                cx,
+            );
+        });
+
+        let menu_win = cx.add_window(|window, cx| FontMenu::new(true, None, window, cx));
+        cx.run_until_parked();
+        // Fixed-width only until "Show all" is switched on.
+        let initial = menu_win.update(cx, |m, _, _| m.visible_names()).unwrap();
+        assert_eq!(initial, vec![None, Some("Fira Code".into()), Some("Menlo".into())]);
+
+        // Switching "Show all" keeps fixed-width families first, then proportional ones.
+        let all = menu_win
+            .update(cx, |m, _, cx| {
+                m.set_show_all(true, cx);
+                m.visible_names()
+            })
+            .unwrap();
+        assert_eq!(
+            all,
+            vec![
+                None,
+                Some("Fira Code".into()),
+                Some("Menlo".into()),
+                Some("Georgia".into()),
+                Some("Helvetica".into()),
+            ]
+        );
+
+        // Search filters across matching families.
+        let filtered = menu_win
+            .update(cx, |m, window, cx| {
+                m.set_query("geo", window, cx);
+                m.visible_names()
+            })
+            .unwrap();
+        assert_eq!(filtered, vec![Some("Georgia".into())]);
+
+        // Choosing a font in Appearance writes it and keeps comments; choosing Default removes it.
+        let page = cx.add_window(Appearance::new);
+        page.update(cx, |page, window, cx| page.open_menu(Menu::CodeFont, window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(page.into(), "down enter");
+        cx.run_until_parked();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# user comment"), "{text}");
+        assert!(text.contains("Fira Code"), "{text}");
+
+        page.update(cx, |page, window, cx| page.open_menu(Menu::CodeFont, window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(page.into(), "up enter");
+        cx.run_until_parked();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# user comment"), "{text}");
+        assert!(!text.contains("Fira Code"), "{text}");
+    }
+
+    #[gpui_kit::test]
+    fn changing_font_size_keeps_scroll_position(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        let page = cx.add_window(Appearance::new);
+        cx.run_until_parked();
+
+        page.update(cx, |page, _, _| {
+            page.scroll.set_offset(point(px(0.), px(-120.)));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let before = page.update(cx, |page, _, _| page.scroll.offset().y).unwrap();
+        assert!(before < px(0.), "expected scrolled offset, got {before:?}");
+
+        page.update(cx, |_, _, cx| set(&["font", "size"], 18.0, cx)).unwrap();
+        cx.run_until_parked();
+        let after = page.update(cx, |page, _, _| page.scroll.offset().y).unwrap();
+        assert_eq!(after, before);
     }
 }

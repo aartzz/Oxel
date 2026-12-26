@@ -925,6 +925,7 @@ impl ThreadPage {
                     .border_b_1()
                     .border_color(color(p.border_default))
                     .font_family(look.code_font.clone())
+                    .font_features(look.code_features())
                     .text_size(look.code_size)
                     .line_height(look.code_size * 1.6)
                     .children(lines),

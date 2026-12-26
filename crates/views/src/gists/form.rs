@@ -493,6 +493,7 @@ impl GistForm {
                         .h(relative(1.))
                         .aria_label("Text of the file")
                         .font_family(cx.look().code_font.clone())
+                        .font_features(cx.look().code_features())
                         .text_size(cx.look().code_size),
                 )
                 .into_any_element(),

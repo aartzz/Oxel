@@ -9,6 +9,7 @@ mod advanced;
 mod alerts;
 mod appearance;
 mod diagnostics;
+mod fonts;
 mod general;
 mod git;
 mod inbox;
@@ -31,7 +32,11 @@ use crate::{
     route::AppSettings,
 };
 
-pub(crate) use themes::keys;
+pub(crate) fn keys() -> Vec<crate::keys::Key> {
+    let mut keys = themes::keys();
+    keys.extend(fonts::keys());
+    keys
+}
 
 fn icon(section: AppSettings) -> Octicon {
     match section {

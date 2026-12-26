@@ -37,7 +37,7 @@ fn settings_path() -> PathBuf {
     }
 }
 
-pub fn look(settings: &Settings) -> Look {
+pub fn look(settings: &Settings, cx: &App) -> Look {
     let default = Look::default();
     Look {
         light: settings.theme.light.clone().into(),
@@ -49,10 +49,11 @@ pub fn look(settings: &Settings) -> Look {
             Mode::Light => Some(false),
             Mode::Dark => Some(true),
         },
-        ui_font: settings.font.ui.clone().map_or(default.ui_font, Into::into),
-        code_font: settings.font.code.clone().map_or(default.code_font, Into::into),
+        ui_font: ui::fonts::resolve(settings.font.ui.as_deref(), default.ui_font, cx),
+        code_font: ui::fonts::resolve(settings.font.code.as_deref(), default.code_font, cx),
         text_size: px(settings.font.size),
         code_size: px(settings.font.code_size),
+        code_ligatures: settings.font.ligatures,
         compact: settings.density == Density::Compact,
     }
 }
@@ -163,7 +164,15 @@ fn main() {
             .detach();
         }
         let (current, _) = settings.current();
-        ui::theme::apply(look(&current), cx.window_appearance(), cx);
+        ui::theme::apply(look(&current, cx), cx.window_appearance(), cx);
+        ui::fonts::load(cx, |cx| {
+            let settings = hub(cx).read(cx).settings.clone();
+            if ui::fonts::missing(settings.font.ui.as_deref(), cx).is_some()
+                || ui::fonts::missing(settings.font.code.as_deref(), cx).is_some()
+            {
+                ui::theme::apply(look(&settings, cx), cx.window_appearance(), cx);
+            }
+        });
         workspace::handle_actions(cx);
         config.gh = current.gh.enabled.then(|| current.gh.path.clone());
         let engine = Arc::new(Engine::start(store.clone(), vault, config));
@@ -211,14 +220,16 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_wrong_look_is_githubs_and_says_so() {
-        let (mut settings, _) = Settings::parse("[theme]\nlight = \"lihgt\"\ndark = \"nord\"\naccent = \"mauve\"");
-        assert_eq!(unknown_looks(&settings.theme).len(), 2);
-        assert_eq!(look(&settings).accent, Accent::Theme);
-        assert_eq!(ui::theme::choose(&settings.theme.light, false).id, "light");
-        settings.theme = settings::Theme::default();
-        assert!(unknown_looks(&settings.theme).is_empty());
-        assert_eq!(look(&settings), Look::default());
+    #[gpui_kit::test]
+    fn a_wrong_look_is_githubs_and_says_so(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let (mut settings, _) = Settings::parse("[theme]\nlight = \"lihgt\"\ndark = \"nord\"\naccent = \"mauve\"");
+            assert_eq!(unknown_looks(&settings.theme).len(), 2);
+            assert_eq!(look(&settings, cx).accent, Accent::Theme);
+            assert_eq!(ui::theme::choose(&settings.theme.light, false).id, "light");
+            settings.theme = settings::Theme::default();
+            assert!(unknown_looks(&settings.theme).is_empty());
+            assert_eq!(look(&settings, cx), Look::default());
+        });
     }
 }

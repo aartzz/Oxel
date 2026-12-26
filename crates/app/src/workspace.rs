@@ -383,7 +383,7 @@ impl Workspace {
             .detach();
         cx.subscribe_in(&hub, window, |this, hub, _: &SettingsChanged, window, cx| {
             let settings = hub.read(cx).settings.clone();
-            ui::theme::apply(crate::look(&settings), window.appearance(), cx);
+            ui::theme::apply(crate::look(&settings, cx), window.appearance(), cx);
             this.follow_first(true, window, cx);
             window.refresh();
             cx.notify();

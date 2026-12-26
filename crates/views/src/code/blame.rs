@@ -336,6 +336,7 @@ impl BlamePage {
                     .w_full()
                     .min_h(look.code_size * 1.667)
                     .font_family(look.code_font.clone())
+                    .font_features(look.code_features())
                     .text_size(look.code_size)
                     .line_height(look.code_size * 1.667)
                     .whitespace_nowrap()

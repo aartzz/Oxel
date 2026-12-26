@@ -68,6 +68,7 @@ fn code_line(number: usize, code: impl IntoElement, cx: &App) -> Div {
         .w_full()
         .flex()
         .font_family(look.code_font.clone())
+        .font_features(look.code_features())
         .text_size(look.code_size)
         .line_height(height)
         .child(

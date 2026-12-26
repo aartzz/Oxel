@@ -284,7 +284,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
   Both the folder picker in `local/away.rs` and first-time publishing in `repos/publish.rs` use it.
   `parts.rs` words of a line, splitting a hunk, selecting only spaces and the menu of a changed file, `stashes.rs` the dialogs for stashes, `remotes.rs`, `worktrees.rs`, `submodules.rs` and `positions.rs` lists beside the branches, `back.rs` the question before a branch goes back, `gone.rs` the banner that brings one back, `edit.rs` editing the lines of a hunk in the file (`Repo::edit_hunk`).
 - **`settings_page/`**: a file per section: `general.rs`, `account/` (`mod.rs`, `emails.rs`, `keys.rs`, `blocks.rs`, `checks.rs`), `usage.rs` (`usage/checks.rs`), `appearance.rs`, `shortcuts.rs`, `inbox.rs`, `alerts.rs`, `pulls.rs`, `git.rs`, `access.rs`,
-  `advanced.rs`, `storage.rs`, `diagnostics.rs`. `rows.rs` has the rows they are made of. `preview.rs` and `themes.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
+  `advanced.rs`, `storage.rs`, `diagnostics.rs`. `rows.rs` has the rows they are made of. `preview.rs`, `themes.rs` and `fonts.rs` belong to `appearance.rs`. `settings_page.rs` has the list beside them.
 - **`repo_settings/`**: `form.rs` for settings that go through the outbox, `direct.rs` for those that go straight to GitHub, `danger.rs` for what can't be undone.
 
 ### `sync`
@@ -388,6 +388,7 @@ lines around), `compare.rs` (two versions of a document or table), `paths.rs` (C
 |---|---|
 | `lib.rs` | Everything other crates may use, also what is passed on from gpui-kit |
 | `theme/mod.rs` | `Look`, `cx.palette()`, applying a theme |
+| `fonts.rs` | Installed font discovery in the background, fixed-width detection and missing-font fallback |
 | `theme/accent.rs`, `mix.rs`, `schemes.rs` | The accent color, working out colors, themes that aren't GitHub's |
 | `theme/palettes.rs`, `icons.rs` | **Generated** by `tools/primer/generate.py`. Don't edit |
 | `button.rs`, `assets.rs` | Buttons in GitHub's sizes. `octicon`, `emblem`, `menu_item` |

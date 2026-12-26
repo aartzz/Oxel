@@ -492,6 +492,7 @@ impl PatchList {
         let code_row = |d: Div| {
             sides(d.w_full())
                 .font_family(look.code_font.clone())
+                .font_features(look.code_features())
                 .text_size(look.code_size)
                 .line_height(look.code_size * 1.667)
         };

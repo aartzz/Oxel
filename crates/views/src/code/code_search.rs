@@ -245,6 +245,7 @@ impl CodeSearchPage {
                     .border_t_1()
                     .border_color(color(p.border_muted))
                     .font_family(look.code_font.clone())
+                    .font_features(look.code_features())
                     .text_size(look.code_size)
                     .line_height(look.code_size * 1.55)
                     .child(StyledText::new(text).with_highlights(marks))

@@ -421,6 +421,8 @@ impl ThreadPage {
             self.load_files(cx);
         } else if rearrange {
             self.arrange_files(cx);
+        } else {
+            state.list.remeasure();
         }
     }
 

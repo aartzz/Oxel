@@ -72,13 +72,35 @@ pub(super) struct Sheet {
     scroll: UniformListScrollHandle,
     /// Rows of different heights, when lines wrap.
     list: ListState,
+    /// Last applied line height, so changing code font size keeps the top line in place.
+    line_height: f32,
 }
 
 impl Sheet {
     pub fn new(cx: &App) -> Self {
         let wrap = hub(cx).read(cx).store.setting(WRAP).ok().flatten().unwrap_or(false);
         let list = ListState::new(0, ListAlignment::Top, px(600.));
-        Self { wrap, rows: vec![], opened: HashSet::new(), widest: 0, scroll: UniformListScrollHandle::new(), list }
+        Self {
+            wrap,
+            rows: vec![],
+            opened: HashSet::new(),
+            widest: 0,
+            scroll: UniformListScrollHandle::new(),
+            list,
+            line_height: line_height(cx),
+        }
+    }
+
+    pub(super) fn keep_scroll(&mut self, cx: &App) {
+        let next = line_height(cx);
+        if (self.line_height - next).abs() > 0.01 {
+            if !self.wrap {
+                let top = self.row_of(self.top(self.line_height));
+                self.scroll.scroll_to_item_strict(top, ScrollStrategy::Top);
+            }
+            self.line_height = next;
+        }
+        self.list.remeasure();
     }
 
     /// Takes the lines of another file, or of a newer version.
@@ -165,6 +187,7 @@ impl FileView {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .font_family(look.code_font.clone())
+                .font_features(look.code_features())
                 .text_size(look.code_size)
                 .line_height(px(line_height(cx)))
                 .child(number.child((line + 1).to_string()))
@@ -356,6 +379,7 @@ impl FileView {
             .w_full()
             .bg(color(bg))
             .font_family(look.code_font.clone())
+            .font_features(look.code_features())
             .text_size(look.code_size)
             .line_height(line_h)
             .map(|d| match wrap {
