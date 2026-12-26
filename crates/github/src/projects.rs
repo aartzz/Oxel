@@ -31,8 +31,58 @@ impl ProjectOwner {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct StatusUpdate {
+    #[serde(deserialize_with = "or_default")]
+    pub id: String,
     /// `ON_TRACK`, `AT_RISK`, `OFF_TRACK`, `INACTIVE` or `COMPLETE`.
     pub status: Option<String>,
+    pub body: Option<String>,
+    #[serde(rename = "bodyHTML")]
+    pub body_html: Option<String>,
+    pub start_date: Option<String>,
+    pub target_date: Option<String>,
+    #[serde(deserialize_with = "or_default")]
+    pub created_at: String,
+    #[serde(deserialize_with = "or_default")]
+    pub updated_at: String,
+    pub creator: Option<Actor>,
+}
+
+/// One page of a project's status updates, newest first.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct StatusUpdatesAnswer {
+    #[serde(rename = "repositoryOwner")]
+    pub owner: Option<StatusUpdatesHolder>,
+}
+
+impl StatusUpdatesAnswer {
+    pub fn updates(&self) -> Option<&StatusUpdatesPage> {
+        Some(&self.owner.as_ref()?.project_v2.as_ref()?.status_updates)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StatusUpdatesHolder {
+    pub project_v2: Option<StatusUpdatesNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StatusUpdatesNode {
+    #[serde(deserialize_with = "or_default")]
+    pub status_updates: StatusUpdatesPage,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StatusUpdatesPage {
+    #[serde(deserialize_with = "or_default")]
+    pub total_count: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub page_info: PageInfo,
+    #[serde(deserialize_with = "or_default")]
+    pub nodes: Vec<Option<StatusUpdate>>,
 }
 
 /// What a list of projects shows for one project.
@@ -140,6 +190,17 @@ pub struct Project {
     pub fields: Vec<Field>,
     #[serde(deserialize_with = "deserialize_views")]
     pub views: Vec<View>,
+    #[serde(deserialize_with = "or_default")]
+    pub status_updates: Nodes<StatusUpdate>,
+    #[serde(deserialize_with = "or_default")]
+    pub repositories: Nodes<RepoName>,
+}
+
+impl Project {
+    /// Latest status update value, if any.
+    pub fn status(&self) -> Option<&str> {
+        self.status_updates.iter().next().and_then(|s| s.status.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

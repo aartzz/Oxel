@@ -86,6 +86,14 @@ impl ProjectPage {
     pub(super) fn project_repos(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
+        // The project's linked repositories come first.
+        if let Some(project) = &self.project {
+            for repo in project.repositories.iter() {
+                if !repo.name_with_owner.is_empty() && seen.insert(repo.name_with_owner.to_ascii_lowercase()) {
+                    out.push(repo.name_with_owner.clone());
+                }
+            }
+        }
         for item in &self.items {
             if let Some(repo) = item.content.as_ref().and_then(|c| c.repository.as_ref())
                 && !repo.name_with_owner.is_empty()
@@ -95,6 +103,100 @@ impl ProjectPage {
             }
         }
         out
+    }
+
+    pub(super) fn open_archive(&self, cx: &mut Context<Self>) {
+        let route = crate::Route::ProjectArchive { owner: self.owner.clone(), org: self.org, number: self.number };
+        let account = self.account;
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, false, cx));
+    }
+
+    pub(super) fn toggle_status_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.status_panel.is_some() {
+            self.confirm_leave_draft(window, cx, |this, window, cx| {
+                this.status_panel = None;
+                this.focus.clone().focus(window, cx);
+                cx.notify();
+            });
+            return;
+        }
+        self.confirm_leave_draft(window, cx, |this, window, cx| {
+            this.draft_panel = None;
+            let default_repo = this.project_repos().into_iter().next().unwrap_or_default();
+            let panel = cx.new(|cx| {
+                super::status::StatusPanel::new(
+                    this.account,
+                    this.owner.clone(),
+                    this.number,
+                    this.can_update(),
+                    default_repo,
+                    window,
+                    cx,
+                )
+            });
+            cx.subscribe_in(
+                &panel,
+                window,
+                |this, _, event: &super::status::StatusPanelEvent, window, cx| match event {
+                    super::status::StatusPanelEvent::Close => {
+                        this.status_panel = None;
+                        this.focus.clone().focus(window, cx);
+                        cx.notify();
+                    }
+                    super::status::StatusPanelEvent::Act(change) => {
+                        this.act(change.clone(), cx);
+                    }
+                },
+            )
+            .detach();
+            panel.focus_handle(cx).focus(window, cx);
+            this.status_panel = Some(panel);
+            cx.notify();
+        });
+    }
+
+    /// Asks with the count before archiving every loaded item in a column or group, noting when not
+    /// all items of the project are loaded. Sends each item as its own outbox entry so one refusal
+    /// doesn't stop the rest.
+    pub(super) fn confirm_archive_all(
+        &mut self,
+        group_name: String,
+        item_ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_update() {
+            return;
+        }
+        let ids: Vec<String> = item_ids.into_iter().filter(|id| !is_pending(id)).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let count = ids.len();
+        let noun = if count == 1 { "item" } else { "items" };
+        let mut about = String::from("Archived items can be restored from the project's archive page.");
+        if self.not_all_loaded() {
+            about
+                .push_str(" Not all items in this project are loaded, so only the loaded items here will be archived.");
+        }
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            let ids = ids.clone();
+            dialog
+                .title(format!("Archive {count} {noun} in \"{group_name}\"?"))
+                .description(about.clone())
+                .show_cancel(true)
+                .ok_text(format!("Archive {count} {noun}"))
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        for item in ids.clone() {
+                            this.act(ProjectChange::Archive { item }, cx);
+                        }
+                    });
+                    true
+                })
+        });
     }
 
     pub(super) fn open_item_by_id(
@@ -128,7 +230,8 @@ impl ProjectPage {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let dirty = self.draft_panel.as_ref().is_some_and(|p| p.read(cx).has_unsaved_changes(cx));
+        let dirty = self.draft_panel.as_ref().is_some_and(|p| p.read(cx).has_unsaved_changes(cx))
+            || self.status_panel.as_ref().is_some_and(|p| p.read(cx).has_unsaved_changes(cx));
         if !dirty {
             then(self, window, cx);
             return;
@@ -149,6 +252,7 @@ impl ProjectPage {
                     if let Some(f) = next.borrow_mut().take() {
                         let _ = view.update(cx, |this, cx| {
                             this.draft_panel = None;
+                            this.status_panel = None;
                             f(this, window, cx);
                         });
                     }
@@ -204,6 +308,7 @@ impl ProjectPage {
             }
         })
         .detach();
+        self.status_panel = None;
         panel.focus_handle(cx).focus(window, cx);
         self.draft_panel = Some(panel);
         cx.notify();
@@ -360,7 +465,8 @@ impl ProjectPage {
             return;
         }
         // From a menu it opens where the menu was asked for: at the item.
-        self.picker_at = self.menu_at.take().filter(|_| cell_width.is_none());
+        self.picker_at =
+            if cell_width.is_none() { self.menu_at.take().or_else(|| Some(window.mouse_position())) } else { None };
         let Some(item) = self.item_by_id(&item_id) else { return };
         let p = cx.palette();
         let initial = chosen_ids(item.value(&field.id));
@@ -616,7 +722,7 @@ impl ProjectPage {
         if !self.can_update() || is_pending(item_id) {
             return;
         }
-        self.picker_at = self.menu_at.take();
+        self.picker_at = self.menu_at.take().or_else(|| Some(window.mouse_position()));
         let mut repos = self.project_repos();
         let mut seen: HashSet<String> = repos.iter().map(|r| r.to_ascii_lowercase()).collect();
         if let Some(mine) = hub(cx).read(cx).my_repos(self.account) {
@@ -665,12 +771,21 @@ impl ProjectPage {
                     return None;
                 }
                 let label = match &change {
+                    ProjectChange::SetAdded { field, .. } => {
+                        let name = self
+                            .project
+                            .as_ref()
+                            .and_then(|p| p.fields.iter().find(|f| f.id == *field))
+                            .map_or("field", |f| f.name.as_str());
+                        format!("Added, but GitHub refused {name}")
+                    }
                     ProjectChange::Set { item, .. }
                     | ProjectChange::Clear { item, .. }
                     | ProjectChange::Move { item, .. }
                     | ProjectChange::EditDraft { item, .. }
                     | ProjectChange::Convert { item, .. }
                     | ProjectChange::Archive { item }
+                    | ProjectChange::Unarchive { item }
                     | ProjectChange::Delete { item } => format!("Couldn't change {}", self.item_title(item)),
                     ProjectChange::AddDraft { title, .. } => format!("Couldn't add {title}"),
                     ProjectChange::Add { repo, item_number, .. } => format!("Couldn't add {repo}#{item_number}"),
@@ -681,6 +796,7 @@ impl ProjectPage {
                     }
                     ProjectChange::View(ViewChange::Delete { name, .. }) => format!("Couldn't delete the view {name}"),
                     ProjectChange::Field(change) => super::fields::refused_label(change),
+                    ProjectChange::Status(change) => super::status::refused_label(change),
                     ProjectChange::Close { closed: true } => "Couldn't close project".into(),
                     ProjectChange::Close { closed: false } => "Couldn't reopen project".into(),
                 };

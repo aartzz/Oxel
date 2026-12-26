@@ -575,8 +575,25 @@ fn failed_field_set_after_add_still_shows_github_state_from_refetch() {
     assert!(pending.value("F_STATUS").is_some());
     assert!(pending.value("F_PRIORITY").is_some());
 
-    // After sending and refetching, the item is confirmed with GitHub's real state: Status set, Priority unset.
-    world.wait_outbox_empty();
+    // After sending, AddDraft and Status landed while Priority stayed as a failed SetAdded entry.
+    until("priority failed and refetched", || {
+        let out = world.store.outbox(Some(1)).unwrap();
+        let failed = out.len() == 1 && out[0].state == OutboxState::Failed;
+        let reverted = world
+            .items("", None)
+            .items()
+            .and_then(|p| p.nodes.first())
+            .and_then(|n| n.as_ref())
+            .is_some_and(|item| item.id == "PVTI_NEW" && item.value("F_PRIORITY").is_none());
+        failed && reverted
+    });
+    let failed = &world.store.outbox(Some(1)).unwrap()[0];
+    assert!(failed.error.as_deref().is_some_and(|e| e.contains("cannot set priority")));
+    assert!(matches!(
+        serde_json::from_str::<Action>(&failed.action).unwrap(),
+        Action::Project { change: ProjectChange::SetAdded { ref item, ref field, .. }, .. }
+            if item == "PVTI_NEW" && field == "F_PRIORITY"
+    ));
     let real = world.items("", None).items().unwrap().nodes[0].as_ref().unwrap().clone();
     assert_eq!(real.id, "PVTI_NEW");
     assert_eq!(
@@ -584,4 +601,24 @@ fn failed_field_set_after_add_still_shows_github_state_from_refetch() {
         Some(FieldVal::Choice { id: "OPT_READY".into(), name: "Ready".into(), color: "BLUE".into() })
     );
     assert_eq!(real.value("F_PRIORITY"), None);
+    // Retrying the refused field never adds the draft a second time.
+    let add_calls_before = world
+        .github
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/graphql" && r.body.contains("addProjectV2DraftIssue"))
+        .count();
+    assert_eq!(add_calls_before, 1);
+    world.engine.retry(failed).unwrap();
+    until("priority failed again", || {
+        let out = world.store.outbox(Some(1)).unwrap();
+        out.len() == 1 && out[0].state == OutboxState::Failed
+    });
+    let add_calls_after = world
+        .github
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/graphql" && r.body.contains("addProjectV2DraftIssue"))
+        .count();
+    assert_eq!(add_calls_after, 1);
 }

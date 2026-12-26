@@ -14,9 +14,14 @@ use store::{KeyedPage, Store};
 use crate::{Want, action::resolve_node_id, patch::Pages, wants};
 
 mod setup;
+mod status;
 mod thread;
 
 pub use setup::{FieldChange, PENDING, Values, ViewChange};
+pub use status::{
+    FieldUpdate, StatusChange, archived_items, archived_items_from_key, archived_items_prefix, status_updates,
+    status_updates_prefix,
+};
 pub use thread::thread_projects;
 
 const ITEMS: &str = include_str!("projects.graphql");
@@ -60,6 +65,8 @@ query Project($owner: String!, $number: Int!) {
     ... on ProjectV2Owner {
       projectV2(number: $number) {
         id number title shortDescription readme closed public viewerCanUpdate url updatedAt
+        statusUpdates(first: 1, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { status } }
+        repositories(first: 50) { nodes { nameWithOwner } }
         fields(first: 50) {
           nodes {
             __typename
@@ -177,18 +184,59 @@ pub enum NewValue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectChange {
-    Set { item: String, field: String, value: NewValue },
-    Clear { item: String, field: String },
-    Move { item: String, after: Option<String> },
-    AddDraft { title: String, set: Vec<(String, NewValue)> },
-    Add { repo: String, item_number: u64, set: Vec<(String, NewValue)> },
-    EditDraft { draft: String, item: String, title: String, body: String },
-    Convert { item: String, repo: String },
-    Archive { item: String },
-    Delete { item: String },
-    Close { closed: bool },
+    Set {
+        item: String,
+        field: String,
+        value: NewValue,
+    },
+    /// Setting a field on an item that was just added, so a refusal never re-adds the item.
+    SetAdded {
+        item: String,
+        field: String,
+        value: NewValue,
+    },
+    Clear {
+        item: String,
+        field: String,
+    },
+    Move {
+        item: String,
+        after: Option<String>,
+    },
+    AddDraft {
+        title: String,
+        set: Vec<(String, NewValue)>,
+    },
+    Add {
+        repo: String,
+        item_number: u64,
+        set: Vec<(String, NewValue)>,
+    },
+    EditDraft {
+        draft: String,
+        item: String,
+        title: String,
+        body: String,
+    },
+    Convert {
+        item: String,
+        repo: String,
+    },
+    Archive {
+        item: String,
+    },
+    Unarchive {
+        item: String,
+    },
+    Delete {
+        item: String,
+    },
+    Close {
+        closed: bool,
+    },
     View(ViewChange),
     Field(FieldChange),
+    Status(StatusChange),
 }
 
 /// A project that a new issue or pull request goes into.
@@ -204,6 +252,7 @@ impl ProjectChange {
         match self {
             Self::View(change) => return change.repeatable(),
             Self::Field(change) => return change.repeatable(),
+            Self::Status(change) => return change.repeatable(),
             _ => {}
         }
         !matches!(self, Self::AddDraft { .. } | Self::Add { .. } | Self::Convert { .. })
@@ -216,15 +265,17 @@ impl ProjectChange {
                 | Self::Archive { .. }
                 | Self::View(ViewChange::Delete { .. })
                 | Self::Field(FieldChange::Delete { .. })
-        )
+        ) || matches!(self, Self::Status(change) if change.fine_if_gone())
     }
 
     pub(crate) fn apply(&self, pages: &mut Pages, owner: &str, number: u64) -> store::Result<()> {
         let prefix = items_prefix(owner, number);
+        let archived_prefix = archived_items_prefix(owner, number);
         match self {
             Self::View(change) => change.apply(pages, owner, number),
             Self::Field(change) => change.apply(pages, owner, number),
-            Self::Set { item, field, value } => {
+            Self::Status(change) => change.apply(pages, owner, number),
+            Self::Set { item, field, value } | Self::SetAdded { item, field, value } => {
                 let meta = saved_project(pages.account, pages.store, owner, number);
                 let mut fv = field_value_json(meta.as_ref(), field, value);
                 pages.patch_under(&prefix, |_key, doc| {
@@ -306,17 +357,14 @@ impl ProjectChange {
                     }
                 }
             }),
-            Self::Archive { item } | Self::Delete { item } => {
-                pages.patch_under(&prefix, |_key, doc| {
-                    let Some(items) = items_obj_mut(doc) else { return };
-                    let Some(nodes) = items.get_mut("nodes").and_then(Value::as_array_mut) else { return };
-                    let before = nodes.len();
-                    nodes.retain(|n| n["id"].as_str() != Some(item.as_str()));
-                    if nodes.len() < before {
-                        let total = items["totalCount"].as_u64().unwrap_or(0).saturating_sub(1);
-                        items["totalCount"] = json!(total);
-                    }
-                })?;
+            Self::Archive { item } => {
+                remove_item_from_pages(pages, &prefix, item)?;
+                thread::remove_item(pages, item)
+            }
+            Self::Unarchive { item } => remove_item_from_pages(pages, &archived_prefix, item),
+            Self::Delete { item } => {
+                remove_item_from_pages(pages, &prefix, item)?;
+                remove_item_from_pages(pages, &archived_prefix, item)?;
                 thread::remove_item(pages, item)
             }
             Self::Close { closed } => pages.patch(&project(owner, number), |doc| {
@@ -327,15 +375,26 @@ impl ProjectChange {
         }
     }
 
-    pub(crate) fn send(&self, account: u64, store: &Store, project_id: &str, client: &Client) -> Result<(), ApiError> {
+    /// Sends the change to GitHub. Returns any follow-up changes (such as setting fields on a
+    /// newly added item) to queue once the item itself has landed.
+    pub(crate) fn send(
+        &self,
+        account: u64,
+        store: &Store,
+        project_id: &str,
+        client: &Client,
+    ) -> Result<Vec<ProjectChange>, ApiError> {
         let graph = |mutation: &str, input: &str, variables: Value| {
             let query = format!("mutation($input: {input}!) {{ {mutation}(input: $input) {{ clientMutationId }} }}");
-            client.graphql::<Value>(&query, json!({ "input": variables })).map(drop)
+            client.graphql::<Value>(&query, json!({ "input": variables })).map(|_| Vec::new())
         };
         match self {
-            Self::View(change) => change.send(project_id, client),
-            Self::Field(change) => change.send(project_id, client),
-            Self::Set { item, field, value } => send_set(client, project_id, item, field, value),
+            Self::View(change) => change.send(project_id, client).map(|()| Vec::new()),
+            Self::Field(change) => change.send(project_id, client).map(|()| Vec::new()),
+            Self::Status(change) => change.send(project_id, client).map(|()| Vec::new()),
+            Self::Set { item, field, value } | Self::SetAdded { item, field, value } => {
+                send_set(client, project_id, item, field, value).map(|()| Vec::new())
+            }
             Self::Clear { item, field } => graph(
                 "clearProjectV2ItemFieldValue",
                 "ClearProjectV2ItemFieldValueInput",
@@ -353,12 +412,20 @@ impl ProjectChange {
                              addProjectV2DraftIssue(input: $input) { projectItem { id } } }";
                 let reply: Value =
                     client.graphql(query, json!({ "input": { "projectId": project_id, "title": title } }))?;
-                if let Some(id) = reply.pointer("/addProjectV2DraftIssue/projectItem/id").and_then(Value::as_str) {
-                    for (field, value) in set {
-                        let _ = send_set(client, project_id, id, field, value);
-                    }
-                }
-                Ok(())
+                let follow = reply
+                    .pointer("/addProjectV2DraftIssue/projectItem/id")
+                    .and_then(Value::as_str)
+                    .map(|id| {
+                        set.iter()
+                            .map(|(field, value)| ProjectChange::SetAdded {
+                                item: id.into(),
+                                field: field.clone(),
+                                value: value.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(follow)
             }
             Self::Add { repo, item_number, set } => {
                 let content_id = resolve_node_id(account, store, repo, *item_number, client)?;
@@ -366,12 +433,20 @@ impl ProjectChange {
                              addProjectV2ItemById(input: $input) { item { id } } }";
                 let reply: Value =
                     client.graphql(query, json!({ "input": { "projectId": project_id, "contentId": content_id } }))?;
-                if let Some(id) = reply.pointer("/addProjectV2ItemById/item/id").and_then(Value::as_str) {
-                    for (field, value) in set {
-                        let _ = send_set(client, project_id, id, field, value);
-                    }
-                }
-                Ok(())
+                let follow = reply
+                    .pointer("/addProjectV2ItemById/item/id")
+                    .and_then(Value::as_str)
+                    .map(|id| {
+                        set.iter()
+                            .map(|(field, value)| ProjectChange::SetAdded {
+                                item: id.into(),
+                                field: field.clone(),
+                                value: value.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(follow)
             }
             Self::EditDraft { draft, title, body, .. } => graph(
                 "updateProjectV2DraftIssue",
@@ -392,6 +467,11 @@ impl ProjectChange {
                 "ArchiveProjectV2ItemInput",
                 json!({ "projectId": project_id, "itemId": item }),
             ),
+            Self::Unarchive { item } => graph(
+                "unarchiveProjectV2Item",
+                "UnarchiveProjectV2ItemInput",
+                json!({ "projectId": project_id, "itemId": item }),
+            ),
             Self::Delete { item } => graph(
                 "deleteProjectV2Item",
                 "DeleteProjectV2ItemInput",
@@ -406,6 +486,9 @@ impl ProjectChange {
     /// Saved pages to refetch after this change lands or is refused. Follows at most the pages
     /// of the two most recently fetched item filters.
     pub(crate) fn touches_in(&self, account: u64, store: &Store, owner: &str, number: u64) -> Vec<Want> {
+        if let Self::Status(change) = self {
+            return change.touches_in(account, store, owner, number);
+        }
         let mut out = Vec::new();
         if matches!(self, Self::Close { .. } | Self::View(_) | Self::Field(_)) {
             out.push(project(owner, number));
@@ -417,8 +500,16 @@ impl ProjectChange {
         if let Self::EditDraft { draft: draft_id, .. } = self {
             out.push(draft(draft_id));
         }
+        if matches!(self, Self::Archive { .. } | Self::Unarchive { .. } | Self::Delete { .. }) {
+            out.extend(status::touched_archived(account, store, owner, number));
+        }
         match self {
-            Self::Set { item, .. } | Self::Clear { item, .. } | Self::Archive { item } | Self::Delete { item } => {
+            Self::Set { item, .. }
+            | Self::SetAdded { item, .. }
+            | Self::Clear { item, .. }
+            | Self::Archive { item }
+            | Self::Unarchive { item }
+            | Self::Delete { item } => {
                 out.extend(thread::holding(account, store, item));
             }
             Self::Add { repo, item_number, .. } => out.push(thread_projects(repo, *item_number)),
@@ -541,6 +632,19 @@ fn name_field(meta: Option<&Project>, value: &mut Value) {
     }
 }
 
+fn remove_item_from_pages(pages: &mut Pages, prefix: &str, item: &str) -> store::Result<()> {
+    pages.patch_under(prefix, |_key, doc| {
+        let Some(items) = items_obj_mut(doc) else { return };
+        let Some(nodes) = items.get_mut("nodes").and_then(Value::as_array_mut) else { return };
+        let before = nodes.len();
+        nodes.retain(|n| n["id"].as_str() != Some(item));
+        if nodes.len() < before {
+            let total = items["totalCount"].as_u64().unwrap_or(0).saturating_sub(1);
+            items["totalCount"] = json!(total);
+        }
+    })
+}
+
 fn items_obj_mut(doc: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
     doc.pointer_mut("/repositoryOwner/projectV2/items")?.as_object_mut()
 }
@@ -649,7 +753,7 @@ fn key_vars(prefix: &str, key: &str) -> Option<Value> {
     serde_json::from_str(key.strip_prefix(prefix)?).ok()
 }
 
-fn key_filter(prefix: &str, key: &str) -> Option<String> {
+pub(super) fn key_filter(prefix: &str, key: &str) -> Option<String> {
     key_vars(prefix, key)?.get("query")?.as_str().map(str::to_string)
 }
 

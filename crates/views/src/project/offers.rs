@@ -23,6 +23,8 @@ pub(super) struct Offer {
 #[derive(Clone, PartialEq)]
 enum What {
     Web,
+    Status,
+    ArchivePage,
     Fields,
     Close(String),
     Add,
@@ -53,6 +55,10 @@ impl ProjectPage {
         };
         let Some(id) = row else {
             add("open-project-github", "Open on github.com", Octicon::LinkExternal, Web, false);
+            if project.is_some() {
+                add("project-status", "Status updates", Octicon::Pulse, Status, true);
+                add("project-archive", "Archived items", Octicon::Archive, ArchivePage, true);
+            }
             if self.can_update() {
                 add("project-fields", "Fields…", Octicon::Project, Fields, true);
                 let p = project.unwrap();
@@ -174,14 +180,32 @@ impl ProjectPage {
         let id = || o.row.clone().unwrap();
         match o.what.clone() {
             Web => crate::leave(&self.github_url(), crate::Gap::SamePage, cx),
+            Status => self.toggle_status_panel(w, cx),
+            ArchivePage => self.open_archive(cx),
             Fields => self.open_fields(cx),
             Add => self.start_add_shortcut(w, cx),
             Filter(_, _, true) => self.save_filter(cx),
             Filter(_, _, false) => self.discard_filter(w, cx),
             Open(bg) => self.open_item_by_id(&id(), bg, w, cx),
             Copy(url) => cx.write_to_clipboard(ClipboardItem::new_string(url)),
-            Set(field) => self.open_field_picker(id(), field, None, w, cx),
-            Convert => self.open_convert_for_item(&id(), w, cx),
+            Set(field) => {
+                if selected {
+                    self.menu_at = None;
+                }
+                self.open_field_picker(id(), field, None, w, cx);
+                if selected {
+                    self.picker_at = None;
+                }
+            }
+            Convert => {
+                if selected {
+                    self.menu_at = None;
+                }
+                self.open_convert_for_item(&id(), w, cx);
+                if selected {
+                    self.picker_at = None;
+                }
+            }
             Change(change) => self.act(change, cx),
             Delete(_, _) if confirmed => self.act(ProjectChange::Delete { item: id() }, cx),
             Close(_) if confirmed => self.act(ProjectChange::Close { closed: true }, cx),
@@ -263,5 +287,57 @@ mod offer_checks {
         page.update(cx, |p, _, _| p.selected = Some("I".into()));
         page.run(cx, &archive);
         assert_eq!(store.outbox(Some(1)).unwrap().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn linked_repos_come_first_and_partial_add_refusal_names_the_field(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        testing::install(dir.path(), cx);
+        let store = cx.update(|cx| crate::hub(cx).read(cx).store.clone());
+
+        use sync::projects::{self, NewValue};
+        store
+            .save_page(
+                1,
+                &projects::project("ana", 1).key(),
+                r#"{"repositoryOwner":{"projectV2":{"id":"P","viewerCanUpdate":true,"repositories":{"nodes":[{"nameWithOwner":"ana/linked"}]},"fields":{"nodes":[{"__typename":"ProjectV2SingleSelectField","id":"F_ST","name":"Status","dataType":"SINGLE_SELECT","options":[]}]}}}}"#,
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .save_page(
+                1,
+                &projects::items("ana", 1, "", None).key(),
+                r#"{"repositoryOwner":{"projectV2":{"items":{"totalCount":1,"nodes":[{"id":"I","type":"ISSUE","content":{"__typename":"Issue","id":"N","title":"Hi","repository":{"nameWithOwner":"ana/other"}}}]}}}}"#,
+                None,
+                None,
+            )
+            .unwrap();
+        let entry = store
+            .queue(
+                1,
+                &serde_json::to_string(&sync::Action::Project {
+                    owner: "ana".into(),
+                    number: 1,
+                    project: "P".into(),
+                    change: ProjectChange::SetAdded {
+                        item: "I".into(),
+                        field: "F_ST".into(),
+                        value: NewValue::Choice("O1".into()),
+                    },
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        store.fail(1, entry, "cannot set status").unwrap();
+
+        let page = Opened::new(cx, |w, cx| ProjectPage::new(1, "ana".into(), false, 1, None, w, cx));
+        page.update(cx, |p, _, cx| {
+            assert_eq!(p.project_repos(), vec!["ana/linked", "ana/other"]);
+            let refused = p.refused_changes(cx);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].1, "Added, but GitHub refused Status");
+        });
     }
 }

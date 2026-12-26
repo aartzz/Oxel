@@ -87,6 +87,7 @@ pub fn should_record(route: &Route) -> bool {
         | Route::Environment { .. }
         | Route::Webhook { .. }
         | Route::ProjectFields { .. }
+        | Route::ProjectArchive { .. }
         | Route::InboxRules
         | Route::InboxRule { .. }
         | Route::Seek { .. }

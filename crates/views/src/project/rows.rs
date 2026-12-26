@@ -185,7 +185,7 @@ mod tests {
 
     fn group(key: &str) -> TableRow {
         let (key, name) = (Some(key.to_string()), key.to_string());
-        TableRow::Group { key, name, color: None, count: 0, sums: vec![], collapsed: false }
+        TableRow::Group { key, name, color: None, count: 0, sums: vec![], collapsed: false, item_ids: vec![] }
     }
 
     fn item(id: &str) -> TableRow {

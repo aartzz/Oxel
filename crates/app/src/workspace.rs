@@ -25,10 +25,11 @@ use views::{
     FocusStep, ForksPage, GistForm, GistPage, GistsPage, HistoryPage, HomePage, How, ImportPage, InboxView,
     InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage, NewDiscussionPage,
     NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place, ProfilePage,
-    ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved, RepoSettingsPage,
-    Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage, SettingsChanged, SettingsPage, SignInAgain,
-    SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, ThreadPage, TopicPage, TrendingPage,
-    UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
+    ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage, PublishPage, ReleasesPage, RepoList, RepoMoved,
+    RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage, SeekPage, SettingsChanged,
+    SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage,
+    ThreadPage, TopicPage, TrendingPage, UploadPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with,
+    page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -881,6 +882,10 @@ impl Workspace {
                 let (owner, org, number) = (owner.clone(), *org, *number);
                 wrap(cx.new(|cx| ProjectFieldsPage::new(place.account, owner, org, number, window, cx)), cx)
             }
+            Route::ProjectArchive { owner, org, number } => {
+                let (owner, org, number) = (owner.clone(), *org, *number);
+                wrap(cx.new(|cx| ProjectArchivePage::new(place.account, owner, org, number, window, cx)), cx)
+            }
             Route::Agents { repo } => wrap(cx.new(|cx| AgentsPage::new(place.account, repo.clone(), window, cx)), cx),
             Route::AgentTask { repo, id } => {
                 wrap(cx.new(|cx| TaskPage::new(place.account, repo.clone(), id.clone(), window, cx)), cx)
@@ -1302,8 +1307,33 @@ impl Workspace {
             return;
         }
         let pinned = (self.active == 0).then_some(&self.first.route);
+        let how_now = how_to_get(how, pinned, &self.tabs[self.active].place.route, &place.route);
+        if matches!(how_now, How::Here | How::Replace)
+            && self.tabs[self.active].place != place
+            && !self.tabs[self.active].place.route.same_page(&place.route)
+            && let Some(page) = self.tabs[self.active].page.clone()
+        {
+            let id = self.tabs[self.active].id;
+            let view = cx.weak_entity();
+            let place_next = place.clone();
+            let proceed = Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(index) = this.tabs.iter().position(|t| t.id == id) {
+                        this.active = index;
+                        this.open_here(how_now, place_next.clone(), mark, window, cx);
+                    }
+                });
+            });
+            if page.ask_before_closing(window, cx, proceed) {
+                return;
+            }
+        }
+        self.open_here(how_now, place, mark, window, cx);
+    }
+
+    fn open_here(&mut self, how: How, place: Place, mark: Option<Mark>, window: &mut Window, cx: &mut Context<Self>) {
         let here = &mut self.tabs[self.active];
-        match how_to_get(how, pinned, &here.place.route, &place.route) {
+        match how {
             How::Here => {
                 if here.place != place {
                     here.go(place);
@@ -1352,6 +1382,28 @@ impl Workspace {
     }
 
     fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &self.tabs[self.active];
+        let next = if forward { tab.forward.last() } else { tab.back.last() };
+        let Some(next) = next else { return };
+        let stays = next.page.is_none()
+            && next.place.account == tab.place.account
+            && tab.place.route.same_page(&next.place.route);
+        if !stays && let Some(page) = tab.page.clone() {
+            let id = tab.id;
+            let view = cx.weak_entity();
+            let proceed = Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(index) = this.tabs.iter().position(|t| t.id == id)
+                        && this.tabs[index].step(forward, window, cx)
+                    {
+                        this.show(index, window, cx);
+                    }
+                });
+            });
+            if page.ask_before_closing(window, cx, proceed) {
+                return;
+            }
+        }
         if self.tabs[self.active].step(forward, window, cx) {
             self.show(self.active, window, cx);
         }

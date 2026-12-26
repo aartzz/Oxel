@@ -57,6 +57,8 @@ pub struct EditReleasePage {
     picker: Option<(Choice, Entity<Picker>)>,
     generating: bool,
     asked: Option<u64>,
+    /// GitHub has all of it, so nothing is lost when the page goes.
+    saved: bool,
     error: Option<String>,
     focus: FocusHandle,
 }
@@ -107,6 +109,7 @@ impl EditReleasePage {
             picker: None,
             generating: false,
             asked: None,
+            saved: false,
             error: None,
             focus: cx.focus_handle(),
         };
@@ -267,7 +270,7 @@ impl EditReleasePage {
             Some(Ok(_)) => {
                 let route = Route::Release { repo: self.repo.clone(), tag: self.text(&self.tag, cx) };
                 let account = self.account;
-                self.asked = None;
+                (self.asked, self.saved) = (None, true);
                 hub(cx).clone().update(cx, |hub, cx| hub.open_as(How::Replace, account, route, cx));
             }
             Some(Err(why)) => (self.asked, self.error) = (None, Some(why)),
@@ -466,6 +469,11 @@ impl EditReleasePage {
         cx.notify();
     }
 
+    /// Whether closing now loses something that was written.
+    fn would_lose(&self, cx: &App) -> bool {
+        self.asked.is_none() && !self.saved && self.is_changed(cx)
+    }
+
     fn is_changed(&self, cx: &App) -> bool {
         let old = self.release.as_ref();
         let body = old.and_then(|r| r.body.clone()).unwrap_or_default();
@@ -494,7 +502,7 @@ impl Page for EditReleasePage {
     }
 
     fn ask_before_closing(&self, window: &mut Window, cx: &mut Context<Self>, close: CloseTab) -> bool {
-        if self.asked.is_some() || !self.is_changed(cx) {
+        if !self.would_lose(cx) {
             return false;
         }
         window.open_alert_dialog(cx, move |dialog, _, _| {
@@ -595,5 +603,35 @@ impl Render for EditReleasePage {
         let inner = form("release-form-page", &self.focus, window, cx, inner)
             .on_action(cx.listener(|this, _: &Submit, window, cx| this.publish(window, cx)));
         frame(inner.into_any_element(), &self.focus.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::code::testing::{self, Opened};
+
+    #[gpui_kit::test]
+    fn a_saved_release_goes_without_a_question(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let _github = testing::demo(dir.path(), cx);
+        let window = Opened::new(cx, |window, cx| EditReleasePage::new(1, "acme/rocket".into(), None, window, cx));
+        window.update(cx, |page, window, cx| {
+            assert!(!page.would_lose(cx));
+            page.tag.update(cx, |tag, cx| tag.set_value("v99.0.0", window, cx));
+            page.target.update(cx, |target, cx| target.set_value("main", window, cx));
+            page.name.update(cx, |name, cx| name.set_value("Ninety-nine", window, cx));
+            assert!(page.would_lose(cx));
+        });
+        testing::until(cx, "a form that can be sent", |cx| window.update(cx, |page, _, cx| page.is_ready(cx)));
+        window.update(cx, |page, _, cx| page.send(false, cx));
+        testing::until(cx, "the saved release", |cx| window.update(cx, |page, _, _| page.asked.is_none()));
+        window.update(cx, |page, _, cx| {
+            assert_eq!(page.error, None);
+            assert!(page.is_changed(cx) && !page.would_lose(cx));
+        });
     }
 }

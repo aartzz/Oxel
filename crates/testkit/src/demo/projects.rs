@@ -9,6 +9,9 @@ use super::data::{ago, days_ago, now_iso};
 use super::{DemoState, IssueData};
 
 mod setup;
+mod status;
+
+use status::DemoStatusUpdate;
 
 const DAY: u64 = 86_400;
 
@@ -28,7 +31,7 @@ struct DemoProject {
     closed: bool,
     public: bool,
     updated_at: String,
-    status: Option<String>,
+    status_updates: Vec<DemoStatusUpdate>,
     linked_repos: Vec<String>,
     fields: Vec<DemoField>,
     views: Vec<DemoView>,
@@ -470,11 +473,51 @@ pub fn build_projects() -> DemoProjects {
         closed: false,
         public: true,
         updated_at: ago(600),
-        status: Some("ON_TRACK".into()),
+        status_updates: status::seed_p1(),
         linked_repos: vec!["acme/rocket".into()],
         fields,
         views,
-        items,
+        items: {
+            let mut items = items;
+            items.push(DemoItem {
+                id: "PVTI_ARCH_1".into(),
+                kind: "ISSUE".into(),
+                is_archived: true,
+                updated_at: days_ago(12),
+                content: Some(DemoContent::ExtraIssue {
+                    id: "I_ARCH_1".into(),
+                    repo: "acme/rocket".into(),
+                    number: 180,
+                    title: "Legacy telemetry protocol cleanup".into(),
+                    state: "CLOSED".into(),
+                    is_pr: false,
+                    is_draft: false,
+                    author: "mona-dev".into(),
+                    assignees: vec![],
+                    labels: vec![],
+                    milestone: None,
+                    comments: 0,
+                }),
+                values: HashMap::new(),
+            });
+            items.push(DemoItem {
+                id: "PVTI_ARCH_2".into(),
+                kind: "DRAFT_ISSUE".into(),
+                is_archived: true,
+                updated_at: days_ago(20),
+                content: Some(DemoContent::Draft {
+                    id: "DI_ARCH_2".into(),
+                    title: "Old pad checklist draft".into(),
+                    body: "Superseded by the new launch runbook.".into(),
+                    creator: "mona-dev".into(),
+                    assignees: vec![],
+                    created_at: days_ago(40),
+                    updated_at: days_ago(20),
+                }),
+                values: HashMap::new(),
+            });
+            items
+        },
     };
 
     let p2 = DemoProject {
@@ -488,7 +531,7 @@ pub fn build_projects() -> DemoProjects {
         closed: false,
         public: true,
         updated_at: days_ago(2),
-        status: Some("AT_RISK".into()),
+        status_updates: status::seed_one("PVTSU_P2", "AT_RISK", "Waiting on final illustrations.", 2),
         linked_repos: vec!["acme/website".into()],
         fields: vec![
             plain_field("F2_TITLE", "Title", "TITLE"),
@@ -547,7 +590,7 @@ pub fn build_projects() -> DemoProjects {
         closed: true,
         public: true,
         updated_at: days_ago(90),
-        status: Some("COMPLETE".into()),
+        status_updates: status::seed_one("PVTSU_P3", "COMPLETE", "All static fire tests passed.", 90),
         linked_repos: vec!["acme/rocket".into()],
         fields: vec![plain_field("F3_TITLE", "Title", "TITLE")],
         views: vec![],
@@ -565,7 +608,7 @@ pub fn build_projects() -> DemoProjects {
         closed: false,
         public: false,
         updated_at: days_ago(3),
-        status: None,
+        status_updates: vec![],
         linked_repos: vec![],
         fields: vec![plain_field("F4_TITLE", "Title", "TITLE")],
         views: vec![DemoView {
@@ -614,6 +657,8 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
         || query.contains("RepoProjects")
         || query.contains("OwnerProjects")
         || query.contains("query Project(")
+        || query.contains("ProjectStatusUpdates")
+        || query.contains("ProjectArchivedItems")
         || query.contains("ProjectItems")
         || query.contains("ProjectDraft")
         || query.contains("ProjectV2");
@@ -681,6 +726,33 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
     if query.contains("ProjectFieldNow") {
         return Some(setup::field_now(&st.projects, vars["id"].as_str().unwrap_or("")));
     }
+    if query.contains("ProjectStatusUpdates") {
+        let owner = vars["owner"].as_str().unwrap_or("");
+        let number = vars["number"].as_u64().unwrap_or(0);
+        let first = extract_first(query, "statusUpdates", 20);
+        let after = vars["after"].as_str();
+        let Some(proj) =
+            st.projects.projects.iter().find(|p| p.owner.eq_ignore_ascii_case(owner) && p.number == number)
+        else {
+            return Some((200, json!({ "data": { "repositoryOwner": { "projectV2": null } } })));
+        };
+        let page = status::page(proj, first, after);
+        return Some((200, json!({ "data": { "repositoryOwner": { "projectV2": { "statusUpdates": page } } } })));
+    }
+    if query.contains("ProjectArchivedItems") {
+        let owner = vars["owner"].as_str().unwrap_or("");
+        let number = vars["number"].as_u64().unwrap_or(0);
+        let q = vars["query"].as_str().unwrap_or("");
+        let first = extract_first(query, "items", 50);
+        let after = vars["after"].as_str();
+        let Some(proj) =
+            st.projects.projects.iter().find(|p| p.owner.eq_ignore_ascii_case(owner) && p.number == number)
+        else {
+            return Some((200, json!({ "data": { "repositoryOwner": { "projectV2": null } } })));
+        };
+        let page = items_page(proj, &st.issues, viewer, q, first, after, true);
+        return Some((200, json!({ "data": { "repositoryOwner": { "projectV2": { "items": page } } } })));
+    }
     if query.contains("ProjectItems") {
         let owner = vars["owner"].as_str().unwrap_or("");
         let number = vars["number"].as_u64().unwrap_or(0);
@@ -692,7 +764,7 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
         else {
             return Some((200, json!({ "data": { "repositoryOwner": { "projectV2": null } } })));
         };
-        let page = items_page(proj, &st.issues, viewer, q, first, after);
+        let page = items_page(proj, &st.issues, viewer, q, first, after, false);
         return Some((200, json!({ "data": { "repositoryOwner": { "projectV2": { "items": page } } } })));
     }
     if query.contains("ProjectDraft") {
@@ -720,6 +792,9 @@ pub fn handle_graphql(st: &mut DemoState, body: &str, me: &Value) -> Option<(u16
 
 fn handle_mutation(st: &mut DemoState, query: &str, input: &Value, viewer: &str) -> Option<(u16, Value)> {
     if let Some(reply) = setup::handle(&mut st.projects, query, input) {
+        return Some(reply);
+    }
+    if let Some(reply) = status::handle_mutation(&mut st.projects, query, input, viewer) {
         return Some(reply);
     }
     let pid = input["projectId"].as_str().unwrap_or("");
@@ -889,6 +964,16 @@ fn handle_mutation(st: &mut DemoState, query: &str, input: &Value, viewer: &str)
         }
         return Some((200, json!({ "errors": [{ "type": "NOT_FOUND", "message": "Item not found" }] })));
     }
+    if query.contains("unarchiveProjectV2Item") {
+        let item_id = input["itemId"].as_str().unwrap_or("");
+        let proj = st.projects.projects.iter_mut().find(|p| p.id == pid)?;
+        let Some(item) = proj.items.iter_mut().find(|i| i.id == item_id) else {
+            return Some((200, json!({ "errors": [{ "type": "NOT_FOUND", "message": "Item not found" }] })));
+        };
+        item.is_archived = false;
+        item.updated_at = now_iso();
+        return Some((200, json!({ "data": { "unarchiveProjectV2Item": { "clientMutationId": null } } })));
+    }
     if query.contains("archiveProjectV2Item") {
         let item_id = input["itemId"].as_str().unwrap_or("");
         let proj = st.projects.projects.iter_mut().find(|p| p.id == pid)?;
@@ -896,6 +981,7 @@ fn handle_mutation(st: &mut DemoState, query: &str, input: &Value, viewer: &str)
             return Some((200, json!({ "errors": [{ "type": "NOT_FOUND", "message": "Item not found" }] })));
         };
         item.is_archived = true;
+        item.updated_at = now_iso();
         return Some((200, json!({ "data": { "archiveProjectV2Item": { "clientMutationId": null } } })));
     }
     if query.contains("deleteProjectV2Item") {
@@ -1027,7 +1113,7 @@ fn project_url(p: &DemoProject) -> String {
 }
 
 fn card_json(p: &DemoProject) -> Value {
-    let status_nodes = match &p.status {
+    let status_nodes = match p.status_updates.first().and_then(|u| u.status.as_deref()) {
         Some(s) => json!([{ "status": s }]),
         None => json!([]),
     };
@@ -1100,6 +1186,11 @@ fn project_json(p: &DemoProject) -> Value {
             })
         })
         .collect();
+    let status_nodes = match p.status_updates.first().and_then(|u| u.status.as_deref()) {
+        Some(s) => json!([{ "status": s }]),
+        None => json!([]),
+    };
+    let repos: Vec<Value> = p.linked_repos.iter().map(|r| json!({ "nameWithOwner": r })).collect();
     json!({
         "id": p.id,
         "number": p.number,
@@ -1111,6 +1202,8 @@ fn project_json(p: &DemoProject) -> Value {
         "viewerCanUpdate": true,
         "url": project_url(p),
         "updatedAt": p.updated_at,
+        "statusUpdates": { "nodes": status_nodes },
+        "repositories": { "nodes": repos },
         "fields": { "nodes": fields },
         "views": { "nodes": views },
     })
@@ -1123,10 +1216,14 @@ fn items_page(
     query: &str,
     first: usize,
     after: Option<&str>,
+    archived: bool,
 ) -> Value {
     let tokens = tokenize_query(query);
-    let matching: Vec<&DemoItem> =
-        proj.items.iter().filter(|it| !it.is_archived && item_matches(proj, it, issues, viewer, &tokens)).collect();
+    let matching: Vec<&DemoItem> = proj
+        .items
+        .iter()
+        .filter(|it| it.is_archived == archived && item_matches(proj, it, issues, viewer, &tokens))
+        .collect();
     let total = matching.len();
     let start = cursor_offset(after).min(total);
     let end = (start + first).min(total);

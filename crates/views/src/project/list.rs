@@ -9,12 +9,9 @@ use github::projects::{ProjectCard, ProjectsAnswer};
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, projects as wants};
-use ui::{
-    ActiveLook, Button, Input, InputEvent, InputState, Octicon, Palette, Scrollbar, Small, Spinner, color, octicon,
-    time,
-};
+use ui::{ActiveLook, Button, Input, InputEvent, InputState, Octicon, Scrollbar, Small, Spinner, color, octicon, time};
 
-use super::{cells, needs_project_scope, permission_box};
+use super::{needs_project_scope, permission_box, status::status_pill};
 use crate::{
     Page, Route, SettingsChanged,
     bits::{counter, grouped, heading, hstack, icon_button, one_line, page_column, tag, vstack},
@@ -67,18 +64,6 @@ fn format_query(closed: bool, words: &str) -> String {
     if words.is_empty() { state.into() } else { format!("{state} {words}") }
 }
 
-fn status_pill(status: &str, p: &Palette) -> Option<Div> {
-    let (label, color_name) = match status {
-        "ON_TRACK" => ("On track", "GREEN"),
-        "AT_RISK" => ("At risk", "YELLOW"),
-        "OFF_TRACK" => ("Off track", "RED"),
-        "COMPLETE" => ("Complete", "PURPLE"),
-        "INACTIVE" => ("Inactive", "GRAY"),
-        _ => return None,
-    };
-    Some(cells::tinted_pill(label, color_name, p))
-}
-
 pub struct ProjectList {
     account: u64,
     source: ProjectListSource,
@@ -94,6 +79,7 @@ pub struct ProjectList {
     more: bool,
     keys: HashSet<String>,
     first_key: String,
+    last_key: String,
     selected: Option<usize>,
     list: ListState,
     focus: FocusHandle,
@@ -167,6 +153,7 @@ impl ProjectList {
             more: false,
             keys: HashSet::new(),
             first_key: String::new(),
+            last_key: String::new(),
             selected: None,
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             focus: cx.focus_handle(),
@@ -213,6 +200,7 @@ impl ProjectList {
             if page == 0 {
                 self.first_key = want.key();
             }
+            self.last_key = want.key();
             let Some(answer) = hub(cx).read(cx).saved::<ProjectsAnswer>(self.account, &want) else { break };
             self.loaded = page + 1;
             let Some(owner) = &answer.owner else { break };
@@ -246,6 +234,18 @@ impl ProjectList {
             self.pages += 1;
             self.load(None, cx);
         }
+    }
+
+    fn maybe_load_more(&mut self, seen_index: usize, cx: &mut Context<Self>) {
+        if !self.more || self.loaded < self.pages || seen_index + 5 < self.items.len() {
+            return;
+        }
+        let state = hub(cx).read(cx).engine.page_state(self.account, &self.last_key);
+        if state.loading || state.error.is_some() {
+            return;
+        }
+        let view = cx.entity();
+        cx.defer(move |cx| view.update(cx, |this, cx| this.load_more(cx)));
     }
 
     fn route_of(&self, index: usize) -> Option<Route> {
@@ -358,9 +358,24 @@ impl ProjectList {
 
     fn row(&mut self, index: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
+        self.maybe_load_more(index, cx);
         if index == self.items.len() {
-            let loading = self.loaded < self.pages;
-            let inner = if loading {
+            let state = hub(cx).read(cx).engine.page_state(self.account, &self.last_key);
+            let loading = self.loaded < self.pages || state.loading;
+            let inner = if let Some(err) = state.error {
+                hstack(8.)
+                    .justify_center()
+                    .child(
+                        div().text_size(px(12.)).text_color(color(p.fg_danger)).child(crate::refused::sentence(&err)),
+                    )
+                    .child(
+                        Button::new("retry-more-projects")
+                            .small()
+                            .label("Try again")
+                            .on_click(cx.listener(|this, _, _, cx| this.load(Some(0), cx))),
+                    )
+                    .into_any_element()
+            } else if loading {
                 hstack(8.)
                     .justify_center()
                     .child(Spinner::new().small())
@@ -386,7 +401,7 @@ impl ProjectList {
         let desc = card.short_description.as_deref().map(one_line).filter(|d| !d.is_empty());
         let ago = time::ago(&card.updated_at, now);
         let meta = if ago.is_empty() { format!("#{}", card.number) } else { format!("#{} updated {ago}", card.number) };
-        let status = card.status().and_then(|s| status_pill(s, p));
+        let status = card.status().map(|s| status_pill(s, p));
         let row = div()
             .id(("project-item", index))
             .role(Role::ListItem)

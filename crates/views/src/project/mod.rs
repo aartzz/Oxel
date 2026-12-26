@@ -1,6 +1,7 @@
 //! GitHub Projects (v2): project lists and the project page (table, board, roadmap).
 
 mod actions;
+mod archive;
 mod board;
 pub(crate) mod cells;
 pub(crate) mod dates;
@@ -15,6 +16,7 @@ mod offers;
 pub(crate) mod ops;
 mod roadmap;
 mod rows;
+mod status;
 mod table;
 mod views;
 
@@ -35,7 +37,9 @@ use ui::{
 use crate::{
     Page, Route, SettingsChanged,
     bits::{counter, grouped, gutter, heading, hstack, icon_button, tag, vstack},
-    hub, refused,
+    hub,
+    page::CloseTab,
+    refused,
     sign_in::SignInAgain,
     terms,
 };
@@ -44,8 +48,10 @@ use board::{BoardData, BoardDropTarget, INITIAL_SWIMLANE_CARDS, SWIMLANE_MORE_ST
 use draft::DraftPanel;
 use local::LocalView;
 use roadmap::{RoadmapData, Zoom};
+use status::StatusPanel;
 use table::TableData;
 
+pub use archive::ProjectArchivePage;
 pub use fields::ProjectFieldsPage;
 pub use list::ProjectList;
 
@@ -214,6 +220,7 @@ pub struct ProjectPage {
     project: Option<Project>,
     items: Vec<Item>,
     items_loaded: usize,
+    items_total: Option<u64>,
     capped: bool,
     keys: HashSet<String>,
     project_key: String,
@@ -255,6 +262,7 @@ pub struct ProjectPage {
     adding: Option<AddState>,
     cell_edit: Option<CellEdit>,
     draft_panel: Option<Entity<DraftPanel>>,
+    status_panel: Option<Entity<StatusPanel>>,
     drag_target: Option<BoardDropTarget>,
     dragging_item: Option<String>,
     /// Where the pointer is while a card is dragged, on the board and in a column.
@@ -320,6 +328,7 @@ impl ProjectPage {
             project: None,
             items: vec![],
             items_loaded: 0,
+            items_total: None,
             capped: false,
             keys: HashSet::new(),
             project_key: String::new(),
@@ -351,6 +360,7 @@ impl ProjectPage {
             adding: None,
             cell_edit: None,
             draft_panel: None,
+            status_panel: None,
             drag_target: None,
             dragging_item: None,
             drag_board: None,
@@ -432,6 +442,7 @@ impl ProjectPage {
         let filter = self.active_filter();
         let (mut items, mut seen, mut cursor) = (Vec::new(), HashSet::new(), None::<String>);
         self.items_loaded = 0;
+        self.items_total = None;
         self.capped = false;
         for page in 0..MAX_ITEM_PAGES {
             let want = wants::items(&self.owner, self.number, &filter, cursor.as_deref());
@@ -442,6 +453,9 @@ impl ProjectPage {
             let Some(answer) = hub(cx).read(cx).saved::<ItemsAnswer>(self.account, &want) else { break };
             self.items_loaded = page + 1;
             let Some(page_data) = answer.items() else { break };
+            if page == 0 {
+                self.items_total = Some(page_data.total_count);
+            }
             for item in page_data.nodes.iter().flatten() {
                 if !item.is_archived && seen.insert(item.id.clone()) {
                     items.push(item.clone());
@@ -579,6 +593,7 @@ impl ProjectPage {
         self.adding = None;
         self.cell_edit = None;
         self.draft_panel = None;
+        self.status_panel = None;
         self.end_drag();
         self.load_roadmap_prefs(next, cx);
         let saved_scroll = self.scrolls.get(&next).cloned().unwrap_or_default();
@@ -636,7 +651,14 @@ impl ProjectPage {
     }
 
     fn overlay_open(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.draft_panel.is_some() || self.cell_edit.is_some() || window.has_active_dialog(cx)
+        self.draft_panel.is_some()
+            || self.status_panel.is_some()
+            || self.cell_edit.is_some()
+            || window.has_active_dialog(cx)
+    }
+
+    pub(super) fn not_all_loaded(&self) -> bool {
+        self.capped || self.items_total.is_some_and(|total| (self.items.len() as u64) < total)
     }
 
     fn step_vertical(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -688,12 +710,38 @@ impl ProjectPage {
                 .icon(Octicon::KebabHorizontal)
                 .dropdown_menu(move |menu, _, _| Self::offer_menu(menu, &menu_items, &view))
         });
+        let latest_status = self.project.as_ref().and_then(Project::status);
+        let status_badge: Option<AnyElement> = if let Some(s) = latest_status {
+            Some(
+                div()
+                    .id("project-status-badge")
+                    .role(Role::Button)
+                    .aria_label(format!("Project status: {s}"))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_status_panel(window, cx)))
+                    .child(status::status_pill(s, p))
+                    .into_any_element(),
+            )
+        } else if self.can_update() {
+            Some(
+                Button::new("project-set-status")
+                    .ghost()
+                    .small()
+                    .icon(Octicon::Pulse)
+                    .label("Set status")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_status_panel(window, cx)))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
         let row1 = hstack(8.)
             .w_full()
             .px(side)
             .pt(px(16.))
             .child(octicon(if public { Octicon::Globe } else { Octicon::Lock }, p.fg_muted))
             .child(div().min_w_0().truncate().child(heading(title)))
+            .children(status_badge)
             .when(closed, |d| d.child(tag("Closed", p.fg_done, p.border_done_emphasis)))
             .child(div().flex_1())
             .children(offers.into_iter().find(|o| o.id == "open-project-github").map(|o| {
@@ -878,6 +926,39 @@ impl Page for ProjectPage {
         self.page_actions(cx)
     }
 
+    fn ask_before_closing(&self, window: &mut Window, cx: &mut Context<Self>, close: CloseTab) -> bool {
+        let draft_dirty = self.draft_panel.as_ref().is_some_and(|p| p.read(cx).has_unsaved_changes(cx));
+        let status_dirty = self.status_panel.as_ref().is_some_and(|p| p.read(cx).has_unsaved_changes(cx));
+        if !draft_dirty && !status_dirty {
+            return false;
+        }
+        let view = cx.weak_entity();
+        let desc = if draft_dirty {
+            "You have unsaved edits to this draft."
+        } else {
+            "You have unsaved text in this status update."
+        };
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let close = close.clone();
+            let view = view.clone();
+            dialog
+                .title("Discard changes?")
+                .description(desc)
+                .show_cancel(true)
+                .ok_text("Discard")
+                .ok_variant(ui::ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let _ = view.update(cx, |this, _| {
+                        this.draft_panel = None;
+                        this.status_panel = None;
+                    });
+                    close(window, cx);
+                    true
+                })
+        });
+        true
+    }
+
     fn route(&self) -> Option<Route> {
         Some(Route::Project { owner: self.owner.clone(), org: self.org, number: self.number, view: self.view_number })
     }
@@ -959,6 +1040,8 @@ impl Render for ProjectPage {
         };
         let draft_overlay =
             self.draft_panel.clone().map(|panel| div().absolute().top_0().bottom_0().right_0().child(panel));
+        let status_overlay =
+            self.status_panel.clone().map(|panel| div().absolute().top_0().bottom_0().right_0().child(panel));
 
         let content_area = div()
             .relative()
@@ -971,6 +1054,7 @@ impl Render for ProjectPage {
             .children(refused_strip)
             .child(self.body(window, cx))
             .children(draft_overlay)
+            .children(status_overlay)
             .children(floating_picker);
 
         div()

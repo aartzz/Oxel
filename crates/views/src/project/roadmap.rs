@@ -7,7 +7,7 @@ use gpui_kit::{prelude::*, *};
 use serde::{Deserialize, Serialize};
 use ui::{
     ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, Octicon, PopupMenuItem, Scrollbar, Tooltip,
-    color, octicon,
+    color, menu_item, octicon,
 };
 
 use super::{
@@ -87,6 +87,7 @@ pub(super) enum RoadmapRow {
         count: usize,
         sums: Vec<(String, String)>,
         collapsed: bool,
+        item_ids: Vec<String>,
     },
     Item {
         item_id: String,
@@ -170,9 +171,18 @@ impl RoadmapData {
                     .filter_map(|nf| Some((nf.name.clone(), format_number(model::sum(items, &g.items, nf)?))))
                     .collect();
                 let count = g.items.len();
+                let item_ids: Vec<String> = g.items.iter().map(|&idx| items[idx].id.clone()).collect();
                 let bar_color = if single_select_group { g.color.clone() } else { None };
                 let gkey = g.key.clone();
-                rows.push(RoadmapRow::Group { key: g.key, name: g.name, color: g.color, count, sums, collapsed });
+                rows.push(RoadmapRow::Group {
+                    key: g.key,
+                    name: g.name,
+                    color: g.color,
+                    count,
+                    sums,
+                    collapsed,
+                    item_ids,
+                });
                 if !collapsed {
                     for idx in g.items {
                         rows.push(make_roadmap_item(
@@ -756,11 +766,28 @@ impl ProjectPage {
         let months = month_starts(first_day, last_day);
 
         match row {
-            RoadmapRow::Group { key, name, color: opt_color, count, sums, collapsed } => {
+            RoadmapRow::Group { key, name, color: opt_color, count, sums, collapsed, item_ids } => {
                 let chevron = if *collapsed { Octicon::ChevronRight } else { Octicon::ChevronDown };
                 let toggle_key = key.clone();
                 let label = format!("{} group {name}", if *collapsed { "Expand" } else { "Collapse" });
                 let ring = opt_color.as_deref().map(|c| option_ring(c, p));
+                let menu_btn = (self.can_update() && !item_ids.is_empty()).then(|| {
+                    let gname = name.clone();
+                    let gids = item_ids.clone();
+                    let view = cx.weak_entity();
+                    Button::new(("rm-group-menu", index)).ghost().xsmall().icon(Octicon::KebabHorizontal).dropdown_menu(
+                        move |menu, _, _| {
+                            let ids = gids.clone();
+                            let name = gname.clone();
+                            let view = view.clone();
+                            menu.item(menu_item("Archive all…", Octicon::Archive).on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.confirm_archive_all(name.clone(), ids.clone(), window, cx);
+                                });
+                            }))
+                        },
+                    )
+                });
 
                 let left = hstack(8.)
                     .w(px(LEFT_WIDTH))
@@ -792,7 +819,9 @@ impl ProjectPage {
                             .text_size(px(12.))
                             .text_color(color(p.fg_muted))
                             .child(format!("{fname}: {val}"))
-                    }));
+                    }))
+                    .child(div().flex_1())
+                    .children(menu_btn);
 
                 let right = div()
                     .relative()

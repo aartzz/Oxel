@@ -1308,7 +1308,7 @@ impl Action {
             Self::Discussion { repo, change, .. } => change.send(client, repo),
             // `send_to_copilot` does this.
             Self::Agent { .. } => Ok(None),
-            Self::Project { project, change, .. } => change.send(account, store, project, client).map(|()| None),
+            Self::Project { project, change, .. } => change.send(account, store, project, client).map(|_| None),
             Self::Star { repo, starred } => {
                 let method = if *starred { Method::PUT } else { Method::DELETE };
                 client.write(method, &format!("/user/starred/{repo}"), None).map(|_| None)
@@ -1859,6 +1859,21 @@ impl Inner {
             self.send_to_copilot(account, &action, &client).map(|()| None)
         } else if let (Action::Wiki { repo, change }, false) = (&action, client.is_read_only()) {
             self.write_wiki(account, repo, change).map(|()| None)
+        } else if let Action::Project { owner, number, project, change } = &action {
+            change.send(account, &self.store, project, &client).map(|follow_ups| {
+                for next in follow_ups {
+                    let _ = self.queue(
+                        account,
+                        &Action::Project {
+                            owner: owner.clone(),
+                            number: *number,
+                            project: project.clone(),
+                            change: next,
+                        },
+                    );
+                }
+                None
+            })
         } else if files.is_empty() || client.is_read_only() {
             action.send(account, &self.store, &client)
         } else {

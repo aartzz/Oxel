@@ -13,7 +13,7 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use ui::{
     ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, Octicon, Palette, Scrollbar, Tooltip, color,
-    octicon,
+    menu_item, octicon,
 };
 
 use super::{
@@ -152,6 +152,7 @@ pub(super) enum LaneRow {
         count: usize,
         sums: Vec<(String, String)>,
         collapsed: bool,
+        item_ids: Vec<String>,
     },
     Cards {
         lane_key: Option<String>,
@@ -229,8 +230,17 @@ impl BoardData {
                         .filter_map(|nf| Some((nf.name.clone(), format_number(model::sum(items, &g.items, nf)?))))
                         .collect();
                     let count = g.items.len();
+                    let item_ids: Vec<String> = g.items.iter().map(|&idx| items[idx].id.clone()).collect();
                     let lane_key = g.key.clone();
-                    rows.push(LaneRow::GroupHead { key: g.key, name: g.name, color: g.color, count, sums, collapsed });
+                    rows.push(LaneRow::GroupHead {
+                        key: g.key,
+                        name: g.name,
+                        color: g.color,
+                        count,
+                        sums,
+                        collapsed,
+                        item_ids,
+                    });
                     if !collapsed {
                         let lane_cols = build_columns(items, &g.items, col_field);
                         let cells: Vec<SwimlaneCell> = columns
@@ -593,8 +603,24 @@ fn draw_card_chip(account: u64, chip: &CardChip, p: &Palette, cx: &App) -> Vec<A
     }
 }
 
-fn column_head(col: &BoardColumn, p: &Palette) -> Div {
+fn column_head(col: &BoardColumn, ci: usize, can_update: bool, view: WeakEntity<ProjectPage>, p: &Palette) -> Div {
     let ring = col.color.as_deref().map(|c| option_ring(c, p).size(px(16.)));
+    let col_ids: Vec<String> = col.cards.iter().map(|c| c.item_id.clone()).collect();
+    let col_name = col.name.clone();
+    let menu_btn = (can_update && !col_ids.is_empty()).then(|| {
+        Button::new(("col-menu", ci)).ghost().xsmall().icon(Octicon::KebabHorizontal).dropdown_menu(
+            move |menu, _, _| {
+                let ids = col_ids.clone();
+                let name = col_name.clone();
+                let view = view.clone();
+                menu.item(menu_item("Archive all…", Octicon::Archive).on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.confirm_archive_all(name.clone(), ids.clone(), window, cx);
+                    });
+                }))
+            },
+        )
+    });
     let top = hstack(8.)
         .w_full()
         .h(px(COL_HEAD_HEIGHT))
@@ -605,7 +631,8 @@ fn column_head(col: &BoardColumn, p: &Palette) -> Div {
         .child(div().flex_1())
         .children(col.sums.iter().map(|(fname, val)| {
             div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(format!("{fname}: {val}"))
-        }));
+        }))
+        .children(menu_btn);
     vstack(0.).w_full().flex_none().child(top).children(col.description.as_ref().map(|desc| {
         div()
             .w_full()
@@ -917,7 +944,7 @@ impl ProjectPage {
                             .map_or(card_len, |t| t.drop_index);
                         this.apply_board_drop(dragged, ci, None, drop_index, cx);
                     }))
-                    .child(column_head(col, p))
+                    .child(column_head(col, ci, self.can_update(), cx.weak_entity(), p))
                     .child(body)
                     .children(footer)
                     .into_any_element()
@@ -1025,7 +1052,7 @@ impl ProjectPage {
             .border_b_1()
             .border_color(color(p.border_default))
             .bg(color(p.bg_default))
-            .children(board.columns.iter().map(|col| {
+            .children(board.columns.iter().enumerate().map(|(ci, col)| {
                 div()
                     .w(px(COL_WIDTH))
                     .flex_none()
@@ -1033,7 +1060,7 @@ impl ProjectPage {
                     .border_1()
                     .border_color(color(p.border_default))
                     .bg(color(p.bg_muted))
-                    .child(column_head(col, p))
+                    .child(column_head(col, ci, self.can_update(), cx.weak_entity(), p))
             }));
 
         let view = cx.entity();
@@ -1087,12 +1114,29 @@ impl ProjectPage {
             return Empty.into_any_element();
         };
         match row {
-            LaneRow::GroupHead { key, name, color: opt_color, count, sums, collapsed } => {
+            LaneRow::GroupHead { key, name, color: opt_color, count, sums, collapsed, item_ids } => {
                 let chevron = if collapsed { Octicon::ChevronRight } else { Octicon::ChevronDown };
                 let toggle_key = key.clone();
                 let label = format!("{} group {name}", if collapsed { "Expand" } else { "Collapse" });
                 let ring = opt_color.as_deref().map(|c| option_ring(c, p));
                 let shift_x = (-self.h_scroll.offset().x).max(px(0.));
+                let menu_btn = (self.can_update() && !item_ids.is_empty()).then(|| {
+                    let gname = name.clone();
+                    let gids = item_ids.clone();
+                    let view = cx.weak_entity();
+                    Button::new(("lane-menu", ri)).ghost().xsmall().icon(Octicon::KebabHorizontal).dropdown_menu(
+                        move |menu, _, _| {
+                            let ids = gids.clone();
+                            let name = gname.clone();
+                            let view = view.clone();
+                            menu.item(menu_item("Archive all…", Octicon::Archive).on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.confirm_archive_all(name.clone(), ids.clone(), window, cx);
+                                });
+                            }))
+                        },
+                    )
+                });
                 div()
                     .id(("lane-head", ri))
                     .w(px(total_w))
@@ -1130,7 +1174,8 @@ impl ProjectPage {
                                     .text_size(px(12.))
                                     .text_color(color(p.fg_muted))
                                     .child(format!("{fname}: {val}"))
-                            })),
+                            }))
+                            .children(menu_btn),
                     )
                     .into_any_element()
             }
@@ -1441,7 +1486,13 @@ impl ProjectPage {
                 .w(px(0.))
                 .overflow_hidden()
                 .group_hover(card_group, |s| s.w(px(24.)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        this.menu_at = Some(e.position);
+                        cx.stop_propagation();
+                    }),
+                )
                 .child(
                     Button::new(SharedString::from(format!("{id}-more")))
                         .ghost()
