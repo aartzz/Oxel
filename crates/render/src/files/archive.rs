@@ -56,7 +56,10 @@ fn zip(bytes: &[u8]) -> Result<Archive, &'static str> {
     // The directory's place stands at the very end, before a comment of up to 64 KB.
     let last = bytes.len().checked_sub(END).ok_or(BROKEN)?;
     let mut places = (last.saturating_sub(0xffff)..=last).rev();
-    let end = places.find(|at| bytes[*at..].starts_with(b"PK\x05\x06")).ok_or(BROKEN)?;
+    // A ZIP comment is arbitrary bytes and may itself contain the end signature.
+    let end = places
+        .find(|&at| bytes[at..].starts_with(b"PK\x05\x06") && number(bytes, at + 20, 2) == Some((last - at) as u64))
+        .ok_or(BROKEN)?;
     let total = number(bytes, end + 10, 2).ok_or(BROKEN)?;
     let start = number(bytes, end + 16, 4).ok_or(BROKEN)?;
     if total == 0xffff || start == 0xffff_ffff {
@@ -78,6 +81,10 @@ fn zip(bytes: &[u8]) -> Result<Archive, &'static str> {
             break;
         };
         at += 46 + name.len() + extra + comment;
+        if at > end {
+            out.cut = true;
+            break;
+        }
         let name = String::from_utf8_lossy(name);
         out.push(&name, size as u64, name.ends_with('/'));
     }
@@ -170,6 +177,20 @@ mod tests {
         let list = list(&zipped(&[("src/", 0), ("src/main.rs", 1234)])).unwrap();
         assert_eq!(names(&list), [("src/", 0, true), ("src/main.rs", 1234, false)]);
         assert!(!list.cut);
+    }
+
+    #[test]
+    fn zip_comments_do_not_hide_files_or_run_past_the_directory() {
+        let mut bytes = zipped(&[("notes", 17)]);
+        let end = bytes.len() - 22;
+        let comment = b"before PK\x05\x06 and another twenty-four bytes";
+        bytes[end + 20..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        bytes.extend(comment);
+        assert_eq!(names(&list(&bytes).unwrap()), [("notes", 17, false)]);
+        assert!(list(&bytes[..bytes.len() - 1]).is_err());
+        let start = number(&bytes, end + 16, 4).unwrap() as usize;
+        bytes[start + 32] = 1;
+        assert!(list(&bytes).is_err());
     }
 
     #[test]
