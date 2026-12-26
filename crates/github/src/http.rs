@@ -428,6 +428,7 @@ impl Way for Direct {
         // An artifact is asked for as JSON and answered with an address, unlike a release's file.
         let accept = match path {
             path if path.contains("/actions/artifacts/") => JSON,
+            path if path.split('/').nth(4) == Some("contents") => RAW,
             path if path.contains("/git/blobs/") => RAW,
             _ => BYTES,
         };

@@ -5,7 +5,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use store::Change;
@@ -30,6 +30,7 @@ pub struct Picture {
 pub(crate) struct Images {
     /// `None` while downloading, or when it failed.
     known: HashMap<(u64, String), Option<Picture>>,
+    refresh: HashMap<(u64, String), Instant>,
     queue: VecDeque<(u64, String)>,
 }
 
@@ -43,10 +44,22 @@ impl Engine {
         let id = (account, url.to_string());
         let mut state = self.inner.state();
         if let Some(known) = state.images.known.get(&id) {
-            return known.clone();
+            let picture = known.clone();
+            if state.images.refresh.get(&id).is_some_and(|at| Instant::now() >= *at) {
+                state.images.refresh.remove(&id);
+                state.images.queue.push_back(id);
+                drop(state);
+                self.inner.wake.notify_all();
+            }
+            return picture;
         }
         if let Some(picture) = Picture::saved(&self.inner.image_file(account, url)) {
-            state.images.known.insert(id, Some(picture.clone()));
+            state.images.known.insert(id.clone(), Some(picture.clone()));
+            if matches!(repository_image(url), Some(RepositoryImage::Badge(_))) {
+                state.images.queue.push_back(id);
+                drop(state);
+                self.inner.wake.notify_all();
+            }
             return Some(picture);
         }
         state.images.known.insert(id.clone(), None);
@@ -67,6 +80,9 @@ fn is_github(url: &str) -> bool {
         .iter()
         .any(|h| host == *h || host.strip_suffix(h).is_some_and(|sub| sub.ends_with('.')))
 }
+
+mod repository;
+use repository::{RepositoryImage, repository_image};
 
 impl Picture {
     /// A file that waits for being sent.
@@ -211,6 +227,7 @@ impl Inner {
     pub(crate) fn forget_images(&self, account: u64) {
         let mut state = self.state();
         state.images.known.retain(|(a, _), _| *a != account);
+        state.images.refresh.retain(|(a, _), _| *a != account);
         state.images.queue.retain(|(a, _)| *a != account);
         drop(state);
         let _ = std::fs::remove_dir_all(self.image_dir(account));
@@ -231,9 +248,12 @@ impl Inner {
                 let mut answer = agent.get(&url).call().ok()?;
                 answer.body_mut().with_config().limit(MAX_BYTES).read_to_vec().ok()
             };
+            let source = repository_image(&url);
             let saved = self
                 .wiki_picture(account, &url)
                 .or_else(load)
+                .filter(|bytes| is_picture(bytes) || is_svg(bytes))
+                .or_else(|| source.as_ref()?.fetch(&self.client(account)?))
                 .and_then(|bytes| {
                     if is_picture(&bytes) {
                         save(&file, &bytes).ok()
@@ -245,8 +265,15 @@ impl Inner {
                 })
                 .and_then(|()| Picture::saved(&file));
             let mut state = self.state();
+            let id = (account, url.clone());
+            if !state.images.known.contains_key(&id) {
+                continue;
+            }
+            if saved.is_none() || matches!(source, Some(RepositoryImage::Badge(_))) {
+                state.images.refresh.insert(id.clone(), Instant::now() + Duration::from_secs(60));
+            }
             if saved.is_some() {
-                state.images.known.insert((account, url.clone()), saved);
+                state.images.known.insert(id, saved);
                 drop(state);
                 self.store.announce(Change::Image(url));
             }
