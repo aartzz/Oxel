@@ -135,6 +135,7 @@ impl ClonesPage {
     }
 
     pub(super) fn choose_repository(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let branch = hub(cx).read(cx).settings.git.initial_branch.clone();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -144,7 +145,11 @@ impl ClonesPage {
         cx.spawn_in(window, async move |page, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(folder) = paths.into_iter().next() else { return };
-            let value = cx.background_spawn(async { Repo::usual_first_branch() }).await;
+            let value = if branch.is_empty() {
+                cx.background_spawn(async { Repo::usual_first_branch() }).await
+            } else {
+                branch
+            };
             let _ = page.update_in(cx, |_, window, cx| {
                 let page = cx.weak_entity();
                 let branch = Field { label: "Branch", hint: "main", value };

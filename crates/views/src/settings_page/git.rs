@@ -22,6 +22,7 @@ const PULLS: &[(&str, &str, PullMode)] = &[
 const FETCHES: &[(&str, i64, u32)] = &[("Never", 0, 0), ("10 min", 10, 10), ("30 min", 30, 30), ("1 hour", 60, 60)];
 
 pub struct Git {
+    branch_input: Entity<InputState>,
     editor_input: Entity<InputState>,
     message_input: Entity<InputState>,
 }
@@ -29,8 +30,9 @@ pub struct Git {
 impl Git {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            editor_input: command("editor", "Default app (or e.g. zed {file}:{line})", |s| &s.editor, window, cx),
-            message_input: command("message_command", "None", |s| &s.message_command, window, cx),
+            branch_input: text_setting("initial_branch", "Git default", |s| &s.initial_branch, window, cx),
+            editor_input: text_setting("editor", "Default app (or e.g. zed {file}:{line})", |s| &s.editor, window, cx),
+            message_input: text_setting("message_command", "None", |s| &s.message_command, window, cx),
         }
     }
 
@@ -140,8 +142,8 @@ impl Git {
     }
 }
 
-/// A field for a command, saved when it's left.
-fn command(
+/// A Git text preference, saved when the field loses focus.
+fn text_setting(
     key: &'static str,
     placeholder: &'static str,
     of: fn(&settings::Git) -> &String,
@@ -180,6 +182,11 @@ impl Render for Git {
             segmented(&["git", "pull"], s.pull, PULLS, cx),
             cx,
         ));
+        let git = git.child(
+            vstack(8.)
+                .child(label("Initial branch", "For new local repositories, including folders you publish. Leave empty to use Git’s default or main.", false, cx))
+                .child(Input::new(&self.branch_input).aria_label("Initial branch")),
+        );
         let git = git.child(row(
             "Fetch in the background",
             "For clones that are open in a tab. It never asks for a password, leaves your files alone, and stops on battery below 50%.",
@@ -248,6 +255,23 @@ mod tests {
 
     use super::*;
     use crate::{Page, Route, route::AppSettings, settings_page::SettingsPage};
+
+    #[gpui_kit::test]
+    fn the_initial_branch_is_saved_on_enter(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        let page = cx.add_window(Git::new);
+        page.update(cx, |git, window, cx| {
+            window.activate_window();
+            git.branch_input.update(cx, |input, cx| input.focus(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.simulate_input(page.into(), "trunk");
+        cx.simulate_keystrokes(page.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| hub(cx).read(cx).settings.git.initial_branch.clone()), "trunk");
+    }
 
     #[gpui_kit::test]
     fn what_was_typed_is_saved_when_another_section_opens(cx: &mut TestAppContext) {

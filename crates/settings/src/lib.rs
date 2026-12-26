@@ -53,6 +53,7 @@ pub const TEMPLATE: &str = "\
 # editor = \"\"
 # message_command = \"\" # writes a commit message when you click for it. It gets the staged diff.
 # pull = \"merge\" # \"merge\", \"rebase\" or \"ff\"
+# initial_branch = \"\" # empty uses Git's init.defaultBranch, then main
 # fetch_every = 10 # minutes between two fetches of open clones, 0 for never
 # push_after_commit = false # pushes each commit at once
 # [git.checks] # What to look for before committing
@@ -151,7 +152,7 @@ cfg_struct! {
     }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
-    #[derive(Eq)] Git { folders: Vec<String>, hidden: Vec<String>, editor: String, message_command: String, pull: PullMode, fetch_every: u32, push_after_commit: bool, checks: Checks }
+    #[derive(Eq)] Git { folders: Vec<String>, hidden: Vec<String>, initial_branch: String, editor: String, message_command: String, pull: PullMode, fetch_every: u32, push_after_commit: bool, checks: Checks }
     #[derive(Eq)] Checks { conflict_marks: bool, secrets: bool, secret_files: bool, big_files: bool, line_ends: bool, todo: bool }
     #[derive(Eq)] Gh { enabled: bool, events: bool, path: String }
     #[derive(Eq)] When { repo: Vec<String>, reason: Vec<String>, author: Vec<String>, title: Option<String>, kind: Vec<String>, state: Vec<String>, label: Vec<String>, checks: Vec<String> }
@@ -164,7 +165,7 @@ defaults!(
     Reviews => Self { keep_drafts_local: false },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
     Updates => Self { check: true },
-    Git => Self { folders: vec![], hidden: vec![], editor: String::new(), message_command: String::new(), pull: PullMode::Merge, fetch_every: 10, push_after_commit: false, checks: Checks::default() },
+    Git => Self { folders: vec![], hidden: vec![], initial_branch: String::new(), editor: String::new(), message_command: String::new(), pull: PullMode::Merge, fetch_every: 10, push_after_commit: false, checks: Checks::default() },
     Checks => Self { conflict_marks: true, secrets: true, secret_files: true, big_files: true, line_ends: true, todo: false },
     Gh => Self { enabled: true, events: false, path: String::new() },
     When => Self { repo: vec![], reason: vec![], author: vec![], title: None, kind: vec![], state: vec![], label: vec![], checks: vec![] },
@@ -369,6 +370,7 @@ impl Settings {
                     "push_after_commit" => c.bool(&mut s.git.push_after_commit, "git.push_after_commit", v, sp),
                     "hidden" => c.list(&mut s.git.hidden, "git.hidden", v, sp),
                     "folders" => c.list(&mut s.git.folders, "git.folders", v, sp),
+                    "initial_branch" => c.set(&mut s.git.initial_branch, v, sp, v.as_str().map(|name| name.trim().to_string()), "git.initial_branch must be a branch name in quotes."),
                     "editor" => c.set(&mut s.git.editor, v, sp, v.as_str().map(Into::into), "git.editor must be a string."),
                     "message_command" => c.set(&mut s.git.message_command, v, sp, v.as_str().map(Into::into), "git.message_command must be a string."),
                     "pull" => c.en(&mut s.git.pull, "git.pull", v, sp, "\"merge\", \"rebase\" or \"ff\"", PULLS),
@@ -592,4 +594,14 @@ fn tab_and_merge_preferences() {
     assert_eq!(problems.len(), 2);
     assert_eq!(s.tabs.restore, Restore::All);
     assert_eq!(s.merge.method, MergeMethod::Last);
+}
+
+#[test]
+fn an_initial_branch_can_be_set_or_left_to_git() {
+    let (s, problems) = Settings::parse("[git]\ninitial_branch=' trunk '");
+    assert!(problems.is_empty());
+    assert_eq!(s.git.initial_branch, "trunk");
+    let (s, problems) = Settings::parse("[git]\ninitial_branch=false");
+    assert_eq!(problems.len(), 1);
+    assert!(s.git.initial_branch.is_empty());
 }

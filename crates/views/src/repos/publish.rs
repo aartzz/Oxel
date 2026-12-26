@@ -126,9 +126,20 @@ fn look_into(folder: &Path, scratch: &Path, mine: Option<&Goal>) -> Result<Found
     Ok(Found { branch: head.branch, first, stop: None })
 }
 
+fn open_or_init(folder: &Path, initial_branch: &str) -> Result<Repo, GitError> {
+    if let Ok(repo) = Repo::open(folder) {
+        return Ok(repo);
+    }
+    if initial_branch.is_empty() {
+        Repo::init_on(folder, &Repo::usual_first_branch())
+    } else {
+        Repo::init_on(folder, initial_branch)
+    }
+}
+
 /// The first commit, without the files that stay here.
-fn commit(folder: &Path, left: &[String], message: String) -> Result<(), GitError> {
-    let repo = Repo::open(folder).or_else(|_| Repo::init(folder))?;
+fn commit(folder: &Path, left: &[String], message: String, initial_branch: &str) -> Result<(), GitError> {
+    let repo = open_or_init(folder, initial_branch)?;
     repo.leave_out(left)?;
     repo.stage_all()?;
     repo.commit(&CommitOptions { message, amend: false, sign: None, all: false }).map(drop)
@@ -272,7 +283,8 @@ impl PublishPage {
                 let message = if message.is_empty() { "First commit".into() } else { message };
                 let mut left: Vec<_> = self.left.iter().cloned().collect();
                 left.sort();
-                run(self, at, move |_| commit(&folder, &left, message), cx);
+                let branch = hub(cx).read(cx).settings.git.initial_branch.clone();
+                run(self, at, move |_| commit(&folder, &left, message, &branch), cx);
             }
             Some(Step::Create) => {
                 self.work.begin(at);
@@ -536,6 +548,18 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_preference_applies_only_to_new_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        assert!(open_or_init(path, "invalid name").is_err());
+        assert!(!path.join(".git").exists());
+        let repo = open_or_init(path, "trunk").unwrap();
+        assert_eq!(repo.head().unwrap().branch.as_deref(), Some("trunk"));
+        let existing = open_or_init(path, "main").unwrap();
+        assert_eq!(existing.head().unwrap().branch.as_deref(), Some("trunk"));
+    }
+
+    #[test]
     fn only_folders_that_make_sense_are_published() {
         let root = std::env::temp_dir().join(format!("oxel-publish-test-{}", std::process::id()));
         let (project, scratch) = (root.join("project"), root.join("scratch"));
@@ -587,7 +611,7 @@ mod tests {
         }
         let goal = |url: &str| Goal { repo: "ana/app".into(), url: url.into() };
         let remotes = || Repo::open(&project).unwrap().remotes().unwrap();
-        commit(&project, &[".env".into()], "First commit".into()).unwrap();
+        commit(&project, &[".env".into()], "First commit".into(), "other").unwrap();
 
         // The first address leads nowhere, and the remote stays from that try.
         let nowhere = root.path().join("nowhere/ana/app.git").display().to_string();
