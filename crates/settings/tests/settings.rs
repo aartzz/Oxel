@@ -388,6 +388,31 @@ fn remove_prunes_empty_tables_unless_they_have_a_comment() {
 }
 
 #[test]
+fn apply_import_keeps_comments_and_writes_once() {
+    let tmp = TempDir::new("apply-import");
+    let path = tmp.path().join("settings.toml");
+    fs::write(&path, "# my header\n[theme]\n# favorite dark\ndark = \"nord\"\n").unwrap();
+    let file = SettingsFile::open(path.clone());
+    let plan = settings::portable::plan_import(
+        b"[diff]\ntab_width = 8\n[keys]\n\"cmd-p\" = \"oxel::TogglePalette\"\n",
+        &file.current().0,
+        |_| true,
+        |_| true,
+    )
+    .unwrap();
+    let edits = settings::portable::import_edits(&plan);
+    file.apply_import(&edits).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# my header"), "{text}");
+    assert!(text.contains("# favorite dark"), "{text}");
+    assert!(text.contains("dark = \"nord\""), "{text}");
+    let (s, probs) = Settings::parse(&text);
+    assert!(probs.is_empty(), "{probs:?}");
+    assert_eq!(s.diff.tab_width, 8);
+    assert_eq!(s.keys.get("cmd-p").map(String::as_str), Some("oxel::TogglePalette"));
+}
+
+#[test]
 fn unknown_key_warnings() {
     let input = "\
 mystery = 1

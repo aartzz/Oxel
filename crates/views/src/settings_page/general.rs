@@ -184,7 +184,22 @@ impl Render for General {
         let s = hub(cx).read(cx).settings.clone();
         let tabs = [self.tab_row(Tab::First, &s.tabs.first, cx), self.tab_row(Tab::New, &s.tabs.new, cx)];
         let restore = self.restore_row(s.tabs.restore, cx);
-        let file = group("Settings file", cx).child(settings_file(cx));
+        let actions = hstack(8.)
+            .child(
+                Button::new("export-settings")
+                    .small()
+                    .accessibility_label("Export settings to file")
+                    .label("Export…")
+                    .on_click(|_, window, cx| super::portable::open_export(window, cx)),
+            )
+            .child(
+                Button::new("import-settings")
+                    .small()
+                    .accessibility_label("Import settings from file")
+                    .label("Import…")
+                    .on_click(|_, window, cx| super::portable::open_import(window, cx)),
+            );
+        let file = group("Settings file", cx).child(settings_file(cx)).child(actions);
         let groups = [group("Tabs", cx).children(tabs).child(restore), self.updates(s.updates.check, cx), file];
         page("general-settings", groups, cx).track_focus(&self.focus)
     }

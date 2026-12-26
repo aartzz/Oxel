@@ -2,6 +2,7 @@
 
 pub use toml_edit::Value;
 mod file;
+pub mod portable;
 
 use std::collections::BTreeMap;
 use std::ops::Range;

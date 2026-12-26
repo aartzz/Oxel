@@ -125,6 +125,21 @@ impl SettingsFile {
         })
     }
 
+    /// Applies imported `(path, value)` pairs in one atomic write, keeping comments and order.
+    pub fn apply_import(&self, edits: &[(Vec<String>, Value)]) -> Result<(), SettingsError> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        self.change_doc(|doc| {
+            for (path, val) in edits {
+                let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+                let (&leaf, parents) = refs.split_last().ok_or(SettingsError::EmptyKey)?;
+                set_key(doc, parents, leaf, val.clone())?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn add_rule(&self, rule: &Rule) -> Result<(), SettingsError> {
         self.change(|text, doc| {
             let table = rule_table(rule);

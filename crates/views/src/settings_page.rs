@@ -14,6 +14,7 @@ mod fonts;
 mod general;
 mod git;
 mod inbox;
+mod portable;
 mod preview;
 mod pulls;
 mod rows;
