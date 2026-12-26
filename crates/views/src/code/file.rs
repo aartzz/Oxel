@@ -60,6 +60,8 @@ fn is_rendered(path: &str) -> bool {
 fn local_drawing(path: &str) -> Option<(&'static str, usize)> {
     let (_, ext) = path.rsplit_once('.')?;
     match ext.to_ascii_lowercase().as_str() {
+        "geojson" => Some(("geojson", render::map::LONGEST)),
+        "topojson" => Some(("topojson", render::map::LONGEST)),
         "mmd" | "mermaid" => Some(("mermaid", render::mermaid::LONGEST)),
         _ => None,
     }
@@ -1059,6 +1061,23 @@ mod tests {
         }
         assert_eq!(local_drawing("flow.mermaid").unwrap().0, "mermaid");
         assert!(local_drawing("flow.mermaid.txt").is_none());
+    }
+
+    #[test]
+    fn maps_use_local_previews_without_claiming_arbitrary_json() {
+        for (path, source) in [
+            ("track.geojson", include_str!("../../../testkit/src/demo/samples/track.geojson")),
+            ("track.TOPOJSON", include_str!("../../../testkit/src/demo/samples/track.topojson")),
+        ] {
+            let (kind, limit) = local_drawing(path).unwrap();
+            assert_eq!(kind, path.split_once('.').unwrap().1.to_ascii_lowercase());
+            assert!(source.len() <= limit && has_preview(path) && !is_rendered(path));
+            for background in [0xffffff, 0x0d1117] {
+                let colors = render::map::Colors { background, line: 0x388bfd };
+                assert!(render::map::draw(source, colors).unwrap().contains("<svg"));
+            }
+        }
+        assert!(!has_preview("settings.json"));
     }
 
     #[test]
