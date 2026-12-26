@@ -27,6 +27,7 @@ pub mod completions;
 pub mod discussions;
 mod drawings;
 pub mod editing;
+pub mod feed;
 pub mod files;
 pub mod find;
 mod gh;

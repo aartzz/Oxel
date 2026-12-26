@@ -456,9 +456,10 @@ impl Store {
 }
 
 /// Settings that are only a cache of one account, whose number follows. They go when it signs out.
-const CACHED_FOR_ACCOUNT: [&str; 9] = [
+const CACHED_FOR_ACCOUNT: [&str; 10] = [
     "palette.",
     "find_recent:",
+    "feed_filter:",
     "traffic:",
     "extra_scopes:",
     "live_events:",

@@ -13,6 +13,7 @@ pub mod code;
 pub mod codespaces;
 pub mod discussions;
 pub mod editing;
+pub mod feed;
 pub mod find;
 pub mod gists;
 pub mod graph;

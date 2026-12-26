@@ -73,7 +73,7 @@ fn trending_query_caches_for_an_hour_and_filters_by_language() {
     world.engine.want(1, find::repositories(&q, None), Priority::Now, 3600);
     thread::sleep(Duration::from_millis(80));
     assert!(
-        !world.github.requests().iter().any(|r| r.path == "/graphql"),
+        !world.github.requests().iter().any(|r| r.body.contains("FindRepositories")),
         "expected cache hit within an hour, got {:?}",
         world.github.requests()
     );

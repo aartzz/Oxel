@@ -82,7 +82,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 
 | Route | Page | File |
 |---|---|---|
-| `Home` | `HomePage` | `home.rs` |
+| `Home` | `HomePage` | `home/mod.rs`, `home/feed.rs` |
 | `Inbox` | `InboxView`, one for the whole window | `inbox.rs` |
 | `Seek` | `SeekPage`, until the page of a notification is found | `seek.rs` |
 | `Comment` | The page of the conversation, then `Page::point` | `aim.rs` |
@@ -199,7 +199,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Custom properties | `properties.rs` | `properties.rs` | `repo_settings/properties.rs` | `properties.rs` | |
 | Pages, autolinks | `site.rs` | `site.rs` | `repo_settings/pages.rs`, `repo_settings/autolinks.rs` | `site.rs` | |
 | Copilot | `agents.rs`, `automations.rs`, `spaces.rs` | `agents.rs`, `automations.rs`, `spaces.rs` | `agents/` | `agents.rs`, `automations.rs`, `spaces.rs` | `agents.rs`, `automations.rs`, `spaces.rs` |
-| Profiles, home | `profile.rs` | `profile.rs` | `profile.rs`, `profile/`, `home.rs` | `profile.rs` | |
+| Profiles, home | `profile.rs`, `feed.rs` | `profile.rs`, `feed/` | `profile.rs`, `profile/`, `home/` | `profile.rs`, `feed.rs` | `feed.rs` |
 | New repositories, forks | `code.rs`, `models.rs` | `repos.rs` | `repos/` | `repos.rs` | `repos.rs` |
 | Writing text | | `completions.rs`, `replies.rs`, `tasks.rs`, `attachments.rs` | `editor.rs`, `editor/` | `completions.rs`, `rich.rs` | `completions.rs`, `replies.rs`, `tasks.rs`, `attachments.rs` |
 | The way through `gh` | | `gh.rs`, `live.rs` | `refused.rs`, `settings_page/access.rs` | `walled.rs` | `gh.rs`, `live.rs` |
@@ -415,6 +415,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `history` | Recently visited pages (up to 500) | `views/src/history.rs`, recorded in `workspace.rs` |
 | `palette.<account>` | What was picked in the palette, for its order | `palette/uses.rs` in `app` |
 | `find_recent:<account>` | Last ten searches typed on the search page | `views/src/find_all/suggest.rs` |
+| `feed_filter:<account>` | Active filter on the Home activity feed | `views/src/home/feed.rs` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |
 | `extra_scopes:<account>` | Permissions beyond the usual ones | `crates/sync/src/lib.rs` |

@@ -740,8 +740,11 @@ impl Client {
 }
 
 /// An entry of a list that the user may not see is null there, and the rest is still right.
+/// So is one of several repositories asked for by name, as `r0`, `r1` and so on.
 fn is_in_a_list(error: &serde_json::Value) -> bool {
-    error["path"].as_array().is_some_and(|path| path.iter().any(serde_json::Value::is_u64))
+    let named = |name: &str| name.strip_prefix('r').is_some_and(|n| n.parse::<u16>().is_ok());
+    let Some(path) = error["path"].as_array() else { return false };
+    path.iter().any(serde_json::Value::is_u64) || path.first().and_then(|p| p.as_str()).is_some_and(named)
 }
 
 fn offline(e: ureq::Error) -> ApiError {

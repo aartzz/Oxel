@@ -1,11 +1,13 @@
-//! What a new tab shows: the user's repositories, and what waits for them.
+//! What a new tab shows: the user's repositories, what waits for them, and the activity feed.
+
+mod feed;
 
 use std::{collections::HashSet, rc::Rc};
 
 use github::models::{Issue, Repository, SearchPage};
 use gpui_kit::{prelude::*, *};
 use store::{Change, Item, ItemState};
-use sync::{Priority, Want, profile as wants, wants::search};
+use sync::{Priority, Want, feed as feed_wants, profile as wants, wants::search};
 use ui::{ActiveLook, Button, ButtonVariants, Input, InputEvent, InputState, Octicon, color, octicon, time};
 
 use crate::{
@@ -16,6 +18,8 @@ use crate::{
     route::{MY_ISSUES, MY_PULLS, ProfileTab},
     search::{api_query, item_icon, repo_of},
 };
+
+use feed::{Feed, FeedActions};
 
 gpui_kit::actions!(home, [Refresh]);
 
@@ -85,6 +89,7 @@ pub struct HomePage {
     keys: HashSet<String>,
     repos: Rc<Vec<Repository>>,
     waiting: Vec<Option<Rc<SearchPage<Issue>>>>,
+    feed: Feed,
     recent: Vec<Item>,
     filter: Entity<InputState>,
     all_repos: bool,
@@ -102,38 +107,58 @@ impl HomePage {
         .detach();
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
-            Change::Page(account, key) if *account == this.account && this.keys.contains(key) => this.reload(cx),
-            Change::Image(_) => cx.notify(),
+            Change::Page(account, key)
+                if *account == this.account && (this.keys.contains(key) || this.feed.watches_key(key)) =>
+            {
+                this.reload(cx)
+            }
+            Change::Outbox(account) if *account == this.account => {
+                let store = crate::hub(cx).read(cx).store.clone();
+                this.feed.sync_outbox(&store);
+                cx.notify();
+            }
+            Change::Image(_) | Change::Status(_) => cx.notify(),
             _ => {}
         })
         .detach();
+        let feed = Feed::new(account, cx);
         let mut this = Self {
             account,
             keys: WAITING.iter().map(Waiting::want).chain([wants::my_repos()]).map(|w| w.key()).collect(),
             repos: Rc::default(),
             waiting: vec![],
+            feed,
             recent: vec![],
             filter,
             all_repos: false,
             focus: cx.focus_handle(),
         };
-        this.ask(FRESH, cx);
+        this.ask(FRESH, feed_wants::MAX_AGE, cx);
         this.reload(cx);
         this
     }
 
-    fn ask(&self, max_age: u64, cx: &App) {
+    fn ask(&self, max_age: u64, feed_max_age: u64, cx: &App) {
         let engine = &hub(cx).read(cx).engine;
         for want in WAITING.iter().map(Waiting::want).chain([wants::my_repos()]) {
             engine.want(self.account, want, Priority::Now, max_age);
         }
+        self.feed.ask(feed_max_age, cx);
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let hub = hub(cx).read(cx);
-        self.repos = hub.my_repos(self.account).unwrap_or_default();
-        self.waiting = WAITING.iter().map(|w| hub.saved(self.account, &w.want())).collect();
-        self.recent = hub.store.find_items(self.account, "", 6).unwrap_or_default();
+        let (repos, waiting, recent) = {
+            let hub = hub(cx).read(cx);
+            (
+                hub.my_repos(self.account).unwrap_or_default(),
+                WAITING.iter().map(|w| hub.saved(self.account, &w.want())).collect(),
+                hub.store.find_items(self.account, "", 6).unwrap_or_default(),
+            )
+        };
+        self.repos = repos;
+        self.waiting = waiting;
+        self.recent = recent;
+        self.feed.reload(cx);
         cx.notify();
     }
 
@@ -300,6 +325,49 @@ impl HomePage {
         Self::boxed(head, rows, empty, cx)
     }
 
+    fn feed_box(&self, cx: &Context<Self>) -> AnyElement {
+        let v_filter = cx.entity().downgrade();
+        let v_more = cx.entity().downgrade();
+        let v_toggle = cx.entity().downgrade();
+        let v_star = cx.entity().downgrade();
+        let v_retry = cx.entity().downgrade();
+        self.feed.render(
+            FeedActions {
+                on_filter: Rc::new(move |filter, cx| {
+                    let _ = v_filter.update(cx, |this, cx| {
+                        this.feed.set_filter(filter, cx);
+                        cx.notify();
+                    });
+                }),
+                on_more: Rc::new(move |cx| {
+                    let _ = v_more.update(cx, |this, cx| {
+                        this.feed.show_more(cx);
+                        cx.notify();
+                    });
+                }),
+                on_toggle: Rc::new(move |gid, cx| {
+                    let _ = v_toggle.update(cx, |this, cx| {
+                        this.feed.toggle_expand(gid, cx);
+                        cx.notify();
+                    });
+                }),
+                on_star: Rc::new(move |repo, starred, cx| {
+                    let _ = v_star.update(cx, |this, cx| {
+                        this.feed.star(repo, starred, cx);
+                        cx.notify();
+                    });
+                }),
+                on_retry: Rc::new(move |cx| {
+                    let _ = v_retry.update(cx, |this, cx| {
+                        this.feed.ask(0, cx);
+                        cx.notify();
+                    });
+                }),
+            },
+            cx,
+        )
+    }
+
     fn recent_box(&self, cx: &App) -> Option<AnyElement> {
         let p = cx.palette();
         let rows: Vec<_> = self
@@ -373,7 +441,7 @@ impl Render for HomePage {
             .flex()
             .bg(color(p.bg_default))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
-                this.ask(0, cx);
+                this.ask(0, 0, cx);
                 cx.notify();
             }))
             .children(side)
@@ -388,8 +456,57 @@ impl Render for HomePage {
                         .child(heading("Home"))
                         .child(search)
                         .children((0..WAITING.len()).map(|i| self.waiting_box(i, cx)))
+                        .child(self.feed_box(cx))
                         .children(self.recent_box(cx)),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use sync::feed::FeedFilter;
+
+    use super::*;
+    use crate::code::testing::{demo, until};
+
+    #[gpui_kit::test]
+    fn feed_shows_rows_filters_shows_more_and_caches_within_five_minutes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let github = demo(dir.path(), cx);
+
+        let page = cx.add_window(|window, cx| HomePage::new(1, window, cx));
+        until(cx, "feed groups and repo cards load", |cx| {
+            page.read_with(cx, |p, _| p.feed.groups.len() > 15 && !p.feed.repo_cards.is_empty()).unwrap()
+        });
+
+        let total = page.read_with(cx, |p, _| p.feed.filtered.len()).unwrap();
+        assert!(total > 15, "expected more than 15 groups so Show more works, got {total}");
+        assert_eq!(page.read_with(cx, |p, _| p.feed.shown).unwrap(), 15);
+
+        // "Show more" adds 15.
+        page.update(cx, |p, _, cx| p.feed.show_more(cx)).unwrap();
+        assert_eq!(page.read_with(cx, |p, _| p.feed.shown).unwrap(), 30);
+
+        // Filtering narrows rows and resets shown to 15.
+        page.update(cx, |p, _, cx| p.feed.set_filter(FeedFilter::Releases, cx)).unwrap();
+        let releases = page.read_with(cx, |p, _| (p.feed.shown, p.feed.filtered.len())).unwrap();
+        assert_eq!(releases.0, 15);
+        assert!(releases.1 > 0 && releases.1 < total);
+
+        // Second visit within 5 minutes asks no received_events request.
+        github.clear_requests();
+        let second = cx.add_window(|window, cx| HomePage::new(1, window, cx));
+        cx.run_until_parked();
+        second
+            .read_with(cx, |p, _| {
+                assert!(!p.feed.groups.is_empty());
+                assert_eq!(p.feed.filter, FeedFilter::Releases);
+            })
+            .unwrap();
+        let feed_requests = github.requests().into_iter().filter(|r| r.path.contains("/received_events")).count();
+        assert_eq!(feed_requests, 0, "expected cached feed within 5 minutes");
     }
 }
