@@ -9,12 +9,15 @@ struct RepoRow {
     description: String,
     language: &'static str,
     color: &'static str,
+    license: &'static str,
     topics: Vec<&'static str>,
     stars: u64,
     forks: u64,
     pushed_at: String,
     is_fork: bool,
     is_archived: bool,
+    is_template: bool,
+    is_private: bool,
 }
 
 struct PersonRow {
@@ -271,60 +274,75 @@ fn all_repos() -> Vec<RepoRow> {
             description: "Core flight controller and telemetry pipeline for small rockets.".into(),
             language: "Rust",
             color: "#dea584",
+            license: "mit",
             topics: vec!["rocket", "rust", "telemetry"],
             stars: 4_280,
             forks: 312,
             pushed_at: "2026-12-25T18:00:00Z".into(),
             is_fork: false,
             is_archived: false,
+            is_template: false,
+            is_private: false,
         },
         RepoRow {
             name: "acme/rocket-cli".into(),
             description: "Command-line ground station for rocket launches and logs.".into(),
             language: "Rust",
             color: "#dea584",
+            license: "apache-2.0",
             topics: vec!["rocket", "rust", "cli"],
             stars: 1_940,
             forks: 145,
             pushed_at: "2026-12-24T12:00:00Z".into(),
             is_fork: false,
             is_archived: false,
+            is_template: false,
+            is_private: false,
         },
         RepoRow {
             name: "acme/rocket-sim".into(),
             description: "Trajectory and wind-tunnel simulation toolkit for rocket stages.".into(),
             language: "Python",
             color: "#3572a5",
+            license: "gpl-3.0",
             topics: vec!["rocket", "simulation", "rocket-science"],
             stars: 2_610,
             forks: 228,
             pushed_at: "2026-12-23T09:30:00Z".into(),
             is_fork: false,
             is_archived: false,
+            is_template: true,
+            is_private: false,
         },
         RepoRow {
             name: "moonbase/api".into(),
             description: "Mission planning API and ground station webhooks.".into(),
             language: "TypeScript",
             color: "#3178c6",
+            license: "bsd-3-clause",
             topics: vec!["telemetry", "api"],
             stars: 870,
             forks: 64,
             pushed_at: "2026-12-22T15:00:00Z".into(),
             is_fork: false,
             is_archived: false,
+            is_template: false,
+            is_private: false,
         },
         RepoRow {
             name: "moonbase/rocket-ui".into(),
             description: "Live rocket dashboard and launch countdown components.".into(),
             language: "TypeScript",
             color: "#3178c6",
+            license: "mpl-2.0",
             topics: vec!["rocket", "telemetry"],
             stars: 1_120,
             forks: 88,
             pushed_at: "2026-12-20T14:00:00Z".into(),
             is_fork: false,
             is_archived: false,
+            is_template: false,
+            is_private: false,
         },
     ];
     let langs = [
@@ -333,10 +351,12 @@ fn all_repos() -> Vec<RepoRow> {
         ("Python", "#3572a5", "simulation"),
         ("Go", "#00add8", "robotics"),
     ];
+    let licenses = ["mit", "apache-2.0", "gpl-3.0", "bsd-3-clause", "mpl-2.0"];
     let owners = ["acme", "moonbase", "ada", "mona-dev", "priya-ops"];
     // 45 more rocket repositories so paging has at least two full pages.
     for i in 1..=45u64 {
         let (lang, color, extra) = langs[(i as usize) % langs.len()];
+        let license = licenses[(i as usize) % licenses.len()];
         let owner = owners[(i as usize) % owners.len()];
         let day = (i % 25) + 1;
         out.push(RepoRow {
@@ -344,12 +364,15 @@ fn all_repos() -> Vec<RepoRow> {
             description: format!("Invented rocket module #{i} written in {lang}."),
             language: lang,
             color,
+            license,
             topics: vec!["rocket", extra],
             stars: 500u64.saturating_sub(i * 9) + 15,
             forks: 90u64.saturating_sub(i) + 2,
             pushed_at: format!("2026-11-{day:02}T10:00:00Z"),
             is_fork: i % 11 == 0,
             is_archived: i % 17 == 0,
+            is_template: i % 13 == 0,
+            is_private: i % 19 == 0,
         });
     }
     out
@@ -360,19 +383,63 @@ struct Parsed {
     words: Vec<String>,
     topics: Vec<String>,
     languages: Vec<String>,
+    licenses: Vec<String>,
+    stars: Vec<String>,
+    pushed: Vec<String>,
+    archived: Option<bool>,
+    fork: Option<String>,
+    template: Option<bool>,
+    private: Option<bool>,
     users: Vec<String>,
     repos: Vec<String>,
     sort: Option<String>,
 }
 
+fn split_tokens(q: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in q.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c.is_whitespace() && !quoted {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 fn parse_query(q: &str) -> Parsed {
     let mut parsed = Parsed::default();
-    for raw in q.split_whitespace() {
+    for raw in split_tokens(q) {
         let lower = raw.to_ascii_lowercase();
         if let Some(v) = lower.strip_prefix("topic:") {
             parsed.topics.push(v.to_string());
         } else if let Some(v) = lower.strip_prefix("language:") {
             parsed.languages.push(v.to_string());
+        } else if let Some(v) = lower.strip_prefix("license:") {
+            parsed.licenses.push(v.to_string());
+        } else if let Some(v) = lower.strip_prefix("stars:") {
+            parsed.stars.push(v.to_string());
+        } else if let Some(v) = lower.strip_prefix("pushed:") {
+            parsed.pushed.push(v.to_string());
+        } else if let Some(v) = lower.strip_prefix("archived:") {
+            parsed.archived = Some(v == "true");
+        } else if let Some(v) = lower.strip_prefix("fork:") {
+            parsed.fork = Some(v.to_string());
+        } else if let Some(v) = lower.strip_prefix("template:") {
+            parsed.template = Some(v == "true");
+        } else if lower == "is:private" {
+            parsed.private = Some(true);
+        } else if lower == "is:public" {
+            parsed.private = Some(false);
         } else if let Some(v) = lower.strip_prefix("user:").or_else(|| lower.strip_prefix("org:")) {
             parsed.users.push(v.to_string());
         } else if let Some(v) = lower.strip_prefix("repo:") {
@@ -386,6 +453,41 @@ fn parse_query(q: &str) -> Parsed {
     parsed
 }
 
+fn matches_range(val: u64, expr: &str) -> bool {
+    if let Some(n) = expr.strip_prefix(">=").and_then(|s| s.parse::<u64>().ok()) {
+        val >= n
+    } else if let Some(n) = expr.strip_prefix("<=").and_then(|s| s.parse::<u64>().ok()) {
+        val <= n
+    } else if let Some(n) = expr.strip_prefix('>').and_then(|s| s.parse::<u64>().ok()) {
+        val > n
+    } else if let Some(n) = expr.strip_prefix('<').and_then(|s| s.parse::<u64>().ok()) {
+        val < n
+    } else if let Some((lo, hi)) = expr.split_once("..") {
+        let lo = lo.parse::<u64>().unwrap_or(0);
+        let hi = hi.parse::<u64>().unwrap_or(u64::MAX);
+        val >= lo && val <= hi
+    } else if let Ok(n) = expr.parse::<u64>() {
+        val == n
+    } else {
+        true
+    }
+}
+
+fn matches_date(iso: &str, expr: &str) -> bool {
+    let day = iso.get(..10).unwrap_or(iso);
+    if let Some(d) = expr.strip_prefix(">=") {
+        day >= d
+    } else if let Some(d) = expr.strip_prefix("<=") {
+        day <= d
+    } else if let Some(d) = expr.strip_prefix('>') {
+        day > d
+    } else if let Some(d) = expr.strip_prefix('<') {
+        day < d
+    } else {
+        day == expr
+    }
+}
+
 fn filter_repos(q: &str) -> Vec<RepoRow> {
     let p = parse_query(q);
     let mut list: Vec<RepoRow> = all_repos()
@@ -394,8 +496,21 @@ fn filter_repos(q: &str) -> Vec<RepoRow> {
             let owner = r.name.split('/').next().unwrap_or_default().to_ascii_lowercase();
             let hay =
                 format!("{} {} {} {}", r.name, r.description, r.language, r.topics.join(" ")).to_ascii_lowercase();
+            let fork_ok = match p.fork.as_deref() {
+                None | Some("true") => true,
+                Some("only") => r.is_fork,
+                Some("false") => !r.is_fork,
+                Some(_) => true,
+            };
             p.topics.iter().all(|t| r.topics.iter().any(|rt| rt.eq_ignore_ascii_case(t)))
                 && p.languages.iter().all(|l| r.language.eq_ignore_ascii_case(l))
+                && p.licenses.iter().all(|l| r.license.eq_ignore_ascii_case(l))
+                && p.stars.iter().all(|expr| matches_range(r.stars, expr))
+                && p.pushed.iter().all(|expr| matches_date(&r.pushed_at, expr))
+                && p.archived.is_none_or(|a| r.is_archived == a)
+                && p.template.is_none_or(|t| r.is_template == t)
+                && p.private.is_none_or(|priv_only| r.is_private == priv_only)
+                && fork_ok
                 && p.users.iter().all(|u| owner == *u)
                 && p.repos.iter().all(|repo| r.name.eq_ignore_ascii_case(repo))
                 && p.words.iter().all(|w| hay.contains(w))

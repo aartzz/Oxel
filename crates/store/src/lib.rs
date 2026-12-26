@@ -456,8 +456,17 @@ impl Store {
 }
 
 /// Settings that are only a cache of one account, whose number follows. They go when it signs out.
-const CACHED_FOR_ACCOUNT: [&str; 8] =
-    ["palette.", "traffic:", "extra_scopes:", "live_events:", "gh_owners:", "bulk:", "inbox_alert:", "alerted:"];
+const CACHED_FOR_ACCOUNT: [&str; 9] = [
+    "palette.",
+    "find_recent:",
+    "traffic:",
+    "extra_scopes:",
+    "live_events:",
+    "gh_owners:",
+    "bulk:",
+    "inbox_alert:",
+    "alerted:",
+];
 
 /// Settings with lists of pages of all accounts.
 const PLACES: [&str; 3] = ["history", "tabs", "watched-runs"];
@@ -622,6 +631,9 @@ pub(crate) mod tests {
         store.set_places("history", &history).unwrap();
         store.set_places("tabs", &tabs).unwrap();
         store.set_account_setting(1, "palette.1", &"secret-pick").unwrap();
+        store.set_account_setting(1, "find_recent:1", &["secret-recent"]).unwrap();
+        store.set_account_setting(1, "find_recent:1", &["secret-recent"]).unwrap();
+        store.set_account_setting(2, "find_recent:2", &["bo-recent"]).unwrap();
         store.set_account_setting(2, "palette.2", &"bo-pick").unwrap();
         store.set_setting("palette.12", &"another").unwrap();
         let runs = serde_json::json!([{ "account": 1, "repo": "secret-run" }, { "account": 2, "repo": "bo-run" }]);
@@ -637,6 +649,7 @@ pub(crate) mod tests {
         store.set_places("history", &history).unwrap();
         store.set_places("tabs", &tabs).unwrap();
         store.set_account_setting(1, "palette.1", &"secret-pick").unwrap();
+        store.set_account_setting(1, "find_recent:1", &["secret-recent"]).unwrap();
 
         let mut on_disk = String::new();
         for file in std::fs::read_dir(dir.path()).unwrap() {

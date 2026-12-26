@@ -107,7 +107,7 @@ Built in `Workspace::build`. Files are below `crates/views/src/`.
 | `Branches`, `Tags` | `BranchesPage`, `TagsPage` | `code/refs.rs` |
 | `Compare` | `ComparePage` | `code/compare.rs` |
 | `CodeSearch` | `CodeSearchPage` | `code/code_search.rs` |
-| `Search` | `FindPage` | `find_all/mod.rs`, `find_all/rows.rs`, `find_all/kinds.rs` |
+| `Search` | `FindPage` | `find_all/mod.rs`, `find_all/rows.rs`, `find_all/kinds.rs`, `find_all/filters.rs`, `find_all/words.rs`, `find_all/suggest.rs` |
 | `Activity` | `ActivityPage` | `code/activity.rs` |
 | `Deployments` | `DeploymentsPage` | `code/deployments.rs` |
 | `Stargazers`, `Watchers` | `PeoplePage` | `code/people.rs` |
@@ -411,6 +411,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `tabs`, `window` | Open tabs, the window's place | `workspace.rs`, `frame.rs` in `app` |
 | `history` | Recently visited pages (up to 500) | `views/src/history.rs`, recorded in `workspace.rs` |
 | `palette.<account>` | What was picked in the palette, for its order | `palette/uses.rs` in `app` |
+| `find_recent:<account>` | Last ten searches typed on the search page | `views/src/find_all/suggest.rs` |
 | `created:<entry>` | What a form's change made: a `Created` | `crates/sync/src/action.rs` |
 | `bulk:<account>` | Which entries of the outbox are one change to many issues, and which were stopped | `crates/sync/src/bulk.rs` |
 | `extra_scopes:<account>` | Permissions beyond the usual ones | `crates/sync/src/lib.rs` |
@@ -423,7 +424,7 @@ What `Store::setting` keeps, besides saved pages. `<…>` is filled in.
 | `link_outs` | How often something had to open in the browser | `crates/views/src/leave.rs` |
 | `watched-runs` | Workflow runs to give an alert for | `crates/views/src/actions/watched.rs` |
 
-Signing out (`Store::remove_account`) deletes the caches of the account: `palette.`, `traffic:`, `extra_scopes:`,
+Signing out (`Store::remove_account`) deletes the caches of the account: `palette.`, `find_recent:`, `traffic:`, `extra_scopes:`,
 `live_events:`, `gh_owners:`, `bulk:`, `alerted:`, `inbox_alert:`, `search_look:` and `started:`, and its pages in `history`, `tabs` and `watched-runs`. A new cache of an account belongs in
 `CACHED_FOR_ACCOUNT` there, and is written with `set_account_setting`, so that a late save can't bring it back. Lists of
 pages of all accounts go through `set_places`. Drafts stay, and what keeps something from being sent twice.

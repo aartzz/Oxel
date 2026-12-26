@@ -1,7 +1,10 @@
 //! General GitHub search page for repositories, people, commits, topics and discussions.
 
+mod filters;
 mod kinds;
 mod rows;
+mod suggest;
+mod words;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -32,14 +35,31 @@ use crate::{
     search::incomplete_notice,
 };
 
+use filters::{FilterActions, Filters};
 use kinds::Counts;
 use rows::{RowActions, RowItem};
+use suggest::{Suggest, Suggestion};
 
-gpui_kit::actions!(find_all, [Next, Previous, Open, OpenBackground, FocusSearch, FocusList, Refresh]);
+gpui_kit::actions!(
+    find_all,
+    [
+        Next,
+        Previous,
+        Open,
+        OpenBackground,
+        FocusSearch,
+        FocusList,
+        Refresh,
+        SuggestNext,
+        SuggestPrevious,
+        SuggestAccept,
+    ]
+);
 
 pub(crate) fn keys() -> Vec<crate::keys::Key> {
     use crate::keys::key;
     let nav = Some("FindAll && !Input");
+    let field = Some("FindAll > Input");
     vec![
         key("home", crate::keys::FirstRow, nav, "First row", "Search"),
         key("end", crate::keys::LastRow, nav, "Last loaded row", "Search"),
@@ -51,7 +71,10 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
         key("cmd-enter", OpenBackground, nav, "Open in background", "Search"),
         key("/", FocusSearch, nav, "Focus search", "Search"),
         key("cmd-r", Refresh, Some("FindAll"), "Refresh", "Search"),
-        key("escape", FocusList, Some("FindAll > Input"), "Focus list", "Search"),
+        key("down", SuggestNext, field, "Next suggestion", "Search"),
+        key("up", SuggestPrevious, field, "Previous suggestion", "Search"),
+        key("tab", SuggestAccept, field, "Accept suggestion", "Search"),
+        key("escape", FocusList, field, "Focus list", "Search"),
     ]
 }
 
@@ -177,6 +200,8 @@ pub struct FindPage {
     following: HashMap<String, bool>,
     /// Refused star / follow changes for rows on this page.
     refused: Vec<(OutboxEntry, String)>,
+    filters: Filters,
+    suggest: Suggest,
     selected: Option<usize>,
     scroll: ListState,
     focus: FocusHandle,
@@ -190,14 +215,29 @@ impl FindPage {
                 .placeholder("Search repositories, people, commits, topics, discussions…")
                 .default_value(initial)
         });
-        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                let next = this.input.read(cx).value().trim().to_string();
-                this.apply(this.kind, next, window, cx);
-                this.focus.clone().focus(window, cx);
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Focus | InputEvent::Change => this.refresh_suggestions(cx),
+            InputEvent::Blur => {
+                this.suggest.close();
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                if let Some(picked) = this.suggest.chosen() {
+                    this.accept_suggestion(picked, window, cx);
+                } else {
+                    this.suggest.close();
+                    let next = this.input.read(cx).value().trim().to_string();
+                    this.apply(this.kind, next, window, cx);
+                    this.focus.clone().focus(window, cx);
+                }
             }
         })
         .detach();
+
+        let filters = Filters::new(&query, window, cx, |this, key, val, window, cx| {
+            let next = words::set_text(&this.query, key, &val);
+            this.apply(this.kind, next, window, cx);
+        });
 
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
@@ -228,6 +268,8 @@ impl FindPage {
             starred: HashMap::new(),
             following: HashMap::new(),
             refused: Vec::new(),
+            filters,
+            suggest: Suggest::default(),
             selected: None,
             scroll: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
@@ -336,8 +378,8 @@ impl FindPage {
     fn apply(&mut self, kind: Kind, query: String, window: &mut Window, cx: &mut Context<Self>) {
         let words_changed = wants::strip_sort(&self.query) != wants::strip_sort(&query);
         let query = if kind != self.kind {
-            // Drop any sort qualifier that belongs to the previous kind.
-            wants::strip_sort(&query)
+            // Drop any filter or sort qualifier that the new kind does not know.
+            words::drop_unknown(&query, kind)
         } else {
             query
         };
@@ -346,11 +388,18 @@ impl FindPage {
         }
         self.kind = kind;
         self.query = query.clone();
+        self.suggest.close();
+        self.suggest.help_open = false;
         self.input.update(cx, |input, cx| {
             if input.value().as_ref() != query {
-                input.set_value(query, window, cx);
+                input.set_value(query.clone(), window, cx);
             }
         });
+        self.filters.sync_inputs(&self.query, window, cx);
+        if !self.query.trim().is_empty() {
+            let store = hub(cx).read(cx).store.clone();
+            suggest::record_recent(&store, self.account, &self.query);
+        }
         if words_changed {
             self.counts = Counts::default();
         }
@@ -645,6 +694,41 @@ impl FindPage {
         }
     }
 
+    fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
+        let store = hub(cx).read(cx).store.clone();
+        let recent = suggest::load_recent(&store, self.account);
+        let text = self.input.read(cx).value().to_string();
+        self.suggest.refresh(self.kind, &text, &recent);
+        cx.notify();
+    }
+
+    fn accept_suggestion(&mut self, item: Suggestion, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.input.read(cx).value().to_string();
+        let next = suggest::apply_suggestion(&current, &item);
+        if item.is_recent {
+            self.suggest.close();
+            self.apply(self.kind, next, window, cx);
+            self.focus.clone().focus(window, cx);
+        } else {
+            self.input.update(cx, |input, cx| input.set_value(next, window, cx));
+            self.refresh_suggestions(cx);
+        }
+    }
+
+    fn open_language_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.query.clone();
+        self.filters.open_language_picker(&query, window, cx, |this, picked, window, cx| {
+            this.filters.lang_picker = None;
+            if !picked.is_empty() {
+                let next = words::toggle_key(&this.query, "language", &picked);
+                this.apply(this.kind, next, window, cx);
+            }
+            this.focus.clone().focus(window, cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     fn open_item(&mut self, index: usize, background: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(route) = self.items.get(index).and_then(RowItem::route) else { return };
         if !background && let Route::Search { kind, query } = route {
@@ -885,15 +969,15 @@ impl Render for FindPage {
         let narrow = window.viewport_size().width < px(NARROW_AT);
         let offline = !self.items.is_empty() && hub(cx).read(cx).engine.status(self.account).health == Health::Offline;
         let clean = wants::strip_sort(&self.query);
-        let view = cx.entity().downgrade();
-        let sidebar = kinds::render(
+        let kind_view = cx.entity().downgrade();
+        let kinds_el = kinds::render(
             self.account,
             self.kind,
             &clean,
             &self.counts,
             narrow,
             move |kind, window, cx| {
-                let _ = view.update(cx, |this, cx| {
+                let _ = kind_view.update(cx, |this, cx| {
                     let q = this.query.clone();
                     this.apply(kind, q, window, cx);
                 });
@@ -901,13 +985,92 @@ impl Render for FindPage {
             cx,
         );
 
-        let search_bar = hstack(8.).w_full().child(div().flex_1().child(Input::new(&self.input))).child(
-            Button::new("find-submit").primary().label("Search").on_click(cx.listener(|this, _, window, cx| {
+        let filter_q = cx.entity().downgrade();
+        let filter_more = cx.entity().downgrade();
+        let filter_toggle = cx.entity().downgrade();
+        let filters_el = self.filters.render(
+            self.kind,
+            &self.query,
+            narrow,
+            FilterActions {
+                on_query: Rc::new(move |next, window, cx| {
+                    let _ = filter_q.update(cx, |this, cx| this.apply(this.kind, next, window, cx));
+                }),
+                on_more_langs: Rc::new(move |window, cx| {
+                    let _ = filter_more.update(cx, |this, cx| this.open_language_picker(window, cx));
+                }),
+                on_toggle_open: Rc::new(move |_, cx| {
+                    let _ = filter_toggle.update(cx, |this, cx| {
+                        this.filters.open = !this.filters.open;
+                        cx.notify();
+                    });
+                }),
+            },
+            cx,
+        );
+
+        let pick_view = cx.entity().downgrade();
+        let suggest_popup = self.suggest.render_popup(
+            move |item, window, cx| {
+                let _ = pick_view.update(cx, |this, cx| this.accept_suggestion(item, window, cx));
+            },
+            cx,
+        );
+        let help_view = cx.entity().downgrade();
+        let help_popup = self.suggest.render_help(
+            self.kind,
+            move |example, window, cx| {
+                let _ = help_view.update(cx, |this, cx| {
+                    let cur = this.input.read(cx).value().trim().to_string();
+                    let next = if cur.is_empty() { example } else { format!("{cur} {example}") };
+                    this.suggest.help_open = false;
+                    this.input.update(cx, |input, cx| {
+                        input.set_value(next, window, cx);
+                        input.focus(window, cx);
+                    });
+                    cx.notify();
+                });
+            },
+            cx,
+        );
+
+        let search_bar = hstack(8.)
+            .w_full()
+            .child(div().relative().flex_1().child(Input::new(&self.input)).children(suggest_popup))
+            .child(Button::new("find-submit").primary().label("Search").on_click(cx.listener(|this, _, window, cx| {
+                this.suggest.close();
                 let next = this.input.read(cx).value().trim().to_string();
                 this.apply(this.kind, next, window, cx);
                 this.focus.clone().focus(window, cx);
-            })),
-        );
+            })))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .id("find-syntax-help")
+                            .role(Role::Button)
+                            .aria_label("Search syntax")
+                            .px(px(6.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .text_size(px(12.))
+                            .text_color(color(p.fg_accent))
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.suggest.help_open = !this.suggest.help_open;
+                                cx.notify();
+                            }))
+                            .child("Search syntax"),
+                    )
+                    .children(help_popup),
+            );
+
+        let picker_overlay = self.filters.lang_picker.as_ref().map(|picker| {
+            let place = side_column(window).flex().justify_start().child(picker.clone());
+            deferred(div().absolute().top(px(80.)).left_0().right_0().child(place)).with_priority(4)
+        });
 
         let results = vstack(10.)
             .flex_1()
@@ -936,15 +1099,24 @@ impl Render for FindPage {
 
         let container = if narrow { page_column(window) } else { side_column(window) };
         let body = if narrow {
-            vstack(12.).flex_1().min_h_0().child(sidebar).child(results).into_any_element()
+            vstack(12.).flex_1().min_h_0().child(kinds_el).child(filters_el).child(results).into_any_element()
         } else {
-            div().flex().flex_1().min_h_0().gap(px(24.)).child(sidebar).child(results).into_any_element()
+            let side = vstack(12.)
+                .id("find-sidebar")
+                .w(px(232.))
+                .flex_none()
+                .h_full()
+                .overflow_y_scroll()
+                .child(kinds_el)
+                .child(filters_el);
+            div().flex().flex_1().min_h_0().gap(px(24.)).child(side).child(results).into_any_element()
         };
 
         div()
             .id("find-all")
             .key_context("FindAll")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .bg(color(p.bg_default))
             .on_action(cx.listener(|this, _: &crate::keys::FirstRow, _, cx| {
@@ -968,11 +1140,39 @@ impl Render for FindPage {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.input.read(cx).focus_handle(cx).focus(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SuggestNext, _, cx| {
+                if this.suggest.step(true) {
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SuggestPrevious, _, cx| {
+                if this.suggest.step(false) {
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SuggestAccept, window, cx| {
+                if let Some(item) = this.suggest.first_or_chosen() {
+                    this.accept_suggestion(item, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &FocusList, window, cx| {
-                this.focus.clone().focus(window, cx);
+                if this.suggest.open || this.suggest.help_open {
+                    this.suggest.close();
+                    this.suggest.help_open = false;
+                    cx.notify();
+                } else {
+                    this.focus.clone().focus(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
             .child(container.h_full().py(px(16.)).flex().flex_col().gap(px(16.)).child(search_bar).child(body))
+            .children(picker_overlay)
     }
 }
 
@@ -1064,5 +1264,33 @@ mod tests {
             assert!(refused::banners(&p.refused, cx).is_some());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn clicking_language_filter_asks_github_and_second_click_removes_it(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let github = demo(dir.path(), cx);
+        let page = cx.add_window(|window, cx| FindPage::new(1, Kind::Repositories, "rocket".into(), window, cx));
+        until(cx, "initial rocket results", |cx| page.read_with(cx, |p, _| !p.items.is_empty()).unwrap());
+
+        github.clear_requests();
+        // First click on Rust filter adds `language:Rust` and asks GitHub for it.
+        page.update(cx, |p, window, cx| {
+            let next = words::toggle_key(&p.query, "language", "Rust");
+            p.apply(p.kind, next, window, cx);
+        })
+        .unwrap();
+        until(cx, "rust filtered results", |cx| {
+            page.read_with(cx, |p, _| p.query == "rocket language:Rust" && !p.items.is_empty()).unwrap()
+        });
+        assert!(github.requests().iter().any(|r| r.body.contains("rocket language:Rust")));
+
+        // Second click on Rust filter removes `language:Rust`.
+        page.update(cx, |p, window, cx| {
+            let next = words::toggle_key(&p.query, "language", "Rust");
+            p.apply(p.kind, next, window, cx);
+        })
+        .unwrap();
+        page.read_with(cx, |p, _| assert_eq!(p.query, "rocket")).unwrap();
     }
 }

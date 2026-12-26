@@ -291,6 +291,9 @@ fn defaults(cx: &mut TestAppContext) {
                 "cmd-enter find_all::OpenBackground FindAll && !Input",
                 "/ find_all::FocusSearch FindAll && !Input",
                 "cmd-r find_all::Refresh FindAll",
+                "down find_all::SuggestNext FindAll > Input",
+                "up find_all::SuggestPrevious FindAll > Input",
+                "tab find_all::SuggestAccept FindAll > Input",
                 "escape find_all::FocusList FindAll > Input",
             ]
             .into_iter()
