@@ -382,7 +382,16 @@ fn search_pulls_reasks_details_after_bulk_change_and_shape_change(cx: &mut TestA
     });
     let after_shape = detail_calls.load(Ordering::SeqCst);
 
-    // Run a bulk change via Many: Finished must re-ask PullDetails with Some(0) even though it is fresh in store.
+    // An answer from before the change is on its way when the change ends.
+    let old_answer = gh.hold_answer("POST", "/graphql");
+    vcx.update(|_, cx| {
+        let details = lists::details(&["NODE_1".into(), "NODE_2".into()]);
+        hub(cx).read(cx).engine.want(ACCOUNT, details, sync::Priority::Now, 0);
+    });
+    old_answer.wait_until_made();
+    assert_eq!(detail_calls.load(Ordering::SeqCst), after_shape + 1);
+
+    // Run a bulk change via Many: Finished must ask for PullDetails again, though it is fresh and on its way.
     vcx.simulate_keystrokes("j x");
     vcx.run_until_parked();
     vcx.update(|window, cx| {
@@ -397,8 +406,15 @@ fn search_pulls_reasks_details_after_bulk_change_and_shape_change(cx: &mut TestA
     wait_until(vcx, "bulk close sent", |_| {
         gh.requests().iter().any(|r| r.method == "PATCH" && r.path.starts_with(&format!("/repos/{REPO}/issues/")))
     });
+    // Not when GitHub got it: the page starts its clock when it hears of the answer.
+    let many = vcx.update(|_, cx| page.read(cx).many.clone());
+    wait_until(vcx, "the page knows of it", |vcx| vcx.update(|_, cx| many.read(cx).knows_all_is_sent()));
     vcx.executor().advance_clock(Duration::from_secs(6));
-    wait_until(vcx, "PullDetails re-asked after Many::Finished", |_| detail_calls.load(Ordering::SeqCst) > after_shape);
+    wait_until(vcx, "Many::Finished", |vcx| vcx.update(|_, cx| !many.read(cx).busy()));
+    drop(old_answer);
+    wait_until(vcx, "PullDetails re-asked after Many::Finished", |_| {
+        detail_calls.load(Ordering::SeqCst) > after_shape + 1
+    });
 }
 
 #[gpui_kit::test]

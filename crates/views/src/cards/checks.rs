@@ -178,20 +178,15 @@ fn a_card_closes_on_esc_scrolling_and_when_the_pointer_leaves(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn offline_shows_only_what_is_known(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let github = testing::demo(dir.path(), cx);
-    let cx = open(Some(&github), cx);
-    go(ADA, cx);
-    wait(550, cx);
-    until_shown("ada", cx);
-    go(AWAY, cx);
-    wait(300, cx);
-    github.set_offline(true);
-    cx.update(|_, cx| {
-        let engine = hub(cx).read(cx).engine.clone();
-        engine.want(1, sync::profile::my_repos(), Priority::Now, 0);
-    });
+    // Never online: an answer from before would say that GitHub is back.
+    let store = std::sync::Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+    let mona = github::models::User { id: 1, login: "mona-dev".into(), ..Default::default() };
+    store.save_account(&mona).unwrap();
+    let ada = r#"{"repositoryOwner": {"__typename": "User", "login": "ada", "avatarUrl": ""}}"#;
+    store.save_page(1, &card(&Subject::Person { login: "ada".into() }).key(), ada, None, None).unwrap();
+    testing::start(store, dir.path(), cx);
+    let cx = open(None, cx);
     until(cx, "offline", |cx| cx.update(|cx| hub(cx).read(cx).engine.status(1).health == Health::Offline));
-    github.clear_requests();
     go(ADA, cx);
     wait(550, cx);
     assert_eq!(shown(cx).as_deref(), Some("ada"));
@@ -199,7 +194,7 @@ fn offline_shows_only_what_is_known(cx: &mut TestAppContext) {
     wait(550, cx);
     assert_eq!(shown(cx), None);
     let known = cx.update(|_, cx| cards(cx).read(cx).asked.len());
-    assert_eq!(known, 1, "nothing was asked, so it can be once GitHub is back");
+    assert_eq!(known, 0, "nothing was asked, so it can be once GitHub is back");
 }
 
 #[test]

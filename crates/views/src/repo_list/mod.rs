@@ -374,7 +374,12 @@ impl RepoList {
     fn ask(&mut self, want: Want, max_age: Option<u64>, cx: &App) {
         let new = self.keys.insert(want.key());
         if let Some(max_age) = max_age.or(new.then_some(FRESH)) {
-            hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+            let engine = &hub(cx).read(cx).engine;
+            match max_age {
+                // After a change and for a refresh: an answer that is on its way may be from before that.
+                0 => engine.renew(self.account, want),
+                _ => engine.want(self.account, want, Priority::Now, max_age),
+            }
         }
     }
 

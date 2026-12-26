@@ -16,6 +16,12 @@ impl Many {
         self.bulks.iter().any(|b| b.is_running() || complete(b))
     }
 
+    /// Whether the page knows that all is sent. From then on its clock closes the line, which ends the change.
+    #[cfg(test)]
+    pub fn knows_all_is_sent(&self) -> bool {
+        !self.bulks.is_empty() && self.bulks.iter().all(complete)
+    }
+
     pub(super) fn progress(&mut self, cx: &mut Context<Self>) {
         let h = hub(cx).read(cx);
         let account = self.account;

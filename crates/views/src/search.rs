@@ -328,7 +328,16 @@ impl SearchView {
         if !self.keys.contains(&key) {
             self.keys.push(key);
         }
-        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+        self.fetch(want, max_age, cx);
+    }
+
+    /// `max_age` is 0 after a change and for a refresh. An answer that is on its way may be from before that.
+    fn fetch(&self, want: Want, max_age: u64, cx: &App) {
+        let engine = &hub(cx).read(cx).engine;
+        match max_age {
+            0 => engine.renew(self.account, want),
+            _ => engine.want(self.account, want, Priority::Now, max_age),
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -428,7 +437,7 @@ impl SearchView {
                 self.details.extend(answer.nodes.iter().flatten().map(|pull| (pull.id.clone(), pull.clone())));
             }
             if let Some(max_age) = max_age.or(new.then_some(FRESH)) {
-                hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+                self.fetch(want, max_age, cx);
             }
             if new {
                 self.keys.push(key);
