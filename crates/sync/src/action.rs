@@ -2,6 +2,7 @@
 //! GitHub refuses them.
 
 use std::{
+    collections::HashSet,
     sync::{Arc, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -1611,10 +1612,13 @@ impl Inner {
         Ok(())
     }
 
-    pub(crate) fn send_outbox(self: &Arc<Self>) {
+    /// `left_over` is what was waiting when Oxel started.
+    pub(crate) fn send_outbox(self: &Arc<Self>, left_over: HashSet<i64>) {
         self.resume_bulks();
         // Oxel stopped in the middle of these.
-        for entry in self.store.outbox(None).unwrap_or_default() {
+        let mut entries = self.store.outbox(None).unwrap_or_default();
+        entries.retain(|entry| left_over.contains(&entry.id));
+        for entry in entries {
             if let Some(words) = issue_fate::found_at_start(&entry) {
                 let _ = self.store.fail(entry.account, entry.id, words);
                 continue;

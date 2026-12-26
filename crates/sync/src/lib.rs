@@ -298,7 +298,9 @@ impl Engine {
         }
         // Not before the accounts are open: a change of an account that isn't there counts as refused.
         if !engine.inner.config.hold_changes {
-            engine.spawn(|inner| inner.send_outbox());
+            // Read here and not on the thread, which would take a change made right now for one of the last time.
+            let left_over = engine.inner.store.outbox(None).unwrap_or_default().iter().map(|entry| entry.id).collect();
+            engine.spawn(move |inner| inner.send_outbox(left_over));
         }
         engine.spawn(move |inner| {
             let _ = inner.store.forget_old_pages(KEEP_PAGES);
