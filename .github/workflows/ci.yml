@@ -17,7 +17,7 @@ on:
         type: boolean
         default: true
       linux:
-        description: Linux (format, clippy, tests, Debian package)
+        description: Linux (format, clippy, tests, Debian package and AppImage)
         type: boolean
         default: false
       windows:
@@ -84,19 +84,21 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
-      - name: Build Debian package
+      - name: Build Debian package and AppImage
         if: github.event_name != 'pull_request'
         run: |
-          sudo apt-get install -y --no-install-recommends desktop-file-utils imagemagick dpkg-dev
+          sudo apt-get install -y --no-install-recommends desktop-file-utils imagemagick dpkg-dev squashfs-tools
           cargo build --release --locked -p oxel
           sh tools/package-deb.sh
-          (cd dist && sha256sum *.deb > linux.sha256)
+          sh tools/package-appimage.sh
+          (cd dist && sha256sum *.deb *.AppImage > linux.sha256)
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
-          name: oxel-linux-deb
+          name: oxel-linux
           path: |
             dist/*.deb
+            dist/*.AppImage
             dist/linux.sha256
           if-no-files-found: error
           retention-days: 7
@@ -262,4 +264,4 @@ jobs:
           cd ..
           flags=(--draft --verify-tag)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --title "Oxel $GITHUB_REF_NAME" --notes-file notes.md packages/{*.deb,*.exe,*.dmg,SHA256SUMS}
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --title "Oxel $GITHUB_REF_NAME" --notes-file notes.md packages/{*.deb,*.AppImage,*.exe,*.dmg,SHA256SUMS}
