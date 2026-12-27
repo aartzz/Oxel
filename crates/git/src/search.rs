@@ -60,8 +60,12 @@ pub struct StopSearch(Arc<Mutex<Child>>);
 
 impl StopSearch {
     pub fn stop(&self) {
-        if let Ok(mut child) = self.0.lock() {
-            let _ = child.kill();
+        let mut child = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // The results may already have been dropped without calling problem().
+        if child.kill().is_ok() {
+            let _ = child.wait();
+        } else {
+            let _ = child.try_wait();
         }
     }
 }
