@@ -1,4 +1,5 @@
 """Boot a packaged Oxel twice against an isolated, read-only demo inbox."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -24,13 +25,14 @@ def running(args, **options):
             child.wait(timeout=10)
 
 
-def check(program, home):
+def check(program, home, arch=None):
+    command = ["/usr/bin/arch", f"-{arch}", program] if arch else [program]
     marker = home / "inbox.ready"
     env = dict(os.environ, OXEL_HOME=str(home), OXEL_GITHUB="http://127.0.0.1:4810",
                OXEL_FAKE_TOKENS="1:demo-1", OXEL_READ_ONLY="1", OXEL_TIMING="smoke")
     for launch in ("first launch", "restart"):
         marker.unlink(missing_ok=True)
-        with running([program], env=env) as app:
+        with running(command, env=env) as app:
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
                 if app.poll() is not None:
@@ -44,7 +46,12 @@ def check(program, home):
 
 
 if __name__ == "__main__":
-    program = Path(sys.argv[1]).resolve(strict=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("program", type=Path)
+    if sys.platform == "darwin":
+        parser.add_argument("--arch", choices=["arm64", "x86_64"])
+    args = parser.parse_args()
+    program = args.program.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="oxel-smoke-") as home:
         with running([DEMO, "4810"], stdout=subprocess.PIPE, text=True) as demo:
             ready = Queue()
@@ -55,4 +62,4 @@ if __name__ == "__main__":
                 raise TimeoutError("Timed out starting the demo server") from error
             if line.strip() != "demo on http://127.0.0.1:4810":
                 raise RuntimeError("Demo server did not start")
-            check(program, Path(home))
+            check(program, Path(home), getattr(args, "arch", None))

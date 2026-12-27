@@ -1,12 +1,16 @@
 name: CI
 
-# Minutes are short, and one on a Mac counts for several. So nothing runs on an ordinary push.
-# - A version tag (v1.2.3): everything.
+# GitHub's standard runners are free for public repositories.
+# - A push to main: everything, once for all of its commits. A newer push stops the run before it.
+# - A version tag (v1.2.3): everything, then a draft of the release.
 # - A pull request that is ready for review: Linux and Windows.
 # - By hand, before something big goes to main: the jobs that are ticked.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+    # Doesn't count for tags.
+    paths-ignore: ["**.md", "docs/**", "site/**"]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: ["**.md", "docs/**"]
@@ -44,6 +48,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Install Linux dependencies
         run: |
@@ -79,10 +85,10 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Build Debian package and AppImage
         if: github.event_name != 'pull_request'
@@ -94,9 +100,11 @@ jobs:
           sudo apt-get install -y ./dist/*.deb
           xvfb-run -a python3 tools/smoke-package.py /usr/bin/oxel
           # Exercise the runtime and payload without requiring a FUSE mount on the runner.
-          dist/*.AppImage --appimage-extract > /dev/null
+          image="Oxel-$(sh tools/release-version.sh)-x86_64.AppImage"
+          deb="oxel_$(sh tools/release-version.sh --deb)_amd64.deb"
+          "dist/$image" --appimage-extract > /dev/null
           xvfb-run -a python3 tools/smoke-package.py squashfs-root/AppRun
-          (cd dist && sha256sum *.deb *.AppImage > linux.sha256)
+          (cd dist && sha256sum -- "$deb" "$image" > linux.sha256)
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
@@ -117,16 +125,18 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Build release
-        run: cargo build --release -p oxel -p testkit
+        run: cargo build --release --locked -p oxel -p testkit
 
       - name: Launch time, page speed, memory with ten tabs
         run: |
@@ -140,7 +150,8 @@ jobs:
           cargo build --locked --release -p oxel --target x86_64-apple-darwin
           mkdir -p target/universal/release
           lipo -create target/release/oxel target/x86_64-apple-darwin/release/oxel -output target/universal/release/oxel
-          lipo -verify_arch arm64 x86_64 target/universal/release/oxel
+          lipo -verify_arch arm64 target/universal/release/oxel
+          lipo -verify_arch x86_64 target/universal/release/oxel
 
       # Without these secrets the app is signed for nobody, and macOS asks before its first start.
       - name: Bundle DMG
@@ -186,7 +197,16 @@ jobs:
           mountpoint=$(mktemp -d)
           hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" Oxel-*.dmg
           trap 'hdiutil detach "$mountpoint"' EXIT
-          (cd .. && python3 tools/smoke-package.py "$mountpoint/Oxel.app/Contents/MacOS/oxel")
+          program="$mountpoint/Oxel.app/Contents/MacOS/oxel"
+          codesign --verify --strict --deep --all-architectures "$mountpoint/Oxel.app"
+          (cd .. && python3 tools/smoke-package.py "$program")
+          if [[ "$(uname -m)" == arm64 ]]; then
+            if /usr/bin/arch -x86_64 /usr/bin/true; then
+              (cd .. && python3 tools/smoke-package.py --arch x86_64 "$program")
+            else
+              echo "::warning::Rosetta unavailable. Test Intel startup before publishing."
+            fi
+          fi
           shasum -a 256 Oxel-*.dmg > SHA256SUMS
 
       - name: Upload DMG artifact
@@ -205,6 +225,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -253,7 +275,8 @@ jobs:
 
   draft:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [check, mac, windows]
+    # 0.1.0-rc.1 is for the Mac only. From rc.2 on: `needs: [check, mac, windows]`, and the packages of all three.
+    needs: [mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -263,8 +286,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: oxel-*
-          merge-multiple: true
+          name: oxel-macos-dmg
           path: packages
       - name: Prepare draft for review
         env:
@@ -272,10 +294,8 @@ jobs:
         run: |
           sh tools/release-notes.sh "$GITHUB_REF_NAME" > notes.md
           cd packages
-          cat linux.sha256 >> SHA256SUMS
-          tr -d '\r' < windows.sha256 >> SHA256SUMS
           sha256sum --check SHA256SUMS
           cd ..
           flags=(--draft --verify-tag)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --title "Oxel $GITHUB_REF_NAME" --notes-file notes.md packages/{*.deb,*.AppImage,*.exe,*.dmg,SHA256SUMS}
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --title "Oxel $GITHUB_REF_NAME" --notes-file notes.md packages/{*.dmg,SHA256SUMS}

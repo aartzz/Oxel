@@ -155,9 +155,10 @@ For the tools: `OXEL_POWER_SAVE=1` (or the file `/tmp/oxel-power-save`) makes `c
 
 ## CI
 
-`.github/workflows/ci.yml` doesn't run on an ordinary push, because minutes are short:
+`.github/workflows/ci.yml` runs on GitHub's standard runners, which are free for public repositories:
 
-- A version tag such as `v1.2.3` runs everything.
+- A push to `main` runs everything, once for all of its commits. A newer push stops the run before it. Changes to Markdown, `docs/` and `site/` alone don't count.
+- A version tag such as `v1.2.3` runs everything, then makes a draft of the release.
 - A pull request that is ready for review runs format, clippy and tests on Linux, plus library, binary and selected Git integration tests on Windows. Changes to Markdown and `docs/` alone don't.
 - By hand, with a choice of Mac, Linux and Windows.
 
@@ -171,6 +172,8 @@ Each builder runs `python3 tools/smoke-package.py PATH_TO_EXECUTABLE` with a rel
 `testkit` and port 4810 free. It starts the local demo, uses a disposable profile and waits up to 60 seconds
 for an inbox frame with a thread. It then kills the process and repeats with the same cache to check recovery.
 The test uses the mounted DMG, installed Windows and Debian programs, and the runtime-extracted AppImage.
+On Apple silicon with Rosetta, CI repeats both mounted launches with `--arch x86_64` to test the Intel slice.
+If Rosetta is unavailable, check the DMG on an Intel Mac before publishing.
 Also try mounting the AppImage on a Linux desktop with FUSE. CI extraction does not exercise that path.
 
 Before tagging, run all three jobs on the same revision. On each system check first launch, sign-in after
@@ -186,7 +189,7 @@ Use `0.1.0-dev.1` for development builds, `0.1.0-rc.1` for release candidates an
 Increment the counter for each preview. Start at 1 when the target version or channel changes.
 
 A tag must match the workspace version with a leading `v`. Use a heading like `## 0.1.0-rc.1` in `CHANGELOG.md`.
-The tag job checks the SHA-256 sums from all three builders before creating a draft. A hyphen in the version
+The tag job checks the SHA-256 sums before creating a draft. For 0.1.0-rc.1 it takes only the Mac package. Windows and Linux join in 0.1.0-rc.2: see the comment at `draft` in `ci.yml`. A hyphen in the version
 marks a prerelease. With the secrets `APPLE_CERTIFICATE` (a Developer ID Application certificate as .p12, in base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` (.p8 in base64), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER`, the Mac job signs and notarizes. Without them it signs ad hoc and warns. Run `tools/careful.sh sh tools/check-release.sh` to exercise the version and notes checks.
 The separate dependency workflow runs `cargo audit` and `cargo machete` weekly or by hand.
 
