@@ -76,6 +76,7 @@ enter search::Open Search && !Input
 o search::Open Search && !Input
 cmd-enter search::OpenBackground Search && !Input
 / search::FocusSearch Search && !Input
+cmd-f search::FocusSearch Filterable
 cmd-r search::Refresh Search
 escape search::FocusList Search > Input
 x many::Toggle Search && !Input
@@ -219,6 +220,8 @@ cmd-enter files::CommitChanges ChangeFiles
 cmd-enter files::CommitChanges ChangeFiles > Input
 cmd-enter commit_box::Send CommitBox
 cmd-enter commit_box::Send CommitBox > Input
+home list_navigation::FirstRow GistList && !Input
+end list_navigation::LastRow GistList && !Input
 j gists::Next Gists && !Input
 down gists::Next Gists && !Input
 k gists::Previous Gists && !Input
@@ -298,6 +301,7 @@ fn defaults(cx: &mut TestAppContext) {
                 "enter find_all::Open FindAll && !Input",
                 "cmd-enter find_all::OpenBackground FindAll && !Input",
                 "/ find_all::FocusSearch FindAll && !Input",
+                "cmd-f find_all::FocusSearch FindAll",
                 "cmd-r find_all::Refresh FindAll",
                 "down find_all::SuggestNext FindAll > Input",
                 "up find_all::SuggestPrevious FindAll > Input",
