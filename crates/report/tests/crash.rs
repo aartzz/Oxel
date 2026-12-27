@@ -69,12 +69,20 @@ fn a_report_has_nothing_private() {
     // Ten at most, whatever was there before. The files of others stay.
     fs::write(folder.join("0000000000001-1-0.txt"), "old").unwrap();
     fs::write(folder.join("notes.md"), "mine").unwrap();
+    fs::write(folder.join("000-notes.txt"), "private").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(folder.join("notes.md"), folder.join("0000000000000-1-2.txt")).unwrap();
+    assert!(crash::reports(&folder).iter().all(|r| r.text != "private" && r.text != "mine"));
     for _ in 0..5 {
         assert!(catch_unwind(|| panic!("again")).is_err());
     }
     let reports = crash::reports(&folder);
     assert_eq!(reports.len(), 10);
     assert!(reports.iter().all(|report| report.text != "old") && folder.join("notes.md").exists());
+
+    assert!(folder.join("000-notes.txt").exists());
+    #[cfg(unix)]
+    assert!(folder.join("0000000000000-1-2.txt").is_symlink());
 
     // Oxel went on after all of them and ends in the usual way. Those of earlier runs stay.
     fs::write(folder.join("0000000000002-1-0.txt"), "earlier").unwrap();

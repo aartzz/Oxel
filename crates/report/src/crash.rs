@@ -113,8 +113,22 @@ pub fn reports(folder: &Path) -> Vec<Report> {
 /// The oldest first.
 fn files(folder: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(folder) else { return vec![] };
-    let paths = entries.flatten().map(|entry| entry.path());
-    let mut paths: Vec<PathBuf> = paths.filter(|path| path.extension().is_some_and(|e| e == "txt")).collect();
+    let paths = entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { return false };
+            let Some(stem) = name.strip_suffix(".txt") else { return false };
+            let mut parts = stem.split('-');
+            let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            parts.next().is_some_and(number)
+                && parts.next().is_some_and(number)
+                && parts.next().is_some_and(|s| s == "signal" || number(s))
+                && parts.next().is_none()
+                && entry.file_type().is_ok_and(|t| t.is_file())
+        })
+        .map(|entry| entry.path());
+    let mut paths: Vec<PathBuf> = paths.collect();
     paths.sort();
     paths
 }
