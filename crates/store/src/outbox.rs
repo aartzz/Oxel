@@ -198,6 +198,36 @@ mod tests {
     use crate::tests::open;
 
     #[test]
+    fn competing_windows_claim_once_and_reopening_keeps_the_unsent_draft() {
+        let (dir, store) = open();
+        let path = dir.path().join("oxel.db");
+        let other = Store::open(&path).unwrap();
+        let id = store.queue(1, "first").unwrap();
+        store.queue_held(1, "review before sending").unwrap();
+        let entry = store.outbox(Some(1)).unwrap().remove(0);
+        let start = std::sync::Barrier::new(2);
+        let claim = |db: &Store| {
+            start.wait();
+            db.claim(&entry).unwrap()
+        };
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| claim(&other));
+            assert_ne!(claim(&store), second.join().unwrap());
+        });
+        assert!(!other.replace_unsent(&entry, None).unwrap());
+        drop(other);
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        let entries = reopened.outbox(Some(1)).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, id);
+        assert_eq!(entries[0].state, OutboxState::Sending);
+        assert_eq!(entries[1].state, OutboxState::Held);
+        assert_eq!(entries[1].action, "review before sending");
+        assert!(!reopened.claim(&entry).unwrap());
+    }
+
+    #[test]
     fn stale_account_cannot_edit_or_send_another_accounts_work() {
         let (_dir, store) = open();
         let id = store.queue_held(1, "draft").unwrap();

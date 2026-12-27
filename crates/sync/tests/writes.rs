@@ -285,10 +285,11 @@ fn offline_comment_waits_and_sends_once_when_github_comes_back() {
     assert_eq!(outbox.len(), 1);
     assert_ne!(outbox[0].state, OutboxState::Failed, "offline comment must stay waiting, not fail");
 
-    let github = FakeGitHub::start_on(port);
-    github.add_user_with_token(1, "ana", "offline-token");
-    github.set("/notifications", json!([]));
-    github.on_write("POST", "/repos/o/r/issues/7/comments", 201, json!({ "id": 1 }));
+    let github = FakeGitHub::start_configured(port, |github| {
+        github.add_user_with_token(1, "ana", "offline-token");
+        github.set("/notifications", json!([]));
+        github.on_write("POST", "/repos/o/r/issues/7/comments", 201, json!({ "id": 1 }));
+    });
 
     until("comment sent after reconnect", || store.outbox(None).unwrap().is_empty());
 
@@ -540,11 +541,12 @@ fn a_comment_written_offline_waits_for_the_user_and_can_change_first() {
     let all = store.outbox(None).unwrap();
     assert_eq!(all.iter().filter(|e| e.state == OutboxState::Held).count(), 3);
 
-    let github = FakeGitHub::start_on(port);
-    github.add_user_with_token(1, "ana", "held-token");
-    github.set("/notifications", json!([]));
-    github.on_write("POST", "/repos/o/r/issues/7/comments", 201, json!({ "id": 1 }));
-    github.on_write("PATCH", "/repos/o/r/issues/7", 200, json!({ "title": "Better" }));
+    let github = FakeGitHub::start_configured(port, |github| {
+        github.add_user_with_token(1, "ana", "held-token");
+        github.set("/notifications", json!([]));
+        github.on_write("POST", "/repos/o/r/issues/7/comments", 201, json!({ "id": 1 }));
+        github.on_write("PATCH", "/repos/o/r/issues/7", 200, json!({ "title": "Better" }));
+    });
     until("the title goes out by itself", || store.outbox(None).unwrap().len() == 3);
     until("back online", || engine.status(1).health == Health::Fine && engine.status(1).offline_since.is_none());
     let posts = || {

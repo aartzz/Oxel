@@ -5,7 +5,7 @@ use std::panic::catch_unwind;
 use std::{fs, thread};
 
 const TITLE: &str = "Zażółć the merger with Initech";
-const TOKEN: &str = "gho_16C7e42F292c6912E7710c838347Ae178B4a";
+const TOKEN: &str = concat!("gho_", "0123456789abcdefghijklmnopqrstuvwxyz");
 const HOME: &str = "/Users/mona.lisa/Secret Client";
 
 #[test]

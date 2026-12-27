@@ -129,7 +129,8 @@ impl Workspace {
         let close = div()
             .id("close")
             .role(Role::Button)
-            .aria_label("Close tab")
+            .aria_label(format!("Close tab {title}"))
+            .tooltip(|window, cx| Tooltip::new("Close tab").build(window, cx))
             .absolute()
             .right(px(5.))
             .size(px(20.))
@@ -153,6 +154,8 @@ impl Workspace {
             .role(Role::Tab)
             .aria_label(says)
             .aria_selected(active)
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(self.tabs.len())
             .relative()
             .h(px(PILL))
             .flex_shrink(shrink)
@@ -275,13 +278,14 @@ impl Workspace {
             let tabs: Vec<_> = (0..self.tabs.len()).map(|i| self.tab(i, tight, cx)).collect();
             // A Mac has the menus at the top of the screen.
             row.when(!cfg!(target_os = "macos"), |row| row.child(app_menu()))
-                .child(
-                    self.small_button("back", Octicon::ChevronLeft, "Back", back, cx)
-                        .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))),
-                )
+                .child(self.small_button("back", Octicon::ChevronLeft, "Back", back, cx).when(!back, |button| {
+                    button.on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx)))
+                }))
                 .child(
                     self.small_button("forward", Octicon::ChevronRight, "Forward", forward, cx)
-                        .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx))),
+                        .when(!forward, |button| {
+                            button.on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx)))
+                        }),
                 )
                 .child(
                     div()

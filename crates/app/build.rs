@@ -17,6 +17,10 @@ fn main() {
     }
     let commit = git(&["rev-parse", "--short=10", "HEAD"]).unwrap_or_else(|| "unknown commit".into());
     println!("cargo::rustc-env=OXEL_COMMIT={commit}");
+    // Intel builds can import @rpath/libswiftCoreMedia.dylib through Apple's media frameworks.
+    if std::env::var("TARGET").as_deref() == Ok("x86_64-apple-darwin") {
+        println!("cargo::rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+    }
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         println!("cargo::rerun-if-changed=../../assets/Oxel.ico");
         embed_resource::compile("../../assets/oxel.rc", embed_resource::NONE).manifest_optional().unwrap();

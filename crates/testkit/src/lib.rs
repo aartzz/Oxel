@@ -118,6 +118,11 @@ impl FakeGitHub {
     }
 
     pub fn start_on(port: u16) -> Self {
+        Self::start_configured(port, |_| {})
+    }
+
+    /// On reconnect a client may already be retrying. Install replies before serving its first request.
+    pub fn start_configured(port: u16, configure: impl FnOnce(&Self)) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).expect("a free port");
         let address = listener.local_addr().expect("its address");
         let url = format!("http://127.0.0.1:{}", address.port());
@@ -125,8 +130,10 @@ impl FakeGitHub {
         let state = Arc::new(Mutex::new(st));
         let (offline, shutdown) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (st, off, sd) = (Arc::clone(&state), Arc::clone(&offline), Arc::clone(&shutdown));
-        let accepting = Some(thread::spawn(move || accept(listener, st, off, sd)));
-        Self { state, offline, shutdown, address, accepting, url }
+        let mut server = Self { state, offline, shutdown, address, accepting: None, url };
+        configure(&server);
+        server.accepting = Some(thread::spawn(move || accept(listener, st, off, sd)));
+        server
     }
 
     pub fn url(&self) -> String {

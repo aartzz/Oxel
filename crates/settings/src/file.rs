@@ -313,12 +313,18 @@ impl SettingsFile {
         parse(&out)?;
         let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(".settings.tmp.{}.{}", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::Relaxed)));
-        let res = OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| {
-            f.write_all(out.as_bytes())?;
-            f.sync_all()?;
-            fs::rename(&tmp, &target)
-        });
+        let (tmp, mut file) = loop {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!(".settings.tmp.{}.{seq}", std::process::id()));
+            match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+                Ok(file) => break (tmp, file),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let written = file.write_all(out.as_bytes()).and_then(|_| file.sync_all());
+        drop(file);
+        let res = written.and_then(|_| fs::rename(&tmp, &target));
         res.inspect_err(|_| drop(fs::remove_file(&tmp)))?;
         if let Ok(mut w) = self.watch.lock()
             && !w.1

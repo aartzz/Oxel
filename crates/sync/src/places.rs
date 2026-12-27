@@ -41,7 +41,7 @@ fn chosen(home: &std::path::Path) -> Option<PathBuf> {
 }
 
 /// The desktops on Linux write the translated names of these folders in a file: `XDG_DOWNLOAD_DIR="$HOME/Hämtningar"`.
-#[cfg(any(test, not(any(target_os = "macos", windows))))]
+#[cfg(any(all(test, unix), not(any(target_os = "macos", windows))))]
 fn in_user_dirs(text: &str, home: &std::path::Path) -> Option<PathBuf> {
     let line = text.lines().rev().find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?;
     let path = line.trim().trim_matches('"');

@@ -68,7 +68,7 @@ pub fn look(settings: &Settings, cx: &App) -> Look {
 }
 
 /// Milliseconds since macOS started this process.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]
 #[allow(deprecated)] // libc points to another crate for two small calls.
 pub fn since_launch() -> f64 {
     // SAFETY: both calls fill in a plain struct of the size they are given.
@@ -83,6 +83,24 @@ pub fn since_launch() -> f64 {
         let ticks = libc::mach_absolute_time().saturating_sub(info.ri_proc_start_abstime);
         ticks as f64 * f64::from(base.numer) / f64::from(base.denom) / 1e6
     }
+}
+
+// Under Rosetta the process start ticks and mach_absolute_time can have different timebases.
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub fn since_launch() -> f64 {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: read the fixed-size record only when the kernel filled the whole buffer.
+    let info = unsafe {
+        if libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) != size {
+            return 0.;
+        }
+        info.assume_init()
+    };
+    let start = Duration::from_secs(info.pbi_start_tvsec) + Duration::from_micros(info.pbi_start_tvusec);
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(start).as_secs_f64() * 1000.
 }
 
 #[cfg(not(target_os = "macos"))]
