@@ -623,7 +623,7 @@ impl Render for ProjectList {
         };
         div()
             .id("project-list")
-            .key_context("Search")
+            .key_context("Search Filterable")
             .track_focus(&self.focus)
             .size_full()
             .flex()

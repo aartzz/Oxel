@@ -48,6 +48,7 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
         key("o", Open, nav, "Open", "Search"),
         key("cmd-enter", OpenBackground, nav, "Open in background", "Search"),
         key("/", FocusSearch, nav, "Focus search", "Search"),
+        key("cmd-f", FocusSearch, Some("Filterable"), "Focus search", "Search"),
         key("cmd-r", Refresh, Some("Search"), "Refresh", "Search"),
         key("escape", FocusList, Some("Search > Input"), "Focus list", "Search"),
     ]

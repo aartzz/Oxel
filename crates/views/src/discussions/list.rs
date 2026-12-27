@@ -724,7 +724,7 @@ impl Render for DiscussionsPage {
         };
         div()
             .id("discussions-page")
-            .key_context("Search")
+            .key_context("Search Filterable")
             .track_focus(&self.focus)
             .size_full()
             .flex()

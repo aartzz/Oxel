@@ -152,7 +152,7 @@ impl Many {
     }
 
     pub fn keys(view: &Entity<Self>, root: Stateful<Div>, at: Option<usize>, cx: &App) -> Stateful<Div> {
-        let context = if view.read(cx).any() { "Search Choosing" } else { "Search" };
+        let context = if view.read(cx).any() { "Search Filterable Choosing" } else { "Search Filterable" };
         let (one, range, all, clear) = (view.clone(), view.clone(), view.clone(), view.clone());
         root.key_context(context)
             .on_action(move |_: &Toggle, _, cx| {
