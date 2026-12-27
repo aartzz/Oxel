@@ -141,6 +141,19 @@ impl Store {
         Ok(())
     }
 
+    /// A stale Retry button must never reset a request already in flight.
+    pub fn retry_failed(&self, entry: &OutboxEntry) -> Result<bool> {
+        let changed = self.writer().execute(
+            "UPDATE outbox SET state = 'waiting', error = NULL
+             WHERE id = ?1 AND account = ?2 AND action = ?3 AND state = 'failed' AND error IS ?4",
+            params![entry.id, entry.account as i64, entry.action, entry.error],
+        )?;
+        if changed > 0 {
+            self.announce(Change::Outbox(entry.account));
+        }
+        Ok(changed > 0)
+    }
+
     pub fn fail(&self, account: u64, id: i64, error: &str) -> Result<()> {
         self.edit_outbox(
             account,
@@ -192,6 +205,21 @@ mod tests {
         assert_eq!(store.outbox(None).unwrap(), waiting);
         assert!(store.claim(&waiting[0]).unwrap());
         assert!(!store.claim(&waiting[0]).unwrap());
+    }
+
+    #[test]
+    fn retry_cannot_reopen_a_request_in_flight_or_send_edited_text() {
+        let (_dir, store) = open();
+        let id = store.queue(1, "draft").unwrap();
+        store.fail(1, id, "offline").unwrap();
+        let failed = store.outbox(None).unwrap().remove(0);
+        assert!(store.retry_failed(&failed).unwrap());
+        assert!(store.claim(&failed).unwrap());
+        assert!(!store.retry_failed(&failed).unwrap());
+        assert!(!store.claim(&failed).unwrap());
+        store.fail(1, id, "offline").unwrap();
+        assert!(store.replace_unsent(&failed, Some("edited")).unwrap());
+        assert!(!store.retry_failed(&failed).unwrap());
     }
 
     #[test]

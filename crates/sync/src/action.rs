@@ -1669,7 +1669,7 @@ impl Engine {
 
     pub fn retry(&self, entry: &OutboxEntry) -> store::Result<()> {
         // The person is asked again instead.
-        if issue_fate::of(entry).is_some() {
+        if entry.state != OutboxState::Failed || issue_fate::of(entry).is_some() {
             return Ok(());
         }
         let bulk = self.inner.is_bulk(entry.account, entry.id);
@@ -1677,10 +1677,13 @@ impl Engine {
             self.inner.keep_bulk(entry.account, entry.id)?;
         }
         let still = self.inner.hold_pages();
+        if !self.inner.store.outbox(Some(entry.account))?.contains(entry) {
+            return Ok(());
+        }
         if let (false, Ok(action)) = (bulk, serde_json::from_str::<Action>(&entry.action)) {
             action.apply(entry.account, &self.inner.store)?;
         }
-        self.inner.store.set_outbox_state(entry.account, entry.id, OutboxState::Waiting)?;
+        self.inner.store.retry_failed(entry)?;
         drop(still);
         self.inner.outbox_changed();
         Ok(())
