@@ -43,7 +43,8 @@ impl Store {
                     "failed" => OutboxState::Failed,
                     "sending" => OutboxState::Sending,
                     "held" => OutboxState::Held,
-                    _ => OutboxState::Waiting,
+                    "waiting" => OutboxState::Waiting,
+                    _ => OutboxState::Failed,
                 },
                 error: r.get(4)?,
                 created_at: r.get::<_, i64>(5)? as u64,
@@ -102,7 +103,7 @@ impl Store {
 
     /// Sent, or thrown away by the user.
     pub fn unqueue(&self, account: u64, id: i64) -> Result<()> {
-        self.edit_outbox(account, "DELETE FROM outbox WHERE id = ?1 AND ?2 IS NULL", id, None)
+        self.edit_outbox(account, "DELETE FROM outbox WHERE id = ?1 AND account = ?3 AND ?2 IS NULL", id, None)
     }
 
     /// Changes what a waiting or failed entry says, or takes it out with `None`. Not while it is on its way: then
@@ -111,12 +112,12 @@ impl Store {
         let changed = match action {
             Some(new) => self
                 .writer()
-                .prepare_cached("UPDATE outbox SET action = ?3 WHERE id = ?1 AND action = ?2 AND state != 'sending'")?
-                .execute(params![entry.id, entry.action, new])?,
+                .prepare_cached("UPDATE outbox SET action = ?4 WHERE id = ?1 AND account = ?3 AND action = ?2 AND state != 'sending'")?
+                .execute(params![entry.id, entry.action, entry.account as i64, new])?,
             None => self
                 .writer()
-                .prepare_cached("DELETE FROM outbox WHERE id = ?1 AND action = ?2 AND state != 'sending'")?
-                .execute(params![entry.id, entry.action])?,
+                .prepare_cached("DELETE FROM outbox WHERE id = ?1 AND account = ?3 AND action = ?2 AND state != 'sending'")?
+                .execute(params![entry.id, entry.action, entry.account as i64])?,
         };
         self.announce(Change::Outbox(entry.account));
         Ok(changed > 0)
@@ -124,37 +125,43 @@ impl Store {
 
     /// Marks a waiting entry as on its way, unless it says something else by now.
     pub fn claim(&self, entry: &OutboxEntry) -> Result<bool> {
-        let sql =
-            "UPDATE outbox SET state = 'sending', error = NULL WHERE id = ?1 AND action = ?2 AND state = 'waiting'";
-        let claimed = self.writer().prepare_cached(sql)?.execute(params![entry.id, entry.action])?;
+        let sql = "UPDATE outbox SET state = 'sending', error = NULL WHERE id = ?1 AND account = ?3 AND action = ?2 AND state = 'waiting'";
+        let claimed =
+            self.writer().prepare_cached(sql)?.execute(params![entry.id, entry.action, entry.account as i64])?;
         self.announce(Change::Outbox(entry.account));
         Ok(claimed > 0)
     }
 
     /// The user lets a held entry go. Not if it says something else by now.
     pub fn release(&self, entry: &OutboxEntry) -> Result<()> {
-        let sql = "UPDATE outbox SET state = 'waiting' WHERE id = ?1 AND action = ?2 AND state = 'held'";
-        self.writer().prepare_cached(sql)?.execute(params![entry.id, entry.action])?;
+        let sql =
+            "UPDATE outbox SET state = 'waiting' WHERE id = ?1 AND account = ?3 AND action = ?2 AND state = 'held'";
+        self.writer().prepare_cached(sql)?.execute(params![entry.id, entry.action, entry.account as i64])?;
         self.announce(Change::Outbox(entry.account));
         Ok(())
     }
 
     pub fn fail(&self, account: u64, id: i64, error: &str) -> Result<()> {
-        self.edit_outbox(account, "UPDATE outbox SET state = 'failed', error = ?2 WHERE id = ?1", id, Some(error))
+        self.edit_outbox(
+            account,
+            "UPDATE outbox SET state = 'failed', error = ?2 WHERE id = ?1 AND account = ?3",
+            id,
+            Some(error),
+        )
     }
 
     pub fn set_outbox_state(&self, account: u64, id: i64, state: OutboxState) -> Result<()> {
         let sql = match state {
-            OutboxState::Waiting => "UPDATE outbox SET state = 'waiting', error = ?2 WHERE id = ?1",
-            OutboxState::Held => "UPDATE outbox SET state = 'held', error = ?2 WHERE id = ?1",
-            OutboxState::Sending => "UPDATE outbox SET state = 'sending', error = ?2 WHERE id = ?1",
-            OutboxState::Failed => "UPDATE outbox SET state = 'failed', error = ?2 WHERE id = ?1",
+            OutboxState::Waiting => "UPDATE outbox SET state = 'waiting', error = ?2 WHERE id = ?1 AND account = ?3",
+            OutboxState::Held => "UPDATE outbox SET state = 'held', error = ?2 WHERE id = ?1 AND account = ?3",
+            OutboxState::Sending => "UPDATE outbox SET state = 'sending', error = ?2 WHERE id = ?1 AND account = ?3",
+            OutboxState::Failed => "UPDATE outbox SET state = 'failed', error = ?2 WHERE id = ?1 AND account = ?3",
         };
         self.edit_outbox(account, sql, id, None)
     }
 
     fn edit_outbox(&self, account: u64, sql: &str, id: i64, error: Option<&str>) -> Result<()> {
-        self.writer().prepare_cached(sql)?.execute(params![id, error])?;
+        self.writer().prepare_cached(sql)?.execute(params![id, error, account as i64])?;
         self.announce(Change::Outbox(account));
         Ok(())
     }
@@ -164,6 +171,28 @@ impl Store {
 mod tests {
     use super::*;
     use crate::tests::open;
+
+    #[test]
+    fn stale_account_cannot_edit_or_send_another_accounts_work() {
+        let (_dir, store) = open();
+        let id = store.queue_held(1, "draft").unwrap();
+        let original = store.outbox(Some(1)).unwrap();
+        let mut wrong = original[0].clone();
+        wrong.account = 2;
+        store.release(&wrong).unwrap();
+        assert_eq!(store.outbox(None).unwrap(), original);
+        store.release(&original[0]).unwrap();
+        let waiting = store.outbox(None).unwrap();
+        assert!(!store.claim(&wrong).unwrap());
+        assert!(!store.replace_unsent(&wrong, Some("changed")).unwrap());
+        assert!(!store.replace_unsent(&wrong, None).unwrap());
+        store.fail(2, id, "refused").unwrap();
+        store.set_outbox_state(2, id, OutboxState::Sending).unwrap();
+        store.unqueue(2, id).unwrap();
+        assert_eq!(store.outbox(None).unwrap(), waiting);
+        assert!(store.claim(&waiting[0]).unwrap());
+        assert!(!store.claim(&waiting[0]).unwrap());
+    }
 
     #[test]
     fn failed_changes_keep_their_text() {
