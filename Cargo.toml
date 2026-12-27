@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["spikes"]
+exclude = ["spikes", "vendor/zbus"]
 
 [workspace.package]
 version = "0.1.0-rc.1"
@@ -31,3 +31,7 @@ debug = "line-tables-only"
 lto = "thin"
 codegen-units = 4
 strip = "none"
+
+# Linux GPUI still requires zbus 5. See vendor/zbus/OXEL.md.
+[patch.crates-io]
+zbus = { path = "vendor/zbus" }
