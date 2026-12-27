@@ -132,17 +132,23 @@ where
     }
 
     let mut child = cmd.spawn().map_err(map_spawn_error)?;
-    if let Some(data) = stdin_data
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(data)?;
-    }
-
-    let out = child.wait_with_output()?;
+    // Git may produce output before it finishes reading a patch. Drain both
+    // output pipes while feeding stdin, and reap Git even after a broken pipe.
+    let (out, written) = if let (Some(data), Some(mut stdin)) = (stdin_data, child.stdin.take()) {
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(data));
+            let out = child.wait_with_output();
+            let written = writer.join().map_err(|_| std::io::Error::other("Git input worker stopped"))?;
+            Ok::<_, std::io::Error>((out?, written))
+        })?
+    } else {
+        (child.wait_with_output()?, Ok(()))
+    };
     let output = Output { stdout: out.stdout, stderr: out.stderr, status: out.status };
     if check_status && !output.status.success() {
         return Err(classify_error(what, &output.stderr_string(), &output.stdout_string()));
     }
+    written?;
     Ok(output)
 }
 
@@ -290,4 +296,13 @@ pub(crate) fn classify_error(what: String, stderr: &str, stdout: &str) -> GitErr
         return GitError::Conflict(combined.to_owned());
     }
     GitError::Command { what, stderr: combined.to_owned() }
+}
+
+#[test]
+fn git_can_write_output_while_still_reading_input() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(quiet("git").current_dir(dir.path()).arg("init").output().unwrap().status.success());
+    let input = "unknown-path\n".repeat(32_768);
+    let out = run_git(dir.path(), ["check-attr", "--stdin", "text"], Some(input.as_bytes()), &[], true, true).unwrap();
+    assert_eq!(out.stdout_string().lines().count(), 32_768);
 }
