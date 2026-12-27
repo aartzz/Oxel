@@ -2,6 +2,8 @@
 # Exercise the release gates using fixtures, without creating a tag.
 set -eu
 cd "$(dirname "$0")/.."
+# Also check the actual release candidate, before the tag is created.
+sh tools/release-notes.sh "v$(sh tools/release-version.sh)" >/dev/null
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/tools"
