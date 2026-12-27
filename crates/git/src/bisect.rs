@@ -475,16 +475,19 @@ impl Repo {
     }
 }
 
-/// What the end of git's log says: the commit, or the skipped ones that it can be.
+/// What the end of git's log says: the commit, or the skipped ones that it can be. Newer versions of git (seen in 2.56)
+/// put the word in quotes: `# first 'bad' commit`.
 fn ending(log: &str, bad: &str) -> (Option<Named>, Vec<Named>) {
     let (mut found, mut maybe) = (None, vec![]);
-    let (first, possible) = (format!("# first {bad} commit: ["), format!("# possible first {bad} commit: ["));
+    let forms = |start: &str| [format!("# {start} {bad} commit: ["), format!("# {start} '{bad}' commit: [")];
+    let (first, possible) = (forms("first"), forms("possible first"));
+    let after = |line: &str, forms: &[String; 2]| forms.iter().find_map(|f| line.strip_prefix(f)).map(str::to_owned);
     let commit = |text: &str| text.split_once("] ").map(|(oid, subject)| (oid.to_owned(), subject.to_owned()));
     for line in log.lines() {
-        if let Some(rest) = line.strip_prefix(&first) {
-            found = commit(rest);
-        } else if let Some(rest) = line.strip_prefix(&possible) {
-            maybe.extend(commit(rest));
+        if let Some(rest) = after(line, &first) {
+            found = commit(&rest);
+        } else if let Some(rest) = after(line, &possible) {
+            maybe.extend(commit(&rest));
         } else if line.starts_with("git bisect ") {
             (found, maybe) = (None, vec![]);
         }
@@ -511,6 +514,10 @@ mod tests {
             "{log}git bisect skip c\n# only skipped commits left to test\n# possible first bad commit: [c] three\n"
         );
         assert_eq!(ending(&more, "bad"), (None, vec![("c".into(), "three".into())]));
+        let quoted = |log: &str| log.replace("first bad commit", "first 'bad' commit");
+        assert_eq!(ending(&quoted(log), "bad"), ending(log, "bad"));
+        assert_eq!(ending(&quoted(&more), "bad"), ending(&more, "bad"));
+        assert_eq!(ending(&quoted(log), "new"), (None, vec![]));
     }
 
     #[test]
