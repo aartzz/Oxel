@@ -353,7 +353,14 @@ fn retry_sends_failed_comment_again_and_discard_removes_without_sending() {
     assert_eq!(world.count("POST", "/repos/o/r/issues/8/comments"), 1);
 
     let to_discard = store.outbox(None).unwrap().remove(0);
+    store.set_outbox_state(1, to_discard.id, OutboxState::Sending).unwrap();
+    assert!(engine.take_back(&to_discard).is_none());
+    assert!(!engine.withdraw(&to_discard).unwrap());
     engine.discard(&to_discard).unwrap();
+    assert_eq!(store.outbox(None).unwrap()[0].state, OutboxState::Sending);
+    store.fail(1, to_discard.id, "refused").unwrap();
+    let current = store.outbox(None).unwrap().remove(0);
+    engine.discard(&current).unwrap();
     assert!(store.outbox(None).unwrap().is_empty());
     assert_eq!(world.count("POST", "/repos/o/r/issues/8/comments"), 1);
     drop(engine);

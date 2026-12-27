@@ -1662,9 +1662,16 @@ impl Engine {
             return None;
         }
         let action: Action = serde_json::from_str(&entry.action).ok()?;
-        self.inner.drop_bulk(entry.account, entry.id).ok()?;
-        self.inner.store.unqueue(entry.account, entry.id).ok()?;
-        Some(action)
+        self.remove_unsent(entry).ok()?.then_some(action)
+    }
+
+    pub(crate) fn remove_unsent(&self, entry: &OutboxEntry) -> store::Result<bool> {
+        let _still = self.inner.hold_pages();
+        if !self.inner.store.replace_unsent(entry, None)? {
+            return Ok(false);
+        }
+        self.inner.set_cut(entry.account, entry.id, true)?;
+        Ok(true)
     }
 
     pub fn retry(&self, entry: &OutboxEntry) -> store::Result<()> {
@@ -1672,15 +1679,13 @@ impl Engine {
         if entry.state != OutboxState::Failed || issue_fate::of(entry).is_some() {
             return Ok(());
         }
-        let bulk = self.inner.is_bulk(entry.account, entry.id);
-        if bulk {
-            self.inner.keep_bulk(entry.account, entry.id)?;
-        }
         let still = self.inner.hold_pages();
         if !self.inner.store.outbox(Some(entry.account))?.contains(entry) {
             return Ok(());
         }
-        if let (false, Ok(action)) = (bulk, serde_json::from_str::<Action>(&entry.action)) {
+        if self.inner.is_bulk(entry.account, entry.id) {
+            self.inner.set_cut(entry.account, entry.id, false)?;
+        } else if let Ok(action) = serde_json::from_str::<Action>(&entry.action) {
             action.apply(entry.account, &self.inner.store)?;
         }
         self.inner.store.retry_failed(entry)?;
@@ -1690,12 +1695,15 @@ impl Engine {
     }
 
     pub fn discard(&self, entry: &OutboxEntry) -> store::Result<()> {
-        self.inner.drop_bulk(entry.account, entry.id)?;
-        self.inner.store.unqueue(entry.account, entry.id)?;
-        if entry.action.contains(SCHEME) {
+        self.discard_if_current(entry).map(|_| ())
+    }
+
+    pub(crate) fn discard_if_current(&self, entry: &OutboxEntry) -> store::Result<bool> {
+        let removed = self.remove_unsent(entry)?;
+        if removed && entry.action.contains(SCHEME) {
             self.spawn(|inner| inner.sweep_attachments());
         }
-        Ok(())
+        Ok(removed)
     }
 }
 

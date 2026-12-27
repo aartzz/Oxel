@@ -109,15 +109,27 @@ impl Store {
     /// Changes what a waiting or failed entry says, or takes it out with `None`. Not while it is on its way: then
     /// the answer is `false`, as it is if somebody else changed it first.
     pub fn replace_unsent(&self, entry: &OutboxEntry, action: Option<&str>) -> Result<bool> {
+        let state = match entry.state {
+            OutboxState::Sending => return Ok(false),
+            OutboxState::Waiting => "waiting",
+            OutboxState::Held => "held",
+            OutboxState::Failed => "failed",
+        };
         let changed = match action {
             Some(new) => self
                 .writer()
-                .prepare_cached("UPDATE outbox SET action = ?4 WHERE id = ?1 AND account = ?3 AND action = ?2 AND state != 'sending'")?
-                .execute(params![entry.id, entry.action, entry.account as i64, new])?,
+                .prepare_cached(
+                    "UPDATE outbox SET action = ?6
+                     WHERE id = ?1 AND account = ?3 AND action = ?2 AND state = ?4 AND error IS ?5",
+                )?
+                .execute(params![entry.id, entry.action, entry.account as i64, state, entry.error, new])?,
             None => self
                 .writer()
-                .prepare_cached("DELETE FROM outbox WHERE id = ?1 AND account = ?3 AND action = ?2 AND state != 'sending'")?
-                .execute(params![entry.id, entry.action, entry.account as i64])?,
+                .prepare_cached(
+                    "DELETE FROM outbox
+                     WHERE id = ?1 AND account = ?3 AND action = ?2 AND state = ?4 AND error IS ?5",
+                )?
+                .execute(params![entry.id, entry.action, entry.account as i64, state, entry.error])?,
         };
         self.announce(Change::Outbox(entry.account));
         Ok(changed > 0)
@@ -249,7 +261,9 @@ mod tests {
         assert!(store.claim(&read).unwrap());
         assert!(!store.replace_unsent(&read, None).unwrap());
         store.fail(1, read.id, "refused").unwrap();
-        assert!(store.replace_unsent(&read, None).unwrap());
+        assert!(!store.replace_unsent(&read, None).unwrap());
+        let failed = store.outbox(None).unwrap().remove(0);
+        assert!(store.replace_unsent(&failed, None).unwrap());
         assert!(store.outbox(None).unwrap().is_empty());
     }
 }

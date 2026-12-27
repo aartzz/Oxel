@@ -98,7 +98,7 @@ impl Engine {
     /// Throws away a change that GitHub doesn't have, and shows the pages without it. `false` if it is on its way.
     pub fn withdraw(&self, entry: &OutboxEntry) -> store::Result<bool> {
         if entry.state == OutboxState::Failed {
-            return self.discard(entry).map(|()| true);
+            return self.discard_if_current(entry);
         }
         let (account, inner) = (entry.account, &self.inner);
         let action = serde_json::from_str::<Action>(&entry.action).ok();

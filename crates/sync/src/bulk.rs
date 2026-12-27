@@ -193,7 +193,7 @@ impl Inner {
     }
 
     /// Whether an entry may still go out. Call it while holding the pages.
-    fn set_cut(&self, account: u64, entry: i64, cut: bool) -> store::Result<()> {
+    pub(crate) fn set_cut(&self, account: u64, entry: i64, cut: bool) -> store::Result<()> {
         let mut records = records(&self.store, account)?;
         let Some(record) = records.iter_mut().find(|record| record.parts.iter().any(|(id, ..)| *id == entry)) else {
             return Ok(());
@@ -231,12 +231,6 @@ impl Inner {
     pub(crate) fn keep_bulk(&self, account: u64, entry: i64) -> store::Result<()> {
         let _still = self.hold_pages();
         self.set_cut(account, entry, false)
-    }
-
-    /// The user gave up on one that was refused.
-    pub(crate) fn drop_bulk(&self, account: u64, entry: i64) -> store::Result<()> {
-        let _still = self.hold_pages();
-        self.set_cut(account, entry, true)
     }
 
     /// Shows a change that GitHub has, also in the lists.
