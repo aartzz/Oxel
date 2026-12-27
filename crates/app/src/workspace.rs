@@ -1876,17 +1876,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("crashes");
         std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("2000-b.txt"), "second").unwrap();
+        std::fs::write(folder.join("2000-42-1.txt"), "second").unwrap();
         let window = with_tabs(cx, dir.path(), &[Route::Home]);
         cx.run_until_parked();
         window
             .update(cx, |this, window, cx| {
                 assert!(this.crash_notice);
                 this.crash_notice = false;
-                this.note_crash("2000-b.txt".into(), cx);
-                this.note_crash("1000-a.txt".into(), cx);
+                this.note_crash("2000-42-1.txt".into(), cx);
+                this.note_crash("1000-42-0.txt".into(), cx);
                 assert!(!this.crash_notice);
-                this.note_crash("3000-c.txt".into(), cx);
+                this.note_crash("3000-42-2.txt".into(), cx);
                 assert!(this.crash_notice);
                 this.see_report(window, cx);
                 assert_eq!(this.tabs[this.active].place.route, Route::Settings(AppSettings::Diagnostics));
