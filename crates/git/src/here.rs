@@ -190,6 +190,8 @@ impl Repo {
                     let on = about.permissions().mode() & 0o111 != 0;
                     (if on { HookState::On } else { HookState::Off }, path)
                 }
+                #[cfg(windows)]
+                _ if disabled_hook(&folder, name).is_file() => (HookState::Off, disabled_hook(&folder, name)),
                 _ if example.is_file() => (HookState::Example, example),
                 _ => continue,
             };
@@ -232,7 +234,6 @@ impl Repo {
         Ok(())
     }
 
-    #[cfg(unix)]
     fn own_hooks(&self, name: &str) -> Result<Hooks> {
         if !HOOKS.contains(&name) {
             return Err(GitError::InvalidInput(format!("git knows no hook {name}")));
@@ -325,22 +326,81 @@ fn escaped(name: &str) -> String {
     out + &"\\ ".repeat(spaces)
 }
 
-// Git for Windows can run a file as soon as it appears under its hook name.
-// Never create a supposedly disabled hook there.
+// Git for Windows runs files by name. A draft must never appear at the live path.
+#[cfg(windows)]
+fn disabled_hook(folder: &Path, name: &str) -> PathBuf {
+    folder.join(format!("{name}.oxel-disabled"))
+}
+
 #[cfg(windows)]
 impl Repo {
-    pub fn new_hook(&self, _: &str) -> Result<PathBuf> {
-        Err(hook_error())
+    pub fn new_hook(&self, name: &str) -> Result<PathBuf> {
+        let hooks = self.own_hooks(name)?;
+        if hooks.folder.join(name).try_exists()? {
+            return Err(GitError::InvalidInput(format!("{name} is already on")));
+        }
+        let path = disabled_hook(&hooks.folder, name);
+        let text = fs::read(hooks.folder.join(format!("{name}.sample"))).unwrap_or_else(|_| b"#!/bin/sh\n\n".to_vec());
+        fs::create_dir_all(&hooks.folder)?;
+        fs::File::create_new(&path)?.write_all(&text)?;
+        Ok(path)
     }
-    pub fn switch_hook_on(&self, _: &str, _: &[u8]) -> Result<()> {
-        Err(hook_error())
+
+    pub fn switch_hook_on(&self, name: &str, seen: &[u8]) -> Result<()> {
+        self.move_hook(name, Some(seen))
     }
-    pub fn switch_hook_off(&self, _: &str) -> Result<()> {
-        Err(hook_error())
+
+    pub fn switch_hook_off(&self, name: &str) -> Result<()> {
+        self.move_hook(name, None)
+    }
+
+    fn move_hook(&self, name: &str, seen: Option<&[u8]>) -> Result<()> {
+        use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, MoveFileW};
+
+        let folder = self.own_hooks(name)?.folder;
+        let active = folder.join(name);
+        let draft = disabled_hook(&folder, name);
+        let (from, to) = if seen.is_some() { (draft, active) } else { (active, draft) };
+        let meta = fs::symlink_metadata(&from)?;
+        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(GitError::InvalidInput(format!("{name} is not a regular file")));
+        }
+        if let Some(expected) = seen
+            && fs::read(&from)? != expected
+        {
+            return Err(GitError::InvalidInput(format!("{name} changed meanwhile. Look at it again")));
+        }
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        // SAFETY: the two NUL-terminated buffers live through the call. Unlike
+        // std::fs::rename, MoveFileW never replaces an existing destination.
+        if unsafe { MoveFileW(wide(&from).as_ptr(), wide(&to).as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
     }
 }
 
 #[cfg(windows)]
-fn hook_error() -> GitError {
-    GitError::InvalidInput("Hook editing on Windows requires renaming the hook in Git's hooks directory".into())
+#[test]
+fn windows_hooks_start_disabled_and_never_replace_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(std::process::Command::new("git").arg("init").arg(dir.path()).output().unwrap().status.success());
+    let repo = Repo::open(dir.path()).unwrap();
+    repo.set_own("core.hooksPath", Some(".git/hooks")).unwrap();
+    let draft = repo.new_hook("pre-commit").unwrap();
+    let active = draft.with_file_name("pre-commit");
+    let seen = b"#!/bin/sh\nexit 0\n";
+    fs::write(&draft, seen).unwrap();
+    assert!(!active.exists());
+    assert!(repo.switch_hook_on("pre-commit", b"old").is_err());
+    fs::write(&active, b"existing").unwrap();
+    assert!(repo.switch_hook_on("pre-commit", seen).is_err());
+    assert_eq!(fs::read(&active).unwrap(), b"existing");
+    fs::remove_file(&active).unwrap();
+    repo.switch_hook_on("pre-commit", seen).unwrap();
+    assert!(!draft.exists());
+    repo.switch_hook_off("pre-commit").unwrap();
+    assert_eq!(fs::read(draft).unwrap(), seen);
+    assert!(!active.exists());
 }

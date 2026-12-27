@@ -5,7 +5,7 @@
 This first release candidate brings GitHub notifications, issues, pull requests, reviews, Actions, Projects and local Git work into a native desktop app. You can keep selected repositories available offline and review queued comments before sending them.
 
 - macOS 13 or later has a universal disk image for Apple silicon and Intel.
-- Windows x64 has a per-user installer. Hook editing is unavailable.
+- Windows x64 has a per-user installer. New Git hooks stay disabled until you review and enable them.
 - Linux x86_64 has a Debian package and an AppImage. Without a Secret Service keyring, sign-ins last only for the session.
 
 Windows and Linux are experimental. Global shortcuts support macOS, Windows and X11. Embedded video is available only on macOS. Updates are announced in the app and installed manually.
