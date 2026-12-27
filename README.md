@@ -37,6 +37,8 @@ cache on your computer, so they open at once and stay readable offline. It's wri
 
 All builds need Git. Updates are announced in Oxel and installed manually. Windows may show a SmartScreen warning for an unsigned installer.
 
+Windows and Linux can show a still from a cached MP4, MOV or M4V file. Choose **Preview first frame** with FFmpeg on your PATH (a build with the `fd` protocol). Oxel passes a local file handle to FFmpeg. Use **Show in File Explorer** or **Show in Files** for playback in your own player.
+
 On Linux, use a recent distribution with Vulkan support. The Debian package installs its declared dependencies. The AppImage uses the host's shared libraries and needs FUSE for mounting. Make the downloaded file executable before opening it. Without a Secret Service keyring, sign-ins stay in memory until exit. If you start a keyring later, restart Oxel to use it.
 
 ## Build it
