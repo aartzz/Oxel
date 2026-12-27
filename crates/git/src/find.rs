@@ -223,8 +223,8 @@ impl Repo {
         }
         drop(rx);
         let status = child.wait()?;
-        reader.join().unwrap()?;
-        let said = stderr.join().unwrap()?;
+        reader.join().map_err(|_| std::io::Error::other("Git history reader stopped"))??;
+        let said = stderr.join().map_err(|_| std::io::Error::other("Git diagnostics reader stopped"))??;
         if end == SearchEnd::Complete && !status.success() {
             if regex && said.contains("regex") {
                 return Err(GitError::InvalidInput(said.trim().trim_start_matches("fatal: ").into()));
