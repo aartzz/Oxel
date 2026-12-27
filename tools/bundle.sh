@@ -11,22 +11,9 @@ if [ ! -f "$BIN" ]; then
   exit 1
 fi
 
-# Read workspace version from [workspace.package] in Cargo.toml.
-VERSION="$(awk '
-  /^\[workspace\.package\]/ { in_section = 1; next }
-  /^\[/ { in_section = 0 }
-  in_section && /^version[[:space:]]*=/ {
-    sub(/^[^"]*"/, "")
-    sub(/".*$/, "")
-    print
-    exit
-  }
-' "$ROOT/Cargo.toml")"
-
-if [ -z "$VERSION" ]; then
-  echo "error: could not determine version from $ROOT/Cargo.toml" >&2
-  exit 1
-fi
+VERSION=$(sh "$ROOT/tools/release-version.sh")
+# Keep prerelease suffixes on the disk image and in Oxel's own About page.
+BUNDLE_VERSION=${VERSION%%-*}
 
 DIST="$ROOT/dist"
 # Keep local packaging checks separate from a copy of Oxel in use.
@@ -48,7 +35,7 @@ rm -rf "$APP" "$DMG" "$STAGING"
 # Assemble the .app bundle.
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-sed "s/__VERSION__/$VERSION/g" "$ROOT/assets/Info.plist" > "$APP/Contents/Info.plist"
+sed "s/__VERSION__/$BUNDLE_VERSION/g" "$ROOT/assets/Info.plist" > "$APP/Contents/Info.plist"
 
 if [ -f "$ROOT/assets/Oxel.icns" ]; then
   cp "$ROOT/assets/Oxel.icns" "$APP/Contents/Resources/Oxel.icns"
