@@ -27,6 +27,8 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
     let nav = Some("Gists && !Input");
     let page = Some("Gists");
     vec![
+        key("home", crate::keys::FirstRow, Some("GistList && !Input"), "First gist", "Gists"),
+        key("end", crate::keys::LastRow, Some("GistList && !Input"), "Last loaded gist", "Gists"),
         key("j", Next, nav, "Next gist", "Gists"),
         key("down", Next, nav, "Next gist", "Gists"),
         key("k", Previous, nav, "Previous gist", "Gists"),

@@ -140,6 +140,9 @@ impl GistsPage {
         } else {
             self.list.reset(shown.len());
         }
+        if !shown.iter().any(|&i| self.selected.as_ref() == Some(&self.gists[i].id)) {
+            self.selected = None;
+        }
         self.shown = shown;
     }
 
@@ -195,10 +198,9 @@ impl GistsPage {
         .detach();
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(last) = self.shown.len().checked_sub(1) else { return };
+    fn step(&mut self, by: crate::keys::Movement, cx: &mut Context<Self>) {
         let now = self.shown.iter().position(|&i| Some(&self.gists[i].id) == self.selected.as_ref());
-        let next = now.map_or(0, |i| i.saturating_add_signed(by).min(last));
+        let Some(next) = by.index(now, self.shown.len()) else { return };
         self.selected = Some(self.gists[self.shown[next]].id.clone());
         self.list.scroll_to_reveal_item(next);
         cx.notify();
@@ -441,14 +443,21 @@ impl Render for GistsPage {
         let whose = (!self.login.is_empty()).then(|| strong(self.login.clone()).text_color(color(p.fg_muted)));
         div()
             .id("gists-page")
-            .key_context("Gists")
+            .key_context("Gists GistList Filterable")
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .bg(color(p.bg_default))
-            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &crate::search::FocusSearch, window, cx| {
+                this.words.read(cx).focus_handle(cx).focus(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::keys::FirstRow, _, cx| this.step(crate::keys::Movement::First, cx)),
+            )
+            .on_action(cx.listener(|this, _: &crate::keys::LastRow, _, cx| this.step(crate::keys::Movement::Last, cx)))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(crate::keys::Movement::Step(1), cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(crate::keys::Movement::Step(-1), cx)))
             .on_action(cx.listener(|this, _: &OpenGist, _, cx| {
                 if let Some(id) = this.selected.clone() {
                     this.open(&id, false, cx);
@@ -509,6 +518,25 @@ mod offer_checks {
         code::testing::{self, Opened},
     };
     use core::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn navigation_never_opens_a_gist_hidden_by_filters(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        testing::install(dir.path(), cx);
+        let page = Opened::new(cx, |w, cx| GistsPage::new(1, String::new(), Default::default(), w, cx));
+        page.update(cx, |p, _, cx| {
+            p.gists = ["one", "two"].map(|id| Gist { id: id.into(), ..Default::default() }).to_vec();
+            p.filter(cx);
+            p.step(crate::keys::Movement::Last, cx);
+            assert_eq!(p.selected.as_deref(), Some("two"));
+            p.step(crate::keys::Movement::First, cx);
+            assert_eq!(p.selected.as_deref(), Some("one"));
+            p.language = Some("Rust".into());
+            p.filter(cx);
+            p.step(crate::keys::Movement::Last, cx);
+            assert!(p.selected.is_none());
+        });
+    }
 
     #[gpui_kit::test]
     fn new_gist_needs_an_account(cx: &mut TestAppContext) {
