@@ -3,6 +3,9 @@
 //! The message of a panic can hold anything: the title of a private issue, a path with the user's name, a token. So
 //! nothing is taken out of a text here. What goes in is only what was fixed when Oxel was built, or fits a narrow form.
 
+#[cfg(unix)]
+mod signals;
+
 use crate::date;
 use std::any::Any;
 use std::backtrace::Backtrace;
@@ -50,6 +53,10 @@ pub fn install(folder: &Path, version: &str, commit: &str) {
     let head = format!("Oxel {version} ({commit})\n{}\n", crate::system());
     if ABOUT.set(About { folder: folder.to_owned(), head, since: now() }).is_err() {
         return;
+    }
+    #[cfg(unix)]
+    if let Some(about) = ABOUT.get() {
+        signals::install(about);
     }
     let before = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -103,9 +110,15 @@ pub fn reports(folder: &Path) -> Vec<Report> {
         .into_iter()
         .filter_map(|path| {
             let time = path.file_stem()?.to_str()?.split('-').next()?.parse::<i64>().ok()? / 1000;
+            let time = if path.file_stem()?.to_str()?.ends_with("-signal") {
+                path.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64
+            } else {
+                time
+            };
             Some(Report { time, text: fs::read_to_string(&path).ok()?, path })
         })
         .collect();
+    all.sort_by_key(|r| r.time);
     all.reverse();
     all
 }
