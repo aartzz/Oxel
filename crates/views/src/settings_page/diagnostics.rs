@@ -187,8 +187,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         fs::create_dir(home.join("crashes")).unwrap();
-        fs::write(home.join("crashes/1000-a.txt"), "first").unwrap();
-        fs::write(home.join("crashes/2000-b.txt"), "second").unwrap();
+        fs::write(home.join("crashes/1000-42-0.txt"), "first").unwrap();
+        fs::write(home.join("crashes/2000-42-1.txt"), "second").unwrap();
+        fs::write(home.join("crashes/3000-notes.txt"), "private").unwrap();
         let store = std::sync::Arc::new(store::Store::open(&home.join("oxel.db")).unwrap());
         testing::start(store, home, cx);
         let page = cx.add_window(|window, cx| SettingsPage::new(AppSettings::Diagnostics, window, cx));
@@ -197,6 +198,7 @@ mod tests {
             let view = page.made[0].1.clone().downcast::<Diagnostics>().unwrap();
             let diagnostics = view.read(cx);
             let local = diagnostics.local.as_ref().unwrap();
+            assert_eq!(local.reports.len(), 2);
             assert_eq!(local.reports[0].text, "second");
             assert_eq!(diagnostics.budgets(cx), "Not signed in");
             assert!(!local.about.contains(home.to_str().unwrap()));
