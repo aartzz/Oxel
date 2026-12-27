@@ -182,7 +182,10 @@ and a fresh process without one. On Windows check 125% and 150% scaling and Git 
 On Unix, fatal signals with default dispositions can leave a minimal local report containing the build,
 system and signal. Existing handlers, including stack overflow handlers, take precedence.
 
-A tag must match the workspace version with a leading `v`. Use a heading like `## 0.1.0-rc1` in `CHANGELOG.md`.
+Use `0.1.0-dev.1` for development builds, `0.1.0-rc.1` for release candidates and `0.1.0` for stable releases.
+Increment the counter for each preview. Start at 1 when the target version or channel changes.
+
+A tag must match the workspace version with a leading `v`. Use a heading like `## 0.1.0-rc.1` in `CHANGELOG.md`.
 The tag job checks the SHA-256 sums from all three builders before creating a draft. A hyphen in the version
 marks a prerelease. With the secrets `APPLE_CERTIFICATE` (a Developer ID Application certificate as .p12, in base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` (.p8 in base64), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER`, the Mac job signs and notarizes. Without them it signs ad hoc and warns. Run `tools/careful.sh sh tools/check-release.sh` to exercise the version and notes checks.
 The separate dependency workflow runs `cargo audit` and `cargo machete` weekly or by hand.

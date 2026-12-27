@@ -27,7 +27,7 @@ cache on your computer, so they open at once and stay readable offline. It's wri
 
 ## Platforms
 
-**0.1.0-rc1** is in preparation. The first public preview targets all three systems. Check [Releases](https://github.com/froziiik/Oxel/releases) for published builds and compare the SHA-256 of your file with its entry in `SHA256SUMS`.
+**0.1.0-rc.1** is in preparation. The first public preview targets all three systems. Check [Releases](https://github.com/froziiik/Oxel/releases) for published builds and compare the SHA-256 of your file with its entry in `SHA256SUMS`.
 
 | System | Package | Preview limitations |
 |---|---|---|

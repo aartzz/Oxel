@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-rc1
+## 0.1.0-rc.1
 
 This first release candidate brings GitHub notifications, issues, pull requests, reviews, Actions, Projects and local Git work into a native desktop app. You can keep selected repositories available offline and review queued comments before sending them.
 
@@ -12,7 +12,7 @@ Windows and Linux are experimental. Global shortcuts support macOS, Windows and 
 
 Verify your download against SHA256SUMS. If a change has an uncertain delivery status, check GitHub before retrying. Please report problems with your OS, version and steps to reproduce. Remove private repository details from examples.
 
-## 0.1.0-dev1
+## 0.1.0-dev.1
 
 Oxel brings GitHub inboxes, issues, pull requests, Actions and a local Git client into one desktop app.
 

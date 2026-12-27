@@ -7,8 +7,8 @@ version=$(awk -F '"' '
   /^\[/ { package = 0 }
   package && /^version[[:space:]]*=/ { print $2; exit }
 ' Cargo.toml)
-if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$'; then
-  echo "Expected a three-part workspace version with an optional prerelease suffix" >&2
+if ! printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}(-(dev|rc)[.][1-9][0-9]*)?$'; then
+  echo "Expected X.Y.Z, X.Y.Z-dev.N or X.Y.Z-rc.N with N starting at 1" >&2
   exit 1
 fi
 case "${1:-}" in

@@ -29,7 +29,7 @@ enum Part {
     Word(String),
 }
 
-/// `v1.2.3`, `1.2` or `1.3.0-rc2`, so that they compare.
+/// `v1.2.3`, `1.2` or `1.3.0-rc.2`, so that they compare.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Version {
     numbers: [u64; 3],
@@ -140,15 +140,16 @@ mod tests {
     #[test]
     fn a_preview_hears_about_later_previews_and_its_release() {
         let newer = |tag, than| best(&[tag], than).is_some();
-        assert!(newer("v0.1.0", "0.1.0-dev1"));
-        assert!(newer("v0.1.1", "0.1.0-dev1"));
-        assert!(!newer("v0.0.9", "0.1.0-dev1"));
-        assert!(newer("v0.1.0-rc1", "0.1.0-dev1"));
-        assert!(newer("v0.1.0-rc10", "0.1.0-rc9"));
-        assert!(newer("v0.2.0-beta.2", "0.2.0-beta.1"));
-        assert!(!newer("v0.1.0-rc1", "0.1.0-rc1"));
-        assert!(!newer("v0.1.0-dev2", "0.1.0-rc1"));
-        assert_eq!(best(&["v0.1.0-rc2", "v0.1.0", "v0.1.0-rc3"], "0.1.0-rc1").as_deref(), Some("v0.1.0"));
+        assert!(newer("v0.1.0", "0.1.0-dev.1"));
+        assert!(newer("v0.1.1", "0.1.0-dev.1"));
+        assert!(!newer("v0.0.9", "0.1.0-dev.1"));
+        assert!(newer("v0.1.0-rc.1", "0.1.0-dev.1"));
+        assert!(newer("v0.1.0-rc.10", "0.1.0-rc.9"));
+        assert!(newer("v0.1.0-dev.10", "0.1.0-dev.9"));
+        assert!(newer("v0.1.0", "0.1.0-rc.1"));
+        assert!(!newer("v0.1.0-rc.1", "0.1.0-rc.1"));
+        assert!(!newer("v0.1.0-dev.2", "0.1.0-rc.1"));
+        assert_eq!(best(&["v0.1.0-rc.2", "v0.1.0", "v0.1.0-rc.3"], "0.1.0-rc.1").as_deref(), Some("v0.1.0"));
     }
 
     #[test]
