@@ -27,13 +27,17 @@ cache on your computer, so they open at once and stay readable offline. It's wri
 
 ## Platforms
 
-There's nothing to download yet. The first public version will be **0.1.0-rc1**, for all three systems.
+**0.1.0-rc1** is in preparation. The first public preview targets all three systems. Check [Releases](https://github.com/froziiik/Oxel/releases) for published builds and compare the SHA-256 of your file with its entry in `SHA256SUMS`.
 
-| | Today |
-|---|---|
-| **macOS** 13 or later | Works. Oxel is developed and used here |
-| **Linux** | In progress. Nobody has used it there yet. No videos in the app and no global shortcut |
-| **Windows** | In progress. Nobody has used it there yet. No videos in the app and no global shortcut, and hooks can't be edited |
+| System | Package | Preview limitations |
+|---|---|---|
+| macOS 13 or later | Universal DMG for Apple silicon and Intel | Builds without a Developer ID are signed ad hoc and lack notarization |
+| Windows x64 | Per-user installer | Experimental. No hook editing, built-in video playback or global shortcut |
+| Linux x86_64 | Debian package or AppImage | Experimental. No built-in video playback or global shortcut |
+
+All builds need Git. Updates are announced in Oxel and installed manually. Windows may show a SmartScreen warning for an unsigned installer.
+
+On Linux, use a recent distribution with Vulkan support. The Debian package installs its declared dependencies. The AppImage uses the host's shared libraries and needs FUSE for mounting. Make the downloaded file executable before opening it. Without a Secret Service keyring, sign-ins stay in memory until exit. If you start a keyring later, restart Oxel to use it.
 
 ## Build it
 

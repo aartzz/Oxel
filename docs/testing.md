@@ -158,13 +158,29 @@ For the tools: `OXEL_POWER_SAVE=1` (or the file `/tmp/oxel-power-save`) makes `c
 `.github/workflows/ci.yml` doesn't run on an ordinary push, because minutes are short:
 
 - A version tag such as `v1.2.3` runs everything.
-- A pull request that is ready for review runs format, clippy and tests on Linux, plus the build and library tests on Windows. Changes to Markdown and `docs/` alone don't.
+- A pull request that is ready for review runs format, clippy and tests on Linux, plus library, binary and selected Git integration tests on Windows. Changes to Markdown and `docs/` alone don't.
 - By hand, with a choice of Mac, Linux and Windows.
 
 Manual runs upload packages for the selected systems and never create a release. The Mac job checks the native
 build for speed, then combines it with an Intel build for an ad hoc signed universal DMG. The Windows job uses
-Inno Setup 6 for a per-user x64 installer. Linux builds an amd64 Debian package. These are experimental builds.
-The Windows library tests exclude the integration suites that use Unix permissions and shell fixtures.
+Inno Setup 6 for a per-user x64 installer. Linux builds an amd64 Debian package and an x86_64 AppImage.
+The AppImage combines the same payload with a checksum-pinned runtime. It uses host libraries.
+Windows also runs the graph, positions and stashes integration suites. Unix shell and permission fixtures remain excluded there.
+
+Each builder runs `python3 tools/smoke-package.py PATH_TO_EXECUTABLE` with a release build of
+`testkit` and port 4810 free. It starts the local demo, uses a disposable profile and waits up to 60 seconds
+for an inbox frame with a thread. It then kills the process and repeats with the same cache to check recovery.
+The test uses the mounted DMG, installed Windows and Debian programs, and the runtime-extracted AppImage.
+Also try mounting the AppImage on a Linux desktop with FUSE. CI extraction does not exercise that path.
+
+Before tagging, run all three jobs on the same revision. On each system check first launch, sign-in after
+restart, account switching, sign-out and a cached inbox offline. Use a disposable repository for Git operations
+and the demo for GitHub writes. Test duplicate retries, a failed send edited in another view, and shutdown
+during a write. Record platform, scaling, package checksum and failures. On Linux check both a running keyring
+and a fresh process without one. On Windows check 125% and 150% scaling and Git for Windows.
+
+On Unix, fatal signals with default dispositions can leave a minimal local report containing the build,
+system and signal. Existing handlers, including stack overflow handlers, take precedence.
 
 A tag must match the workspace version with a leading `v`. Use a heading like `## 0.1.0-rc1` in `CHANGELOG.md`.
 The tag job checks the SHA-256 sums from all three builders before creating a draft. A hyphen in the version

@@ -47,17 +47,16 @@
   </ul>
 
   <h2>The first start</h2>
-  <p>Preview versions aren't signed with a paid certificate, so your system asks before it opens Oxel for the first time.</p>
+  <p>Check the release notes for signing details and compare the file with its SHA256SUMS entry before installing.</p>
   <ul>
-    <li><strong>macOS:</strong> open Oxel once, then choose Open Anyway in System Settings, under Privacy &amp; Security.</li>
-    <li><strong>Windows:</strong> in the blue window choose More info, then Run anyway.</li>
-    <li><strong>Linux:</strong> install the package with <code>sudo apt install ./oxel_*.deb</code>.</li>
+    <li><strong>macOS:</strong> open the disk image and drag Oxel to Applications. Ad hoc builds lack Apple notarization.</li>
+    <li><strong>Windows:</strong> the x64 installer installs for your user. SmartScreen may flag unsigned previews.</li>
+    <li><strong>Linux:</strong> install the Debian package with <code>sudo apt install ./oxel_*.deb</code>, or make the x86_64 AppImage executable and open it. Both require Git and Vulkan.</li>
   </ul>
-  <p>Each release has a file <code>SHA256SUMS</code> to compare your download with.</p>
 
   <h2>Privacy</h2>
   <p>Oxel has no server and no telemetry. It talks to GitHub directly and loads the pictures that pages contain.
-     Your sign-in stays in your system's own store. This page has no scripts and no cookies.</p>
+     Oxel uses your system credential store. Without a Linux keyring, sign-ins last only for the session. This page has no scripts and no cookies.</p>
 
   <footer>
     <a href="https://github.com/froziiik/Oxel">Source code</a> ·
