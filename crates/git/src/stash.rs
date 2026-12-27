@@ -85,6 +85,15 @@ impl Repo {
         if paths.is_empty() {
             return Err(GitError::InvalidInput("choose at least one file".into()));
         }
+        for path in paths {
+            let full = self.place(path)?;
+            match full.symlink_metadata() {
+                Ok(meta) if meta.is_file() || meta.is_symlink() => {}
+                Ok(_) => return Err(GitError::InvalidInput(format!("{path} is not a file"))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         let head = self.head_for_stash()?;
         let known = |args: &[&str]| -> Result<HashSet<String>> {
             let args = [&["--literal-pathspecs"], args, &["--"], paths].concat();
@@ -139,7 +148,7 @@ impl Repo {
             self.git_write([&["--literal-pathspecs", "rm", "-q", "--cached", "-f", "--"], &added[..]].concat())?;
         }
         for path in new {
-            crate::patch::remove_path(&self.path().join(path))?;
+            crate::patch::remove_path(&self.place(path)?)?;
         }
         Ok(())
     }

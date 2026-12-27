@@ -171,16 +171,13 @@ impl Repo {
 }
 
 pub(crate) fn remove_path(path: &Path) -> Result<()> {
-    if !path.exists() && path.symlink_metadata().is_err() {
-        return Ok(());
+    // A directory may have replaced the selected file while Git was working.
+    // Never recursively delete files the user didn't select.
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
     }
-    let meta = fs::symlink_metadata(path)?;
-    if meta.is_dir() && !meta.file_type().is_symlink() {
-        fs::remove_dir_all(path)?;
-    } else {
-        fs::remove_file(path)?;
-    }
-    Ok(())
 }
 
 pub(crate) fn parse_name_status_z(bytes: &[u8]) -> Vec<FileChange> {

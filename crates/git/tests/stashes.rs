@@ -237,3 +237,15 @@ fn without_a_commit_nothing_can_be_stashed() {
     assert!(matches!(repo.stash_files(None, &["a"]), Err(GitError::InvalidInput(_))));
     assert_eq!(fs::read_to_string(dir.path().join("a")).unwrap(), "a");
 }
+
+#[test]
+fn stashing_a_folder_never_deletes_ignored_files() {
+    let w = world();
+    w.write(".gitignore", "*.local\n");
+    w.write("sub/secret.local", "keep me");
+    w.write("sub/[c].txt", "changed");
+    assert!(w.repo.stash_files(None, &["sub"]).is_err());
+    assert_eq!(w.read("sub/secret.local").as_deref(), Some("keep me"));
+    assert_eq!(w.read("sub/[c].txt").as_deref(), Some("changed"));
+    assert!(w.repo.stashes().unwrap().is_empty());
+}
