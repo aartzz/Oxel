@@ -45,3 +45,11 @@ pub use keep_selection::{CopyRange, TextBetween, keep_selection};
 pub use rich_text::{OnLink, OnPoint, Pointing, RichText};
 pub use symbols::{Symbol, SymbolKind, has_symbols, symbols, symbols_around};
 pub use theme::{Accent, ActiveLook, Look, Palette, color};
+
+/// The global-hotkey Linux backend requires a native X11 session.
+pub fn global_shortcut_available() -> bool {
+    !cfg!(target_os = "linux")
+        || (std::env::var_os("DISPLAY").is_some()
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            && std::env::var("XDG_SESSION_TYPE").as_deref() != Ok("wayland"))
+}

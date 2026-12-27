@@ -397,7 +397,7 @@ impl Shortcuts {
 
     fn global_row(&self, shortcut: &str, cx: &mut Context<Self>) -> Div {
         let shown = Keystroke::parse_with_os(shortcut, OperatingSystem::Mac)
-            .map_or(shortcut.to_string(), |keys| keys.display(OperatingSystem::Mac).to_string());
+            .map_or(shortcut.to_string(), |keys| keys.display(cx.platform_info().os).to_string());
         let text = match (self.global_recording.is_some(), shortcut) {
             (true, _) => "Press the keys…".into(),
             (_, "") => "Record shortcut".into(),
@@ -425,7 +425,7 @@ impl Shortcuts {
     }
 
     pub(super) fn render_setting(&self, file_key: &str, cx: &mut Context<Self>) -> Option<Div> {
-        if file_key == "global_shortcut" && cfg!(target_os = "macos") {
+        if file_key == "global_shortcut" && ui::global_shortcut_available() {
             let shortcut = hub(cx).read(cx).settings.global_shortcut.clone();
             return Some(self.global_row(&shortcut, cx));
         }
@@ -614,7 +614,8 @@ impl Render for Shortcuts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let shortcut = hub(cx).read(cx).settings.global_shortcut.clone();
-        let global = cfg!(target_os = "macos").then(|| group("Everywhere", cx).child(self.global_row(&shortcut, cx)));
+        let global =
+            ui::global_shortcut_available().then(|| group("Everywhere", cx).child(self.global_row(&shortcut, cx)));
 
         let all_rows = Self::rows(cx);
         let changed_count = all_rows.iter().filter(|r| r.changed).count();

@@ -1,27 +1,24 @@
 //! The shortcut that works in every app: it shows Oxel, or hides it when it is in front.
 
-#[cfg(target_os = "macos")]
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use gpui_kit::*;
 
-#[cfg(target_os = "macos")]
 struct Summon {
     manager: GlobalHotKeyManager,
     current: Option<HotKey>,
 }
 
-#[cfg(target_os = "macos")]
 impl Global for Summon {}
 
 /// `ctrl-alt-g`, the way shortcuts are written in the settings file, for the system.
-#[cfg(target_os = "macos")]
 fn parse(shortcut: &str) -> Result<HotKey, String> {
     let bad = || format!("\"{shortcut}\" is not a shortcut");
     let stroke = Keystroke::parse_with_os(shortcut, OperatingSystem::Mac).map_err(|_| bad())?;
     let Modifiers { control, alt, shift, platform, .. } = stroke.modifiers;
-    let function_key = stroke.key.len() > 1 && stroke.key.starts_with('f');
+    let function_key =
+        stroke.key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n));
     if !(control || alt || platform || function_key) {
-        return Err(format!("\"{shortcut}\" would get in the way of typing. Add cmd, ctrl or alt"));
+        return Err(format!("\"{shortcut}\" would get in the way of typing. Add a modifier such as Ctrl or Alt"));
     }
     let held = [(control, "ctrl"), (alt, "alt"), (shift, "shift"), (platform, "cmd")];
     let mut parts: Vec<&str> = held.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
@@ -30,8 +27,10 @@ fn parse(shortcut: &str) -> Result<HotKey, String> {
 }
 
 /// Listens for `shortcut` from now on, or for nothing if it is empty. Returns what went wrong.
-#[cfg(target_os = "macos")]
 pub fn apply(shortcut: &str, cx: &mut App) -> Option<String> {
+    if !shortcut.is_empty() && !ui::global_shortcut_available() {
+        return Some("Global shortcuts require an X11 desktop on Linux.".into());
+    }
     let wanted = match shortcut {
         "" => None,
         _ => match parse(shortcut) {
@@ -46,7 +45,7 @@ pub fn apply(shortcut: &str, cx: &mut App) -> Option<String> {
             Err(e) => return Some(format!("global_shortcut: {e}")),
         };
         cx.set_global(Summon { manager, current: None });
-        let (pressed, presses) = async_channel::unbounded();
+        let (pressed, presses) = async_channel::bounded(1);
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.state == HotKeyState::Pressed {
                 let _ = pressed.try_send(());
@@ -55,7 +54,12 @@ pub fn apply(shortcut: &str, cx: &mut App) -> Option<String> {
         cx.spawn(async move |cx| {
             while presses.recv().await.is_ok() {
                 cx.update(|cx| match cx.active_window() {
+                    #[cfg(target_os = "macos")]
                     Some(_) => cx.hide(),
+                    #[cfg(not(target_os = "macos"))]
+                    Some(active) => {
+                        let _ = active.update(cx, |_, window, _| window.minimize_window());
+                    }
                     None => crate::workspace::come_back(cx, |_, _| {}),
                 });
             }
@@ -79,12 +83,7 @@ pub fn apply(shortcut: &str, cx: &mut App) -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn apply(shortcut: &str, _: &mut App) -> Option<String> {
-    (!shortcut.is_empty()).then(|| ui::mac!("global_shortcut only works on a Mac so far").into())
-}
-
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
 

@@ -32,8 +32,8 @@ cache on your computer, so they open at once and stay readable offline. It's wri
 | System | Package | Preview limitations |
 |---|---|---|
 | macOS 13 or later | Universal DMG for Apple silicon and Intel | Builds without a Developer ID are signed ad hoc and lack notarization |
-| Windows x64 | Per-user installer | Experimental. No hook editing, built-in video playback or global shortcut |
-| Linux x86_64 | Debian package or AppImage | Experimental. No built-in video playback or global shortcut |
+| Windows x64 | Per-user installer | Experimental. No hook editing or built-in video playback |
+| Linux x86_64 | Debian package or AppImage | Experimental. No built-in video playback. Global shortcuts require X11 |
 
 All builds need Git. Updates are announced in Oxel and installed manually. Windows may show a SmartScreen warning for an unsigned installer.
 
