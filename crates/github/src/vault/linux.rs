@@ -3,10 +3,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{
-        LazyLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{LazyLock, OnceLock},
 };
 
 use async_io::block_on;
@@ -16,10 +13,14 @@ use super::*;
 
 /// Used while the system has no Secret Service.
 static MEMORY: LazyLock<MemoryVault> = LazyLock::new(MemoryVault::default);
-static FORGETS: AtomicBool = AtomicBool::new(false);
-/// It was there before. Then a failure isn't answered from memory: a renewed sign-in would be lost with the app,
-/// and the one that was saved has ended.
-static FOUND: AtomicBool = AtomicBool::new(false);
+// Select one backing store per process. A keyring appearing mid-session
+// must not hide a temporary sign-in or bring back an older token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Session,
+    System,
+}
+static BACKEND: OnceLock<Backend> = OnceLock::new();
 
 fn about(account: Option<u64>) -> HashMap<&'static str, String> {
     let mut about = HashMap::from([("service", SERVICE.to_string())]);
@@ -29,16 +30,21 @@ fn about(account: Option<u64>) -> HashMap<&'static str, String> {
 
 /// `None` if nothing on this system keeps secrets. One that is there but stays locked is an error.
 async fn keyring() -> Result<Option<Keyring>, VaultError> {
+    if BACKEND.get() == Some(&Backend::Session) {
+        return Ok(None);
+    }
     let keyring = match Keyring::host().await {
         Ok(keyring) => keyring,
         Err(oo7::Error::DBus(dbus::Error::ZBus(_) | dbus::Error::IO(_) | dbus::Error::NotFound(_)))
-            if !FOUND.load(Ordering::Relaxed) =>
+            if *BACKEND.get_or_init(|| Backend::Session) == Backend::Session =>
         {
             return Ok(None);
         }
         Err(e) => return Err(refused(e)),
     };
-    FOUND.store(true, Ordering::Relaxed);
+    if *BACKEND.get_or_init(|| Backend::System) == Backend::Session {
+        return Ok(None);
+    }
     keyring.unlock().await.map_err(refused)?;
     Ok(Some(keyring))
 }
@@ -54,10 +60,8 @@ fn with<T>(
 ) -> Result<T, VaultError> {
     block_on(async {
         let Some(keyring) = keyring().await? else {
-            FORGETS.store(true, Ordering::Relaxed);
             return without(&MEMORY);
         };
-        FORGETS.store(false, Ordering::Relaxed);
         ask(keyring).await.map_err(refused)
     })
 }
@@ -97,6 +101,23 @@ impl Vault for SystemVault {
         )
     }
     fn forgets(&self) -> bool {
-        FORGETS.load(Ordering::Relaxed)
+        BACKEND.get() == Some(&Backend::Session)
     }
+}
+
+#[test]
+fn session_sign_ins_are_isolated_replaceable_and_removable() {
+    // Never contact a real keyring from this test.
+    assert!(BACKEND.set(Backend::Session).is_ok());
+    let vault = SystemVault;
+    assert!(vault.forgets());
+    let mut tokens = Tokens { access: "first".into(), refresh: None, expires_at: None, scopes: String::new() };
+    vault.save(7, &tokens).unwrap();
+    tokens.access = "second".into();
+    vault.save(7, &tokens).unwrap();
+    assert!(vault.load(8).unwrap().is_none());
+    assert_eq!(vault.load(7).unwrap().unwrap().access, "second");
+    assert_eq!(vault.accounts().unwrap(), [7]);
+    vault.delete(7).unwrap();
+    assert!(vault.accounts().unwrap().is_empty());
 }
