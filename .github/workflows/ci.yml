@@ -87,10 +87,15 @@ jobs:
       - name: Build Debian package and AppImage
         if: github.event_name != 'pull_request'
         run: |
-          sudo apt-get install -y --no-install-recommends desktop-file-utils imagemagick dpkg-dev squashfs-tools
-          cargo build --release --locked -p oxel
+          sudo apt-get install -y --no-install-recommends desktop-file-utils imagemagick dpkg-dev squashfs-tools xvfb xauth mesa-vulkan-drivers
+          cargo build --release --locked -p oxel -p testkit --bins
           sh tools/package-deb.sh
           sh tools/package-appimage.sh
+          sudo apt-get install -y ./dist/*.deb
+          xvfb-run -a python3 tools/smoke-package.py /usr/bin/oxel
+          # Exercise the runtime and payload without requiring a FUSE mount on the runner.
+          dist/*.AppImage --appimage-extract > /dev/null
+          xvfb-run -a python3 tools/smoke-package.py squashfs-root/AppRun
           (cd dist && sha256sum *.deb *.AppImage > linux.sha256)
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
@@ -178,6 +183,10 @@ jobs:
         working-directory: dist
         run: |
           hdiutil verify Oxel-*.dmg
+          mountpoint=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" Oxel-*.dmg
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          (cd .. && python3 tools/smoke-package.py "$mountpoint/Oxel.app/Contents/MacOS/oxel")
           shasum -a 256 Oxel-*.dmg > SHA256SUMS
 
       - name: Upload DMG artifact
@@ -212,7 +221,7 @@ jobs:
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
-          cargo build --release --locked -p oxel
+          cargo build --release --locked -p oxel -p testkit --bins
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
             Where-Object name -eq oxel | Select-Object -ExpandProperty version
@@ -223,6 +232,11 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           & $compiler "/DVersion=$version" tools/installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installer = (Get-Item dist/*.exe).FullName
+          $setup = Start-Process $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($setup.ExitCode) { exit $setup.ExitCode }
+          python tools/smoke-package.py "$env:LOCALAPPDATA\Programs\Oxel\oxel.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-FileHash dist/*.exe -Algorithm SHA256 | ForEach-Object {
             "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)"

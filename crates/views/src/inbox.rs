@@ -1231,7 +1231,19 @@ impl Page for InboxView {
 }
 
 impl Render for InboxView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // GUI builds on Windows may have no stdout. Signal only after a populated frame.
+        static SMOKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var("OXEL_TIMING").as_deref() == Ok("smoke")
+                && std::env::var("OXEL_GITHUB").as_deref() == Ok("http://127.0.0.1:4810")
+                && std::env::var_os("OXEL_HOME").is_some()
+        });
+        if *SMOKE && self.rows.iter().any(|row| matches!(row, Row::Thread(_))) {
+            let marker = hub(cx).read(cx).engine.home().join("inbox.ready");
+            window.on_next_frame(move |_, _| {
+                let _ = std::fs::File::create_new(marker);
+            });
+        }
         let p = cx.palette();
         let view = cx.entity();
         let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
