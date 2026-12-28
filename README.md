@@ -27,7 +27,7 @@ cache on your computer, so they open at once and stay readable offline. It's wri
 
 ## Platforms
 
-**0.1.0-rc.1**, the first preview, is in preparation for macOS. Windows and Linux are coming with the second one, **0.1.0-rc.2**. Until then, you can [build them yourself](#build-it). Check [Releases](https://github.com/froziiik/Oxel/releases) for published builds and compare the SHA-256 of your file with its entry in `SHA256SUMS`.
+**[0.1.0-rc.1](https://github.com/froziiik/Oxel/releases/tag/v0.1.0-rc.1)**, the first preview, is out for macOS. Windows and Linux are coming with the second one, **0.1.0-rc.2**. Until then, you can [build them yourself](#build-it). All builds are under [Releases](https://github.com/froziiik/Oxel/releases). Compare the SHA-256 of your file with its entry in `SHA256SUMS`.
 
 | System | Package | Preview limitations |
 |---|---|---|
