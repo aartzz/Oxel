@@ -221,7 +221,10 @@ impl Tab {
         } else {
             self.visit(next.place, next.page)
         };
-        if forward { &mut self.back } else { &mut self.forward }.push(left);
+        let target = if forward { &mut self.back } else { &mut self.forward };
+        target.push(left);
+        let old = target.len().saturating_sub(PAGES_KEPT);
+        target[..old].iter_mut().for_each(|v| v.page = None);
         true
     }
 }
@@ -1491,6 +1494,9 @@ impl Workspace {
         self.recent.retain(|&id| id != closed.id);
         self.cycling = None;
         self.closed.push(Closed { place: closed.place, index });
+        if self.closed.len() > VISITS {
+            self.closed.remove(0);
+        }
         if self.active >= index {
             self.show(self.active - 1, window, cx);
         } else {
