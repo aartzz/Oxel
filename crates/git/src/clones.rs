@@ -4,14 +4,20 @@ use crate::{CloneOptions, GitError, Repo, Result};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as NotifyWatcher};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::{Duration, Instant};
 
 /// Active filesystem watcher. Stops watching when dropped.
 pub struct Watcher {
-    _watcher: RecommendedWatcher,
+    watcher: Option<RecommendedWatcher>,
+    stop: Arc<AtomicBool>,
     /// `None` ends the thread.
     events: mpsc::Sender<Option<Vec<PathBuf>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// More changed files than this at once are taken for a real change without asking git.
@@ -19,7 +25,12 @@ const MANY: usize = 2000;
 
 impl Drop for Watcher {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.watcher.take();
         let _ = self.events.send(None);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -60,7 +71,9 @@ impl Repo {
         }
 
         let repo = self.clone();
-        std::thread::spawn(move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let thread = std::thread::spawn(move || {
             while let Ok(Some(mut paths)) = incoming.recv() {
                 let until = Instant::now() + Duration::from_millis(200);
                 loop {
@@ -71,12 +84,15 @@ impl Repo {
                         Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
-                if !repo.all_ignored(&mut paths) {
+                if worker_stop.load(Ordering::Acquire) {
+                    return;
+                }
+                if !repo.all_ignored(&mut paths) && !worker_stop.load(Ordering::Acquire) {
                     callback();
                 }
             }
         });
-        Ok(Watcher { _watcher: watcher, events })
+        Ok(Watcher { watcher: Some(watcher), stop, events, thread: Some(thread) })
     }
 
     /// Whether git ignores all of these files. When in doubt, no.
@@ -152,13 +168,14 @@ fn should_skip_dir(name: &str) -> bool {
 
 /// What git and Oxel write for themselves in a git folder. `own` is the clone's, whose name can be anything.
 fn is_ignored_watch_path(path: &Path, own: &[PathBuf]) -> bool {
-    if path.extension().and_then(|e| e.to_str()) == Some("lock") {
-        return true;
-    }
     let root = own.iter().find(|dir| !dir.as_os_str().is_empty() && path.starts_with(dir)).cloned();
     // Another clone inside this one.
     let nested = || Some(path.ancestors().filter(|dir| dir.ends_with(".git")).last()?.to_owned());
     let Some(mut folder) = root.or_else(nested) else { return false };
+    // Ignore git's own `.lock` files inside `.git`, without ignoring working-tree lockfiles like `Cargo.lock`.
+    if path.extension().and_then(|e| e.to_str()) == Some("lock") {
+        return true;
+    }
     let Ok(inside) = path.strip_prefix(&folder) else { return false };
     let mut parts = inside.components().map(Component::as_os_str);
     // Linked working copies and submodules have a git folder of their own in it, and may be called `oxel` themselves.
@@ -208,12 +225,13 @@ mod tests {
             "a/.git/worktrees/oxel/oxel/i",
             "a/.git/modules/m/objects/1",
             "a/.git/modules/libs/objects/objects/1",
-            "a/x.lock",
+            "a/.git/index.lock",
             "a/nested/.git/objects/1",
         ] {
             assert!(ignored(path, "a/.git"), "{path}");
         }
         for path in [
+            "a/Cargo.lock",
             "a/oxel/objects",
             "a/.git/refs/heads/oxel",
             "a/.git/refs/remotes/origin/oxel",
