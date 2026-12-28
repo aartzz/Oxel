@@ -223,8 +223,8 @@ fn macos_monospace_families() -> HashSet<String> {
     type CTFontDescriptorRef = *const c_void;
 
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
-    const K_CF_NUMBER_SINT32_TYPE: isize = 3;
-    const K_CT_FONT_MONO_SPACE_TRAIT: u32 = 1 << 10;
+    const K_CF_NUMBER_SINT64_TYPE: isize = 4;
+    const K_CT_FONT_MONO_SPACE_TRAIT: u64 = 1 << 10;
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -232,9 +232,9 @@ fn macos_monospace_families() -> HashSet<String> {
         fn CFArrayGetCount(arr: CFArrayRef) -> isize;
         fn CFArrayGetValueAtIndex(arr: CFArrayRef, idx: isize) -> CFTypeRef;
         fn CFDictionaryGetValue(dict: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
-        fn CFNumberGetValue(num: CFNumberRef, the_type: isize, value_ptr: *mut c_void) -> bool;
+        fn CFNumberGetValue(num: CFNumberRef, the_type: isize, value_ptr: *mut c_void) -> u8;
         fn CFStringGetCStringPtr(s: CFStringRef, encoding: u32) -> *const c_char;
-        fn CFStringGetCString(s: CFStringRef, buf: *mut c_char, buf_size: isize, encoding: u32) -> bool;
+        fn CFStringGetCString(s: CFStringRef, buf: *mut c_char, buf_size: isize, encoding: u32) -> u8;
         fn CFStringGetLength(s: CFStringRef) -> isize;
         fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
     }
@@ -264,7 +264,7 @@ fn macos_monospace_families() -> HashSet<String> {
         }
         let mut buf = vec![0u8; max as usize];
         let ok = unsafe { CFStringGetCString(s, buf.as_mut_ptr().cast(), max, K_CF_STRING_ENCODING_UTF8) };
-        if !ok {
+        if ok == 0 {
             return None;
         }
         CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok().map(String::from)
@@ -292,10 +292,10 @@ fn macos_monospace_families() -> HashSet<String> {
                 continue;
             }
             let sym = CFDictionaryGetValue(traits, kCTFontSymbolicTrait);
-            let mut bits: i32 = 0;
+            let mut bits: i64 = 0;
             let is_mono = !sym.is_null()
-                && CFNumberGetValue(sym, K_CF_NUMBER_SINT32_TYPE, (&raw mut bits).cast())
-                && (bits as u32 & K_CT_FONT_MONO_SPACE_TRAIT) != 0;
+                && CFNumberGetValue(sym, K_CF_NUMBER_SINT64_TYPE, (&raw mut bits).cast()) != 0
+                && (bits as u64 & K_CT_FONT_MONO_SPACE_TRAIT) != 0;
             CFRelease(traits);
             if !is_mono {
                 continue;
