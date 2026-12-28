@@ -60,7 +60,14 @@ impl Session {
         let tokens = held.as_ref().ok_or(SessionError::SignedOut)?;
         if tokens.expires_at.is_some_and(|t| t <= now() + EARLY) {
             let old = tokens.access.clone();
-            *held = Some(self.renew(&old)?);
+            match self.renew(&old) {
+                Ok(new) => *held = Some(new),
+                Err(SessionError::SignedOut) => {
+                    *held = None;
+                    return Err(SessionError::SignedOut);
+                }
+                Err(e) => return Err(e),
+            }
         }
         held.as_ref().map(|t| t.access.clone()).ok_or(SessionError::SignedOut)
     }
@@ -79,7 +86,14 @@ impl Session {
         if let Some(tokens) = held.as_ref().filter(|t| t.access != rejected) {
             return Ok(tokens.access.clone());
         }
-        let tokens = self.renew(rejected)?;
+        let tokens = match self.renew(rejected) {
+            Ok(tokens) => tokens,
+            Err(SessionError::SignedOut) => {
+                *held = None;
+                return Err(SessionError::SignedOut);
+            }
+            Err(e) => return Err(e),
+        };
         let access = tokens.access.clone();
         *held = Some(tokens);
         Ok(access)
