@@ -467,7 +467,7 @@ impl Way for Direct {
                 200..=299 => {
                     let mut bytes = vec![];
                     let body = reply.body_mut().with_config().limit(u64::MAX).reader();
-                    body.take(most as u64 + 1).read_to_end(&mut bytes).map_err(|e| offline(e.into()))?;
+                    body.take((most as u64).saturating_add(1)).read_to_end(&mut bytes).map_err(|e| offline(e.into()))?;
                     if bytes.len() > most {
                         let message = format!("the patch is larger than {} MB", most >> 20);
                         return Err(ApiError::Status { status: 0, message });
@@ -569,7 +569,7 @@ impl Client {
         let (mut text, mut cut) = (Vec::new(), false);
         self.way.stream(path, &mut |piece| {
             text.extend_from_slice(piece);
-            if text.len() > keep * 2 {
+            if text.len() > keep.saturating_mul(2) {
                 text.drain(..text.len() - keep);
                 cut = true;
             }
@@ -591,10 +591,10 @@ impl Client {
         part.push(".part");
         let part = std::path::PathBuf::from(part);
         let mut file = std::fs::File::create(&part).map_err(ApiError::Disk)?;
-        let result = self
-            .way
-            .stream(path, &mut |piece| std::io::Write::write_all(&mut file, piece))
-            .and_then(|()| std::fs::rename(&part, to).map_err(ApiError::Disk));
+        let streamed = self.way.stream(path, &mut |piece| std::io::Write::write_all(&mut file, piece));
+        // Close the handle before renaming or removing (required on Windows).
+        drop(file);
+        let result = streamed.and_then(|()| std::fs::rename(&part, to).map_err(ApiError::Disk));
         if result.is_err() {
             let _ = std::fs::remove_file(&part);
         }
@@ -732,7 +732,7 @@ impl Client {
         query: &str,
         variables: serde_json::Value,
     ) -> Result<(serde_json::Value, Option<ApiError>), ApiError> {
-        if query.trim_start().starts_with("mutation") {
+        if !is_read_only_graphql(query) {
             self.check_writable()?;
         }
         let body = serde_json::json!({ "query": query, "variables": variables }).to_string();
@@ -757,6 +757,16 @@ impl Client {
             error => Ok((answer.get_mut("data").map(serde_json::Value::take).unwrap_or_default(), error)),
         }
     }
+}
+
+/// Fail-closed check for read-only GraphQL documents (mirrors `gh::api::only_asks`).
+fn is_read_only_graphql(query: &str) -> bool {
+    let mut rest = query.trim_start();
+    while rest.starts_with('#') {
+        rest = rest.split_once('\n').map_or("", |(_, tail)| tail).trim_start();
+    }
+    (rest.starts_with("query") || rest.starts_with('{'))
+        && !query.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "mutation")
 }
 
 /// An entry of a list that the user may not see is null there, and the rest is still right.
@@ -794,14 +804,19 @@ fn classify(reply: &Answer) -> ApiError {
     match reply.status {
         401 => ApiError::SignedOut,
         403 | 429 if limited => {
-            let wait = header("retry-after").and_then(|v| v.parse::<u64>().ok()).map(|s| now() + s);
+            let wait = header("retry-after").and_then(|v| v.parse::<u64>().ok()).map(|s| now().saturating_add(s));
             let reset = header("x-ratelimit-reset")
                 .and_then(|v| v.parse().ok())
                 .filter(|_| header("x-ratelimit-remaining") == Some("0"));
-            ApiError::RateLimited { until: wait.or(reset).unwrap_or(now() + 60) }
+            ApiError::RateLimited { until: wait.or(reset).unwrap_or_else(|| now().saturating_add(60)) }
         }
         403 if header("x-github-sso").is_some() || message.contains("SAML") => {
-            ApiError::NeedsSso { url: header("x-github-sso").and_then(|v| v.split("url=").nth(1)).map(str::to_string) }
+            ApiError::NeedsSso {
+                url: header("x-github-sso")
+                    .and_then(|v| v.split("url=").nth(1))
+                    .and_then(|rest| rest.split(';').next())
+                    .map(|s| s.trim().to_string()),
+            }
         }
         403 if message.contains(BLOCKED) => ApiError::AppBlocked(message),
         403 if matches!(

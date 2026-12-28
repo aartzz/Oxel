@@ -162,7 +162,7 @@ impl TokenReply {
             Some(access) => Ok(Tokens {
                 access,
                 refresh: self.refresh_token,
-                expires_at: self.expires_in.map(|s| now() + s),
+                expires_at: self.expires_in.map(|s| now().saturating_add(s)),
                 scopes: self.scope.unwrap_or_default(),
             }),
             None => Err(AuthError::Refused(
