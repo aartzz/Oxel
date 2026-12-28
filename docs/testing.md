@@ -206,7 +206,7 @@ With a fake GitHub, `OXEL_UPDATE_KEY` is another public key (hex) to trust.
 
 `tools/release-mac.sh` does the Mac job's work on your own Mac, from the last commit and in a folder of its own. With `--draft` it also pushes the
 tag and makes the draft. It is a script because GitHub advises against runners of your own in public repositories.
-The separate dependency workflow runs `cargo audit` and `cargo machete` weekly or by hand.
+The separate dependency workflow runs `cargo audit` and `cargo machete` weekly or by hand. Advisories that don't reach Oxel are listed with the reason in `.cargo/audit.toml`.
 
 To compare linked test sizes, run `python3 tools/test-size.py -p git` and repeat with `--compact`. Both use
 `careful.sh` and Cargo timings. Omit the package to measure the whole workspace. The byte counts cover the

@@ -1,0 +1,8 @@
+# Read by `cargo audit`, which fails on every advisory that isn't listed here.
+[advisories]
+ignore = [
+    # curve25519-dalek below 5.1.0 can compute wrong results with AVX-512. Version 4.1.4 builds that code only with a
+    # nightly compiler, and Oxel is built with stable. No stable crypto_box takes the fixed version yet (0.9.1 needs
+    # version 4). Remove this line once one does.
+    "RUSTSEC-2026-0620",
+]

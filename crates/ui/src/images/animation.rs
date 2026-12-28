@@ -55,7 +55,7 @@ fn frames<'a>(mut decoder: impl ImageDecoder + AnimationDecoder<'a>, limit: usiz
     let mut result = Vec::new();
     for frame in decoder.into_frames() {
         let mut frame = frame?;
-        for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+        for pixel in frame.buffer_mut().as_chunks_mut::<4>().0 {
             pixel.swap(0, 2); // GPUI expects BGRA.
         }
         result.push(frame);
