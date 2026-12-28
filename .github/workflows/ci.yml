@@ -154,42 +154,29 @@ jobs:
           lipo target/universal/release/oxel -verify_arch arm64
           lipo target/universal/release/oxel -verify_arch x86_64
 
-      # Without these secrets the app is signed for nobody, and macOS asks before its first start.
+      # Signs with Apple's certificate if there is one, or else with our own (tools/make-signing-keys.sh).
+      # Without either the app is signed for nobody.
       - name: Bundle DMG
         env:
           CARGO_TARGET_DIR: target/universal
-          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE || secrets.OXEL_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE && secrets.APPLE_CERTIFICATE_PASSWORD || secrets.OXEL_CERTIFICATE_PASSWORD }}
           NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: |
           if [ -z "$CERTIFICATE" ]; then
-            echo "::warning::No Developer ID here. This DMG is signed ad hoc and not notarized."
+            [[ "$GITHUB_REF" != refs/tags/v* ]] || { echo "::error::A release needs the certificate"; exit 1; }
+            echo "::warning::No certificate here. This DMG is signed ad hoc."
             exec tools/bundle.sh
           fi
-          chain="$RUNNER_TEMP/oxel.keychain-db"
-          lock=$(uuidgen)
-          trap 'security delete-keychain "$chain"; rm -f "$RUNNER_TEMP/oxel.p12" "$RUNNER_TEMP/notary.p8"' EXIT
+          trap 'rm -f "$RUNNER_TEMP/oxel.p12" "$RUNNER_TEMP/notary.p8"' EXIT
           printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/oxel.p12"
-          security create-keychain -p "$lock" "$chain"
-          security set-keychain-settings -lut 7200 "$chain"
-          security unlock-keychain -p "$lock" "$chain"
-          security import "$RUNNER_TEMP/oxel.p12" -k "$chain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$chain" > /dev/null
-          security list-keychains -d user -s "$chain" login.keychain-db
-          OXEL_SIGN_IDENTITY=$(security find-identity -v -p codesigning "$chain" | sed -n 's/.*"\(Developer ID Application.*\)"/\1/p' | head -1)
-          [ -n "$OXEL_SIGN_IDENTITY" ] || { echo "The certificate is not a Developer ID Application one"; exit 1; }
-          export OXEL_SIGN_IDENTITY
           if [ -n "$NOTARY_KEY" ]; then
             printf %s "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
-            xcrun notarytool store-credentials oxel --keychain "$chain" --key "$RUNNER_TEMP/notary.p8" \
-              --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
-            export NOTARY_PROFILE=oxel NOTARY_KEYCHAIN="$chain"
-          else
-            echo "::warning::No key for Apple's notary service. This DMG is signed but not notarized."
+            export NOTARY_KEY_FILE="$RUNNER_TEMP/notary.p8"
           fi
-          tools/bundle.sh
+          tools/bundle-signed.sh "$RUNNER_TEMP/oxel.p12"
 
       - name: Verify and checksum
         working-directory: dist
@@ -292,9 +279,11 @@ jobs:
       - name: Prepare draft for review
         env:
           GH_TOKEN: ${{ github.token }}
+          OXEL_UPDATE_KEY: ${{ secrets.OXEL_UPDATE_KEY }}
         run: |
           sh tools/release-packages.sh packages
-          files=(packages/*.dmg packages/*.exe packages/*.deb packages/*.AppImage packages/SHA256SUMS)
+          sh tools/sign-sums.sh packages/SHA256SUMS
+          files=(packages/*.dmg packages/*.exe packages/*.deb packages/*.AppImage packages/SHA256SUMS{,.sig})
           # tools/release-mac.sh may have made the draft already, with the Mac's package only.
           case "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || true)" in
             true) gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber; exit ;;

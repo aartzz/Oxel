@@ -74,7 +74,16 @@ python3 tools/measure.py --rounds 100 --check
 step "Universal DMG"
 mkdir -p target/universal/release
 lipo -create target/release/oxel target/x86_64-apple-darwin/release/oxel -output target/universal/release/oxel
-CARGO_TARGET_DIR="$src/target/universal" tools/bundle.sh
+# Signed like CI's, with the folder that tools/make-signing-keys.sh made.
+if [ -n "${OXEL_SIGNING_KEYS:-}" ]; then
+  CERTIFICATE_PASSWORD="$(cat "$OXEL_SIGNING_KEYS/certificate-password.txt")" \
+    CARGO_TARGET_DIR="$src/target/universal" tools/bundle-signed.sh "$OXEL_SIGNING_KEYS/certificate.p12"
+elif [ -n "$draft" ]; then
+  echo "A release needs OXEL_SIGNING_KEYS=FOLDER, with the certificate." >&2
+  exit 1
+else
+  CARGO_TARGET_DIR="$src/target/universal" tools/bundle.sh
+fi
 dmg="Oxel-${tag#v}.dmg"
 cp "dist/$dmg" "$out/$dmg"
 
