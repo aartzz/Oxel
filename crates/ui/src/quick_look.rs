@@ -18,7 +18,7 @@ pub fn show(file: &Path, window: &Window) {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::cell::{OnceCell, RefCell};
+    use std::cell::{Cell, OnceCell, RefCell};
 
     use objc2::{
         DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -35,6 +35,7 @@ mod mac {
     #[derive(Default)]
     struct Shown {
         file: RefCell<Option<Retained<NSURL>>>,
+        updating: Cell<bool>,
     }
 
     define_class!(
@@ -66,7 +67,9 @@ mod mac {
                     // SAFETY: As above.
                     unsafe { panel.setDataSource(None) };
                 }
-                self.ivars().file.replace(None);
+                if !self.ivars().updating.get() {
+                    self.ivars().file.replace(None);
+                }
             }
         }
 
@@ -98,17 +101,20 @@ mod mac {
     fn keeper(main: MainThreadMarker) -> Retained<Keeper> {
         let make = || {
             let this = Keeper::alloc(main).set_ivars(Shown::default());
-            // SAFETY: The plain `init` of NSResponder.
-            unsafe { msg_send![super(this), init] }
+            // SAFETY: The plain `init` of NSResponder. Keep one retained reference for the process lifetime
+            // because `NSResponder::setNextResponder` and `QLPreviewPanel::setDataSource` hold unretained pointers.
+            let keeper: Retained<Keeper> = unsafe { msg_send![super(this), init] };
+            std::mem::forget(keeper.clone());
+            keeper
         };
         KEEPER.with(|keeper| keeper.get_or_init(make).clone())
     }
 
     pub fn show(file: &Path, window: &Window) {
         let Some(main) = MainThreadMarker::new() else { return };
-        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
-        // SAFETY: This is the main thread, and the window is open, so its view is alive.
+        let Ok(window_handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::AppKit(handle) = window_handle.as_raw() else { return };
+        // SAFETY: This is the main thread, and `window_handle` keeps the window view alive.
         let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
         let Some(window) = view.window() else { return };
         let keeper = keeper(main);
@@ -131,7 +137,9 @@ mod mac {
             }
             let Some(panel) = QLPreviewPanel::sharedPreviewPanel(main) else { return };
             if panel.isVisible() {
+                keeper.ivars().updating.set(true);
                 panel.updateController();
+                keeper.ivars().updating.set(false);
                 panel.reloadData();
             } else {
                 panel.makeKeyAndOrderFront(None);
