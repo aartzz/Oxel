@@ -201,6 +201,28 @@ impl Repo {
             }
             Ok::<_, std::io::Error>(())
         });
+        struct LogGuard {
+            child: Option<std::process::Child>,
+            group: crate::process_group::Group,
+            reader: Option<thread::JoinHandle<std::io::Result<()>>>,
+            stderr: Option<thread::JoinHandle<std::io::Result<String>>>,
+        }
+        impl Drop for LogGuard {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.child.take() {
+                    self.group.kill();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                if let Some(h) = self.reader.take() {
+                    let _ = h.join();
+                }
+                if let Some(h) = self.stderr.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+        let mut guard = LogGuard { child: Some(child), group, reader: Some(reader), stderr: Some(stderr) };
         let mut count = 0;
         let end = loop {
             if stop.is_asked() {
@@ -219,12 +241,12 @@ impl Repo {
             }
         };
         if end != SearchEnd::Complete {
-            group.kill();
+            guard.group.kill();
         }
         drop(rx);
-        let status = child.wait()?;
-        reader.join().map_err(|_| std::io::Error::other("Git history reader stopped"))??;
-        let said = stderr.join().map_err(|_| std::io::Error::other("Git diagnostics reader stopped"))??;
+        let status = guard.child.take().expect("child present").wait()?;
+        guard.reader.take().expect("reader present").join().map_err(|_| std::io::Error::other("Git history reader stopped"))??;
+        let said = guard.stderr.take().expect("stderr present").join().map_err(|_| std::io::Error::other("Git diagnostics reader stopped"))??;
         if end == SearchEnd::Complete && !status.success() {
             if regex && said.contains("regex") {
                 return Err(GitError::InvalidInput(said.trim().trim_start_matches("fatal: ").into()));
