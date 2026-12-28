@@ -40,6 +40,7 @@ pub struct PdfView {
     wants_focus: bool,
     /// The text of every page in small letters, once somebody searched.
     texts: Option<Arc<Vec<String>>>,
+    reading_texts: Option<Task<()>>,
     needle: String,
     matches: Vec<usize>,
     current: usize,
@@ -93,6 +94,7 @@ impl PdfView {
             search: None,
             wants_focus: false,
             texts: None,
+            reading_texts: None,
             needle: String::new(),
             matches: vec![],
             current: 0,
@@ -147,18 +149,21 @@ impl PdfView {
             self.go(0, cx);
             return;
         }
+        if self.reading_texts.is_some() {
+            return;
+        }
         let Some(Ok(pages)) = &self.pages else { return };
         let (file, count) = (self.file.clone(), pages.len());
         let read = async move { (0..count).map(|page| native::pdf_text(&file, page).to_lowercase()).collect() };
         let work = cx.background_spawn(read);
-        cx.spawn(async move |this, cx| {
+        self.reading_texts = Some(cx.spawn(async move |this, cx| {
             let texts: Vec<String> = work.await;
             let _ = this.update(cx, |this, cx| {
+                this.reading_texts = None;
                 this.texts = Some(Arc::new(texts));
                 this.looked_for(this.needle.clone(), cx);
             });
-        })
-        .detach();
+        }));
     }
 
     fn go(&mut self, to: usize, cx: &mut Context<Self>) {
@@ -202,7 +207,7 @@ impl PdfView {
         }
         let search = search.clone();
         let p = cx.palette();
-        let now = self.list.logical_scroll_top().item_ix.min(count - 1);
+        let now = self.list.logical_scroll_top().item_ix.min(count.saturating_sub(1));
         let found = (!self.needle.is_empty()).then(|| match (&self.texts, self.matches.len()) {
             (None, _) => "Searching…".to_string(),
             (_, 0) => "No matches".into(),
@@ -244,6 +249,7 @@ impl Render for PdfView {
         let pages = match &self.pages {
             None => return div().size_full(),
             Some(Err(message)) => return notice(message.clone(), cx),
+            Some(Ok(pages)) if pages.is_empty() => return notice("This PDF has no pages.", cx),
             Some(Ok(pages)) => pages.clone(),
         };
         self.in_sight.clear();
