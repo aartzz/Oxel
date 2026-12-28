@@ -11,7 +11,10 @@ pub type PageSize = (f32, f32);
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use objc2::{AnyThread, rc::Retained};
+    use objc2::{
+        AnyThread,
+        rc::{Retained, autoreleasepool},
+    };
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
     use objc2_core_foundation::CGSize;
     use objc2_foundation::{NSData, NSDictionary, NSString, NSURL};
@@ -30,9 +33,11 @@ mod mac {
     }
 
     pub fn picture(bytes: &[u8]) -> Option<Vec<u8>> {
-        let bitmap = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(bytes))?;
-        let pixels = bitmap.pixelsWide().checked_mul(bitmap.pixelsHigh())?;
-        (pixels > 0 && pixels <= MAX_PIXELS).then(|| png(&bitmap))?
+        autoreleasepool(|_| {
+            let bitmap = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(bytes))?;
+            let pixels = bitmap.pixelsWide().checked_mul(bitmap.pixelsHigh())?;
+            (pixels > 0 && pixels <= MAX_PIXELS).then(|| png(&bitmap))?
+        })
     }
 
     /// Opened anew each time: a document may only be used by one thread, and opening reads just its directory.
@@ -49,38 +54,52 @@ mod mac {
     }
 
     pub fn pdf_pages(file: &Path) -> Result<Vec<PageSize>, String> {
-        let document = open(file)?;
-        // SAFETY: As above.
-        unsafe {
-            let size = |i| {
-                let page = document.pageAtIndex(i)?;
-                let size = page.boundsForBox(PDFDisplayBox::CropBox).size;
-                let (w, h) = (size.width as f32, size.height as f32);
-                Some(if page.rotation() % 180 == 0 { (w, h) } else { (h, w) })
-            };
-            let pages: Vec<_> = (0..document.pageCount().min(MAX_PAGES)).filter_map(size).collect();
-            if pages.is_empty() { Err("This PDF has no pages.".into()) } else { Ok(pages) }
-        }
+        autoreleasepool(|_| {
+            let document = open(file)?;
+            // SAFETY: As above.
+            unsafe {
+                let count = document.pageCount().min(MAX_PAGES);
+                let mut pages = Vec::with_capacity(count);
+                for i in 0..count {
+                    let size = autoreleasepool(|_| {
+                        let page = document.pageAtIndex(i)?;
+                        let size = page.boundsForBox(PDFDisplayBox::CropBox).size;
+                        let (w, h) = (size.width as f32, size.height as f32);
+                        Some(if page.rotation() % 180 == 0 { (w, h) } else { (h, w) })
+                    });
+                    if let Some(size) = size {
+                        pages.push(size);
+                    }
+                }
+                if pages.is_empty() { Err("This PDF has no pages.".into()) } else { Ok(pages) }
+            }
+        })
     }
 
     pub fn pdf_page(file: &Path, page: usize, width: f32) -> Result<Vec<u8>, String> {
-        let document = open(file)?;
-        // SAFETY: As above.
-        unsafe {
-            let page = document.pageAtIndex(page).ok_or("This page is missing.")?;
-            // It keeps the shape of the page.
-            let size = CGSize::new(f64::from(width), f64::from(width) * 20.);
-            let picture = page.thumbnailOfSize_forBox(size, PDFDisplayBox::CropBox);
-            let data = picture.TIFFRepresentation().ok_or("This page can't be drawn.")?;
-            let bitmap = NSBitmapImageRep::imageRepWithData(&data).ok_or("This page can't be drawn.")?;
-            png(&bitmap).ok_or_else(|| "This page can't be drawn.".into())
-        }
+        autoreleasepool(|_| {
+            let document = open(file)?;
+            // SAFETY: As above.
+            unsafe {
+                let page = document.pageAtIndex(page).ok_or("This page is missing.")?;
+                // It keeps the shape of the page.
+                let size = CGSize::new(f64::from(width), f64::from(width) * 20.);
+                let picture = page.thumbnailOfSize_forBox(size, PDFDisplayBox::CropBox);
+                let data = picture.TIFFRepresentation().ok_or("This page can't be drawn.")?;
+                let bitmap = NSBitmapImageRep::imageRepWithData(&data).ok_or("This page can't be drawn.")?;
+                png(&bitmap).ok_or_else(|| "This page can't be drawn.".into())
+            }
+        })
     }
 
     pub fn pdf_text(file: &Path, page: usize) -> String {
-        let Ok(document) = open(file) else { return String::new() };
-        // SAFETY: As above.
-        unsafe { document.pageAtIndex(page).and_then(|page| page.string()).map(|s| s.to_string()).unwrap_or_default() }
+        autoreleasepool(|_| {
+            let Ok(document) = open(file) else { return String::new() };
+            // SAFETY: As above.
+            unsafe {
+                document.pageAtIndex(page).and_then(|page| page.string()).map(|s| s.to_string()).unwrap_or_default()
+            }
+        })
     }
 }
 
