@@ -38,13 +38,13 @@ cache on your computer, so they open at once and stay readable offline. It's wri
 
 ## Platforms
 
-**[0.1.0-rc.1](https://github.com/froziiik/Oxel/releases/tag/v0.1.0-rc.1)**, the first preview, is out for macOS. Windows and Linux are coming with the second one, **0.1.0-rc.2**. Until then, you can [build them yourself](#build-it). All builds are under [Releases](https://github.com/froziiik/Oxel/releases). Compare the SHA-256 of your file with its entry in `SHA256SUMS`.
+**[0.1.0-rc.2](https://github.com/froziiik/Oxel/releases/tag/v0.1.0-rc.2)**, the second preview, is out for macOS, Windows and Linux. All builds are under [Releases](https://github.com/froziiik/Oxel/releases). Compare the SHA-256 of your file with its entry in `SHA256SUMS`.
 
 | System | Package | Preview limitations |
 |---|---|---|
-| macOS 13 or later | Universal DMG for Apple silicon and Intel | Builds without a Developer ID are signed ad hoc and lack notarization |
-| Windows x64 | Per-user installer, from 0.1.0-rc.2 | Experimental. No built-in video playback. Disabled Git hooks use a separate filename |
-| Linux x86_64 | Debian package or AppImage, from 0.1.0-rc.2 | Experimental. No built-in video playback. Global shortcuts require X11 |
+| macOS 13 or later | Universal DMG for Apple silicon and Intel | Signed with our own certificate and not notarized by Apple, so the first start needs **Open Anyway** |
+| Windows x64 | Per-user installer | Experimental. No built-in video playback. Disabled Git hooks use a separate filename |
+| Linux x86_64 | Debian package or AppImage | Experimental. No built-in video playback. Global shortcuts require X11 |
 
 All builds need Git. Oxel announces updates. On the Mac it also installs them after a click, from 0.1.0-rc.2 on: only the first install needs **Open Anyway**. On Windows and Linux you install them yourself. Windows may show a SmartScreen warning for an unsigned installer.
 

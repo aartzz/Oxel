@@ -62,7 +62,7 @@ This list describes [Oxel](README.md) on macOS. The [Windows and Linux builds](R
 | **Insights and security** | What a change does to the dependencies, a note about open alerts above the files, choosing who sees a draft advisory |
 | **Git client** | LFS |
 | **The app** | The rest of GitHub's keyboard shortcuts, finding text on the pages that still lack it, your own themes, several windows, a menu bar item, Spotlight, VoiceOver, updates by themselves on Windows and Linux |
-| **Platforms** | Windows and Linux in 0.1.0-rc.2, then GitHub Enterprise Server and `ghe.com` |
+| **Platforms** | GitHub Enterprise Server and `ghe.com` |
 
 ## ❌ Not planned
 
