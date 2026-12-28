@@ -167,7 +167,7 @@ impl Repo {
         let path = self.undo_file()?;
         let data = serde_json::to_string_pretty(entries)
             .map_err(|e| GitError::Gix(format!("failed to serialize undo log: {e}")))?;
-        fs::write(path, data)?;
+        crate::run::atomic_write(&path, data.as_bytes())?;
         Ok(())
     }
 

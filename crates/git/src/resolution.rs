@@ -169,7 +169,7 @@ impl Repo {
 
     fn save_resolution(&self, note: &Resolution) -> Result<()> {
         let bytes = serde_json::to_vec(note).map_err(std::io::Error::other)?;
-        fs::write(self.resolution_path(), bytes)?;
+        crate::run::atomic_write(&self.resolution_path(), &bytes)?;
         Ok(())
     }
 
