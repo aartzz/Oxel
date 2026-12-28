@@ -214,7 +214,17 @@ impl Shelf {
             check(&name, bytes.len() as u64)?;
             return self.put(&name, |to| std::fs::write(to, bytes));
         }
-        let picture = image::load_from_memory(bytes).map_err(|_| "Oxel can't read this picture.".to_string())?;
+        if bytes.len() > 50 << 20 {
+            return Err("This picture is too large.".into());
+        }
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| "Oxel can't read this picture.".to_string())?;
+        let mut limits = image::Limits::default();
+        (limits.max_image_width, limits.max_image_height) = (Some(12_000), Some(12_000));
+        limits.max_alloc = Some(256 << 20);
+        reader.limits(limits);
+        let picture = reader.decode().map_err(|_| "Oxel can't read this picture.".to_string())?;
         let mut png = std::io::Cursor::new(vec![]);
         picture.write_to(&mut png, ImageFormat::Png).map_err(|e| format!("Could not save this picture: {e}"))?;
         self.add_picture("png", png.get_ref())
