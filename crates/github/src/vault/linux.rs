@@ -7,7 +7,7 @@ use std::{
 };
 
 use async_io::block_on;
-use oo7::{Keyring, dbus};
+use oo7::{Keyring, dbus, zbus};
 
 use super::*;
 
@@ -28,6 +28,20 @@ fn about(account: Option<u64>) -> HashMap<&'static str, String> {
     about
 }
 
+// A running session bus with no Secret Service returns a method error inside ServiceError.
+fn unavailable(error: &dbus::Error) -> bool {
+    match error {
+        dbus::Error::ZBus(_) | dbus::Error::IO(_) | dbus::Error::NotFound(_) => true,
+        dbus::Error::Service(dbus::ServiceError::ZBus(zbus::Error::FDO(error))) => {
+            matches!(**error, zbus::fdo::Error::ServiceUnknown(_))
+        }
+        dbus::Error::Service(dbus::ServiceError::ZBus(zbus::Error::MethodError(name, ..))) => {
+            name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+        }
+        _ => false,
+    }
+}
+
 /// `None` if nothing on this system keeps secrets. One that is there but stays locked is an error.
 async fn keyring() -> Result<Option<Keyring>, VaultError> {
     if BACKEND.get() == Some(&Backend::Session) {
@@ -35,8 +49,8 @@ async fn keyring() -> Result<Option<Keyring>, VaultError> {
     }
     let keyring = match Keyring::host().await {
         Ok(keyring) => keyring,
-        Err(oo7::Error::DBus(dbus::Error::ZBus(_) | dbus::Error::IO(_) | dbus::Error::NotFound(_)))
-            if *BACKEND.get_or_init(|| Backend::Session) == Backend::Session =>
+        Err(oo7::Error::DBus(error))
+            if unavailable(&error) && *BACKEND.get_or_init(|| Backend::Session) == Backend::Session =>
         {
             return Ok(None);
         }
@@ -120,4 +134,22 @@ fn session_sign_ins_are_isolated_replaceable_and_removable() {
     assert_eq!(vault.accounts().unwrap(), [7]);
     vault.delete(7).unwrap();
     assert!(vault.accounts().unwrap().is_empty());
+}
+
+#[test]
+fn missing_secret_service_is_distinct_from_a_refusal() {
+    let service = |error: zbus::fdo::Error| dbus::Error::Service(dbus::ServiceError::ZBus(error.into()));
+    assert!(unavailable(&service(zbus::fdo::Error::ServiceUnknown(String::new()))));
+    assert!(!unavailable(&service(zbus::fdo::Error::AccessDenied(String::new()))));
+    let reply = |name: &'static str| {
+        let message = zbus::Message::method_call("/", "OpenSession").build(&()).unwrap();
+        dbus::Error::Service(dbus::ServiceError::ZBus(zbus::Error::MethodError(
+            name.try_into().unwrap(),
+            None,
+            message,
+        )))
+    };
+    assert!(unavailable(&reply("org.freedesktop.DBus.Error.ServiceUnknown")));
+    assert!(!unavailable(&reply("org.freedesktop.DBus.Error.AccessDenied")));
+    assert!(!unavailable(&dbus::Error::Service(dbus::ServiceError::IsLocked(String::new()))));
 }
