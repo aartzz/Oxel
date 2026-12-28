@@ -156,7 +156,7 @@ impl Inner {
         if state.busy.contains(&(account, key.clone())) {
             return;
         }
-        if let Some(i) = state.wants.iter().position(|j| j.account == account && j.want == want) {
+        if let Some(i) = state.wants.iter().position(|j| j.account == account && j.want.key() == key) {
             if state.wants[i].priority >= priority {
                 return;
             }
@@ -204,7 +204,8 @@ impl Inner {
                 if state.stop {
                     return Some(None);
                 }
-                let job = state.wants.pop_front()?;
+                let idx = state.wants.iter().position(|j| !state.busy.contains(&(j.account, j.want.key())))?;
+                let job = state.wants.remove(idx)?;
                 state.busy.insert((job.account, job.want.key()));
                 Some(Some(job))
             });
@@ -224,10 +225,16 @@ impl Inner {
                 state.wants.push_front(Job { account, want, priority, sent: None, after_change: false });
                 self.wake.notify_all();
             } else if let Err(e) = &result {
+                if state.page_errors.len() > 500 {
+                    state.page_errors.clear();
+                }
                 state.page_errors.insert(id.clone(), e.into());
                 if let ApiError::AppBlocked(message) = e
                     && let Some(owner) = blocking_owner(message)
                 {
+                    if state.blocked.len() > 500 {
+                        state.blocked.clear();
+                    }
                     state.blocked.insert(id.clone(), (job.want.clone(), owner.to_lowercase()));
                 }
             }
@@ -370,7 +377,12 @@ impl Inner {
                     };
                     match next {
                         Some(next) => path = next,
-                        None => break,
+                        None => {
+                            if matches!(job.want, Want::Rest(_)) {
+                                let _ = self.store.forget_pages_after(job.account, &key, n);
+                            }
+                            break;
+                        }
                     }
                 }
                 Ok(())
