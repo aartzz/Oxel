@@ -237,7 +237,16 @@ fn main() {
         })
         .detach();
         keys::set_menus(cx);
-        workspace::open(cx).detach_and_log_err(cx);
+        let opening = workspace::open(cx);
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                // Without a first window there is no way to close the app from the desktop.
+                report::log::line("Could not open the first window", &[]);
+                eprintln!("Oxel could not open the first window: {error:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         run_alerts::watch(cx);
         views::saved_news::watch(cx);
         alerts::watch(cx, |place, cx| {
