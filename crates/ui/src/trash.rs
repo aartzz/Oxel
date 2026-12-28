@@ -32,7 +32,12 @@ pub fn move_to_trash(path: &Path) -> io::Result<PathBuf> {
         return Err(io::Error::other("not a full path"));
     }
     // It takes a list of names that ends with an empty one.
-    let names: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(io::Error::other("the name has a NUL character"));
+    }
+    let mut names = wide;
+    names.extend([0, 0]);
     // SAFETY: a struct of numbers and pointers, for which zeros mean "not given".
     let mut ask: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
     ask.wFunc = FO_DELETE;
