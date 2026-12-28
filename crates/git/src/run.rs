@@ -4,6 +4,33 @@ use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Writes `bytes` to a unique sibling temp file, syncs it, and atomically renames it over `path`.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let stem = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let pid = std::process::id();
+    let (tmp, mut file) = loop {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{stem}.{pid}.{seq}.tmp"));
+        match std::fs::File::create_new(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    match written.and_then(|()| std::fs::rename(&tmp, path)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
 
 /// Refuses user-supplied names that start with `-` to prevent option injection.
 pub(crate) fn validate_name(name: &str, label: &str) -> Result<()> {
@@ -166,34 +193,56 @@ where
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let mut stderr_all = Vec::new();
-    if let Some(pipe) = stderr_pipe {
-        let mut reader = BufReader::new(pipe);
-        let mut line_buf = Vec::new();
-        loop {
-            line_buf.clear();
-            let n = read_until_cr_or_lf(&mut reader, &mut line_buf)?;
-            if n == 0 {
-                break;
-            }
-            stderr_all.extend_from_slice(&line_buf);
-            let text = String::from_utf8_lossy(&line_buf);
-            if let Some(p) = parse_progress_line(&text) {
-                progress(p);
+    struct Reap(Option<std::process::Child>);
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
             }
         }
     }
+    let mut reap = Reap(Some(child));
 
-    let status = child.wait()?;
-    let stdout = stdout_thread.join().unwrap_or_default();
+    let (stdout, stderr_result) = std::thread::scope(|scope| {
+        let stdout_thread = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stdout_pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let mut stderr_all = Vec::new();
+        let read_res: std::io::Result<()> = (|| {
+            if let Some(pipe) = stderr_pipe {
+                let mut reader = BufReader::new(pipe);
+                let mut line_buf = Vec::new();
+                loop {
+                    line_buf.clear();
+                    let n = read_until_cr_or_lf(&mut reader, &mut line_buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    stderr_all.extend_from_slice(&line_buf);
+                    let text = String::from_utf8_lossy(&line_buf);
+                    if let Some(p) = parse_progress_line(&text) {
+                        progress(p);
+                    }
+                }
+            }
+            Ok(())
+        })();
+        if read_res.is_err()
+            && let Some(child) = reap.0.as_mut()
+        {
+            let _ = child.kill();
+        }
+        let stdout = stdout_thread.join().unwrap_or_default();
+        (stdout, read_res.map(|()| stderr_all))
+    });
+    let stderr_all = stderr_result?;
+    let status = reap.0.take().expect("child present").wait()?;
     let output = Output { stdout, stderr: stderr_all, status };
     if !output.status.success() {
         return Err(classify_error(what, &output.stderr_string(), &output.stdout_string()));
