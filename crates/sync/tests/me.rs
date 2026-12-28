@@ -221,10 +221,10 @@ fn offline_status_waits_and_later_one_wins() {
     world.engine.act(1, Action::Me { change: MeChange::Status(second) }).unwrap();
 
     // Only one waiting entry should remain, holding "Second".
-    let entries = world.store.outbox(Some(1)).unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].state, OutboxState::Waiting);
-    assert!(entries[0].action.contains("Second"));
+    until("second status supersedes first", || {
+        let entries = world.store.outbox(Some(1)).unwrap();
+        entries.len() == 1 && entries[0].state == OutboxState::Waiting && entries[0].action.contains("Second")
+    });
     assert_eq!(world.profile().repository_owner.unwrap().status.unwrap().message.as_deref(), Some("Second"));
 
     // Bring GitHub back online: "Second" lands and wins.
@@ -369,10 +369,11 @@ fn offline_profile_edits_wait_and_merge_untouched_fields() {
     world.engine.act(1, Action::Me { change: MeChange::Profile(edit1) }).unwrap();
     world.engine.act(1, Action::Me { change: MeChange::Profile(edit2) }).unwrap();
 
-    // Both edits merged into one waiting entry so neither field is lost.
-    let entries = world.store.outbox(Some(1)).unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].state, OutboxState::Waiting);
+    // Both edits merge into one waiting entry so neither field is lost.
+    until("both edits merged into one waiting entry", || {
+        let entries = world.store.outbox(Some(1)).unwrap();
+        entries.len() == 1 && entries[0].state == OutboxState::Waiting
+    });
     let owner = world.profile().repository_owner.unwrap();
     assert_eq!(owner.name.as_deref(), Some("Mona Offline"));
     assert_eq!(owner.location.as_deref(), Some("Moon"));
@@ -382,6 +383,84 @@ fn offline_profile_edits_wait_and_merge_untouched_fields() {
     let final_owner = world.profile().repository_owner.unwrap();
     assert_eq!(final_owner.name.as_deref(), Some("Mona Offline"));
     assert_eq!(final_owner.location.as_deref(), Some("Moon"));
+    let sent: Vec<Value> = world
+        .github
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "PATCH" && r.path == "/user")
+        .filter_map(|r| serde_json::from_str(&r.body).ok())
+        .collect();
+    assert_eq!(sent.last(), Some(&json!({"name": "Mona Offline", "location": "Moon"})));
+}
+
+#[test]
+fn in_flight_offline_profile_edit_coalesces_with_follow_up_edit_on_retry() {
+    let offline = Arc::new(AtomicBool::new(true));
+    let (in_flight_tx, in_flight_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let first_attempt = Arc::new(AtomicBool::new(true));
+    let in_flight_tx = Arc::new(std::sync::Mutex::new(Some(in_flight_tx)));
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+
+    let github = FakeGitHub::start();
+    github.add_user_with_token(1, "mona-dev", "demo-1");
+    github.set("/notifications", json!([]));
+    let offline_flag = offline.clone();
+    let stored = Arc::new(std::sync::Mutex::new(json!({
+        "__typename": "User",
+        "login": "mona-dev",
+        "name": "Mona Dev",
+        "location": "Lisbon",
+        "avatarUrl": "",
+        "isViewer": true,
+    })));
+    let stored_clone = stored.clone();
+    github.on_any(move |rec| {
+        if rec.method == "PATCH" && rec.path == "/user" {
+            if first_attempt.swap(false, Ordering::SeqCst) {
+                if let Some(tx) = in_flight_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+            if offline_flag.load(Ordering::SeqCst) {
+                return Some((503, json!({"message": "offline"})));
+            }
+            let body: Value = serde_json::from_str(&rec.body).ok()?;
+            let mut st = stored_clone.lock().unwrap();
+            if let (Some(dst), Some(src)) = (st.as_object_mut(), body.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            return Some((200, st.clone()));
+        }
+        if rec.method == "POST" && rec.path == "/graphql" && rec.body.contains("query Profile") {
+            let owner = stored_clone.lock().unwrap().clone();
+            return Some((200, json!({"data": {"repositoryOwner": owner}})));
+        }
+        None
+    });
+
+    let world = World::with_github(github);
+    world.fetch(profile::profile("mona-dev"));
+
+    let edit1 = ProfileEdit { name: Some("Mona Offline".into()), ..Default::default() };
+    let edit2 = ProfileEdit { location: Some("Moon".into()), ..Default::default() };
+    world.engine.act(1, Action::Me { change: MeChange::Profile(edit1) }).unwrap();
+    // Wait until edit1 is actively Sending (blocked in FakeGitHub), then queue edit2.
+    in_flight_rx.recv_timeout(Duration::from_secs(5)).expect("first edit started sending");
+    world.engine.act(1, Action::Me { change: MeChange::Profile(edit2) }).unwrap();
+    // Release the 503 response so edit1 returns to Waiting and coalesces with edit2.
+    release_tx.send(()).unwrap();
+
+    until("in-flight and follow-up edits coalesced", || {
+        let entries = world.store.outbox(Some(1)).unwrap();
+        entries.len() == 1 && entries[0].state == OutboxState::Waiting
+    });
+
+    offline.store(false, Ordering::SeqCst);
+    until("merged edit landed", || world.outbox_count() == 0);
     let sent: Vec<Value> = world
         .github
         .requests()

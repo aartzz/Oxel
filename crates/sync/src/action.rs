@@ -1717,7 +1717,7 @@ impl Inner {
                 return Ok(id as u64);
             }
             let mut to_queue = action.clone();
-            if let Action::Me { change } = action {
+            if let Action::Me { change } = &mut to_queue {
                 for prev in self.store.outbox(Some(account))? {
                     if prev.state == OutboxState::Waiting
                         && let Ok(Action::Me { change: older }) = serde_json::from_str::<Action>(&prev.action)
@@ -1726,7 +1726,7 @@ impl Inner {
                         // Queue the merged change under a new id so an in-flight repeatable send
                         // of `prev` can never unqueue the newer change.
                         if self.store.replace_unsent(&prev, None)? {
-                            to_queue = Action::Me { change: merged };
+                            *change = merged;
                         }
                     }
                 }
@@ -1745,6 +1745,43 @@ impl Inner {
     /// That answer wouldn't have the change, and nothing would put it back.
     pub(crate) fn hold_pages(&self) -> MutexGuard<'_, ()> {
         self.pages.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Merges waiting `Action::Me` entries that couldn't coalesce earlier because the older entry was
+    /// temporarily `Sending` when the newer one was queued.
+    fn coalesce_waiting_me(&self, account: u64) -> store::Result<()> {
+        let _still = self.hold_pages();
+        let mut groups: Vec<(Vec<OutboxEntry>, crate::me::MeChange)> = Vec::new();
+        for entry in self.store.outbox(Some(account))? {
+            if entry.state != OutboxState::Waiting {
+                continue;
+            }
+            let Ok(Action::Me { change }) = serde_json::from_str::<Action>(&entry.action) else {
+                continue;
+            };
+            if let Some((entries, older)) =
+                groups.iter_mut().find_map(|(entries, older)| change.merge_into(older).map(|m| (entries, (older, m))))
+            {
+                *older.0 = older.1;
+                entries.push(entry);
+            } else {
+                groups.push((vec![entry], change));
+            }
+        }
+        for (entries, merged) in groups {
+            if entries.len() < 2 {
+                continue;
+            }
+            let text = serde_json::to_string(&Action::Me { change: merged })?;
+            let (earlier, last) = entries.split_at(entries.len() - 1);
+            // Update the newest entry first so a crash before removing earlier ones loses nothing.
+            if self.store.replace_unsent(&last[0], Some(&text))? {
+                for old in earlier {
+                    let _ = self.store.replace_unsent(old, None);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Saves an answer to `key`, with the changes in it that GitHub hasn't heard of yet. They go in
@@ -1877,6 +1914,7 @@ impl Inner {
                 let _ = self.release_bulk(account, id);
             } else {
                 let _ = self.store.set_outbox_state(account, id, OutboxState::Waiting);
+                let _ = self.coalesce_waiting_me(account);
             }
             pause
         };
