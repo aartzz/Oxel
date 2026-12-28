@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -266,9 +266,11 @@ fn archived_items_search_restore_and_refused_unarchive() {
     world.fetch(projects::archived_items("acme", 1, "", None));
     assert_eq!(world.archived("", None).items().unwrap().total_count, 1);
 
-    // Refused unarchive is taken back.
+    // Refused unarchive is taken back. The refusal waits until the test saw the item go.
     let custom = World::custom();
-    custom.github.on_any(|rec| {
+    let seen = Arc::new(AtomicBool::new(false));
+    let looked = seen.clone();
+    custom.github.on_any(move |rec| {
         if rec.path != "/graphql" {
             return None;
         }
@@ -285,6 +287,7 @@ fn archived_items_search_restore_and_refused_unarchive() {
             ));
         }
         if query.contains("unarchiveProjectV2Item") {
+            until("a look at the page", || looked.load(Ordering::SeqCst));
             return Some((200, json!({ "errors": [{ "type": "FORBIDDEN", "message": "cannot restore" }] })));
         }
         None
@@ -292,6 +295,7 @@ fn archived_items_search_restore_and_refused_unarchive() {
     custom.fetch(projects::archived_items("acme", 1, "", None));
     custom.act(ProjectChange::Unarchive { item: "PVTI_A".into() });
     assert_eq!(custom.archived("", None).items().unwrap().total_count, 0);
+    seen.store(true, Ordering::SeqCst);
     custom.wait_failed();
     // The worker records the refusal before refetching the archived page.
     until("unarchive taken back", || custom.archived("", None).items().unwrap().total_count == 1);
