@@ -44,6 +44,9 @@ impl Gh {
     ) -> Result<Answer, GhError> {
         let headers: Vec<String> = call.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect();
         let path = plain(call.path);
+        if path.starts_with('-') {
+            return Err(GhError::Failed(format!("invalid API path: {path}")));
+        }
         let mut args = vec!["api", "-i", "-X", call.method, AS_IT_IS];
         for header in &headers {
             args.extend(["-H", header]);
@@ -128,16 +131,33 @@ pub fn changes(args: &[&str], stdin: Option<&[u8]>) -> bool {
 }
 
 fn request_changes(args: &[&str], stdin: Option<&[u8]>) -> bool {
-    let (mut method, mut body, mut path) = (None, false, "");
+    let (mut method, mut body, mut path, mut non_stdin_input, mut positional_only) = (None, false, "", false, false);
     let mut args = args.iter().copied();
     while let Some(arg) = args.next() {
+        if positional_only {
+            if path.is_empty() {
+                path = arg;
+                continue;
+            }
+            return true;
+        }
+        if arg == "--" {
+            positional_only = true;
+            continue;
+        }
         let (name, given) = match arg.split_once('=') {
             Some((name, value)) if name.starts_with("--") => (name, Some(value)),
             _ => (arg, None),
         };
         match name {
             "-X" | "--method" => method = given.or_else(|| args.next()),
-            "-f" | "-F" | "--field" | "--raw-field" | "--input" => {
+            "--input" => {
+                body = true;
+                if given.or_else(|| args.next()) != Some("-") {
+                    non_stdin_input = true;
+                }
+            }
+            "-f" | "-F" | "--field" | "--raw-field" => {
                 body = true;
                 given.or_else(|| args.next());
             }
@@ -152,7 +172,9 @@ fn request_changes(args: &[&str], stdin: Option<&[u8]>) -> bool {
         Some("GET" | "HEAD") => false,
         None if !body => false,
         // Every query is a POST too.
-        None | Some("POST") if path.trim_start_matches('/') == "graphql" => !stdin.is_some_and(only_asks),
+        None | Some("POST") if path.trim_start_matches('/') == "graphql" => {
+            non_stdin_input || !stdin.is_some_and(only_asks)
+        }
         // Shows Markdown as GitHub would, and saves nothing.
         None | Some("POST") if path.trim_start_matches('/') == "markdown" => false,
         _ => true,
