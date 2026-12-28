@@ -168,8 +168,8 @@ impl Store {
             for of in CACHED_FOR_ACCOUNT {
                 tx.execute("DELETE FROM setting WHERE key = ?1", [format!("{of}{account}")])?;
             }
-            // These have more behind the account: a search, a workflow.
-            for of in ["search_look:", "started:", "merge_method:"] {
+            // These have more behind the account: a search, a workflow, an invitation.
+            for of in ["search_look:", "started:", "merge_method:", "invitation:"] {
                 let of = format!("{of}{account}:");
                 tx.execute("DELETE FROM setting WHERE substr(key, 1, length(?1)) = ?1", [of])?;
             }
@@ -187,6 +187,9 @@ impl Store {
                 }
             }
             tx.commit()?;
+            // Hold reader/search locks so no open read snapshot blocks WAL truncation.
+            let _read = self.reader();
+            let _search = self.search.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // The rows are gone, but their content stays in free pages until this.
             conn.execute_batch(COMPACT)?;
         }
@@ -362,9 +365,61 @@ impl Store {
 
     /// Drops the saved answers about a repository that is gone. Drafts stay.
     pub fn forget_repo(&self, repo: &str) -> Result<()> {
-        let at = format!("/repos/{repo}");
-        let sql = "DELETE FROM page WHERE key = ?1 OR instr(key, ?1 || '/') OR instr(key, ?1 || '?')";
-        self.writer().execute(sql, [at])?;
+        {
+            let mut conn = self.writer();
+            let tx = conn.transaction()?;
+            let at = format!("/repos/{repo}");
+            let sql = "DELETE FROM page WHERE lower(key) = lower(?1)
+                       OR instr(lower(key), lower(?1) || '/')
+                       OR instr(lower(key), lower(?1) || '?')
+                       OR instr(lower(key), lower(?2))
+                       OR instr(lower(key), lower(?3))
+                       OR instr(lower(key), lower(?4))";
+            tx.execute(
+                sql,
+                params![at, format!("wiki:{repo}:"), format!("markdown:{repo}:"), format!("merge-async:{repo}:")],
+            )?;
+            if let Some((owner, name)) = repo.split_once('/') {
+                let owner_var = format!("\"owner\":\"{owner}\"");
+                let name_var = format!("\"name\":\"{name}\"");
+                let repo_var = format!("\"repo\":\"{name}\"");
+                tx.execute(
+                    "DELETE FROM page WHERE key LIKE 'graphql:%'
+                     AND instr(lower(key), lower(?1)) > 0
+                     AND (instr(lower(key), lower(?2)) > 0 OR instr(lower(key), lower(?3)) > 0)",
+                    params![owner_var, name_var, repo_var],
+                )?;
+            }
+            for table in ["item", "thread", "pinned"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE lower(repo) = lower(?1)"), [repo])?;
+            }
+            tx.commit()?;
+        }
+        for account in self.accounts()? {
+            self.announce(Change::Items(account.id));
+            self.announce(Change::Inbox(account.id));
+        }
+        self.announce(Change::Pins);
+        Ok(())
+    }
+
+    /// Removes stale paginated tail pages (`key#N` for `N > after_page`) when a list shrinks.
+    pub fn forget_pages_after(&self, account: u64, key: &str, after_page: usize) -> Result<()> {
+        let prefix = format!("{key}#");
+        let conn = self.writer();
+        let mut q = conn.prepare_cached(
+            "SELECT key FROM page WHERE account = ?1 AND substr(key, 1, length(?2)) = ?2",
+        )?;
+        let stale: Vec<String> = q
+            .query_map(params![account as i64, &prefix], |r| r.get::<_, String>(0))?
+            .flatten()
+            .filter(|k| k.strip_prefix(&prefix).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n > after_page))
+            .collect();
+        drop(q);
+        for k in stale {
+            conn.prepare_cached("DELETE FROM page WHERE account = ?1 AND key = ?2")?
+                .execute(params![account as i64, k])?;
+        }
         Ok(())
     }
 
@@ -476,7 +531,7 @@ impl Store {
 const COMPACT: &str = "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);";
 
 /// Settings that are only a cache of one account, whose number follows. They go when it signs out.
-const CACHED_FOR_ACCOUNT: [&str; 10] = [
+const CACHED_FOR_ACCOUNT: [&str; 12] = [
     "palette.",
     "find_recent:",
     "feed_filter:",
@@ -487,6 +542,8 @@ const CACHED_FOR_ACCOUNT: [&str; 10] = [
     "bulk:",
     "inbox_alert:",
     "alerted:",
+    "deleted-packages:",
+    "asked-codespaces:",
 ];
 
 /// Settings with lists of pages of all accounts.
@@ -520,10 +577,11 @@ fn next_prefix(prefix: &str) -> Option<String> {
 
 fn connect(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
+    // Set busy_timeout before PRAGMAs so opening a second connection during a write/VACUUM retries instead of failing.
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", true)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.set_prepared_statement_cache_capacity(64);
     Ok(conn)
 }
