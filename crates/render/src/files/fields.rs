@@ -6,6 +6,10 @@ use std::collections::HashMap;
 const LONGEST: usize = 4 << 20;
 /// Deeper ones aren't followed.
 const DEEPEST: usize = 200;
+/// Longest field path kept for one line.
+const MAX_PATH: usize = 512;
+/// Total bytes of path strings kept across all lines of one file.
+const MAX_PATH_BYTES: usize = 16 << 20;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Fields {
@@ -21,9 +25,19 @@ enum Step {
     Item(usize),
 }
 
+fn cap_path(mut out: String) -> String {
+    if out.len() > MAX_PATH {
+        out.truncate(out.floor_char_boundary(MAX_PATH));
+    }
+    out
+}
+
 fn show<'a>(steps: impl IntoIterator<Item = &'a Step>) -> String {
     let mut out = String::new();
     for step in steps {
+        if out.len() >= MAX_PATH {
+            break;
+        }
         match step {
             Step::Item(i) => out.push_str(&format!("[{i}]")),
             Step::Key(key) => {
@@ -35,7 +49,7 @@ fn show<'a>(steps: impl IntoIterator<Item = &'a Step>) -> String {
             }
         }
     }
-    out
+    cap_path(out)
 }
 
 impl Fields {
@@ -63,6 +77,15 @@ impl Fields {
             *end = to.max(*end);
         }
     }
+
+    fn push_path(&mut self, budget: &mut usize, path: String) {
+        if *budget + path.len() <= MAX_PATH_BYTES {
+            *budget += path.len();
+            self.paths.push(path);
+        } else {
+            self.paths.push(String::new());
+        }
+    }
 }
 
 struct Level {
@@ -73,6 +96,7 @@ struct Level {
 
 fn json(text: &str) -> Fields {
     let mut fields = Fields::default();
+    let mut budget = 0usize;
     let mut stack: Vec<Level> = vec![];
     let mut line = 0;
     // The path of the first thing in this line.
@@ -84,7 +108,8 @@ fn json(text: &str) -> Fields {
     while let Some((at, c)) = chars.next() {
         match c {
             '\n' => {
-                fields.paths.push(path.take().unwrap_or_else(|| place(&stack)));
+                let next = path.take().unwrap_or_else(|| place(&stack));
+                fields.push_path(&mut budget, next);
                 line += 1;
             }
             '"' | '\'' => {
@@ -95,7 +120,8 @@ fn json(text: &str) -> Fields {
                         '\\' => drop(chars.next_if(|(_, c)| *c != '\n')),
                         '\n' => {
                             // It never ends. The line does.
-                            fields.paths.push(path.take().unwrap_or_else(|| place(&stack)));
+                            let next = path.take().unwrap_or_else(|| place(&stack));
+                            fields.push_path(&mut budget, next);
                             line += 1;
                             end = i;
                             break;
@@ -107,7 +133,7 @@ fn json(text: &str) -> Fields {
                         _ => {}
                     }
                 }
-                word = Some(text[start..end].to_string());
+                word = Some(cap_path(text[start..end].to_string()));
                 if matches!(stack.last(), Some(Level { step: Some(Step::Item(_)), .. })) {
                     path.get_or_insert_with(|| place(&stack));
                 }
@@ -160,7 +186,8 @@ fn json(text: &str) -> Fields {
             }
         }
     }
-    fields.paths.push(path.unwrap_or_else(|| place(&stack)));
+    let next = path.unwrap_or_else(|| place(&stack));
+    fields.push_path(&mut budget, next);
     fields
 }
 
@@ -185,6 +212,7 @@ fn yaml(text: &str) -> Fields {
         line: usize,
     }
     let mut fields = Fields::default();
+    let mut budget = 0usize;
     let mut stack: Vec<Open> = vec![];
     // Lines of a text block that are deeper than this are only text.
     let mut block: Option<usize> = None;
@@ -198,7 +226,7 @@ fn yaml(text: &str) -> Fields {
             if !rest.is_empty() && !rest.starts_with('#') {
                 last = line;
             }
-            fields.paths.push(place(&stack));
+            fields.push_path(&mut budget, place(&stack));
             continue;
         }
         block = None;
@@ -232,7 +260,7 @@ fn yaml(text: &str) -> Fields {
         }
         let mut deepest = indent;
         if let Some((key, value)) = yaml_key(rest).filter(|_| stack.len() < DEEPEST) {
-            stack.push(Open { indent, step: Step::Key(key), line });
+            stack.push(Open { indent, step: Step::Key(cap_path(key)), line });
             rest = value.trim_start();
         } else {
             deepest = indent.saturating_sub(1);
@@ -240,7 +268,7 @@ fn yaml(text: &str) -> Fields {
         if rest.starts_with(['|', '>']) {
             block = Some(deepest);
         }
-        fields.paths.push(place(&stack));
+        fields.push_path(&mut budget, place(&stack));
     }
     for open in stack {
         fields.close(open.line, last);
@@ -303,6 +331,7 @@ fn toml_rest(value: &str, inside: &mut Option<&'static str>, depth: &mut usize) 
 
 fn toml(text: &str) -> Fields {
     let mut fields = Fields::default();
+    let mut budget = 0usize;
     let mut table: Vec<Step> = vec![];
     let mut counts: HashMap<String, usize> = HashMap::new();
     let (mut head, mut open, mut last): (Option<usize>, Option<(usize, String)>, usize) = (None, None, 0);
@@ -312,7 +341,7 @@ fn toml(text: &str) -> Fields {
         // Goes on with a value of an earlier line.
         if let Some((from, path)) = open.clone() {
             toml_rest(trimmed, &mut inside, &mut depth);
-            fields.paths.push(path);
+            fields.push_path(&mut budget, path);
             last = line;
             if inside.is_none() && depth == 0 {
                 fields.close(from, line.saturating_sub(1));
@@ -332,12 +361,12 @@ fn toml(text: &str) -> Fields {
                 table.push(Step::Item(*count));
                 *count += 1;
             }
-            fields.paths.push(show(&table));
+            fields.push_path(&mut budget, show(&table));
             last = line;
             continue;
         }
         let Some((key, value)) = trimmed.split_once('=').filter(|_| !trimmed.starts_with('#')) else {
-            fields.paths.push(show(&table));
+            fields.push_path(&mut budget, show(&table));
             continue;
         };
         last = line;
@@ -346,7 +375,7 @@ fn toml(text: &str) -> Fields {
         if inside.is_some() || depth > 0 {
             open = Some((line, path.clone()));
         }
-        fields.paths.push(path);
+        fields.push_path(&mut budget, path);
     }
     if let Some(head) = head {
         fields.close(head, last);
@@ -360,26 +389,47 @@ fn xml(text: &str) -> Option<Fields> {
     let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect();
     let line_of = |at: usize| starts.partition_point(|start| *start <= at) - 1;
     let mut fields = Fields { paths: vec![String::new(); starts.len()], ..Default::default() };
+    let mut budget = 0usize;
     let mut begun = vec![false; starts.len()];
-    let mut open = vec![(document.root_element(), String::new(), 0)];
-    while let Some((node, above, depth)) = open.pop() {
-        let name = node.tag_name().name();
-        let same = |other: &roxmltree::Node<'_, '_>| other.is_element() && other.tag_name().name() == name;
-        let before = node.prev_siblings().skip(1).filter(|n| same(n)).count();
-        let more = before > 0 || node.next_siblings().skip(1).any(|n| same(&n));
-        let number = if more { format!("[{}]", before + 1) } else { String::new() };
-        let path = format!("{above}/{name}{number}");
+    let root = document.root_element();
+    let root_path = cap_path(format!("/{}", root.tag_name().name()));
+    let mut open = vec![(root, root_path, 0)];
+    while let Some((node, path, depth)) = open.pop() {
         let range = node.range();
         let (first, end) = (line_of(range.start), line_of(range.end.saturating_sub(1)));
         // Those inside come later and are more precise. The first that begins in a line names it.
         let from = first + usize::from(std::mem::replace(&mut begun[first], true));
         if from <= end {
-            fields.paths[from..=end].fill(path.clone());
+            for slot in &mut fields.paths[from..=end] {
+                let next_budget = budget.saturating_sub(slot.len()) + path.len();
+                if next_budget <= MAX_PATH_BYTES {
+                    budget = next_budget;
+                    slot.clone_from(&path);
+                }
+            }
         }
         fields.close(first, end.saturating_sub(1));
         if depth < DEEPEST {
-            let inside: Vec<_> = node.children().filter(roxmltree::Node::is_element).collect();
-            open.extend(inside.into_iter().rev().map(|child| (child, path.clone(), depth + 1)));
+            let children: Vec<_> = node.children().filter(roxmltree::Node::is_element).collect();
+            let mut totals: HashMap<&str, usize> = HashMap::new();
+            for child in &children {
+                *totals.entry(child.tag_name().name()).or_default() += 1;
+            }
+            let mut seen: HashMap<&str, usize> = HashMap::new();
+            let mut next_children = Vec::with_capacity(children.len());
+            for child in children {
+                let name = child.tag_name().name();
+                let count = totals.get(name).copied().unwrap_or(0);
+                let index = seen.entry(name).or_default();
+                *index += 1;
+                let child_path = if count > 1 {
+                    cap_path(format!("{path}/{name}[{index}]"))
+                } else {
+                    cap_path(format!("{path}/{name}"))
+                };
+                next_children.push((child, child_path, depth + 1));
+            }
+            open.extend(next_children.into_iter().rev());
         }
     }
     Some(fields)
