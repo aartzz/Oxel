@@ -24,6 +24,14 @@ pub(super) struct Outside {
     _back: Subscription,
 }
 
+impl Drop for Outside {
+    fn drop(&mut self) {
+        if self.problem.is_none() {
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+}
+
 /// A new file that only the user can read. On a Mac the folder is theirs alone, and macOS empties it in time.
 fn write(text: &str) -> io::Result<PathBuf> {
     let file = tempfile::Builder::new().prefix("oxel-").suffix(".md").tempfile()?;
