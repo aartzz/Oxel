@@ -118,7 +118,6 @@ pub(crate) fn start(
     // A group of its own, so that what it started ends with it.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    #[cfg(windows)]
     // Nor a console, which would flash by.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
@@ -167,7 +166,39 @@ fn pieces(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
     pieces
 }
 
+/// Cap buffered stderr bytes so long-running streaming commands don't leak memory.
+const MAX_SAID: usize = 256 << 10;
+
 impl Running {
+    fn push_said(&mut self, piece: &[u8]) -> usize {
+        self.said.extend_from_slice(piece);
+        if self.said.len() > MAX_SAID {
+            let drop = self.said.len() - MAX_SAID;
+            self.said.drain(..drop);
+            drop
+        } else {
+            0
+        }
+    }
+
+    fn drain_stderr(&mut self) -> usize {
+        let mut dropped = 0;
+        while let Ok(piece) = self.stderr.try_recv() {
+            dropped += self.push_said(&piece);
+        }
+        dropped
+    }
+
+    fn scrub(&self, mut text: String) -> String {
+        // gh doesn't print it. This is for the day it does.
+        if let Some(token) = &self.token
+            && !token.is_empty()
+        {
+            text = text.replace(token.as_str(), "…");
+        }
+        text
+    }
+
     /// Hands over what it prints until it ends. The output that comes back has no `stdout`.
     /// Ends it early when `go_on` says no.
     pub(crate) fn each(
@@ -178,11 +209,18 @@ impl Running {
     ) -> Result<Output, GhError> {
         let end = Instant::now() + patience;
         loop {
-            let left = end.saturating_duration_since(Instant::now());
+            self.drain_stderr();
+            if !go_on() {
+                return Err(GhError::TimedOut(patience));
+            }
+            let now = Instant::now();
+            if now >= end {
+                return Err(GhError::TimedOut(patience));
+            }
+            let left = end.saturating_duration_since(now);
             match self.stdout.recv_timeout(left.min(ASK_AGAIN)) {
                 Ok(piece) => each(&piece).map_err(|e| GhError::Disk(e.to_string()))?,
-                Err(RecvTimeoutError::Timeout) if left > ASK_AGAIN && go_on() => {}
-                Err(RecvTimeoutError::Timeout) => return Err(GhError::TimedOut(patience)),
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return self.finish(end).ok_or(GhError::TimedOut(patience)),
             }
         }
@@ -192,7 +230,9 @@ impl Running {
     fn finish(&mut self, end: Instant) -> Option<Output> {
         loop {
             match self.stderr.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(piece) => self.said.extend(piece),
+                Ok(piece) => {
+                    self.push_said(&piece);
+                }
                 Err(RecvTimeoutError::Timeout) => return None,
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -207,11 +247,7 @@ impl Running {
             }
         };
         self.over = true;
-        let mut stderr = String::from_utf8_lossy(&self.said).into_owned();
-        // gh doesn't print it. This is for the day it does.
-        if let Some(token) = &self.token {
-            stderr = stderr.replace(token.as_str(), "…");
-        }
+        let stderr = self.scrub(String::from_utf8_lossy(&self.said).into_owned());
         Some(Output { code: status.and_then(|s| s.code()), stdout: vec![], stderr })
     }
 }
@@ -259,24 +295,27 @@ impl Lines {
 
     /// Messages beside its output, since the last time.
     pub fn said(&mut self) -> String {
-        while let Ok(piece) = self.running.stderr.try_recv() {
-            self.running.said.extend(piece);
-        }
+        let dropped = self.running.drain_stderr();
+        self.told = self.told.saturating_sub(dropped).min(self.running.said.len());
         let new = String::from_utf8_lossy(&self.running.said[self.told..]).into_owned();
         self.told = self.running.said.len();
-        new
+        self.running.scrub(new)
     }
 
     /// The next line, waiting for it no longer than `patience`.
     pub fn next(&mut self, patience: Duration) -> Heard {
         let end = Instant::now() + patience;
         loop {
+            let dropped = self.running.drain_stderr();
+            self.told = self.told.saturating_sub(dropped);
             if let Some(at) = self.rest.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = self.rest.drain(..=at).collect();
                 return Heard::Line(String::from_utf8_lossy(&line).trim_end().to_string());
             }
-            match self.running.stdout.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.running.stdout.recv_timeout(left.min(ASK_AGAIN)) {
                 Ok(piece) => self.rest.extend(piece),
+                Err(RecvTimeoutError::Timeout) if Instant::now() < end => {}
                 Err(RecvTimeoutError::Timeout) => return Heard::Nothing,
                 Err(RecvTimeoutError::Disconnected) if !self.rest.is_empty() => self.rest.push(b'\n'),
                 Err(RecvTimeoutError::Disconnected) => {
