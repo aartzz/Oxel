@@ -1,18 +1,24 @@
 //! Decoded images, with a limit. GPUI keeps every image it has drawn unless told otherwise.
 
+mod animation;
+
 use std::{
-    collections::HashMap,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use gpui_kit::{App, ImageCache, ImageCacheError, ImageCacheItem, RenderImage, Resource, Window};
+use gpui_kit::{
+    App, Asset, EntityId, ImageAssetLoader, ImageCache, ImageCacheError, RenderImage, Resource, Task, Window,
+};
 
 /// Drops the images unused for longest once they take up more than `limit` bytes.
 pub struct RecentImages {
     limit: usize,
-    items: HashMap<u64, (ImageCacheItem, Instant)>,
+    items: HashMap<u64, (Item, Instant)>,
 }
 
 /// Images drawn this recently are on screen, or just about to be again.
@@ -48,7 +54,7 @@ impl RecentImages {
     }
 }
 
-fn bytes(item: &ImageCacheItem) -> usize {
+fn bytes(item: &Item) -> usize {
     let Some(Ok(image)) = item.get() else { return 0 };
     (0..image.frame_count()).map(|f| image.size(f)).map(|s| s.width.0 as usize * s.height.0 as usize * 4).sum()
 }
@@ -65,10 +71,67 @@ impl ImageCache for RecentImages {
         let key = hasher.finish();
         if !self.items.contains_key(&key) {
             self.make_room(window, cx);
-            self.items.insert(key, (ImageCacheItem::new(resource, cx), Instant::now()));
+            self.items.insert(key, (Item::new(resource, self.limit, cx), Instant::now()));
         }
         let (item, used) = self.items.get_mut(&key)?;
         *used = Instant::now();
         item.use_image(window)
+    }
+}
+
+type Loaded = Result<Arc<RenderImage>, ImageCacheError>;
+
+#[derive(Default)]
+struct State {
+    waiting: HashSet<EntityId>,
+    result: Option<Loaded>,
+}
+
+// Keep the task with its cache entry so eviction cancels a pending load.
+struct Item {
+    state: Rc<RefCell<State>>,
+    _task: Task<()>,
+}
+
+impl Item {
+    fn new(resource: &Resource, limit: usize, cx: &mut App) -> Self {
+        let resource = resource.clone();
+        let fallback = ImageAssetLoader::load(resource.clone(), cx);
+        let work = cx.background_executor().spawn(async move {
+            if let Resource::Path(path) = resource
+                && let Some(frames) = animation::load(&path, limit)?
+            {
+                return Ok(Arc::new(RenderImage::new(frames)));
+            }
+            fallback.await
+        });
+        let state = Rc::new(RefCell::new(State::default()));
+        let pending = state.clone();
+        let task = cx.spawn(async move |cx| {
+            let result = work.await;
+            let waiting = {
+                let mut state = pending.borrow_mut();
+                state.result = Some(result);
+                std::mem::take(&mut state.waiting)
+            };
+            cx.update(|cx| {
+                for view in waiting {
+                    cx.notify(view);
+                }
+            });
+        });
+        Self { state, _task: task }
+    }
+
+    fn get(&self) -> Option<Loaded> {
+        self.state.borrow().result.clone()
+    }
+
+    fn use_image(&self, window: &Window) -> Option<Loaded> {
+        let mut state = self.state.borrow_mut();
+        if state.result.is_none() {
+            state.waiting.insert(window.current_view());
+        }
+        state.result.clone()
     }
 }

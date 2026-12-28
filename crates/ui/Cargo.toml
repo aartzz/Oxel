@@ -8,10 +8,15 @@ publish.workspace = true
 
 [dependencies]
 gpui-kit = { workspace = true, features = ["tree-sitter-languages"] }
+image = { version = "0.25", default-features = false, features = ["gif", "webp"] }
 lsp-types = "0.97"
 serde_json.workspace = true
 # The version that gpui-kit has, for its grammars.
 tree-sitter = "0.27"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Match the font metadata reader used by GPUI's cosmic-text backend.
+fontdb = "0.23"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

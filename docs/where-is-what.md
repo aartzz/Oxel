@@ -406,7 +406,7 @@ lines around), `compare.rs` (two versions of a document or table), `paths.rs` (C
 |---|---|
 | `lib.rs` | Everything other crates may use, also what is passed on from gpui-kit |
 | `theme/mod.rs` | `Look`, `cx.palette()`, applying a theme |
-| `fonts.rs` | Installed font discovery in the background, fixed-width detection and missing-font fallback |
+| `fonts.rs` | Installed font discovery in the background, fixed-width detection and missing-font fallback. Linux reads font metadata in a temporary index so the renderer only holds the faces it uses |
 | `theme/accent.rs`, `mix.rs`, `schemes.rs` | The accent color, working out colors, themes that aren't GitHub's |
 | `theme/palettes.rs`, `icons.rs` | **Generated** by `tools/primer/generate.py`. Don't edit |
 | `button.rs`, `assets.rs` | Buttons in GitHub's sizes. `octicon`, `emblem`, `menu_item` |
@@ -416,7 +416,7 @@ lines around), `compare.rs` (two versions of a document or table), `paths.rs` (C
 
 ### `settings`
 
-`lib.rs` has `Settings`, the template of the file and `Settings::parse`. `file.rs` has `SettingsFile`, which watches and edits it. `portable.rs` has the allowlist and pure export/import logic.
+`lib.rs` has `Settings`, the template of the file and `Settings::parse`. `file.rs` has `SettingsFile`, which watches and edits it. The watcher coalesces changes and ignores reads, including those made by the reload itself. `portable.rs` has the allowlist and pure export/import logic.
 
 ### `gh`
 

@@ -96,6 +96,11 @@ repository. Their ideas live on in `crates/ui` and `crates/render`.
 
 ## Images and memory
 
+- For file-backed GIFs and animated WebP, `RecentImages` in `crates/ui/src/images.rs` decodes
+  frames on a worker. It keeps only the first frame when the animation reaches its pixel
+  budget (48 MiB per image) or 1,024 frames. GPUI's default loader collects every frame
+  before eviction can run. The original file stays intact. The budget excludes decoder
+  scratch space and GPU textures, and several visible images can exceed it together.
 - GPUI keeps every decoded image, in memory and on the GPU. `Lru` in `bin/comment.rs`
   drops ones not used for a second.
 - **Shrink images to display size before loading them.** This saved more than the cache

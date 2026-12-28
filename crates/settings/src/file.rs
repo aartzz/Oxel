@@ -1,5 +1,8 @@
 use crate::{Problem, Rule, Settings, SettingsError, TEMPLATE, Then, line_of};
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{
+    EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    event::{AccessKind, AccessMode},
+};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -23,8 +26,14 @@ impl SettingsFile {
     pub fn open(path: PathBuf) -> Self {
         let state: Shared = Arc::new(Mutex::new((Settings::default(), Vec::new(), Vec::new())));
         apply(&state, load(&path));
-        let (tx, rx) = mpsc::channel();
-        let mut w = notify::recommended_watcher(move |r| drop(tx.send(r))).ok();
+        // Only a wake-up is needed. The worker reads the latest file after the burst.
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut w = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.map_or(true, |event| should_reload(event.kind)) {
+                let _ = tx.try_send(());
+            }
+        })
+        .ok();
         let watching = watch_dir(&mut w, &path);
         if w.is_some() {
             let (p, st) = (path.clone(), Arc::clone(&state));
@@ -483,6 +492,22 @@ fn rule_table(rule: &Rule) -> Table {
     table.insert("when", Item::Table(when));
     table
 }
+fn should_reload(kind: EventKind) -> bool {
+    // Linux reports the open performed by load() itself. Reacting to it
+    // schedules another read every 100 ms, even with no edits.
+    !kind.is_access() || matches!(kind, EventKind::Access(AccessKind::Close(AccessMode::Write)))
+}
+
+#[test]
+fn reading_settings_does_not_schedule_another_read() {
+    use notify::event::{ModifyKind, RenameMode};
+    for access in [AccessKind::Open(AccessMode::Any), AccessKind::Read, AccessKind::Close(AccessMode::Read)] {
+        assert!(!should_reload(EventKind::Access(access)));
+    }
+    assert!(should_reload(EventKind::Access(AccessKind::Close(AccessMode::Write))));
+    assert!(should_reload(EventKind::Modify(ModifyKind::Name(RenameMode::To))));
+}
+
 fn load(p: &Path) -> (Settings, Vec<Problem>) {
     match fs::read_to_string(p) {
         Ok(t) => Settings::parse(&t),

@@ -10100,7 +10100,9 @@ dependencies = [
 name = "ui"
 version = "0.1.0-rc.2"
 dependencies = [
+ "fontdb 0.23.0",
  "gpui-kit",
+ "image",
  "jiff 0.2.46",
  "libc",
  "lsp-types",
