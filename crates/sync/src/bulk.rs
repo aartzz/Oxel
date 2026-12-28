@@ -247,17 +247,20 @@ impl Inner {
     pub(crate) fn next_to_send(&self, entries: Vec<OutboxEntry>) -> Option<OutboxEntry> {
         let mut waiting: Vec<OutboxEntry> =
             entries.into_iter().filter(|entry| entry.state == OutboxState::Waiting).collect();
+        let mut by_account: std::collections::HashMap<u64, Vec<Record>> = std::collections::HashMap::new();
         let mut passed: Vec<(u64, String, u64)> = vec![];
         let mut overtakes = None;
         for (at, entry) in waiting.iter().enumerate() {
-            let records = records(&self.store, entry.account).unwrap_or_default();
+            let records = by_account
+                .entry(entry.account)
+                .or_insert_with(|| records(&self.store, entry.account).unwrap_or_default());
             let part = records.iter().flat_map(|record| &record.parts).find(|(id, ..)| *id == entry.id);
             if let Some((_, repo, number)) = part {
-                passed.push((entry.account, repo.clone(), *number));
+                passed.push((entry.account, repo.to_ascii_lowercase(), *number));
                 continue;
             }
             if let Ok(Action::Edit { repo, number, .. }) = serde_json::from_str(&entry.action)
-                && !passed.contains(&(entry.account, repo, number))
+                && !passed.contains(&(entry.account, repo.to_ascii_lowercase(), number))
             {
                 overtakes = Some(at);
             }
