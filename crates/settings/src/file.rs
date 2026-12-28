@@ -47,7 +47,7 @@ impl SettingsFile {
         Self { path, state, edit_lock: Mutex::new(()), watch: Mutex::new((w, watching)) }
     }
     pub fn current(&self) -> (Settings, Vec<Problem>) {
-        let st = self.state.lock().unwrap();
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (st.0.clone(), st.1.clone())
     }
     pub fn path(&self) -> &Path {
@@ -55,7 +55,7 @@ impl SettingsFile {
     }
     pub fn changes(&self) -> async_channel::Receiver<()> {
         let (tx, rx) = async_channel::bounded(1);
-        self.state.lock().unwrap().2.push(tx);
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).2.push(tx);
         rx
     }
     pub fn edit(&self, key: &[&str], value: impl Into<Value>) -> Result<(), SettingsError> {
@@ -307,7 +307,7 @@ impl SettingsFile {
         &self,
         edit: impl FnOnce(&str, ImDocument<&str>) -> Result<String, SettingsError>,
     ) -> Result<(), SettingsError> {
-        let _guard = self.edit_lock.lock().unwrap();
+        let _guard = self.edit_lock.lock().unwrap_or_else(|e| e.into_inner());
         let target = resolve(&self.path);
         let text = match fs::read_to_string(&target) {
             Ok(s) => s,
@@ -534,7 +534,7 @@ fn watch_dir(w: &mut Option<RecommendedWatcher>, p: &Path) -> bool {
     dir.and_then(|d| w.as_mut()?.watch(&d, RecursiveMode::NonRecursive).ok()).is_some()
 }
 fn apply(state: &Shared, (s, p): (Settings, Vec<Problem>)) {
-    let mut st = state.lock().unwrap();
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     if st.0 != s || st.1 != p {
         (st.0, st.1) = (s, p);
         st.2.retain(|tx| !matches!(tx.try_send(()), Err(async_channel::TrySendError::Closed(_))));
@@ -682,13 +682,26 @@ impl SettingsFile {
                 return Ok(if old.as_str() == Some(query) {
                     text.into()
                 } else {
-                    replace(text, old.span().unwrap(), &Value::from(query).to_string())
+                    let span = old.span().ok_or_else(|| SettingsError::NotATable(name.into()))?;
+                    replace(text, span, &Value::from(query).to_string())
                 });
             }
             if parent.as_table().is_some_and(|t| t.is_implicit() && !t.is_dotted()) {
-                let at = block(text, entries(t)[0].1.clone()).start;
+                let slots = entries(t);
+                if let Some((_, first)) = slots.first() {
+                    let at = block(text, first.clone()).start;
+                    let nl = newline(text);
+                    return Ok(replace(text, at..at, &format!("[searches]{nl}{field}{nl}{nl}")));
+                }
                 let nl = newline(text);
-                return Ok(replace(text, at..at, &format!("[searches]{nl}{field}{nl}{nl}")));
+                let lead = if text.is_empty() || text.ends_with("\n\n") || text.ends_with("\r\n\r\n") {
+                    String::new()
+                } else if text.ends_with('\n') {
+                    nl.into()
+                } else {
+                    nl.repeat(2)
+                };
+                return Ok(format!("{text}{lead}[searches]{nl}{field}{nl}"));
             }
             let root = if t.is_dotted() { "searches." } else { "" };
             Ok(add_field(text, parent, &format!("{root}{field}")))
@@ -788,7 +801,9 @@ impl SettingsFile {
                 && t.iter().all(|(k, _)| k == "query" || fields.iter().any(|(key, _)| *key == k))
                 && fields.iter().all(|(_, v)| v.is_none())
             {
-                return Ok(replace(text, entry.span().unwrap(), &text[t.get("query").unwrap().span().unwrap()]));
+                let entry_span = entry.span().ok_or_else(|| SettingsError::NotATable(name.into()))?;
+                let query_span = t.get("query").and_then(Item::span).ok_or_else(|| SettingsError::NotATable(name.into()))?;
+                return Ok(replace(text, entry_span, &text[query_span]));
             }
             // Recompute offsets after each insertion or removal.
             let mut out = text.to_owned();
@@ -798,12 +813,15 @@ impl SettingsFile {
                 let entry = &parent[name];
                 out = match v {
                     None if parent.is_inline_table() && t.is_dotted() => {
-                        let end = entry[k].span().unwrap().end;
+                        let end = entry.get(k).and_then(Item::span).ok_or_else(|| SettingsError::NotATable(k.into()))?.end;
                         remove_inline(&out, parent, |_, r| r.end == end)
                     }
                     None => remove_field(&out, entry, k),
                     Some(val) => match entry.get(k) {
-                        Some(old) => replace(&out, old.span().unwrap(), &val.to_string()),
+                        Some(old) => {
+                            let span = old.span().ok_or_else(|| SettingsError::NotATable(k.into()))?;
+                            replace(&out, span, &val.to_string())
+                        }
                         None => add_field(&out, entry, &format!("{}{k} = {val}", prefix(&out, parent, name))),
                     },
                 };
