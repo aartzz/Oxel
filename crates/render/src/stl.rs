@@ -58,7 +58,7 @@ impl Format {
             return draw_all(tris, color);
         }
         let text = std::str::from_utf8(bytes).map_err(|_| "it is damaged")?;
-        draw_all(if self == Self::Stl { parse(text)? } else { obj::parse(text)? }, color)
+        draw_all(self.triangles(text)?, color)
     }
 
     pub fn size(self, source: &str) -> Result<[f32; 3], String> {
@@ -71,8 +71,10 @@ impl Format {
     }
 }
 
-/// The most facets of a binary model.
-const MOST: usize = 1_000_000;
+/// The most facets of a model.
+const MOST: usize = 200_000;
+/// Total subpixel rasterization steps allowed across all three views.
+const MAX_RASTER_OPS: usize = 120_000_000;
 
 /// The triangles of a binary STL: 80 bytes of anything, how many there are, and 50 bytes for each.
 fn binary(bytes: &[u8]) -> Option<Vec<Tri>> {
@@ -100,10 +102,11 @@ fn draw_all(mut tris: Vec<Tri>, color: u32) -> Result<Model, String> {
     let mut pixels = vec![0u8; WIDTH * HEIGHT * 4];
     let mut cbuf = vec![[0u8; 4]; SS_VIEW * SS_VIEW];
     let mut zbuf = vec![f64::NEG_INFINITY; SS_VIEW * SS_VIEW];
+    let mut ops_left = MAX_RASTER_OPS;
     for (i, view) in views().iter().enumerate() {
         cbuf.fill([0, 0, 0, 0]);
         zbuf.fill(f64::NEG_INFINITY);
-        render_view(&tris, view, rgb, light, &mut cbuf, &mut zbuf);
+        render_view(&tris, view, rgb, light, &mut cbuf, &mut zbuf, &mut ops_left)?;
         downsample(&cbuf, &mut pixels, i * (VIEW + GAP));
     }
     Ok(Model { pixels, width: WIDTH as u32, height: HEIGHT as u32, size })
@@ -127,6 +130,9 @@ fn parse(source: &str) -> Result<Vec<Tri>, String> {
             let y = next_number(&mut words)?;
             let z = next_number(&mut words)?;
             verts.push([x, y, z]);
+            if verts.len() > MOST * 3 {
+                return Err("it has too many facets".into());
+            }
         }
     }
     if verts.is_empty() {
@@ -194,7 +200,15 @@ fn views() -> [View; 3] {
     [front, right, iso]
 }
 
-fn render_view(tris: &[Tri], view: &View, rgb: [f64; 3], light: Vec3, cbuf: &mut [[u8; 4]], zbuf: &mut [f64]) {
+fn render_view(
+    tris: &[Tri],
+    view: &View,
+    rgb: [f64; 3],
+    light: Vec3,
+    cbuf: &mut [[u8; 4]],
+    zbuf: &mut [f64],
+    ops_left: &mut usize,
+) -> Result<(), String> {
     let half = (SS_VIEW as f64) * 0.5;
     let scale = ((VIEW - 2 * MARGIN) as f64) * 0.5 * (SS as f64);
     let [r, g, b] = rgb;
@@ -211,18 +225,27 @@ fn render_view(tris: &[Tri], view: &View, rgb: [f64; 3], light: Vec3, cbuf: &mut
         let shade = AMBIENT + DIFFUSE * ndotl;
         let color = [(r * shade).round() as u8, (g * shade).round() as u8, (b * shade).round() as u8, 255];
         let to_screen = |[u, v, z]: Vec3| [half + u * scale, half - v * scale, z];
-        rasterize(to_screen(q0), to_screen(q1), to_screen(q2), color, cbuf, zbuf);
+        rasterize(to_screen(q0), to_screen(q1), to_screen(q2), color, cbuf, zbuf, ops_left)?;
     }
+    Ok(())
 }
 
 fn project(p: Vec3, view: &View) -> Vec3 {
     [dot(p, view.right), dot(p, view.up), dot(p, view.front)]
 }
 
-fn rasterize(v0: Vec3, mut v1: Vec3, mut v2: Vec3, color: [u8; 4], cbuf: &mut [[u8; 4]], zbuf: &mut [f64]) {
+fn rasterize(
+    v0: Vec3,
+    mut v1: Vec3,
+    mut v2: Vec3,
+    color: [u8; 4],
+    cbuf: &mut [[u8; 4]],
+    zbuf: &mut [f64],
+    ops_left: &mut usize,
+) -> Result<(), String> {
     let mut area = edge(v0, v1, v2);
     if area.abs() < 1e-12 {
-        return;
+        return Ok(());
     }
     if area < 0.0 {
         std::mem::swap(&mut v1, &mut v2);
@@ -233,8 +256,13 @@ fn rasterize(v0: Vec3, mut v1: Vec3, mut v2: Vec3, color: [u8; 4], cbuf: &mut [[
     let min_y = (v0[1].min(v1[1]).min(v2[1]).floor() as isize).max(0);
     let max_y = (v0[1].max(v1[1]).max(v2[1]).ceil() as isize).min(SS_VIEW as isize - 1);
     if min_x > max_x || min_y > max_y {
-        return;
+        return Ok(());
     }
+    let cost = (max_x - min_x + 1) as usize * (max_y - min_y + 1) as usize;
+    if cost > *ops_left {
+        return Err("it is too complex to draw".into());
+    }
+    *ops_left -= cost;
     let inv = 1.0 / area;
     let eps = -1e-9 * area;
     for y in min_y as usize..=max_y as usize {
@@ -257,6 +285,7 @@ fn rasterize(v0: Vec3, mut v1: Vec3, mut v2: Vec3, color: [u8; 4], cbuf: &mut [[
             }
         }
     }
+    Ok(())
 }
 
 /// Averages 2x2 premultiplied subpixels into the final image at `x_offset`.
