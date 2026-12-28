@@ -238,7 +238,15 @@ pub fn folder_size(folder: &Path) -> u64 {
             #[cfg(windows)]
             let bytes = meta.len();
             size += bytes;
-            if meta.is_dir() {
+            #[cfg(windows)]
+            let is_reparse = {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            };
+            #[cfg(not(windows))]
+            let is_reparse = false;
+            if meta.is_dir() && !is_reparse {
                 left.push(entry.path());
             }
         }

@@ -211,7 +211,16 @@ fn holds_only(folder: &Path, picked: &HashSet<PathBuf>) -> bool {
     entries.into_iter().all(|entry| {
         entry.is_ok_and(|entry| {
             let path = entry.path();
-            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            #[cfg(windows)]
+            let is_reparse = {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                fs::symlink_metadata(&path)
+                    .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+            };
+            #[cfg(not(windows))]
+            let is_reparse = false;
+            let is_folder = !is_reparse && entry.file_type().is_ok_and(|kind| kind.is_dir());
             picked.contains(&path) || (is_folder && holds_only(&path, picked))
         })
     })
