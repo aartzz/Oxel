@@ -94,7 +94,7 @@ impl Hub {
             return None;
         }
         let account = self.main_account()?.id;
-        let releases: Vec<Release> = self.store.page_as(account, &latest().key()).ok()??;
+        let releases = self.saved::<Vec<Release>>(account, &latest())?;
         let release = newest(&releases, VERSION)?.clone();
         let version = release.tag_name.trim_start_matches('v').to_string();
         Some((account, release, version))
