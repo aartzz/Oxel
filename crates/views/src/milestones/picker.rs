@@ -93,23 +93,24 @@ pub(crate) fn action<T: 'static>(
             return true;
         }
     };
-    let mut waiting = true;
-    cx.subscribe_in(&hub, window, move |this, h, event: &Change, window, cx| {
-        if !waiting || !matches!(event,Change::Outbox(a) if *a==account) {
+    let holder: std::rc::Rc<std::cell::RefCell<Option<Subscription>>> = Default::default();
+    let drop_when_done = holder.clone();
+    let sub = cx.subscribe_in(&hub, window, move |this, h, event: &Change, window, cx| {
+        if !matches!(event, Change::Outbox(a) if *a == account) {
             return;
         }
         let store = h.read(cx).store.clone();
         if let Ok(Some(m)) = store.setting::<sync::Created>(&format!("created:{entry}")) {
-            waiting = false;
+            drop_when_done.borrow_mut().take();
             pick(this, m.number, cx);
         } else if let Ok(entries) = store.outbox(Some(account))
             && let Some(e) = entries.iter().find(|e| e.id == entry as i64 && e.state == OutboxState::Failed)
         {
-            waiting = false;
+            drop_when_done.borrow_mut().take();
             failure(refused::why(e.error.as_deref().unwrap_or_default()), window, cx);
         }
-    })
-    .detach();
+    });
+    *holder.borrow_mut() = Some(sub);
     true
 }
 

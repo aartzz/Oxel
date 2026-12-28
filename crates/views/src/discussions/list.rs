@@ -244,21 +244,38 @@ impl DiscussionsPage {
         hub(cx).read(cx).engine.want(self.account, want.clone(), Priority::Now, 600);
         let (known, now) = (self.label_items(cx), terms::values(&self.query, "label"));
         let loading = known.is_none();
+        let hub = hub(cx).clone();
         let picker = cx.new(|cx| {
+            if loading {
+                let (account, repo, key) = (self.account, self.repo.clone(), want.key());
+                cx.subscribe(&hub, move |picker: &mut Picker, h, change: &Change, cx| {
+                    if !matches!(change, Change::Page(a, k) if *a == account && *k == key) {
+                        return;
+                    }
+                    let items = h
+                        .read(cx)
+                        .saved::<Vec<Label>>(account, &editing::labels(&repo))
+                        .map(|labels| {
+                            labels
+                                .iter()
+                                .map(|l| PickerItem {
+                                    id: l.name.clone(),
+                                    title: l.name.clone(),
+                                    detail: l.description.clone().filter(|d| !d.is_empty()),
+                                    visual: PickerVisual::Color(
+                                        u32::from_str_radix(&l.color, 16).unwrap_or(0x00ed_eded),
+                                    ),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    picker.set_items(items, false, cx);
+                })
+                .detach();
+            }
             Picker::new("Filter by label", "Filter labels", true, known.unwrap_or_default(), now, window, cx)
                 .with_loading(loading)
         });
-        if loading {
-            let (account, key, picker) = (self.account, want.key(), picker.downgrade());
-            cx.subscribe(&hub(cx).clone(), move |this, _, change: &Change, cx| {
-                if !matches!(change, Change::Page(a, k) if *a == account && *k == key) {
-                    return;
-                }
-                let items = this.label_items(cx).unwrap_or_default();
-                let _ = picker.update(cx, |picker, cx| picker.set_items(items, false, cx));
-            })
-            .detach();
-        }
         cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
             this.labels = None;
             if let PickerEvent::Close(chosen) = event

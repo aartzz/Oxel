@@ -368,20 +368,22 @@ impl AgentsPage {
         };
         let loaded = items(cx);
         let loading = loaded.is_none();
+        let want_key = match picking {
+            Picking::Repo => sync::profile::my_repos().key(),
+            Picking::Branch => editing::branches(&self.draft.repo).key(),
+        };
+        let hub = hub(cx).clone();
         let picker = cx.new(|cx| {
+            cx.subscribe(&hub, move |picker: &mut Picker, _, change: &Change, cx| {
+                if matches!(change, Change::Page(a, k) if *a == account && *k == want_key)
+                    && let Some(list) = items(cx)
+                {
+                    picker.set_items(list, false, cx);
+                }
+            })
+            .detach();
             Picker::new(title, find, false, loaded.unwrap_or_default(), vec![now], window, cx).with_loading(loading)
         });
-        cx.subscribe(&hub(cx).clone(), {
-            let picker = picker.downgrade();
-            move |_, _, change: &Change, cx| {
-                if matches!(change, Change::Page(..))
-                    && let (Some(picker), Some(list)) = (picker.upgrade(), items(cx))
-                {
-                    picker.update(cx, |picker, cx| picker.set_items(list, false, cx));
-                }
-            }
-        })
-        .detach();
         cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| {
             this.picker = None;
             this.focus.clone().focus(window, cx);

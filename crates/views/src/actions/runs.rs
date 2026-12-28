@@ -546,22 +546,21 @@ impl ActionsPage {
         };
         let loaded = items(cx);
         let loading = loaded.is_none();
+        let want_key = editing::branches(&self.repo).key();
+        let hub = crate::hub(cx).clone();
         let picker = cx.new(|cx| {
             let chosen = now.into_iter().collect();
+            cx.subscribe(&hub, move |picker: &mut Picker, _, change: &Change, cx| {
+                if matches!(change, Change::Page(a, k) if *a == account && *k == want_key)
+                    && let Some(list) = items(cx)
+                {
+                    picker.set_items(list, false, cx);
+                }
+            })
+            .detach();
             Picker::new("Branch", "Find a branch", false, loaded.unwrap_or_default(), chosen, window, cx)
                 .with_loading(loading)
         });
-        cx.subscribe(&crate::hub(cx).clone(), {
-            let picker = picker.downgrade();
-            move |_, _, change: &Change, cx| {
-                if matches!(change, Change::Page(..))
-                    && let (Some(picker), Some(list)) = (picker.upgrade(), items(cx))
-                {
-                    picker.update(cx, |picker, cx| picker.set_items(list, false, cx));
-                }
-            }
-        })
-        .detach();
         cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| {
             this.picker = None;
             this.focus.clone().focus(window, cx);
