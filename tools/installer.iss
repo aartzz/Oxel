@@ -20,3 +20,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\Oxel"; Filename: "{app}\oxel.exe"
+
+[Run]
+; Not in a silent installation, as in CI.
+Filename: "{app}\oxel.exe"; Description: "{cm:LaunchProgram,Oxel}"; Flags: nowait postinstall skipifsilent
