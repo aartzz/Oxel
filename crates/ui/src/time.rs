@@ -200,10 +200,14 @@ pub fn now() -> i64 {
 /// Seconds to add to UTC here, at the given timestamp.
 #[cfg(unix)]
 pub fn local_offset_at(unix: i64) -> i64 {
+    #[allow(irrefutable_let_patterns)]
+    let Ok(t) = libc::time_t::try_from(unix) else { return 0 };
     // SAFETY: localtime_r only writes to the struct it is given.
     unsafe {
         let mut parts: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&(unix as libc::time_t), &raw mut parts);
+        if libc::localtime_r(&raw const t, &raw mut parts).is_null() {
+            return 0;
+        }
         parts.tm_gmtoff as i64
     }
 }
