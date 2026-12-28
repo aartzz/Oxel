@@ -802,7 +802,8 @@ impl SettingsFile {
                 && fields.iter().all(|(_, v)| v.is_none())
             {
                 let entry_span = entry.span().ok_or_else(|| SettingsError::NotATable(name.into()))?;
-                let query_span = t.get("query").and_then(Item::span).ok_or_else(|| SettingsError::NotATable(name.into()))?;
+                let query_span =
+                    t.get("query").and_then(Item::span).ok_or_else(|| SettingsError::NotATable(name.into()))?;
                 return Ok(replace(text, entry_span, &text[query_span]));
             }
             // Recompute offsets after each insertion or removal.
@@ -813,7 +814,8 @@ impl SettingsFile {
                 let entry = &parent[name];
                 out = match v {
                     None if parent.is_inline_table() && t.is_dotted() => {
-                        let end = entry.get(k).and_then(Item::span).ok_or_else(|| SettingsError::NotATable(k.into()))?.end;
+                        let end =
+                            entry.get(k).and_then(Item::span).ok_or_else(|| SettingsError::NotATable(k.into()))?.end;
                         remove_inline(&out, parent, |_, r| r.end == end)
                     }
                     None => remove_field(&out, entry, k),

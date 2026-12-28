@@ -287,7 +287,10 @@ mod tests {
         let Part::Html(blocks) = result(json!({ "text/html": html })) else { panic!() };
         let all = format!("{blocks:?}");
         assert_eq!(blocks.len(), 1);
-        assert!(all.contains('7') && !all.contains("a.example") && !all.contains("alert") && !all.contains("Embed"), "{all}");
+        assert!(
+            all.contains('7') && !all.contains("a.example") && !all.contains("alert") && !all.contains("Embed"),
+            "{all}"
+        );
     }
 
     #[test]

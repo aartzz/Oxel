@@ -537,7 +537,10 @@ impl Render for EditReleasePage {
             return frame(state_box(self.account, &state, "There is no such release.", retry, cx), &self.focus);
         }
         let locked = self.release.as_ref().is_some_and(|r| r.immutable);
-        let known = hub(cx).read(cx).saved::<github::models::Repository>(self.account, &wants::repository(&self.repo)).is_some();
+        let known = hub(cx)
+            .read(cx)
+            .saved::<github::models::Repository>(self.account, &wants::repository(&self.repo))
+            .is_some();
         if locked || known && !can_write(self.account, &self.repo, cx) {
             let text = if locked {
                 "This release is locked. Nobody can change it."

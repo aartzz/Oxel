@@ -443,7 +443,8 @@ pub fn plan_import(
                 let now = display_value(&norm_path, current);
                 let then = display_value(&norm_path, &parsed);
                 if now != then {
-                    let change = ImportChange { path: norm_path.clone(), name: display_key, now, then, value: effective };
+                    let change =
+                        ImportChange { path: norm_path.clone(), name: display_key, now, then, value: effective };
                     if let Some(existing) = plan.changes.iter_mut().find(|c| c.path == norm_path) {
                         *existing = change;
                     } else {

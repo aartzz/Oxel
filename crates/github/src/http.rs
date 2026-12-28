@@ -467,7 +467,9 @@ impl Way for Direct {
                 200..=299 => {
                     let mut bytes = vec![];
                     let body = reply.body_mut().with_config().limit(u64::MAX).reader();
-                    body.take((most as u64).saturating_add(1)).read_to_end(&mut bytes).map_err(|e| offline(e.into()))?;
+                    body.take((most as u64).saturating_add(1))
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| offline(e.into()))?;
                     if bytes.len() > most {
                         let message = format!("the patch is larger than {} MB", most >> 20);
                         return Err(ApiError::Status { status: 0, message });
@@ -810,14 +812,12 @@ fn classify(reply: &Answer) -> ApiError {
                 .filter(|_| header("x-ratelimit-remaining") == Some("0"));
             ApiError::RateLimited { until: wait.or(reset).unwrap_or_else(|| now().saturating_add(60)) }
         }
-        403 if header("x-github-sso").is_some() || message.contains("SAML") => {
-            ApiError::NeedsSso {
-                url: header("x-github-sso")
-                    .and_then(|v| v.split("url=").nth(1))
-                    .and_then(|rest| rest.split(';').next())
-                    .map(|s| s.trim().to_string()),
-            }
-        }
+        403 if header("x-github-sso").is_some() || message.contains("SAML") => ApiError::NeedsSso {
+            url: header("x-github-sso")
+                .and_then(|v| v.split("url=").nth(1))
+                .and_then(|rest| rest.split(';').next())
+                .map(|s| s.trim().to_string()),
+        },
         403 if message.contains(BLOCKED) => ApiError::AppBlocked(message),
         403 if matches!(
             header("x-accepted-oauth-scopes"),

@@ -215,8 +215,7 @@ fn holds_only(folder: &Path, picked: &HashSet<PathBuf>) -> bool {
             let is_reparse = {
                 use std::os::windows::fs::MetadataExt;
                 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-                fs::symlink_metadata(&path)
-                    .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+                fs::symlink_metadata(&path).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
             };
             #[cfg(not(windows))]
             let is_reparse = false;

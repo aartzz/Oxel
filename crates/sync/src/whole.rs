@@ -182,9 +182,7 @@ impl Inner {
             return false;
         };
         let rel = Path::new(&decoded);
-        if rel.as_os_str().is_empty()
-            || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-        {
+        if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
             return false;
         }
         let target = images_dir.join(rel);

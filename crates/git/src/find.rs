@@ -245,8 +245,18 @@ impl Repo {
         }
         drop(rx);
         let status = guard.child.take().expect("child present").wait()?;
-        guard.reader.take().expect("reader present").join().map_err(|_| std::io::Error::other("Git history reader stopped"))??;
-        let said = guard.stderr.take().expect("stderr present").join().map_err(|_| std::io::Error::other("Git diagnostics reader stopped"))??;
+        guard
+            .reader
+            .take()
+            .expect("reader present")
+            .join()
+            .map_err(|_| std::io::Error::other("Git history reader stopped"))??;
+        let said = guard
+            .stderr
+            .take()
+            .expect("stderr present")
+            .join()
+            .map_err(|_| std::io::Error::other("Git diagnostics reader stopped"))??;
         if end == SearchEnd::Complete && !status.success() {
             if regex && said.contains("regex") {
                 return Err(GitError::InvalidInput(said.trim().trim_start_matches("fatal: ").into()));

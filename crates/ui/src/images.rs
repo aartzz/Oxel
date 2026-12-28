@@ -77,7 +77,8 @@ impl ImageCache for RecentImages {
         }
         if !self.items.contains_key(resource) {
             self.make_room(window, cx);
-            self.items.insert(resource.clone(), (Item::new(resource, self.limit, self.dirty.clone(), cx), Instant::now()));
+            self.items
+                .insert(resource.clone(), (Item::new(resource, self.limit, self.dirty.clone(), cx), Instant::now()));
         }
         let (item, used) = self.items.get_mut(resource)?;
         *used = Instant::now();

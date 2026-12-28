@@ -315,16 +315,26 @@ impl Repo {
         }
     }
 
-/// Rejects bisect terms that could inject flags or built-in `git bisect` subcommands.
-fn valid_bisect_term(term: &str) -> bool {
-    !term.is_empty()
-        && !term.starts_with('-')
-        && !term.chars().any(|c| c.is_whitespace() || c == '\0' || c == '/' || c == ':')
-        && !matches!(
-            term,
-            "help" | "start" | "terms" | "skip" | "next" | "reset" | "visualize" | "view" | "replay" | "log" | "run"
-        )
-}
+    /// Rejects bisect terms that could inject flags or built-in `git bisect` subcommands.
+    fn valid_bisect_term(term: &str) -> bool {
+        !term.is_empty()
+            && !term.starts_with('-')
+            && !term.chars().any(|c| c.is_whitespace() || c == '\0' || c == '/' || c == ':')
+            && !matches!(
+                term,
+                "help"
+                    | "start"
+                    | "terms"
+                    | "skip"
+                    | "next"
+                    | "reset"
+                    | "visualize"
+                    | "view"
+                    | "replay"
+                    | "log"
+                    | "run"
+            )
+    }
 
     /// Exists while `bisect_mark` lets git choose the next commit. In it is git's log from before.
     fn asking_file(&self) -> Result<PathBuf> {

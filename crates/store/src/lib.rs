@@ -407,9 +407,8 @@ impl Store {
     pub fn forget_pages_after(&self, account: u64, key: &str, after_page: usize) -> Result<()> {
         let prefix = format!("{key}#");
         let conn = self.writer();
-        let mut q = conn.prepare_cached(
-            "SELECT key FROM page WHERE account = ?1 AND substr(key, 1, length(?2)) = ?2",
-        )?;
+        let mut q =
+            conn.prepare_cached("SELECT key FROM page WHERE account = ?1 AND substr(key, 1, length(?2)) = ?2")?;
         let stale: Vec<String> = q
             .query_map(params![account as i64, &prefix], |r| r.get::<_, String>(0))?
             .flatten()

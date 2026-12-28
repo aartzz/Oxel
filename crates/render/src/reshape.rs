@@ -104,7 +104,9 @@ impl FileDiff {
                 [((|r| r.old) as fn(&Row) -> Option<u32>, &mut limits.old), (|r| r.new, &mut limits.new)]
             {
                 let last = hunk.rows.iter().rev().find_map(number);
-                out.extend(hunk.rows.iter().find_map(number).zip(last).map(|(first, last)| first..last.saturating_add(1)));
+                out.extend(
+                    hunk.rows.iter().find_map(number).zip(last).map(|(first, last)| first..last.saturating_add(1)),
+                );
             }
         }
         limits
@@ -213,8 +215,12 @@ impl FileDiff {
                 if *end != Some(n) {
                     hunks.push(Hunk { section: "", rows: vec![] });
                 }
-                let row =
-                    Row { kind: RowKind::Context, old: Some(old.saturating_add(n - bounded.start)), new: Some(n), text };
+                let row = Row {
+                    kind: RowKind::Context,
+                    old: Some(old.saturating_add(n - bounded.start)),
+                    new: Some(n),
+                    text,
+                };
                 hunks.last_mut().expect("just added").rows.push(row);
                 *end = Some(n.saturating_add(1));
             }

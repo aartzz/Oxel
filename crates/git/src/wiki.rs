@@ -231,11 +231,7 @@ impl Wiki {
             let mut stdin = child.stdin.take();
             std::thread::scope(|scope| {
                 let writer = scope.spawn(move || {
-                    if let Some(mut pipe) = stdin.take() {
-                        std::io::Write::write_all(&mut pipe, input)
-                    } else {
-                        Ok(())
-                    }
+                    if let Some(mut pipe) = stdin.take() { std::io::Write::write_all(&mut pipe, input) } else { Ok(()) }
                 });
                 let out = child.wait_with_output();
                 let written = writer.join().unwrap_or(Ok(()));
