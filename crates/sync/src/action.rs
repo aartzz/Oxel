@@ -1680,7 +1680,7 @@ impl Engine {
             return Ok(());
         }
         let still = self.inner.hold_pages();
-        if !self.inner.store.outbox(Some(entry.account))?.contains(entry) {
+        if !self.inner.store.retry_failed(entry)? {
             return Ok(());
         }
         if self.inner.is_bulk(entry.account, entry.id) {
@@ -1688,7 +1688,6 @@ impl Engine {
         } else if let Ok(action) = serde_json::from_str::<Action>(&entry.action) {
             action.apply(entry.account, &self.inner.store)?;
         }
-        self.inner.store.retry_failed(entry)?;
         drop(still);
         self.inner.outbox_changed();
         Ok(())
@@ -1810,8 +1809,11 @@ impl Inner {
                 let _ = self.store.fail(entry.account, entry.id, words);
                 continue;
             }
-            // It knows by itself whether it may still go out.
-            if entry.state == OutboxState::Sending && task_issue::of(&entry).is_some() {
+            // Repeatable actions and task-issue actions may safely be sent again after a crash.
+            if entry.state == OutboxState::Sending
+                && (task_issue::of(&entry).is_some()
+                    || serde_json::from_str::<Action>(&entry.action).is_ok_and(|a| a.repeatable()))
+            {
                 let _ = self.store.set_outbox_state(entry.account, entry.id, OutboxState::Waiting);
                 continue;
             }
@@ -1853,15 +1855,13 @@ impl Inner {
             let _ = self.store.fail(account, id, &ApiError::SignedOut.to_string());
             return Duration::ZERO;
         };
-        // Written down first: if Oxel stops now, it must not send this again by itself.
+        // Claim every entry before sending so withdraw/rewrite/coalescing and other windows see it as in-flight.
         let bulk = self.is_bulk(account, id);
-        if bulk || !action.repeatable() {
-            match if bulk { self.claim_bulk(entry) } else { self.store.claim(entry) } {
-                Ok(true) => {}
-                // It was changed or taken back a moment ago.
-                Ok(false) => return Duration::ZERO,
-                Err(_) => return self.config.pause,
-            }
+        match if bulk { self.claim_bulk(entry) } else { self.store.claim(entry) } {
+            Ok(true) => {}
+            // It was changed or taken back a moment ago.
+            Ok(false) => return Duration::ZERO,
+            Err(_) => return self.config.pause,
         }
         if let Action::Edit { repo, number, edit: Edit::Fate(fate) } = &action {
             return self.send_fate(&client, entry, (repo, *number), fate);
@@ -1875,7 +1875,7 @@ impl Inner {
         let wait = |pause| {
             if bulk {
                 let _ = self.release_bulk(account, id);
-            } else if !action.repeatable() {
+            } else {
                 let _ = self.store.set_outbox_state(account, id, OutboxState::Waiting);
             }
             pause
@@ -1939,6 +1939,11 @@ impl Inner {
                         }
                         self.send_files_of(account, &action, &created);
                         self.after_creation(account, &action, &created);
+                        for want in action.touches_in(account, &self.store) {
+                            if self.store.page(account, &want.key()).is_ok_and(|p| p.is_some()) {
+                                self.renew(account, want);
+                            }
+                        }
                         let _ = self.store.set_setting(&format!("created:{id}"), &created);
                         let _ = self.store.unqueue(account, id);
                         return self.config.pause;
@@ -2187,7 +2192,14 @@ pub(crate) fn resolve_node_id(
 
 pub(crate) fn parse_iso_unix(s: &str) -> Option<u64> {
     let b = s.as_bytes();
-    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+    if b.len() < 19
+        || !b[..19].is_ascii()
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
     let y: i64 = s[0..4].parse().ok()?;
