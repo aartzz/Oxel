@@ -95,7 +95,7 @@ impl Repo {
 
     fn keep_bisect(&self, kept: &Kept) -> Result<()> {
         let text = serde_json::to_string(kept).map_err(|e| GitError::Gix(e.to_string()))?;
-        Ok(fs::write(self.bisect_file()?, text)?)
+        Ok(crate::run::atomic_write(&self.bisect_file()?, text.as_bytes())?)
     }
 
     /// The bisect in progress. With the last answer in `known`, nothing is counted again if nothing changed.
@@ -115,6 +115,11 @@ impl Repo {
         let mut terms = terms.lines().map(str::to_owned);
         let bad = terms.next().unwrap_or_else(|| "bad".into());
         let good = terms.next().unwrap_or_else(|| "good".into());
+        for term in [&bad, &good] {
+            if !Self::valid_bisect_term(term) {
+                return Err(GitError::InvalidInput(format!("Invalid bisect term: {term}")));
+            }
+        }
         let subject = self.git_read(["log", "-1", "--no-show-signature", "--format=%s", &oid, "--"])?.stdout_string();
         let (found, maybe) = ending(&log, &bad);
         let refs = self.git_read(["for-each-ref", "--format=%(refname)", "refs/bisect/"])?.stdout_string();
@@ -279,13 +284,13 @@ impl Repo {
         // Git doesn't say which commit comes next before it checks it out, and replaces ignored files on the way. With
         // this ref it only moves the ref, so that the files can be looked at first.
         let asking = self.asking_file()?;
-        fs::write(&asking, self.bisect_log())?;
-        self.git_write(["update-ref", BISECT_HEAD, seen])?;
-        let next = self.bisect_answer(word).and_then(|()| self.bisect_head());
-        let gone = self.git_write(["update-ref", "-d", BISECT_HEAD]);
-        if gone.is_ok() {
-            fs::remove_file(&asking)?;
+        crate::run::atomic_write(&asking, self.bisect_log().as_bytes())?;
+        if let Err(e) = self.git_write(["update-ref", BISECT_HEAD, seen]) {
+            let _ = fs::remove_file(&asking);
+            return Err(e);
         }
+        let next = self.bisect_answer(word).and_then(|()| self.bisect_head());
+        let gone = self.git_write(["update-ref", "-d", BISECT_HEAD]).and_then(|_| Ok(fs::remove_file(&asking)?));
         let moved = next.and_then(|next| {
             gone?;
             let Some(next) = next.filter(|next| next != seen) else { return Ok(()) };
@@ -309,6 +314,17 @@ impl Repo {
             },
         }
     }
+
+/// Rejects bisect terms that could inject flags or built-in `git bisect` subcommands.
+fn valid_bisect_term(term: &str) -> bool {
+    !term.is_empty()
+        && !term.starts_with('-')
+        && !term.chars().any(|c| c.is_whitespace() || c == '\0' || c == '/' || c == ':')
+        && !matches!(
+            term,
+            "help" | "start" | "terms" | "skip" | "next" | "reset" | "visualize" | "view" | "replay" | "log" | "run"
+        )
+}
 
     /// Exists while `bisect_mark` lets git choose the next commit. In it is git's log from before.
     fn asking_file(&self) -> Result<PathBuf> {
@@ -360,7 +376,7 @@ impl Repo {
         for (name, oid) in before.refs.iter().map(|(name, oid)| (&name[..], oid)).chain(expected) {
             self.git_write(["update-ref", name, oid])?;
         }
-        Ok(fs::write(self.git_dir().join("BISECT_LOG"), &before.log)?)
+        Ok(crate::run::atomic_write(&self.git_dir().join("BISECT_LOG"), &before.log)?)
     }
 
     /// Lets a command answer until the commit is found, as `git bisect run` does: 0 is good, 125 skips, anything else up
