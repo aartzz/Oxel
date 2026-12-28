@@ -224,7 +224,7 @@ impl Repo {
                 }
             }
             if found.is_empty() {
-                found = format!("0 {}\t{path}\0", "0".repeat(oid.len())).into_bytes();
+                found = format!("0 {}\t{path}\0", "0".repeat(base.len())).into_bytes();
             }
             entries.extend(found);
         }
