@@ -90,8 +90,9 @@ pub fn play_button() -> Div {
 /// Plays a video over the page. `shape` is its width and height.
 pub fn open_video(url: String, shape: (f32, f32), window: &mut Window, cx: &mut App) {
     let Some(video) = Video::play(&url, window) else { return crate::leave(&url, crate::Gap::FileType, cx) };
+    let shape = if shape.0 > 0. && shape.1 > 0. { shape } else { (640., 360.) };
     let size = window.viewport_size();
-    let room = (f32::from(size.width) - 128., f32::from(size.height) - 200.);
+    let room = ((f32::from(size.width) - 128.).max(160.), (f32::from(size.height) - 200.).max(120.));
     let zoom = (room.0 / shape.0).min(room.1 / shape.1);
     let (width, height) = (shape.0 * zoom, shape.1 * zoom);
     let view = cx.new(|_| Movie { video: Rc::new(video), size: (width, height) });
@@ -192,6 +193,9 @@ struct Large {
 
 /// How large a picture shows so that all of it can be seen, at most at twice its size.
 fn fitting((width, height): (f32, f32), room: (f32, f32)) -> f32 {
+    if width <= 0. || height <= 0. || room.0 <= 0. || room.1 <= 0. {
+        return 1.;
+    }
     (room.0 / width).min(room.1 / height).min(2.)
 }
 

@@ -97,8 +97,9 @@ impl Render for MediaView {
         match still {
             Some(Drawing::Working) => middle().child(div().text_color(color(p.fg_muted)).child("Loading the video…")),
             Some(Drawing::Ready { file, width, height, .. }) => {
-                let shown = width.min(960.);
-                let size = (px(shown), px(shown * height / width));
+                let (w, h) = if width > 0. && height > 0. { (width, height) } else { (640., 360.) };
+                let shown = w.min(960.);
+                let size = (px(shown), px(shown * h / w));
                 let picture = img(file).w(size.0).h(size.1).object_fit(ObjectFit::Contain);
                 middle().child(
                     div()
@@ -109,7 +110,7 @@ impl Render for MediaView {
                         .rounded(px(6.))
                         .overflow_hidden()
                         .cursor_pointer()
-                        .on_click(play((width, height)))
+                        .on_click(play((w, h)))
                         .child(picture)
                         .child(embed::play_button()),
                 )
