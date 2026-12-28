@@ -276,8 +276,7 @@ jobs:
 
   draft:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    # 0.1.0-rc.1 is for the Mac only. From rc.2 on: `needs: [check, mac, windows]`, and the packages of all three.
-    needs: [mac]
+    needs: [check, mac, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -287,20 +286,21 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: oxel-macos-dmg
+          pattern: oxel-*
+          merge-multiple: true
           path: packages
       - name: Prepare draft for review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "::notice::There is a release for this tag already, for example from tools/release-mac.sh."
-            exit 0
-          fi
+          sh tools/release-packages.sh packages
+          files=(packages/*.dmg packages/*.exe packages/*.deb packages/*.AppImage packages/SHA256SUMS)
+          # tools/release-mac.sh may have made the draft already, with the Mac's package only.
+          case "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || true)" in
+            true) gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber; exit ;;
+            false) echo "::error::$GITHUB_REF_NAME is published already, so its files stay as they are."; exit 1 ;;
+          esac
           sh tools/release-notes.sh "$GITHUB_REF_NAME" > notes.md
-          cd packages
-          sha256sum --check SHA256SUMS
-          cd ..
           flags=(--draft --verify-tag)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --title "Oxel $GITHUB_REF_NAME" --notes-file notes.md packages/{*.dmg,SHA256SUMS}
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --title "Oxel $GITHUB_REF_NAME" --notes-file notes.md "${files[@]}"

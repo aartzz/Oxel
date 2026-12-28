@@ -105,7 +105,7 @@ if [ -n "$draft" ]; then
   [ "$(git -C "$root" rev-parse "$tag^{commit}")" = "$commit" ] || { echo "$tag is another commit here." >&2; exit 1; }
   set -- --draft --verify-tag --title "Oxel $tag" --notes-file "$out/notes.md"
   case "$tag" in *-*) set -- "$@" --prerelease ;; esac
-  # The draft may come before CI's own: that one sees it and leaves it alone.
+  # The draft may come before CI's own: that one then puts its packages for all three systems into it.
   git -C "$root" push origin "refs/tags/$tag"
   gh release create "$tag" "$@" "$out/$dmg" "$out/SHA256SUMS"
 fi
