@@ -435,16 +435,20 @@ pub fn plan_import(
         }
         match validate_leaf(&norm_path, val) {
             Ok(parsed) => {
+                let effective = match (norm_path.first().map(String::as_str), norm_path.get(1).map(String::as_str)) {
+                    (Some("font"), Some("size")) => Value::from(f64::from(parsed.font.size)),
+                    (Some("font"), Some("code_size")) => Value::from(f64::from(parsed.font.code_size)),
+                    _ => val.clone(),
+                };
                 let now = display_value(&norm_path, current);
                 let then = display_value(&norm_path, &parsed);
                 if now != then {
-                    plan.changes.push(ImportChange {
-                        path: norm_path,
-                        name: display_key,
-                        now,
-                        then,
-                        value: val.clone(),
-                    });
+                    let change = ImportChange { path: norm_path.clone(), name: display_key, now, then, value: effective };
+                    if let Some(existing) = plan.changes.iter_mut().find(|c| c.path == norm_path) {
+                        *existing = change;
+                    } else {
+                        plan.changes.push(change);
+                    }
                 }
             }
             Err(reason) => {
