@@ -241,6 +241,12 @@ impl Cards {
         if self.asked.get(&id).is_some_and(|then| now.duration_since(*then).as_secs() < wait) {
             return;
         }
+        if self.asked.len() > 500 {
+            self.asked.retain(|_, then| now.duration_since(*then).as_secs() < FRESH);
+            if self.asked.len() > 500 {
+                self.asked.clear();
+            }
+        }
         self.asked.insert(id, now);
         engine.want(at.account, want, Priority::Now, FRESH);
     }
