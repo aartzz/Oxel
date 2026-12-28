@@ -5,6 +5,8 @@ use std::io::Read;
 
 use flate2::{Crc, read::DeflateDecoder};
 
+const MAX_ENTRIES: u64 = 100_000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     pub name: String,
@@ -68,27 +70,38 @@ fn member(bytes: &[u8], at: usize) -> Option<(Member, usize)> {
         locked: field(8, 2)? & 1 == 1,
     };
     // Numbers that don't fit are in the extra part, one after the other.
-    let (mut from, to) = (at + 46 + name, at + 46 + name + extra);
-    while from + 4 <= to {
+    let mut from = at.checked_add(46)?.checked_add(name)?;
+    let to = from.checked_add(extra)?;
+    while from.checked_add(4).is_some_and(|end| end <= to) {
         let (kind, len) = (int(bytes, from, 2)?, int(bytes, from + 2, 2)? as usize);
+        let field_end = from.checked_add(4)?.checked_add(len)?;
+        if field_end > to {
+            return None;
+        }
         if kind == 1 {
             let mut next = from + 4;
             for number in [&mut found.size, &mut found.packed, &mut found.at] {
                 if *number == 0xffff_ffff {
+                    if next.checked_add(8).is_none_or(|end| end > field_end) {
+                        return None;
+                    }
                     *number = int(bytes, next, 8)?;
                     next += 8;
                 }
             }
         }
-        from += 4 + len;
+        from = field_end;
     }
-    Some((found, to + remark))
+    Some((found, to.checked_add(remark)?))
 }
 
 impl Archive {
     pub fn open(bytes: Vec<u8>) -> Result<Self, String> {
         let broken = || "This file is no zip, or it broke on the way.".to_string();
         let (count, start) = list_at(&bytes).ok_or_else(broken)?;
+        if count > MAX_ENTRIES {
+            return Err("This zip has too many files to show here.".into());
+        }
         let mut at = usize::try_from(start).map_err(|_| broken())?;
         let mut members = vec![];
         for _ in 0..count {
@@ -111,9 +124,15 @@ impl Archive {
         if member.size > most {
             return Err("This file is too large to show here.".into());
         }
+        if member.method == 0 && member.packed != member.size {
+            return Err("This file broke on the way.".into());
+        }
         let packed = || {
             let at = usize::try_from(member.at).ok()?;
-            let from = at.checked_add(30 + int(&self.bytes, at.checked_add(26)?, 2)? as usize)?;
+            if !self.bytes.get(at..)?.starts_with(b"PK\x03\x04") {
+                return None;
+            }
+            let from = at.checked_add(30)?.checked_add(int(&self.bytes, at.checked_add(26)?, 2)? as usize)?;
             let from = from.checked_add(int(&self.bytes, at.checked_add(28)?, 2)? as usize)?;
             self.bytes.get(from..from.checked_add(usize::try_from(member.packed).ok()?)?)
         };
@@ -121,7 +140,12 @@ impl Archive {
         let mut out = vec![];
         match member.method {
             0 => out.extend_from_slice(packed),
-            8 => drop(DeflateDecoder::new(packed).take(most + 1).read_to_end(&mut out).map_err(|e| e.to_string())?),
+            8 => drop(
+                DeflateDecoder::new(packed)
+                    .take(most.saturating_add(1))
+                    .read_to_end(&mut out)
+                    .map_err(|e| e.to_string())?,
+            ),
             _ => return Err("Oxel doesn't know how this file is packed.".into()),
         }
         let mut crc = Crc::new();
