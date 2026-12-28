@@ -167,8 +167,8 @@ impl Engine {
     /// receiver is dropped. A log that is complete is kept.
     pub fn agent_log(&self, account: u64, session: &str, follow: bool) -> async_channel::Receiver<LogNews> {
         let (tell, news) = async_channel::unbounded();
-        let (inner, session) = (self.inner.clone(), session.to_string());
-        std::thread::spawn(move || {
+        let session = session.to_string();
+        self.spawn(move |inner| {
             if let Ok(Some(saved)) = inner.store.page(account, &log_key(&session)) {
                 let _ = tell.send_blocking(LogNews::Lines(saved.body.lines().map(String::from).collect()));
                 let _ = tell.send_blocking(LogNews::End(Ok(())));
