@@ -1063,7 +1063,11 @@ fn theme_only(url: &str) -> Option<bool> {
 }
 
 fn build_image(node: &Handle, ctx: &Ctx) -> Image {
-    let parse_dim = |name: &str| attr(node, name).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
+    let parse_dim = |name: &str| {
+        attr(node, name)
+            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+            .filter(|n| n.is_finite() && *n > 0.0 && *n <= 100_000.0)
+    };
     let src = attr(node, "src").unwrap_or_default();
     let alt = attr(node, "alt").unwrap_or_default();
     let canonical = attr(node, "data-canonical-src").filter(|s| !s.is_empty());
