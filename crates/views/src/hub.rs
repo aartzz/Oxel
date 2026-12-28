@@ -1,7 +1,7 @@
 //! What every page shares: the store, the sync engine, and a way to open other pages.
 
 use std::{
-    any::Any,
+    any::{Any, TypeId},
     cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
@@ -73,7 +73,7 @@ pub struct Hub {
     parsed: RefCell<Parsed>,
 }
 
-type Parsed = HashMap<(u64, String), Option<Rc<dyn Any>>>;
+type Parsed = HashMap<(u64, String, TypeId), Option<Rc<dyn Any>>>;
 
 /// How to get to another page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +191,7 @@ impl Hub {
                             match &change {
                                 Change::Accounts => hub.reload_accounts(),
                                 Change::Page(account, key) => {
-                                    hub.parsed.get_mut().remove(&(*account, key.clone()));
+                                    hub.parsed.get_mut().retain(|(a, k, _), _| a != account || k != key);
                                     hub.review_changed(*account, key, cx);
                                     if let Some(repo) = crate::autolink::repo_of_key(key) {
                                         crate::autolink::ask(hub, *account, repo);
@@ -313,10 +313,11 @@ impl Hub {
 
     /// A saved answer, read once until it changes.
     pub fn saved<T: DeserializeOwned + 'static>(&self, account: u64, want: &Want) -> Option<Rc<T>> {
-        let id = (account, want.key());
+        let key = want.key();
+        let id = (account, key.clone(), TypeId::of::<T>());
         let known = self.parsed.borrow().get(&id).cloned();
         let read = || {
-            let page = self.store.page_as::<T>(account, &id.1).ok().flatten();
+            let page = self.store.page_as::<T>(account, &key).ok().flatten();
             let page = page.map(|page| Rc::new(page) as Rc<dyn Any>);
             let mut parsed = self.parsed.borrow_mut();
             // Enough for every open tab. Reading one again takes a moment, not more.
