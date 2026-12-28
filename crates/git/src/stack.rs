@@ -158,11 +158,29 @@ impl Repo {
         if destination.lines().count() != 1 || destination != self.stack_text(&["remote", "get-url", &remote])? {
             return Err(changed());
         }
-        for (_, oid, private) in &refs {
-            self.git_write(["branch", "--no-track", private, oid])?;
-        }
-        self.add_worktree(path, &WorktreeFrom::Branch(top))?;
-        let tree = Self::open(path)?;
+        let mut made_branches: Vec<&str> = Vec::with_capacity(refs.len());
+        let mut made_worktree = false;
+        let setup = (|| -> Result<Self> {
+            for (_, oid, private) in &refs {
+                self.git_write(["branch", "--no-track", private, oid])?;
+                made_branches.push(private);
+            }
+            self.add_worktree(path, &WorktreeFrom::Branch(top))?;
+            made_worktree = true;
+            Self::open(path)
+        })();
+        let tree = match setup {
+            Ok(tree) => tree,
+            Err(err) => {
+                if made_worktree {
+                    let _ = self.remove_worktree(path, false);
+                }
+                for private in made_branches {
+                    let _ = self.delete_branch(private, true);
+                }
+                return Err(err);
+            }
+        };
         let note = StackPush { remote, destination: repo.into(), refs };
         let before = tree.current_branch_oid();
         let result = tree.rebase_with(Some(&onto), &steps, Some(&along));
@@ -175,7 +193,10 @@ impl Repo {
             return result;
         }
         tree.record_rebase("rebase stack", before, along);
-        fs::write(tree.git_dir().join("oxel-stack.json"), serde_json::to_vec(&note).map_err(|_| changed())?)?;
+        crate::run::atomic_write(
+            &tree.git_dir().join("oxel-stack.json"),
+            &serde_json::to_vec(&note).map_err(|_| changed())?,
+        )?;
         Ok(())
     }
     pub fn pending_stack(&self) -> Option<StackPush> {
