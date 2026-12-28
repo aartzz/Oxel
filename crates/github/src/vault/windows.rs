@@ -33,6 +33,17 @@ fn refused(error: Error) -> VaultError {
     VaultError::Keychain(error.to_string())
 }
 
+struct CredBuffer(*mut std::ffi::c_void);
+
+impl Drop for CredBuffer {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: Allocated by CredReadW or CredEnumerateW and freed once on drop.
+            unsafe { CredFree(self.0) };
+        }
+    }
+}
+
 fn load(service: &str, account: u64) -> Result<Option<Tokens>, VaultError> {
     let name = target(service, account);
     let mut found: *mut CREDENTIALW = ptr::null_mut();
@@ -40,11 +51,14 @@ fn load(service: &str, account: u64) -> Result<Option<Tokens>, VaultError> {
     if check(unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) })?.is_none() {
         return Ok(None);
     }
-    // SAFETY: Windows made the credential and says how long its content is. It is freed once, after the last use.
+    if found.is_null() {
+        return Err(VaultError::Corrupt);
+    }
+    let _guard = CredBuffer(found.cast());
+    // SAFETY: Windows made the credential and says how long its content is; `_guard` frees it on exit.
     unsafe {
         let (start, len) = ((*found).CredentialBlob, (*found).CredentialBlobSize as usize);
         let tokens = if start.is_null() { Err(VaultError::Corrupt) } else { read(slice::from_raw_parts(start, len)) };
-        CredFree(found.cast());
         tokens.map(Some)
     }
 }
@@ -79,22 +93,34 @@ fn delete(service: &str, account: u64) -> Result<(), VaultError> {
 }
 
 fn accounts(service: &str) -> Result<Vec<u64>, VaultError> {
-    let filter = wide(&format!("{service}:*"));
+    let prefix = format!("{service}:");
+    let filter = wide(&format!("{prefix}*"));
     let (mut count, mut items) = (0, ptr::null_mut::<*mut CREDENTIALW>());
     // SAFETY: the filter ends with a zero, and the list is only read when the call says it worked.
     if check(unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut items) })?.is_none() {
         return Ok(vec![]);
     }
-    // SAFETY: Windows made a list of `count` credentials with names that end with a zero, all freed together.
+    if items.is_null() {
+        return Ok(vec![]);
+    }
+    let _guard = CredBuffer(items.cast());
+    if count == 0 {
+        return Ok(vec![]);
+    }
+    // SAFETY: Windows made a list of `count` credentials with NUL-terminated names; `_guard` frees them together.
     unsafe {
-        let found = slice::from_raw_parts(items, count as usize).iter().filter_map(|item| {
-            let name = (**item).TargetName;
+        let found = slice::from_raw_parts(items, count as usize).iter().filter_map(|&item| {
+            if item.is_null() {
+                return None;
+            }
+            let name = (*item).TargetName;
+            if name.is_null() {
+                return None;
+            }
             let len = (0..).take_while(|i| *name.add(*i) != 0).count();
-            String::from_utf16(slice::from_raw_parts(name, len)).ok()?.rsplit(':').next()?.parse().ok()
+            String::from_utf16(slice::from_raw_parts(name, len)).ok()?.strip_prefix(&prefix)?.parse().ok()
         });
-        let found = found.collect();
-        CredFree(items.cast());
-        Ok(found)
+        Ok(found.collect())
     }
 }
 
