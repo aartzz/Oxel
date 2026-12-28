@@ -118,8 +118,17 @@ fn look_at(archive: &Archive, index: usize) -> Shown {
         Ok(bytes) => bytes,
         Err(why) => return Shown::Note(why),
     };
-    if let Some(format) = picture(&archive.members[index].name) {
-        return Shown::Picture(Arc::new(Image::from_bytes(format, bytes)));
+    if picture(&archive.members[index].name).is_some() {
+        let Some(mut decoded) = crate::code::kinds::picture::decode(&bytes) else {
+            return Shown::Note("This picture couldn't be read.".into());
+        };
+        if decoded.width() > 4_000 || decoded.height() > 4_000 {
+            decoded = decoded.thumbnail(4_000, 4_000);
+        }
+        return match crate::code::kinds::picture::encode(decoded) {
+            Some(image) => Shown::Picture(image),
+            None => Shown::Note("This picture couldn't be read.".into()),
+        };
     }
     if bytes.iter().take(8000).any(|b| *b == 0) {
         return Shown::Note("This file isn't text, so there is nothing to show. Save the artifact to open it.".into());
@@ -131,6 +140,12 @@ fn look_at(archive: &Archive, index: usize) -> Shown {
 
 impl ArtifactPage {
     pub fn new(account: u64, repo: String, run: u64, id: u64, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| {
+            if let Shown::Picture(image) = &this.shown {
+                crate::code::kinds::picture::forget(image, cx);
+            }
+        })
+        .detach();
         cx.subscribe(&hub(cx).clone(), |this, _, change: &Change, cx| {
             if matches!(change, Change::Page(account, key) if *account == this.account && this.keys.contains(key)) {
                 this.reload(cx);
@@ -275,7 +290,9 @@ impl ArtifactPage {
         if archive.members.is_empty() {
             return;
         }
-        self.shown = Shown::Loading;
+        if let Shown::Picture(image) = std::mem::replace(&mut self.shown, Shown::Loading) {
+            crate::code::kinds::picture::forget(&image, cx);
+        }
         let archive = archive.clone();
         self.list.scroll_to_item(0, ScrollStrategy::Top);
         cx.spawn(async move |this, cx| {
@@ -283,8 +300,12 @@ impl ArtifactPage {
             let _ = this.update(cx, |this, cx| {
                 // Another file may have been opened meanwhile.
                 if this.pick == pick {
-                    this.shown = shown;
+                    if let Shown::Picture(old) = std::mem::replace(&mut this.shown, shown) {
+                        crate::code::kinds::picture::forget(&old, cx);
+                    }
                     cx.notify();
+                } else if let Shown::Picture(unused) = shown {
+                    crate::code::kinds::picture::forget(&unused, cx);
                 }
             });
         })
