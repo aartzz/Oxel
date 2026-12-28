@@ -124,9 +124,11 @@ impl<V: 'static> Clock<V> {
             return;
         };
         let left = pause.saturating_sub(cx.background_executor().now().duration_since(self.last.get()));
-        let clock = self.clone();
+        // Hold a weak reference so dropping the subscriber cancels the timer immediately.
+        let clock = Rc::downgrade(self);
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(left).await;
+            let Some(clock) = clock.upgrade() else { return };
             let _ = this.update(cx, |this, cx| {
                 clock.look(this, cx);
                 clock.wind(this, cx);
