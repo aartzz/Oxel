@@ -79,7 +79,8 @@ impl Drop for StopSearch {
 /// The lines found so far. Reading the next one waits for git.
 pub struct FoundLines {
     child: Arc<Mutex<Child>>,
-    out: BufReader<ChildStdout>,
+    out: Option<BufReader<ChildStdout>>,
+    stderr: Option<std::thread::JoinHandle<String>>,
     prefix: String,
     line: Vec<u8>,
     /// Where the files are, if those on disk are searched.
@@ -94,7 +95,8 @@ impl Iterator for FoundLines {
     fn next(&mut self) -> Option<FoundLine> {
         loop {
             self.line.clear();
-            if self.out.read_until(b'\n', &mut self.line).ok()? == 0 {
+            let out = self.out.as_mut()?;
+            if out.read_until(b'\n', &mut self.line).ok()? == 0 {
                 return None;
             }
             let Some(found) = parse(&String::from_utf8_lossy(&self.line), &self.prefix) else { continue };
@@ -111,18 +113,28 @@ impl Iterator for FoundLines {
 
 impl FoundLines {
     /// What git complained about once all lines are read, such as a wrong regular expression.
-    pub fn problem(self) -> Option<GitError> {
-        let Self { child, out, .. } = self;
+    pub fn problem(mut self) -> Option<GitError> {
         // Git waits forever for someone to read what is left.
-        drop(out);
-        let mut child = child.lock().ok()?;
-        let mut stderr = String::new();
-        child.stderr.take()?.read_to_string(&mut stderr).ok()?;
-        let status = child.wait().ok()?;
+        self.out.take();
+        let status = self.child.lock().ok()?.wait().ok()?;
+        let stderr = self.stderr.take().and_then(|h| h.join().ok()).unwrap_or_default();
         // 1 means nothing was found, and no code that something stopped it.
         let failed = status.code().is_some_and(|code| code > 1);
         let says = stderr.trim().trim_start_matches("fatal: ").to_string();
         failed.then_some(GitError::InvalidInput(says))
+    }
+}
+
+impl Drop for FoundLines {
+    fn drop(&mut self) {
+        self.out.take();
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(handle) = self.stderr.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -196,10 +208,20 @@ impl Repo {
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
         let out = child.stdout.take().ok_or_else(|| GitError::InvalidInput("git has no output".into()))?;
+        let stderr_pipe = child.stderr.take();
+        let stderr = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stderr_pipe {
+                let _ = pipe.by_ref().take(256 << 10).read_to_end(&mut buf);
+                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
         let child = Arc::new(Mutex::new(child));
         let lines = FoundLines {
             child: child.clone(),
-            out: BufReader::new(out),
+            out: BufReader::new(out).into(),
+            stderr: Some(stderr),
             prefix,
             line: vec![],
             disk: search.rev.is_none().then(|| self.path().to_path_buf()),
