@@ -102,12 +102,14 @@ impl Repo {
     /// Deletes a tag here, only if it still is the one that the person saw.
     pub fn remove_tag(&self, tag: &Tag) -> Result<()> {
         validate_name(&tag.name, "tag name")?;
+        validate_tag_oid(&tag.object)?;
         self.git_write(["update-ref", "-d", &tag_ref(&tag.name), &tag.object]).map(|_| ())
     }
 
     /// Brings a deleted tag back, if there is no new one with its name.
     pub fn restore_tag(&self, tag: &Tag) -> Result<()> {
         validate_name(&tag.name, "tag name")?;
+        validate_tag_oid(&tag.object)?;
         if self.tag_object(&tag.name)?.is_some() {
             return Err(GitError::UndoBlocked(format!("There is a new tag {} meanwhile.", tag.name)));
         }
@@ -142,6 +144,14 @@ impl Repo {
             }
         }
         Ok(notes)
+    }
+}
+
+fn validate_tag_oid(oid: &str) -> Result<()> {
+    if (oid.len() == 40 || oid.len() == 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(GitError::InvalidInput("invalid tag object id".into()))
     }
 }
 

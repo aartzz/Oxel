@@ -96,6 +96,9 @@ impl Repo {
     pub fn push(&self, opts: &PushOptions, progress: &mut dyn FnMut(Progress)) -> Result<()> {
         validate_name(&opts.remote, "remote")?;
         validate_name(&opts.branch, "branch")?;
+        if !self.git_read_raw(["check-ref-format", "--branch", &opts.branch])?.status.success() {
+            return Err(GitError::InvalidInput(format!("invalid branch name: {}", opts.branch)));
+        }
         let mut args: Vec<OsString> = vec!["push".into(), "--progress".into()];
         if opts.set_upstream {
             args.push("-u".into());
@@ -140,11 +143,16 @@ impl Repo {
         validate_name(remote, "remote")?;
         if let Some(head) = head {
             validate_name(head, "branch")?;
+            let valid_branch = self.git_read_raw(["check-ref-format", "--branch", head])?.status.success();
+            let tracking = format!("refs/remotes/{remote}/{head}");
+            let is_symref = self.git_read_raw(["symbolic-ref", "-q", &tracking])?.status.success();
             // The branch may be gone after merging.
-            let spec = format!("+refs/heads/{head}:refs/remotes/{remote}/{head}");
-            if self.git_write(["fetch", remote, &spec]).is_ok() {
-                self.switch_to_remote(remote, head)?;
-                return Ok(head.to_owned());
+            if valid_branch && !is_symref {
+                let spec = format!("+refs/heads/{head}:{tracking}");
+                if self.git_write(["fetch", remote, &spec]).is_ok() {
+                    self.switch_to_remote(remote, head)?;
+                    return Ok(head.to_owned());
+                }
             }
         }
         let pr_ref = format!("refs/pull/{number}/head");
