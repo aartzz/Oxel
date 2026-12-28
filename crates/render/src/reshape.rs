@@ -104,7 +104,7 @@ impl FileDiff {
                 [((|r| r.old) as fn(&Row) -> Option<u32>, &mut limits.old), (|r| r.new, &mut limits.new)]
             {
                 let last = hunk.rows.iter().rev().find_map(number);
-                out.extend(hunk.rows.iter().find_map(number).zip(last).map(|(first, last)| first..last + 1));
+                out.extend(hunk.rows.iter().find_map(number).zip(last).map(|(first, last)| first..last.saturating_add(1)));
             }
         }
         limits
@@ -115,8 +115,8 @@ impl FileDiff {
         let mut new: Vec<Range<u32>> = vec![];
         for line in self.rows.iter().filter(|r| r.kind == RowKind::Added).filter_map(|r| r.new) {
             match new.last_mut() {
-                Some(run) if run.end == line => run.end += 1,
-                _ => new.push(line..line + 1),
+                Some(run) if run.end == line => run.end = run.end.saturating_add(1),
+                _ => new.push(line..line.saturating_add(1)),
             }
         }
         Limits { old: vec![], new }
@@ -205,25 +205,28 @@ impl FileDiff {
         let mut hunks: Vec<Hunk> = vec![];
         // The next line on both sides, and the line after the last one that shows.
         let (mut old, mut new, mut end) = (1u32, 1u32, None);
+        let max_line = (lines.len() as u32).saturating_add(1);
         let fill = |hunks: &mut Vec<Hunk>, end: &mut Option<u32>, old: u32, gap: Range<u32>| {
-            for n in gap.clone().filter(|n| shown.iter().any(|s| s.contains(n))) {
+            let bounded = gap.start..gap.end.min(max_line);
+            for n in bounded.clone().filter(|n| shown.iter().any(|s| s.contains(n))) {
                 let Some(text) = line(n) else { break };
                 if *end != Some(n) {
                     hunks.push(Hunk { section: "", rows: vec![] });
                 }
-                let row = Row { kind: RowKind::Context, old: Some(old + (n - gap.start)), new: Some(n), text };
+                let row =
+                    Row { kind: RowKind::Context, old: Some(old.saturating_add(n - bounded.start)), new: Some(n), text };
                 hunks.last_mut().expect("just added").rows.push(row);
-                *end = Some(n + 1);
+                *end = Some(n.saturating_add(1));
             }
         };
         for hunk in self.hunks() {
             let Some(first) = hunk.rows.first() else { continue };
             // A hunk can start with a line that only the old file has.
-            let start = first.new.or(first.old.map(|o| (new + o).saturating_sub(old)))?;
+            let start = first.new.or(first.old.and_then(|o| new.checked_add(o)).map(|s| s.saturating_sub(old)))?;
             fill(&mut hunks, &mut end, old, new..start);
-            old += start.checked_sub(new)?;
-            new = start + count(&hunk.rows, |r| r.new);
-            old += count(&hunk.rows, |r| r.old);
+            old = old.checked_add(start.checked_sub(new)?)?;
+            new = start.checked_add(count(&hunk.rows, |r| r.new))?;
+            old = old.checked_add(count(&hunk.rows, |r| r.old))?;
             match hunks.last_mut().filter(|_| end == Some(start)) {
                 Some(before) => {
                     if before.section.is_empty() {
@@ -235,13 +238,16 @@ impl FileDiff {
             }
             end = Some(new);
         }
-        fill(&mut hunks, &mut end, old, new..lines.len() as u32 + 1);
+        fill(&mut hunks, &mut end, old, new..max_line);
         Some(Self::from_hunks(all, hunks))
     }
 
     /// The lines of the new file that are left out above the hunk in `row`.
     pub fn gap(&self, row: usize) -> Range<u32> {
-        let before = self.rows[..row].iter().rev().find_map(|r| r.new).map_or(1, |n| n + 1);
+        if row >= self.rows.len() {
+            return 1..1;
+        }
+        let before = self.rows[..row].iter().rev().find_map(|r| r.new).map_or(1, |n| n.saturating_add(1));
         let after = self.rows[row + 1..].iter().take_while(|r| r.kind != RowKind::Hunk).find_map(|r| r.new);
         before..after.unwrap_or(before).max(before)
     }
@@ -260,7 +266,7 @@ impl FileDiff {
 
     /// The first line of the new file below the last hunk.
     pub fn end(&self) -> u32 {
-        self.rows.iter().rev().find_map(|r| r.new).map_or(1, |n| n + 1)
+        self.rows.iter().rev().find_map(|r| r.new).map_or(1, |n| n.saturating_add(1))
     }
 }
 
