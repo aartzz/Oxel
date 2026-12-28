@@ -204,10 +204,16 @@ impl Wiki {
         // Forgets the helpers of the user's own git, so that nothing is saved or asked there.
         cmd.args(["-c", "credential.helper="]);
         if let Some(login) = &self.login {
+            let server = login.server.trim_end_matches('/');
+            let valid_server = (server.starts_with("https://") || server.starts_with("http://"))
+                && !server.contains(['=', '*', ' ', '\t', '\n', '\r', '\0'])
+                && server.split("://").nth(1).is_some_and(|host| !host.is_empty());
+            if !valid_server {
+                return Err(GitError::InvalidInput("wiki login server is not a valid HTTP(S) host".into()));
+            }
             cmd.arg("-c").arg(format!(
-                "credential.{}.helper=!f() {{ test \"$1\" = get && echo username=x-access-token && \
+                "credential.{server}.helper=!f() {{ test \"$1\" = get && echo username=x-access-token && \
                  echo \"password=${TOKEN}\"; }}; f",
-                login.server.trim_end_matches('/')
             ));
             cmd.env(TOKEN, &login.token);
         }
@@ -221,14 +227,30 @@ impl Wiki {
         cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(map_spawn_error)?;
-        if let Some(input) = input
-            && let Some(mut stdin) = child.stdin.take()
-        {
-            std::io::Write::write_all(&mut stdin, input)?;
-        }
-        let out = child.wait_with_output()?;
+        let (out, written) = if let Some(input) = input {
+            let mut stdin = child.stdin.take();
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(move || {
+                    if let Some(mut pipe) = stdin.take() {
+                        std::io::Write::write_all(&mut pipe, input)
+                    } else {
+                        Ok(())
+                    }
+                });
+                let out = child.wait_with_output();
+                let written = writer.join().unwrap_or(Ok(()));
+                (out, written)
+            })
+        } else {
+            (child.wait_with_output(), Ok(()))
+        };
+        let out = out?;
         let out = Output { stdout: out.stdout, stderr: out.stderr, status: out.status };
-        if out.status.success() { Ok(out) } else { Err(refusal(what, &out)) }
+        if !out.status.success() {
+            return Err(refusal(what, &out));
+        }
+        written?;
+        Ok(out)
     }
 }
 
@@ -346,9 +368,10 @@ impl Wiki {
 
     /// Sends a commit. Refused with [`GitError::Rejected`] if somebody else was faster.
     pub fn push(&self, commit: &str) -> Result<()> {
+        validate_name(&self.url, "address")?;
         check_id(commit)?;
         let head = self.git(["symbolic-ref", "HEAD"])?.stdout_string().trim().to_string();
-        self.git(["push", "--quiet", "--no-verify", &self.url, &format!("{commit}:{head}")])?;
+        self.git(["push", "--quiet", "--no-verify", "--", &self.url, &format!("{commit}:{head}")])?;
         self.git(["update-ref", &head, commit]).map(drop)
     }
 }
