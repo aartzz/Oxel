@@ -96,8 +96,9 @@ mod tests {
         std::fs::write(&animated, gif(10)).unwrap();
         let still = dir.path().join("image.png");
         RgbaImage::new(2, 3).save(&still).unwrap();
-        let preview = cx.update(|cx| Item::new(&animated.into(), 256, cx));
-        let png = cx.update(|cx| Item::new(&still.into(), 256, cx));
+        let dirty = std::rc::Rc::new(std::cell::Cell::new(false));
+        let preview = cx.update(|cx| Item::new(&animated.into(), 256, dirty.clone(), cx));
+        let png = cx.update(|cx| Item::new(&still.into(), 256, dirty, cx));
         cx.run_until_parked();
         assert_eq!(bytes(&preview), 64);
         assert_eq!(bytes(&png), 24);
