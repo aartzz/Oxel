@@ -237,7 +237,6 @@ fn main() {
             }
         })
         .detach();
-        keys::set_menus(cx);
         let opening = workspace::open(cx);
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {

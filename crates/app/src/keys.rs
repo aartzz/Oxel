@@ -4,9 +4,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::workspace::*;
 use gpui_kit::{prelude::*, *};
-use settings::Settings;
+use settings::{Density, DiffView, Mode, Settings};
 use views::keys::{Key, KeyProblem, Shortcuts, key};
 use views::shortcut_rules::{KeyWord, format_chord, guard_plain_context, is_default_disabled, parse_key_words};
+use views::{
+    EditorBold, EditorCode, EditorItalic, EditorLink, EditorOutside, EditorPastePlain, EditorQuote, FindNext, FindOpen,
+    FindPrevious, try_hub,
+};
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +22,10 @@ fn table(voice_over: bool) -> Vec<Key> {
         key("cmd-h", Hide, None, "Hide", "Window"),
         key("alt-cmd-h", HideOthers, None, "Hide others", "Window"),
         key("cmd-m", Minimize, None, "Minimize", "Window"),
+        key("ctrl-cmd-f", ToggleFullScreen, None, "Toggle full screen", "Window"),
+        key("cmd-=", TextSizeLarger, None, "Larger text", "View"),
+        key("cmd--", TextSizeSmaller, None, "Smaller text", "View"),
+        key("cmd-0", TextSizeReset, None, "Actual text size", "View"),
         key("cmd-t", NewTab, None, "New tab", "Window"),
         key("cmd-w", CloseTab, None, "Close tab", "Window"),
         key("cmd-shift-w", CloseWindow, None, "Close window", "Window"),
@@ -276,16 +284,62 @@ fn apply_with(settings: &Settings, key_lines: &BTreeMap<String, usize>, voice_ov
     problems
 }
 
+/// Tracks dynamic window state reflected in the macOS menu bar (such as Full Screen label).
+#[derive(Default)]
+struct MenuState {
+    fullscreen: bool,
+}
+
+impl Global for MenuState {}
+
+/// Updates the fullscreen menu title (`Enter Full Screen` / `Exit Full Screen`) when window state changes.
+pub fn set_fullscreen(fullscreen: bool, cx: &mut App) {
+    let changed = cx.try_global::<MenuState>().is_none_or(|state| state.fullscreen != fullscreen);
+    cx.set_global(MenuState { fullscreen });
+    if changed {
+        set_menus(cx);
+    }
+}
+
 pub fn set_menus(cx: &mut App) {
     let menu = |name: &str, items: Vec<MenuItem>| Menu::new(name.to_string()).items(items);
+    let fullscreen = cx.try_global::<MenuState>().is_some_and(|state| state.fullscreen);
+    let (settings, accounts, scope) = try_hub(cx)
+        .map(|h| {
+            let h = h.read(cx);
+            (h.settings.clone(), h.accounts.clone(), h.scope)
+        })
+        .unwrap_or_else(|| (Settings::default(), vec![], None));
+
+    let mut account_items =
+        vec![MenuItem::action("Set Status…", SetStatus), MenuItem::action("Add Account…", AddAccount)];
+    if accounts.len() > 1 {
+        account_items.push(MenuItem::separator());
+        account_items.push(MenuItem::action("All Accounts", SwitchAccount(None)).checked(scope.is_none()));
+        for account in &accounts {
+            account_items.push(
+                MenuItem::action(account.login.clone(), SwitchAccount(Some(account.id)))
+                    .checked(scope == Some(account.id)),
+            );
+        }
+    }
+
+    let full_screen_label = if fullscreen { "Exit Full Screen" } else { "Enter Full Screen" };
+
     cx.set_menus([
         menu(
             "Oxel",
             vec![
+                MenuItem::action("About Oxel", About),
+                MenuItem::separator(),
+                MenuItem::action("Check for Updates…", CheckForUpdates),
                 MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::submenu(menu("Account", account_items)),
                 MenuItem::separator(),
                 MenuItem::action("Hide Oxel", Hide),
                 MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
                 MenuItem::separator(),
                 MenuItem::action("Quit Oxel", Quit),
             ],
@@ -294,9 +348,22 @@ pub fn set_menus(cx: &mut App) {
             "File",
             vec![
                 MenuItem::action("New Tab", NewTab),
-                MenuItem::action("Go to Anything…", TogglePalette),
+                MenuItem::action("Duplicate Tab", DuplicateTab),
+                MenuItem::separator(),
+                MenuItem::action("New Issue…", NewIssue),
+                MenuItem::action("New Pull Request…", NewPullRequest),
+                MenuItem::action("New Repository…", NewRepository),
+                MenuItem::action("New Gist…", NewGist),
+                MenuItem::action("New Gist from Clipboard", GistFromClipboard),
+                MenuItem::separator(),
+                MenuItem::action("Import Repository…", ImportRepository),
+                MenuItem::action("Publish Folder…", PublishFolder),
+                MenuItem::action("Clone Repository…", CloneRepository),
+                MenuItem::separator(),
                 MenuItem::action("Reopen Closed Tab", ReopenTab),
                 MenuItem::action("Close Tab", CloseTab),
+                MenuItem::action("Close Other Tabs", CloseOtherTabs),
+                MenuItem::action("Close Tabs to the Right", CloseTabsToRight),
                 MenuItem::action("Close Window", CloseWindow),
                 MenuItem::separator(),
                 MenuItem::action("Copy Link", CopyLink),
@@ -312,26 +379,181 @@ pub fn set_menus(cx: &mut App) {
                 MenuItem::os_action("Cut", gpui_kit::component::input::Cut, OsAction::Cut),
                 MenuItem::os_action("Copy", gpui_kit::component::input::Copy, OsAction::Copy),
                 MenuItem::os_action("Paste", gpui_kit::component::input::Paste, OsAction::Paste),
+                MenuItem::action("Paste as Plain Text", EditorPastePlain),
                 MenuItem::os_action("Select All", gpui_kit::component::input::SelectAll, OsAction::SelectAll),
+                MenuItem::separator(),
+                MenuItem::submenu(menu(
+                    "Find",
+                    vec![
+                        MenuItem::action("Find…", FindOpen),
+                        MenuItem::action("Find Next", FindNext),
+                        MenuItem::action("Find Previous", FindPrevious),
+                        MenuItem::separator(),
+                        MenuItem::action("Go to Anything…", TogglePalette),
+                        MenuItem::action("Search GitHub…", SearchGitHub),
+                        MenuItem::action("Search Code…", SearchCode),
+                    ],
+                )),
+                MenuItem::submenu(menu(
+                    "Formatting",
+                    vec![
+                        MenuItem::action("Bold", EditorBold),
+                        MenuItem::action("Italic", EditorItalic),
+                        MenuItem::action("Inline Code", EditorCode),
+                        MenuItem::action("Link", EditorLink),
+                        MenuItem::action("Quote", EditorQuote),
+                        MenuItem::separator(),
+                        MenuItem::action("Edit in External Editor", EditorOutside),
+                    ],
+                )),
+            ],
+        ),
+        menu(
+            "View",
+            vec![
+                MenuItem::action("Reload Page", ReloadPage),
+                MenuItem::action("Toggle Navigation Menu", ToggleMenu),
+                MenuItem::separator(),
+                MenuItem::submenu(menu(
+                    "Appearance",
+                    vec![
+                        MenuItem::action("System", SetThemeMode(Mode::System))
+                            .checked(settings.theme.mode == Mode::System),
+                        MenuItem::action("Light", SetThemeMode(Mode::Light))
+                            .checked(settings.theme.mode == Mode::Light),
+                        MenuItem::action("Dark", SetThemeMode(Mode::Dark)).checked(settings.theme.mode == Mode::Dark),
+                    ],
+                )),
+                MenuItem::submenu(menu(
+                    "Density",
+                    vec![
+                        MenuItem::action("Comfortable", SetDensity(Density::Comfortable))
+                            .checked(settings.density == Density::Comfortable),
+                        MenuItem::action("Compact", SetDensity(Density::Compact))
+                            .checked(settings.density == Density::Compact),
+                    ],
+                )),
+                MenuItem::submenu(menu(
+                    "Diff Layout",
+                    vec![
+                        MenuItem::action("Unified", SetDiffView(DiffView::Unified))
+                            .checked(settings.diff.view == DiffView::Unified),
+                        MenuItem::action("Split", SetDiffView(DiffView::Split))
+                            .checked(settings.diff.view == DiffView::Split),
+                        MenuItem::action("Automatic by Width", SetDiffView(DiffView::Width))
+                            .checked(settings.diff.view == DiffView::Width),
+                        MenuItem::separator(),
+                        MenuItem::action("Hide Whitespace", ToggleHideWhitespace)
+                            .checked(settings.diff.hide_whitespace),
+                    ],
+                )),
+                MenuItem::submenu(menu(
+                    "Text Size",
+                    vec![
+                        MenuItem::action("Larger", TextSizeLarger),
+                        MenuItem::action("Smaller", TextSizeSmaller),
+                        MenuItem::separator(),
+                        MenuItem::action("Actual Size", TextSizeReset),
+                    ],
+                )),
+                MenuItem::separator(),
+                MenuItem::action(full_screen_label, ToggleFullScreen),
+            ],
+        ),
+        menu(
+            "Go",
+            vec![
+                MenuItem::action("Back", Back),
+                MenuItem::action("Forward", Forward),
+                MenuItem::separator(),
+                MenuItem::action("Go to Anything…", TogglePalette),
+                MenuItem::separator(),
+                MenuItem::action("Home", GoHome),
+                MenuItem::action("Inbox", GoToInbox),
+                MenuItem::action("Next Review", NextReview),
+                MenuItem::action("Pull Requests", OpenPulls),
+                MenuItem::action("Issues", OpenIssues),
+                MenuItem::action("Review Requests", OpenReviewRequests),
+                MenuItem::separator(),
+                MenuItem::action("Explore", OpenExplore),
+                MenuItem::action("Local Repositories", OpenClones),
+                MenuItem::action("Your Profile", OpenProfile),
+                MenuItem::action("Your Stars", OpenStars),
+                MenuItem::separator(),
+                MenuItem::submenu(menu(
+                    "More",
+                    vec![
+                        MenuItem::action("Agents", OpenAgents),
+                        MenuItem::action("Codespaces", OpenCodespaces),
+                        MenuItem::action("Gists", OpenGists),
+                        MenuItem::action("Drafts", OpenDrafts),
+                        MenuItem::action("Waiting to Be Sent", OpenWaiting),
+                        MenuItem::separator(),
+                        MenuItem::action("Inbox Rules", OpenInboxRules),
+                        MenuItem::action("Watched Repositories", OpenWatching),
+                        MenuItem::separator(),
+                        MenuItem::action("Security Alerts", OpenSecurityAlerts),
+                        MenuItem::action("Advisory Database", OpenAdvisories),
+                    ],
+                )),
+                MenuItem::submenu(menu(
+                    "Repository",
+                    vec![
+                        MenuItem::action("Code", GoToCode),
+                        MenuItem::action("Issues", GoToIssues),
+                        MenuItem::action("Pull Requests", GoToPulls),
+                        MenuItem::action("Actions", GoToActions),
+                        MenuItem::action("Projects", GoToProjects),
+                        MenuItem::action("Wiki", GoToWiki),
+                        MenuItem::action("Discussions", GoToDiscussions),
+                        MenuItem::action("Releases", GoToReleases),
+                        MenuItem::action("Security", GoToSecurity),
+                        MenuItem::action("Insights", GoToInsights),
+                        MenuItem::action("Repository Settings", GoToRepoSettings),
+                    ],
+                )),
+                MenuItem::separator(),
+                MenuItem::action("History", OpenHistory),
             ],
         ),
         menu(
             "Window",
             vec![
                 MenuItem::action("Minimize", Minimize),
+                MenuItem::action("Zoom", ZoomWindow),
                 MenuItem::separator(),
-                MenuItem::action("Back", Back),
-                MenuItem::action("Forward", Forward),
+                MenuItem::action("Show Previous Tab", PreviousTab),
+                MenuItem::action("Show Next Tab", NextTab),
                 MenuItem::separator(),
-                MenuItem::action("Next Tab", NextTab),
-                MenuItem::action("Previous Tab", PreviousTab),
-                MenuItem::separator(),
-                MenuItem::action("Home", GoHome),
-                MenuItem::action("Inbox", GoToInbox),
-                MenuItem::action("History", OpenHistory),
-                MenuItem::action("Next review", NextReview),
+                MenuItem::action("Bring All to Front", BringAllToFront),
             ],
         ),
+        menu(
+            "Help",
+            vec![
+                MenuItem::action("Oxel Help", OpenHelp),
+                MenuItem::action("Welcome to Oxel", OpenWelcome),
+                MenuItem::action("Keyboard Shortcuts", ShowKeyboardShortcuts),
+                MenuItem::separator(),
+                MenuItem::action("Diagnostics", OpenDiagnostics),
+                MenuItem::action("Libraries in Oxel", OpenLibraries),
+                MenuItem::separator(),
+                MenuItem::action("Oxel on GitHub", OpenOxelRepo),
+            ],
+        ),
+    ]);
+
+    cx.set_dock_menu(vec![
+        MenuItem::action("New Tab", NewTab),
+        MenuItem::action("Go to Anything…", TogglePalette),
+        MenuItem::separator(),
+        MenuItem::action("Home", GoHome),
+        MenuItem::action("Inbox", GoToInbox),
+        MenuItem::action("Next Review", NextReview),
+        MenuItem::action("Local Repositories", OpenClones),
+        MenuItem::separator(),
+        MenuItem::action("New Issue…", NewIssue),
+        MenuItem::action("New Pull Request…", NewPullRequest),
     ]);
 }
 

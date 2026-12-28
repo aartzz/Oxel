@@ -267,7 +267,18 @@ fn defaults(cx: &mut TestAppContext) {
     cx.update(|cx| {
         assert!(apply_with(&Settings::default(), &BTreeMap::new(), false, cx).is_empty());
         let mut expected = ORIGINAL.trim().lines().map(str::to_owned).collect::<Vec<_>>();
-        expected.splice(30..30, NEW.trim().lines().map(str::to_owned));
+        expected.splice(
+            4..4,
+            [
+                "ctrl-cmd-f oxel::ToggleFullScreen -",
+                "cmd-= oxel::TextSizeLarger -",
+                "cmd-- oxel::TextSizeSmaller -",
+                "cmd-0 oxel::TextSizeReset -",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        expected.splice(34..34, NEW.trim().lines().map(str::to_owned));
         for (module, context) in
             [("inbox", "InboxList"), ("search", "Search && !Input"), ("code", "CodeSearchList && !Input")]
         {
@@ -335,7 +346,8 @@ fn defaults(cx: &mut TestAppContext) {
         );
         if !cfg!(target_os = "macos") {
             for line in &mut expected {
-                *line = line.replace("alt-cmd-", "ctrl-alt-").replace("cmd-", "ctrl-");
+                *line =
+                    line.replace("ctrl-cmd-", "ctrl-alt-").replace("alt-cmd-", "ctrl-alt-").replace("cmd-", "ctrl-");
             }
         }
         let mut used = std::collections::HashSet::new();
@@ -584,4 +596,158 @@ fn ctrl_instead_of_command_takes_no_other_shortcut() {
         }
     }
     assert!(clashes.is_empty(), "{clashes:#?}");
+}
+
+fn find_menu<'a>(menus: &'a [OwnedMenu], name: &str) -> &'a OwnedMenu {
+    menus.iter().find(|m| m.name.as_ref() == name).unwrap_or_else(|| panic!("missing menu {name}"))
+}
+
+fn find_submenu<'a>(menu: &'a OwnedMenu, name: &str) -> &'a OwnedMenu {
+    menu.items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Submenu(sub) if sub.name.as_ref() == name => Some(sub),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing submenu {name} in {}", menu.name))
+}
+
+fn item_checked(menu: &OwnedMenu, name: &str) -> bool {
+    menu.items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Action { name: n, checked, .. } if n == name => Some(*checked),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing item {name} in {}", menu.name))
+}
+
+fn has_item(menu: &OwnedMenu, name: &str) -> bool {
+    menu.items.iter().any(|item| match item {
+        OwnedMenuItem::Action { name: n, .. } => n == name,
+        OwnedMenuItem::Submenu(sub) => sub.name.as_ref() == name,
+        OwnedMenuItem::SystemMenu(os) => os.name.as_ref() == name,
+        OwnedMenuItem::Separator => false,
+    })
+}
+
+#[test]
+fn text_size_stepping_clamps_within_bounds() {
+    assert_eq!(step_font_sizes(14., 12., 1.), (15., 13.));
+    assert_eq!(step_font_sizes(14., 12., -1.), (13., 11.));
+    assert_eq!(step_font_sizes(24., 24., 1.), (24., 24.));
+    assert_eq!(step_font_sizes(10., 9., -1.), (10., 9.));
+}
+
+#[gpui_kit::test]
+fn menu_bar_follows_macos_structure_and_reflects_live_state(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+    for (id, login) in [(1u64, "mona"), (2u64, "octo")] {
+        let user = serde_json::json!({ "id": id, "login": login, "avatar_url": "" });
+        store.save_account(&serde_json::from_value(user).unwrap()).unwrap();
+    }
+    let settings_path = dir.path().join("settings.toml");
+    std::fs::write(
+        &settings_path,
+        "density = \"compact\"\n[theme]\nmode = \"dark\"\n[diff]\nview = \"split\"\nhide_whitespace = true\n",
+    )
+    .unwrap();
+    let mut config = sync::Config::new(dir.path().into());
+    (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
+    config.gh = Some("/nowhere/gh".into());
+    let vault = Arc::new(github::vault::MemoryVault::default());
+    let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let shared = views::Hub::install(store, engine, settings::SettingsFile::open(settings_path), cx);
+        shared.update(cx, |h, _| h.scope = Some(2));
+        apply(&Settings::default(), &BTreeMap::new(), cx);
+        set_menus(cx);
+
+        let menus = cx.get_menus().expect("menus installed");
+        let names: Vec<&str> = menus.iter().map(|m| m.name.as_ref()).collect();
+        assert_eq!(names, ["Oxel", "File", "Edit", "View", "Go", "Window", "Help"]);
+
+        // App menu starts with About Oxel followed by a separator (macOS HIG).
+        let app = find_menu(&menus, "Oxel");
+        assert!(matches!(&app.items[0], OwnedMenuItem::Action { name, .. } if name == "About Oxel"));
+        assert!(matches!(&app.items[1], OwnedMenuItem::Separator));
+        assert!(has_item(app, "Check for Updates…"));
+        assert!(has_item(app, "Show All"));
+
+        // Account submenu reflects multi-account scope.
+        let account = find_submenu(app, "Account");
+        assert!(!item_checked(account, "All Accounts"));
+        assert!(!item_checked(account, "mona"));
+        assert!(item_checked(account, "octo"));
+
+        // File, Edit, Go, Window, Help menus contain extended items.
+        let file = find_menu(&menus, "File");
+        for label in ["Duplicate Tab", "New Issue…", "New Pull Request…", "Close Other Tabs", "Close Tabs to the Right"]
+        {
+            assert!(has_item(file, label), "File missing {label}");
+        }
+        let edit = find_menu(&menus, "Edit");
+        assert!(has_item(edit, "Paste as Plain Text"));
+        let find = find_submenu(edit, "Find");
+        for label in ["Find…", "Find Next", "Find Previous", "Search GitHub…", "Search Code…"] {
+            assert!(has_item(find, label), "Edit > Find missing {label}");
+        }
+        let formatting = find_submenu(edit, "Formatting");
+        for label in ["Bold", "Italic", "Inline Code", "Link", "Quote", "Edit in External Editor"] {
+            assert!(has_item(formatting, label), "Edit > Formatting missing {label}");
+        }
+
+        // View menu reflects settings checkmarks and fullscreen state.
+        let view = find_menu(&menus, "View");
+        assert!(has_item(view, "Reload Page"));
+        assert!(has_item(view, "Enter Full Screen"));
+        assert!(!has_item(view, "Exit Full Screen"));
+        let appearance = find_submenu(view, "Appearance");
+        assert!(!item_checked(appearance, "System"));
+        assert!(!item_checked(appearance, "Light"));
+        assert!(item_checked(appearance, "Dark"));
+        let density = find_submenu(view, "Density");
+        assert!(!item_checked(density, "Comfortable"));
+        assert!(item_checked(density, "Compact"));
+        let diff = find_submenu(view, "Diff Layout");
+        assert!(!item_checked(diff, "Unified"));
+        assert!(item_checked(diff, "Split"));
+        assert!(item_checked(diff, "Hide Whitespace"));
+
+        // Switching fullscreen flips Enter Full Screen -> Exit Full Screen.
+        set_fullscreen(true, cx);
+        let menus_fs = cx.get_menus().expect("menus updated");
+        let view_fs = find_menu(&menus_fs, "View");
+        assert!(has_item(view_fs, "Exit Full Screen"));
+        assert!(!has_item(view_fs, "Enter Full Screen"));
+
+        // Go menu has Repository and More submenus.
+        let go = find_menu(&menus, "Go");
+        assert!(has_item(go, "Next Review"));
+        assert!(has_item(go, "Pull Requests"));
+        assert!(has_item(go, "Local Repositories"));
+        let repo = find_submenu(go, "Repository");
+        for label in ["Code", "Issues", "Pull Requests", "Actions", "Releases", "Security", "Insights"] {
+            assert!(has_item(repo, label), "Go > Repository missing {label}");
+        }
+
+        // Window and Help menus follow macOS conventions.
+        let window_menu = find_menu(&menus, "Window");
+        assert!(has_item(window_menu, "Minimize"));
+        assert!(has_item(window_menu, "Zoom"));
+        assert!(has_item(window_menu, "Show Previous Tab"));
+        assert!(has_item(window_menu, "Show Next Tab"));
+        assert!(has_item(window_menu, "Bring All to Front"));
+
+        let help = find_menu(&menus, "Help");
+        for label in ["Oxel Help", "Welcome to Oxel", "Keyboard Shortcuts", "Diagnostics", "Libraries in Oxel"] {
+            assert!(has_item(help, label), "Help missing {label}");
+        }
+    });
 }

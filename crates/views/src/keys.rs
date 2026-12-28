@@ -79,6 +79,43 @@ pub fn bind_keys_filtered(cx: &mut App, mut keep: impl FnMut(&Key) -> bool) {
     cx.bind_keys(after.into_iter().filter(|k| keep(k)).map(|key| key.binding));
 }
 
+/// Returns the refresh action handled by the currently focused page, if any.
+pub fn page_refresh_action(window: &Window, cx: &App) -> Option<Box<dyn Action>> {
+    let candidates: [Box<dyn Action>; 16] = [
+        Box::new(issue_document::Refresh),
+        Box::new(inbox::Refresh),
+        Box::new(thread::Refresh),
+        Box::new(search::Refresh),
+        Box::new(find_all::Refresh),
+        Box::new(code::Refresh),
+        Box::new(actions::Refresh),
+        Box::new(agents::Refresh),
+        Box::new(milestones::Refresh),
+        Box::new(labels::Refresh),
+        Box::new(local::RefreshRepo),
+        Box::new(profile::Refresh),
+        Box::new(project::Refresh),
+        Box::new(home::Refresh),
+        Box::new(gists::Refresh),
+        Box::new(drafts_page::Refresh),
+    ];
+    candidates.into_iter().find(|action| window.is_action_available(action.as_ref(), cx))
+}
+
+/// Returns the page-specific search or filter action handled by the currently focused page, if any.
+pub fn page_find_action(window: &Window, cx: &App) -> Option<Box<dyn Action>> {
+    let candidates: [Box<dyn Action>; 7] = [
+        Box::new(inbox::Search),
+        Box::new(search::FocusSearch),
+        Box::new(find_all::FocusSearch),
+        Box::new(profile::Filter),
+        Box::new(project::FocusFilter),
+        Box::new(history::FocusFilter),
+        Box::new(settings_page::FocusSearch),
+    ];
+    candidates.into_iter().find(|action| window.is_action_available(action.as_ref(), cx))
+}
+
 /// A wrong or unknown entry in `[keys]` of the settings file, with its line number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyProblem {

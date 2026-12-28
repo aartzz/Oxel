@@ -11,7 +11,7 @@ use sync::{
     Priority, Want,
     self_update::{self, Update},
 };
-use ui::{Button, Octicon};
+use ui::{Button, ButtonVariant, Notification, Octicon, WindowExt};
 
 use crate::{Hub, Route, hub};
 
@@ -93,6 +93,11 @@ impl Hub {
         if !self.settings.updates.check {
             return None;
         }
+        self.latest_newer_release()
+    }
+
+    /// Like `newer_release`, but runs even when automatic background checks are off.
+    fn latest_newer_release(&self) -> Option<(u64, Release, String)> {
         let account = self.main_account()?.id;
         let releases = self.saved::<Vec<Release>>(account, &latest())?;
         let release = newest(&releases, VERSION)?.clone();
@@ -157,6 +162,136 @@ pub fn button(id: &'static str, cx: &App) -> Option<Button> {
         }
         _ => button.label(format!("Oxel {version} is out")).on_click(open),
     })
+}
+
+fn show_update_dialog(account: u64, release: Release, version: String, window: &mut Window, cx: &mut App) {
+    let can_replace = self_update::place().is_some() && self_update::fits(&release, &version);
+    let title = format!("Oxel {version} is available");
+    let description = if can_replace {
+        format!("You have Oxel {VERSION}. Download and install {version} now?")
+    } else {
+        format!("You have Oxel {VERSION}. Open the release notes for {version}?")
+    };
+    let ok = if can_replace { "Download Update" } else { "View Release" };
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let release = release.clone();
+        let version = version.clone();
+        dialog
+            .title(title.clone())
+            .description(description.clone())
+            .show_cancel(true)
+            .ok_text(ok)
+            .ok_variant(ButtonVariant::Primary)
+            .on_ok(move |_, _, cx| {
+                if can_replace {
+                    hub(cx).read(cx).engine.load_update(account, HOME, release.clone(), &version);
+                } else {
+                    let route = Route::Release { repo: HOME.into(), tag: release.tag_name.clone() };
+                    hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, false, cx));
+                }
+                true
+            })
+    });
+}
+
+/// Checks for a newer Oxel release right now and tells the user the outcome.
+pub fn check_now(window: &mut Window, cx: &mut App) {
+    let shared = hub(cx).read(cx);
+    if let Update::Ready(ready) = shared.engine.self_update() {
+        let title = format!("Oxel {} is ready", ready.version);
+        let ready = ready.clone();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let ready = ready.clone();
+            dialog
+                .title(title.clone())
+                .description("Restart Oxel to finish installing the update.")
+                .show_cancel(true)
+                .ok_text("Restart and Update")
+                .ok_variant(ButtonVariant::Primary)
+                .on_ok(move |_, _, cx| {
+                    if hub(cx).read(cx).engine.swap_on_exit(&ready).is_ok() {
+                        cx.quit();
+                    }
+                    true
+                })
+        });
+        return;
+    }
+    if let Update::Loading(percent) = shared.engine.self_update() {
+        window.push_notification(Notification::info(format!("Downloading Oxel update ({percent}%)…")), cx);
+        return;
+    }
+    let Some(account) = shared.main_account().map(|a| a.id) else {
+        let url = format!("https://github.com/{HOME}/releases");
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let url = url.clone();
+            dialog
+                .title(format!("Oxel {VERSION}"))
+                .description("Sign in to check for updates in Oxel, or view releases on github.com.")
+                .show_cancel(true)
+                .ok_text("Open Releases")
+                .on_ok(move |_, _, cx| {
+                    crate::leave(&url, crate::Gap::SamePage, cx);
+                    true
+                })
+        });
+        return;
+    };
+    let want = latest();
+    let key = want.key();
+    let before = shared.store.page_time(account, &key).ok().flatten();
+    shared.engine.want(account, want, Priority::Now, 0);
+    window.push_notification(Notification::info("Checking for updates…"), cx);
+
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        for _ in 0..30 {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let (updated, loading, newer, error) = cx.update(|cx| {
+                let shared = hub(cx).read(cx);
+                let now = shared.store.page_time(account, &key).ok().flatten();
+                let updated = now.is_some() && now != before;
+                let newer = shared.latest_newer_release();
+                let page_state = shared.engine.page_state(account, &key);
+                (updated, page_state.loading, newer, page_state.error)
+            });
+            if loading {
+                continue;
+            }
+            if let Some((acc, release, version)) = newer
+                && (updated || error.is_none())
+            {
+                let _ = handle.update(cx, |_, window, cx| show_update_dialog(acc, release, version, window, cx));
+                return;
+            }
+            if updated || error.is_none() {
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.open_alert_dialog(cx, |dialog, _, _| {
+                        dialog
+                            .title("Oxel is up to date")
+                            .description(format!("Oxel {VERSION} is currently the newest version available."))
+                            .ok_text("OK")
+                    });
+                });
+                return;
+            }
+            if let Some(why) = error {
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.push_notification(Notification::warning(format!("Couldn't check for updates: {why}")), cx);
+                });
+                return;
+            }
+        }
+        let _ = handle.update(cx, |_, window, cx| {
+            let shared = hub(cx).read(cx);
+            if let Some((acc, release, version)) = shared.latest_newer_release() {
+                show_update_dialog(acc, release, version, window, cx);
+            } else {
+                window.push_notification(Notification::info(format!("Oxel {VERSION} is up to date.")), cx);
+            }
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]

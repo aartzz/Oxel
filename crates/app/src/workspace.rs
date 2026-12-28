@@ -14,22 +14,23 @@ use std::{
 
 use gpui_kit::{component::TitleBar, prelude::*, *};
 use serde::{Deserialize, Serialize};
+use settings::{Density, DiffView, Mode};
 use store::Change;
 use sync::Permissions;
-use ui::{ActiveLook, RecentImages, color};
+use ui::{ActiveLook, Button, RecentImages, WindowExt, color, emblem};
 use views::{
     ActionsPage, ActivityPage, AdvisoryDatabasePage, AdvisoryFormPage, AdvisoryPage, AgentsPage, AlertPage, AnyPage,
     AppSettings, ArtifactPage, AutomationPage, AutomationsPage, BlamePage, BranchesPage, CachesPage, CloneGone,
     ClonesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage, CompareRunsPage, DeletePage,
-    DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ExplorePage, FindPage,
-    FocusStep, ForksPage, GistForm, GistPage, GistsPage, HelpPage, HelpTopic, HistoryPage, HomePage, How, ImportPage,
-    InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage, NewAutomationPage,
-    NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage, Place,
-    ProfilePage, ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage, ProjectSettingsPage, PublishPage,
-    ReleasesPage, RepoList, RepoMoved, RepoSettingsPage, Route, RunPage, SearchFromHome, SearchView, SecurityPage,
-    SeekPage, SettingsChanged, SettingsPage, SignInAgain, SignInView, SignedIn, SpacePage, SpacesPage, StartersPage,
-    TagsPage, TaskPage, TeamPage, ThreadPage, TopicPage, TrendingPage, UploadPage, WaitingPage, WikiEditPage,
-    WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
+    DeploymentsPage, DiscussionPage, DiscussionsPage, DraftsPage, EditPage, EditReleasePage, ExplorePage, FindOpen,
+    FindPage, FocusStep, ForksPage, GistForm, GistPage, GistTab, GistsPage, HelpPage, HelpTopic, HistoryPage, HomePage,
+    How, ImportPage, InboxView, InsightsPage, IssueMoved, KnownAdvisoryPage, LocalPage, Mark, MyAlertsPage,
+    NewAutomationPage, NewDiscussionPage, NewIssuePage, NewPullPage, NewRepoPage, NewSpacePage, Open, Page, PeoplePage,
+    Place, ProfilePage, ProfileTab, ProjectArchivePage, ProjectFieldsPage, ProjectList, ProjectPage,
+    ProjectSettingsPage, PublishPage, ReleasesPage, RepoList, RepoMoved, RepoSettingsPage, Route, RunPage,
+    SearchFromHome, SearchView, SecurityPage, SeekPage, SettingsChanged, SettingsPage, SignInAgain, SignInView,
+    SignedIn, SpacePage, SpacesPage, StartersPage, TagsPage, TaskPage, TeamPage, ThreadPage, TopicPage, TrendingPage,
+    UploadPage, WaitingPage, WikiEditPage, WikiHistoryPage, WikiPage, hub, new_gist_with, page_nav,
 };
 
 use crate::palette::{CreateKind, Palette, PaletteEvent};
@@ -40,13 +41,28 @@ pub(crate) use menu::keys as menu_keys;
 gpui_kit::actions!(
     oxel,
     [
+        About,
+        CheckForUpdates,
         Quit,
         Hide,
         PublishFolder,
         HideOthers,
+        ShowAll,
         Minimize,
+        ZoomWindow,
+        BringAllToFront,
+        ToggleFullScreen,
         NewTab,
+        DuplicateTab,
+        NewIssue,
+        NewPullRequest,
+        NewRepository,
+        NewGist,
+        ImportRepository,
+        CloneRepository,
         CloseTab,
+        CloseOtherTabs,
+        CloseTabsToRight,
         CloseWindow,
         NextTab,
         PreviousTab,
@@ -54,10 +70,39 @@ gpui_kit::actions!(
         PreviousRecentTab,
         Back,
         Forward,
+        ReloadPage,
+        ToggleHideWhitespace,
+        TextSizeLarger,
+        TextSizeSmaller,
+        TextSizeReset,
+        SearchGitHub,
+        SearchCode,
         GoToInbox,
         NextReview,
         GoHome,
+        OpenPulls,
+        OpenIssues,
+        OpenReviewRequests,
+        OpenExplore,
+        OpenClones,
+        OpenProfile,
+        OpenStars,
+        OpenAgents,
+        OpenCodespaces,
+        OpenGists,
+        OpenDrafts,
+        OpenWaiting,
+        OpenInboxRules,
+        OpenWatching,
+        OpenSecurityAlerts,
+        OpenAdvisories,
         OpenHistory,
+        OpenHelp,
+        OpenWelcome,
+        ShowKeyboardShortcuts,
+        OpenDiagnostics,
+        OpenLibraries,
+        OpenOxelRepo,
         KeyboardShortcuts,
         GoToCode,
         GoToIssues,
@@ -66,6 +111,10 @@ gpui_kit::actions!(
         GoToProjects,
         GoToWiki,
         GoToDiscussions,
+        GoToReleases,
+        GoToSecurity,
+        GoToInsights,
+        GoToRepoSettings,
         ToggleMenu,
         ReopenTab,
         CopyLink,
@@ -84,22 +133,274 @@ gpui_kit::actions!(
 #[action(namespace = oxel, no_json)]
 pub struct ShowTab(pub usize);
 
+/// Switches the active account scope (`None` for all accounts).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = oxel, no_json)]
+pub struct SwitchAccount(pub Option<u64>);
+
+/// Switches the color appearance mode (`System`, `Light`, or `Dark`).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = oxel, no_json)]
+pub struct SetThemeMode(pub Mode);
+
+/// Switches the layout density (`Comfortable` or `Compact`).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = oxel, no_json)]
+pub struct SetDensity(pub Density);
+
+/// Switches the diff view layout (`Unified`, `Split`, or `Width`).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = oxel, no_json)]
+pub struct SetDiffView(pub DiffView);
+
 /// Decoded pictures kept in memory.
 const IMAGE_LIMIT: usize = 48 << 20;
 
+const UI_FONT_RANGE: (f32, f32) = (10., 24.);
+const CODE_FONT_RANGE: (f32, f32) = (9., 24.);
+
+pub(crate) fn step_font_sizes(ui: f32, code: f32, delta: f32) -> (f32, f32) {
+    ((ui + delta).clamp(UI_FONT_RANGE.0, UI_FONT_RANGE.1), (code + delta).clamp(CODE_FONT_RANGE.0, CODE_FONT_RANGE.1))
+}
+
+fn change_text_size(delta: Option<f32>, cx: &mut App) {
+    let shared = hub(cx).clone();
+    let (ui, code) = match delta {
+        Some(delta) => {
+            let font = &shared.read(cx).settings.font;
+            step_font_sizes(font.size, font.code_size, delta)
+        }
+        None => {
+            let defaults = settings::Font::default();
+            (defaults.size, defaults.code_size)
+        }
+    };
+    shared.update(cx, |hub, cx| {
+        hub.change_settings(
+            |file| {
+                file.edit(&["font", "size"], f64::from(ui))?;
+                file.edit(&["font", "code_size"], f64::from(code))
+            },
+            cx,
+        );
+    });
+}
+
+fn set_theme_mode(mode: Mode, cx: &mut App) {
+    let value = match mode {
+        Mode::System => "system",
+        Mode::Light => "light",
+        Mode::Dark => "dark",
+    };
+    hub(cx).clone().update(cx, |hub, cx| hub.set(&["theme", "mode"], value, cx));
+}
+
+fn set_density(density: Density, cx: &mut App) {
+    let value = match density {
+        Density::Comfortable => "comfortable",
+        Density::Compact => "compact",
+    };
+    hub(cx).clone().update(cx, |hub, cx| hub.set(&["density"], value, cx));
+}
+
+fn set_diff_view(view: DiffView, cx: &mut App) {
+    let value = match view {
+        DiffView::Unified => "unified",
+        DiffView::Split => "split",
+        DiffView::Width => "width",
+    };
+    hub(cx).clone().update(cx, |hub, cx| hub.set(&["diff", "view"], value, cx));
+}
+
+fn toggle_hide_whitespace(cx: &mut App) {
+    let next = !hub(cx).read(cx).settings.diff.hide_whitespace;
+    hub(cx).clone().update(cx, |hub, cx| hub.set(&["diff", "hide_whitespace"], next, cx));
+}
+
+fn switch_account(scope: Option<u64>, cx: &mut App) {
+    hub(cx).clone().update(cx, |hub, cx| {
+        hub.scope = scope;
+        cx.emit(store::Change::Accounts);
+    });
+}
+
+fn show_about(window: &mut Window, cx: &mut App) {
+    let commit = env!("OXEL_COMMIT");
+    let short_commit = &commit[..commit.len().min(7)];
+    let version = if short_commit.is_empty() {
+        format!("Version {}", views::updates::VERSION)
+    } else {
+        format!("Version {} ({short_commit})", views::updates::VERSION)
+    };
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let p = *cx.palette();
+        let body = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .py(px(8.))
+            .child(emblem(56., cx))
+            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Oxel"))
+            .child(div().text_size(px(13.)).text_color(color(p.fg_muted)).child(version.clone()))
+            .child(div().text_size(px(13.)).child("GitHub as a native desktop app."))
+            .child(div().pt(px(4.)).text_size(px(12.)).text_color(color(p.fg_muted)).text_center().child(
+                "Free software under the GNU General Public License, version 3 or later. \
+                         Not made by or affiliated with GitHub. Colors and icons come from GitHub's Primer (MIT).",
+            ))
+            .child(
+                div()
+                    .pt(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(Button::new("about-updates").small().label("Check for Updates…").on_click(
+                        |_, window, cx| {
+                            window.close_dialog(cx);
+                            views::updates::check_now(window, cx);
+                        },
+                    ))
+                    .child(Button::new("about-libraries").small().label("Libraries in Oxel").on_click(
+                        |_, window, cx| {
+                            window.close_dialog(cx);
+                            let account = hub(cx).read(cx).main_account().map_or(0, |a| a.id);
+                            hub(cx).clone().update(cx, |hub, cx| {
+                                hub.open(account, Route::Help(HelpTopic::Libraries), false, cx);
+                            });
+                        },
+                    )),
+            );
+        dialog.title("About Oxel").w(px(400.)).child(body)
+    });
+}
+
 pub fn handle_actions(cx: &mut App) {
+    cx.on_action(|_: &About, cx| in_workspace(cx, |_, window, cx| show_about(window, cx)));
+    cx.on_action(|_: &CheckForUpdates, cx| in_workspace(cx, |_, window, cx| views::updates::check_now(window, cx)));
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &BringAllToFront, cx| {
+        cx.activate(true);
+        for window in cx.windows() {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+    });
+    cx.on_action(|action: &SwitchAccount, cx| switch_account(action.0, cx));
+    cx.on_action(|action: &SetThemeMode, cx| set_theme_mode(action.0, cx));
+    cx.on_action(|action: &SetDensity, cx| set_density(action.0, cx));
+    cx.on_action(|action: &SetDiffView, cx| set_diff_view(action.0, cx));
+    cx.on_action(|_: &ToggleHideWhitespace, cx| toggle_hide_whitespace(cx));
+    cx.on_action(|_: &TextSizeLarger, cx| change_text_size(Some(1.), cx));
+    cx.on_action(|_: &TextSizeSmaller, cx| change_text_size(Some(-1.), cx));
+    cx.on_action(|_: &TextSizeReset, cx| change_text_size(None, cx));
     // The menus still work with the window closed. With a window, these never get here.
     // Straight to the workspace: an action the window doesn't handle would come back here.
     cx.on_action(|_: &NextReview, cx| in_workspace(cx, |this, _, cx| this.next_review(cx)));
     cx.on_action(|_: &GoToInbox, cx| in_workspace(cx, |this, window, cx| this.go(Route::Inbox, false, window, cx)));
+    cx.on_action(|_: &GoHome, cx| in_workspace(cx, |this, window, cx| this.go(Route::Home, false, window, cx)));
     cx.on_action(|_: &OpenSettings, cx| in_workspace(cx, |this, window, cx| this.open_settings(window, cx)));
     cx.on_action(|_: &OpenHistory, cx| in_workspace(cx, |this, window, cx| this.open_history(window, cx)));
     cx.on_action(|_: &NewTab, cx| in_workspace(cx, |this, window, cx| this.new_tab(window, cx)));
     cx.on_action(|_: &TogglePalette, cx| in_workspace(cx, |this, window, cx| this.toggle_palette(window, cx)));
     cx.on_action(|_: &SetStatus, cx| in_workspace(cx, |this, window, cx| this.open_status(window, cx)));
+    cx.on_action(|_: &AddAccount, cx| {
+        in_workspace(cx, |this, window, cx| this.start_sign_in(Permissions::default(), window, cx))
+    });
+    cx.on_action(|_: &NewIssue, cx| in_workspace(cx, |this, window, cx| this.new_item(CreateKind::Issue, window, cx)));
+    cx.on_action(|_: &NewPullRequest, cx| {
+        in_workspace(cx, |this, window, cx| this.new_item(CreateKind::Pull, window, cx))
+    });
+    cx.on_action(|_: &NewRepository, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::NewRepo { template: None }, false, window, cx))
+    });
+    cx.on_action(|_: &NewGist, cx| in_workspace(cx, |this, window, cx| this.go(Route::NewGist, false, window, cx)));
+    cx.on_action(|_: &GistFromClipboard, cx| in_workspace(cx, |this, _, cx| this.gist_from_clipboard(cx)));
+    cx.on_action(|_: &ImportRepository, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Import, false, window, cx))
+    });
+    cx.on_action(|_: &PublishFolder, cx| in_workspace(cx, |this, _, cx| this.publish_folder(cx)));
+    cx.on_action(|_: &CloneRepository, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Clones, false, window, cx))
+    });
+    cx.on_action(|_: &SearchGitHub, cx| {
+        in_workspace(cx, |this, window, cx| {
+            this.go(Route::Search { kind: sync::find::Kind::Repositories, query: String::new() }, false, window, cx)
+        })
+    });
+    cx.on_action(|_: &SearchCode, cx| {
+        in_workspace(cx, |this, window, cx| {
+            let repo = this.repository(cx);
+            this.go(Route::CodeSearch { repo, query: String::new() }, false, window, cx);
+        })
+    });
+    cx.on_action(|_: &OpenPulls, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Pulls(views::MY_PULLS.into()), false, window, cx))
+    });
+    cx.on_action(|_: &OpenIssues, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Issues(views::MY_ISSUES.into()), false, window, cx))
+    });
+    cx.on_action(|_: &OpenReviewRequests, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Pulls(views::review_queue::QUERY.into()), false, window, cx))
+    });
+    cx.on_action(|_: &OpenExplore, cx| in_workspace(cx, |this, window, cx| this.go(Route::Explore, false, window, cx)));
+    cx.on_action(|_: &OpenClones, cx| in_workspace(cx, |this, window, cx| this.go(Route::Clones, false, window, cx)));
+    cx.on_action(|_: &OpenProfile, cx| {
+        in_workspace(cx, |this, window, cx| this.open_my_profile(ProfileTab::Overview, window, cx))
+    });
+    cx.on_action(|_: &OpenStars, cx| {
+        in_workspace(cx, |this, window, cx| this.open_my_profile(ProfileTab::Stars, window, cx))
+    });
+    cx.on_action(|_: &OpenAgents, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Agents { repo: None }, false, window, cx))
+    });
+    cx.on_action(|_: &OpenCodespaces, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Codespaces, false, window, cx))
+    });
+    cx.on_action(|_: &OpenGists, cx| {
+        in_workspace(cx, |this, window, cx| {
+            this.go(Route::Gists { login: String::new(), tab: GistTab::All }, false, window, cx)
+        })
+    });
+    cx.on_action(|_: &OpenDrafts, cx| in_workspace(cx, |this, window, cx| this.go(Route::Drafts, false, window, cx)));
+    cx.on_action(|_: &OpenWaiting, cx| in_workspace(cx, |this, window, cx| this.go(Route::Waiting, false, window, cx)));
+    cx.on_action(|_: &OpenInboxRules, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::InboxRules, false, window, cx))
+    });
+    cx.on_action(|_: &OpenWatching, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Watching, false, window, cx))
+    });
+    cx.on_action(|_: &OpenSecurityAlerts, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::MyAlerts, false, window, cx))
+    });
+    cx.on_action(|_: &OpenAdvisories, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Advisories { query: String::new() }, false, window, cx))
+    });
+    cx.on_action(|_: &OpenHelp, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Help(HelpTopic::Help), false, window, cx))
+    });
+    cx.on_action(|_: &OpenWelcome, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Help(HelpTopic::Welcome), false, window, cx))
+    });
+    cx.on_action(|_: &ShowKeyboardShortcuts, cx| {
+        in_workspace(cx, |this, window, cx| crate::keys::show(this.repository(cx).is_some(), window, cx))
+    });
+    cx.on_action(|_: &OpenDiagnostics, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Settings(AppSettings::Diagnostics), false, window, cx))
+    });
+    cx.on_action(|_: &OpenLibraries, cx| {
+        in_workspace(cx, |this, window, cx| this.go(Route::Help(HelpTopic::Libraries), false, window, cx))
+    });
+    cx.on_action(|_: &OpenOxelRepo, cx| {
+        in_workspace(cx, |this, window, cx| {
+            if hub(cx).read(cx).accounts.is_empty() {
+                views::leave(&format!("https://github.com/{}", views::updates::HOME), views::Gap::SamePage, cx);
+            } else {
+                this.go(Route::Repo(views::updates::HOME.into()), false, window, cx);
+            }
+        })
+    });
     // A dialog is drawn outside of the workspace, so a button in one ends up here.
     cx.on_action(|ask: &SignInAgain, cx| {
         let ask = ask.clone();
@@ -281,6 +582,7 @@ pub struct Workspace {
     focus: FocusHandle,
     measured: bool,
     crash_notice: bool,
+    fullscreen: bool,
     /// Changes that wait for the user, because they were made offline.
     held: usize,
 }
@@ -416,6 +718,16 @@ impl Workspace {
             }
         })
         .detach();
+        let fullscreen = window.is_fullscreen();
+        crate::keys::set_fullscreen(fullscreen, cx);
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let fs = window.is_fullscreen();
+            if this.fullscreen != fs {
+                this.fullscreen = fs;
+                crate::keys::set_fullscreen(fs, cx);
+            }
+        })
+        .detach();
         // "3 minutes ago" has to keep moving.
         cx.spawn(async move |this, cx| {
             loop {
@@ -446,6 +758,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             measured: false,
             crash_notice: false,
+            fullscreen,
             held: held(cx),
         };
         if forced_local.is_none() {
@@ -630,6 +943,35 @@ impl Workspace {
         }
     }
 
+    fn new_item(&mut self, kind: CreateKind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(repo) = self.repository(cx) {
+            let account = self.tabs[self.active].place.account;
+            self.open(Place { account, route: kind.route(repo) }, How::Here, window, cx);
+        } else {
+            self.choose_repo(kind, window, cx);
+        }
+    }
+
+    fn open_my_profile(&mut self, tab: ProfileTab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(main) = hub(cx).read(cx).main_account().cloned() else { return };
+        self.open(Place { account: main.id, route: Route::Profile { login: main.login, tab } }, How::Here, window, cx);
+    }
+
+    fn publish_folder(&self, cx: &mut Context<Self>) {
+        let here = Some(self.tabs[self.active].place.account).filter(|id| *id != 0);
+        let account = here.or_else(|| hub(cx).read(cx).main_account().map(|a| a.id)).unwrap_or(0);
+        views::repos::setup::choose_folder(account, None, cx);
+    }
+
+    fn gist_from_clipboard(&self, cx: &mut Context<Self>) {
+        // Local pages belong to no account.
+        let here = Some(self.tabs[self.active].place.account).filter(|id| *id != 0);
+        let Some(account) = here.or(hub(cx).read(cx).main_account().map(|a| a.id)) else { return };
+        // Without text it is just an empty form.
+        let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        new_gist_with(account, "", text, cx);
+    }
+
     fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let accounts = hub(cx).read(cx).accounts.clone();
         if let Some(main) = hub(cx).read(cx).main_account().cloned() {
@@ -667,6 +1009,7 @@ impl Workspace {
         }
         // Nor may Cmd-Shift-T bring them back.
         self.closed.retain(|c| c.place.account == 0 || accounts.iter().any(|a| a.id == c.place.account));
+        crate::keys::set_menus(cx);
         cx.notify();
     }
 
@@ -1579,6 +1922,74 @@ fn how_to_get(how: How, pinned: Option<&Route>, from: &Route, to: &Route) -> How
     }
 }
 
+fn route_can_refresh(route: &Route) -> bool {
+    !matches!(
+        route,
+        Route::Settings(_)
+            | Route::Help(_)
+            | Route::History
+            | Route::Clones
+            | Route::Waiting
+            | Route::InboxRules
+            | Route::InboxRule { .. }
+            | Route::NewIssue(_)
+            | Route::NewPull { .. }
+            | Route::NewRepo { .. }
+            | Route::NewGist
+            | Route::EditGist { .. }
+            | Route::Import
+            | Route::Publish { .. }
+            | Route::NewAdvisory { .. }
+            | Route::NewDiscussion { .. }
+            | Route::WikiEdit { .. }
+            | Route::EditFile { .. }
+            | Route::NewFile { .. }
+            | Route::UploadFiles { .. }
+            | Route::DeleteFile { .. }
+            | Route::EditRelease { .. }
+            | Route::NewAutomation(_)
+            | Route::NewSpace
+            | Route::Seek { .. }
+            | Route::Ruleset { .. }
+            | Route::Environment { .. }
+            | Route::Webhook { .. }
+            | Route::ProjectFields { .. }
+            | Route::ProjectSettings { .. }
+            | Route::Explore
+            | Route::Topic(_)
+            | Route::Trending { .. }
+            | Route::MergeQueue { .. }
+    )
+}
+
+fn route_can_filter(route: &Route) -> bool {
+    matches!(
+        route,
+        Route::Inbox
+            | Route::Pulls(_)
+            | Route::Issues(_)
+            | Route::Milestone { .. }
+            | Route::Search { .. }
+            | Route::Profile { .. }
+            | Route::StarList { .. }
+            | Route::Team { .. }
+            | Route::Project { .. }
+            | Route::Projects { .. }
+            | Route::History
+            | Route::Settings(_)
+            | Route::Discussions { .. }
+            | Route::Gists { .. }
+            | Route::Releases(_)
+            | Route::Milestones { .. }
+            | Route::Labels { .. }
+            | Route::Advisories { .. }
+            | Route::Codespaces
+            | Route::RepoPackages { .. }
+            | Route::Watching
+            | Route::Forks(_)
+    )
+}
+
 fn route_url(route: &Route, cx: &App) -> String {
     if let Route::Local { path } = route
         && let Some(repo) = hub(cx).read(cx).clone_at(path).and_then(|c| c.github.as_deref())
@@ -1679,6 +2090,21 @@ impl Render for Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.close(this.active, window, cx))),
             )
         });
+        let active_tab = &self.tabs[self.active];
+        let active_id = active_tab.id;
+        let active_route =
+            active_tab.page.as_ref().and_then(|page| page.route(cx)).unwrap_or_else(|| active_tab.place.route.clone());
+        let can_back = !signing_in && !active_tab.back.is_empty();
+        let can_forward = !signing_in && !active_tab.forward.is_empty();
+        let can_reopen = !signing_in && !self.closed.is_empty();
+        let can_duplicate = !signing_in && active_route != Route::Inbox;
+        let can_close_tab = self.active > 0 || self.tabs.len() == 1;
+        let can_close_others = !signing_in && (self.tabs.len() > 2 || (self.tabs.len() == 2 && self.active == 0));
+        let can_close_right = !signing_in && self.active + 1 < self.tabs.len();
+        let has_multiple_tabs = !signing_in && self.tabs.len() > 1;
+        let in_repo = !signing_in && self.repository(cx).is_some();
+        let can_refresh = !signing_in && route_can_refresh(&active_route);
+        let can_filter = !signing_in && route_can_filter(&active_route);
         div()
             .size_full()
             .flex()
@@ -1696,59 +2122,119 @@ impl Render for Workspace {
                 }
             }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
+            .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+            .when(can_close_tab, |d| {
+                d.on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
+            })
+            .when(can_close_others, |d| {
+                d.on_action(cx.listener(move |this, _: &CloseOtherTabs, window, cx| {
+                    this.close_others(active_id, window, cx);
+                }))
+            })
+            .when(can_close_right, |d| {
+                d.on_action(cx.listener(move |this, _: &CloseTabsToRight, window, cx| {
+                    this.close_right(active_id, window, cx);
+                }))
+            })
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(cx.listener(|this, tab: &ShowTab, window, cx| {
                 if let Some(index) = numbered(tab.0, this.tabs.len()) {
                     this.show(index, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(this.tabs.len() - 1, window, cx)))
-            .on_action(cx.listener(|this, _: &NextRecentTab, window, cx| this.cycle_recent(true, window, cx)))
-            .on_action(cx.listener(|this, _: &PreviousRecentTab, window, cx| this.cycle_recent(false, window, cx)))
-            .on_action(cx.listener(|this, _: &Back, window, cx| this.step(false, window, cx)))
-            .on_action(cx.listener(|this, _: &Forward, window, cx| this.step(true, window, cx)))
+            .when(has_multiple_tabs, |d| {
+                d.on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
+                    .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                        this.cycle(this.tabs.len() - 1, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &NextRecentTab, window, cx| this.cycle_recent(true, window, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &PreviousRecentTab, window, cx| this.cycle_recent(false, window, cx)),
+                    )
+            })
+            .when(can_back, |d| d.on_action(cx.listener(|this, _: &Back, window, cx| this.step(false, window, cx))))
+            .when(can_forward, |d| {
+                d.on_action(cx.listener(|this, _: &Forward, window, cx| this.step(true, window, cx)))
+            })
+            .when(can_refresh, |d| {
+                d.on_action(|_: &ReloadPage, window, cx| {
+                    if let Some(action) = views::keys::page_refresh_action(window, cx) {
+                        window.dispatch_action(action, cx);
+                    }
+                })
+            })
+            .when(can_filter, |d| {
+                d.on_action(|_: &FindOpen, window, cx| {
+                    if let Some(action) = views::keys::page_find_action(window, cx) {
+                        window.dispatch_action(action, cx);
+                    }
+                })
+            })
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleMenu, window, cx| this.toggle_menu(window, cx)))
+            .when(can_duplicate, |d| {
+                d.on_action(cx.listener(move |this, _: &DuplicateTab, window, cx| {
+                    this.duplicate(active_id, window, cx);
+                }))
+            })
+            .when(!signing_in, |d| {
+                d.on_action(cx.listener(|this, _: &ToggleMenu, window, cx| this.toggle_menu(window, cx)))
+            })
             .on_action(cx.listener(|this, _: &KeyboardShortcuts, window, cx| {
                 crate::keys::show(this.repository(cx).is_some(), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &GoToCode, window, cx| this.repository_page(Route::Repo, window, cx)))
-            .on_action(cx.listener(|this, _: &GoToIssues, window, cx| {
-                this.repository_page(|repo| Route::list_of(&repo, false), window, cx)
+            .on_action(cx.listener(|this, _: &ShowKeyboardShortcuts, window, cx| {
+                crate::keys::show(this.repository(cx).is_some(), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &GoToPulls, window, cx| {
-                this.repository_page(|repo| Route::list_of(&repo, true), window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &GoToActions, window, cx| {
-                this.repository_page(
-                    |repo| Route::Actions { repo, workflow: String::new(), query: String::new() },
-                    window,
-                    cx,
-                )
-            }))
-            .on_action(cx.listener(|this, _: &GoToProjects, window, cx| {
-                this.repository_page(|repo| Route::Projects { repo, closed: false, words: String::new() }, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &GoToWiki, window, cx| {
-                this.repository_page(|repo| Route::Wiki { repo, page: String::new(), rev: None }, window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &GoToDiscussions, window, cx| {
-                    this.repository_page(Route::discussions, window, cx)
-                }),
-            )
+            .when(in_repo, |d| {
+                d.on_action(cx.listener(|this, _: &GoToCode, window, cx| this.repository_page(Route::Repo, window, cx)))
+                    .on_action(cx.listener(|this, _: &GoToIssues, window, cx| {
+                        this.repository_page(|repo| Route::list_of(&repo, false), window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &GoToPulls, window, cx| {
+                        this.repository_page(|repo| Route::list_of(&repo, true), window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &GoToActions, window, cx| {
+                        this.repository_page(
+                            |repo| Route::Actions { repo, workflow: String::new(), query: String::new() },
+                            window,
+                            cx,
+                        )
+                    }))
+                    .on_action(cx.listener(|this, _: &GoToProjects, window, cx| {
+                        this.repository_page(
+                            |repo| Route::Projects { repo, closed: false, words: String::new() },
+                            window,
+                            cx,
+                        )
+                    }))
+                    .on_action(cx.listener(|this, _: &GoToWiki, window, cx| {
+                        this.repository_page(|repo| Route::Wiki { repo, page: String::new(), rev: None }, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &GoToDiscussions, window, cx| {
+                        this.repository_page(Route::discussions, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &GoToReleases, window, cx| {
+                        this.repository_page(Route::Releases, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &GoToSecurity, window, cx| {
+                        this.repository_page(|repo| Route::security(&repo, Default::default()), window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &GoToInsights, window, cx| {
+                        this.repository_page(|repo| Route::insights(&repo, Default::default()), window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &GoToRepoSettings, window, cx| {
+                        this.repository_page(|repo| Route::RepoSettings { repo, page: Default::default() }, window, cx)
+                    }))
+            })
             .on_action(cx.listener(|this, _: &GoHome, window, cx| this.go(Route::Home, false, window, cx)))
-            .on_action(cx.listener(|this, _: &PublishFolder, _, cx| {
-                views::repos::setup::choose_folder(this.tabs[this.active].place.account, None, cx);
-            }))
+            .on_action(cx.listener(|this, _: &PublishFolder, _, cx| this.publish_folder(cx)))
             .on_action(cx.listener(|this, _: &views::FocusDone, _, cx| this.focus_step(FocusStep::Done, cx)))
             .on_action(cx.listener(|this, _: &views::FocusSnooze, _, cx| this.focus_step(FocusStep::Snooze, cx)))
             .on_action(cx.listener(|this, _: &views::FocusNext, _, cx| this.focus_step(FocusStep::Next, cx)))
             .on_action(cx.listener(|this, _: &NextReview, _, cx| this.next_review(cx)))
             .on_action(cx.listener(|this, _: &GoToInbox, window, cx| this.go(Route::Inbox, false, window, cx)))
-            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))
+            .when(can_reopen, |d| d.on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx))))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &OpenHistory, window, cx| this.open_history(window, cx)))
             .on_action(cx.listener(|this, _: &AddAccount, window, cx| {
@@ -1757,22 +2243,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SetStatus, window, cx| this.open_status(window, cx)))
             .on_action(cx.listener(|this, ask: &SignInAgain, window, cx| this.sign_in_again(ask, window, cx)))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
-            .on_action(cx.listener(|this, _: &GistFromClipboard, _, cx| {
-                // Local pages belong to no account.
-                let here = Some(this.tabs[this.active].place.account).filter(|id| *id != 0);
-                let Some(account) = here.or(hub(cx).read(cx).main_account().map(|a| a.id)) else { return };
-                // Without text it is just an empty form.
-                let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-                new_gist_with(account, "", text, cx);
-            }))
+            .on_action(cx.listener(|this, _: &GistFromClipboard, _, cx| this.gist_from_clipboard(cx)))
             .on_action(cx.listener(|this, _: &AskInTerminal, window, cx| this.ask_in_terminal(window, cx)))
-            .on_action(cx.listener(|this, _: &CopyLink, _, cx| {
-                let url = route_url(&this.tabs[this.active].place.route, cx);
-                cx.write_to_clipboard(ClipboardItem::new_string(url));
-            }))
-            .on_action(cx.listener(|this, _: &OpenInBrowser, _, cx| {
-                views::leave(&route_url(&this.tabs[this.active].place.route, cx), views::Gap::SamePage, cx);
-            }))
+            .when(!signing_in, |d| {
+                d.on_action(cx.listener(|this, _: &CopyLink, _, cx| {
+                    let url = route_url(&this.tabs[this.active].place.route, cx);
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                }))
+                .on_action(cx.listener(|this, _: &OpenInBrowser, _, cx| {
+                    views::leave(&route_url(&this.tabs[this.active].place.route, cx), views::Gap::SamePage, cx);
+                }))
+            })
             .child(
                 image_cache(self.images.clone())
                     .flex_1()
@@ -2191,5 +2672,68 @@ mod tests {
         window.update(cx, |this, window, cx| this.reopen(window, cx)).unwrap();
         assert_eq!(routes(cx), [a.clone(), b.clone(), c.clone()]);
         assert_eq!(window.update(cx, |this, _, _| this.active).unwrap(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn menu_actions_track_workspace_context(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        // Tab 0 is acme/rocket (repo); Tab 1 is Home (non-repo).
+        let window = with_tabs(cx, dir.path(), &[Route::Home]);
+        cx.update(handle_actions);
+        cx.run_until_parked();
+
+        // Active tab is Home: repo navigation, Back, Forward, and ReopenTab are unavailable.
+        window
+            .update(cx, |_, window, cx| {
+                assert!(!window.is_action_available(&GoToCode, cx));
+                assert!(!window.is_action_available(&GoToReleases, cx));
+                assert!(!window.is_action_available(&Back, cx));
+                assert!(!window.is_action_available(&Forward, cx));
+                assert!(!window.is_action_available(&ReopenTab, cx));
+                assert!(window.is_action_available(&DuplicateTab, cx));
+                assert!(window.is_action_available(&ZoomWindow, cx));
+                assert!(window.is_action_available(&ToggleFullScreen, cx));
+                assert!(window.is_action_available(&About, cx));
+                assert!(window.is_action_available(&CheckForUpdates, cx));
+                assert!(window.is_action_available(&ReloadPage, cx));
+            })
+            .unwrap();
+
+        // Navigate inside the tab so Back becomes available, then step Back so Forward becomes available.
+        window
+            .update(cx, |this, window, cx| {
+                this.open(Place { account: 1, route: Route::pull("acme/rocket", 42) }, How::Here, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                assert!(window.is_action_available(&GoToCode, cx));
+                assert!(window.is_action_available(&GoToReleases, cx));
+                assert!(window.is_action_available(&GoToSecurity, cx));
+                assert!(window.is_action_available(&GoToInsights, cx));
+                assert!(window.is_action_available(&GoToRepoSettings, cx));
+                assert!(window.is_action_available(&Back, cx));
+                assert!(!window.is_action_available(&Forward, cx));
+            })
+            .unwrap();
+
+        window.update(cx, |this, window, cx| this.step(false, window, cx)).unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                assert!(!window.is_action_available(&Back, cx));
+                assert!(window.is_action_available(&Forward, cx));
+            })
+            .unwrap();
+
+        // Closing the active tab makes ReopenTab available.
+        window.update(cx, |this, window, cx| this.close_now(1, window, cx)).unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                assert!(window.is_action_available(&ReopenTab, cx));
+            })
+            .unwrap();
     }
 }

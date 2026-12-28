@@ -134,6 +134,10 @@ pub fn hub(cx: &App) -> &Entity<Hub> {
     &cx.global::<Shared>().0
 }
 
+pub fn try_hub(cx: &App) -> Option<&Entity<Hub>> {
+    cx.try_global::<Shared>().map(|shared| &shared.0)
+}
+
 impl Hub {
     pub fn install(store: Arc<Store>, engine: Arc<Engine>, settings_file: SettingsFile, cx: &mut App) -> Entity<Self> {
         let accounts = store.accounts().unwrap_or_default();

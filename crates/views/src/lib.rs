@@ -103,8 +103,13 @@ pub use codespaces::{CodespacesPage, new_codespace};
 pub use create::{NewIssuePage, NewPullPage};
 pub use discussions::{DiscussionPage, DiscussionsPage, NewDiscussionPage};
 pub use drafts_page::DraftsPage;
+pub use editor::{
+    Bold as EditorBold, Code as EditorCode, Italic as EditorItalic, Link as EditorLink, Outside as EditorOutside,
+    PastePlain as EditorPastePlain, Quote as EditorQuote,
+};
 pub use explore::{ExplorePage, TopicPage, TrendingPage};
 pub use files::{DeletePage, EditPage, UploadPage};
+pub use find::{Next as FindNext, Open as FindOpen, Previous as FindPrevious};
 pub use find_all::FindPage;
 pub use gists::{GistForm, GistPage, GistsPage, new_gist_with};
 pub use help::{HelpPage, HelpTopic};
@@ -112,7 +117,7 @@ pub use history::HistoryPage;
 pub use home::{HomePage, Search as SearchFromHome};
 pub use hub::{
     CloneGone, CloneInfo, ClonesChanged, How, Hub, IssueMoved, Open, RepoMoved, SettingsChanged, avatar, hub,
-    open_link, picture,
+    open_link, picture, try_hub,
 };
 pub use inbox::{FocusDone, FocusNext, FocusSnooze, FocusStep, InboxView, focus_bar, page_of};
 pub use insights::InsightsPage;

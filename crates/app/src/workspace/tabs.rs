@@ -40,6 +40,32 @@ fn gives_way(dragged: usize, over: usize, x: f32, middle: f32) -> bool {
 /// The start of the title bar and its three buttons, as gpui-kit draws them on Linux and Windows.
 const BUTTONS_ON_THE_RIGHT: f32 = 150.;
 
+fn populate_menu(
+    mut menu: ui::PopupMenu,
+    items: &[OwnedMenuItem],
+    window: &mut Window,
+    cx: &mut Context<ui::PopupMenu>,
+) -> ui::PopupMenu {
+    for item in items {
+        menu = match item {
+            OwnedMenuItem::Separator => menu.separator(),
+            OwnedMenuItem::Action { name, action, checked, disabled, .. } => {
+                if *checked {
+                    menu.menu_with_check_and_disabled(name.clone(), true, action.boxed_clone(), *disabled)
+                } else {
+                    menu.menu_with_enable(name.clone(), action.boxed_clone(), !*disabled)
+                }
+            }
+            OwnedMenuItem::Submenu(OwnedMenu { name, items, .. }) => {
+                let items = items.clone();
+                menu.submenu(name.clone(), window, cx, move |menu, window, cx| populate_menu(menu, &items, window, cx))
+            }
+            OwnedMenuItem::SystemMenu(_) => menu,
+        };
+    }
+    menu
+}
+
 /// What a Mac shows in its menu bar, behind one button.
 fn app_menu() -> impl IntoElement {
     Button::new("app-menu")
@@ -49,16 +75,7 @@ fn app_menu() -> impl IntoElement {
         .accessibility_label("Menu")
         .dropdown_menu(|mut menu, window, cx| {
             for OwnedMenu { name, items, .. } in cx.get_menus().unwrap_or_default() {
-                menu = menu.submenu(name, window, cx, move |mut menu, _, _| {
-                    for item in &items {
-                        menu = match item {
-                            OwnedMenuItem::Separator => menu.separator(),
-                            OwnedMenuItem::Action { name, action, .. } => menu.menu(name.clone(), action.boxed_clone()),
-                            _ => menu,
-                        };
-                    }
-                    menu
-                });
+                menu = menu.submenu(name, window, cx, move |menu, window, cx| populate_menu(menu, &items, window, cx));
             }
             menu
         })
@@ -320,21 +337,21 @@ impl Workspace {
         }
     }
 
-    fn close_others(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_others(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         for index in (1..self.tabs.len()).rev().filter(|&i| self.tabs[i].id != id).collect::<Vec<_>>() {
             self.close(index, window, cx);
         }
         self.show(self.index_of(id).unwrap_or(0), window, cx);
     }
 
-    fn close_right(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_right(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
         while self.tabs.len() > index + 1 {
             self.close(self.tabs.len() - 1, window, cx);
         }
     }
 
-    fn duplicate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn duplicate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
         let place = self.tabs[index].place.clone();
         self.insert(index + 1, place);
