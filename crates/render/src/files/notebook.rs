@@ -11,6 +11,9 @@ const MAX_PARTS: usize = 5_000;
 const MAX_TEXT: usize = 100_000;
 /// Rows of a table that are shown. The whole table is drawn at once.
 const MAX_ROWS: usize = 100;
+/// Base64 payload of one inline image, in bytes (~16 MiB decoded).
+const MAX_PICTURE_BASE64: usize = 24 << 20;
+const MAX_PICTURE_BYTES: usize = 16 << 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
@@ -40,18 +43,41 @@ pub struct Notebook {
     pub cut: bool,
 }
 
-/// Text that is one string or a list of lines.
-fn text(value: &Value) -> String {
-    let mut out = match value {
-        Value::String(text) => text.clone(),
-        Value::Array(lines) => lines.iter().filter_map(Value::as_str).collect(),
-        _ => String::new(),
-    };
+fn truncate_text(mut out: String) -> String {
     if out.len() > MAX_TEXT {
         out.truncate(out.floor_char_boundary(MAX_TEXT));
         out.push('…');
     }
     out
+}
+
+/// Text that is one string or a list of lines.
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(text) => {
+            if text.len() <= MAX_TEXT {
+                text.clone()
+            } else {
+                let mut out = text[..text.floor_char_boundary(MAX_TEXT)].to_string();
+                out.push('…');
+                out
+            }
+        }
+        Value::Array(lines) => {
+            let mut out = String::new();
+            for line in lines.iter().filter_map(Value::as_str) {
+                if out.len() + line.len() > MAX_TEXT {
+                    let room = MAX_TEXT.saturating_sub(out.len());
+                    out.push_str(&line[..line.floor_char_boundary(room)]);
+                    out.push('…');
+                    return out;
+                }
+                out.push_str(line);
+            }
+            out
+        }
+        _ => String::new(),
+    }
 }
 
 /// Without the colors that a terminal would show, and with only the last state of a progress bar.
@@ -93,8 +119,10 @@ fn tame(blocks: &mut Vec<Block>) {
             _ => {}
         }
     }
-    // Where only a picture was.
-    blocks.retain(|block| !matches!(block, Block::Para { text, .. } if text.is_empty()));
+    // Drop embedded external media (e.g. `<video>`) and paragraphs that held only a picture.
+    blocks.retain(|block| {
+        !matches!(block, Block::Embed { .. }) && !matches!(block, Block::Para { text, .. } if text.is_empty())
+    });
 }
 
 fn output(output: &Value) -> Option<Part> {
@@ -109,7 +137,7 @@ fn output(output: &Value) -> Option<Part> {
             let lines: Vec<&str> = lines.filter_map(Value::as_str).collect();
             let name = |key: &str| output[key].as_str().unwrap_or_default();
             let text = match &lines[..] {
-                [] => format!("{}: {}", name("ename"), name("evalue")),
+                [] => truncate_text(format!("{}: {}", name("ename"), name("evalue"))),
                 lines => plain(&text(&lines.join("\n").into())),
             };
             Some(Part::Output { text, error: true })
@@ -119,11 +147,27 @@ fn output(output: &Value) -> Option<Part> {
             for kind in ["image/png", "image/jpeg", "image/gif", "image/webp"] {
                 // Not cut like text: half a picture is none.
                 let code: String = match &data[kind] {
-                    Value::String(code) => code.clone(),
-                    Value::Array(lines) => lines.iter().filter_map(Value::as_str).collect(),
+                    Value::String(code) if code.len() <= MAX_PICTURE_BASE64 => code.clone(),
+                    Value::Array(lines) => {
+                        let mut buf = String::new();
+                        let mut too_big = false;
+                        for line in lines.iter().filter_map(Value::as_str) {
+                            if buf.len() + line.len() > MAX_PICTURE_BASE64 {
+                                too_big = true;
+                                break;
+                            }
+                            buf.push_str(line);
+                        }
+                        if too_big {
+                            continue;
+                        }
+                        buf
+                    }
                     _ => continue,
                 };
-                if let Some(bytes) = decode(&code) {
+                if let Some(bytes) = decode(&code)
+                    && bytes.len() <= MAX_PICTURE_BYTES
+                {
                     return Some(Part::Picture(bytes));
                 }
             }
@@ -156,8 +200,10 @@ impl Notebook {
         let language = [&about["language_info"]["name"], &about["kernelspec"]["language"]];
         let language = language.into_iter().find_map(Value::as_str).unwrap_or("python").to_string();
         let mut parts = vec![];
+        let mut cut = false;
         for cell in cells {
             if parts.len() >= MAX_PARTS {
+                cut = true;
                 break;
             }
             let source = text(&cell["source"]);
@@ -167,13 +213,21 @@ impl Notebook {
                     let source = if cell["source"].is_null() { text(&cell["input"]) } else { source };
                     let count = cell["execution_count"].as_u64().or(cell["prompt_number"].as_u64());
                     parts.push(Part::Code { count, text: source });
-                    parts.extend(cell["outputs"].as_array().into_iter().flatten().filter_map(output));
+                    for raw in cell["outputs"].as_array().into_iter().flatten() {
+                        if parts.len() >= MAX_PARTS {
+                            cut = true;
+                            break;
+                        }
+                        if let Some(part) = output(raw) {
+                            parts.push(part);
+                        }
+                    }
                 }
                 Some("raw") if !source.trim().is_empty() => parts.push(Part::Raw(source)),
                 _ => {}
             }
         }
-        let cut = parts.len() > MAX_PARTS || cells.len() > MAX_PARTS;
+        let cut = cut || parts.len() > MAX_PARTS || cells.len() > MAX_PARTS;
         parts.truncate(MAX_PARTS);
         Ok(Self { language, parts, cut })
     }
@@ -229,11 +283,11 @@ mod tests {
             result(json!({ "image/png": "%%%", "text/plain": "<Figure>" })),
             Part::Output { text: "<Figure>".into(), error: false }
         );
-        let html = "<script>alert(1)</script><img src='https://a.example/x.png'><table><tr><td><img src='https://a.example/y.png'>7</td></tr></table>";
+        let html = "<script>alert(1)</script><video src='https://a.example/track.mp4'></video><img src='https://a.example/x.png'><table><tr><td><img src='https://a.example/y.png'>7</td></tr></table>";
         let Part::Html(blocks) = result(json!({ "text/html": html })) else { panic!() };
         let all = format!("{blocks:?}");
         assert_eq!(blocks.len(), 1);
-        assert!(all.contains('7') && !all.contains("a.example") && !all.contains("alert"), "{all}");
+        assert!(all.contains('7') && !all.contains("a.example") && !all.contains("alert") && !all.contains("Embed"), "{all}");
     }
 
     #[test]
