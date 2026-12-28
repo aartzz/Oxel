@@ -131,13 +131,22 @@ pub fn plain(value: f64) -> String {
 
 /// Lines across the chart at round numbers, at most five, around everything that has to fit.
 fn steps((low, high): (f64, f64)) -> Vec<f64> {
+    if !low.is_finite() || !high.is_finite() || low > high {
+        return vec![0., 1.];
+    }
     let span = (high - low).max(1.);
+    if !span.is_finite() {
+        return vec![0., 1.];
+    }
     let rough = span / 4.;
     let size = 10f64.powf(rough.log10().floor());
     // Half a commit is none.
     let whole = |s: &f64| *s >= rough && s.fract() == 0.;
-    let step = [1., 2., 2.5, 5., 10.].map(|n| n * size).into_iter().find(whole).unwrap_or(1.);
+    let step = [1., 2., 2.5, 5., 10.].map(|n| n * size).into_iter().find(whole).unwrap_or(rough.ceil().max(1.));
     let (first, last) = ((low / step).floor() as i64, ((high / step).ceil() as i64).max(1));
+    if last.saturating_sub(first) > 16 {
+        return vec![low, high];
+    }
     (first..=last).map(|n| n as f64 * step).collect()
 }
 
