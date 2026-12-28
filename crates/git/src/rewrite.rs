@@ -432,7 +432,7 @@ impl Repo {
         if self.operation()?.is_some() {
             if !self.conflicts()?.is_empty() {
                 let text = serde_json::to_vec(&note).map_err(|e| GitError::Gix(e.to_string()))?;
-                fs::write(self.note_file(), text)?;
+                crate::run::atomic_write(&self.note_file(), &text)?;
                 return result;
             }
             self.git_write(["rebase", "--abort"])?;
@@ -450,15 +450,16 @@ impl Repo {
                 let same = matches!(note.what.as_str(), "drop" | "fixup")
                     || self.tree_in("HEAD")? == self.tree_in(&note.before)?;
                 let again = Note { others: Vec::new(), ..note.clone() };
-                self.rewrite_done(note)?;
-                if same {
-                    return Ok(());
+                let done = self.rewrite_done(note);
+                if !same {
+                    self.undo_last()?;
+                    self.stage_again(&again)?;
+                    return refuse(
+                        "The commits in between change the same lines, and the files would end up different. Nothing was changed.",
+                    );
                 }
-                self.undo_last()?;
-                self.stage_again(&again)?;
-                refuse(
-                    "The commits in between change the same lines, and the files would end up different. Nothing was changed.",
-                )
+                done?;
+                Ok(())
             }
             Err(err) => {
                 self.rewrite_given_up(&note)?;
