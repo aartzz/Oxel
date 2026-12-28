@@ -108,7 +108,9 @@ fn sized(root: &Path, listed: &str) -> FirstCommit {
 /// What the first commit of a folder would hold. The folder stays as it is: git's own files go to
 /// `scratch`, which is deleted afterwards.
 pub fn look_at_folder(folder: &Path, scratch: &Path) -> Result<FirstCommit> {
-    let git_dir = scratch.join(format!("look-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let git_dir = scratch.join(format!("look-{}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&git_dir);
     std::fs::create_dir_all(&git_dir)?;
     let listed = (|| {
@@ -140,22 +142,30 @@ impl Repo {
         if paths.is_empty() {
             return Ok(());
         }
+        for path in paths {
+            if path.contains(['\n', '\r', '\0']) {
+                return Err(GitError::InvalidInput("Path cannot contain newlines or NUL bytes".into()));
+            }
+        }
         let file = self.path().join(".gitignore");
-        let mut text = match std::fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| !m.is_file()) {
+            return Err(GitError::InvalidInput(".gitignore is not a regular file".into()));
+        }
+        let mut bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.into()),
         };
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
         }
         for path in paths {
             // From the top of the folder, and without the signs that mean something there.
             let plain: String =
                 path.chars().flat_map(|c| "*?[\\! #".contains(c).then_some('\\').into_iter().chain([c])).collect();
-            text.push_str(&format!("/{plain}\n"));
+            bytes.extend_from_slice(format!("/{plain}\n").as_bytes());
         }
-        Ok(std::fs::write(&file, text)?)
+        Ok(crate::run::atomic_write(&file, &bytes)?)
     }
 
     /// Copies all branches and tags of a repository into `dir`, without its files. What GitHub keeps
