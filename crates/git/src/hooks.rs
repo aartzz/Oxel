@@ -182,8 +182,11 @@ impl Repo {
             let mut file = std::fs::File::create_new(&lock)?;
             let written = std::io::Write::write_all(&mut file, index)
                 .and_then(|()| file.set_modified(*time))
-                .and_then(|()| std::fs::rename(&lock, self.git_dir().join("index")));
-            if let Err(e) = written {
+                .and_then(|()| file.sync_all());
+            // Close the handle before renaming or removing (required on Windows).
+            drop(file);
+            let placed = written.and_then(|()| std::fs::rename(&lock, self.git_dir().join("index")));
+            if let Err(e) = placed {
                 let _ = std::fs::remove_file(&lock);
                 return Err(e.into());
             }
@@ -258,21 +261,51 @@ pub(crate) fn watch(
         std::thread::spawn(move || pipe.write_all(&input));
     }
     let (summary_tx, summary) = mpsc::channel::<String>();
-    if let Some(pipe) = child.stdout.take() {
+    if let Some(mut pipe) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut text = Vec::new();
-            let _ = pipe.take(MOST_PRINTED).read_to_end(&mut text);
+            let _ = pipe.by_ref().take(MOST_PRINTED).read_to_end(&mut text);
+            // Keep draining so a child writing > 1 MiB does not abort on SIGPIPE.
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
             let _ = summary_tx.send(String::from_utf8_lossy(&text).into_owned());
         });
     }
 
+    struct Guard {
+        child: std::process::Child,
+        group: crate::process_group::Group,
+        reaped: bool,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if !self.reaped {
+                self.group.kill();
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
+    let mut guard = Guard { child, group, reaped: false };
+
     let mut said = String::new();
     let mut rest = Vec::new();
+    let max_said = MOST_PRINTED as usize;
     let mut hear = |bytes: Vec<u8>| {
         rest.extend(bytes);
         let text = take_text(&mut rest);
         if !text.is_empty() {
-            said.push_str(&text);
+            if said.len() + text.len() > max_said {
+                let keep = max_said.saturating_sub(text.len());
+                let drop_to = said.ceil_char_boundary(said.len().saturating_sub(keep));
+                said.drain(..drop_to);
+            }
+            if text.len() <= max_said {
+                said.push_str(&text);
+            } else {
+                let start = text.ceil_char_boundary(text.len() - max_said);
+                said.clear();
+                said.push_str(&text[start..]);
+            }
             output(&text);
         }
     };
@@ -293,21 +326,25 @@ pub(crate) fn watch(
             }
         };
         if status.is_none() {
-            status = child.try_wait()?;
-            ended_at = status.map(|_| Instant::now());
-            if status.is_some() && limit.is_some() {
-                group.kill();
+            let exited = guard.child.try_wait()?;
+            if let Some(s) = exited {
+                guard.reaped = true;
+                status = Some(s);
+                ended_at = Some(Instant::now());
+                if limit.is_some() {
+                    guard.group.kill();
+                }
             }
         }
         too_long |= status.is_none() && limit.is_some_and(|limit| started.elapsed() > limit);
         if (stop.is_asked() || too_long) && (status.is_none() || asked_at.is_some()) {
             match asked_at {
                 None => {
-                    group.stop();
+                    guard.group.stop();
                     asked_at = Some(Instant::now());
                 }
                 Some(at) if at.elapsed() > GRACE && !killed => {
-                    group.kill();
+                    guard.group.kill();
                     killed = true;
                 }
                 _ => {}
@@ -315,7 +352,7 @@ pub(crate) fn watch(
         }
         let Some(ended) = ended_at else { continue };
         // A hook may outlive git for a moment. What it changes then has to be seen.
-        let alive = asked_at.is_some_and(|at| at.elapsed() < GRACE * 2) && group.alive();
+        let alive = asked_at.is_some_and(|at| at.elapsed() < GRACE * 2) && guard.group.alive();
         if !alive && (!open || ended.elapsed() > LAST_WORDS) {
             break;
         }
