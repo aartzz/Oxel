@@ -29,21 +29,29 @@ fn ending(run: &WorkflowRun) -> Option<&'static str> {
 fn look(cx: &mut App) {
     let hub = hub(cx).read(cx);
     let (store, engine) = (hub.store.clone(), hub.engine.clone());
+    let alerts_enabled = hub.settings.alerts.enabled;
+    let accounts: Vec<u64> = hub.accounts.iter().map(|a| a.id).collect();
     for watched in watched_runs(&store) {
+        if !accounts.contains(&watched.account) {
+            watch_run(&store, &watched, false);
+            continue;
+        }
         let want = actions::run(&watched.repo, watched.run, None);
         let run = store.page_as::<WorkflowRun>(watched.account, &want.key()).ok().flatten();
         let Some((run, how)) = run.and_then(|run| ending(&run).map(|how| (run, how))) else {
             engine.want(watched.account, want, Priority::Background, 0);
             continue;
         };
-        let route = Route::Run { repo: watched.repo.clone(), id: watched.run, attempt: None, job: None };
-        let place = Place { account: watched.account, route };
-        cx.show_system_notification(SystemNotification {
-            tag: serde_json::to_string(&place).unwrap_or_default().into(),
-            title: run.display_title.clone().into(),
-            body: format!("{how}: {} #{} in {}", run.name, run.run_number, watched.repo).into(),
-            actions: vec![],
-        });
+        if alerts_enabled {
+            let route = Route::Run { repo: watched.repo.clone(), id: watched.run, attempt: None, job: None };
+            let place = Place { account: watched.account, route };
+            cx.show_system_notification(SystemNotification {
+                tag: serde_json::to_string(&place).unwrap_or_default().into(),
+                title: run.display_title.clone().into(),
+                body: format!("{how}: {} #{} in {}", run.name, run.run_number, watched.repo).into(),
+                actions: vec![],
+            });
+        }
         watch_run(&store, &watched, false);
     }
 }
