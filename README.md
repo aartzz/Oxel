@@ -25,6 +25,17 @@ cache on your computer, so they open at once and stay readable offline. It's wri
 
 **[See all features](FEATURES.md):** what's available, what's coming and what isn't planned.
 
+![Oxel showing a pull request with reviewer feedback, deployment status, and checks](docs/screenshots/pull-request.webp)
+
+<details>
+<summary>See the notification inbox and repository browser</summary>
+
+![Oxel’s inbox with notifications grouped by date and filters for repositories and review requests](docs/screenshots/inbox.webp)
+
+![Oxel’s repository browser showing files, recent commits, and releases](docs/screenshots/repository.webp)
+
+</details>
+
 ## Platforms
 
 **[0.1.0-rc.1](https://github.com/froziiik/Oxel/releases/tag/v0.1.0-rc.1)**, the first preview, is out for macOS. Windows and Linux are coming with the second one, **0.1.0-rc.2**. Until then, you can [build them yourself](#build-it). All builds are under [Releases](https://github.com/froziiik/Oxel/releases). Compare the SHA-256 of your file with its entry in `SHA256SUMS`.
