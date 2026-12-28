@@ -1,0 +1,56 @@
+name: Oxel website
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: oxel-pages
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: Mirror the site directory to gh-pages
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          parent=()
+          if git ls-remote --exit-code origin refs/heads/gh-pages; then
+            git fetch --depth=1 origin gh-pages
+            parent=(-p FETCH_HEAD)
+          fi
+          revision=$(git commit-tree HEAD:site "${parent[@]}" -m "Publish site from $(git rev-parse --short HEAD)")
+          git push origin "$revision:refs/heads/gh-pages"
+      - uses: actions/checkout@v5
+        with:
+          ref: gh-pages
+          path: published
+          persist-credentials: false
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: published
+
+  deploy:
+    needs: sync
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
