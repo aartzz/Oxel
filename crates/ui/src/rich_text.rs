@@ -136,6 +136,8 @@ impl Element for RichText {
             }
         }
         self.styled.paint(id, inspector, bounds, &mut (), &mut (), window, cx);
+        // Everywhere a press starts a selection. The hand over a link comes later, and the last one wins.
+        window.set_cursor_style(CursorStyle::IBeam, hitbox);
         if self.links.is_empty() {
             return;
         }
@@ -144,9 +146,19 @@ impl Element for RichText {
             let index = layout.index_for_position(position).ok()?;
             links.iter().find(|(range, _)| range.contains(&index)).map(|(_, url)| url.clone())
         };
-        if hitbox.is_hovered(window) && link_at(window.mouse_position()).is_some() {
+        let hand = hitbox.is_hovered(window) && link_at(window.mouse_position()).is_some();
+        if hand {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
+        // Moving inside the text draws nothing anew, so ask for it at the edge of a link. A hitbox for every link
+        // would do too, but in code every name is one.
+        let (view, area, on_a_link) = (window.current_view(), hitbox.clone(), link_at.clone());
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && area.is_hovered(window) && on_a_link(event.position).is_some() != hand
+            {
+                cx.notify(view);
+            }
+        });
         let (hitbox, on_link) = (hitbox.clone(), self.on_link.clone());
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble
@@ -161,6 +173,11 @@ impl Element for RichText {
             }
         });
     }
+}
+
+/// Goes last into something clickable (and `relative`) with `RichText` in it, where the hand must win over the text cursor.
+pub fn hand_over_text() -> Div {
+    div().absolute().inset_0().cursor_pointer()
 }
 
 /// Called while the pointer moves over a link, with the link and the visible box of its line under the pointer.

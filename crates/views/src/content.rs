@@ -1106,6 +1106,7 @@ impl<'a> Draw<'a> {
                 let on_fold = self.on_fold.clone();
                 let head = div()
                     .id(("fold", id))
+                    .relative()
                     .role(Role::Button)
                     .aria_expanded(shown)
                     .flex()
@@ -1116,7 +1117,8 @@ impl<'a> Draw<'a> {
                         if shown { Octicon::TriangleDown } else { Octicon::TriangleRight },
                         p.fg_default,
                     )))
-                    .child(div().flex_1().min_w_0().child(self.inline(summary, Align::Left, cx)));
+                    .child(div().flex_1().min_w_0().child(self.inline(summary, Align::Left, cx)))
+                    .child(ui::hand_over_text());
                 // Ids inside must not depend on whether a section before them is open.
                 let body = shown.then(|| {
                     let after = self.next;

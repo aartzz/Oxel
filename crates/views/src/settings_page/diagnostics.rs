@@ -132,6 +132,7 @@ impl Diagnostics {
         let body = card(12., p.bg_muted, p.border_muted, div())
             .font_family(cx.look().code_font.clone())
             .text_size(px(12.))
+            .cursor_text()
             .child(SelectableText::new(("report", i), r.text.clone()));
         // Above the text, which is longer than the window.
         let head =

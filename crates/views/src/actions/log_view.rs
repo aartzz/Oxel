@@ -681,7 +681,9 @@ impl LogView {
         if !is_group {
             return row.into_any_element();
         }
-        row.role(Role::Button)
+        row.relative()
+            .child(ui::hand_over_text())
+            .role(Role::Button)
             .aria_label("Fold output")
             .aria_expanded(open)
             .cursor_pointer()

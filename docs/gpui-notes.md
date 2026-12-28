@@ -40,6 +40,9 @@ repository. Their ideas live on in `crates/ui` and `crates/render`.
   own element. See `richtext.rs`.
 - gpui-kit's HTML renderer has no checkboxes, collapsible sections or GitHub code
   colors. `html.rs` parses GitHub's HTML into blocks with all three.
+- **Pointer over text:** moving inside an element draws nothing anew, so a cursor that depends on the place needs a
+  `notify` when it changes. `RichText` shows the text cursor and, over links, the hand. Something clickable
+  around it gets `ui::hand_over_text()` as its last child, or it loses its hand.
 - **Table columns:** measure the text with `shape_line`. Guessing from character counts
   wraps too early. See `Draw::columns`.
 
