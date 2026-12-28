@@ -197,8 +197,11 @@ fn collect_feature(obj: &Map<String, Value>, fallback: Style, depth: usize, scen
         return Ok(());
     }
     let geom = geom_val.as_object().ok_or_else(|| "it has a bad geometry".to_string())?;
+    if matches!(geom.get("type").and_then(Value::as_str), Some("Feature" | "FeatureCollection")) {
+        return Err("it has a bad geometry".into());
+    }
     let style = style_from_properties(obj, fallback);
-    collect_geojson(geom, style, depth, scene)
+    collect_geojson(geom, style, depth + 1, scene)
 }
 
 fn collect_geo_polygon(val: &Value, style: Style, scene: &mut Scene) -> Result<(), String> {
@@ -427,7 +430,7 @@ fn parse_pair(val: &Value) -> Result<(f64, f64), String> {
 
 /// Web Mercator projection with latitude clamped to avoid infinity at the poles.
 fn project(lon: f64, lat: f64) -> Result<Point, String> {
-    if !lon.is_finite() || !lat.is_finite() {
+    if !lon.is_finite() || !lat.is_finite() || !(-360.0..=360.0).contains(&lon) {
         return Err("it has a bad coordinate".into());
     }
     let x = lon.to_radians();
@@ -510,7 +513,13 @@ impl Viewport {
             (false, false) => 0.0,
         };
         let scale = if raw_scale.is_finite() { raw_scale } else { 0.0 };
-        Self { mid_x: (min_x + max_x) * 0.5, mid_y: (min_y + max_y) * 0.5, scale }
+        let mid_x = min_x * 0.5 + max_x * 0.5;
+        let mid_y = min_y * 0.5 + max_y * 0.5;
+        Self {
+            mid_x: if mid_x.is_finite() { mid_x } else { 0.0 },
+            mid_y: if mid_y.is_finite() { mid_y } else { 0.0 },
+            scale,
+        }
     }
 
     fn map(&self, p: Point) -> (f64, f64) {
