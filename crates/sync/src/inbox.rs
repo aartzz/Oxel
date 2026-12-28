@@ -106,13 +106,16 @@ impl Inner {
                     let threads: Vec<Notification> = page.parse()?;
                     let oldest = threads.last().map(|t| t.updated_at.clone()).unwrap_or_default();
                     let part = InboxPage { threads: &threads, after: after.as_deref(), is_last: page.next.is_none() };
-                    self.store
-                        .save_inbox_page(account, &part)
-                        .and_then(|()| self.reapply_to_inbox(account))
-                        .and_then(|()| {
-                            self.store.save_page(account, &key, &oldest, page.etag.as_deref(), page.next.as_deref())
-                        })
-                        .map_err(local)?;
+                    {
+                        let _still = self.hold_pages();
+                        self.store
+                            .save_inbox_page(account, &part)
+                            .and_then(|()| self.reapply_to_inbox(account))
+                            .and_then(|()| {
+                                self.store.save_page(account, &key, &oldest, page.etag.as_deref(), page.next.as_deref())
+                            })
+                            .map_err(local)?;
+                    }
                     (oldest, page.next, page.poll_after)
                 }
             };
@@ -134,7 +137,14 @@ impl Inner {
     fn load_unread(self: &Arc<Self>, account: u64) -> store::Result<()> {
         for t in self.store.threads_to_load(account, LOAD_AHEAD)? {
             // One that can't be read isn't asked for again until it has news.
-            if self.state().loaded_ahead.insert((account, format!("{}#{}@{}", t.repo, t.number, t.at))) {
+            let inserted = {
+                let mut state = self.state();
+                if state.loaded_ahead.len() > 2_000 {
+                    state.loaded_ahead.clear();
+                }
+                state.loaded_ahead.insert((account, format!("{}#{}@{}", t.repo, t.number, t.at)))
+            };
+            if inserted {
                 self.prefetch(account, &t.repo, t.number, t.is_pr, 0);
             }
         }
