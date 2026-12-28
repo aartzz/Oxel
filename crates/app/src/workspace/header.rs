@@ -352,13 +352,7 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.go(Route::Waiting, false, window, cx)))
         });
         let on_the_way = views::releases::on_the_way(cx);
-        let update = hub(cx).read(cx).update().map(|version| {
-            Button::new("update").small().icon(Octicon::Download).label(format!("Oxel {version} is out")).on_click(
-                cx.listener(|this, _, window, cx| {
-                    this.go(Route::Releases(views::updates::HOME.into()), false, window, cx);
-                }),
-            )
-        });
+        let update = views::updates::button("update", cx);
         let search = div()
             .id("search")
             .role(Role::Button)

@@ -265,7 +265,7 @@ Shared by all pages:
 | `terms.rs`, `query.rs` | GitHub's search text with brackets, `AND` and `OR`, and the inbox's. Whoever adds terms to a search uses `terms::guarded` or `terms::set` |
 | `export.rs` | The button beside a list that saves its results, up to GitHub's 1,000, as CSV or Markdown |
 | `branch_rules.rs` | "Why can't I push?" |
-| `terminal.rs`, `updates.rs` | Opens the user's terminal, looks for a newer Oxel |
+| `terminal.rs`, `updates.rs` | Opens the user's terminal, looks for a newer Oxel and has the button to update |
 
 `state_box` for loading, empty and failed is in `code/mod.rs`, with `format_bytes`, `format_count` and `short_sha`.
 
@@ -316,6 +316,7 @@ Folders with a page or more: `actions`, `agents`, `code`, `discussions`, `explor
 | `places.rs` | The Downloads folder of each system |
 | `images.rs`, `video.rs`, `drawings.rs` | Pictures, first frames of videos, formulas and diagrams |
 | `transfers.rs` | Files of releases and artifacts, up and down |
+| `self_update.rs` | Loads a newer Oxel on the Mac, checks its signature and swaps the apps on a restart |
 | `attachments.rs` | Pictures and videos in what the user writes |
 | `gh.rs` | The way through the user's `gh`, and who allowed it |
 | `live.rs` | `gh event listen` |

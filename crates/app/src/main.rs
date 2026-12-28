@@ -177,6 +177,7 @@ fn main() {
             config.locks = config.home.join("locks");
             (config.web, config.api) = (url.clone(), url);
             config.poll_every = Duration::from_secs(1);
+            config.update_key = std::env::var("OXEL_UPDATE_KEY").ok();
             vault
         }
         None => Arc::new(SystemVault) as Arc<dyn Vault>,
@@ -244,6 +245,8 @@ fn main() {
                 report::log::line("Could not open the first window", &[]);
                 eprintln!("Oxel could not open the first window: {error:#}");
                 cx.update(|cx| cx.quit());
+            } else {
+                cx.update(|cx| sync::self_update::say_started(hub(cx).read(cx).engine.home()));
             }
         })
         .detach();

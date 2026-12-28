@@ -9141,6 +9141,7 @@ dependencies = [
  "render",
  "report",
  "resvg",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

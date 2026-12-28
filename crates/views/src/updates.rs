@@ -1,15 +1,19 @@
 //! Looks for a newer Oxel among its releases on GitHub, about once a day.
 //!
-//! It only says so. Oxel doesn't replace itself: that needs builds that macOS can verify,
-//! and those need a paid Apple Developer account.
+//! On the Mac it can also replace itself with one, once the user clicks: see `sync::self_update`. Elsewhere, and
+//! where that doesn't work, it leads to the release.
 
 use std::time::Duration;
 
 use github::code::Release;
 use gpui_kit::*;
-use sync::{Priority, Want};
+use sync::{
+    Priority, Want,
+    self_update::{self, Update},
+};
+use ui::{Button, Octicon};
 
-use crate::Hub;
+use crate::{Hub, Route, hub};
 
 /// Where Oxel is developed.
 pub const HOME: &str = "froziiik/Oxel";
@@ -68,25 +72,32 @@ fn parse(version: &str) -> Option<Version> {
 }
 
 /// The newest of `releases` that is newer than this version. Previews are only for who has one.
-fn newest<'a>(releases: &'a [Release], than: &str) -> Option<&'a str> {
+fn newest<'a>(releases: &'a [Release], than: &str) -> Option<&'a Release> {
     let than = parse(than)?;
     let fits = |release: &&Release| !release.draft && (!release.prerelease || !than.released);
     let versions = releases.iter().filter(fits).filter_map(|release| {
         let version = parse(&release.tag_name)?;
-        (version > than && (version.released || !than.released)).then_some((version, release.tag_name.as_str()))
+        (version > than && (version.released || !than.released)).then_some((version, release))
     });
-    versions.max().map(|(_, tag)| tag)
+    versions.max_by(|(a, _), (b, _)| a.cmp(b)).map(|(_, release)| release)
 }
 
 impl Hub {
     /// The version to update to, if there is a newer one.
     pub fn update(&self) -> Option<String> {
+        self.newer_release().map(|(_, _, version)| version)
+    }
+
+    /// The account that knows it, the release and its version.
+    fn newer_release(&self) -> Option<(u64, Release, String)> {
         if !self.settings.updates.check {
             return None;
         }
         let account = self.main_account()?.id;
         let releases: Vec<Release> = self.store.page_as(account, &latest().key()).ok()??;
-        newest(&releases, VERSION).map(|tag| tag.trim_start_matches('v').into())
+        let release = newest(&releases, VERSION)?.clone();
+        let version = release.tag_name.trim_start_matches('v').to_string();
+        Some((account, release, version))
     }
 
     pub(crate) fn look_for_updates(cx: &mut Context<Self>) {
@@ -110,6 +121,44 @@ impl Hub {
     }
 }
 
+/// The button for a newer version, which goes one step further with each click: load, restart. Where Oxel can't replace
+/// itself, it leads to the release.
+pub fn button(id: &'static str, cx: &App) -> Option<Button> {
+    let shared = hub(cx).read(cx);
+    if let Update::Ready(ready) = shared.engine.self_update() {
+        let label = format!("Restart for Oxel {}", ready.version);
+        return Some(Button::new(id).small().icon(Octicon::Sync).label(label).on_click(move |_, _, cx| {
+            if hub(cx).read(cx).engine.swap_on_exit(&ready).is_ok() {
+                cx.quit();
+            }
+        }));
+    }
+    let (account, release, version) = shared.newer_release()?;
+    let button = Button::new(id).small().icon(Octicon::Download);
+    let open = {
+        let tag = release.tag_name.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let route = Route::Release { repo: HOME.into(), tag: tag.clone() };
+            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, false, cx));
+        }
+    };
+    Some(match shared.engine.self_update() {
+        Update::Loading(percent) => {
+            button.label(format!("Oxel {version}: {percent}%")).tooltip("Loading the new version").on_click(open)
+        }
+        Update::Failed(why) => {
+            let why = format!("The update didn't work: {why}. Click to install it by hand");
+            button.label(format!("Oxel {version} is out")).tooltip(why).on_click(open)
+        }
+        _ if self_update::place().is_some() && self_update::fits(&release, &version) => {
+            button.label(format!("Update to Oxel {version}")).on_click(move |_, _, cx| {
+                hub(cx).read(cx).engine.load_update(account, HOME, release.clone(), &version);
+            })
+        }
+        _ => button.label(format!("Oxel {version} is out")).on_click(open),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
@@ -120,7 +169,7 @@ mod tests {
         let release =
             |tag: &&str| Release { tag_name: tag.to_string(), prerelease: tag.contains('-'), ..Default::default() };
         let releases: Vec<Release> = tags.iter().map(release).collect();
-        newest(&releases, than).map(String::from)
+        newest(&releases, than).map(|release| release.tag_name.clone())
     }
 
     #[test]

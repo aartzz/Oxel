@@ -10,7 +10,9 @@ The second release candidate brings Oxel to **Windows and Linux**.
 
 Oxel needs Git on all three. Windows and Linux are experimental: videos open in your own player, and on Linux global shortcuts need X11.
 
-If you have 0.1.0-rc.1 on a Mac, download this version and replace the app. Your accounts and settings stay, but macOS may ask you to allow Oxel to use its Keychain items again. Search in the command palette is faster.
+**On the Mac, Oxel can now update itself.** It checks that an update is signed with our key, installs it after a click and restarts. macOS shouldn't block later versions again, so this should be the last time you need **Open Anyway**.
+
+If you have 0.1.0-rc.1 on a Mac, download this version once more by hand and replace the app. Your accounts and settings stay, but macOS may ask you to allow Oxel to use its Keychain items again. Search in the command palette is faster.
 
 Compare your download with SHA256SUMS. If a change has an uncertain delivery status, check GitHub before retrying. Please report problems with your system, its version, the Oxel version and the steps to reproduce. Remove private repository details from examples.
 
