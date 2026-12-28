@@ -311,7 +311,7 @@ impl Wiki {
         message: &str,
         author: &Author,
     ) -> Result<String> {
-        let env = [("GIT_INDEX_FILE", index.as_os_str().to_os_string())];
+        let env = [("GIT_INDEX_FILE", OsString::from(dunce::simplified(index)))];
         let run = |args: &[&str], input: Option<&[u8]>, env: &[(&str, OsString)]| {
             self.run(&self.dir, Some(&self.dir), args, input, env).map(|out| out.stdout_string().trim().to_string())
         };

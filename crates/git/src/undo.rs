@@ -453,7 +453,8 @@ impl Repo {
             // Git compares it with the files' times, to see changes within the second of the last `git add`.
             fs::File::options().write(true).open(&own)?.set_modified(fs::metadata(&real)?.modified()?)?;
         }
-        let res = f(&[("GIT_INDEX_FILE", OsString::from(&own))]);
+        // Git for Windows rejects the verbatim prefix from canonicalize when it creates the index lock.
+        let res = f(&[("GIT_INDEX_FILE", OsString::from(dunce::simplified(&own)))]);
         let _ = fs::remove_file(&own);
         res
     }
