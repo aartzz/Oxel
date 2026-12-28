@@ -80,6 +80,14 @@ pub(crate) struct Pins {
     trouble: HashMap<Repo, String>,
 }
 
+impl Pins {
+    pub(crate) fn forget(&mut self, account: u64) {
+        self.asked.retain(|(a, _)| *a != account);
+        self.taken.retain(|(a, _)| *a != account);
+        self.trouble.retain(|(a, _), _| *a != account);
+    }
+}
+
 /// How far a pinned repository is, next to what the store says about it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PinState {
@@ -116,6 +124,11 @@ impl Engine {
         self.inner.store.set_pin(account, repo, what.id(), on)?;
         if on {
             self.update_pin(account, repo);
+        } else {
+            let id = key(account, repo);
+            let mut state = self.inner.state();
+            state.pins.asked.remove(&id);
+            state.pins.trouble.remove(&id);
         }
         Ok(())
     }

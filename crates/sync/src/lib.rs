@@ -405,13 +405,31 @@ impl Engine {
         self.spawn(move |inner| {
             let result = inner.vault.delete(account).map_err(|e| e.to_string());
             let result = result.and_then(|()| inner.store.remove_account(account).map_err(|e| e.to_string()));
-            inner.forget_images(account);
-            inner.forget_wholes(account);
-            inner.forget_wikis(account);
-            inner.desk.forget(account);
             match result {
-                Ok(()) => drop(inner.state().accounts.remove(&account)),
-                Err(e) => inner.set_status(account, |s| s.health = Health::StillSignedIn(e)),
+                Ok(()) => {
+                    {
+                        let mut state = inner.state();
+                        state.accounts.remove(&account);
+                        state.wants.retain(|j| j.account != account);
+                        state.outdated.retain(|(of, _), _| *of != account);
+                        state.page_errors.retain(|(of, _), _| *of != account);
+                        state.blocked.retain(|(of, _), _| *of != account);
+                        state.loaded_ahead.retain(|(of, _)| *of != account);
+                        state.pins.forget(account);
+                        state.tidying.remove(&account);
+                    }
+                    inner.forget_images(account);
+                    inner.forget_wholes(account);
+                    inner.forget_wikis(account);
+                    inner.forget_drawings();
+                    inner.desk.forget(account);
+                }
+                Err(e) => {
+                    inner.set_status(account, |s| s.health = Health::StillSignedIn(e));
+                    if let Some(live) = inner.state().accounts.get_mut(&account) {
+                        live.stop = false;
+                    }
+                }
             }
         });
     }
