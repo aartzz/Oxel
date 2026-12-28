@@ -13,13 +13,13 @@ security set-keychain-settings -lut 7200 "$chain"
 security unlock-keychain -p "$lock" "$chain"
 security import "$1" -k "$chain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign > /dev/null
 security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$chain" > /dev/null
+# codesign in macOS 15 only finds a certificate in the list of keychains. Newer ones don't need that, so your own list stays.
+[ -z "${CI:-}" ] || security list-keychains -d user -s "$chain" login.keychain-db
 # Without -v: macOS doesn't trust a certificate of our own, but signs with it.
 found=$(security find-identity -p codesigning "$chain" | grep -m 1 '^ *1) ') || { echo "No certificate for signing in $1" >&2; exit 1; }
 case "$found" in
   *'"Developer ID Application'*)
-    # Apple's certificate needs its chain, which codesign only finds in the search list.
-    [ -n "${CI:-}" ] || { echo "Only CI may change the list of keychains." >&2; exit 1; }
-    security list-keychains -d user -s "$chain" login.keychain-db
+    [ -n "${CI:-}" ] || { echo "Apple's certificate needs the list of keychains, which only CI may change." >&2; exit 1; }
     OXEL_SIGN_IDENTITY=$(printf %s "$found" | sed 's/^[^"]*"\(.*\)".*/\1/')
     ;;
   *) OXEL_SIGN_IDENTITY=$(printf %s "$found" | awk '{print $2}') ;;
