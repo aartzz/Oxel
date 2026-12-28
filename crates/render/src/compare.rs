@@ -314,6 +314,7 @@ pub fn moved(diff: &diff::FileDiff) -> Vec<bool> {
 
     let is_removed = |index: usize| diff.rows[index].kind == RowKind::Removed;
     let is_added = |index: usize| diff.rows[index].kind == RowKind::Added;
+    let mut visited: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
 
     for removed in 0..total {
         if !is_removed(removed) {
@@ -329,7 +330,8 @@ pub fn moved(diff: &diff::FileDiff) -> Vec<bool> {
                 && is_removed(removed - 1)
                 && is_added(added - 1)
                 && trimmed(removed - 1) == trimmed(added - 1)
-                && added_places.get(trimmed(removed - 1)).is_some_and(|prev| prev.len() <= MAX_MATCHES_PER_TEXT)
+                && (out[removed - 1] && out[added - 1]
+                    || added_places.get(trimmed(removed - 1)).is_some_and(|prev| prev.len() <= MAX_MATCHES_PER_TEXT))
             {
                 continue;
             }
@@ -343,6 +345,9 @@ pub fn moved(diff: &diff::FileDiff) -> Vec<bool> {
             {
                 rem_start -= 1;
                 add_start -= 1;
+            }
+            if !visited.insert((rem_start, add_start)) {
+                continue;
             }
             let mut length = removed - rem_start + 1;
             while rem_start + length < total
