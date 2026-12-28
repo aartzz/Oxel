@@ -119,7 +119,7 @@ jobs:
   mac:
     if: github.event_name == 'push' || inputs.mac
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -150,8 +150,9 @@ jobs:
           cargo build --locked --release -p oxel --target x86_64-apple-darwin
           mkdir -p target/universal/release
           lipo -create target/release/oxel target/x86_64-apple-darwin/release/oxel -output target/universal/release/oxel
-          lipo -verify_arch arm64 target/universal/release/oxel
-          lipo -verify_arch x86_64 target/universal/release/oxel
+          # The file comes first: older versions of lipo take it for an architecture otherwise.
+          lipo target/universal/release/oxel -verify_arch arm64
+          lipo target/universal/release/oxel -verify_arch x86_64
 
       # Without these secrets the app is signed for nobody, and macOS asks before its first start.
       - name: Bundle DMG
@@ -292,6 +293,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::notice::There is a release for this tag already, for example from tools/release-mac.sh."
+            exit 0
+          fi
           sh tools/release-notes.sh "$GITHUB_REF_NAME" > notes.md
           cd packages
           sha256sum --check SHA256SUMS

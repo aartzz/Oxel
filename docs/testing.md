@@ -191,6 +191,8 @@ Increment the counter for each preview. Start at 1 when the target version or ch
 A tag must match the workspace version with a leading `v`. Use a heading like `## 0.1.0-rc.1` in `CHANGELOG.md`.
 The tag job checks the SHA-256 sums before creating a draft. For 0.1.0-rc.1 it takes only the Mac package. Windows and Linux join in 0.1.0-rc.2: see the comment at `draft` in `ci.yml`. A hyphen in the version
 marks a prerelease. With the secrets `APPLE_CERTIFICATE` (a Developer ID Application certificate as .p12, in base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` (.p8 in base64), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER`, the Mac job signs and notarizes. Without them it signs ad hoc and warns. Run `tools/careful.sh sh tools/check-release.sh` to exercise the version and notes checks.
+`tools/release-mac.sh` does the Mac job's work on your own Mac, from the last commit and in a folder of its own. With `--draft` it also pushes the
+tag and makes the draft. It is a script because GitHub advises against runners of your own in public repositories.
 The separate dependency workflow runs `cargo audit` and `cargo machete` weekly or by hand.
 
 To compare linked test sizes, run `python3 tools/test-size.py -p git` and repeat with `--compact`. Both use
