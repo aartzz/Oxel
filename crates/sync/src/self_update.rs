@@ -140,12 +140,19 @@ impl Write for Limited {
     }
 }
 
-struct Hashed(BufWriter<File>, Sha256);
+/// Maximum allowed size of an update disk image (512 MiB).
+const MAX_DMG: u64 = 512 << 20;
+
+struct Hashed(BufWriter<File>, Sha256, u64);
 
 impl Write for Hashed {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.2.saturating_add(bytes.len() as u64) > MAX_DMG {
+            return Err(std::io::Error::other("the disk image is too large"));
+        }
         let written = self.0.write(bytes)?;
         self.1.update(&bytes[..written]);
+        self.2 += written as u64;
         Ok(written)
     }
 
@@ -173,9 +180,12 @@ fn load(
     };
     let sum = signed_sum(&small(SUMS)?, &small(SIGNATURE)?, public, version)?;
     let image = find(&image_name(version))?;
+    if image.size > MAX_DMG {
+        return Err("the disk image is too large".into());
+    }
     let at = folder.join("Oxel.dmg");
     let file = File::create(&at).map_err(|e| e.to_string())?;
-    let mut to = Hashed(BufWriter::new(file), Sha256::new());
+    let mut to = Hashed(BufWriter::new(file), Sha256::new(), 0);
     let percent = |got: u64| progress((got.min(image.size) * 100).checked_div(image.size).unwrap_or(0));
     client.download_file(&path(image), &mut to, &percent).map_err(|e| e.to_string())?;
     to.flush().map_err(|e| e.to_string())?;
@@ -260,7 +270,10 @@ while [ ! -e "$5" ]; do
   n=$((n + 1))
   if [ "$n" -gt 90 ]; then
     # Slow is fine, as long as it runs.
-    pgrep -f "^$2/Contents/MacOS/" >/dev/null && exit 0
+    if ps -Ao comm= | grep -Fqx "$2/Contents/MacOS/oxel"; then
+      rm -rf "$4"
+      exit 0
+    fi
     mv "$2" "$3" && mv "$4" "$2" && rm -rf "$3"
     /usr/bin/open -n "$2"
     exit 1
