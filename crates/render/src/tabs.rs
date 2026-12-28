@@ -35,8 +35,8 @@ pub fn expand(raw: &str, tab_width: usize) -> String {
 /// Maps a byte offset in `raw` to the corresponding byte offset in `expand(raw, tab_width)`.
 pub fn raw_to_shown(raw: &str, byte: usize, tab_width: usize) -> usize {
     let tab_width = tab_width.max(1);
-    let byte = byte.min(raw.len());
-    if !raw[..byte].contains('\t') {
+    let byte = raw.floor_char_boundary(byte.min(raw.len()));
+    if !raw.as_bytes()[..byte].contains(&b'\t') {
         return byte;
     }
     let mut col = 0usize;
@@ -139,6 +139,8 @@ mod tests {
         let mid = raw.find('中').unwrap();
         let mapped_cjk = map_range(raw, mid..mid + '中'.len_utf8(), 4);
         assert_eq!(&shown[mapped_cjk], "中");
+        // Mid-character byte index does not panic.
+        assert_eq!(raw_to_shown(raw, mid + 1, 4), raw_to_shown(raw, mid, 4));
     }
 
     #[test]
