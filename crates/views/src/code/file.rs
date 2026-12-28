@@ -511,10 +511,11 @@ impl FileView {
             text.and_then(|bytes| String::from_utf8(bytes).ok())
         });
         let path = self.path.clone();
+        let rev = self.rev.clone();
         cx.spawn(async move |this, cx| {
             let text = work.await;
             let _ = this.update(cx, |this, cx| {
-                if this.path != path {
+                if this.path != path || this.rev != rev {
                     return;
                 }
                 match text {
@@ -711,11 +712,12 @@ impl FileView {
         let lines = self.lines.clone();
         let path = self.path.clone();
         let work = cx.background_spawn(async move { ui::highlight(lang, &lines, palette) });
+        let expected_lines = self.lines.clone();
         cx.spawn(async move |this, cx| {
             let colors = Arc::new(work.await);
             let _ = this.update(cx, |this, cx| {
-                this.highlighting = false;
-                if this.path == path && this.theme == palette.id {
+                if this.path == path && this.theme == palette.id && Arc::ptr_eq(&this.lines, &expected_lines) {
+                    this.highlighting = false;
                     this.colors = Some(colors);
                     cx.notify();
                 }

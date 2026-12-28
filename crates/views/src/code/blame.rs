@@ -265,12 +265,13 @@ impl BlamePage {
         let palette = cx.palette();
         self.theme = palette.id;
         let lines = self.lines.clone();
+        let expected_lines = self.lines.clone();
         let path = self.path.clone();
         let work = cx.background_spawn(async move { ui::highlight(lang, &lines, palette) });
         cx.spawn(async move |this, cx| {
             let colors = Arc::new(work.await);
             let _ = this.update(cx, |this, cx| {
-                if this.path == path && this.theme == palette.id {
+                if this.path == path && this.theme == palette.id && Arc::ptr_eq(&this.lines, &expected_lines) {
                     this.colors = Some(colors);
                     cx.notify();
                 }
