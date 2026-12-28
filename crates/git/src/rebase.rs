@@ -206,7 +206,7 @@ impl Repo {
             rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
         }
         if rest.len() != todo.len() {
-            fs::write(&path, rest)?;
+            crate::run::atomic_write(&path, rest.as_bytes())?;
         }
         Ok(())
     }
@@ -466,11 +466,7 @@ impl Repo {
         if path.is_empty() {
             return Err(GitError::InvalidInput("path cannot be empty".into()));
         }
-        let full = self.path().join(path);
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&full, content)?;
+        self.write_file(path, content, None)?;
         self.git_settle(&["--literal-pathspecs", "add", "--", path])
     }
 

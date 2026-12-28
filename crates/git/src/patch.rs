@@ -58,9 +58,10 @@ impl Repo {
     }
 
     fn diff_untracked(&self, path: &str) -> Result<String> {
-        let full = self.path().join(path);
-        if !full.exists() {
-            return Err(GitError::NotFound(path.to_owned()));
+        let full = self.place(path)?;
+        let meta = std::fs::symlink_metadata(&full).map_err(|_| GitError::NotFound(path.to_owned()))?;
+        if meta.is_symlink() {
+            return Err(GitError::InvalidInput(format!("{path} is a link")));
         }
         let out = self.git_read_raw([
             "--literal-pathspecs",

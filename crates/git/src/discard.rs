@@ -67,6 +67,11 @@ impl Repo {
             return Err(GitError::InvalidInput(format!("{path} isn't a file of this repository")));
         }
         for (i, part) in parts.iter().enumerate() {
+            let name = part.as_os_str().to_string_lossy();
+            let trimmed = name.trim_end_matches(['.', ' ']);
+            if trimmed.eq_ignore_ascii_case(".git") {
+                return Err(GitError::InvalidInput(format!("{path} touches git's own folder")));
+            }
             full.push(part);
             #[cfg(windows)]
             {
@@ -125,21 +130,57 @@ impl Repo {
         if let Some(folder) = full.parent() {
             fs::create_dir_all(folder)?;
         }
-        if fs::symlink_metadata(&full).is_ok_and(|m| !m.is_file()) {
-            return Err(io::Error::other(format!("{path} isn't a plain file")).into());
-        }
-        let mut file = fs::File::options().write(true).create(true).truncate(false).open(&full)?;
-        file.write_all(content)?;
-        file.set_len(content.len() as u64)?;
-        if let Some(mode) = mode {
-            #[cfg(unix)]
-            file.set_permissions(fs::Permissions::from_mode(mode))?;
-            #[cfg(windows)]
-            if mode != 0 {
-                let mut permissions = file.metadata()?.permissions();
-                permissions.set_readonly(true);
-                file.set_permissions(permissions)?;
+        let existing_meta = match fs::symlink_metadata(&full) {
+            Ok(meta) if !meta.is_file() => return Err(io::Error::other(format!("{path} isn't a plain file")).into()),
+            Ok(meta) => Some(meta),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let parent = full.parent().unwrap_or_else(|| self.path());
+        let stem = full.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let pid = std::process::id();
+        let (tmp, mut file) = loop {
+            let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let candidate = parent.join(format!(".oxel-{stem}-{pid}-{seq}.tmp"));
+            match fs::File::create_new(&candidate) {
+                Ok(file) => break (candidate, file),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
             }
+        };
+        let write_res = (|| -> io::Result<()> {
+            file.write_all(content)?;
+            if let Some(mode) = mode {
+                #[cfg(unix)]
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
+                #[cfg(windows)]
+                if mode != 0 {
+                    let mut permissions = file.metadata()?.permissions();
+                    permissions.set_readonly(true);
+                    file.set_permissions(permissions)?;
+                }
+            } else if let Some(meta) = &existing_meta {
+                let _ = file.set_permissions(meta.permissions());
+            }
+            file.sync_all()
+        })();
+        drop(file);
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        #[cfg(windows)]
+        if let Some(meta) = &existing_meta
+            && meta.permissions().readonly()
+        {
+            let mut perms = meta.permissions();
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(&full, perms);
+        }
+        if let Err(e) = fs::rename(&tmp, &full) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
         }
         Ok(())
     }
