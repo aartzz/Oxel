@@ -304,7 +304,7 @@ impl ThreadPage {
         let (changes, errors) = (self.dependency_changes(), self.owners_check());
         let made_for = (job.span.clone(), job.quiet);
         let load = cx.background_spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let Some(loaded) = load.await else { return };
             let _ = this.update(cx, |this, cx| {
                 let Some(state) = &mut this.files else { return };
@@ -360,8 +360,10 @@ impl ThreadPage {
                 }
                 this.arrange_files(cx);
             });
-        })
-        .detach();
+        });
+        if let Some(state) = &mut self.files {
+            state.load_task = Some(task);
+        }
     }
 }
 

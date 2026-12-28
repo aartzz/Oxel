@@ -283,6 +283,8 @@ pub(super) struct Files {
     texts: HashMap<String, String>,
     /// The conversation that a key led to, until the user scrolls. Near the end several share one screen.
     visited: Option<FileRow>,
+    /// Cancels an older background file-load if a newer one starts before it finishes.
+    load_task: Option<Task<()>>,
 }
 
 impl Files {
@@ -334,6 +336,7 @@ impl Files {
             aside: HashSet::new(),
             texts: HashMap::new(),
             visited: None,
+            load_task: None,
         }
     }
 
