@@ -228,7 +228,10 @@ impl Repo {
         args.push(keep_cr(&patch.bytes).unwrap_or("--no-keep-cr"));
         let result = self.am(&args, Some(&start), Some(&patch.bytes));
         if self.patches_under_way() {
-            fs::write(self.git_dir().join("rebase-apply").join(STARTED_AT), format!("{branch}\n{start}\n"))?;
+            crate::run::atomic_write(
+                &self.git_dir().join("rebase-apply").join(STARTED_AT),
+                format!("{branch}\n{start}\n").as_bytes(),
+            )?;
         }
         self.after_am(result, Some((branch, start)))
     }
@@ -411,10 +414,14 @@ impl Repo {
                 "Something else is staged for {file} since. Unstage it first. Nothing was taken back."
             )));
         }
+        let restore_paths: Vec<&str> = paths.filter(|p| there.contains(*p)).collect();
+        if restore_paths.is_empty() {
+            return Ok(());
+        }
         let source = format!("--source={index}");
         let mut args = SAFELY.to_vec();
         args.extend(["--literal-pathspecs", "restore", &source, "--staged", "--worktree", "--"]);
-        args.extend(paths.filter(|p| there.contains(*p)));
+        args.extend(restore_paths);
         whatever_the_hook_says(|first| self.git_write_env([first, &args].concat(), &env, None).map(drop))
     }
 
