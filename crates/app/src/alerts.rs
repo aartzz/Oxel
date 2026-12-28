@@ -31,7 +31,7 @@ struct About {
 /// Alerts that depend on an answer from GitHub, by its key.
 #[derive(Default)]
 struct Alerts {
-    waiting: HashMap<(u64, String), (Thread, &'static str)>,
+    waiting: HashMap<(u64, String), (Thread, &'static str, std::time::Instant)>,
 }
 
 /// Keeps the watcher alive.
@@ -42,6 +42,10 @@ impl Global for Shared {}
 pub fn watch(cx: &mut App, open: impl Fn(Place, &mut App) + 'static) {
     let alerts = cx.new(|cx| {
         cx.subscribe(&hub(cx).clone(), |this: &mut Alerts, hub, change: &Change, cx| match change {
+            Change::Accounts => {
+                let live: Vec<u64> = hub.read(cx).accounts.iter().map(|a| a.id).collect();
+                this.waiting.retain(|(account, _), _| live.contains(account));
+            }
             Change::Status(account) => {
                 let status = hub.read(cx).engine.status(*account);
                 if !status.syncing && status.health == Health::Fine {
@@ -49,7 +53,7 @@ pub fn watch(cx: &mut App, open: impl Fn(Place, &mut App) + 'static) {
                 }
             }
             Change::Page(account, key) => {
-                if let Some((thread, why)) = this.waiting.remove(&(*account, key.clone())) {
+                if let Some((thread, why, _)) = this.waiting.remove(&(*account, key.clone())) {
                     this.decide(key, thread, why, &hub, cx);
                 }
             }
@@ -188,7 +192,9 @@ impl Alerts {
                 Some(want) => {
                     let key = want.key();
                     hub.engine.want(account, want, Priority::Background, 0);
-                    self.waiting.insert((account, key), (t, why));
+                    let now = std::time::Instant::now();
+                    self.waiting.retain(|_, (_, _, at)| now.duration_since(*at) < Duration::from_secs(300));
+                    self.waiting.insert((account, key), (t, why, now));
                 }
                 // Nothing to look at closer, and it was alerted before.
                 None if again && t.reason != "ci_activity" => {}
