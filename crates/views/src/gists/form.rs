@@ -172,6 +172,12 @@ fn draft_of(gist: &Gist) -> Draft {
 impl GistForm {
     /// `of` is whose gist to change, and its id. `None` is for a new one.
     pub fn new(account: u64, of: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this: &mut Self, cx| {
+            if this.save.is_some() {
+                this.save_draft(cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&hub(cx).clone(), window, |this, _, change: &Change, window, cx| match change {
             Change::Page(account, key) if *account == this.account && Some(key) == this.key().as_ref() => {
                 this.answered(window, cx);

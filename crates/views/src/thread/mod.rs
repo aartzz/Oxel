@@ -296,6 +296,16 @@ impl ThreadPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let subject = Subject { account, repo, number, is_pull: tab.is_some() };
+        cx.on_release(|this: &mut Self, cx| {
+            if this.save_draft.is_some() {
+                let text = this.composer.read(cx).value(cx).to_string();
+                let _ = hub(cx).read(cx).store.set_setting(&draft_key(&this.subject), &text);
+            }
+            if this.save_writing.is_some() {
+                this.keep_writing(cx);
+            }
+        })
+        .detach();
         let hub = hub(cx).clone();
         cx.subscribe(&hub, |this, _, change: &Change, cx| match change {
             Change::Page(account, key) if *account == this.subject.account && this.text_arrived(key, cx) => {}
@@ -787,7 +797,9 @@ impl ThreadPage {
         if !body.is_empty() {
             self.act(Edit::Comment { body }, cx);
             self.composer.update(cx, |text, cx| text.set_value("", window, cx));
-            self.keep_draft(cx);
+            // Clear the stored draft immediately so closing the tab right after sending won't resurrect it.
+            self.save_draft = None;
+            let _ = hub(cx).read(cx).store.set_setting(&draft_key(&self.subject), &"");
         }
         if let Some(state) = state {
             self.act(state, cx);

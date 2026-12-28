@@ -237,6 +237,12 @@ pub struct NewIssuePage {
 
 impl NewIssuePage {
     pub fn new(account: u64, repo: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this: &mut Self, cx| {
+            if this.save_draft.is_some() {
+                this.flush_draft(cx);
+            }
+        })
+        .detach();
         let hub_ent = hub(cx).clone();
         let draft: IssueDraft =
             hub_ent.read(cx).store.setting(&issue_draft_key(account, &repo)).ok().flatten().unwrap_or_default();
@@ -355,20 +361,25 @@ impl NewIssuePage {
         cx.notify();
     }
 
+    fn flush_draft(&self, cx: &App) {
+        let draft = IssueDraft {
+            title: self.title.read(cx).value().to_string(),
+            body: self.body.read(cx).value(cx).to_string(),
+            labels: self.labels.clone(),
+            assignees: self.assignees.clone(),
+            milestone: self.milestone,
+            kind: self.kind.clone(),
+            projects: self.projects.clone(),
+        };
+        let _ = hub(cx).read(cx).store.set_setting(&issue_draft_key(self.account, &self.repo), &draft);
+    }
+
     fn keep_draft(&mut self, cx: &mut Context<Self>) {
         self.save_draft = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(350)).await;
             let _ = this.update(cx, |this, cx| {
-                let draft = IssueDraft {
-                    title: this.title.read(cx).value().to_string(),
-                    body: this.body.read(cx).value(cx).to_string(),
-                    labels: this.labels.clone(),
-                    assignees: this.assignees.clone(),
-                    milestone: this.milestone,
-                    kind: this.kind.clone(),
-                    projects: this.projects.clone(),
-                };
-                let _ = hub(cx).read(cx).store.set_setting(&issue_draft_key(this.account, &this.repo), &draft);
+                this.save_draft = None;
+                this.flush_draft(cx);
             });
         }));
     }
@@ -1020,6 +1031,12 @@ pub struct NewPullPage {
 
 impl NewPullPage {
     pub fn new(account: u64, repo: String, range: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this: &mut Self, cx| {
+            if this.save_draft.is_some() {
+                this.flush_draft(cx);
+            }
+        })
+        .detach();
         let (base, head) = split_range(&range);
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
         cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
@@ -1104,20 +1121,24 @@ impl NewPullPage {
         this
     }
 
+    fn flush_draft(&self, cx: &App) {
+        if self.head.is_empty() || self.pending_id.is_some() {
+            return;
+        }
+        let draft = PullDraft {
+            title: self.title.read(cx).value().to_string(),
+            body: self.body.read(cx).value(cx).to_string(),
+        };
+        let _ = hub(cx).read(cx).store.set_setting(&pull_draft_key(self.account, &self.repo, &self.head), &draft);
+    }
+
     /// Title and description, by branch: they describe what is on it. The title can be a suggestion.
     fn keep_draft(&mut self, cx: &mut Context<Self>) {
         self.save_draft = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
             let _ = this.update(cx, |this, cx| {
-                if this.head.is_empty() || this.pending_id.is_some() {
-                    return;
-                }
-                let draft = PullDraft {
-                    title: this.title.read(cx).value().to_string(),
-                    body: this.body.read(cx).value(cx).to_string(),
-                };
-                let _ =
-                    hub(cx).read(cx).store.set_setting(&pull_draft_key(this.account, &this.repo, &this.head), &draft);
+                this.save_draft = None;
+                this.flush_draft(cx);
             });
         }));
     }
