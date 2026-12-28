@@ -118,9 +118,14 @@ pub fn move_task(source: &str, from: usize, to: usize) -> Option<String> {
     let mut parts: Vec<String> = (0..items.len())
         .map(|i| source.get(starts[i]..starts.get(i + 1).copied().unwrap_or(end)).map(str::to_string))
         .collect::<Option<_>>()?;
-    let marker = |i: usize| source[items[i].start..].split([' ', '\t']).next().unwrap_or_default();
     let place = |i: usize| items[i].start - starts[i];
-    let markers: Vec<(usize, &str)> = (0..items.len()).map(|i| (place(i), marker(i))).collect();
+    let markers: Vec<(usize, String)> = (0..items.len())
+        .map(|i| {
+            let at = place(i);
+            let marker = parts[i].get(at..)?.split([' ', '\t', '\r', '\n']).next().unwrap_or_default().to_string();
+            Some((at, marker))
+        })
+        .collect::<Option<_>>()?;
     let unfinished = !parts.last()?.ends_with('\n');
     if unfinished {
         parts.last_mut()?.push_str(newline);
@@ -130,14 +135,14 @@ pub fn move_task(source: &str, from: usize, to: usize) -> Option<String> {
     order.insert(b, moved);
     let mut out = source[..starts[0]].to_string();
     for (place, old) in order.into_iter().enumerate() {
-        let (at, marker) = markers[old];
+        let (at, ref marker) = markers[old];
         // Another length would change which lines belong to the item.
         if marker.len() != markers[place].1.len() {
             return None;
         }
-        out.push_str(&parts[old][..at]);
-        out.push_str(markers[place].1);
-        out.push_str(&parts[old][at + marker.len()..]);
+        out.push_str(parts[old].get(..at)?);
+        out.push_str(&markers[place].1);
+        out.push_str(parts[old].get(at + marker.len()..)?);
     }
     if unfinished {
         out.truncate(out.trim_end_matches(['\n', '\r']).len());
@@ -308,6 +313,8 @@ mod tests {
         ] {
             assert_eq!(move_task(source, from, to), None, "{source:?}");
         }
+        // An empty list item before a task list must not panic when extracting markers.
+        assert_eq!(move_task("-\n- [ ] a\n- [x] b\n", 0, 1).as_deref(), Some("-\n- [x] b\n- [ ] a\n"));
     }
 
     #[test]
