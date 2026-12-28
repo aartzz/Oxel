@@ -125,6 +125,11 @@ pub(crate) struct Transfers {
 
 impl Transfers {
     fn add(&mut self, transfer: Transfer) -> u64 {
+        if self.list.len() >= 200
+            && let Some(old) = self.list.iter().position(Transfer::is_done)
+        {
+            self.list.remove(old);
+        }
         self.last += 1;
         self.list.push(Transfer { id: self.last, ..transfer });
         self.last
@@ -302,7 +307,7 @@ fn finish_download(mut part: tempfile::TempPath, folder: &Path, name: &str) -> s
 /// Marks a file as one from the internet, as a browser does. Then macOS checks a program in it
 /// before it runs for the first time.
 #[cfg(target_os = "macos")]
-fn quarantine(file: &Path) -> std::io::Result<()> {
+pub(crate) fn quarantine(file: &Path) -> std::io::Result<()> {
     let value = format!("0081;{:x};Oxel;", store::now());
     let said = std::process::Command::new("/usr/bin/xattr")
         .args(["-w", "com.apple.quarantine", &value])
@@ -313,14 +318,14 @@ fn quarantine(file: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn quarantine(file: &Path) -> std::io::Result<()> {
+pub(crate) fn quarantine(file: &Path) -> std::io::Result<()> {
     let mut stream = file.as_os_str().to_owned();
     stream.push(":Zone.Identifier");
     std::fs::write(stream, b"[ZoneTransfer]\r\nZoneId=3\r\n")
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn quarantine(_: &Path) -> std::io::Result<()> {
+pub(crate) fn quarantine(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -347,22 +352,23 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// What stays free on the disk after a download.
-const SPARE: u64 = 500 << 20;
+/// What stays free on the disk after a download.
+pub(crate) const SPARE: u64 = 500 << 20;
 
 /// How much room there is where `folder` lies, if the system says so.
 #[cfg(unix)]
-fn free_space(folder: &Path) -> Option<u64> {
+pub(crate) fn free_space(folder: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
     let mut found = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: the path ends with a zero, and `found` is only read after the call filled it.
     let found = unsafe { (libc::statvfs(path.as_ptr(), found.as_mut_ptr()) == 0).then(|| found.assume_init()) }?;
     #[allow(clippy::unnecessary_cast)]
-    Some(found.f_bavail as u64 * found.f_frsize as u64)
+    Some((found.f_bavail as u64).saturating_mul(found.f_frsize as u64))
 }
 
 #[cfg(windows)]
-fn free_space(folder: &Path) -> Option<u64> {
+pub(crate) fn free_space(folder: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let path: Vec<_> = folder.as_os_str().encode_wide().chain([0]).collect();
@@ -388,14 +394,36 @@ fn download(
 ) -> Result<Stage, ApiError> {
     let Direction::Down { path, digest } = &transfer.way else { return Err(ApiError::NotFound) };
     std::fs::create_dir_all(folder).map_err(ApiError::Disk)?;
-    if let Some(why) = too_large(transfer.size, free_space(folder)) {
+    let free = free_space(folder);
+    if let Some(why) = too_large(transfer.size, free) {
         return Err(why);
+    }
+    if transfer.size == 0
+        && let Some(free) = free.filter(|free| *free < SPARE)
+    {
+        let message = format!("the disk is too full: only {} MB are free", free >> 20);
+        return Err(ApiError::Status { status: 0, message });
     }
     let name = safe_name(&transfer.name);
     let (file, part) =
         tempfile::Builder::new().suffix(".part").tempfile_in(folder).map_err(ApiError::Disk)?.into_parts();
     let mut to = Hashed { file: BufWriter::new(file), hash: Sha256::new() };
-    client.download_file(path, &mut to, progress)?;
+    let next_check = std::cell::Cell::new(8u64 << 20);
+    let disk_full = std::cell::Cell::new(false);
+    let res = client.download_file(path, &mut to, &|got| {
+        if got >= next_check.get() {
+            next_check.set(got.saturating_add(8 << 20));
+            if free_space(folder).is_some_and(|free| free < SPARE) {
+                disk_full.set(true);
+                return false;
+            }
+        }
+        progress(got)
+    });
+    if disk_full.get() {
+        return Err(ApiError::Status { status: 0, message: "the disk is running out of free space".into() });
+    }
+    res?;
     to.flush().map_err(ApiError::Disk)?;
     let sum = digest.as_deref().and_then(|d| d.strip_prefix("sha256:"));
     if sum.is_some_and(|sum| !sum.eq_ignore_ascii_case(&hex(&to.hash.finalize()))) {
@@ -500,10 +528,11 @@ impl Inner {
     }
 
     fn save_uploads(&self) {
+        static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _save = SAVE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let open = |t: &&Transfer| t.is_upload() && !t.is_done();
-        // Saved while the list can't change, or an older one could win.
-        let state = self.state();
-        let list: Vec<Transfer> = state.transfers.list.iter().filter(open).cloned().collect();
+        // Release `Inner::state` before writing SQLite so a long VACUUM cannot freeze UI queries.
+        let list: Vec<Transfer> = self.state().transfers.list.iter().filter(open).cloned().collect();
         let _ = self.store.set_setting(SAVED, &list);
     }
 

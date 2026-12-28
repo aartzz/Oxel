@@ -313,7 +313,20 @@ impl Engine {
         let path = format!("/repos/{repo}/actions/artifacts/{artifact}/zip");
         std::thread::spawn(move || {
             let result = match client {
-                Some(client) => client.download(&path, &to).map(|()| to).map_err(|e| e.to_string()),
+                Some(client) => (|| {
+                    if let Some(dir) = to.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                        if crate::transfers::free_space(dir).is_some_and(|free| free < crate::transfers::SPARE) {
+                            return Err("the disk is too full".into());
+                        }
+                    }
+                    client.download(&path, &to).map_err(|e| e.to_string())?;
+                    if let Err(e) = crate::transfers::quarantine(&to) {
+                        let _ = std::fs::remove_file(&to);
+                        return Err(e.to_string());
+                    }
+                    Ok(to)
+                })(),
                 None => Err(ApiError::SignedOut.to_string()),
             };
             let _ = tell.send_blocking(result);
