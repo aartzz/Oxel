@@ -351,7 +351,9 @@ fn public_key(line: &str, path: Option<&Path>) -> Option<PublicKey> {
     let mut command = crate::run::quiet("ssh-keygen");
     command.args(["-l", "-E", "sha256", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = command.spawn().ok()?;
-    child.stdin.take()?.write_all(format!("{line}\n").as_bytes()).ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(format!("{line}\n").as_bytes());
+    }
     let out = child.wait_with_output().ok().filter(|out| out.status.success())?;
     // "256 SHA256:… comment (ED25519)"
     let fingerprint = String::from_utf8_lossy(&out.stdout).split(' ').nth(1)?.to_owned();
