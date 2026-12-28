@@ -207,10 +207,17 @@ pub struct KeepSelection {
 impl KeepSelection {
     /// Draws the child with `kept` in reach of the text inside.
     fn within<R>(&mut self, kept: &Rc<Kept>, draw: impl FnOnce(&mut AnyElement) -> R) -> R {
+        struct Pop;
+        impl Drop for Pop {
+            fn drop(&mut self) {
+                DRAWING.with_borrow_mut(|drawing| {
+                    drawing.pop();
+                });
+            }
+        }
         DRAWING.with_borrow_mut(|drawing| drawing.push(kept.clone()));
-        let result = draw(&mut self.child);
-        DRAWING.with_borrow_mut(|drawing| drawing.pop());
-        result
+        let _guard = Pop;
+        draw(&mut self.child)
     }
 }
 
