@@ -34,6 +34,8 @@ pub(crate) struct Images {
     queue: VecDeque<(u64, String)>,
 }
 
+const MAX_KNOWN_IMAGES: usize = 2_000;
+
 impl Engine {
     /// The file with this image. Starts a download and returns `None` if there isn't one
     /// yet. [`Change::Image`] tells when to ask again.
@@ -42,18 +44,30 @@ impl Engine {
             return self.inner.attached_file(url).and_then(|file| Picture::not_sent(&file));
         }
         let id = (account, url.to_string());
+        {
+            let mut state = self.inner.state();
+            if let Some(known) = state.images.known.get(&id) {
+                let picture = known.clone();
+                if state.images.refresh.get(&id).is_some_and(|at| Instant::now() >= *at) {
+                    state.images.refresh.remove(&id);
+                    state.images.queue.push_back(id);
+                    drop(state);
+                    self.inner.wake.notify_all();
+                }
+                return picture;
+            }
+        }
+        // Check disk outside the global state lock to avoid blocking UI/worker threads.
+        let disk_picture = Picture::saved(&self.inner.image_file(account, url));
         let mut state = self.inner.state();
         if let Some(known) = state.images.known.get(&id) {
-            let picture = known.clone();
-            if state.images.refresh.get(&id).is_some_and(|at| Instant::now() >= *at) {
-                state.images.refresh.remove(&id);
-                state.images.queue.push_back(id);
-                drop(state);
-                self.inner.wake.notify_all();
-            }
-            return picture;
+            return known.clone();
         }
-        if let Some(picture) = Picture::saved(&self.inner.image_file(account, url)) {
+        if state.images.known.len() > MAX_KNOWN_IMAGES {
+            state.images.known.clear();
+            state.images.refresh.clear();
+        }
+        if let Some(picture) = disk_picture {
             state.images.known.insert(id.clone(), Some(picture.clone()));
             if matches!(repository_image(url), Some(RepositoryImage::Badge(_))) {
                 state.images.queue.push_back(id);
@@ -62,8 +76,8 @@ impl Engine {
             }
             return Some(picture);
         }
-        state.images.known.insert(id.clone(), None);
         if self.inner.may_load(url) {
+            state.images.known.insert(id.clone(), None);
             state.images.queue.push_back(id);
             drop(state);
             self.inner.wake.notify_all();
@@ -237,6 +251,8 @@ impl Inner {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             .https_only(!self.is_fake())
+            .max_redirects(0)
+            .http_status_as_error(false)
             .user_agent("Oxel")
             .build()
             .into();
@@ -245,8 +261,28 @@ impl Inner {
             let Some(Some((account, url))) = job else { return };
             let file = self.image_file(account, &url);
             let load = || {
-                let mut answer = agent.get(&url).call().ok()?;
-                answer.body_mut().with_config().limit(MAX_BYTES).read_to_vec().ok()
+                let mut current = url.clone();
+                for _ in 0..=5 {
+                    if !self.may_load(&current) {
+                        return None;
+                    }
+                    let mut answer = agent.get(&current).call().ok()?;
+                    let status = answer.status().as_u16();
+                    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                        let next = answer.headers().get("location")?.to_str().ok()?;
+                        if next.starts_with("http://") || next.starts_with("https://") {
+                            current = next.to_string();
+                        } else {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if !(200..300).contains(&status) {
+                        return None;
+                    }
+                    return answer.body_mut().with_config().limit(MAX_BYTES).read_to_vec().ok();
+                }
+                None
             };
             let source = repository_image(&url);
             let saved = self
@@ -267,6 +303,9 @@ impl Inner {
             let mut state = self.state();
             let id = (account, url.clone());
             if !state.images.known.contains_key(&id) {
+                // Signed out while downloading: remove the newly written file.
+                let _ = std::fs::remove_file(&file);
+                let _ = std::fs::remove_file(drawn(&file));
                 continue;
             }
             if saved.is_none() || matches!(source, Some(RepositoryImage::Badge(_))) {
@@ -283,12 +322,11 @@ impl Inner {
 
 /// Writes next to the real name first, so a half-written file is never shown.
 pub(crate) fn save(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let part = file.with_extension("part");
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(part, file)
+    let dir = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut part = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::Write::write_all(&mut part, bytes)?;
+    part.persist(file).map(|_| ()).map_err(|e| e.error)
 }
 
 #[cfg(test)]
