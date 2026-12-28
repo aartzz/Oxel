@@ -354,8 +354,10 @@ fn convert_draft_to_issue_succeeds_and_refusal_takes_it_back() {
     custom.fetch(projects::items("acme", 1, "", None));
     custom.act(ProjectChange::Convert { item: "PVTI_D".into(), repo: "acme/rocket".into() });
     custom.wait_failed();
-    let reverted: ItemsAnswer = custom.store.page_as(1, &projects::items("acme", 1, "", None).key()).unwrap().unwrap();
-    assert_eq!(reverted.items().unwrap().nodes[0].as_ref().unwrap().kind, "DRAFT_ISSUE");
+    until("conversion taken back", || {
+        let page: ItemsAnswer = custom.store.page_as(1, &projects::items("acme", 1, "", None).key()).unwrap().unwrap();
+        page.items().unwrap().nodes[0].as_ref().unwrap().kind == "DRAFT_ISSUE"
+    });
 }
 
 #[test]
