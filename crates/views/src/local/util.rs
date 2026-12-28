@@ -258,13 +258,17 @@ fn open_text(file: &Path) -> Command {
     let mut open;
     if cfg!(target_os = "macos") {
         open = Command::new("open");
-        open.arg("-t");
+        open.args(["-t", "--"]);
     } else if cfg!(windows) {
         open = Command::new("notepad.exe");
     } else {
         // The desktop knows its text editor by the name of a `.desktop` file.
         open = Command::new("/bin/sh");
-        open.args(["-c", r#"exec gtk-launch "$(xdg-mime query default text/plain)" "$1""#, "sh"]);
+        open.args([
+            "-c",
+            r#"app="$(xdg-mime query default text/plain)"; [ -n "$app" ] && exec gtk-launch "$app" -- "$1" || exec xdg-open "$1""#,
+            "sh",
+        ]);
     }
     open.arg(file);
     open

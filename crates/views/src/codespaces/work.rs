@@ -198,7 +198,8 @@ fn open_now(account: u64, one: &Codespace, place: Place, window: &mut Window, cx
         Place::Browser => leave(&one.web_url, Gap::SamePage, cx),
         // The address that `gh codespace code` opens too.
         Place::VsCode => {
-            cx.open_url(&format!("vscode://github.codespaces/connect?name={}&windowId=_blank", one.name));
+            let encoded = sync::code::encode_path(&one.name);
+            cx.open_url(&format!("vscode://github.codespaces/connect?name={encoded}&windowId=_blank"));
         }
         Place::Terminal => in_terminal(account, &["ssh", "-c", &one.name], window, cx),
     }
