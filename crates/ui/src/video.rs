@@ -20,11 +20,15 @@ impl Video {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
         let main = MainThreadMarker::new()?;
-        let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+        if !url.starts_with("https://") && !url.starts_with("file://") {
+            return None;
+        }
+        let window_handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = window_handle.as_raw() else {
             return None;
         };
         let url = NSURL::URLWithString(&NSString::from_str(url))?;
-        // SAFETY: This is the main thread, and the window is open, so its view is alive.
+        // SAFETY: This is the main thread, and `window_handle` keeps the window view valid.
         unsafe {
             let parent: &NSView = handle.ns_view.cast().as_ref();
             let player = AVPlayer::playerWithURL(&url, main);
@@ -58,6 +62,7 @@ impl Drop for Video {
             if let Some(player) = self.view.player() {
                 player.pause();
             }
+            self.view.setPlayer(None);
         }
         self.view.removeFromSuperview();
     }
