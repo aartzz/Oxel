@@ -77,12 +77,17 @@ pub enum Drawing {
     Failed(String),
 }
 
+const MAX_KNOWN_DRAWINGS: usize = 1_000;
+const MAX_VIDEO_WORKERS: usize = 4;
+
 #[derive(Default)]
 struct State {
     known: HashMap<u64, Drawing>,
     /// The newest is drawn first: the user looks at it.
     queue: VecDeque<(u64, Sketch)>,
     working: bool,
+    videos: VecDeque<(u64, Sketch)>,
+    video_workers: usize,
 }
 
 #[derive(Default)]
@@ -112,11 +117,18 @@ impl Engine {
             state.known.insert(key, failed.clone());
             return failed;
         }
+        if state.known.len() > MAX_KNOWN_DRAWINGS {
+            state.known.retain(|_, d| matches!(d, Drawing::Working));
+        }
         state.known.insert(key, Drawing::Working);
         if matches!(sketch, Sketch::Video { .. }) {
-            // Loading takes long, and the drawings below shouldn't wait for it.
-            let (inner, sketch) = (self.inner.clone(), sketch.clone());
-            thread::spawn(move || inner.draw_one(key, sketch, LOADING));
+            // Loading takes long, and the drawings below shouldn't wait for it; cap concurrency.
+            state.videos.push_back((key, sketch.clone()));
+            if state.video_workers < MAX_VIDEO_WORKERS {
+                state.video_workers += 1;
+                drop(state);
+                self.spawn(|inner| inner.draw_videos());
+            }
             return Drawing::Working;
         }
         state.queue.push_back((key, sketch.clone()));
@@ -135,7 +147,30 @@ impl Inner {
 
     /// Pictures from the last time would pile up. Drawing them again takes a moment.
     pub(crate) fn forget_drawings(&self) {
+        self.drawings.state().known.clear();
         let _ = std::fs::remove_dir_all(self.drawing_dir());
+    }
+
+    fn draw_videos(self: &Arc<Self>) {
+        loop {
+            let next = {
+                let mut state = self.drawings.state();
+                if self.state().stop {
+                    state.video_workers = state.video_workers.saturating_sub(1);
+                    return;
+                }
+                match state.videos.pop_back() {
+                    Some(item) => Some(item),
+                    None => {
+                        state.video_workers = state.video_workers.saturating_sub(1);
+                        return;
+                    }
+                }
+            };
+            if let Some((key, sketch)) = next {
+                self.draw_one(key, sketch, LOADING);
+            }
+        }
     }
 
     fn draw_all(self: &Arc<Self>) {
@@ -179,11 +214,16 @@ fn draw_in_time(sketch: Sketch, limit: Duration) -> Result<Done, String> {
     let (send, receive) = mpsc::channel();
     // Reading the fonts happens once, and doesn't count.
     fonts();
+    let large_stack = matches!(sketch, Sketch::Math { .. });
     let run = move || {
         let done = catch_unwind(AssertUnwindSafe(|| report::crash::caught(|| draw(&sketch, limit))));
         let _ = send.send(done.unwrap_or_else(|_| Err("Oxel made a mistake while drawing it".into())));
     };
-    let started = thread::Builder::new().name("drawing".into()).stack_size(STACK).spawn(run);
+    let mut builder = thread::Builder::new().name("drawing".into());
+    if large_stack {
+        builder = builder.stack_size(STACK);
+    }
+    let started = builder.spawn(run);
     started.map_err(|e| e.to_string())?;
     receive.recv_timeout(limit * 2).unwrap_or_else(|_| Err("it takes too long".into()))
 }
