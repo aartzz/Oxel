@@ -5,7 +5,7 @@
 //! down. If no clear answer comes, or Oxel ends, the note stays and holds back a second one for the
 //! same repository, until the first shows up or the person says that it isn't there.
 
-use std::{sync::PoisonError, thread, time::Duration};
+use std::{sync::PoisonError, time::Duration};
 
 use github::{
     ApiError, Client, Method,
@@ -338,10 +338,12 @@ impl Engine {
             let mut answer = client.write(Method::POST, &path, None).map(|_| None);
             inner.renew(account, codespaces::list());
             for _ in 0..LOOKS {
-                if !matches!(answer, Ok(None)) || tx.is_closed() {
+                if !matches!(answer, Ok(None)) || tx.is_closed() || inner.state().stop {
                     break;
                 }
-                thread::sleep(pause);
+                if inner.wait(Some(pause), |s| s.stop.then_some(())).is_some() {
+                    return;
+                }
                 answer = match client.get::<Export>(&format!("{path}/latest")) {
                     Ok(export) => Ok(matches!(export.state.as_deref(), Some("succeeded" | "failed")).then_some(export)),
                     Err(e) if e.is_temporary() => Ok(None),

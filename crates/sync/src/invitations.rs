@@ -255,6 +255,9 @@ impl Engine {
                 }
                 if let Some(client) = inner.client(account) {
                     for invitation in unsure.keys() {
+                        if inner.state().stop {
+                            return;
+                        }
                         inner.with_invitation(account, invitation, || {
                             // It may have been settled since.
                             match inner.store.setting::<Sent>(&key(account, invitation)) {
