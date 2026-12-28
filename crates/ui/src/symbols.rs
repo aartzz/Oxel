@@ -117,6 +117,7 @@ pub fn symbols(language: &str, text: &str) -> Vec<Symbol> {
     // By where the name is, because several patterns can match one definition. The first pattern wins.
     let mut found: HashMap<usize, (usize, Range<usize>, Symbol)> = HashMap::new();
     let mut cursor = QueryCursor::new();
+    cursor.set_match_limit(10_000);
     let mut matches = cursor.matches(&query, tree.root_node(), text.as_bytes());
     while let Some(one) = matches.next() {
         let mut name = None;
@@ -166,7 +167,7 @@ pub fn symbols(language: &str, text: &str) -> Vec<Symbol> {
 /// A heading goes on until the next one that is as big. The grammar knows that only for headings with `#`.
 fn nested_headings(text: &str, found: Vec<(Range<usize>, Symbol)>) -> Vec<Symbol> {
     let level = |bytes: &Range<usize>| {
-        let heading = text[bytes.clone()].trim();
+        let heading = text.get(bytes.clone()).unwrap_or("").trim();
         match heading.bytes().take_while(|b| *b == b'#').count() {
             0 => 2 - usize::from(heading.ends_with('=')),
             hashes => hashes,
