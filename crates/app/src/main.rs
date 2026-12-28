@@ -177,6 +177,7 @@ fn main() {
             config.locks = config.home.join("locks");
             (config.web, config.api) = (url.clone(), url);
             config.poll_every = Duration::from_secs(1);
+            config.update_key = std::env::var("OXEL_UPDATE_KEY").ok();
             vault
         }
         None => Arc::new(SystemVault) as Arc<dyn Vault>,
@@ -237,7 +238,18 @@ fn main() {
         })
         .detach();
         keys::set_menus(cx);
-        workspace::open(cx).detach_and_log_err(cx);
+        let opening = workspace::open(cx);
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                // Without a first window there is no way to close the app from the desktop.
+                report::log::line("Could not open the first window", &[]);
+                eprintln!("Oxel could not open the first window: {error:#}");
+                cx.update(|cx| cx.quit());
+            } else {
+                cx.update(|cx| sync::self_update::say_started(hub(cx).read(cx).engine.home()));
+            }
+        })
+        .detach();
         run_alerts::watch(cx);
         views::saved_news::watch(cx);
         alerts::watch(cx, |place, cx| {

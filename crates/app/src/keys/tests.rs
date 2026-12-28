@@ -267,13 +267,6 @@ fn defaults(cx: &mut TestAppContext) {
     cx.update(|cx| {
         assert!(apply_with(&Settings::default(), &BTreeMap::new(), false, cx).is_empty());
         let mut expected = ORIGINAL.trim().lines().map(str::to_owned).collect::<Vec<_>>();
-        if !cfg!(target_os = "macos") {
-            for line in &mut expected {
-                if line.contains("::Paste") {
-                    *line = line.replacen("cmd-", "ctrl-", 1);
-                }
-            }
-        }
         expected.splice(30..30, NEW.trim().lines().map(str::to_owned));
         for (module, context) in
             [("inbox", "InboxList"), ("search", "Search && !Input"), ("code", "CodeSearchList && !Input")]
@@ -340,6 +333,11 @@ fn defaults(cx: &mut TestAppContext) {
             ]
             .map(str::to_owned),
         );
+        if !cfg!(target_os = "macos") {
+            for line in &mut expected {
+                *line = line.replace("alt-cmd-", "ctrl-alt-").replace("cmd-", "ctrl-");
+            }
+        }
         let mut used = std::collections::HashSet::new();
         for (i, b) in cx.key_bindings().borrow().bindings().skip(cx.global::<KitKeys>().bindings.len()).enumerate() {
             let keys = b.keystrokes().iter().map(|s| s.unparse(OperatingSystem::Mac)).collect::<Vec<_>>().join(" ");
@@ -380,8 +378,8 @@ fn sheet_uses_live_bindings(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         let mut settings = Settings::default();
-        settings.keys.insert("cmd-r".into(), String::new());
-        settings.keys.insert("cmd-0".into(), "code::Refresh".into());
+        settings.keys.insert(views::shortcut_rules::for_this_system("cmd-r").into(), String::new());
+        settings.keys.insert(views::shortcut_rules::for_this_system("cmd-0").into(), "code::Refresh".into());
         assert_eq!(apply(&settings, &BTreeMap::new(), cx), Vec::<String>::new());
         let contexts = ["Oxel", "Code"].map(|s| KeyContext::parse(s).unwrap());
         let [page, all] = rows(&contexts, true, cx);
@@ -509,15 +507,15 @@ fn displaced_deeper_context_action_stops_firing_and_multi_context_action_binds_e
 
     let hits = Arc::new(AtomicUsize::new(0));
     let mut lines = BTreeMap::new();
-    lines.insert("cmd-r".into(), 5);
-    lines.insert("cmd-0".into(), 6);
-    lines.insert("cmd-9".into(), 7);
+    lines.insert(views::shortcut_rules::for_this_system("cmd-r").into(), 5);
+    lines.insert(views::shortcut_rules::for_this_system("cmd-0").into(), 6);
+    lines.insert(views::shortcut_rules::for_this_system("cmd-9").into(), 7);
 
     // 1. Bind `cmd-r` to global `oxel::NewTab` WITHOUT displacing deeper `thread::Refresh`.
     cx.update(|cx| {
         gpui_kit::init(cx);
         let mut settings = Settings::default();
-        settings.keys.insert("cmd-r".into(), "oxel::NewTab".into());
+        settings.keys.insert(views::shortcut_rules::for_this_system("cmd-r").into(), "oxel::NewTab".into());
         assert!(apply(&settings, &lines, cx).is_empty());
     });
     let win = cx.add_window(|window, cx| {
@@ -531,15 +529,18 @@ fn displaced_deeper_context_action_stops_firing_and_multi_context_action_binds_e
     //    and include an unknown `-oxel::NoSuchAction` on line 7.
     cx.update(|cx| {
         let mut settings = Settings::default();
-        settings.keys.insert("cmd-r".into(), "oxel::NewTab -thread::Refresh".into());
-        settings.keys.insert("cmd-0".into(), "code::SendComment".into());
-        settings.keys.insert("cmd-9".into(), "-oxel::NoSuchAction".into());
+        settings
+            .keys
+            .insert(views::shortcut_rules::for_this_system("cmd-r").into(), "oxel::NewTab -thread::Refresh".into());
+        settings.keys.insert(views::shortcut_rules::for_this_system("cmd-0").into(), "code::SendComment".into());
+        settings.keys.insert(views::shortcut_rules::for_this_system("cmd-9").into(), "-oxel::NoSuchAction".into());
         let problems = apply(&settings, &lines, cx);
         assert_eq!(problems.len(), 1);
         assert!(problems[0].starts_with("Line 7:"), "{problems:?}");
 
         // Deeper `thread::Refresh` must be completely absent from `Oxel > Thread` bindings for `cmd-r`.
-        let cmd_r = [Keystroke::parse_with_os("cmd-r", OperatingSystem::Mac).unwrap()];
+        let cmd_r =
+            [Keystroke::parse_with_os(views::shortcut_rules::for_this_system("cmd-r"), OperatingSystem::Mac).unwrap()];
         let thread_ctx = ["Oxel", "Thread"].map(|s| KeyContext::parse(s).unwrap());
         let (r_matches, _) = cx.key_bindings().borrow().bindings_for_input(&cmd_r, &thread_ctx);
         assert!(
@@ -548,7 +549,8 @@ fn displaced_deeper_context_action_stops_firing_and_multi_context_action_binds_e
         );
 
         // `code::SendComment` has defaults in both `Code` and `Discussion`: `cmd-0` must bind in BOTH.
-        let cmd_0 = [Keystroke::parse_with_os("cmd-0", OperatingSystem::Mac).unwrap()];
+        let cmd_0 =
+            [Keystroke::parse_with_os(views::shortcut_rules::for_this_system("cmd-0"), OperatingSystem::Mac).unwrap()];
         let map = cx.key_bindings();
         let map = map.borrow();
         for ctx_name in ["Code", "Discussion"] {

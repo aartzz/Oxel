@@ -209,7 +209,9 @@ mod tests {
     #[test]
     fn a_database_shows_its_tables() {
         // An address must hold such a name.
-        let dir = tempfile::Builder::new().prefix("a b%20?#").tempdir().unwrap();
+        // Windows forbids a literal question mark. Keep its escaped form in the filename.
+        let prefix = if cfg!(windows) { "a b%20%3F#" } else { "a b%20?#" };
+        let dir = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
         let file = dir.path().join("a.sqlite");
         std::fs::write(&file, FILE).unwrap();
         let sheets = read(&file).unwrap();

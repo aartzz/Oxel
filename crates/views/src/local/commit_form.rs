@@ -1190,7 +1190,10 @@ mod tests {
             Some("This email isn't one of your account's, so GitHub won't count the commit for you.")
         );
         who.guessed = true;
-        assert_eq!(warning(Some(&who), [Counts::Yes]), Some("Git made this email up from the name of this Mac."));
+        assert_eq!(
+            warning(Some(&who), [Counts::Yes]),
+            Some(ui::mac!("Git made this email up from the name of this Mac."))
+        );
     }
 
     #[test]

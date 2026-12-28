@@ -164,7 +164,8 @@ fn the_space_shrinks_and_a_second_run_waits() {
     let after = w.repo.space().unwrap();
     assert!(after.loose == 0 && after.packs == 1 && after.bytes < before.bytes, "{after:?}");
 
-    let host = Command::new("hostname").output().unwrap();
+    let host = Command::new("uname").arg("-n").output().unwrap();
+    assert!(host.status.success());
     let pid = format!("{} {}", std::process::id(), String::from_utf8_lossy(&host.stdout).trim());
     fs::write(w.work.join(".git/gc.pid"), pid).unwrap();
     let said = w.repo.tidy_up(Upkeep::Full, &Stop::default()).unwrap_err().to_string();

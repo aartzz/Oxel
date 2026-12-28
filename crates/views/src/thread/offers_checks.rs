@@ -336,17 +336,26 @@ fn rebase_branch_asks_sends_once_waits_for_head_change_and_hides_without_rights(
     let dir = tempfile::tempdir().unwrap();
     let github = testing::demo(dir.path(), cx);
     let window = open(42, Some(Tab::Conversation), "merge", cx);
-    window.update(cx, |page, _, cx| {
-        let mut next =
-            super::model::Model::load(&crate::hub(cx).read(cx).store, &page.subject, &page.me(cx), Some(&page.model));
-        next.extra.pull_request.as_mut().unwrap().merge_state_status = "BEHIND".into();
-        page.model = std::sync::Arc::new(next);
-        assert!(ids(page, cx).contains(&"update-branch"));
-        assert!(ids(page, cx).contains(&"rebase-branch"));
-    });
+    // Again before each click: an answer that arrives in between brings back what the demo says.
+    let behind = |cx: &mut TestAppContext| {
+        window.update(cx, |page, _, cx| {
+            let mut next = super::model::Model::load(
+                &crate::hub(cx).read(cx).store,
+                &page.subject,
+                &page.me(cx),
+                Some(&page.model),
+            );
+            next.extra.pull_request.as_mut().unwrap().merge_state_status = "BEHIND".into();
+            page.model = std::sync::Arc::new(next);
+            assert!(ids(page, cx).contains(&"update-branch"));
+            assert!(ids(page, cx).contains(&"rebase-branch"));
+        });
+    };
+    behind(cx);
     let action = listed(&window, "rebase-branch", cx);
     github.clear_requests();
     for keys in ["enter", "escape"] {
+        behind(cx);
         window.run(cx, &action);
         assert!(window.asks(cx));
         window.keys(cx, keys);
@@ -355,6 +364,7 @@ fn rebase_branch_asks_sends_once_waits_for_head_change_and_hides_without_rights(
         cx.run_until_parked();
         assert_eq!(sent(&github), [], "{keys}");
     }
+    behind(cx);
     window.run(cx, &action);
     assert!(window.asks(cx));
     window.keys(cx, "tab enter");

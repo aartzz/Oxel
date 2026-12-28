@@ -58,13 +58,13 @@ case "$IDENTITY" in
     codesign --force --options runtime --timestamp \
       --entitlements "$ROOT/assets/entitlements.plist" \
       --identifier dev.oxel.Oxel \
-      --sign "$IDENTITY" "$APP"
+      ${OXEL_SIGN_KEYCHAIN:+--keychain "$OXEL_SIGN_KEYCHAIN"} --sign "$IDENTITY" "$APP"
     ;;
   *)
     codesign --force --options runtime \
       --entitlements "$ROOT/assets/entitlements.plist" \
       --identifier dev.oxel.Oxel \
-      --sign "$IDENTITY" "$APP"
+      ${OXEL_SIGN_KEYCHAIN:+--keychain "$OXEL_SIGN_KEYCHAIN"} --sign "$IDENTITY" "$APP"
     ;;
 esac
 
@@ -126,10 +126,10 @@ fi
 if [ "$IDENTITY" != "-" ]; then
   case "$IDENTITY" in
     "Developer ID Application"*)
-      codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+      codesign --force --timestamp ${OXEL_SIGN_KEYCHAIN:+--keychain "$OXEL_SIGN_KEYCHAIN"} --sign "$IDENTITY" "$DMG"
       ;;
     *)
-      codesign --force --sign "$IDENTITY" "$DMG"
+      codesign --force ${OXEL_SIGN_KEYCHAIN:+--keychain "$OXEL_SIGN_KEYCHAIN"} --sign "$IDENTITY" "$DMG"
       ;;
   esac
 fi

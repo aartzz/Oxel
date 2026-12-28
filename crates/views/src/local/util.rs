@@ -349,7 +349,15 @@ mod tests {
             split_command("'/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl' {file}:{line}"),
             vec!["/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl", "{file}:{line}"]
         );
-        assert_eq!(split_command("my\\ editor  -l   {line} {file}"), vec!["my editor", "-l", "{line}", "{file}"]);
+        if cfg!(windows) {
+            assert_eq!(
+                split_command(r"C:\bin\editor.exe -l {line} {file}"),
+                [r"C:\bin\editor.exe", "-l", "{line}", "{file}"]
+            );
+            assert_eq!(split_command(r#""my editor" -l {line} {file}"#), ["my editor", "-l", "{line}", "{file}"]);
+        } else {
+            assert_eq!(split_command("my\\ editor  -l   {line} {file}"), vec!["my editor", "-l", "{line}", "{file}"]);
+        }
     }
 
     #[test]

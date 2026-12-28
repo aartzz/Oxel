@@ -157,7 +157,8 @@ impl General {
         group("Updates", cx).child(self.updates_row(check, cx)).child(
             hstack(12.)
                 .child(div().flex_1().text_color(color(cx.palette().fg_muted)).child(version))
-                .when(newer.is_some(), |d| d.child(releases)),
+                .when(newer.is_some(), |d| d.child(releases))
+                .children(crate::updates::button("update-now", cx)),
         )
     }
 }

@@ -35,7 +35,7 @@ cache on your computer, so they open at once and stay readable offline. It's wri
 | Windows x64 | Per-user installer, from 0.1.0-rc.2 | Experimental. No built-in video playback. Disabled Git hooks use a separate filename |
 | Linux x86_64 | Debian package or AppImage, from 0.1.0-rc.2 | Experimental. No built-in video playback. Global shortcuts require X11 |
 
-All builds need Git. Updates are announced in Oxel and installed manually. Windows may show a SmartScreen warning for an unsigned installer.
+All builds need Git. Oxel announces updates. On the Mac it also installs them after a click, from 0.1.0-rc.2 on: only the first install needs **Open Anyway**. On Windows and Linux you install them yourself. Windows may show a SmartScreen warning for an unsigned installer.
 
 Windows and Linux can show a still from a cached MP4, MOV or M4V file. Choose **Preview first frame** with FFmpeg on your PATH (a build with the `fd` protocol). Oxel passes a local file handle to FFmpeg. Use **Show in File Explorer** or **Show in Files** for playback in your own player.
 

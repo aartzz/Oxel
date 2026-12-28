@@ -168,6 +168,12 @@ Inno Setup 6 for a per-user x64 installer. Linux builds an amd64 Debian package 
 The AppImage combines the same payload with a checksum-pinned runtime. It uses host libraries.
 Windows also runs the graph, positions and stashes integration suites. Unix shell and permission fixtures remain excluded there.
 
+Keep Git on PATH for the demo server, which creates local wiki repositories. For a Windows build on a
+non-Windows host, set `GPUI_SHADERS_DIR` to the folder containing the 16 `.cso` files from a Windows
+build of the same `gpui_renderer_d3d11` version and shader source. Without these files a cross-compiled
+debug build can pass its unit tests but fail to open the first window. Native Windows builds use the SDK's
+`fxc.exe` automatically.
+
 Each builder runs `python3 tools/smoke-package.py PATH_TO_EXECUTABLE` with a release build of
 `testkit` and port 4810 free. It starts the local demo, uses a disposable profile and waits up to 60 seconds
 for an inbox frame with a thread. It then kills the process and repeats with the same cache to check recovery.
@@ -189,8 +195,15 @@ Use `0.1.0-dev.1` for development builds, `0.1.0-rc.1` for release candidates an
 Increment the counter for each preview. Start at 1 when the target version or channel changes.
 
 A tag must match the workspace version with a leading `v`. Use a heading like `## 0.1.0-rc.1` in `CHANGELOG.md`.
-The tag job checks the SHA-256 sums before creating a draft. For 0.1.0-rc.1 it takes only the Mac package. Windows and Linux join in 0.1.0-rc.2: see the comment at `draft` in `ci.yml`. A hyphen in the version
+The tag job needs all three systems to pass. `tools/release-packages.sh` checks the SHA-256 sums of the four packages and writes one `SHA256SUMS`, then the job creates a draft. A hyphen in the version
 marks a prerelease. With the secrets `APPLE_CERTIFICATE` (a Developer ID Application certificate as .p12, in base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` (.p8 in base64), `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER`, the Mac job signs and notarizes. Without them it signs ad hoc and warns. Run `tools/careful.sh sh tools/check-release.sh` to exercise the version and notes checks.
+
+**Signing without Apple.** `tools/make-signing-keys.sh FOLDER` makes a certificate of our own and the key for updates, once for all versions. With
+`--upload FOLDER` they become the secrets `OXEL_CERTIFICATE`, `OXEL_CERTIFICATE_PASSWORD` and `OXEL_UPDATE_KEY`. Gatekeeper doesn't know the certificate, but the
+Keychain takes every version signed with it for the same app. `tools/sign-sums.sh` signs `SHA256SUMS`, and `crates/sync/src/self_update.rs` installs only
+what that signature covers. Without the secrets a tag fails. Lose the keys, and installed copies can't update themselves any more.
+With a fake GitHub, `OXEL_UPDATE_KEY` is another public key (hex) to trust.
+
 `tools/release-mac.sh` does the Mac job's work on your own Mac, from the last commit and in a folder of its own. With `--draft` it also pushes the
 tag and makes the draft. It is a script because GitHub advises against runners of your own in public repositories.
 The separate dependency workflow runs `cargo audit` and `cargo machete` weekly or by hand.

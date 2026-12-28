@@ -4,13 +4,17 @@ use std::collections::HashMap;
 use super::*;
 use crate::keys::{KeyProblem, Shortcuts as GlobalShortcuts, key};
 
-gpui_kit::actions!(shortcut_test, [Alpha, Beta, InboxOnly, ThreadOnly, FixedLocal, MacQuit]);
+gpui_kit::actions!(shortcut_test, [Alpha, Beta, InboxOnly, ThreadOnly, FixedLocal, ReservedKey]);
+
+const MAC: bool = cfg!(target_os = "macos");
+const RESERVED: &str = if MAC { "cmd-q" } else { "alt-f4" };
+const PALETTE: &str = if MAC { "cmd-k" } else { "ctrl-k" };
 
 fn install_shortcuts(dir: &std::path::Path, problems: Vec<KeyProblem>, cx: &mut TestAppContext) {
     crate::code::testing::install(dir, cx);
     cx.update(|cx| {
         let defaults = vec![
-            key("cmd-q", MacQuit, None, "Quit", "Window"),
+            key(RESERVED, ReservedKey, None, "Quit", "Window"),
             key("cmd-k", Alpha, None, "Command palette", "Window"),
             key("cmd-t", Beta, None, "New tab", "Window"),
             key("j", InboxOnly, Some("InboxList"), "Next thread", "Inbox"),
@@ -77,7 +81,7 @@ fn recording_chords_escape_backspace_and_stopping_when_focus_leaves(cx: &mut Tes
     assert!(probs.is_empty(), "{probs:?}");
     assert!(saved.contains("# keep comment"), "{saved}");
     assert_eq!(parsed.keys.get("g n").map(String::as_str), Some("shortcut_test::Beta"));
-    assert_eq!(parsed.keys.get("cmd-t").map(String::as_str), Some("-shortcut_test::Beta"));
+    assert_eq!(parsed.keys.get(if MAC { "cmd-t" } else { "ctrl-t" }).map(String::as_str), Some("-shortcut_test::Beta"));
 
     // Backspace while recording records backspace (with Enter to accept) rather than removing.
     let beta_now = win
@@ -103,16 +107,19 @@ fn conflict_resolution_reserved_fixed_and_separate_pages(cx: &mut TestAppContext
     cx.run_until_parked();
 
     let rows = win.update(cx, |_, _, cx| Shortcuts::rows(cx)).unwrap();
-    assert_eq!(rows.iter().find(|r| r.action == "shortcut_test::MacQuit").unwrap().kind, RowKind::Reserved);
+    assert_eq!(rows.iter().find(|r| r.action == "shortcut_test::ReservedKey").unwrap().kind, RowKind::Reserved);
     assert_eq!(rows.iter().find(|r| r.action == "shortcut_test::FixedLocal").unwrap().kind, RowKind::Fixed);
 
-    // Reserved macOS key is refused with a reason and does not write.
-    win.update(cx, |page, _, cx| page.try_assign("shortcut_test::Beta", &[None], "cmd-q", cx)).unwrap();
+    // Reserved system key is refused with a reason and does not write.
+    win.update(cx, |page, _, cx| page.try_assign("shortcut_test::Beta", &[None], RESERVED, cx)).unwrap();
     assert!(win.update(cx, |page, _, _| page.refused.is_some()).unwrap());
     assert!(!file.exists());
 
     // Conflicting with a fixed local shortcut reports a non-replaceable conflict.
-    win.update(cx, |page, _, cx| page.try_assign("shortcut_test::Beta", &[None], "cmd-v", cx)).unwrap();
+    win.update(cx, |page, _, cx| {
+        page.try_assign("shortcut_test::Beta", &[None], if MAC { "cmd-v" } else { "ctrl-v" }, cx)
+    })
+    .unwrap();
     let fixed_conflict = win.update(cx, |page, _, _| page.conflict.clone()).unwrap().expect("expected conflict");
     assert!(!fixed_conflict.can_replace);
 
@@ -127,10 +134,13 @@ fn conflict_resolution_reserved_fixed_and_separate_pages(cx: &mut TestAppContext
     assert_eq!(parsed.keys.get("j").map(String::as_str), Some("shortcut_test::ThreadOnly"));
 
     // Same key in same place (cmd-k already used by Alpha) -> conflict shown before saving.
-    win.update(cx, |page, _, cx| page.try_assign("shortcut_test::Beta", &[None], "cmd-k", cx)).unwrap();
+    win.update(cx, |page, _, cx| page.try_assign("shortcut_test::Beta", &[None], PALETTE, cx)).unwrap();
     let conflict = win.update(cx, |page, _, _| page.conflict.clone()).unwrap().expect("expected conflict");
     assert!(conflict.can_replace);
-    assert!(conflict.messages[0].contains("⌘K") && conflict.messages[0].contains("Command palette"));
+    assert!(
+        conflict.messages[0].contains(if MAC { "⌘K" } else { "Ctrl+K" })
+            && conflict.messages[0].contains("Command palette")
+    );
 
     // "Use here instead" assigns cmd-k to Beta and adds -Alpha on cmd-k (never "").
     win.update(cx, |page, _, cx| {
@@ -141,7 +151,7 @@ fn conflict_resolution_reserved_fixed_and_separate_pages(cx: &mut TestAppContext
     let alpha = rows.iter().find(|r| r.action == "shortcut_test::Alpha").unwrap();
     let beta = rows.iter().find(|r| r.action == "shortcut_test::Beta").unwrap();
     assert!(alpha.active.is_empty() && alpha.changed);
-    assert_eq!(beta.active, vec!["cmd-k"]);
+    assert_eq!(beta.active, vec![PALETTE]);
 }
 
 #[gpui_kit::test]
@@ -150,7 +160,7 @@ fn reset_one_and_reset_all_keep_other_words_invalid_entries_and_comments(cx: &mu
     let file = dir.path().join("settings.toml");
     std::fs::write(
         &file,
-        "# my shortcuts\n[keys]\n\"cmd-k\" = \"shortcut_test::Beta -shortcut_test::Alpha\"\n\"bad\" = \"oxel::Nope\"\n",
+        format!("# my shortcuts\n[keys]\n\"{PALETTE}\" = \"shortcut_test::Beta -shortcut_test::Alpha\"\n\"bad\" = \"oxel::Nope\"\n"),
     )
     .unwrap();
     let problems = vec![KeyProblem {
@@ -172,13 +182,13 @@ fn reset_one_and_reset_all_keep_other_words_invalid_entries_and_comments(cx: &mu
     // Reset Alpha alone: removes `-shortcut_test::Alpha` from cmd-k, keeping `shortcut_test::Beta` there!
     win.update(cx, |page, _, cx| page.reset_row(&alpha, cx)).unwrap();
     let (parsed, _) = settings::Settings::parse(&std::fs::read_to_string(&file).unwrap());
-    assert_eq!(parsed.keys.get("cmd-k").map(String::as_str), Some("shortcut_test::Beta"));
+    assert_eq!(parsed.keys.get(PALETTE).map(String::as_str), Some("shortcut_test::Beta"));
 
     // Reset all restores Beta too, deletes cmd-k (never writes ""), and leaves unknown entry and comment intact.
     win.update(cx, |page, _, cx| page.reset_all(cx)).unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
     let (parsed, _) = settings::Settings::parse(&text);
-    assert!(!parsed.keys.contains_key("cmd-k"), "{text}");
+    assert!(!parsed.keys.contains_key(PALETTE), "{text}");
     assert!(text.contains("# my shortcuts"), "{text}");
     assert!(text.contains("\"bad\" = \"oxel::Nope\""), "{text}");
 }

@@ -113,7 +113,8 @@ fn find_conflicts_reports_exact_and_chord_conflicts_only_in_same_place() {
     let c = find_conflicts("oxel::NewTab", &[None], "cmd-k", &active);
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].kind, Collision::Same);
-    assert_eq!(c[0].message("cmd-k"), "⌘K is already used by Go to anything.");
+    let label = if cfg!(target_os = "macos") { "⌘K" } else { "Super+K" };
+    assert_eq!(c[0].message("cmd-k"), format!("{label} is already used by Go to anything."));
 
     let c = find_conflicts("thread::Comment", &[Some("Thread && !Input".into())], "g", &active);
     assert_eq!(c.len(), 1);

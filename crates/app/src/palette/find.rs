@@ -19,7 +19,7 @@ impl Query {
         }
         let mut score = 128usize.saturating_sub(lower.len());
         for word in &self.0 {
-            score += locate(lower, word, |_| {})?;
+            score += locate(lower, word, None)?;
         }
         Some(score)
     }
@@ -27,10 +27,7 @@ impl Query {
     pub fn marks(&self, name: &str, lower: &str) -> Vec<Range<usize>> {
         let mut marks = vec![];
         for word in &self.0 {
-            let before = marks.len();
-            if locate(lower, word, |r| marks.push(r)).is_none() {
-                marks.truncate(before);
-            }
+            locate(lower, word, Some(&mut marks));
         }
         if marks.is_empty() {
             return marks;
@@ -63,31 +60,40 @@ impl Query {
     }
 }
 
-fn locate(name: &str, word: &str, mut mark: impl FnMut(Range<usize>)) -> Option<usize> {
+fn locate(name: &str, word: &str, mut marks: Option<&mut Vec<Range<usize>>>) -> Option<usize> {
     let boundary = |i| !name[..i].ends_with(char::is_alphanumeric);
     if let Some(i) = name.find(word) {
-        mark(i..i + word.len());
+        if let Some(marks) = marks {
+            marks.push(i..i + word.len());
+        }
         return Some(if boundary(i) { 1200 } else { 1000 });
     }
     // With gaps only from the start of a word, and close together. Any long title has all letters somewhere.
     let first = word.chars().next()?;
-    let starts = name.char_indices().filter(|&(i, c)| c == first && boundary(i));
-    let mut found = vec![];
-    for (from, _) in starts {
-        found.clear();
-        let mut pos = from;
-        let all = word.chars().all(|c| {
+    let rest = &word[first.len_utf8()..];
+    for (from, _) in name.match_indices(first).filter(|&(i, _)| boundary(i)) {
+        // Ranking needs only the score. Collect offsets only for rows that will be drawn.
+        let mut pos = from + first.len_utf8();
+        let before = marks.as_ref().map_or(0, |m| m.len());
+        if let Some(m) = &mut marks {
+            m.push(from..pos);
+        }
+        let all = rest.chars().all(|c| {
             let Some(i) = name[pos..].find(c).map(|i| pos + i) else { return false };
             pos = i + c.len_utf8();
-            found.push(i..pos);
+            if let Some(m) = &mut marks {
+                m.push(i..pos);
+            }
             true
         });
+        if all && pos - from <= word.len() * 4 + 4 {
+            return Some(600);
+        }
+        if let Some(m) = &mut marks {
+            m.truncate(before);
+        }
         if !all {
             return None;
-        }
-        if pos - from <= word.len() * 4 + 4 {
-            found.into_iter().for_each(mark);
-            return Some(600);
         }
     }
     None
@@ -109,6 +115,14 @@ mod tests {
         assert!(q.score("ca b").is_none(), "gaps count only from the start of a word");
         assert!(q.score("all of these letters are far from b").is_none());
         assert!(q.score("another word, a b").is_some(), "a later start may be close enough");
+    }
+
+    #[test]
+    fn rejected_starts_leave_no_marks() {
+        let name = "a very long stretch then a b";
+        let at = name.rfind("a b").unwrap();
+        assert_eq!(Query::new("ab ax").marks(name, name), [at..at + 1, at + 2..at + 3]);
+        assert_eq!(Query::new("éx").marks("é x", "é x"), [0..2, 3..4]);
     }
 
     #[test]

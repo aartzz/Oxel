@@ -113,7 +113,7 @@ fn words_are_staged_like_with_an_edited_hunk() {
 
     let theirs = World::new(old, new);
     let editor = theirs.at().join(".git/editor.sh");
-    fs::write(&editor, format!("#!/bin/sh\nsed -i '' 's/^+let.*/+{wanted}/' \"$1\"\n")).unwrap();
+    fs::write(&editor, format!("#!/bin/sh\nsed -i.bak 's/^+let.*/+{wanted}/' \"$1\"\n")).unwrap();
     fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
     let mut add = command(theirs.at(), &["add", "-p", FILE])
         .env("GIT_EDITOR", &editor)

@@ -231,7 +231,7 @@ mod tests {
             .args(["-q", "-t", "ed25519", "-N", "", "-C", "mona@mac.example", "-f"])
             .arg(&key_path)
             .status()
-            .expect("ssh-keygen must be available on macOS");
+            .expect("ssh-keygen must be available");
         assert!(status.success());
 
         // Compare our SHA256 fingerprint against `ssh-keygen -lf`.
@@ -248,19 +248,27 @@ mod tests {
         // Put an oversized .pub file (> 16 KB): must be refused.
         fs::write(dir.path().join("huge.pub"), vec![b'A'; (MAX_PUB_KEY_BYTES + 10) as usize]).unwrap();
 
-        // Put a symlink named leak.pub pointing to the private key (no .pub extension): must be refused.
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&key_path, dir.path().join("leak.pub")).unwrap();
-
-        // Put a symlink named alias.pub pointing to id_ed25519.pub: allowed because target ends in .pub.
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&pub_path, dir.path().join("alias.pub")).unwrap();
+        // Only the public key alias should be listed. Windows can require a privilege for symlinks.
+        let link = |source: &Path, name: &str| {
+            let alias = dir.path().join(name);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(source, alias).unwrap();
+            #[cfg(windows)]
+            if let Err(error) = std::os::windows::fs::symlink_file(source, &alias) {
+                assert_eq!(error.raw_os_error(), Some(1314), "{error}");
+                fs::hard_link(source, alias).unwrap();
+            }
+        };
+        link(&key_path, "leak.pub");
+        link(&pub_path, "alias.pub");
 
         let found = list_local_pub_keys(dir.path());
         let names: Vec<&str> = found.iter().map(|k| k.file_name.as_str()).collect();
         assert_eq!(names, vec!["alias.pub", "id_ed25519.pub"]);
-        assert_eq!(found[1].fingerprint, expected_fp);
-        assert_eq!(found[1].comment, "mona@mac.example");
-        assert_eq!(found[1].key_type, "ssh-ed25519");
+        for key in found {
+            assert_eq!(key.fingerprint, expected_fp);
+            assert_eq!(key.comment, "mona@mac.example");
+            assert_eq!(key.key_type, "ssh-ed25519");
+        }
     }
 }

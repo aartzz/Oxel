@@ -71,6 +71,7 @@ pub mod repos;
 pub mod reviews;
 pub mod rulesets;
 pub mod security;
+pub mod self_update;
 pub mod site;
 pub mod spaces;
 pub mod ssh_keys;
@@ -136,6 +137,8 @@ pub struct Config {
     pub hold_changes: bool,
     /// Where downloads go.
     pub downloads: PathBuf,
+    /// Another key than Oxel's own for the signatures of updates, for tests with a fake GitHub.
+    pub update_key: Option<String>,
 }
 
 impl Config {
@@ -151,6 +154,7 @@ impl Config {
             gh: None,
             hold_changes: false,
             downloads: downloads(),
+            update_key: None,
         }
     }
 }
@@ -256,6 +260,7 @@ struct State {
     images: images::Images,
     wholes: whole::Wholes,
     transfers: transfers::Transfers,
+    update: self_update::Update,
     /// Folders of files that an open text field may still need.
     held: Vec<String>,
     live: live::Watches,
