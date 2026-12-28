@@ -344,7 +344,7 @@ fn a_failed_sign_out_says_so_and_keeps_the_account() {
     let engine = Arc::new(Engine::start(store.clone(), Arc::new(Stubborn(world.vault.clone())), config));
     until("the account", || !store.accounts().unwrap().is_empty());
     engine.sign_out(1);
-    let why = "the Keychain refused: not yours".to_string();
+    let why = VaultError::Keychain("not yours".into()).to_string();
     until("the reason", || engine.status(1).health == Health::StillSignedIn(why.clone()));
     assert_eq!(store.accounts().unwrap().len(), 1);
 }

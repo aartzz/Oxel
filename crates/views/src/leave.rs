@@ -293,7 +293,9 @@ mod tests {
 
     #[test]
     fn every_way_out_is_counted() {
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        // Cargo runs tests from the crate directory, even when the binary was built elsewhere.
+        let here = std::env::current_dir().unwrap();
+        let crates = here.parent().unwrap();
         let mut found = vec![];
         for name in ["views", "app"] {
             search(&crates.join(name).join("src"), &mut found);

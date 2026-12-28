@@ -168,6 +168,12 @@ Inno Setup 6 for a per-user x64 installer. Linux builds an amd64 Debian package 
 The AppImage combines the same payload with a checksum-pinned runtime. It uses host libraries.
 Windows also runs the graph, positions and stashes integration suites. Unix shell and permission fixtures remain excluded there.
 
+Keep Git on PATH for the demo server, which creates local wiki repositories. For a Windows build on a
+non-Windows host, set `GPUI_SHADERS_DIR` to the folder containing the 16 `.cso` files from a Windows
+build of the same `gpui_renderer_d3d11` version and shader source. Without these files a cross-compiled
+debug build can pass its unit tests but fail to open the first window. Native Windows builds use the SDK's
+`fxc.exe` automatically.
+
 Each builder runs `python3 tools/smoke-package.py PATH_TO_EXECUTABLE` with a release build of
 `testkit` and port 4810 free. It starts the local demo, uses a disposable profile and waits up to 60 seconds
 for an inbox frame with a thread. It then kills the process and repeats with the same cache to check recovery.

@@ -293,6 +293,8 @@ fn archived_items_search_restore_and_refused_unarchive() {
     custom.act(ProjectChange::Unarchive { item: "PVTI_A".into() });
     assert_eq!(custom.archived("", None).items().unwrap().total_count, 0);
     custom.wait_failed();
+    // The worker records the refusal before refetching the archived page.
+    until("unarchive taken back", || custom.archived("", None).items().unwrap().total_count == 1);
     assert_eq!(custom.archived("", None).items().unwrap().total_count, 1);
 }
 

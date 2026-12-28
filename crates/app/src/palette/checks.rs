@@ -174,7 +174,7 @@ fn palette_in_a_window(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|_, cx| {
         let groups = &palette.read(cx).groups;
-        let local: Vec<_> = groups.iter().filter(|g| g.0 == "On this Mac").collect();
+        let local: Vec<_> = groups.iter().filter(|g| g.0 == ui::mac!("On this Mac")).collect();
         assert_eq!(local.len(), 1);
         assert!(matches!(&*local[0].1[0].1,Pick::Go(Route::Issue{repo,number:77}) if repo=="o/r"));
     });
