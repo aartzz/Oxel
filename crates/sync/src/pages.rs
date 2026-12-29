@@ -321,11 +321,18 @@ impl Inner {
     }
 
     /// Saves an answer, unless the page changed on GitHub since it was asked for.
-    fn keep(&self, job: &Job, key: &str, body: &str, about: (Option<&str>, Option<&str>)) -> Result<(), ApiError> {
+    fn keep(
+        &self,
+        job: &Job,
+        refreshing: bool,
+        key: &str,
+        body: &str,
+        about: (Option<&str>, Option<&str>),
+    ) -> Result<(), ApiError> {
         if !job.after_change && self.state().outdated.contains_key(&(job.account, job.want.key())) {
             return Ok(());
         }
-        self.save_answer(job.account, key, body, about, job.sent).map_err(local)
+        self.save_answer(job.account, key, body, about, refreshing, job.sent).map_err(local)
     }
 
     pub(crate) fn fetch_page(&self, client: &Client, job: &Job) -> Result<(), ApiError> {
@@ -359,7 +366,7 @@ impl Inner {
                 {
                     return Err(ApiError::Status { status: 0, message: "GitHub returned an empty answer".into() });
                 }
-                self.keep(job, &key, &data.to_string(), (None, None))
+                self.keep(job, false, &key, &data.to_string(), (None, None))
             }
             Want::Markdown { repo, text } => {
                 let html = client.markdown(text, repo)?;
@@ -408,7 +415,7 @@ impl Inner {
                     let next = match client.fetch(&path, FULL, etag) {
                         Err(ApiError::NotFound) if n == 1 => {
                             if let Some(empty) = empty_on_404(&path) {
-                                return self.keep(job, &key, empty, (None, None));
+                                return self.keep(job, saved.is_some(), &key, empty, (None, None));
                             }
                             return Err(ApiError::NotFound);
                         }
@@ -425,7 +432,7 @@ impl Inner {
                             let body = if empty { "[]" } else { &page.body };
                             let body = if on { "true" } else { body };
                             self.follow_issue(client, job.account, &path, body);
-                            self.keep(job, &key, body, about)?;
+                            self.keep(job, saved.is_some(), &key, body, about)?;
                             self.keep_traffic(job.account, &path, body);
                             page.next
                         }

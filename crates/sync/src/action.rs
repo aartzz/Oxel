@@ -1793,9 +1793,14 @@ impl Inner {
         key: &str,
         body: &str,
         (etag, next): (Option<&str>, Option<&str>),
+        refreshing: bool,
         sent: Option<i64>,
     ) -> store::Result<()> {
         let _still = self.hold_pages();
+        // A deletion or rename can remove the cached page while its refresh is in flight.
+        if refreshing && self.store.page_time(account, key)?.is_none() {
+            return Ok(());
+        }
         let mut pages = Pages::arriving(account, &self.store, key, body);
         for entry in self.shown_changes(account)? {
             if Some(entry.id) != sent

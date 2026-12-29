@@ -283,9 +283,13 @@ fn decide_fates_and_never_repeated() {
     w.reload(home.clone());
     until("private", || w.page::<Repository>(&home).private);
     assert_eq!(w.decide("mona-dev/home", Fate::Archive { on: true }), Outcome::Done(Some("mona-dev/home".into())));
+    let refresh = w.github.hold_answer("GET", &home.key());
     w.set("mona-dev/home", SC::field(Field::HasWiki, false));
     assert!(w.failed().contains("archived"));
+    refresh.wait_until_made();
     assert_eq!(w.decide("mona-dev/home", Fate::Delete), Outcome::Done(None));
+    drop(refresh);
+    drop(w.engine); // Join the worker after it processes the pre-deletion answer.
     assert!(w.store.page(1, &home.key()).unwrap().is_none());
 
     let w = World::new();
@@ -299,7 +303,7 @@ fn decide_fates_and_never_repeated() {
     w.github.set_offline(true);
     assert_eq!(w.decide(REPO, Fate::Delete), Outcome::Unknown);
     w.github.set_offline(false);
-    thread::sleep(Duration::from_millis(1500));
+    w.load(code::repository(REPO));
     assert_eq!(w.count("DELETE", &format!("/repos/{REPO}")), 0);
     assert!(w.store.outbox(Some(1)).unwrap().is_empty());
 

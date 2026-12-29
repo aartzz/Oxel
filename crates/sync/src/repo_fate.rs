@@ -103,6 +103,7 @@ impl Engine {
                 return;
             };
             let outcome = fate.send(&client, &repo).unwrap_or_else(failed);
+            let _still = inner.hold_pages();
             let _ = match &outcome {
                 Outcome::Done(Some(now)) if *now != repo => inner.store.rename_repo(&repo, now),
                 Outcome::Done(None) => inner.store.forget_repo(&repo),

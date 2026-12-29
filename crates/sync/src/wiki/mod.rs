@@ -275,7 +275,7 @@ impl Inner {
         sent: Option<i64>,
     ) -> Result<(), ApiError> {
         let key = ask.key(repo);
-        let save = |answer: String| self.save_answer(account, &key, &answer, (None, None), sent).map_err(local);
+        let save = |answer: String| self.save_answer(account, &key, &answer, (None, None), false, sent).map_err(local);
         let ready = |wiki: &Wiki| if wiki.exists() { Ok(()) } else { wiki.fetch() };
         match ask {
             Ask::Index => {
