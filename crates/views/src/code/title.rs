@@ -190,7 +190,13 @@ pub fn repo_title(account: u64, repo: &str, star_focus: Option<&FocusHandle>, cx
     let p = cx.palette();
     let name = repo.split('/').next_back().unwrap_or(repo).to_string();
     let head = hub(cx).read(cx).repo_head(account, repo);
-    let title = heading(name).flex_initial().min_w_0().truncate();
+    let full = repo.to_owned();
+    let title = heading(name)
+        .flex_initial()
+        .min_w_0()
+        .truncate()
+        .id("repository-name")
+        .tooltip(move |window, cx| ui::Tooltip::new(full.clone()).build(window, cx));
     let row = hstack(8.).w_full().h(px(HEIGHT)).border_b_1().border_color(color(p.border_muted));
     let Some(head) = head else {
         return row.child(title);

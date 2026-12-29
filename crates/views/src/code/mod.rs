@@ -1182,6 +1182,7 @@ impl CodePage {
                         Button::new("ref-picker")
                             .icon(Octicon::GitBranch)
                             .label(rev_label.clone())
+                            .tooltip(rev_label.clone())
                             .max_w(px(240.))
                             .dropdown_caret(true)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx))),

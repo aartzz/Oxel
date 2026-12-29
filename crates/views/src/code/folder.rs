@@ -418,6 +418,10 @@ impl CodePage {
             .id(("entry", i))
             .role(Role::ListItem)
             .aria_label(format!("{kind_label} {}", entry.name))
+            .tooltip({
+                let name = entry.name.clone();
+                move |window, cx| ui::Tooltip::new(name.clone()).build(window, cx)
+            })
             .aria_selected(selected)
             .w_full()
             .h(row_height(41., 32., cx))
