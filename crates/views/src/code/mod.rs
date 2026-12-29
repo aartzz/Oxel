@@ -50,6 +50,7 @@ use github::{
         BranchSummary, ContentEntry, Contributor, EntryCommit, GitTree, Languages, Release, TagItem,
         parse_commit_checks, parse_commit_count, parse_folder_commits,
     },
+    insights::ContributorStats,
     models::{CommitItem, Repository},
 };
 use gpui_kit::{prelude::*, *};
@@ -124,6 +125,8 @@ pub(crate) fn keys() -> Vec<crate::keys::Key> {
 
 /// Background refresh interval for mutable refs (60 seconds).
 pub const FRESH: u64 = 60;
+/// When to ask again for contributor statistics that GitHub still counts, in seconds.
+const CONTRIBUTOR_AGAIN: [u64; 3] = [3, 10, 30];
 
 /// Full commit SHAs are immutable and never need refreshing.
 pub fn max_age_for(rev: &str) -> u64 {
@@ -418,6 +421,8 @@ pub struct CodePage {
     folds: HashSet<Fold>,
     languages: Languages,
     contributors: Vec<Contributor>,
+    contributor_tries: usize,
+    contributor_retry: Option<Task<()>>,
     /// Where it runs now.
     packages: Vec<github::packages::Package>,
     package_requests: crate::packages::Requests,
@@ -509,6 +514,9 @@ impl CodePage {
                 if *acc == this.account && (this.keys.contains(key) || this.comparison_key.as_ref() == Some(key)) =>
             {
                 this.reload(window, cx);
+                if *key == sync::insights::contributors(&this.repo).key() {
+                    this.retry_contributors(cx);
+                }
             }
             Change::Outbox(acc) if *acc == this.account => {
                 if this.apart.is_some() {
@@ -562,6 +570,8 @@ impl CodePage {
             folds: HashSet::new(),
             languages: Languages::new(),
             contributors: vec![],
+            contributor_tries: 0,
+            contributor_retry: None,
             packages: vec![],
             package_requests: Default::default(),
             deployed: None,
@@ -687,6 +697,29 @@ impl CodePage {
         self.want_with(want, Priority::Now, max_age, cx);
     }
 
+    /// Asks again a little later if GitHub still counts the contributors.
+    fn retry_contributors(&mut self, cx: &mut Context<Self>) {
+        if self.contributor_retry.is_some() {
+            return;
+        }
+        let want = sync::insights::contributors(&self.repo);
+        let state = hub(cx).read(cx).engine.page_state(self.account, &want.key());
+        if state.loading || !sync::insights::is_counting(&state) {
+            return;
+        }
+        let Some(&pause) = CONTRIBUTOR_AGAIN.get(self.contributor_tries) else { return };
+        self.contributor_tries += 1;
+        let (account, repo) = (self.account, self.repo.clone());
+        self.contributor_retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(pause)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.contributor_retry = None;
+                hub(cx).read(cx).engine.want(account, sync::insights::contributors(&repo), Priority::Background, 0);
+                cx.notify();
+            });
+        }));
+    }
+
     fn want_with(&mut self, want: Want, priority: Priority, max_age: u64, cx: &App) {
         self.keys.insert(want.key());
         hub(cx).read(cx).engine.want(self.account, want, priority, max_age);
@@ -699,6 +732,7 @@ impl CodePage {
             self.want_with(wants::releases(&self.repo), Priority::Background, FRESH, cx);
             self.want_with(sync::activity::deployments(&self.repo, None, None), Priority::Background, FRESH, cx);
             self.want_with(wants::contributors(&self.repo), Priority::Background, FRESH, cx);
+            self.want_with(sync::insights::contributors(&self.repo), Priority::Background, FRESH, cx);
             self.want_with(wants::languages(&self.repo), Priority::Background, FRESH, cx);
             self.want_with(wants::commit_count(&self.repo, &rev), Priority::Background, max_age, cx);
             self.want(wants::readme(&self.repo, &rev), max_age, cx);
@@ -912,9 +946,20 @@ impl CodePage {
             }
             let deployed = sync::activity::deployments(&self.repo, None, None).key();
             self.deployed = store.page_as(self.account, &deployed).ok().flatten();
-            let contrib_key = wants::contributors(&self.repo).key();
-            if let Ok(Some(list)) = store.page_as::<Vec<Contributor>>(self.account, &contrib_key) {
+            let stats_key = sync::insights::contributors(&self.repo).key();
+            let stats = store
+                .page_as::<Vec<ContributorStats>>(self.account, &stats_key)
+                .ok()
+                .flatten()
+                .map(|list| contributors::from_stats(&list))
+                .filter(|list| !list.is_empty());
+            if let Some(list) = stats {
                 self.contributors = list;
+            } else {
+                let contrib_key = wants::contributors(&self.repo).key();
+                if let Ok(Some(list)) = store.page_as::<Vec<Contributor>>(self.account, &contrib_key) {
+                    self.contributors = list;
+                }
             }
             if hub(cx).read(cx).engine.has_scope(self.account, "read:packages") == Some(true)
                 && let Some((login, _)) = self.repo.split_once('/')
@@ -2223,6 +2268,34 @@ mod tests {
         let head_tree = paths.iter().any(|p| p.contains("/git/trees/HEAD"));
         let main_tree = paths.iter().any(|p| p.contains("/git/trees/main"));
         assert!(!(head_tree && main_tree), "fetched tree under both HEAD and main: {paths:?}");
+    }
+
+    #[gpui_kit::test]
+    fn about_contributors_use_stats_including_coauthors(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        let stats = serde_json::json!([
+            {"author": {"login": "coauthor", "avatar_url": "https://a"}, "total": 1, "weeks": []},
+            {"author": {"login": "ada", "avatar_url": "https://b"}, "total": 42, "weeks": []},
+            {"author": {"login": "mona", "avatar_url": "https://c"}, "total": 17, "weeks": []}
+        ]);
+        cx.update(|cx| {
+            hub(cx)
+                .read(cx)
+                .store
+                .save_page(1, &sync::insights::contributors("acme/rocket").key(), &stats.to_string(), None, None)
+                .unwrap();
+        });
+        let page = cx.add_window(|window, cx| {
+            CodePage::new(1, "acme/rocket".into(), String::new(), String::new(), None, window, cx)
+        });
+        page.update(cx, |page, _, _| {
+            assert_eq!(
+                page.contributors.iter().map(|p| (p.login.as_str(), p.contributions)).collect::<Vec<_>>(),
+                [("ada", 42), ("mona", 17), ("coauthor", 1)]
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

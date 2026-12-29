@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use github::{code::Contributor, models::CommitItem};
+use github::{code::Contributor, insights::ContributorStats, models::CommitItem};
 use gpui_kit::{prelude::*, *};
 use ui::{ActiveLook, Tooltip, color};
 
@@ -35,6 +35,26 @@ fn commit_count(n: u64) -> String {
 
 fn person_tip(name: &str, commits: u64) -> String {
     format!("{name} · {}", commit_count(commits))
+}
+
+/// The people from `/stats/contributors`, which also counts co-authors, as github.com does.
+/// GitHub returns them in an arbitrary order, so the most commits come first.
+pub(super) fn from_stats(list: &[ContributorStats]) -> Vec<Contributor> {
+    let mut people: Vec<Contributor> = list
+        .iter()
+        .filter_map(|person| {
+            let user = person.author.as_ref().filter(|user| !user.login.is_empty())?;
+            Some(Contributor {
+                login: user.login.clone(),
+                avatar_url: user.avatar_url.clone(),
+                html_url: user.html_url.clone(),
+                kind: user.kind.clone(),
+                contributions: person.total,
+            })
+        })
+        .collect();
+    people.sort_by(|a, b| b.contributions.cmp(&a.contributions).then_with(|| a.login.cmp(&b.login)));
+    people
 }
 
 /// The "Contributors" section of the About column. Hidden when fewer than two people contributed.
@@ -255,5 +275,21 @@ mod tests {
     #[test]
     fn file_people_empty_list() {
         assert!(file_people(&[]).is_empty());
+    }
+
+    #[test]
+    fn stats_keep_coauthors_and_sort_by_commits() {
+        let user = |login: &str| Some(User { login: login.into(), ..Default::default() });
+        let stats = vec![
+            ContributorStats { author: user("coauthor"), total: 1, ..Default::default() },
+            ContributorStats { author: None, total: 9, ..Default::default() },
+            ContributorStats { author: user("ada"), total: 42, ..Default::default() },
+            ContributorStats { author: user("mona"), total: 17, ..Default::default() },
+        ];
+        let people = from_stats(&stats);
+        assert_eq!(
+            people.iter().map(|p| (p.login.as_str(), p.contributions)).collect::<Vec<_>>(),
+            [("ada", 42), ("mona", 17), ("coauthor", 1)]
+        );
     }
 }
