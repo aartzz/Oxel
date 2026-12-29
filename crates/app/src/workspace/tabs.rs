@@ -25,6 +25,41 @@ impl Render for Dragged {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct FormattedTab {
+    pub(super) label: String,
+    pub(super) expanded: String,
+    pub(super) custom: bool,
+}
+
+pub(super) fn format_tab_title(
+    mode: settings::ThreadTitle,
+    route: &Route,
+    default_title: &str,
+    subject: Option<&str>,
+) -> FormattedTab {
+    if mode == settings::ThreadTitle::Title {
+        return FormattedTab { label: default_title.into(), expanded: default_title.into(), custom: false };
+    }
+    let (Route::Issue { repo, number } | Route::Pull { repo, number, .. }) = route else {
+        return FormattedTab { label: default_title.into(), expanded: default_title.into(), custom: false };
+    };
+    let clean_subject = subject.map(str::trim).filter(|s| !s.is_empty());
+    let short_repo = repo.rsplit('/').next().unwrap_or(repo.as_str()).trim();
+    let prefix = match mode {
+        settings::ThreadTitle::Title => unreachable!(),
+        settings::ThreadTitle::Number => format!("#{number}"),
+        settings::ThreadTitle::Repository if !short_repo.is_empty() => format!("{short_repo}#{number}"),
+        settings::ThreadTitle::Repository => format!("#{number}"),
+    };
+    let expanded_prefix = if repo.trim().is_empty() { format!("#{number}") } else { format!("{repo}#{number}") };
+    let (label, expanded) = match clean_subject {
+        Some(text) => (format!("{prefix} · {text}"), format!("{expanded_prefix} · {text}")),
+        None => (prefix, expanded_prefix),
+    };
+    FormattedTab { label, expanded, custom: true }
+}
+
 /// Whether the tabs have so little room that a piece of a title says nothing. Then only the open
 /// one keeps its title, and the others are their icons.
 fn crowded(room: f32, tabs: usize) -> bool {
@@ -121,7 +156,12 @@ impl Workspace {
             _ => (48., 1.),
         };
         let page = tab.page.as_ref();
-        let title = page.map_or_else(|| tab.place.route.title().into(), |page| page.title(cx));
+        let default_title = page.map_or_else(|| tab.place.route.title().into(), |page| page.title(cx));
+        let subject = page.and_then(|page| page.thread_subject(cx));
+        let mode = hub(cx).read(cx).settings.tabs.thread_title;
+        let formatted = format_tab_title(mode, &tab.place.route, &default_title, subject.as_deref());
+        let title: SharedString = formatted.label.into();
+        let expanded: SharedString = formatted.expanded.into();
         // The first tab is known by its icon alone, so that stays wherever it goes.
         let (icon, tint) = match page {
             Some(page) if !pinned => page.icon(cx),
@@ -142,17 +182,25 @@ impl Workspace {
         });
         let group = SharedString::from(format!("tab-{id}"));
         let says: SharedString = match count {
-            0 => title.clone(),
-            n => format!("{title}, {n} unread").into(),
+            0 => expanded.clone(),
+            n => format!("{expanded}, {n} unread").into(),
         };
-        let tip = match page {
-            Some(page) if count == 0 => page.tab_hint(cx),
+        let tip: SharedString = match page {
+            Some(page) if count == 0 => {
+                let hint = page.tab_hint(cx);
+                if formatted.custom {
+                    let state_suffix = hint.strip_prefix(default_title.as_ref()).unwrap_or("");
+                    format!("{expanded}{state_suffix}").into()
+                } else {
+                    hint
+                }
+            }
             _ => says.clone(),
         };
         let close = div()
             .id("close")
             .role(Role::Button)
-            .aria_label(format!("Close tab {title}"))
+            .aria_label(format!("Close tab {expanded}"))
             .tooltip(|window, cx| Tooltip::new("Close tab").build(window, cx))
             .absolute()
             .right(px(5.))
@@ -167,7 +215,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)))
             .child(octicon(Octicon::X, p.fg_muted).size(px(12.)));
         let url = route_url(&tab.place.route, cx);
-        let markdown_title = title.clone();
+        let markdown_title = default_title;
         let (many, last) = (self.tabs.len() > 2, index + 1 == self.tabs.len());
         // There is only one inbox.
         let twice = tab.place.route != Route::Inbox;
@@ -375,7 +423,7 @@ impl Workspace {
         self.tabs.iter().position(|tab| tab.id == id)
     }
 
-    fn close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.index_of(id) {
             self.close(index, window, cx);
         }
@@ -448,5 +496,52 @@ mod tests {
         assert!(gives_way(1, 2, 160., 150.) && !gives_way(1, 2, 140., 150.));
         assert!(gives_way(3, 2, 140., 150.) && !gives_way(3, 2, 160., 150.));
         assert!(!gives_way(2, 2, 160., 150.));
+    }
+
+    #[test]
+    fn tab_titles_format_all_modes_and_routes() {
+        use settings::ThreadTitle::{Number, Repository, Title};
+
+        let issue = Route::Issue { repo: "octo/rocket".into(), number: 42 };
+        let pr_files = Route::from_url("https://github.com/octo/rocket/pull/42/files").unwrap();
+        let new_issue = Route::NewIssue("octo/rocket".into());
+        let inbox = Route::Inbox;
+
+        for (mode, expected_label, expected_expanded, custom) in [
+            (Title, "Fix login #42", "Fix login #42", false),
+            (Number, "#42 · Fix login", "octo/rocket#42 · Fix login", true),
+            (Repository, "rocket#42 · Fix login", "octo/rocket#42 · Fix login", true),
+        ] {
+            let got = format_tab_title(mode, &issue, "Fix login #42", Some("Fix login"));
+            assert_eq!(got.label, expected_label);
+            assert_eq!(got.expanded, expected_expanded);
+            assert_eq!(got.custom, custom);
+
+            let pr_got = format_tab_title(mode, &pr_files, "Fix login #42", Some("Fix login"));
+            assert_eq!(pr_got.label, expected_label);
+            assert_eq!(pr_got.expanded, expected_expanded);
+
+            let ni_got = format_tab_title(mode, &new_issue, "New issue · rocket", Some("Ignored"));
+            assert_eq!(ni_got.label, "New issue · rocket");
+            assert!(!ni_got.custom);
+
+            let ib_got = format_tab_title(mode, &inbox, "Inbox", None);
+            assert_eq!(ib_got.label, "Inbox");
+            assert!(!ib_got.custom);
+        }
+
+        // Numbers in raw subjects are never stripped.
+        assert_eq!(format_tab_title(Number, &issue, "Fix #42 #42", Some("Fix #42")).label, "#42 · Fix #42");
+        // Empty and whitespace subjects omit the separator cleanly.
+        assert_eq!(format_tab_title(Number, &issue, "octo/rocket #42", None).label, "#42");
+        assert_eq!(format_tab_title(Repository, &issue, "octo/rocket #42", Some("   ")).label, "rocket#42");
+        // Unicode subjects stay intact.
+        assert_eq!(
+            format_tab_title(Repository, &issue, "日本語 🚀 #42", Some("日本語 🚀")).label,
+            "rocket#42 · 日本語 🚀"
+        );
+        // Empty repo component falls back to number mode.
+        let empty_repo = Route::Issue { repo: "octo/".into(), number: 7 };
+        assert_eq!(format_tab_title(Repository, &empty_repo, "octo/ #7", Some("Bug")).label, "#7 · Bug");
     }
 }

@@ -33,6 +33,7 @@ pub const TEMPLATE: &str = "\
 # first = \"inbox\" # the tab that doesn't close: \"inbox\", \"home\", \"pull_requests\", \"issues\", \"profile\" or a repository such as \"rust-lang/rust\"
 # first_opens = \"here\" # \"here\" (in the same tab, with Back/Forward) or \"tab\" (always opens a new tab)
 # swipe = true # two-finger sideways swipe goes back or forward
+# thread_title = \"title\" # \"title\" (\"Fix login #42\"), \"number\" (\"#42 · Fix login\") or \"repository\" (\"rocket#42 · Fix login\")
 # new = \"home\" # what a new tab shows, one of the same
 # [font]
 # ui = \"SF Pro\"
@@ -152,6 +153,7 @@ cfg_enum! {
     GroupBy { Date, Repository, Reason, None }
     Restore { All, Pinned, None }
     FirstOpens { Here, Tab }
+    ThreadTitle { Title, Number, Repository }
     InboxOpens { Tab, Here }
     Loading { Placeholders, PreviousPage }
     MergeMethod { Last, Merge, Squash, Rebase }
@@ -167,7 +169,7 @@ cfg_struct! {
     #[derive(Eq)] View { loading: Loading, load_on_point: bool }
     #[derive(Eq)] Diff { view: DiffView, tab_width: u8, hide_whitespace: bool, context: u8 }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
-    #[derive(Eq)] Tabs { first: Start, first_opens: FirstOpens, swipe: bool, new: Start, restore: Restore }
+    #[derive(Eq)] Tabs { first: Start, first_opens: FirstOpens, swipe: bool, thread_title: ThreadTitle, new: Start, restore: Restore }
     #[derive(Default,Eq)] Merge { method: MergeMethod }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32, ligatures: bool }
     #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool, opens: InboxOpens }
@@ -187,7 +189,7 @@ cfg_struct! {
 defaults!(
     Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into(), accent: "default".into(), accent_links: false, graph: Graph::Github },
     Diff => Self { view: DiffView::Unified, tab_width: 4, hide_whitespace: false, context: 3 },
-    Tabs => Self { restore: Restore::All, first: Start::Inbox, first_opens: FirstOpens::Here, swipe: true, new: Start::Home },
+    Tabs => Self { restore: Restore::All, first: Start::Inbox, first_opens: FirstOpens::Here, swipe: true, thread_title: ThreadTitle::Title, new: Start::Home },
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0, ligatures: true },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true, opens: InboxOpens::Tab },
     View => Self { loading: Loading::Placeholders, load_on_point: true },
@@ -388,6 +390,7 @@ impl Settings {
                     "first" => c.start(&mut s.tabs.first, "tabs.first", v, sp),
                     "first_opens" => c.en(&mut s.tabs.first_opens, "tabs.first_opens", v, sp, "\"here\" or \"tab\"", &[("here", FirstOpens::Here), ("tab", FirstOpens::Tab)]),
                     "swipe" => c.bool(&mut s.tabs.swipe, "tabs.swipe", v, sp),
+                    "thread_title" => c.en(&mut s.tabs.thread_title, "tabs.thread_title", v, sp, "\"title\", \"number\" or \"repository\"", &[("title", ThreadTitle::Title), ("number", ThreadTitle::Number), ("repository", ThreadTitle::Repository)]),
                     "new" => c.start(&mut s.tabs.new, "tabs.new", v, sp)),
                 "font" => walk!(c, "font", item, sp, |c, k, v, sp|
                     "ui" => c.set(&mut s.font.ui, v, sp, v.as_str().map(|x| Some(x.into())), "font.ui must be a string."),
@@ -683,4 +686,18 @@ fn history_defaults_to_recording_and_pauses_on_an_invalid_value() {
     let (settings, problems) = Settings::parse("history.record = false");
     assert!(!settings.history.record);
     assert!(problems.is_empty());
+}
+
+#[test]
+fn tab_thread_title_parses_modes_and_falls_back_to_title_on_invalid_value() {
+    assert_eq!(Settings::parse("").0.tabs.thread_title, ThreadTitle::Title);
+    let (s, problems) = Settings::parse("[tabs]\nthread_title = 'number'");
+    assert!(problems.is_empty());
+    assert_eq!(s.tabs.thread_title, ThreadTitle::Number);
+    let (s, problems) = Settings::parse("[tabs]\nthread_title = 'repository'");
+    assert!(problems.is_empty());
+    assert_eq!(s.tabs.thread_title, ThreadTitle::Repository);
+    let (s, problems) = Settings::parse("[tabs]\nthread_title = 'bogus'");
+    assert_eq!(problems.len(), 1);
+    assert_eq!(s.tabs.thread_title, ThreadTitle::Title);
 }

@@ -91,6 +91,16 @@ pub const CATALOG: &[SettingMeta] = &[
     SettingMeta {
         section: AppSettings::General,
         heading: "Tabs",
+        title: "Issue and pull request tabs",
+        help: "Show the title, number or repository first on issue and PR tabs.",
+        key: &["tabs", "thread_title"],
+        file_key: "tabs.thread_title",
+        default_text: "Title first",
+        is_changed: |s| s.tabs.thread_title != Settings::default().tabs.thread_title,
+    },
+    SettingMeta {
+        section: AppSettings::General,
+        heading: "Tabs",
         title: "Links in the first tab",
         help: "Open clicked links in the same tab with history, or in a new tab.",
         key: &["tabs", "first_opens"],

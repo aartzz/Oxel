@@ -20,6 +20,7 @@ use crate::{
 pub enum Tab {
     First,
     New,
+    ThreadTitle,
 }
 
 pub struct General {
@@ -68,6 +69,7 @@ impl General {
         let (title, help, key): (&'static str, &'static str, &'static [&'static str]) = match tab {
             Tab::First => ("First tab", "It is always there and doesn't close.", &["tabs", "first"]),
             Tab::New => ("New tab", "What a new tab shows.", &["tabs", "new"]),
+            Tab::ThreadTitle => unreachable!(),
         };
         let (icon, name) = place(chosen);
         let button = Button::new(title)
@@ -75,6 +77,26 @@ impl General {
             .child(octicon(icon, cx.palette().fg_muted))
             .child(div().max_w(px(280.)).truncate().child(name));
         with_reset(key, menu_row(&self.menu, tab, title, help, button, cx), cx)
+    }
+
+    fn thread_title_label(mode: settings::ThreadTitle) -> (&'static str, &'static str, &'static str) {
+        use settings::ThreadTitle;
+        match mode {
+            ThreadTitle::Title => ("title", "Title first", "Fix login #42"),
+            ThreadTitle::Number => ("number", "Number first", "#42 · Fix login"),
+            ThreadTitle::Repository => ("repository", "Repository first", "rocket#42 · Fix login"),
+        }
+    }
+
+    fn thread_title_row(&self, mode: settings::ThreadTitle, cx: &mut Context<Self>) -> Div {
+        let (_, name, example) = Self::thread_title_label(mode);
+        let title = "Issue and pull request tabs";
+        let help = "Show the title, number or repository first on issue and PR tabs.";
+        let button = Button::new(title)
+            .accessibility_label(format!("{title}: {name}, {example}"))
+            .child(div().child(name))
+            .child(div().text_color(color(cx.palette().fg_muted)).child(example));
+        with_reset(&["tabs", "thread_title"], menu_row(&self.menu, Tab::ThreadTitle, title, help, button, cx), cx)
     }
 
     fn restore_row(&self, restore: settings::Restore, cx: &App) -> Div {
@@ -203,6 +225,7 @@ impl General {
             "tabs.new" => self.tab_row(Tab::New, &s.tabs.new, cx),
             "history.record" => self.history_row(s.history.record, cx),
             "tabs.restore" => self.restore_row(s.tabs.restore, cx),
+            "tabs.thread_title" => self.thread_title_row(s.tabs.thread_title, cx),
             "tabs.first_opens" => self.first_opens_row(s.tabs.first_opens, cx),
             "tabs.swipe" => self.swipe_row(s.tabs.swipe, cx),
             "view.loading" => self.loading_row(s.view.loading, cx),
@@ -248,9 +271,46 @@ impl HasMenus for General {
     fn open_menu(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         let hub = hub(cx).read(cx);
         let tabs = hub.settings.tabs.clone();
+        if tab == Tab::ThreadTitle {
+            use settings::ThreadTitle;
+            let (chosen, _, _) = Self::thread_title_label(tabs.thread_title);
+            let items = [ThreadTitle::Title, ThreadTitle::Number, ThreadTitle::Repository]
+                .into_iter()
+                .map(|mode| {
+                    let (id, name, example) = Self::thread_title_label(mode);
+                    PickerItem {
+                        id: id.into(),
+                        title: name.into(),
+                        detail: Some(example.into()),
+                        visual: PickerVisual::Icon(Octicon::Tag),
+                    }
+                })
+                .collect();
+            let selected = vec![chosen.to_string()];
+            let before = selected.clone();
+            let menu = cx.new(|cx| {
+                Picker::new("Issue and pull request tabs", "Choose a format", false, items, selected, window, cx)
+            });
+            cx.subscribe_in(&menu, window, move |this, _, event: &PickerEvent, window, cx| {
+                this.menu.close();
+                this.focus.focus(window, cx);
+                cx.notify();
+                if let PickerEvent::Close(chosen) = event
+                    && *chosen != before
+                    && let Some(id) = chosen.first()
+                {
+                    set(&["tabs", "thread_title"], id.as_str(), cx);
+                }
+            })
+            .detach();
+            self.menu.show(tab, menu.into());
+            cx.notify();
+            return;
+        }
         let (key, chosen, title) = match tab {
             Tab::First => ("first", tabs.first, "First tab"),
             Tab::New => ("new", tabs.new, "New tab"),
+            Tab::ThreadTitle => unreachable!(),
         };
         let account = hub.main_account().map_or(0, |a| a.id);
         let own = hub.my_repos(account).unwrap_or_default();
@@ -282,6 +342,7 @@ impl Render for General {
         let s = hub(cx).read(cx).settings.clone();
         let tabs = [self.tab_row(Tab::First, &s.tabs.first, cx), self.tab_row(Tab::New, &s.tabs.new, cx)];
         let restore = self.restore_row(s.tabs.restore, cx);
+        let thread_title = self.thread_title_row(s.tabs.thread_title, cx);
         let first_opens = self.first_opens_row(s.tabs.first_opens, cx);
         let swipe = self.swipe_row(s.tabs.swipe, cx);
         let actions = hstack(8.)
@@ -305,7 +366,7 @@ impl Render for General {
             .child(self.loading_row(s.view.loading, cx))
             .child(self.load_on_point_row(s.view.load_on_point, cx));
         let groups = [
-            group("Tabs", cx).children(tabs).child(restore).child(first_opens).child(swipe),
+            group("Tabs", cx).children(tabs).child(restore).child(thread_title).child(first_opens).child(swipe),
             loading,
             group("History", cx).child(self.history_row(s.history.record, cx)),
             offline,

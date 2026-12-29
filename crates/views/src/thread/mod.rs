@@ -1325,6 +1325,13 @@ impl Page for ThreadPage {
         }
     }
 
+    fn thread_subject(&self, _: &App) -> Option<SharedString> {
+        match self.model.title() {
+            "" => None,
+            title => Some(title.into()),
+        }
+    }
+
     fn heading(&self, _: &App) -> SharedString {
         self.subject.repo.replace('/', " / ").into()
     }

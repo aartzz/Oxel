@@ -15,6 +15,11 @@ pub trait Page: Render + Focusable {
         self.title(cx)
     }
 
+    /// Raw issue or pull request subject without a trailing number.
+    fn thread_subject(&self, _: &App) -> Option<SharedString> {
+        None
+    }
+
     fn window_title(&self, cx: &App) -> SharedString {
         let _ = cx;
         "Oxel".into()
@@ -149,6 +154,7 @@ impl Question {
 /// Any page, for a list of tabs.
 pub trait AnyPage {
     fn tab_hint(&self, cx: &App) -> SharedString;
+    fn thread_subject(&self, cx: &App) -> Option<SharedString>;
     fn window_title(&self, cx: &App) -> SharedString;
     fn view(&self) -> AnyView;
     fn title(&self, cx: &App) -> SharedString;
@@ -173,6 +179,9 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn tab_hint(&self, cx: &App) -> SharedString {
         self.read(cx).tab_hint(cx)
+    }
+    fn thread_subject(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx).thread_subject(cx)
     }
     fn title(&self, cx: &App) -> SharedString {
         self.read(cx).title(cx)

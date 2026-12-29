@@ -3290,4 +3290,68 @@ mod tests {
             })
             .unwrap();
     }
+
+    #[gpui_kit::test]
+    fn fork_tabs_keep_owners_ids_and_session_across_title_modes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let alice = Route::Issue { repo: "alice/rocket".into(), number: 42 };
+        let octo = Route::Issue { repo: "octo/rocket".into(), number: 42 };
+        let window = with_tabs(cx, dir.path(), &[alice.clone(), octo.clone()]);
+        cx.run_until_parked();
+        let (alice_id, octo_id) = window
+            .update(cx, |this, window, cx| {
+                let a = this.tabs[1].id;
+                let o = this.tabs[2].id;
+                this.show(1, window, cx);
+                this.show(2, window, cx);
+                let active_before = this.active;
+                let recent_before = this.recent.clone();
+
+                // Switch modes without disturbing selection, IDs, or MRU.
+                for mode in
+                    [settings::ThreadTitle::Repository, settings::ThreadTitle::Number, settings::ThreadTitle::Title]
+                {
+                    hub(cx).clone().update(cx, |h, _| h.settings.tabs.thread_title = mode);
+                    assert_eq!(this.active, active_before);
+                    assert_eq!(this.tabs[1].id, a);
+                    assert_eq!(this.tabs[2].id, o);
+                    assert_eq!(this.recent, recent_before);
+                }
+
+                // Custom modes reveal distinct owners even when short repo name and number match.
+                let unloaded =
+                    tabs::format_tab_title(settings::ThreadTitle::Repository, &alice, "alice/rocket #42", None);
+                let loaded = tabs::format_tab_title(
+                    settings::ThreadTitle::Repository,
+                    &octo,
+                    "Fix login #42",
+                    Some("Fix login"),
+                );
+                assert_eq!(unloaded.label, "rocket#42");
+                assert_eq!(unloaded.expanded, "alice/rocket#42");
+                assert_eq!(loaded.label, "rocket#42 · Fix login");
+                assert_eq!(loaded.expanded, "octo/rocket#42 · Fix login");
+                assert_ne!(unloaded.expanded, loaded.expanded);
+
+                // Once the first tab loads, its formatted title upgrades in place.
+                let alice_loaded =
+                    tabs::format_tab_title(settings::ThreadTitle::Number, &alice, "Fix login #42", Some("Fix login"));
+                assert_eq!(alice_loaded.label, "#42 · Fix login");
+                assert_eq!(alice_loaded.expanded, "alice/rocket#42 · Fix login");
+
+                // Save persists the original Place routes unchanged.
+                this.save(cx);
+                let saved: Saved = hub(cx).read(cx).store.setting("tabs").unwrap().unwrap();
+                assert_eq!(saved.places[0].route, alice);
+                assert_eq!(saved.places[1].route, octo);
+
+                // Closing by original ID removes only that tab.
+                this.close_tab(a, window, cx);
+                assert!(this.tabs.iter().all(|t| t.id != a));
+                assert!(this.tabs.iter().any(|t| t.id == o));
+                (a, o)
+            })
+            .unwrap();
+        assert_ne!(alice_id, octo_id);
+    }
 }

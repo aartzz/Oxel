@@ -27,6 +27,7 @@ pub const EXPORTABLE: &[&[&str]] = &[
     &["tabs", "first"],
     &["tabs", "first_opens"],
     &["tabs", "swipe"],
+    &["tabs", "thread_title"],
     &["tabs", "new"],
     &["font", "ui"],
     &["font", "code"],
@@ -309,6 +310,7 @@ fn display_value(norm_path: &[String], s: &Settings) -> String {
         "tabs.first" => s.tabs.first.id().to_string(),
         "tabs.first_opens" => format!("{:?}", s.tabs.first_opens),
         "tabs.swipe" => bool_word(s.tabs.swipe),
+        "tabs.thread_title" => format!("{:?}", s.tabs.thread_title),
         "tabs.new" => s.tabs.new.id().to_string(),
         "font.ui" => s.font.ui.clone().unwrap_or_else(|| "Default".into()),
         "font.code" => s.font.code.clone().unwrap_or_else(|| "Default".into()),
@@ -650,5 +652,15 @@ message_command = "evil-array"
 
         let err = plan_import(b"not = === toml", &current, |_| true, |_| true).unwrap_err();
         assert!(err.contains("TOML"), "{err}");
+    }
+
+    #[test]
+    fn thread_title_setting_exports_and_imports() {
+        let res = export_toml("[tabs]\nthread_title = \"repository\"\n").unwrap();
+        assert!(res.toml.contains("thread_title = \"repository\""), "{}", res.toml);
+        let plan = plan_import(res.toml.as_bytes(), &Settings::default(), |_| true, |_| true).unwrap();
+        assert_eq!(plan.changes.len(), 1, "{:?}", plan.changes);
+        assert_eq!(plan.changes[0].name, "tabs.thread_title");
+        assert_eq!(plan.changes[0].then, "Repository");
     }
 }
