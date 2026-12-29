@@ -1238,16 +1238,7 @@ impl CodePage {
                     )
                 },
             )
-            .when(self.on_branch, |row| {
-                row.child(
-                    Button::new("copy-current-branch")
-                        .ghost()
-                        .icon(Octicon::Copy)
-                        .accessibility_label("Copy branch name")
-                        .tooltip("Copy branch name")
-                        .on_click(move |_, window, cx| ui::copy_text(rev_label.clone(), window, cx)),
-                )
-            })
+            .when(self.on_branch, |row| row.child(ui::copy_branch_button("copy-current-branch", rev_label)))
             .child(hstack(0.).flex_none().children(links))
             .child(crumbs)
             .child(field)

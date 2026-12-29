@@ -53,6 +53,14 @@ pub struct Button {
     disabled: bool,
 }
 
+pub fn copy_branch_button(id: &'static str, name: String) -> impl IntoElement {
+    gpui_kit::component::clipboard::Clipboard::new(id)
+        .with_size(Size::Small)
+        .value(name)
+        .accessibility_label("Copy branch name")
+        .tooltip("Copy branch name")
+}
+
 impl Button {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Button {

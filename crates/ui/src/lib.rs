@@ -19,7 +19,7 @@ pub mod video;
 pub mod words;
 
 pub use assets::{Assets, badge, emblem, emblem_on, menu_item, octicon};
-pub use button::{Button, Small};
+pub use button::{Button, Small, copy_branch_button};
 pub use completions::{EditorCompletion, set_editor_completions};
 pub use gpui_kit::{
     base::TestSupportExt,

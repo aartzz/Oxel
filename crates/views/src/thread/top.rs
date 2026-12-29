@@ -13,8 +13,8 @@ use super::{Tab, ThreadPage, model::Outcome, side::PickerKind};
 use crate::{
     Route,
     bits::{
-        code_title, code_title_with_find, counter, hstack, icon_button, leads_to, line_counts, line_squares, login,
-        page_column, vstack,
+        code_title, code_title_with_find, counter, hstack, leads_to, line_counts, line_squares, login, page_column,
+        vstack,
     },
     cards::{self, Subject},
     hub,
@@ -215,10 +215,7 @@ impl ThreadPage {
             self.branch("base", pull.base.name.clone(), &pull.base, cx)
         };
         let name = pull.head.name.clone();
-        let copy = icon_button("copy-branch", Octicon::Copy, "Copy the branch name", p)
-            .size(px(24.))
-            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())))
-            .tooltip(|window, cx| ui::Tooltip::new("Copy the branch name").build(window, cx));
+        let copy = ui::copy_branch_button("copy-branch", name);
         let merged = pull.merged_at.as_deref().filter(|_| pull.is_merged());
         let small = window.viewport_size().width < px(768.);
         line.child(login(account, &who))
