@@ -534,6 +534,9 @@ fn empty_on_404(path: &str) -> Option<&'static str> {
     {
         // A repository or profile without a README returns 404.
         Some("")
+    } else if base.starts_with("/repos/") && base.ends_with("/contents/.github/ISSUE_TEMPLATE") {
+        // A repository without issue forms has no template folder.
+        Some("[]")
     } else {
         None
     }

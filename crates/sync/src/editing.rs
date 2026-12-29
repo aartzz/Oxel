@@ -38,6 +38,17 @@ pub fn templates(repo: &str) -> Want {
     Want::Graph { name: "RepoTemplates".into(), query: TEMPLATES.into(), variables }
 }
 
+/// The files in `.github/ISSUE_TEMPLATE`, which is where GitHub keeps YAML issue forms.
+/// The GraphQL `issueTemplates` field only lists Markdown templates.
+pub fn issue_template_files(repo: &str) -> Want {
+    Want::One(format!("/repos/{repo}/contents/.github/ISSUE_TEMPLATE"))
+}
+
+/// The raw text of one file under `.github/ISSUE_TEMPLATE`.
+pub fn issue_template_file(repo: &str, name: &str) -> Want {
+    crate::code::blob_raw(repo, "", &format!(".github/ISSUE_TEMPLATE/{name}"))
+}
+
 pub fn sub_issues(repo: &str, number: u64) -> Want {
     Want::rest(format!("/repos/{repo}/issues/{number}/sub_issues?per_page=100"))
 }
