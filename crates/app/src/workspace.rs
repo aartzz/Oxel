@@ -2690,6 +2690,26 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn close_left_keeps_the_first_tab_and_the_target_even_after_a_stale_click(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let routes: Vec<_> = (1..=4).map(|number| Route::Issue { repo: "acme/rocket".into(), number }).collect();
+        let window = with_tabs(cx, dir.path(), &routes);
+        window
+            .update(cx, |this, window, cx| {
+                let first = this.tabs[0].id;
+                let removed = this.tabs[1].id;
+                let target = this.tabs[3].id;
+                this.close_left(target, window, cx);
+                this.close_left(removed, window, cx);
+                assert_eq!(this.tabs.len(), 3);
+                assert_eq!(this.tabs[0].id, first);
+                assert_eq!(this.tabs[1].id, target);
+                assert_eq!(this.tabs[2].place.route, routes[3]);
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn reopen_restores_closed_tabs_at_their_old_positions(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (a, b, c) = (

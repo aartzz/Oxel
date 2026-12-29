@@ -382,7 +382,7 @@ impl Workspace {
         self.show(self.index_of(id).unwrap_or(0), window, cx);
     }
 
-    fn close_left(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_left(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
         for i in (1..index).rev() {
             self.close(i, window, cx);
