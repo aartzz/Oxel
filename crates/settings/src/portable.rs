@@ -663,4 +663,13 @@ message_command = "evil-array"
         assert_eq!(plan.changes[0].name, "tabs.thread_title");
         assert_eq!(plan.changes[0].then, "Repository");
     }
+
+    #[test]
+    fn alert_previews_is_local_only() {
+        let exported = export_toml("[alerts]\npreviews = false\n").unwrap();
+        assert!(!exported.toml.contains("previews"), "{}", exported.toml);
+        let plan = plan_import(b"[alerts]\npreviews = false\n", &Settings::default(), |_| true, |_| true).unwrap();
+        assert!(plan.changes.is_empty());
+        assert!(plan.skipped.iter().any(|s| s.name == "alerts.previews"));
+    }
 }

@@ -137,12 +137,10 @@ fn post(about: About, title: String, body: String, actions: Vec<SystemNotificati
         }
         let _ = store.set_setting(&key, &tag);
     }
-    cx.show_system_notification(SystemNotification {
-        tag: tag.into(),
-        title: title.into(),
-        body: body.into(),
-        actions,
-    });
+    views::desktop_alert::send(
+        SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions },
+        cx,
+    );
 }
 
 /// Threads whose snooze ended since `from`.
@@ -370,5 +368,57 @@ mod tests {
         assert_eq!(press(&tag, None, cx), Some(place));
         assert_eq!(press(&tag, Some(DONE), cx), None);
         assert!(sent(cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn hidden_alerts_redact_visible_fields_and_preserve_safe_routing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        with_threads(cx, dir.path());
+
+        // Full-mode alert posted before toggling keeps its original Done action behavior.
+        let old_full = alert("1", cx);
+        let before_count = cx.shown_system_notifications().len();
+
+        // Toggling previews off posts no extra alert and does not change unread state.
+        cx.update(|cx| {
+            hub(cx).clone().update(cx, |h, _| h.settings.alerts.previews = false);
+        });
+        assert_eq!(cx.shown_system_notifications().len(), before_count);
+        assert!(cx.update(|cx| thread("1", cx).is_some() && thread("3", cx).is_some()));
+
+        // New alert hides title/body/actions while keeping the routing tag byte-identical.
+        let hidden_pull = alert("3", cx);
+        let shown = cx.shown_system_notifications().last().unwrap().clone();
+        assert_eq!(shown.title, views::desktop_alert::HIDDEN_TITLE);
+        assert_eq!(shown.body, views::desktop_alert::HIDDEN_BODY);
+        assert!(shown.actions.is_empty());
+        assert_eq!(shown.tag, hidden_pull);
+
+        // Duplicate grouped alert replaces the previous one even when hidden.
+        let first_disc = alert("1", cx);
+        let second_disc = alert("2", cx);
+        let delivered: Vec<_> = cx.delivered_system_notifications().into_iter().map(|n| n.tag).collect();
+        assert!(!delivered.contains(&first_disc));
+        assert!(delivered.contains(&second_disc));
+
+        // Old full-mode Done still completes its own thread after toggle.
+        assert_eq!(press(&old_full, Some(DONE), cx), None);
+        assert!(cx.update(|cx| thread("1", cx).is_none()));
+        assert_eq!(sent(cx).len(), 1);
+        assert!(sent(cx)[0].contains("\"1\""));
+
+        // Clicking hidden alert for a switched/signed-out account performs no cross-account action.
+        cx.update(|cx| {
+            let other = store::Account { id: 2, login: "bob".into(), name: None, avatar_url: String::new() };
+            hub(cx).clone().update(cx, |h, _| h.accounts = vec![other]);
+        });
+        assert_eq!(press(&hidden_pull, None, cx), Some(Place { account: 1, route: Route::pull("acme/rocket", 7) }));
+        assert_eq!(press(&hidden_pull, Some(DONE), cx), None);
+        assert_eq!(sent(cx).len(), 1);
+        assert!(cx.update(|cx| thread("3", cx).is_some()));
+
+        // Removed thread ignores button presses.
+        assert_eq!(press(&old_full, Some(DONE), cx), None);
+        assert_eq!(sent(cx).len(), 1);
     }
 }

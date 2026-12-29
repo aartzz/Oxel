@@ -382,6 +382,16 @@ pub const CATALOG: &[SettingMeta] = &[
         default_text: "On",
         is_changed: |s| s.alerts.failed_checks != Settings::default().alerts.failed_checks,
     },
+    SettingMeta {
+        section: AppSettings::Alerts,
+        heading: "Alerts",
+        title: "Show details in desktop alerts",
+        help: "Applies to new visible alert text and buttons only; OS routing metadata and earlier banners are unchanged. On: \"Fix login — Mentioned in octo/rocket #42\". Off: \"Oxel — New activity. Open Oxel to view it.\"",
+        key: &["alerts", "previews"],
+        file_key: "alerts.previews",
+        default_text: "On",
+        is_changed: |s| s.alerts.previews != Settings::default().alerts.previews,
+    },
     // Pull requests
     SettingMeta {
         section: AppSettings::PullRequests,

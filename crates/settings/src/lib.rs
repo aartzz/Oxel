@@ -60,6 +60,7 @@ pub const TEMPLATE: &str = "\
 # review_requests = true
 # mentions = true
 # failed_checks = true
+# previews = true # show titles, repositories and search names in desktop alerts
 # [updates]
 # check = true
 # [git]
@@ -178,7 +179,7 @@ cfg_struct! {
         keep_drafts_local: bool,
     }
     #[derive(Eq)] History { record: bool }
-    #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
+    #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool, previews: bool }
     #[derive(Eq)] Updates { check: bool }
     #[derive(Default, Eq)] Offline { ask: Hold }
     #[derive(Eq)] Git { folders: Vec<String>, hidden: Vec<String>, initial_branch: String, editor: String, message_command: String, pull: PullMode, fetch_every: u32, push_after_commit: bool, checks: Checks }
@@ -195,7 +196,7 @@ defaults!(
     View => Self { loading: Loading::Placeholders, load_on_point: true },
     Reviews => Self { keep_drafts_local: false },
     History => Self { record: true },
-    Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
+    Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true, previews: true },
     Updates => Self { check: true },
     Git => Self { folders: vec![], hidden: vec![], initial_branch: String::new(), editor: String::new(), message_command: String::new(), pull: PullMode::Merge, fetch_every: 10, push_after_commit: false, checks: Checks::default() },
     Checks => Self { conflict_marks: true, secrets: true, secret_files: true, big_files: true, line_ends: true, todo: false },
@@ -422,10 +423,14 @@ impl Settings {
                     },
                 ),
                 "alerts" => walk!(c, "alerts", item, sp, |c, k, v, sp|
-                    "enabled" => c.bool(&mut s.alerts.enabled, "alerts.enabled", v, sp),
-                    "review_requests" => c.bool(&mut s.alerts.review_requests, "alerts.review_requests", v, sp),
-                    "mentions" => c.bool(&mut s.alerts.mentions, "alerts.mentions", v, sp),
-                    "failed_checks" => c.bool(&mut s.alerts.failed_checks, "alerts.failed_checks", v, sp)),
+                "enabled" => c.bool(&mut s.alerts.enabled, "alerts.enabled", v, sp),
+                "review_requests" => c.bool(&mut s.alerts.review_requests, "alerts.review_requests", v, sp),
+                "mentions" => c.bool(&mut s.alerts.mentions, "alerts.mentions", v, sp),
+                "failed_checks" => c.bool(&mut s.alerts.failed_checks, "alerts.failed_checks", v, sp),
+                "previews" => {
+                    s.alerts.previews = false;
+                    c.bool(&mut s.alerts.previews, "alerts.previews", v, sp);
+                }),
                 "updates" => walk!(c, "updates", item, sp, |c, k, v, sp|
                     "check" => c.bool(&mut s.updates.check, "updates.check", v, sp)),
                 "offline" => walk!(c, "offline", item, sp, |c, k, v, sp|
@@ -686,6 +691,17 @@ fn history_defaults_to_recording_and_pauses_on_an_invalid_value() {
     let (settings, problems) = Settings::parse("history.record = false");
     assert!(!settings.history.record);
     assert!(problems.is_empty());
+}
+
+#[test]
+fn alert_previews_defaults_on_and_fails_closed_on_wrong_type() {
+    assert!(Settings::parse("").0.alerts.previews);
+    let (s, problems) = Settings::parse("[alerts]\npreviews = false");
+    assert!(problems.is_empty());
+    assert!(!s.alerts.previews);
+    let (s, problems) = Settings::parse("[alerts]\npreviews = 'yes'");
+    assert_eq!(problems.len(), 1);
+    assert!(!s.alerts.previews);
 }
 
 #[test]

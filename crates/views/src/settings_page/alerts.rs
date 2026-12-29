@@ -42,13 +42,22 @@ pub(super) fn render_setting(file_key: &str, cx: &App) -> Option<Div> {
             !s.enabled,
             cx,
         ),
+        "alerts.previews" => toggle_row(
+            "Show details in desktop alerts",
+            "Applies to new visible alert text and buttons only; OS routing metadata and earlier banners are unchanged. On: \"Fix login — Mentioned in octo/rocket #42\". Off: \"Oxel — New activity. Open Oxel to view it.\"",
+            &["alerts", "previews"],
+            s.previews,
+            false,
+            cx,
+        ),
         _ => return None,
     })
 }
 
 impl Render for Alerts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let keys = ["alerts.enabled", "alerts.review_requests", "alerts.mentions", "alerts.failed_checks"];
+        let keys =
+            ["alerts.enabled", "alerts.review_requests", "alerts.mentions", "alerts.failed_checks", "alerts.previews"];
         let alerts = group("Alerts", cx).children(keys.into_iter().filter_map(|k| render_setting(k, cx)));
         page("alert-settings", [alerts], cx)
     }

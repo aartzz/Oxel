@@ -268,12 +268,15 @@ fn hub_alerts(cx: &App) -> bool {
 }
 
 fn show(alert: Alert, cx: &App) {
-    cx.show_system_notification(SystemNotification {
-        tag: serde_json::to_string(&alert.place).unwrap_or_default().into(),
-        title: alert.title.into(),
-        body: alert.body.into(),
-        actions: vec![],
-    });
+    crate::desktop_alert::send(
+        SystemNotification {
+            tag: serde_json::to_string(&alert.place).unwrap_or_default().into(),
+            title: alert.title.into(),
+            body: alert.body.into(),
+            actions: vec![],
+        },
+        cx,
+    );
 }
 
 /// Runs as long as the app.

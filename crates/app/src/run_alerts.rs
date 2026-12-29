@@ -45,12 +45,15 @@ fn look(cx: &mut App) {
         if alerts_enabled {
             let route = Route::Run { repo: watched.repo.clone(), id: watched.run, attempt: None, job: None };
             let place = Place { account: watched.account, route };
-            cx.show_system_notification(SystemNotification {
-                tag: serde_json::to_string(&place).unwrap_or_default().into(),
-                title: run.display_title.clone().into(),
-                body: format!("{how}: {} #{} in {}", run.name, run.run_number, watched.repo).into(),
-                actions: vec![],
-            });
+            views::desktop_alert::send(
+                SystemNotification {
+                    tag: serde_json::to_string(&place).unwrap_or_default().into(),
+                    title: run.display_title.clone().into(),
+                    body: format!("{how}: {} #{} in {}", run.name, run.run_number, watched.repo).into(),
+                    actions: vec![],
+                },
+                cx,
+            );
         }
         watch_run(&store, &watched, false);
     }

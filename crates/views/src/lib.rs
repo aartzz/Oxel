@@ -13,6 +13,7 @@ mod codespaces;
 mod content;
 pub use content::markdown_link;
 mod create;
+pub mod desktop_alert;
 mod diff_look;
 mod discussions;
 mod document;
