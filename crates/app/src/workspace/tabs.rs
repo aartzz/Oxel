@@ -9,7 +9,7 @@ use ui::{
 };
 use views::{Place, Route, avatar, hub, picture};
 
-use super::{NewTab, ReopenTab, Workspace, first, route_url};
+use super::{CloseTab, CopyLink, NewTab, OpenInBrowser, ReopenTab, Workspace, first, route_url};
 
 pub const HEIGHT: f32 = 44.;
 const PILL: f32 = 30.;
@@ -232,10 +232,13 @@ impl Workspace {
                 let (link, page) = (url.clone(), url.clone());
                 let markdown = views::markdown_link(&markdown_title, &url);
                 let mut menu = menu
-                    .item(entry("New tab", Octicon::Plus, |this, _, window, cx| this.new_tab(window, cx)))
+                    .item(
+                        entry("New tab", Octicon::Plus, |this, _, window, cx| this.new_tab(window, cx))
+                            .action(Box::new(NewTab)),
+                    )
                     .when(twice, |menu| menu.item(entry("Duplicate tab", Octicon::Copy, Self::duplicate)))
                     .separator()
-                    .item(menu_item("Copy link", Octicon::Link).on_click(move |_, _, cx| {
+                    .item(menu_item("Copy link", Octicon::Link).action(Box::new(CopyLink)).on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
                     }))
                     .item(menu_item("Copy as Markdown", Octicon::Copy).on_click(move |_, _, cx| {
@@ -243,11 +246,12 @@ impl Workspace {
                     }))
                     .item(
                         menu_item("Open in browser", Octicon::LinkExternal)
+                            .action(Box::new(OpenInBrowser))
                             .on_click(move |_, _, cx| views::leave(&page, views::Gap::SamePage, cx)),
                     )
                     .separator();
                 if !pinned {
-                    menu = menu.item(entry("Close tab", Octicon::X, Self::close_tab));
+                    menu = menu.item(entry("Close tab", Octicon::X, Self::close_tab).action(Box::new(CloseTab)));
                 }
                 if many {
                     menu = menu.item(entry("Close other tabs", Octicon::X, Self::close_others));
