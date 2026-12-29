@@ -2241,10 +2241,13 @@ mod tests {
                 })
                 .unwrap_or(false)
         });
-        // Switching to an equal branch clears stale counts and loads 0/0.
+        // Switching to an equal branch clears stale counts and loads 0/0 (immediately if branches are cached).
         let _ = window.update(cx, |p, window, cx| {
             p.navigate("sync/main".into(), String::new(), window, cx);
-            assert!(p.comparison.is_none(), "stale comparison must be cleared on navigate");
+            assert!(
+                p.comparison.as_ref().is_none_or(|(_, rev, _)| rev == "sync/main"),
+                "stale comparison must be cleared on navigate"
+            );
         });
         testing::until(cx, "equal branch comparison loaded", |cx| {
             window
@@ -2254,6 +2257,11 @@ mod tests {
                     })
                 })
                 .unwrap_or(false)
+        });
+        // Switching to an uncached branch clears the previous comparison immediately.
+        let _ = window.update(cx, |p, window, cx| {
+            p.navigate("uncached/branch".into(), String::new(), window, cx);
+            assert!(p.comparison.is_none(), "stale comparison must be cleared on navigate");
         });
         // Switching to the default branch hides the bar.
         let _ = window.update(cx, |p, window, cx| {
