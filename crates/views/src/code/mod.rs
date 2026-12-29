@@ -1256,15 +1256,20 @@ impl CodePage {
                 div()
                     .relative()
                     .flex_none()
-                    .child(
+                    .child(ui::guard_menu_trigger(
                         Button::new("ref-picker")
                             .icon(Octicon::GitBranch)
                             .label(rev_label.clone())
                             .tooltip(rev_label.clone())
                             .max_w(px(240.))
                             .dropdown_caret(true)
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx))),
-                    )
+                            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                                if !ui::take_closed_trigger(e, window, cx) {
+                                    this.toggle_picker(window, cx);
+                                }
+                            })),
+                        self.picker_open,
+                    ))
                     .when(self.picker_open, |d| {
                         let below = div().absolute().top(px(36.)).left_0();
                         let below = below.on_mouse_down_out(cx.listener(|this, _, _, cx| {

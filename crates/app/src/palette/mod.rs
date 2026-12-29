@@ -419,7 +419,11 @@ impl Render for Palette {
             .border_color(color(p.overlay_border))
             .bg(color(p.overlay_bg))
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Close)))
+            .on_mouse_down_out(cx.listener(|_, event: &MouseDownEvent, _, cx| {
+                if !matches!(event.button, MouseButton::Navigate(_)) {
+                    cx.emit(PaletteEvent::Close);
+                }
+            }))
             .when_some(self.level.clone(), |d, repo| {
                 d.child(div().px(px(12.)).pt(px(8.)).text_color(color(p.fg_muted)).child(repo))
             })

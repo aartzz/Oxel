@@ -361,29 +361,36 @@ impl Workspace {
         });
         let on_the_way = views::releases::on_the_way(cx);
         let update = views::updates::button("update", cx);
-        let search = div()
-            .id("search")
-            .role(Role::Button)
-            .aria_label("Search or jump to")
-            .w(px(if wide { 280. } else { 160. }))
-            .h(px(32.))
-            .px(px(8.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(color(p.border_default))
-            .text_color(color(p.fg_muted))
-            .cursor_pointer()
-            .hover(|s| s.border_color(color(p.border_emphasis)))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)))
-            .child(octicon(Octicon::Search, p.fg_muted))
-            .child(div().flex_1().min_w_0().truncate().child(if wide { "Search or jump to…" } else { "Search…" }))
-            .children(
-                views::keys::shortcut_for("oxel::TogglePalette", cx).map(|keys| div().text_size(px(12.)).child(keys)),
-            );
+        let search = ui::guard_menu_trigger(
+            div()
+                .id("search")
+                .role(Role::Button)
+                .aria_label("Search or jump to")
+                .w(px(if wide { 280. } else { 160. }))
+                .h(px(32.))
+                .px(px(8.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(p.border_default))
+                .text_color(color(p.fg_muted))
+                .cursor_pointer()
+                .hover(|s| s.border_color(color(p.border_emphasis)))
+                .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                    if !ui::take_closed_trigger(e, window, cx) {
+                        this.toggle_palette(window, cx);
+                    }
+                })),
+            self.palette.is_some(),
+        )
+        .child(octicon(Octicon::Search, p.fg_muted))
+        .child(div().flex_1().min_w_0().truncate().child(if wide { "Search or jump to…" } else { "Search…" }))
+        .children(
+            views::keys::shortcut_for("oxel::TogglePalette", cx).map(|keys| div().text_size(px(12.)).child(keys)),
+        );
         let unread = self.unread(cx);
         // The blue dot of github.com. It isn't part of the button, or its border would be drawn
         // over the dot.
@@ -392,8 +399,12 @@ impl Workspace {
         let dot = dot.child(div().size(px(8.)).rounded_full().bg(color(p.bg_accent_emphasis)));
         let inbox = div().relative().flex_none().child(self.link("inbox", Octicon::Inbox, "Inbox", Route::Inbox, cx));
         let inbox = inbox.when(unread > 0, |d| d.child(dot));
-        let menu = square("menu", Octicon::ThreeBars, "Open menu", cx)
-            .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(ToggleMenu), cx)));
+        let menu = ui::guard_menu_trigger(square("menu", Octicon::ThreeBars, "Open menu", cx), self.menu.is_some())
+            .on_click(cx.listener(|_, e: &ClickEvent, window, cx| {
+                if !ui::take_closed_trigger(e, window, cx) {
+                    window.dispatch_action(Box::new(ToggleMenu), cx);
+                }
+            }));
         let home_account = self.tabs[self.active].place.account;
         let home = views::link_menu(
             div()

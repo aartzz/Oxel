@@ -442,10 +442,18 @@ impl RepoList {
     }
 
     fn filter_menu(&self, filter: Filter, label: &'static str, cx: &mut Context<Self>) -> Div {
+        let is_open = self.picker.as_ref().is_some_and(|(of, _)| *of == filter);
         let button = Button::new(label).ghost().font_weight(FontWeight::NORMAL).label(label).dropdown_caret(true);
         div()
             .relative()
-            .child(button.on_click(cx.listener(move |this, _, window, cx| this.toggle_filter(filter, window, cx))))
+            .child(ui::guard_menu_trigger(
+                button.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    if !ui::take_closed_trigger(e, window, cx) {
+                        this.toggle_filter(filter, window, cx);
+                    }
+                })),
+                is_open,
+            ))
             .children(self.open_filter(&[filter]))
     }
 

@@ -169,26 +169,31 @@ pub fn signature_badge(
         .map(|ts| time::day(ts).unwrap_or_else(|| ts.to_string()));
     let sentence = verification_sentence(v);
 
-    let button = div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(format!("{label} commit signature"))
-        .aria_expanded(open)
-        .flex_none()
-        .px(px(7.))
-        .border_1()
-        .border_color(color(border))
-        .rounded_full()
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .text_color(color(fg))
-        .cursor_pointer()
-        .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-        .on_click(move |e, w, cx| {
-            cx.stop_propagation();
-            on_toggle(e, w, cx);
-        })
-        .child(label);
+    let button = ui::guard_menu_trigger(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(format!("{label} commit signature"))
+            .aria_expanded(open)
+            .flex_none()
+            .px(px(7.))
+            .border_1()
+            .border_color(color(border))
+            .rounded_full()
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(color(fg))
+            .cursor_pointer()
+            .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+            .on_click(move |e, w, cx| {
+                cx.stop_propagation();
+                if !ui::take_closed_trigger(e, w, cx) {
+                    on_toggle(e, w, cx);
+                }
+            }),
+        open,
+    )
+    .child(label);
 
     Some(div().relative().flex_none().child(button).when(open, |d| {
         let card = vstack(6.)

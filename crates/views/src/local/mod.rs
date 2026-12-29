@@ -947,13 +947,16 @@ impl LocalPage {
                     .child(octicon(Octicon::Repo, p.fg_muted))
                     .child(strong(name)),
             )
-            .child(
+            .child(ui::guard_menu_trigger(
                 Button::new("local-branch-picker")
                     .small()
                     .icon(Octicon::GitBranch)
                     .label(branch_label)
                     .disabled(any_busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                        if ui::take_closed_trigger(e, window, cx) {
+                            return;
+                        }
                         this.branch_picker_open = !this.branch_picker_open;
                         if this.branch_picker_open {
                             this.branch_filter.update(cx, |i, cx| {
@@ -963,7 +966,8 @@ impl LocalPage {
                         }
                         cx.notify();
                     })),
-            )
+                self.branch_picker_open,
+            ))
             .when(ahead > 0 || behind > 0, |d| {
                 d.child(
                     div()

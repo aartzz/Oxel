@@ -490,17 +490,20 @@ impl LocalPage {
             .relative()
             .flex_none()
             .child(div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(prefix))
-            .child(
+            .child(ui::guard_menu_trigger(
                 Button::new(id)
                     .small()
                     .max_w(px(200.))
                     .icon(side.icon())
                     .label(side.label.clone())
                     .dropdown_caret(true)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.toggle_compare_chooser(which, window, cx);
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        if !ui::take_closed_trigger(e, window, cx) {
+                            this.toggle_compare_chooser(which, window, cx);
+                        }
                     })),
-            )
+                is_open,
+            ))
             .when(is_open, |d| d.children(popover))
     }
 

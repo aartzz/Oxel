@@ -490,3 +490,117 @@ impl Render for Picker {
             .children(self.label_actions(cx))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    struct TriggerHost {
+        open: Option<Entity<Picker>>,
+        second: bool,
+        applied: Vec<String>,
+    }
+
+    impl TriggerHost {
+        fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let items = vec![
+                PickerItem {
+                    id: "a".into(),
+                    title: "Alpha".into(),
+                    detail: None,
+                    visual: PickerVisual::Icon(Octicon::Tag),
+                },
+                PickerItem {
+                    id: "b".into(),
+                    title: "Beta".into(),
+                    detail: None,
+                    visual: PickerVisual::Icon(Octicon::Tag),
+                },
+            ];
+            let picker = cx.new(|cx| Picker::new("Pick", "Filter", true, items, vec!["a".into()], window, cx));
+            cx.subscribe(&picker, |this, _, event: &PickerEvent, cx| {
+                this.open = None;
+                if let PickerEvent::Close(chosen) = event {
+                    this.applied = chosen.clone();
+                }
+                cx.notify();
+            })
+            .detach();
+            self.open = Some(picker);
+            self.second = false;
+            cx.notify();
+        }
+    }
+
+    impl Render for TriggerHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let is_open = self.open.is_some();
+            div()
+                .size_full()
+                .child(
+                    hstack(8.)
+                        .child(ui::guard_menu_trigger(
+                            ui::Button::new("t1").label("First").on_click(cx.listener(
+                                |this, e: &ClickEvent, window, cx| {
+                                    if !ui::take_closed_trigger(e, window, cx) {
+                                        this.open_first(window, cx);
+                                    }
+                                },
+                            )),
+                            is_open,
+                        ))
+                        .child(ui::guard_menu_trigger(
+                            ui::Button::new("t2").label("Second").on_click(cx.listener(
+                                |this, e: &ClickEvent, window, cx| {
+                                    if !ui::take_closed_trigger(e, window, cx) {
+                                        this.second = true;
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                            self.second,
+                        )),
+                )
+                .children(self.open.clone().map(|p| deferred(div().absolute().top(px(40.)).left_0().child(p))))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn second_click_on_picker_trigger_closes_and_applies_choices(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
+        });
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot_in = slot.clone();
+        let (_, vcx) = cx.add_window_view(move |window, cx| {
+            let host = cx.new(|_| TriggerHost { open: None, second: false, applied: vec![] });
+            *slot_in.borrow_mut() = Some(host.clone());
+            gpui_kit::component::Root::new(host, window, cx)
+        });
+        let host = slot.borrow().clone().unwrap();
+        vcx.simulate_resize(size(px(500.), px(400.)));
+        vcx.run_until_parked();
+        let t1 = point(px(28.), px(16.));
+        // First click opens.
+        vcx.simulate_click(t1, Modifiers::default());
+        vcx.run_until_parked();
+        assert!(vcx.read(|cx| host.read(cx).open.is_some()), "first click should open picker");
+        // Second click closes instead of reopening, and applies selection.
+        vcx.simulate_click(t1, Modifiers::default());
+        vcx.run_until_parked();
+        assert!(vcx.read(|cx| host.read(cx).open.is_none()), "second click should close picker");
+        assert_eq!(vcx.read(|cx| host.read(cx).applied.clone()), vec!["a"]);
+        // Third click opens again.
+        vcx.simulate_click(t1, Modifiers::default());
+        vcx.run_until_parked();
+        assert!(vcx.read(|cx| host.read(cx).open.is_some()), "third click should reopen picker");
+        // Clicking second trigger closes the first and opens the second in one click.
+        vcx.simulate_click(point(px(90.), px(16.)), Modifiers::default());
+        vcx.run_until_parked();
+        assert!(vcx.read(|cx| host.read(cx).open.is_none()), "clicking second trigger closes first");
+        assert!(vcx.read(|cx| host.read(cx).second), "clicking second trigger opens second in one click");
+    }
+}

@@ -122,8 +122,6 @@ pub struct RepoList {
     sidebar: bool,
     list: ListState,
     picker: Option<(Filter, Entity<Picker>)>,
-    /// The filter whose list was closed last, and when.
-    just_closed: Option<(Filter, Instant)>,
     focus: FocusHandle,
     /// When this was last on screen.
     seen: Instant,
@@ -260,7 +258,6 @@ impl RepoList {
             sidebar: store.setting(SIDEBAR).ok().flatten().unwrap_or(true),
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             picker: None,
-            just_closed: None,
             focus,
             many,
             seen: Instant::now(),

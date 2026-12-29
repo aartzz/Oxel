@@ -1,9 +1,6 @@
 //! The menus above a repository's list. Each of them edits the search text.
 
-use std::{
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::collections::HashSet;
 
 use github::{
     editing::OrgIssueType,
@@ -126,10 +123,6 @@ impl RepoList {
     }
 
     pub(super) fn toggle_filter(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
-        // Pressing the button closed the list already, like a press anywhere else.
-        if self.just_closed.take().is_some_and(|(of, at)| of == filter && at.elapsed() < Duration::from_millis(400)) {
-            return;
-        }
         // A press on the button itself doesn't always count as one outside of the list.
         if let Some((_, open)) = self.picker.clone().filter(|(of, _)| *of == filter) {
             let chosen = open.read(cx).selected().to_vec();
@@ -151,7 +144,6 @@ impl RepoList {
         });
         cx.subscribe_in(&picker, window, move |this, _, event: &PickerEvent, window, cx| {
             this.picker = None;
-            this.just_closed = Some((filter, Instant::now()));
             this.focus.clone().focus(window, cx);
             let new = match event {
                 PickerEvent::Close(chosen) if *chosen == before => return cx.notify(),

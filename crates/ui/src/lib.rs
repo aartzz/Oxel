@@ -88,3 +88,28 @@ pub fn guards_horizontal_scroll<E: gpui_kit::InteractiveElement>(el: E) -> E {
         }
     })
 }
+
+#[derive(Default)]
+struct ClosedTrigger(Option<(gpui_kit::WindowId, gpui_kit::Point<gpui_kit::Pixels>)>);
+impl gpui_kit::Global for ClosedTrigger {}
+
+/// Marks a left mouse press on an already-open menu or picker trigger so its release
+/// doesn't immediately reopen the popover that `on_mouse_down_out` just closed.
+pub fn guard_menu_trigger<E: gpui_kit::InteractiveElement>(el: E, is_open: bool) -> E {
+    el.capture_any_mouse_down(move |event, window, cx| {
+        if is_open && event.button == gpui_kit::MouseButton::Left {
+            cx.set_global(ClosedTrigger(Some((window.window_handle().window_id(), event.position))));
+        }
+    })
+}
+
+/// Returns true (consuming the mark) when `event` is the release of a click that just closed a menu.
+pub fn take_closed_trigger(event: &gpui_kit::ClickEvent, window: &gpui_kit::Window, cx: &mut gpui_kit::App) -> bool {
+    let gpui_kit::ClickEvent::Mouse(mouse) = event else { return false };
+    let id = window.window_handle().window_id();
+    let matched = cx.try_global::<ClosedTrigger>().is_some_and(|c| c.0 == Some((id, mouse.down.position)));
+    if matched {
+        cx.set_global(ClosedTrigger(None));
+    }
+    matched
+}
