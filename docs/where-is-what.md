@@ -28,6 +28,8 @@ for f in $(find crates/views/src -name '*.rs' | sort); do echo "$f: $(grep -m1 '
 
 | What | Where |
 |---|---|
+| Link destination preview | `leads_to` in `crates/views/src/bits.rs` emits a window-specific `LinkPreview`. The workspace shows it at the lower left |
+| Recording history | `history.record` in local settings, `crates/views/src/history.rs` for capture and the palette action, `crates/app/src/workspace.rs` for the recording generation of a tab |
 | The tabs in the title bar | `crates/app/src/workspace/tabs.rs`, their behavior in `crates/app/src/workspace.rs` |
 | The header with search and account menu | `crates/app/src/workspace/header.rs` |
 | The menu that slides in from the left | `crates/app/src/workspace/menu.rs` |

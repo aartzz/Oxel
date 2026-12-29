@@ -129,7 +129,7 @@ In `crates/settings/src/lib.rs`:
 
 1. The field, in `cfg_struct!`.
 2. Its default, in `defaults!`.
-3. Reading it, in `Settings::parse`. A wrong value becomes a `Problem` and keeps the default.
+3. Reading it, in `Settings::parse`. A wrong value becomes a `Problem` and normally keeps the default. An invalid `history.record` pauses recording. Keep this device-specific choice out of portable settings.
 4. A commented line in `TEMPLATE`.
 
 Then a test in `crates/settings/tests/settings.rs`, and a row in the section of the settings where people would look for it, in
