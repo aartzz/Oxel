@@ -2024,6 +2024,12 @@ impl Render for CodePage {
             .children(save::bar(self.account, &self.zip(), cx))
             .when(!self.is_file && self.find.open, |d| d.child(find::bar(self, "Find in document", cx)))
             .child(body)
+            .when(!self.entries.is_empty() && !self.is_file, |d| {
+                let key = wants::contents(&self.repo, &self.effective_rev(), &self.path).key();
+                d.when(hub(cx).read(cx).engine.page_state(self.account, &key).loading, |d| {
+                    d.child(div().absolute().top_0().left_0().w_full().h(px(2.)).bg(color(p.fg_link)))
+                })
+            })
             .when(self.finder_open, |d| {
                 d.child(
                     deferred(
