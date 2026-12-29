@@ -15,8 +15,8 @@ use render::links::FilePlace;
 use store::Change;
 use sync::{Priority, Want, code as wants, transfers::Wanted, whole::Whole};
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, InputState, Octicon, Palette, Scrollbar, Tooltip, color,
-    menu_item, octicon,
+    ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, InputState, Octicon, Palette, Scrollbar, Tooltip,
+    color, menu_item, octicon,
 };
 
 use super::{
@@ -795,6 +795,7 @@ impl FileView {
             None => info,
         };
         let path_copy = self.path.clone();
+        let file_name = path_copy.rsplit('/').next().unwrap_or_default().to_owned();
         let raw_copy = self.raw.clone();
         let account = self.account;
         let blame_route = Route::Blame { repo: self.repo.clone(), rev: self.rev.clone(), path: self.path.clone() };
@@ -929,11 +930,19 @@ impl FileView {
                     })
             }))
             .child(
-                Button::new("copy-file-path")
-                    .small()
-                    .ghost()
-                    .label("Copy path")
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path_copy.clone()))),
+                div()
+                    .id("file-path-menu")
+                    .child(
+                        Button::new("copy-file-path").small().ghost().label("Copy path").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path_copy.clone()))
+                        }),
+                    )
+                    .context_menu(move |menu, _, _| {
+                        let name = file_name.clone();
+                        menu.item(menu_item("Copy file name", Octicon::Copy).on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+                        }))
+                    }),
             )
             .child(Button::new("open-blame").small().ghost().label("Blame").on_click(move |e, _, cx| {
                 let route = blame_route.clone();
