@@ -4,7 +4,7 @@ use github::lists::{Linked, ListItem};
 use gpui_kit::{prelude::*, *};
 use ui::{
     ActiveLook, Button, ButtonVariants, DropdownMenu, Input, Octicon, Palette, PopupMenu, PopupMenuItem, Scrollbar,
-    Spinner, Tooltip, color, menu_item, octicon, time,
+    Tooltip, color, menu_item, octicon, time,
 };
 
 use super::{Many, RepoList, View, filters::Filter, views};
@@ -1079,6 +1079,7 @@ impl RepoList {
             return column.child(items).into_any_element();
         }
         let state = hub(cx).read(cx).engine.page_state(self.account, &self.first_key);
+        let offline = hub(cx).read(cx).engine.status(self.account).health == sync::Health::Offline;
         let inner = if let Some(error) = state.error {
             let again = Button::new("try-again").small().label("Try again");
             vstack(10.)
@@ -1086,8 +1087,31 @@ impl RepoList {
                 .child(crate::refused::failed(self.account, &error, Octicon::Alert, cx))
                 .child(again.on_click(cx.listener(|this, _, _, cx| this.load(Some(0), cx))))
                 .into_any_element()
+        } else if offline && self.loaded == 0 {
+            crate::refused::failed(
+                self.account,
+                "You're offline. Nothing saved for this page yet.",
+                Octicon::CloudOffline,
+                cx,
+            )
+            .into_any_element()
         } else if self.loaded == 0 || state.loading {
-            Spinner::new().into_any_element()
+            return page_column(window)
+                .flex_1()
+                .min_h_0()
+                .pb(px(24.))
+                .child(
+                    div()
+                        .w_full()
+                        .rounded_b(px(6.))
+                        .border_l_1()
+                        .border_r_1()
+                        .border_b_1()
+                        .border_color(color(p.border_default))
+                        .overflow_hidden()
+                        .child(crate::bits::outline_rows(6, 58., p)),
+                )
+                .into_any_element();
         } else {
             let what = if self.embedded {
                 "issues or pull requests"
@@ -1130,7 +1154,9 @@ impl Render for RepoList {
         let sidebar = !self.embedded && self.has_sidebar(window);
         let room = f32::from(window.viewport_size().width - gutter(window) * 2.) - if sidebar { SIDEBAR } else { 0. };
         let tall = window.viewport_size().height >= px(700.);
-        let pinned = (!self.embedded && !self.pulls && tall).then(|| self.pinned(time::now(), cx)).flatten();
+        let pinned = (self.allow_pinned && !self.embedded && !self.pulls && tall)
+            .then(|| self.pinned(time::now(), cx))
+            .flatten();
         let main = div()
             .flex_1()
             .min_w_0()

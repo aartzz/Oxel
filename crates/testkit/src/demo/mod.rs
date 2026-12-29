@@ -230,10 +230,19 @@ pub fn install(gh: &FakeGitHub) {
 
 fn install_with(gh: &FakeGitHub, copilot: Copilot) {
     // Whoever asks early waits. A "not found" would keep Oxel from asking again for a minute.
+    let delay = std::env::var("DEMO_DELAY")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+        .map(std::time::Duration::from_millis);
     let content = Arc::new(OnceLock::<(Mutex<DemoState>, Mutex<activity::DemoActivity>)>::new());
     let (ready, base_url) = (content.clone(), gh.url());
     let suggestions = Mutex::new(issue_suggestions::pending());
     gh.on_any_with_headers(move |rec| {
+        if let Some(delay) = delay {
+            // Sleep outside the DemoState lock so parallel requests from the sync engine stay parallel.
+            std::thread::sleep(delay);
+        }
         let (state, act) = ready.wait();
         if let Some(answer) = codespaces::handle(state, rec) {
             return Some(answer);

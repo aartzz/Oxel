@@ -1016,11 +1016,13 @@ const GIST: &str = "https://gist.github.com";
 impl Route {
     /// The answer that a page is mostly made of, to say from when it is. `None` where no single one says it.
     pub fn main_answer(&self) -> Option<sync::Want> {
-        use sync::{code, discussions, releases, wants, wiki};
+        use sync::{actions, code, discussions, profile, releases, wants, wiki};
         Some(match self {
             Self::Issue { repo, number } | Self::Pull { repo, number, .. } => wants::timeline(repo, *number),
             Self::Discussion { repo, number } => discussions::discussion(repo, *number),
-            Self::Repo(repo) => code::repository(repo),
+            Self::Repo(repo) | Self::Code { repo, .. } => code::repository(repo),
+            Self::Profile { login, .. } => profile::profile(login),
+            Self::Actions { repo, .. } => actions::runs(repo, &actions::RunFilter::default(), 1),
             Self::Commit { repo, sha } => code::commit(repo, sha),
             Self::Releases(repo) => code::releases(repo),
             Self::Release { repo, tag } => releases::release(repo, tag),

@@ -291,7 +291,14 @@ pub fn link_menu(el: Stateful<Div>, account: u64, route: Route) -> Stateful<Div>
         let url = preview.url();
         if url.starts_with("https://") {
             let event = crate::LinkPreview { window: window.window_handle().window_id(), url, hovered: *hovered };
-            hub(cx).clone().update(cx, |_, cx| cx.emit(event));
+            hub(cx).clone().update(cx, |hub, cx| {
+                cx.emit(event);
+                if *hovered {
+                    hub.preload(account, &preview, cx);
+                } else {
+                    hub.cancel_preload();
+                }
+            });
         }
     })
     .on_aux_click(move |e: &ClickEvent, _, cx| {
@@ -314,6 +321,28 @@ pub fn link_menu(el: Stateful<Div>, account: u64, route: Route) -> Stateful<Div>
         };
         hub(cx).clone().update(cx, |_, cx| cx.emit(event));
     })
+}
+
+/// Static gray placeholder bars matching real row heights (no shimmer).
+pub fn outline_rows(count: usize, height: f32, p: &Palette) -> Div {
+    let widths: [f32; 5] = [0.62, 0.48, 0.74, 0.55, 0.68];
+    let bar = color(p.bg_neutral_muted);
+    let rows = (0..count).map(|i| {
+        let primary = widths[i % widths.len()];
+        let secondary = (primary * 0.45).max(0.2);
+        div()
+            .w_full()
+            .h(px(height))
+            .px(px(16.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(6.))
+            .when(i + 1 < count, |d| d.border_b_1().border_color(color(p.border_muted)))
+            .child(div().h(px(12.)).w(relative(primary)).rounded(px(4.)).bg(bar))
+            .when(height >= 48., |d| d.child(div().h(px(10.)).w(relative(secondary)).rounded(px(4.)).bg(bar)))
+    });
+    vstack(0.).w_full().children(rows)
 }
 
 /// Goes to a page when clicked, or opens it in the background with Cmd or middle click.

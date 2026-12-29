@@ -44,6 +44,9 @@ pub const TEMPLATE: &str = "\
 # group_by = \"date\" # \"date\", \"repository\", \"reason\" or \"none\"
 # mark_read_on_open = true
 # opens = \"tab\" # \"tab\" (in a new tab) or \"here\" (in the same tab)
+# [view]
+# loading = \"placeholders\" # \"placeholders\" (show outline) or \"previous_page\" (stay on old page up to 1s)
+# load_on_point = true # prefetch links you point at for 150 ms
 # [reviews]
 # keep_drafts_local = false
 # [diff]
@@ -150,6 +153,7 @@ cfg_enum! {
     Restore { All, Pinned, None }
     FirstOpens { Here, Tab }
     InboxOpens { Tab, Here }
+    Loading { Placeholders, PreviousPage }
     MergeMethod { Last, Merge, Squash, Rebase }
     PullMode { Merge, Rebase, Ff }
     DiffView { Unified, Split, Width }
@@ -159,7 +163,8 @@ cfg_enum! {
 }
 cfg_struct! {
     #[derive(Default, Eq)] SavedSearch { query: String, icon: String, color: String, alert: bool }
-    #[derive(Default)] Settings { merge: Merge, diff: Diff, dates: Dates, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, history: History, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, offline: Offline, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
+    #[derive(Default)] Settings { merge: Merge, diff: Diff, dates: Dates, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, view: View, reviews: Reviews, history: History, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, offline: Offline, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
+    #[derive(Eq)] View { loading: Loading, load_on_point: bool }
     #[derive(Eq)] Diff { view: DiffView, tab_width: u8, hide_whitespace: bool, context: u8 }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
     #[derive(Eq)] Tabs { first: Start, first_opens: FirstOpens, swipe: bool, new: Start, restore: Restore }
@@ -185,6 +190,7 @@ defaults!(
     Tabs => Self { restore: Restore::All, first: Start::Inbox, first_opens: FirstOpens::Here, swipe: true, new: Start::Home },
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0, ligatures: true },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true, opens: InboxOpens::Tab },
+    View => Self { loading: Loading::Placeholders, load_on_point: true },
     Reviews => Self { keep_drafts_local: false },
     History => Self { record: true },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
@@ -401,6 +407,9 @@ impl Settings {
                     "group_by" => c.en(&mut s.inbox.group_by, "inbox.group_by", v, sp, "\"date\", \"repository\", \"reason\" or \"none\"", GRPS),
                     "mark_read_on_open" => c.bool(&mut s.inbox.mark_read_on_open, "inbox.mark_read_on_open", v, sp),
                     "opens" => c.en(&mut s.inbox.opens, "inbox.opens", v, sp, "\"tab\" or \"here\"", &[("tab", InboxOpens::Tab), ("here", InboxOpens::Here)])),
+                "view" => walk!(c, "view", item, sp, |c, k, v, sp|
+                    "loading" => c.en(&mut s.view.loading, "view.loading", v, sp, "\"placeholders\" or \"previous_page\"", &[("placeholders", Loading::Placeholders), ("previous_page", Loading::PreviousPage)]),
+                    "load_on_point" => c.bool(&mut s.view.load_on_point, "view.load_on_point", v, sp)),
                 "reviews" => walk!(c, "reviews", item, sp, |c, k, v, sp|
                     "keep_drafts_local" => c.bool(&mut s.reviews.keep_drafts_local, "reviews.keep_drafts_local", v, sp)),
                 "history" => walk!(c, "history", item, sp, |c, k, v, sp|

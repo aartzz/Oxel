@@ -113,9 +113,11 @@ impl CodePage {
         let text = div().text_size(px(16.)).line_height(px(24.));
         section
             .child(hstack(8.).child(subheading("About").flex_1()).children(edit))
-            .child(match self.description() {
-                Some(about) => text.child(autolink::plain("about", about, account, &self.repo, cx)),
-                None => text.text_color(color(p.fg_muted)).child("No description provided."),
+            .when(self.repo_info.is_some() || self.description().is_some(), |d| {
+                d.child(match self.description() {
+                    Some(about) => text.child(autolink::plain("about", about, account, &self.repo, cx)),
+                    None => text.text_color(color(p.fg_muted)).child("No description provided."),
+                })
             })
             .children(homepage)
             .children(topics)

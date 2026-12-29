@@ -1318,7 +1318,13 @@ impl ThreadPage {
         let error = errors.iter().find(|e| crate::refused::explain(e).is_some()).or(errors.first());
         let content = match error {
             Some(error) => crate::refused::failed(self.subject.account, error, Octicon::Alert, cx),
-            None => vstack(8.).items_center().child(ui::Spinner::new()),
+            None if hub.engine.status(self.subject.account).health == sync::Health::Offline => crate::refused::failed(
+                self.subject.account,
+                "You're offline. Nothing saved for this page yet.",
+                Octicon::CloudOffline,
+                cx,
+            ),
+            None => crate::bits::outline_rows(5, 72., p).max_w(px(860.)).w_full(),
         };
         div()
             .flex_1()

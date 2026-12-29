@@ -291,18 +291,36 @@ impl Hub {
         cx.notify();
     }
 
+    /// Cancels any pending pointer-hover prefetch timer when the pointer leaves a link.
+    pub fn cancel_preload(&mut self) {
+        self.preload = None;
+    }
+
     /// Fetches a page the user points at or selected, unless they move on at once.
     pub fn preload(&mut self, account: u64, route: &Route, cx: &mut Context<Self>) {
+        if !self.settings.view.load_on_point {
+            return;
+        }
         let page = route.clone().split().0;
-        let (repo, number, is_pull) = match &page {
-            Route::Pull { repo, number, .. } => (repo.clone(), *number, true),
-            Route::Issue { repo, number } => (repo.clone(), *number, false),
+        let wants = match &page {
+            Route::Pull { repo, number, .. } => sync::wants::thread(repo, *number, true),
+            Route::Issue { repo, number } => sync::wants::thread(repo, *number, false),
+            Route::Repo(repo) => {
+                let rev = self.default_branch(account, repo).unwrap_or_else(|| "HEAD".into());
+                vec![
+                    sync::code::repository(repo),
+                    sync::code::contents(repo, &rev, ""),
+                    sync::code::tree(repo, &rev, true),
+                    sync::code::commits(repo, &rev, "", 1),
+                    sync::code::readme(repo, &rev),
+                ]
+            }
             _ => return,
         };
         let engine = self.engine.clone();
         self.preload = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(Duration::from_millis(150)).await;
-            engine.prefetch(account, &repo, number, is_pull);
+            cx.background_executor().spawn(async move { engine.prefetch_point(account, wants) }).await;
         }));
     }
 
@@ -357,6 +375,28 @@ impl Hub {
         self.saved::<RepoHeadAnswer>(account, &wants::repo_head(repo))?.repository.clone()
     }
 
+    /// Default branch if already known from repository cache, repo head, or the user's repo list.
+    pub fn default_branch(&self, account: u64, repo: &str) -> Option<String> {
+        if let Some(info) = self.saved::<Repository>(account, &sync::code::repository(repo))
+            && !info.default_branch.is_empty()
+        {
+            return Some(info.default_branch.clone());
+        }
+        if let Some(head) = self.repo_head(account, repo)
+            && let Some(branch) = head.default_branch
+            && !branch.name.is_empty()
+        {
+            return Some(branch.name);
+        }
+        if let Some(repos) = self.my_repos(account)
+            && let Some(found) = repos.iter().find(|r| r.full_name.eq_ignore_ascii_case(repo))
+            && !found.default_branch.is_empty()
+        {
+            return Some(found.default_branch.clone());
+        }
+        None
+    }
+
     /// Repositories the user works in, the latest first.
     pub fn my_repos(&self, account: u64) -> Option<Rc<Vec<Repository>>> {
         self.saved(account, &wants::my_repos())
@@ -365,11 +405,11 @@ impl Hub {
     /// Fetches what the header shows around a page.
     pub fn ask_around(&self, place: &Place) {
         if let Some((repo, _)) = place.route.section() {
-            self.engine.want(place.account, wants::repo_head(&repo), Priority::Now, 60);
+            self.engine.want(place.account, sync::agents::copilot(&repo), Priority::Background, 24 * 3600);
+            crate::autolink::ask(self, place.account, &repo);
             // Says whether there is a tab "Settings".
             self.engine.want(place.account, sync::code::repository(&repo), Priority::Now, 10 * 60);
-            self.engine.want(place.account, sync::agents::copilot(&repo), Priority::Now, 24 * 3600);
-            crate::autolink::ask(self, place.account, &repo);
+            self.engine.want(place.account, wants::repo_head(&repo), Priority::Now, 60);
         }
         if let Route::Profile { login, .. } = &place.route {
             self.engine.want(place.account, wants::profile(login), Priority::Now, 60);

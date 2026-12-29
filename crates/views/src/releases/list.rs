@@ -19,7 +19,7 @@ use super::{act, ask_checked, can_write, files::Files};
 use crate::{
     Page, Route, avatar,
     bits::{hstack, leads_to, login, page_room, page_row, strong, tag, vstack},
-    code::{FRESH, Refresh, releases_or_tags, state_box},
+    code::{FRESH, Refresh, releases_or_tags, state_box_outline},
     content::{Draw, Fold, OnFold, OnJump, PART, text_between},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
@@ -576,7 +576,7 @@ impl Render for ReleasesPage {
             };
             let state = hub(cx).read(cx).engine.page_state(self.account, &key);
             let view = cx.weak_entity();
-            state_box(
+            state_box_outline(
                 self.account,
                 &state,
                 "This repository has no releases.",
@@ -586,6 +586,7 @@ impl Render for ReleasesPage {
                         cx.notify();
                     });
                 }),
+                (4, 112.),
                 cx,
             )
         } else {

@@ -31,7 +31,7 @@ use crate::{
     Page, Route, avatar,
     bits::{has_profile, hstack, language_dot, leads_to, one_line, strong, tag, vstack},
     cards::{self, Subject},
-    code::{format_count, state_box},
+    code::{format_count, state_box_outline},
     content::{Draw, Fold, text_between},
     hub,
     org::{OrgPeople, OrgTeams},
@@ -992,7 +992,7 @@ impl ProfilePage {
                 cx.notify();
             });
         });
-        state_box(self.account, &state, empty, again, cx)
+        state_box_outline(self.account, &state, empty, again, (6, 60.), cx)
     }
 }
 

@@ -127,6 +127,20 @@ impl Engine {
         self.inner.prefetch(account, repo, number, is_pull, 5 * 60);
     }
 
+    /// Prefetches a link the user rested the pointer on for 150 ms.
+    ///
+    /// Runs in the background budget, one target at a time, never offline, never on battery,
+    /// and skips answers younger than five minutes. Call off the UI thread.
+    pub fn prefetch_point(&self, account: u64, wants: Vec<Want>) {
+        if !matches!(self.status(account).health, Health::Fine | Health::Starting) {
+            return;
+        }
+        if !crate::power::plugged_in_cached() {
+            return;
+        }
+        self.inner.prefetch_point(account, wants, 5 * 60);
+    }
+
     pub fn page_state(&self, account: u64, key: &str) -> PageState {
         let state = self.inner.state();
         let id = (account, key.to_string());
@@ -198,6 +212,46 @@ impl Inner {
         }
     }
 
+    pub(crate) fn prefetch_point(&self, account: u64, wants: Vec<Want>, max_age: u64) {
+        let mut fresh = Vec::new();
+        for want in wants {
+            let key = want.key();
+            let saved = self.store.page(account, &key).ok().flatten();
+            if saved.is_none_or(|p| now().saturating_sub(p.fetched_at) >= max_age) {
+                fresh.push((key, want));
+            }
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        let mut state = self.state();
+        if !state.point_prefetch.is_empty() {
+            return;
+        }
+        let mut queued = 0usize;
+        for (key, want) in fresh {
+            let id = (account, key);
+            if state.busy.contains(&id) || state.wants.iter().any(|j| j.account == account && j.want.key() == id.1) {
+                continue;
+            }
+            state.point_prefetch.insert(id.clone());
+            state.wants.push_back(Job {
+                account,
+                want,
+                priority: Priority::Background,
+                sent: None,
+                after_change: false,
+            });
+            state.page_errors.remove(&id);
+            state.blocked.remove(&id);
+            queued += 1;
+        }
+        drop(state);
+        if queued > 0 {
+            self.wake.notify_all();
+        }
+    }
+
     pub(crate) fn fetch_pages(self: &Arc<Self>) {
         loop {
             let job = self.wait(None, |state| {
@@ -217,6 +271,7 @@ impl Inner {
             };
             let mut state = self.state();
             state.busy.remove(&id);
+            state.point_prefetch.remove(&id);
             let again = state.outdated.remove(&id);
             if let Some(want) = again {
                 // What went wrong before the change says nothing about the page now.
@@ -560,5 +615,27 @@ mod tests {
         assert!(!lost_cached_graph(&old, &serde_json::json!({ "node": null })));
         assert!(lost_cached_graph(&old, &serde_json::json!({})));
         assert!(lost_cached_graph(&old, &serde_json::json!({ "node": { "userContentEdits": {} } })));
+    }
+
+    #[test]
+    fn prefetch_point_runs_one_at_a_time_and_skips_fresh_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        let user: github::models::User =
+            serde_json::from_value(serde_json::json!({ "id": 1, "login": "mona", "avatar_url": "" })).unwrap();
+        store.save_account(&user).unwrap();
+        let vault = Arc::new(github::vault::MemoryVault::default());
+        let mut config = crate::Config::new(dir.path().into());
+        config.api = "http://127.0.0.1:1".into();
+        let engine = crate::Engine::start(store.clone(), vault, config);
+        let first = Want::One("/repos/acme/one".into());
+        let second = Want::One("/repos/acme/two".into());
+        let fresh = Want::One("/repos/acme/fresh".into());
+        store.save_page(1, &fresh.key(), "{}", None, None).unwrap();
+        engine.inner.prefetch_point(1, vec![fresh, first], 300);
+        engine.inner.prefetch_point(1, vec![second], 300);
+        let state = engine.inner.state();
+        let tracked: Vec<_> = state.point_prefetch.iter().map(|(_, k)| k.as_str()).collect();
+        assert_eq!(tracked, vec!["/repos/acme/one"]);
     }
 }

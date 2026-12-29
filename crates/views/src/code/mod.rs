@@ -216,6 +216,29 @@ pub fn state_box(
     on_retry: Rc<dyn Fn(&mut App)>,
     cx: &App,
 ) -> AnyElement {
+    state_box_with(account, state, empty_msg, on_retry, None, cx)
+}
+
+/// Same as [`state_box`], showing static gray placeholder bars of `(rows, row_height)` while loading.
+pub fn state_box_outline(
+    account: u64,
+    state: &PageState,
+    empty_msg: &'static str,
+    on_retry: Rc<dyn Fn(&mut App)>,
+    outline: (usize, f32),
+    cx: &App,
+) -> AnyElement {
+    state_box_with(account, state, empty_msg, on_retry, Some(outline), cx)
+}
+
+fn state_box_with(
+    account: u64,
+    state: &PageState,
+    empty_msg: &'static str,
+    on_retry: Rc<dyn Fn(&mut App)>,
+    outline: Option<(usize, f32)>,
+    cx: &App,
+) -> AnyElement {
     let p = cx.palette();
     let offline = hub(cx).read(cx).engine.status(account).health == Health::Offline;
     if let Some(error) = &state.error {
@@ -233,6 +256,9 @@ pub fn state_box(
             .into_any_element();
     }
     if state.loading {
+        if let Some((rows, height)) = outline {
+            return crate::bits::outline_rows(rows, height, p).flex_1().into_any_element();
+        }
         return vstack(10.)
             .flex_1()
             .items_center()
@@ -367,6 +393,10 @@ pub struct CodePage {
     keys: HashSet<String>,
     repo_info: Option<Repository>,
     tree: Option<Arc<GitTree>>,
+    /// Resolved rev used for fetching when `rev` is empty, kept stable so HEAD and default branch are never fetched twice.
+    load_rev: String,
+    /// True once folder contents/tree have settled (or failed), so README never renders above files and jumps down.
+    files_settled: bool,
     entries: Vec<FolderRow>,
     entry_commits: Vec<Option<EntryCommit>>,
     submodules: BTreeMap<String, String>,
@@ -498,15 +528,22 @@ impl CodePage {
             }
         })
         .detach();
+        let load_rev = if rev.is_empty() {
+            hub.read(cx).default_branch(account, &repo).unwrap_or_else(|| "HEAD".into())
+        } else {
+            rev.clone()
+        };
         let mut this = Self {
             account,
             repo,
             rev,
+            load_rev,
             path,
             lines,
             keys: HashSet::new(),
             repo_info: None,
             tree: None,
+            files_settled: false,
             entries: vec![],
             entry_commits: vec![],
             submodules: BTreeMap::new(),
@@ -643,47 +680,56 @@ impl CodePage {
     }
 
     fn effective_rev(&self) -> String {
-        if !self.rev.is_empty() {
-            self.rev.clone()
-        } else if let Some(info) = &self.repo_info
-            && !info.default_branch.is_empty()
-        {
-            info.default_branch.clone()
-        } else {
-            "HEAD".into()
-        }
+        if !self.rev.is_empty() { self.rev.clone() } else { self.load_rev.clone() }
     }
 
     fn want(&mut self, want: Want, max_age: u64, cx: &App) {
+        self.want_with(want, Priority::Now, max_age, cx);
+    }
+
+    fn want_with(&mut self, want: Want, priority: Priority, max_age: u64, cx: &App) {
         self.keys.insert(want.key());
-        hub(cx).read(cx).engine.want(self.account, want, Priority::Now, max_age);
+        hub(cx).read(cx).engine.want(self.account, want, priority, max_age);
     }
 
     fn ask(&mut self, max_age: u64, cx: &App) {
         let rev = self.effective_rev();
-        self.want(wants::repository(&self.repo), FRESH, cx);
+        if self.path.is_empty() {
+            // Secondary metadata runs in the background so the 4 fetchers stay free for files and README.
+            self.want_with(wants::releases(&self.repo), Priority::Background, FRESH, cx);
+            self.want_with(sync::activity::deployments(&self.repo, None, None), Priority::Background, FRESH, cx);
+            self.want_with(wants::contributors(&self.repo), Priority::Background, FRESH, cx);
+            self.want_with(wants::languages(&self.repo), Priority::Background, FRESH, cx);
+            self.want_with(wants::commit_count(&self.repo, &rev), Priority::Background, max_age, cx);
+            self.want(wants::readme(&self.repo, &rev), max_age, cx);
+        }
+        // Priority::Now is LIFO (push_front), so push in reverse of desired fetch order.
         self.want(wants::tree(&self.repo, &rev, true), max_age, cx);
         self.want(wants::commits(&self.repo, &rev, &self.path, 1), max_age, cx);
         if !self.is_file {
             self.want(wants::contents(&self.repo, &rev, &self.path), max_age, cx);
         }
-        if self.path.is_empty() {
-            self.want(wants::commit_count(&self.repo, &rev), max_age, cx);
-            self.want(wants::readme(&self.repo, &rev), max_age, cx);
-            self.want(wants::languages(&self.repo), FRESH, cx);
-            self.want(wants::contributors(&self.repo), FRESH, cx);
-            self.want(sync::activity::deployments(&self.repo, None, None), FRESH, cx);
-            self.want(wants::releases(&self.repo), FRESH, cx);
-        }
+        self.want(wants::repository(&self.repo), FRESH, cx);
     }
 
     fn navigate(&mut self, rev: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.rev = rev;
+        self.load_rev = if self.rev.is_empty() {
+            self.repo_info
+                .as_ref()
+                .map(|r| r.default_branch.clone())
+                .filter(|b| !b.is_empty())
+                .or_else(|| hub(cx).read(cx).default_branch(self.account, &self.repo))
+                .unwrap_or_else(|| "HEAD".into())
+        } else {
+            self.rev.clone()
+        };
         self.path = path.trim_matches('/').to_string();
         self.lines = None;
         self.is_file = false;
         self.document = 0;
         self.entries.clear();
+        self.files_settled = false;
         self.entry_commits.clear();
         self.submodules.clear();
         self.symlink_targets.clear();
@@ -704,13 +750,9 @@ impl CodePage {
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = hub(cx).read(cx).store.clone();
-        let prev_default = self.repo_info.as_ref().map(|r| r.default_branch.clone()).unwrap_or_default();
         let repo_key = wants::repository(&self.repo).key();
         self.repo_info = store.page_as(self.account, &repo_key).ok().flatten();
         let new_default = self.repo_info.as_ref().map(|r| r.default_branch.clone()).unwrap_or_default();
-        if self.rev.is_empty() && !new_default.is_empty() && new_default != prev_default {
-            self.ask(FRESH, cx);
-        }
         self.check_filled(cx);
         self.compare_with_upstream(cx);
 
@@ -903,6 +945,12 @@ impl CodePage {
             }
         }
 
+        self.files_settled = !self.entries.is_empty()
+            || !hub(cx)
+                .read(cx)
+                .engine
+                .page_state(self.account, &wants::contents(&self.repo, &self.effective_rev(), &self.path).key())
+                .loading;
         self.arrange_rows();
         if !self.is_file {
             find::refresh(self, cx);
@@ -945,7 +993,7 @@ impl CodePage {
         if self.entries.is_empty() {
             rows.push(BrowseRow::State);
         }
-        if !self.readme_blocks.is_empty() || self.document > 0 {
+        if self.files_settled && (!self.readme_blocks.is_empty() || self.document > 0) {
             rows.push(BrowseRow::ReadmeHead);
             rows.extend((0..self.readme_blocks.len()).map(BrowseRow::ReadmeBlock));
         }
@@ -1074,7 +1122,8 @@ impl CodePage {
                 .as_ref()
                 .map(|r| r.default_branch.clone())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "main".into())
+                .or_else(|| (self.load_rev != "HEAD").then(|| self.load_rev.clone()))
+                .unwrap_or_else(|| "…".into())
         } else {
             self.rev.clone()
         };
@@ -1587,7 +1636,14 @@ impl CodePage {
                         cx.notify();
                     });
                 };
-                let state = state_box(account, &state, "This folder is empty.", Rc::new(retry), cx);
+                let state = state_box_outline(
+                    account,
+                    &state,
+                    "This folder is empty.",
+                    Rc::new(retry),
+                    (6, f32::from(row_height(41., 32., cx))),
+                    cx,
+                );
                 div().w_full().min_h(px(240.)).flex().child(state).into_any_element()
             }
             BrowseRow::LatestCommit => {
@@ -2110,5 +2166,24 @@ mod tests {
         assert_eq!(paths[hits[0]], "src/file.rs");
         assert_eq!(paths[hits[1]], "crates/views/src/code/file.rs");
         assert!(!hits.contains(&4));
+    }
+
+    #[gpui_kit::test]
+    fn first_visit_does_not_fetch_head_and_default_branch_twice(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let github = testing::demo(dir.path(), cx);
+        let window = cx.add_window(|window, cx| {
+            CodePage::new(1, "acme/rocket".into(), String::new(), String::new(), None, window, cx)
+        });
+        testing::until(cx, "folder entries loaded", |cx| {
+            window.read_with(cx, |p, _| !p.entries.is_empty() && p.repo_info.is_some()).unwrap_or(false)
+        });
+        let paths: Vec<String> = github.requests().into_iter().map(|r| r.path).collect();
+        let head_contents = paths.iter().any(|p| p.contains("/contents?ref=HEAD"));
+        let main_contents = paths.iter().any(|p| p.contains("/contents?ref=main"));
+        assert!(!(head_contents && main_contents), "fetched contents under both HEAD and main: {paths:?}");
+        let head_tree = paths.iter().any(|p| p.contains("/git/trees/HEAD"));
+        let main_tree = paths.iter().any(|p| p.contains("/git/trees/main"));
+        assert!(!(head_tree && main_tree), "fetched tree under both HEAD and main: {paths:?}");
     }
 }

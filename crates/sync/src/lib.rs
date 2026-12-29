@@ -250,6 +250,8 @@ struct State {
     blocked: HashMap<(u64, String), (Want, String)>,
     /// Threads that were fetched before anyone opened them.
     loaded_ahead: HashSet<(u64, String)>,
+    /// Pointer-hover prefetch currently in flight or queued (one at a time).
+    point_prefetch: HashSet<(u64, String)>,
     /// Invitations that are being answered right now.
     answering: HashSet<(u64, String)>,
     outbox_version: u64,
@@ -415,6 +417,7 @@ impl Engine {
                         state.page_errors.retain(|(of, _), _| *of != account);
                         state.blocked.retain(|(of, _), _| *of != account);
                         state.loaded_ahead.retain(|(of, _)| *of != account);
+                        state.point_prefetch.retain(|(of, _)| *of != account);
                         state.pins.forget(account);
                         state.tidying.remove(&account);
                     }

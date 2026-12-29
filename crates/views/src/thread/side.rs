@@ -966,7 +966,7 @@ impl ThreadPage {
             .when(self.side_scroll.max_offset().y > px(0.), |d| d.occlude())
             .pt(px(8.))
             .pb(px(32.))
-            .when(self.subject.is_pull, |d| {
+            .when(self.subject.is_pull && (!reviewers.is_empty() || self.model.extra.pull_request.is_some()), |d| {
                 d.child(section("Reviewers", Some(PickerKind::Reviewers), "No reviews", reviewers, cx))
             })
             .child(section("Assignees", Some(PickerKind::Assignees), "No one assigned", assignees, cx))
@@ -975,7 +975,9 @@ impl ThreadPage {
             .children(self.fields_section(cx))
             .children(self.projects_section(cx))
             .child(section("Milestone", Some(PickerKind::Milestone), "No milestone", milestone, cx))
-            .when(self.subject.is_pull, |d| d.child(section("Development", None, "None yet", development, cx)))
+            .when(self.subject.is_pull && (!development.is_empty() || self.model.extra.pull_request.is_some()), |d| {
+                d.child(section("Development", None, "None yet", development, cx))
+            })
             .children(self.relationships(cx))
             .children(self.issue_development(cx))
             .when(!self.model.documents.is_empty(), |d| {

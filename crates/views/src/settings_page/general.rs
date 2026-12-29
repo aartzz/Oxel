@@ -122,6 +122,37 @@ impl General {
         )
     }
 
+    fn loading_row(&self, loading: settings::Loading, cx: &App) -> Div {
+        use settings::Loading;
+        setting_row(
+            &["view", "loading"],
+            "While a new page loads",
+            "Show its outline or stay on the page before for up to a second.",
+            false,
+            segmented(
+                &["view", "loading"],
+                loading,
+                &[
+                    ("Show its outline", "placeholders", Loading::Placeholders),
+                    ("Stay on the page before", "previous_page", Loading::PreviousPage),
+                ],
+                cx,
+            ),
+            cx,
+        )
+    }
+
+    fn load_on_point_row(&self, on: bool, cx: &App) -> Div {
+        toggle_row(
+            "Load links I point at",
+            "Start loading repositories, issues and pull requests after pointing at them briefly.",
+            &["view", "load_on_point"],
+            on,
+            false,
+            cx,
+        )
+    }
+
     fn offline_row(&self, ask: settings::Hold, cx: &App) -> Div {
         use settings::Hold;
         setting_row(
@@ -174,6 +205,8 @@ impl General {
             "tabs.restore" => self.restore_row(s.tabs.restore, cx),
             "tabs.first_opens" => self.first_opens_row(s.tabs.first_opens, cx),
             "tabs.swipe" => self.swipe_row(s.tabs.swipe, cx),
+            "view.loading" => self.loading_row(s.view.loading, cx),
+            "view.load_on_point" => self.load_on_point_row(s.view.load_on_point, cx),
             "offline.ask" => self.offline_row(s.offline.ask, cx),
             "updates.check" => self.updates_row(s.updates.check, cx),
             _ => return None,
@@ -268,8 +301,12 @@ impl Render for General {
             );
         let file = group("Settings file", cx).child(settings_file(cx)).child(actions);
         let offline = group("Offline", cx).child(self.offline_row(s.offline.ask, cx));
+        let loading = group("Loading", cx)
+            .child(self.loading_row(s.view.loading, cx))
+            .child(self.load_on_point_row(s.view.load_on_point, cx));
         let groups = [
             group("Tabs", cx).children(tabs).child(restore).child(first_opens).child(swipe),
+            loading,
             group("History", cx).child(self.history_row(s.history.record, cx)),
             offline,
             self.updates(s.updates.check, cx),

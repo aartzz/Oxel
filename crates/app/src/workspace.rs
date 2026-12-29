@@ -551,6 +551,14 @@ fn readable<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Place>, D::
     Ok(places.into_iter().filter_map(|place| serde_json::from_value(place).ok()).collect())
 }
 
+struct PendingNav {
+    tab_id: u64,
+    place: Place,
+    mark: Option<Mark>,
+    main_key: String,
+    _timer: Task<()>,
+}
+
 /// A closed tab remembered so Cmd-Shift-T can put it back where it was.
 struct Closed {
     place: Place,
@@ -587,6 +595,7 @@ pub struct Workspace {
     measured: bool,
     link_preview: Option<SharedString>,
     link_menu: Option<(Entity<ui::PopupMenu>, Point<Pixels>, Subscription)>,
+    pending_nav: Option<PendingNav>,
     crash_notice: bool,
     fullscreen: bool,
     /// Changes that wait for the user, because they were made offline.
@@ -738,7 +747,13 @@ impl Workspace {
             Change::Accounts => this.accounts_changed(window, cx),
             Change::Status(_) | Change::Image(_) | Change::Inbox(_) | Change::Transfers => cx.notify(),
             // The numbers next to "Issues" and the like, and the viewer's own status in the header.
-            Change::Page(account, key) if this.shows(*account, key, cx) => cx.notify(),
+            Change::Page(account, key) => {
+                if this.pending_nav.as_ref().is_some_and(|p| p.place.account == *account && p.main_key == *key) {
+                    this.commit_pending_nav(window, cx);
+                } else if this.shows(*account, key, cx) {
+                    cx.notify();
+                }
+            }
             _ => {}
         })
         .detach();
@@ -815,6 +830,7 @@ impl Workspace {
             measured: false,
             link_preview: None,
             link_menu: None,
+            pending_nav: None,
             crash_notice: false,
             fullscreen,
             held: held(cx),
@@ -1865,7 +1881,64 @@ impl Workspace {
         self.open_here(how_now, place, mark, window, cx);
     }
 
+    fn commit_pending_nav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_nav.take() else { return };
+        if let Some(index) = self.tabs.iter().position(|t| t.id == pending.tab_id) {
+            let tab = &mut self.tabs[index];
+            if tab.place != pending.place {
+                tab.go(pending.place);
+            }
+            tab.mark = pending.mark;
+            if self.active == index {
+                self.show(index, window, cx);
+            } else {
+                self.save(cx);
+                cx.notify();
+            }
+        }
+    }
+
     fn open_here(&mut self, how: How, place: Place, mark: Option<Mark>, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_nav = None;
+        let here_id = self.tabs[self.active].id;
+        if how == How::Here && self.tabs[self.active].place != place && self.tabs[self.active].page.is_some() {
+            let (hold, main_want, online) = {
+                let h = hub(cx).read(cx);
+                let hold = h.settings.view.loading == settings::Loading::PreviousPage;
+                let main_want = place.route.main_answer();
+                let online =
+                    matches!(h.engine.status(place.account).health, sync::Health::Fine | sync::Health::Starting);
+                let cached =
+                    main_want.as_ref().is_some_and(|w| h.store.page(place.account, &w.key()).ok().flatten().is_some());
+                (hold && !cached, main_want, online)
+            };
+            if hold
+                && online
+                && let Some(main_want) = main_want
+            {
+                let main_key = main_want.key();
+                let wait_key = main_key.clone();
+                {
+                    let h = hub(cx).read(cx);
+                    h.engine.want(place.account, main_want, sync::Priority::Now, 60);
+                    h.ask_around(&place);
+                }
+                let weak = cx.weak_entity();
+                let timer = cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let _ = cx.update(|window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.pending_nav.as_ref().is_some_and(|p| p.main_key == wait_key) {
+                                this.commit_pending_nav(window, cx);
+                            }
+                        });
+                    });
+                });
+                self.pending_nav = Some(PendingNav { tab_id: here_id, place, mark, main_key, _timer: timer });
+                cx.notify();
+                return;
+            }
+        }
         let here = &mut self.tabs[self.active];
         match how {
             How::Here => {
@@ -2458,7 +2531,17 @@ impl Render for Workspace {
                     .flex()
                     .flex_col()
                     .child(top)
-                    .child(div().flex_1().min_h_0().w_full().child(content))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(content)
+                            .when(self.pending_nav.is_some(), |d| {
+                                d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(color(p.fg_link)))
+                            }),
+                    )
                     .children(self.menu.clone().map(|menu| deferred(menu).with_priority(1))),
             )
             .when_some(self.link_preview.clone(), |d, url| {

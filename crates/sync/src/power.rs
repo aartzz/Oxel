@@ -16,6 +16,26 @@ pub fn plugged_in() -> bool {
     battery().is_none()
 }
 
+/// Cached [`plugged_in`] (60 s TTL) for pointer prefetch. Call off the UI thread.
+pub fn plugged_in_cached() -> bool {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cell.lock()
+        && let Some((at, value)) = *guard
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return value;
+    }
+    let value = plugged_in();
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((Instant::now(), value));
+    }
+    value
+}
+
 /// The charge in percent while on battery.
 #[cfg(target_os = "macos")]
 fn battery() -> Option<u8> {

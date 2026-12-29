@@ -112,6 +112,7 @@ impl BlamePage {
         })
         .detach();
 
+        let rev = if rev.is_empty() { hub.read(cx).default_branch(account, &repo).unwrap_or_default() } else { rev };
         let tab_width = diff_look::current(cx).tab_width;
         let mut this = Self {
             account,

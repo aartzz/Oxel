@@ -103,6 +103,8 @@ pub struct RepoList {
     export: Entity<Export>,
     /// Labels, milestones and pinned issues.
     above: Option<ListRepo>,
+    /// True when `above` was already cached on open, so pinned issues never push the search bar down mid-load.
+    allow_pinned: bool,
     /// Pages wanted, and how many of them are here.
     pages: usize,
     loaded: usize,
@@ -264,8 +266,10 @@ impl RepoList {
             seen: Instant::now(),
             stale: false,
             drafts: Default::default(),
+            allow_pinned: false,
         };
         this.show(terms::without_repo(query), window, cx);
+        this.allow_pinned = this.above.is_some();
         this
     }
 

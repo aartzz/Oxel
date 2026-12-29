@@ -63,12 +63,13 @@ impl BranchesPage {
         })
         .detach();
 
+        let default_branch = hub.read(cx).default_branch(account, &repo).unwrap_or_default();
         let mut this = Self {
             account,
             repo,
             keys: HashSet::new(),
             repo_info: None,
-            default_branch: String::new(),
+            default_branch,
             branches: vec![],
             protected: HashSet::new(),
             deleted: vec![],
@@ -100,10 +101,11 @@ impl BranchesPage {
         self.repo_info = store.page_as(self.account, &repo_key).ok().flatten();
         if let Some(info) = &self.repo_info
             && !info.default_branch.is_empty()
+            && self.default_branch.is_empty()
         {
             self.default_branch = info.default_branch.clone();
         }
-        if prev_default != self.default_branch {
+        if prev_default != self.default_branch && !prev_default.is_empty() {
             self.want(wants::branches(&self.repo, &self.default_branch), FRESH, cx);
         }
 

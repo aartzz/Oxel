@@ -31,7 +31,7 @@ use crate::pace::{Pace, on_battery, pause};
 use crate::{
     Page, Route,
     bits::{EMPTY_LIST, heading, hstack, leads_to, list_box, row_height, side_column, strong, tag, vstack},
-    code::{short_sha, state_box},
+    code::{short_sha, state_box_outline},
     hub,
     picker::{Picker, PickerEvent, PickerItem, PickerVisual},
 };
@@ -1133,7 +1133,7 @@ impl Render for ActionsPage {
                     cx.notify();
                 });
             });
-            state_box(self.account, &state, empty, retry, cx)
+            state_box_outline(self.account, &state, empty, retry, (6, 64.), cx)
         } else {
             let (now, view) = (time::now(), cx.entity());
             let rows =

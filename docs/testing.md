@@ -143,6 +143,7 @@ For the demo:
 | Variable | What |
 |---|---|
 | `DEMO_LOG=1` or `all` | Prints every change that arrives, or everything, also what is read |
+| `DEMO_DELAY=400` | Holds back each answer by so many milliseconds, outside the demo state lock |
 | `DEMO_LONG_LOG=100000` | Makes the logs of finished jobs so many lines longer |
 | `DEMO_PATCH=FILE` | What the demo sends as the patch of any pull request, for "Apply a patch…" in a clone |
 | `DEMO_SCOPES="repo gist"` | Without `project` in it, projects answer that the permission is missing |

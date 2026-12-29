@@ -15,7 +15,7 @@ use crate::{
     Route, avatar,
     bits::{has_profile, hstack, language_dot, leads_to, one_line, strong, tag, vstack},
     cards::{self, Subject},
-    code::{format_count, state_box},
+    code::{format_count, state_box_outline},
     hub,
     route::ProfileTab,
 };
@@ -353,7 +353,7 @@ impl ProfilePage {
                 cx.notify();
             });
         });
-        Some(state_box(self.account, &state, says, again, cx))
+        Some(state_box_outline(self.account, &state, says, again, (6, 72.), cx))
     }
 }
 
