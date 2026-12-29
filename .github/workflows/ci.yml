@@ -74,6 +74,11 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Cache compiled crates as well as the Cargo registry.
+          cache-all-crates: "true"
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
 
       - name: Check tag, release notes and Debian version
         run: sh tools/check-release.sh
@@ -131,6 +136,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Cache compiled crates as well as the Cargo registry.
+          cache-all-crates: "true"
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
 
       - name: Test
         run: cargo test --workspace --locked
@@ -219,6 +229,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Cache compiled crates as well as the Cargo registry.
+          cache-all-crates: "true"
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
 
       # Only run portable integration suites here.
       - name: Build and test

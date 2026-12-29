@@ -22,6 +22,11 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Cache compiled crates as well as the Cargo registry.
+          cache-all-crates: "true"
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
       - run: cargo install --locked ${{ matrix.tool }}
       - if: matrix.tool == 'cargo-audit'
         run: cargo audit
