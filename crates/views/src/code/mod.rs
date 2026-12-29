@@ -432,7 +432,7 @@ pub struct CodePage {
     upstream: Option<String>,
     apart: Option<fork_bar::Apart>,
     comparison_key: Option<String>,
-    comparison: Option<(String, fork_bar::Apart)>,
+    comparison: Option<(String, String, fork_bar::Apart)>,
     syncing: bool,
     branches: Vec<BranchSummary>,
     on_branch: bool,
@@ -736,6 +736,8 @@ impl CodePage {
         self.latest_commit = None;
         self.latest_checks = None;
         self.commit_count = None;
+        self.comparison = None;
+        self.comparison_key = None;
         // Another place starts at its top.
         self.rows.clear();
         self.selected = None;
@@ -763,6 +765,17 @@ impl CodePage {
         if let Ok(Some(list)) = store.list::<BranchSummary>(self.account, &br_key) {
             self.branches = list;
         }
+        // Deep links to a non-default branch need the branch list once to confirm it's a branch (not a tag/SHA).
+        if !self.rev.is_empty()
+            && !new_default.is_empty()
+            && self.rev != new_default
+            && !wants::is_full_sha(&self.rev)
+            && self.path.is_empty()
+            && self.branches.is_empty()
+            && !self.keys.contains(&br_key)
+        {
+            self.want(wants::branches_rest(&self.repo), FRESH, cx);
+        }
         self.on_branch = rev == new_default || self.branches.iter().any(|branch| branch.name == rev);
         self.comparison = None;
         if self.on_branch && !new_default.is_empty() && rev != new_default && self.path.is_empty() && !self.empty {
@@ -772,7 +785,16 @@ impl CodePage {
                 self.comparison_key = Some(key);
                 hub(cx).read(cx).engine.want(self.account, want.clone(), Priority::Now, FRESH);
             }
-            self.comparison = hub(cx).read(cx).saved::<fork_bar::Apart>(self.account, &want).map(|a| (new_default, *a));
+            let cached = hub(cx).read(cx).saved::<fork_bar::Apart>(self.account, &want).map(|a| *a).or_else(|| {
+                // Reuse BranchesPage's GraphQL cache immediately (its compare counts are reversed).
+                let gql_key = wants::branches(&self.repo, &new_default).key();
+                let data = store.page_as::<github::code::GqlBranchesData>(self.account, &gql_key).ok()??;
+                let nodes = data.repository?.refs.nodes;
+                let node = nodes.into_iter().find(|n| n.name == rev)?;
+                let c = node.compare?;
+                Some(fork_bar::Apart { ahead_by: c.behind_by, behind_by: c.ahead_by })
+            });
+            self.comparison = cached.map(|a| (new_default, rev.clone(), a));
         } else {
             self.comparison_key = None;
         }
@@ -1602,23 +1624,27 @@ impl CodePage {
             },
             BrowseRow::Setup => setup::quick_setup(account, &self.repo, cx).pb(px(REST)).into_any_element(),
             BrowseRow::BranchComparison => {
-                let Some((base, counts)) = &self.comparison else { return div().into_any_element() };
-                let label = format!("{} {base}", counts.words());
-                let route = Route::Compare { repo: self.repo.clone(), range: format!("{base}...{}", self.rev) };
+                let Some((base, rev, counts)) = &self.comparison else { return div().into_any_element() };
+                if rev != &self.rev {
+                    return div().into_any_element();
+                }
+                let text = format!("{} {base}.", counts.words());
+                let route = Route::Compare { repo: self.repo.clone(), range: format!("{base}...{rev}") };
                 let link = div()
                     .id("compare-default")
-                    .aria_label(label.clone())
+                    .aria_label(text.clone())
                     .text_color(color(p.fg_link))
-                    .truncate()
                     .hover(|s| s.underline())
-                    .child(label);
-                hstack(8.)
+                    .child(format!("{base}."));
+                hstack(4.)
                     .w_full()
+                    .flex_wrap()
                     .mb(px(12.))
                     .p(px(12.))
                     .rounded(px(6.))
                     .border_1()
                     .border_color(color(p.border_default))
+                    .child(counts.words())
                     .child(leads_to(link, account, route))
                     .into_any_element()
             }
@@ -2190,5 +2216,42 @@ mod tests {
         let head_tree = paths.iter().any(|p| p.contains("/git/trees/HEAD"));
         let main_tree = paths.iter().any(|p| p.contains("/git/trees/main"));
         assert!(!(head_tree && main_tree), "fetched tree under both HEAD and main: {paths:?}");
+    }
+
+    #[gpui_kit::test]
+    fn deep_linked_branch_loads_its_own_ahead_and_behind_counts(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let _github = testing::demo(dir.path(), cx);
+        let window = cx.add_window(|window, cx| {
+            CodePage::new(1, "acme/rocket".into(), "docs/release-notes".into(), String::new(), None, window, cx)
+        });
+        testing::until(cx, "behind-only branch comparison loaded", |cx| {
+            window
+                .read_with(cx, |p, _| {
+                    p.comparison.as_ref().is_some_and(|(base, rev, a)| {
+                        base == "main" && rev == "docs/release-notes" && a.ahead_by == 0 && a.behind_by == 5
+                    })
+                })
+                .unwrap_or(false)
+        });
+        // Switching to an equal branch clears stale counts and loads 0/0.
+        let _ = window.update(cx, |p, window, cx| {
+            p.navigate("sync/main".into(), String::new(), window, cx);
+            assert!(p.comparison.is_none(), "stale comparison must be cleared on navigate");
+        });
+        testing::until(cx, "equal branch comparison loaded", |cx| {
+            window
+                .read_with(cx, |p, _| {
+                    p.comparison.as_ref().is_some_and(|(base, rev, a)| {
+                        base == "main" && rev == "sync/main" && a.ahead_by == 0 && a.behind_by == 0
+                    })
+                })
+                .unwrap_or(false)
+        });
+        // Switching to the default branch hides the bar.
+        let _ = window.update(cx, |p, window, cx| {
+            p.navigate("main".into(), String::new(), window, cx);
+            assert!(p.comparison.is_none());
+        });
     }
 }

@@ -430,6 +430,22 @@ pub fn build_code() -> DemoCode {
                     protected: false,
                     pr: None,
                 },
+                DemoBranch {
+                    name: "docs/release-notes".into(),
+                    sha: SHA_STALE.into(),
+                    ahead: 0,
+                    behind: 5,
+                    protected: false,
+                    pr: None,
+                },
+                DemoBranch {
+                    name: "sync/main".into(),
+                    sha: SHA_HEAD.into(),
+                    ahead: 0,
+                    behind: 0,
+                    protected: false,
+                    pr: None,
+                },
             ],
         ),
         (
@@ -756,19 +772,29 @@ pub fn handle_rest(code: &DemoCode, segs: &[&str], query: &str, accept: Option<&
             Some((200, Value::Array(list)))
         }
         ["repos", "acme", "rocket", "releases"] => Some((200, Value::Array(code.releases.clone()))),
-        ["repos", owner, name, "compare", ..] => {
+        ["repos", owner, name, "compare", range_parts @ ..] => {
             let repo = format!("{owner}/{name}");
-            if !code.branches.contains_key(&repo) {
-                return None;
-            }
+            let branches = code.branches.get(&repo)?;
+            let raw_range = range_parts.join("/");
+            let range = raw_range.split('?').next().unwrap_or(&raw_range);
+            let decoded = super::pct_decode_lossy(range);
+            let head_name = decoded.split_once("...").map_or(decoded.as_str(), |(_, h)| h);
+            let (ahead_by, behind_by) =
+                branches.iter().find(|b| b.name == head_name).map_or((0, 0), |b| (b.ahead, b.behind));
+            let status = match (ahead_by, behind_by) {
+                (0, 0) => "identical",
+                (_, 0) => "ahead",
+                (0, _) => "behind",
+                _ => "diverged",
+            };
             let files = code.commit_details.get(SHA_HEAD).map(|c| c["files"].clone()).unwrap_or_else(|| json!([]));
             Some((
                 200,
                 json!({
-                    "status": "ahead",
-                    "ahead_by": 2,
-                    "behind_by": 1,
-                    "total_commits": 2,
+                    "status": status,
+                    "ahead_by": ahead_by,
+                    "behind_by": behind_by,
+                    "total_commits": ahead_by,
                     "base_commit": code.commits[2],
                     "merge_base_commit": code.commits[2],
                     "commits": [code.commits[1], code.commits[0]],

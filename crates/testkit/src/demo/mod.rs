@@ -2365,7 +2365,7 @@ fn escape_html(s: &str) -> String {
     out
 }
 
-fn pct_decode_lossy(s: &str) -> String {
+pub(crate) fn pct_decode_lossy(s: &str) -> String {
     let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
     while i < b.len() {
         match b[i] {
