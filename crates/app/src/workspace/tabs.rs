@@ -98,7 +98,10 @@ impl Workspace {
             // Or the window would move with the pointer.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .map(|d| match off {
-                true => d.opacity(0.4),
+                true => d.opacity(0.4).tooltip(move |window, cx| {
+                    Tooltip::new(if id == "back" { "No previous page in this tab" } else { "No next page in this tab" })
+                        .build(window, cx)
+                }),
                 false => d
                     .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                     .active(|s| s.bg(color(p.control_transparent_bg_active)))

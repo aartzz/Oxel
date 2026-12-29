@@ -502,6 +502,7 @@ impl CommitsPage {
                         .small()
                         .label("Newer")
                         .disabled(self.page <= 1)
+                        .when(self.page <= 1, |button| button.tooltip("Already on the newest page"))
                         .on_click(cx.listener(|this, _, _, cx| this.set_page(this.page - 1, cx))),
                 )
                 .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child(format!("Page {}", self.page)))
@@ -510,6 +511,7 @@ impl CommitsPage {
                         .small()
                         .label("Older")
                         .disabled(!self.older)
+                        .when(!self.older, |button| button.tooltip("No older commits"))
                         .on_click(cx.listener(|this, _, _, cx| this.set_page(this.page + 1, cx))),
                 )
                 .into_any_element(),
