@@ -184,7 +184,14 @@ impl RenderOnce for Button {
 
         let (height, side) = self.measure.points();
         let text = if self.measure == Measure::Medium { Size::Medium } else { Size::XSmall };
-        let mut kit = self.kit.with_variant(self.variant).with_size(text).loading(self.loading).disabled(self.disabled);
+        // With no icon slot the kit would insert one, moving neighboring controls.
+        let overlay = self.loading && self.icon.is_none() && self.label.is_some();
+        let mut kit = self
+            .kit
+            .with_variant(self.variant)
+            .with_size(text)
+            .loading(self.loading && !overlay)
+            .disabled(self.disabled || overlay);
         if !bare {
             let height = rems(height / 16.);
             // What the caller has set stays.
@@ -208,7 +215,25 @@ impl RenderOnce for Button {
         });
         kit.font_weight(FontWeight::MEDIUM)
             .children(icon)
-            .children(self.label.map(|label| div().min_w_0().whitespace_nowrap().text_ellipsis().child(label)))
+            .children(self.label.map(|label| {
+                div()
+                    .relative()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .when(overlay, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::Spinner::new()),
+                        )
+                    })
+                    .child(div().when(overlay, |d| d.opacity(0.)).child(label))
+            }))
             .children(self.children)
     }
 }
