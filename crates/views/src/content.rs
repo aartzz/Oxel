@@ -519,7 +519,12 @@ impl<'a> Draw<'a> {
                     PopupMenuItem::new(name)
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(value.clone())))
                 };
+                let open_account = account;
+                let open_url = url.clone();
                 let mut menu = menu
+                    .item(PopupMenuItem::new("Open in new tab").on_click(move |_, _, cx| {
+                        open_link(open_account, &open_url, true, cx);
+                    }))
                     .item(copy("Copy link", url.to_string()))
                     .item(copy("Copy as Markdown", markdown_link(&visible[range.clone()], url)));
                 if let Some(reference) = short_reference(url) {
@@ -643,16 +648,18 @@ impl<'a> Draw<'a> {
         let why = match drawing {
             Some(Drawing::Working) => return embed::working(source, cx),
             Some(Drawing::Ready { file, width, height, .. }) if kind == "math" => {
-                return div()
-                    .id(("math", id))
-                    .role(Role::Image)
-                    .aria_label(source.to_string())
-                    .w_full()
-                    .flex()
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .child(img(file).flex_none().mx_auto().w(px(width)).h(px(height)))
-                    .into_any_element();
+                return ui::guards_horizontal_scroll(
+                    div()
+                        .id(("math", id))
+                        .role(Role::Image)
+                        .aria_label(source.to_string())
+                        .w_full()
+                        .flex()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis(),
+                )
+                .child(img(file).flex_none().mx_auto().w(px(width)).h(px(height)))
+                .into_any_element();
             }
             // Its address says enough to open it elsewhere.
             Some(Drawing::Failed(_)) if kind == "video" => {
@@ -876,10 +883,7 @@ impl<'a> Draw<'a> {
                 div().flex().when(y > 0 && y % 2 == 0, |d| d.bg(color(p.bg_muted))).children(cells)
             })
             .collect();
-        div()
-            .id(("table", id))
-            .w_full()
-            .overflow_x_scroll()
+        ui::guards_horizontal_scroll(div().id(("table", id)).w_full().overflow_x_scroll())
             .child(div().w(px(total + 1.)).border_t_1().border_l_1().border_color(border).children(rows))
             .into_any_element()
     }
@@ -989,16 +993,18 @@ impl<'a> Draw<'a> {
         // GitHub sets code at 85% of the text around it.
         let code_size = look.code_size * self.scale;
         let code = |d: Stateful<Div>| {
-            d.w_full()
-                .p(px(16.))
-                .rounded(px(6.))
-                .bg(color(p.bg_muted))
-                .overflow_x_scroll()
-                .font_family(look.code_font.clone())
-                .font_features(look.code_features())
-                .text_size(code_size)
-                .line_height(code_size * 1.45)
-                .whitespace_nowrap()
+            ui::guards_horizontal_scroll(
+                d.w_full()
+                    .p(px(16.))
+                    .rounded(px(6.))
+                    .bg(color(p.bg_muted))
+                    .overflow_x_scroll()
+                    .font_family(look.code_font.clone())
+                    .font_features(look.code_features())
+                    .text_size(code_size)
+                    .line_height(code_size * 1.45)
+                    .whitespace_nowrap(),
+            )
         };
         match block {
             Block::Para { text, align } => self.inline(text, *align, cx),
@@ -1048,17 +1054,19 @@ impl<'a> Draw<'a> {
                     .overflow_hidden()
                     .child(title)
                     .child(
-                        div()
-                            .id(("suggestion", id))
-                            .w_full()
-                            .flex()
-                            .overflow_x_scroll()
-                            .font_family(look.code_font.clone())
-                            .font_features(look.code_features())
-                            .text_size(code_size)
-                            .line_height(code_size * 1.6)
-                            .whitespace_nowrap()
-                            .child(div().flex_none().min_w_full().children(lines)),
+                        ui::guards_horizontal_scroll(
+                            div()
+                                .id(("suggestion", id))
+                                .w_full()
+                                .flex()
+                                .overflow_x_scroll()
+                                .font_family(look.code_font.clone())
+                                .font_features(look.code_features())
+                                .text_size(code_size)
+                                .line_height(code_size * 1.6)
+                                .whitespace_nowrap(),
+                        )
+                        .child(div().flex_none().min_w_full().children(lines)),
                     )
                     .into_any_element()
             }

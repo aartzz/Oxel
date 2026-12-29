@@ -58,3 +58,33 @@ pub fn copy_text(text: String, window: &mut gpui_kit::Window, cx: &mut gpui_kit:
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
     window.push_notification(Notification::success("Copied"), cx);
 }
+
+#[derive(Default)]
+struct HorizontalScrollMark(Option<gpui_kit::WindowId>);
+impl gpui_kit::Global for HorizontalScrollMark {}
+
+/// Marks that the current scroll-start event passed over a horizontal scroll area.
+pub fn note_horizontal_scroll(window: &gpui_kit::Window, cx: &mut gpui_kit::App) {
+    cx.set_global(HorizontalScrollMark(Some(window.window_handle().window_id())));
+}
+
+/// Returns whether a horizontal scroll area handled the current window's scroll-start event, clearing the mark.
+pub fn take_horizontal_scroll(window: &gpui_kit::Window, cx: &mut gpui_kit::App) -> bool {
+    let id = window.window_handle().window_id();
+    let hit = cx.try_global::<HorizontalScrollMark>().is_some_and(|m| m.0 == Some(id));
+    if hit {
+        cx.set_global(HorizontalScrollMark(None));
+    }
+    hit
+}
+
+/// Attach to any `overflow_x_scroll` container so window swipe gestures defer to it even at its edges.
+pub fn guards_horizontal_scroll<E: gpui_kit::InteractiveElement>(el: E) -> E {
+    el.on_scroll(|event: &gpui_kit::ScrollEvent, window, cx| {
+        if matches!(event.touch_phase, gpui_kit::TouchPhase::Started | gpui_kit::TouchPhase::Moved)
+            && event.delta.precise()
+        {
+            note_horizontal_scroll(window, cx);
+        }
+    })
+}

@@ -282,24 +282,48 @@ pub fn label_chip(label: &Label, p: &Palette) -> Div {
         .child(SharedString::from(label.name.clone()))
 }
 
-/// Goes to a page when clicked, or opens it in the background with Cmd.
-pub fn leads_to(el: Stateful<Div>, account: u64, route: Route) -> Stateful<Div> {
-    let route = std::rc::Rc::new(route);
-    let preview = route.clone();
-    el.role(Role::Link)
-        .cursor_pointer()
-        .on_hover(move |hovered, window, cx| {
-            let url = preview.url();
-            if url.starts_with("https://") {
-                let event = crate::LinkPreview { window: window.window_handle().window_id(), url, hovered: *hovered };
-                hub(cx).clone().update(cx, |_, cx| cx.emit(event));
-            }
-        })
-        .on_click(move |e, _, cx| {
+/// Adds link hover preview, middle-click open in background, and a link context menu.
+pub fn link_menu(el: Stateful<Div>, account: u64, route: Route) -> Stateful<Div> {
+    let preview = std::rc::Rc::new(route);
+    let aux = preview.clone();
+    let menu_route = preview.clone();
+    el.on_hover(move |hovered, window, cx| {
+        let url = preview.url();
+        if url.starts_with("https://") {
+            let event = crate::LinkPreview { window: window.window_handle().window_id(), url, hovered: *hovered };
+            hub(cx).clone().update(cx, |_, cx| cx.emit(event));
+        }
+    })
+    .on_aux_click(move |e: &ClickEvent, _, cx| {
+        // GPUI invokes on_aux_click for right-click and navigate buttons too, so filter strictly to Middle.
+        if let ClickEvent::Mouse(m) = e
+            && m.down.button == MouseButton::Middle
+        {
             cx.stop_propagation();
-            let (route, background) = ((*route).clone(), e.modifiers().secondary(cx));
-            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
-        })
+            let route = (*aux).clone();
+            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, true, cx));
+        }
+    })
+    .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+        cx.stop_propagation();
+        let event = crate::LinkContextMenu {
+            window: window.window_handle().window_id(),
+            account,
+            route: (*menu_route).clone(),
+            position: event.position,
+        };
+        hub(cx).clone().update(cx, |_, cx| cx.emit(event));
+    })
+}
+
+/// Goes to a page when clicked, or opens it in the background with Cmd or middle click.
+pub fn leads_to(el: Stateful<Div>, account: u64, route: Route) -> Stateful<Div> {
+    let click_route = std::rc::Rc::new(route.clone());
+    link_menu(el.role(Role::Link).cursor_pointer(), account, route).on_click(move |e, _, cx| {
+        cx.stop_propagation();
+        let (route, background) = ((*click_route).clone(), e.modifiers().secondary(cx));
+        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+    })
 }
 
 /// Bots and deleted users have no profile.

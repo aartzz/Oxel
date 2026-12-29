@@ -414,6 +414,27 @@ impl CodePage {
             div().w(relative(0.38)).flex_none().pr(px(8.)).truncate().child(entry.name.clone()).into_any_element()
         };
 
+        let entry_route = if !clickable {
+            None
+        } else if entry.kind == "submodule" {
+            match self.submodule_target(&entry.path) {
+                Some(SubmoduleTarget::GitHub(target_repo)) => {
+                    Some(Route::Code { repo: target_repo, rev: entry.sha.clone(), path: String::new() })
+                }
+                _ => None,
+            }
+        } else {
+            let dest = if entry.kind == "symlink" {
+                self.symlink_targets
+                    .get(&entry.path)
+                    .zip(self.tree.as_deref())
+                    .and_then(|(target, tree)| resolve_symlink(&entry.path, target, tree))
+                    .unwrap_or_else(|| entry.path.clone())
+            } else {
+                entry.path.clone()
+            };
+            Some(Route::Code { repo: self.repo.clone(), rev: self.rev.clone(), path: dest })
+        };
         hstack(8.)
             .id(("entry", i))
             .role(Role::ListItem)
@@ -433,7 +454,8 @@ impl CodePage {
             .when(first && i == 0, |d| d.border_t_1().rounded_t(px(6.)))
             .when(last, |d| d.rounded_b(px(6.)))
             .when(selected, |d| d.bg(color(p.control_transparent_bg_selected)))
-            .when(clickable, |d| {
+            .when_some(entry_route, |d, route| {
+                let d = crate::bits::link_menu(d, self.account, route);
                 d.cursor_pointer().hover(|s| s.bg(color(p.control_transparent_bg_hover))).on_click(cx.listener(
                     move |this, e: &ClickEvent, window, cx| {
                         this.open_entry(i, e.modifiers().secondary(cx), window, cx);

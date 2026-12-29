@@ -140,11 +140,7 @@ pub fn draw(graph: &Graph, jobs: &[Job], open: impl Fn(u64, &mut App) + Clone + 
                 d.child(hstack(0.).h(px(ROW)).px(px(8.)).text_color(color(p.fg_muted)).child(words))
             })
     });
-    div()
-        .id("run-graph")
-        .flex_none()
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
+    ui::guards_horizontal_scroll(div().id("run-graph").flex_none().overflow_x_scroll().restrict_scroll_to_axis())
         .rounded(px(6.))
         .border_1()
         .border_color(color(p.border_default))

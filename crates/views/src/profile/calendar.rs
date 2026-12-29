@@ -254,20 +254,18 @@ impl Render for CalendarView {
         let weeks = div().w(px(wide)).child(div().relative().h(px(20.)).children(names)).child(grid);
         let weeks = match style.scrolls {
             // A wheel that turns down is meant for the page.
-            true => div()
-                .id("weeks")
-                .w(px(shown))
-                .overflow_x_scroll()
-                .restrict_scroll_to_axis()
-                .track_scroll(&self.scroll)
-                // Another day is under the pointer then.
-                .on_scroll(cx.listener(|this, _, _, cx| {
-                    if this.over.take().is_some() {
-                        cx.notify();
-                    }
-                }))
-                .child(weeks)
-                .into_any_element(),
+            true => ui::guards_horizontal_scroll(
+                div().id("weeks").w(px(shown)).overflow_x_scroll().restrict_scroll_to_axis(),
+            )
+            .track_scroll(&self.scroll)
+            // Another day is under the pointer then.
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                if this.over.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(weeks)
+            .into_any_element(),
             false => weeks.into_any_element(),
         };
         div().flex().flex_col().gap(px(8.)).child(div().text_size(px(16.)).child(heading)).child(

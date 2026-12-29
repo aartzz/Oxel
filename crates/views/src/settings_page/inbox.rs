@@ -3,7 +3,7 @@
 use super::rows::{group, page, segmented, setting_row, toggle_row};
 use crate::{Route, bits::hstack, hub, rules_page};
 use gpui_kit::{prelude::*, *};
-use settings::GroupBy;
+use settings::{GroupBy, InboxOpens};
 use ui::Button;
 
 const GROUPS: &[(&str, &str, GroupBy)] = &[
@@ -12,6 +12,9 @@ const GROUPS: &[(&str, &str, GroupBy)] = &[
     ("Reason", "reason", GroupBy::Reason),
     ("None", "none", GroupBy::None),
 ];
+
+const OPENS: &[(&str, &str, InboxOpens)] =
+    &[("In a new tab", "tab", InboxOpens::Tab), ("In the same tab", "here", InboxOpens::Here)];
 
 pub struct Inbox;
 
@@ -32,6 +35,14 @@ pub(super) fn render_setting(file_key: &str, cx: &App) -> Option<Div> {
             &["inbox", "mark_read_on_open"],
             s.mark_read_on_open,
             false,
+            cx,
+        ),
+        "inbox.opens" => setting_row(
+            &["inbox", "opens"],
+            "Open notifications",
+            "Open a clicked notification in a new tab or in the same tab.",
+            false,
+            segmented(&["inbox", "opens"], s.opens, OPENS, cx),
             cx,
         ),
         _ => return None,
@@ -56,7 +67,8 @@ impl Render for Inbox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let inbox = group("Inbox", cx)
             .children(render_setting("inbox.group_by", cx))
-            .children(render_setting("inbox.mark_read_on_open", cx));
+            .children(render_setting("inbox.mark_read_on_open", cx))
+            .children(render_setting("inbox.opens", cx));
         page("inbox-settings", [inbox, rules_group(cx)], cx)
     }
 }

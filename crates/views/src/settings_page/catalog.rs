@@ -90,6 +90,26 @@ pub const CATALOG: &[SettingMeta] = &[
     },
     SettingMeta {
         section: AppSettings::General,
+        heading: "Tabs",
+        title: "Links in the first tab",
+        help: "Open clicked links in the same tab with history, or in a new tab.",
+        key: &["tabs", "first_opens"],
+        file_key: "tabs.first_opens",
+        default_text: "Same tab",
+        is_changed: |s| s.tabs.first_opens != Settings::default().tabs.first_opens,
+    },
+    SettingMeta {
+        section: AppSettings::General,
+        heading: "Tabs",
+        title: "Swipe between pages",
+        help: "Swipe sideways with two fingers to go back or forward.",
+        key: &["tabs", "swipe"],
+        file_key: "tabs.swipe",
+        default_text: "On",
+        is_changed: |s| s.tabs.swipe != Settings::default().tabs.swipe,
+    },
+    SettingMeta {
+        section: AppSettings::General,
         heading: "History",
         title: "Record page history",
         help: "Save future page visits on this device.",
@@ -280,6 +300,16 @@ pub const CATALOG: &[SettingMeta] = &[
         file_key: "inbox.mark_read_on_open",
         default_text: "On",
         is_changed: |s| s.inbox.mark_read_on_open != Settings::default().inbox.mark_read_on_open,
+    },
+    SettingMeta {
+        section: AppSettings::Inbox,
+        heading: "Inbox",
+        title: "Open notifications",
+        help: "Open a clicked notification in a new tab or in the same tab.",
+        key: &["inbox", "opens"],
+        file_key: "inbox.opens",
+        default_text: "In a new tab",
+        is_changed: |s| s.inbox.opens != Settings::default().inbox.opens,
     },
     // Alerts
     SettingMeta {

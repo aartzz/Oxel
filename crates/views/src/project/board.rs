@@ -955,24 +955,22 @@ impl ProjectPage {
         let total_w = f32::from(side) * 2.0
             + board.columns.len() as f32 * COL_WIDTH
             + board.columns.len().saturating_sub(1) as f32 * COL_GAP;
-        let horizontal = div()
-            .id("project-board-x")
-            .size_full()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .track_scroll(&self.h_scroll)
-            .child(
-                div()
-                    .w(px(total_w))
-                    .h_full()
-                    .flex()
-                    .gap(px(COL_GAP))
-                    .pl(side)
-                    .pr(side)
-                    .pt(px(12.))
-                    .pb(px(16.))
-                    .children(cols),
-            );
+        let horizontal = ui::guards_horizontal_scroll(
+            div().id("project-board-x").size_full().overflow_x_scroll().restrict_scroll_to_axis(),
+        )
+        .track_scroll(&self.h_scroll)
+        .child(
+            div()
+                .w(px(total_w))
+                .h_full()
+                .flex()
+                .gap(px(COL_GAP))
+                .pl(side)
+                .pr(side)
+                .pt(px(12.))
+                .pb(px(16.))
+                .children(cols),
+        );
 
         div()
             .id("project-board")
@@ -1084,13 +1082,11 @@ impl ProjectPage {
                 .child(rows),
         );
 
-        let horizontal = div()
-            .id("project-board-x")
-            .size_full()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .track_scroll(&self.h_scroll)
-            .child(inner);
+        let horizontal = ui::guards_horizontal_scroll(
+            div().id("project-board-x").size_full().overflow_x_scroll().restrict_scroll_to_axis(),
+        )
+        .track_scroll(&self.h_scroll)
+        .child(inner);
 
         div()
             .id("project-board")

@@ -387,7 +387,10 @@ impl ProjectPage {
             .flex_1()
             .min_h_0()
             .w_full()
-            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, e: &ScrollEvent, window, cx| {
+                if matches!(e.touch_phase, TouchPhase::Started | TouchPhase::Moved) && e.delta.precise() {
+                    ui::note_horizontal_scroll(window, cx);
+                }
                 let delta = e.delta.pixel_delta(px(20.));
                 let dx = f32::from(delta.x);
                 if dx.abs() > 0.5 {

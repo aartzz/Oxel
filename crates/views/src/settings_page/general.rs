@@ -94,6 +94,34 @@ impl General {
         )
     }
 
+    fn first_opens_row(&self, first_opens: settings::FirstOpens, cx: &App) -> Div {
+        use settings::FirstOpens;
+        setting_row(
+            &["tabs", "first_opens"],
+            "Links in the first tab",
+            "Open clicked links in the same tab with history, or in a new tab.",
+            false,
+            segmented(
+                &["tabs", "first_opens"],
+                first_opens,
+                &[("Open in the same tab", "here", FirstOpens::Here), ("Open in a new tab", "tab", FirstOpens::Tab)],
+                cx,
+            ),
+            cx,
+        )
+    }
+
+    fn swipe_row(&self, swipe: bool, cx: &App) -> Div {
+        toggle_row(
+            "Swipe between pages",
+            "Swipe sideways with two fingers to go back or forward.",
+            &["tabs", "swipe"],
+            swipe,
+            false,
+            cx,
+        )
+    }
+
     fn offline_row(&self, ask: settings::Hold, cx: &App) -> Div {
         use settings::Hold;
         setting_row(
@@ -144,6 +172,8 @@ impl General {
             "tabs.new" => self.tab_row(Tab::New, &s.tabs.new, cx),
             "history.record" => self.history_row(s.history.record, cx),
             "tabs.restore" => self.restore_row(s.tabs.restore, cx),
+            "tabs.first_opens" => self.first_opens_row(s.tabs.first_opens, cx),
+            "tabs.swipe" => self.swipe_row(s.tabs.swipe, cx),
             "offline.ask" => self.offline_row(s.offline.ask, cx),
             "updates.check" => self.updates_row(s.updates.check, cx),
             _ => return None,
@@ -219,6 +249,8 @@ impl Render for General {
         let s = hub(cx).read(cx).settings.clone();
         let tabs = [self.tab_row(Tab::First, &s.tabs.first, cx), self.tab_row(Tab::New, &s.tabs.new, cx)];
         let restore = self.restore_row(s.tabs.restore, cx);
+        let first_opens = self.first_opens_row(s.tabs.first_opens, cx);
+        let swipe = self.swipe_row(s.tabs.swipe, cx);
         let actions = hstack(8.)
             .child(
                 Button::new("export-settings")
@@ -237,7 +269,7 @@ impl Render for General {
         let file = group("Settings file", cx).child(settings_file(cx)).child(actions);
         let offline = group("Offline", cx).child(self.offline_row(s.offline.ask, cx));
         let groups = [
-            group("Tabs", cx).children(tabs).child(restore),
+            group("Tabs", cx).children(tabs).child(restore).child(first_opens).child(swipe),
             group("History", cx).child(self.history_row(s.history.record, cx)),
             offline,
             self.updates(s.updates.check, cx),

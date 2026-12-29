@@ -95,6 +95,7 @@ pub use actions::{
 pub use agents::{
     AgentsPage, AutomationPage, AutomationsPage, NewAutomationPage, NewSpacePage, SpacePage, SpacesPage, TaskPage,
 };
+pub use bits::link_menu;
 pub use cards::cards;
 pub use code::{
     ActivityPage, BlamePage, BranchesPage, CodePage, CodeSearchPage, CommitPage, CommitsPage, ComparePage,
@@ -117,8 +118,8 @@ pub use help::{HelpPage, HelpTopic};
 pub use history::HistoryPage;
 pub use home::{HomePage, Search as SearchFromHome};
 pub use hub::{
-    CloneGone, CloneInfo, ClonesChanged, How, Hub, IssueMoved, LinkPreview, Open, RepoMoved, SettingsChanged, avatar,
-    hub, open_link, picture, try_hub,
+    CloneGone, CloneInfo, ClonesChanged, How, Hub, IssueMoved, LinkContextMenu, LinkPreview, Open, RepoMoved,
+    SettingsChanged, avatar, hub, open_link, picture, try_hub,
 };
 pub use inbox::{FocusDone, FocusNext, FocusSnooze, FocusStep, InboxView, focus_bar, page_of};
 pub use insights::InsightsPage;

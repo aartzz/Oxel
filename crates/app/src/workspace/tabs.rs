@@ -198,7 +198,11 @@ impl Workspace {
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     if let Some(index) = this.index_of(id) {
-                        this.show(index, window, cx);
+                        if index == 0 && this.active == 0 && this.tabs[0].place != this.first {
+                            this.open(this.first.clone(), super::How::Here, window, cx);
+                        } else {
+                            this.show(index, window, cx);
+                        }
                     }
                 }),
             )
@@ -325,17 +329,19 @@ impl Workspace {
                         }),
                 )
                 .child(
-                    div()
-                        .id("tabs")
-                        .role(Role::TabList)
-                        .min_w_0()
-                        .pl(px(6.))
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .overflow_x_scroll()
-                        .track_scroll(&self.strip)
-                        .children(tabs),
+                    ui::guards_horizontal_scroll(
+                        div()
+                            .id("tabs")
+                            .role(Role::TabList)
+                            .min_w_0()
+                            .pl(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .overflow_x_scroll(),
+                    )
+                    .track_scroll(&self.strip)
+                    .children(tabs),
                 )
                 .child(
                     self.small_button("new-tab", Octicon::Plus, "New tab", false, cx)

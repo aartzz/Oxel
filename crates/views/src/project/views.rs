@@ -521,16 +521,14 @@ impl ProjectPage {
                 ),
             )
         });
-        hstack(2.)
-            .id("project-view-tabs")
-            .role(Role::TabList)
-            .w_full()
-            .overflow_x_scroll()
-            .track_scroll(&self.tab_scroll)
-            .px(gutter(window))
-            .pt(px(12.))
-            .children(tabs)
-            .children(new)
+        ui::guards_horizontal_scroll(
+            hstack(2.).id("project-view-tabs").role(Role::TabList).w_full().overflow_x_scroll(),
+        )
+        .track_scroll(&self.tab_scroll)
+        .px(gutter(window))
+        .pt(px(12.))
+        .children(tabs)
+        .children(new)
     }
 }
 

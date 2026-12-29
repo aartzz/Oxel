@@ -284,14 +284,16 @@ impl ProjectPage {
             .child(header)
             .child(div().flex_1().min_h_0().w_full().child(rows));
 
-        let horizontal = div()
-            .id("project-table-x")
-            .size_full()
-            .overflow_x_scroll()
-            // Else a wheel that turns down also moves the columns.
-            .restrict_scroll_to_axis()
-            .track_scroll(&self.h_scroll)
-            .child(table_column);
+        let horizontal = ui::guards_horizontal_scroll(
+            div()
+                .id("project-table-x")
+                .size_full()
+                .overflow_x_scroll()
+                // Else a wheel that turns down also moves the columns.
+                .restrict_scroll_to_axis(),
+        )
+        .track_scroll(&self.h_scroll)
+        .child(table_column);
 
         div()
             .id("project-table")

@@ -162,14 +162,19 @@ impl Element for RichText {
         let (hitbox, on_link) = (hitbox.clone(), self.on_link.clone());
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble
-                && event.button == MouseButton::Left
                 && event.click_count == 1
                 && hitbox.is_hovered(window)
-                // Letting go after selecting text over a link isn't a click on it.
-                && base::TextSelection::selected_text(window, cx).is_empty()
                 && let Some(url) = link_at(event.position)
             {
-                on_link(&url, event.modifiers.secondary(cx), window, cx);
+                if event.button == MouseButton::Middle {
+                    cx.stop_propagation();
+                    on_link(&url, true, window, cx);
+                } else if event.button == MouseButton::Left
+                    // Letting go after selecting text over a link isn't a click on it.
+                    && base::TextSelection::selected_text(window, cx).is_empty()
+                {
+                    on_link(&url, event.modifiers.secondary(cx), window, cx);
+                }
             }
         });
     }

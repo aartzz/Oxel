@@ -8,7 +8,7 @@ use ui::{ActiveLook, Octicon, color, octicon};
 
 use crate::{
     Place, Route,
-    bits::{counter, hstack},
+    bits::{counter, hstack, link_menu},
     hub,
     route::{ProfileTab, Section},
 };
@@ -26,37 +26,42 @@ impl Item {
         let p = cx.palette();
         let Self { icon, label, count, active, route } = self;
         // The underline sits on the border of the bar, as wide as what it is under.
-        div()
-            .id(label)
-            .role(Role::Tab)
-            .aria_label(label)
-            .aria_selected(active)
-            .relative()
-            .h_full()
-            .flex()
-            .items_center()
-            .child(
-                hstack(8.)
-                    .h(px(32.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(14.))
-                    .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                    .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(octicon(icon, p.fg_muted))
-                    .child(label)
-                    .children(count.filter(|n| *n > 0).map(|n| counter(crate::code::format_count(n), p))),
-            )
-            .when(active, |d| {
-                let line = div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).rounded_full();
-                d.child(line.bg(color(p.underline_nav_border_active)))
-            })
-            .on_click(move |e, _, cx| {
-                let (route, background) = (route.clone(), e.modifiers().secondary(cx));
-                hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
-            })
-            .into_any_element()
+        let link_route = route.clone();
+        link_menu(
+            div()
+                .id(label)
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(active)
+                .relative()
+                .h_full()
+                .flex()
+                .items_center()
+                .child(
+                    hstack(8.)
+                        .h(px(32.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(14.))
+                        .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(octicon(icon, p.fg_muted))
+                        .child(label)
+                        .children(count.filter(|n| *n > 0).map(|n| counter(crate::code::format_count(n), p))),
+                )
+                .when(active, |d| {
+                    let line = div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).rounded_full();
+                    d.child(line.bg(color(p.underline_nav_border_active)))
+                }),
+            account,
+            link_route,
+        )
+        .on_click(move |e, _, cx| {
+            let (route, background) = (route.clone(), e.modifiers().secondary(cx));
+            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+        })
+        .into_any_element()
     }
 }
 

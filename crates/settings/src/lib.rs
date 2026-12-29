@@ -31,6 +31,8 @@ pub const TEMPLATE: &str = "\
 # [tabs]
 # restore = \"all\" # all, pinned or none
 # first = \"inbox\" # the tab that doesn't close: \"inbox\", \"home\", \"pull_requests\", \"issues\", \"profile\" or a repository such as \"rust-lang/rust\"
+# first_opens = \"here\" # \"here\" (in the same tab, with Back/Forward) or \"tab\" (always opens a new tab)
+# swipe = true # two-finger sideways swipe goes back or forward
 # new = \"home\" # what a new tab shows, one of the same
 # [font]
 # ui = \"SF Pro\"
@@ -41,6 +43,7 @@ pub const TEMPLATE: &str = "\
 # [inbox]
 # group_by = \"date\" # \"date\", \"repository\", \"reason\" or \"none\"
 # mark_read_on_open = true
+# opens = \"tab\" # \"tab\" (in a new tab) or \"here\" (in the same tab)
 # [reviews]
 # keep_drafts_local = false
 # [diff]
@@ -145,6 +148,8 @@ cfg_enum! {
     Density { Comfortable, Compact }
     GroupBy { Date, Repository, Reason, None }
     Restore { All, Pinned, None }
+    FirstOpens { Here, Tab }
+    InboxOpens { Tab, Here }
     MergeMethod { Last, Merge, Squash, Rebase }
     PullMode { Merge, Rebase, Ff }
     DiffView { Unified, Split, Width }
@@ -157,10 +162,10 @@ cfg_struct! {
     #[derive(Default)] Settings { merge: Merge, diff: Diff, dates: Dates, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, history: History, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, offline: Offline, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
     #[derive(Eq)] Diff { view: DiffView, tab_width: u8, hide_whitespace: bool, context: u8 }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
-    #[derive(Eq)] Tabs { first: Start, new: Start, restore: Restore }
+    #[derive(Eq)] Tabs { first: Start, first_opens: FirstOpens, swipe: bool, new: Start, restore: Restore }
     #[derive(Default,Eq)] Merge { method: MergeMethod }
     Font { ui: Option<String>, code: Option<String>, size: f32, code_size: f32, ligatures: bool }
-    #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool }
+    #[derive(Eq)] Inbox { group_by: GroupBy, mark_read_on_open: bool, opens: InboxOpens }
     #[derive(Eq)] Reviews {
         /// Whether line comments wait in Oxel alone until the review is sent, instead of in a pending review on GitHub.
         keep_drafts_local: bool,
@@ -177,9 +182,9 @@ cfg_struct! {
 defaults!(
     Theme => Self { mode: Mode::System, light: "light".into(), dark: "dark".into(), accent: "default".into(), accent_links: false, graph: Graph::Github },
     Diff => Self { view: DiffView::Unified, tab_width: 4, hide_whitespace: false, context: 3 },
-    Tabs => Self { restore: Restore::All, first: Start::Inbox, new: Start::Home },
+    Tabs => Self { restore: Restore::All, first: Start::Inbox, first_opens: FirstOpens::Here, swipe: true, new: Start::Home },
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0, ligatures: true },
-    Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
+    Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true, opens: InboxOpens::Tab },
     Reviews => Self { keep_drafts_local: false },
     History => Self { record: true },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
@@ -375,6 +380,8 @@ impl Settings {
                 "tabs" => walk!(c, "tabs", item, sp, |c, k, v, sp|
                     "restore" => c.en(&mut s.tabs.restore,"tabs.restore",v,sp,"all, pinned or none",&[("all",Restore::All),("pinned",Restore::Pinned),("none",Restore::None)]),
                     "first" => c.start(&mut s.tabs.first, "tabs.first", v, sp),
+                    "first_opens" => c.en(&mut s.tabs.first_opens, "tabs.first_opens", v, sp, "\"here\" or \"tab\"", &[("here", FirstOpens::Here), ("tab", FirstOpens::Tab)]),
+                    "swipe" => c.bool(&mut s.tabs.swipe, "tabs.swipe", v, sp),
                     "new" => c.start(&mut s.tabs.new, "tabs.new", v, sp)),
                 "font" => walk!(c, "font", item, sp, |c, k, v, sp|
                     "ui" => c.set(&mut s.font.ui, v, sp, v.as_str().map(|x| Some(x.into())), "font.ui must be a string."),
@@ -392,7 +399,8 @@ impl Settings {
                 ),
                 "inbox" => walk!(c, "inbox", item, sp, |c, k, v, sp|
                     "group_by" => c.en(&mut s.inbox.group_by, "inbox.group_by", v, sp, "\"date\", \"repository\", \"reason\" or \"none\"", GRPS),
-                    "mark_read_on_open" => c.bool(&mut s.inbox.mark_read_on_open, "inbox.mark_read_on_open", v, sp)),
+                    "mark_read_on_open" => c.bool(&mut s.inbox.mark_read_on_open, "inbox.mark_read_on_open", v, sp),
+                    "opens" => c.en(&mut s.inbox.opens, "inbox.opens", v, sp, "\"tab\" or \"here\"", &[("tab", InboxOpens::Tab), ("here", InboxOpens::Here)])),
                 "reviews" => walk!(c, "reviews", item, sp, |c, k, v, sp|
                     "keep_drafts_local" => c.bool(&mut s.reviews.keep_drafts_local, "reviews.keep_drafts_local", v, sp)),
                 "history" => walk!(c, "history", item, sp, |c, k, v, sp|

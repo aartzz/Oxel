@@ -129,6 +129,13 @@ pub struct LinkPreview {
     pub hovered: bool,
 }
 impl EventEmitter<LinkPreview> for Hub {}
+pub struct LinkContextMenu {
+    pub window: WindowId,
+    pub account: u64,
+    pub route: Route,
+    pub position: Point<Pixels>,
+}
+impl EventEmitter<LinkContextMenu> for Hub {}
 impl EventEmitter<Open> for Hub {}
 impl EventEmitter<CloneGone> for Hub {}
 impl EventEmitter<RepoMoved> for Hub {}

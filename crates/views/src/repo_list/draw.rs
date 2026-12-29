@@ -763,18 +763,22 @@ impl RepoList {
         let checks = self.extras.get(&item.number).filter(|_| on)?.checks?;
         let (icon, tint, says) = check_mark(checks.state, p);
         let text = checks.total.map(|all| format!("{}/{all}", checks.passed));
-        let button = hstack(4.)
+        let base = hstack(4.)
             .id(("checks", index))
             .role(Role::Link)
             .aria_label(text.as_ref().map_or(says.to_string(), |text| format!("{says}: {text}")))
             .cursor_pointer()
-            .hover(|s| s.text_color(color(p.fg_accent)))
-            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.open_item(index, PullTab::Checks, e.modifiers().secondary(cx), cx);
-            }))
-            .child(octicon(icon, tint))
-            .children(text.map(|text| div().underline().child(text)));
+            .hover(|s| s.text_color(color(p.fg_accent)));
+        let button = match self.route_of(index, PullTab::Checks) {
+            Some(route) => crate::bits::link_menu(base, self.account, route),
+            None => base,
+        }
+        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.open_item(index, PullTab::Checks, e.modifiers().secondary(cx), cx);
+        }))
+        .child(octicon(icon, tint))
+        .children(text.map(|text| div().underline().child(text)));
         Some(button.into_any_element())
     }
 
@@ -965,7 +969,9 @@ impl RepoList {
         let (icon, tint) = state_icon(item, self.is_pull(item.number), p);
         let compact = self.is_compact(cx) && self.many.read(cx).refusal(index, cx).is_none();
         let content = if compact { self.one_line(index, item, cx) } else { self.roomy(index, item, now, cx) };
-        let row = div()
+        let account = self.account;
+        let item_route = self.route_of(index, PullTab::Conversation);
+        let base_row = div()
             .id(("item", index))
             .role(Role::ListItem)
             .aria_label(format!("#{} {}", item.number, item.title))
@@ -984,20 +990,24 @@ impl RepoList {
             .when(self.many.read(cx).chosen(index), |d| d.bg(color(p.bg_accent_muted)))
             .when(self.many.read(cx).faded(index, terms::state(&self.query)), |d| d.opacity(0.5))
             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                this.focus.clone().focus(window, cx);
-                this.open_item(index, PullTab::Conversation, e.modifiers().secondary(cx), cx);
-            }))
-            .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(Many::checkbox(
-                &self.many,
-                Some(index),
-                &item.title,
-                selected,
-                cx,
-            )))
-            .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(octicon(icon, tint)))
-            .child(content);
+            .cursor_pointer();
+        let row = match item_route {
+            Some(route) => crate::bits::link_menu(base_row, account, route),
+            None => base_row,
+        }
+        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            this.focus.clone().focus(window, cx);
+            this.open_item(index, PullTab::Conversation, e.modifiers().secondary(cx), cx);
+        }))
+        .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(Many::checkbox(
+            &self.many,
+            Some(index),
+            &item.title,
+            selected,
+            cx,
+        )))
+        .child(div().flex_none().pt(px(if compact { 10. } else { 14. })).child(octicon(icon, tint)))
+        .child(content);
         // Room for the frame, which is drawn over the rows.
         div()
             .w_full()

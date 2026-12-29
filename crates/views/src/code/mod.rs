@@ -1084,18 +1084,20 @@ impl CodePage {
         let mut crumbs = hstack(4.).flex_1().min_w_0().overflow_hidden().text_size(px(16.));
         if !parts.is_empty() {
             crumbs = crumbs.child(
-                div()
-                    .id("crumb-root")
-                    .role(Role::Link)
-                    .aria_label(format!("Root of {repo_name}"))
-                    .cursor_pointer()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(p.fg_link))
-                    .hover(|s| s.underline())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.navigate(this.rev.clone(), String::new(), window, cx)),
-                    )
-                    .child(repo_name),
+                crate::bits::link_menu(
+                    div()
+                        .id("crumb-root")
+                        .role(Role::Link)
+                        .aria_label(format!("Root of {repo_name}"))
+                        .cursor_pointer()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(p.fg_link))
+                        .hover(|s| s.underline()),
+                    self.account,
+                    Route::Code { repo: self.repo.clone(), rev: self.rev.clone(), path: String::new() },
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.navigate(this.rev.clone(), String::new(), window, cx)))
+                .child(repo_name),
             );
             let mut acc = String::new();
             for (i, part) in parts.iter().enumerate() {
@@ -1111,11 +1113,16 @@ impl CodePage {
                         .role(Role::Link)
                         .aria_label((*part).to_string())
                         .when(!is_last, |d| {
-                            d.cursor_pointer().text_color(color(p.fg_link)).hover(|s| s.underline()).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.navigate(this.rev.clone(), target.clone(), window, cx);
-                                }),
+                            let route =
+                                Route::Code { repo: self.repo.clone(), rev: self.rev.clone(), path: target.clone() };
+                            crate::bits::link_menu(
+                                d.cursor_pointer().text_color(color(p.fg_link)).hover(|s| s.underline()),
+                                self.account,
+                                route,
                             )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.navigate(this.rev.clone(), target.clone(), window, cx);
+                            }))
                         })
                         .when(is_last, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .child((*part).to_string()),
@@ -1590,15 +1597,20 @@ impl CodePage {
             }
             BrowseRow::ParentDir => {
                 let parent = self.path.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string());
-                self.file_line("parent-dir", Octicon::FileDirectoryFill, folder_tint(p), cx)
-                    .aria_label("Parent folder")
-                    .when(self.latest_commit.is_none(), |d| d.border_t_1().rounded_t(px(6.)))
-                    .when(last, |d| d.rounded_b(px(6.)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate(this.rev.clone(), parent.clone(), window, cx);
-                    }))
-                    .child(strong(".."))
-                    .into_any_element()
+                let route = Route::Code { repo: self.repo.clone(), rev: self.rev.clone(), path: parent.clone() };
+                crate::bits::link_menu(
+                    self.file_line("parent-dir", Octicon::FileDirectoryFill, folder_tint(p), cx)
+                        .aria_label("Parent folder")
+                        .when(self.latest_commit.is_none(), |d| d.border_t_1().rounded_t(px(6.)))
+                        .when(last, |d| d.rounded_b(px(6.))),
+                    self.account,
+                    route,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.navigate(this.rev.clone(), parent.clone(), window, cx);
+                }))
+                .child(strong(".."))
+                .into_any_element()
             }
             BrowseRow::Entry(i) => self.entry_row(i, first, last, now, cx),
             BrowseRow::ShowAllEntries => self.show_all_entries_row(cx),

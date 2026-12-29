@@ -3,6 +3,7 @@
 mod first;
 mod header;
 mod menu;
+mod swipe;
 mod tabs;
 mod terminal;
 
@@ -580,10 +581,12 @@ pub struct Workspace {
     menu: Option<Entity<SideMenu>>,
     /// How far the tabs are scrolled, when there are too many to fit.
     strip: ScrollHandle,
+    swipe: swipe::SwipeState,
     /// Has the keyboard when nothing on the page does, so shortcuts always work.
     focus: FocusHandle,
     measured: bool,
     link_preview: Option<SharedString>,
+    link_menu: Option<(Entity<ui::PopupMenu>, Point<Pixels>, Subscription)>,
     crash_notice: bool,
     fullscreen: bool,
     /// Changes that wait for the user, because they were made offline.
@@ -687,6 +690,40 @@ impl Workspace {
             cx.notify();
         })
         .detach();
+        cx.subscribe_in(&hub, window, |this, _, event: &views::LinkContextMenu, window, cx| {
+            if event.window != window.window_handle().window_id() {
+                return;
+            }
+            let (account, route) = (event.account, event.route.clone());
+            let url = route_url(&route, cx);
+            let menu = ui::PopupMenu::build(window, cx, move |menu, _, _| {
+                let open_route = route.clone();
+                let copy_url = url.clone();
+                let web_url = url.clone();
+                menu.item(ui::menu_item("Open in new tab", ui::Octicon::Plus).on_click(move |_, _, cx| {
+                    let route = open_route.clone();
+                    views::hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, true, cx));
+                }))
+                .when(copy_url.starts_with("https://"), |menu| {
+                    menu.item(ui::menu_item("Copy link", ui::Octicon::Link).on_click(move |_, window, cx| {
+                        ui::copy_text(copy_url.clone(), window, cx);
+                    }))
+                    .item(ui::menu_item("Open in browser", ui::Octicon::LinkExternal).on_click(
+                        move |_, _, cx| {
+                            views::leave(&web_url, views::Gap::SamePage, cx);
+                        },
+                    ))
+                })
+            });
+            let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+                this.link_menu = None;
+                cx.notify();
+            });
+            menu.focus_handle(cx).focus(window, cx);
+            this.link_menu = Some((menu, event.position, sub));
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(&hub, window, |this, _, open: &Open, window, cx| {
             this.open(open.place.clone(), open.how, window, cx);
         })
@@ -773,9 +810,11 @@ impl Workspace {
             palette: None,
             menu: None,
             strip: ScrollHandle::new(),
+            swipe: swipe::SwipeState::default(),
             focus: cx.focus_handle(),
             measured: false,
             link_preview: None,
+            link_menu: None,
             crash_notice: false,
             fullscreen,
             held: held(cx),
@@ -1707,6 +1746,63 @@ impl Workspace {
         self.active += usize::from(self.active >= at);
     }
 
+    fn find_inbox_in_history(&self) -> Option<(usize, bool, usize)> {
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if let Some(pos) = tab.back.iter().rposition(|v| v.place.route == Route::Inbox) {
+                return Some((i, false, tab.back.len() - pos));
+            }
+            if let Some(pos) = tab.forward.iter().rposition(|v| v.place.route == Route::Inbox) {
+                return Some((i, true, tab.forward.len() - pos));
+            }
+        }
+        None
+    }
+
+    fn overlays_open(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.sign_in.is_some()
+            || self.palette.is_some()
+            || self.menu.is_some()
+            || self.link_menu.is_some()
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+    }
+
+    fn step_many(
+        &mut self,
+        tab_index: usize,
+        forward: bool,
+        steps: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stays = false;
+        if !stays && let Some(page) = self.tabs[tab_index].page.clone() {
+            let id = self.tabs[tab_index].id;
+            let view = cx.weak_entity();
+            let proceed = Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(index) = this.tabs.iter().position(|t| t.id == id) {
+                        for _ in 0..steps {
+                            if !this.tabs[index].step(forward, window, cx) {
+                                break;
+                            }
+                        }
+                        this.show(index, window, cx);
+                    }
+                });
+            });
+            if page.ask_before_closing(window, cx, proceed) {
+                return;
+            }
+        }
+        for _ in 0..steps {
+            if !self.tabs[tab_index].step(forward, window, cx) {
+                break;
+            }
+        }
+        self.show(tab_index, window, cx);
+    }
+
     /// Goes somewhere the way a browser does: in this tab, with a way back.
     fn open(&mut self, place: Place, how: How, window: &mut Window, cx: &mut Context<Self>) {
         // A link to a comment is a link to its page, and something to do there.
@@ -1723,14 +1819,29 @@ impl Workspace {
                 }
                 return;
             }
+            if let Some((index, forward, steps)) = self.find_inbox_in_history() {
+                let left = self.active;
+                self.show(index, window, cx);
+                self.step_many(index, forward, steps, window, cx);
+                if how == How::Replace && left != index {
+                    self.close(left, window, cx);
+                }
+                return;
+            }
         }
         // Home as the first tab is where "Home" leads.
-        if place.route == Route::Home && how == How::Here && self.tabs[0].place == place {
+        if place.route == Route::Home && how == How::Here && self.first.route == Route::Home {
+            if self.tabs[0].place == place {
+                self.show(0, window, cx);
+                return;
+            }
             self.show(0, window, cx);
-            return;
         }
+        let s = &hub(cx).read(cx).settings;
+        let (first_opens, inbox_opens) = (s.tabs.first_opens, s.inbox.opens);
         let pinned = (self.active == 0).then_some(&self.first.route);
-        let how_now = how_to_get(how, pinned, &self.tabs[self.active].place.route, &place.route);
+        let how_now =
+            how_to_get(how, pinned, &self.tabs[self.active].place.route, &place.route, first_opens, inbox_opens);
         if matches!(how_now, How::Here | How::Replace)
             && self.tabs[self.active].place != place
             && !self.tabs[self.active].place.route.same_page(&place.route)
@@ -1929,9 +2040,16 @@ fn numbered(key: usize, tabs: usize) -> Option<usize> {
     if key == 9 { tabs.checked_sub(1) } else { (1..=tabs).contains(&key).then(|| key - 1) }
 }
 
-/// A click stays in the tab, unless one of the two pages has a tab of its own. An empty tab
-/// becomes whatever is opened from it. `pinned` is where the first tab starts, if that's the one.
-fn how_to_get(how: How, pinned: Option<&Route>, from: &Route, to: &Route) -> How {
+/// A click stays in the tab, unless one of the two pages has a tab of its own.
+/// `pinned` is where the first tab starts, if that's the one.
+fn how_to_get(
+    how: How,
+    pinned: Option<&Route>,
+    from: &Route,
+    to: &Route,
+    first_opens: settings::FirstOpens,
+    inbox_opens: settings::InboxOpens,
+) -> How {
     if how == How::Here
         && matches!(
             (from, to),
@@ -1940,8 +2058,10 @@ fn how_to_get(how: How, pinned: Option<&Route>, from: &Route, to: &Route) -> How
     {
         return How::Replace;
     }
-    let keeps = has_own_tab(from) || pinned.is_some_and(|first| !first::stays(first, to));
-    let apart = has_own_tab(to) && *from != Route::Home;
+    let from_keeps = if *from == Route::Inbox { inbox_opens == settings::InboxOpens::Tab } else { has_own_tab(from) };
+    let pinned_keeps = first_opens == settings::FirstOpens::Tab && pinned.is_some_and(|first| !first::stays(first, to));
+    let keeps = from_keeps || pinned_keeps;
+    let apart = has_own_tab(to);
     match how {
         How::Here if keeps || apart => How::Tab,
         How::Replace if keeps => How::Tab,
@@ -2157,6 +2277,46 @@ impl Render for Workspace {
                     this.finish_recent();
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| {
+                    if !this.overlays_open(window, cx) && !this.tabs[this.active].back.is_empty() {
+                        cx.stop_propagation();
+                        this.step(false, window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, window, cx| {
+                    if !this.overlays_open(window, cx) && !this.tabs[this.active].forward.is_empty() {
+                        cx.stop_propagation();
+                        this.step(true, window, cx);
+                    }
+                }),
+            )
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                let horizontal_child = ui::take_horizontal_scroll(window, cx);
+                let enabled = hub(cx).read(cx).settings.tabs.swipe
+                    && swipe::system_swipe_enabled()
+                    && !this.overlays_open(window, cx);
+                let (can_back, can_forward) =
+                    (!this.tabs[this.active].back.is_empty(), !this.tabs[this.active].forward.is_empty());
+                let prev = this.swipe.indicator();
+                let committed = this.swipe.handle(
+                    event,
+                    std::time::Instant::now(),
+                    enabled,
+                    can_back,
+                    can_forward,
+                    horizontal_child,
+                );
+                if let Some(dir) = committed {
+                    this.step(matches!(dir, swipe::SwipeStep::Forward), window, cx);
+                } else if this.swipe.indicator() != prev {
+                    cx.notify();
+                }
+            }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
@@ -2320,6 +2480,43 @@ impl Render for Workspace {
                 )
             })
             .child(views::cards(cx))
+            .children(self.link_menu.as_ref().map(|(menu, pos, _)| {
+                let menu = menu.clone();
+                let pos = *pos;
+                deferred(
+                    anchored().position(pos).snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.link_menu = None;
+                                cx.notify();
+                            }))
+                            .child(menu),
+                    ),
+                )
+                .with_priority(1)
+            }))
+            .when_some(self.swipe.indicator(), |d, indicator| {
+                let back = indicator.direction == swipe::SwipeStep::Back;
+                let slide = px((1. - indicator.progress) * 18. * if back { -1. } else { 1. });
+                let pill = div()
+                    .absolute()
+                    .top(window.viewport_size().height * 0.5 - px(20.))
+                    .map(|d| if back { d.left(px(16.) + slide) } else { d.right(px(16.) - slide) })
+                    .size(px(40.))
+                    .rounded_full()
+                    .bg(color(if indicator.progress >= 1. { p.bg_accent_emphasis } else { p.bg_muted }))
+                    .border_1()
+                    .border_color(color(p.border_default))
+                    .opacity(0.45 + 0.55 * indicator.progress)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::octicon(
+                        if back { ui::Octicon::ArrowLeft } else { ui::Octicon::ArrowRight },
+                        if indicator.progress >= 1. { p.fg_on_emphasis } else { p.fg_default },
+                    ));
+                d.child(pill)
+            })
             .children(self.palette.clone().map(|palette| {
                 deferred(
                     div()
@@ -2350,29 +2547,68 @@ mod tests {
 
     #[test]
     fn a_click_stays_in_the_tab_like_in_a_browser() {
+        use settings::{FirstOpens, InboxOpens};
         let repo = Route::Repo("acme/rocket".into());
         let pull = Route::pull("acme/rocket", 1);
-        assert_eq!(how_to_get(How::Here, None, &repo, &pull), How::Here);
-        assert_eq!(how_to_get(How::Background, None, &repo, &pull), How::Background);
-        // The inbox stays open behind what is opened from it.
-        assert_eq!(how_to_get(How::Here, None, &Route::Inbox, &pull), How::Tab);
-        assert_eq!(how_to_get(How::Here, None, &pull, &Route::Settings(AppSettings::General)), How::Tab);
-        assert_eq!(how_to_get(How::Here, None, &Route::Home, &Route::Settings(AppSettings::General)), How::Here);
+        assert_eq!(how_to_get(How::Here, None, &repo, &pull, FirstOpens::Here, InboxOpens::Tab), How::Here);
+        assert_eq!(how_to_get(How::Background, None, &repo, &pull, FirstOpens::Here, InboxOpens::Tab), How::Background);
+        // The inbox stays open behind what is opened from it by default.
+        assert_eq!(how_to_get(How::Here, None, &Route::Inbox, &pull, FirstOpens::Here, InboxOpens::Tab), How::Tab);
+        assert_eq!(
+            how_to_get(
+                How::Here,
+                None,
+                &pull,
+                &Route::Settings(AppSettings::General),
+                FirstOpens::Here,
+                InboxOpens::Tab
+            ),
+            How::Tab
+        );
+        assert_eq!(
+            how_to_get(
+                How::Here,
+                None,
+                &Route::Home,
+                &Route::Settings(AppSettings::General),
+                FirstOpens::Here,
+                InboxOpens::Tab
+            ),
+            How::Tab
+        );
     }
 
     #[test]
     fn the_first_tab_keeps_its_page() {
+        use settings::{FirstOpens, InboxOpens};
         let (rocket, moon) = (Route::Repo("acme/rocket".into()), Route::Repo("acme/moon".into()));
         let pull = Route::pull("acme/rocket", 1);
-        assert_eq!(how_to_get(How::Here, Some(&Route::Home), &Route::Home, &rocket), How::Tab);
-        assert_eq!(
-            how_to_get(How::Here, Some(&Route::Home), &Route::Home, &Route::Settings(AppSettings::General)),
-            How::Tab
-        );
-        assert_eq!(how_to_get(How::Here, Some(&rocket), &rocket, &pull), How::Here);
-        assert_eq!(how_to_get(How::Replace, Some(&rocket), &pull, &rocket), How::Replace);
-        assert_eq!(how_to_get(How::Here, Some(&rocket), &pull, &moon), How::Tab);
-        assert_eq!(how_to_get(How::Background, Some(&rocket), &rocket, &moon), How::Background);
+        let settings = Route::Settings(AppSettings::General);
+        let cases = [
+            // (first_opens, inbox_opens, how, pinned, from, to, expected)
+            (FirstOpens::Tab, InboxOpens::Tab, How::Here, Some(&Route::Home), &Route::Home, &rocket, How::Tab),
+            (FirstOpens::Tab, InboxOpens::Tab, How::Here, Some(&Route::Home), &Route::Home, &settings, How::Tab),
+            (FirstOpens::Tab, InboxOpens::Tab, How::Here, Some(&rocket), &rocket, &pull, How::Here),
+            (FirstOpens::Tab, InboxOpens::Tab, How::Replace, Some(&rocket), &pull, &rocket, How::Replace),
+            (FirstOpens::Tab, InboxOpens::Tab, How::Here, Some(&rocket), &pull, &moon, How::Tab),
+            (FirstOpens::Tab, InboxOpens::Tab, How::Background, Some(&rocket), &rocket, &moon, How::Background),
+            (FirstOpens::Here, InboxOpens::Tab, How::Here, Some(&Route::Home), &Route::Home, &rocket, How::Here),
+            (FirstOpens::Here, InboxOpens::Tab, How::Here, Some(&Route::Home), &Route::Home, &settings, How::Tab),
+            (FirstOpens::Here, InboxOpens::Tab, How::Here, Some(&rocket), &pull, &moon, How::Here),
+            (FirstOpens::Here, InboxOpens::Tab, How::Replace, Some(&Route::Home), &Route::Home, &moon, How::Replace),
+            (FirstOpens::Here, InboxOpens::Tab, How::Here, Some(&Route::Inbox), &Route::Inbox, &pull, How::Tab),
+            (FirstOpens::Here, InboxOpens::Here, How::Here, Some(&Route::Inbox), &Route::Inbox, &pull, How::Here),
+            (FirstOpens::Here, InboxOpens::Here, How::Here, Some(&Route::Inbox), &Route::Inbox, &settings, How::Tab),
+            (FirstOpens::Tab, InboxOpens::Here, How::Here, Some(&Route::Inbox), &Route::Inbox, &pull, How::Tab),
+            (FirstOpens::Tab, InboxOpens::Here, How::Here, None, &Route::Inbox, &pull, How::Here),
+        ];
+        for (first_opens, inbox_opens, how, pinned, from, to, expected) in cases {
+            assert_eq!(
+                how_to_get(how, pinned, from, to, first_opens, inbox_opens),
+                expected,
+                "{first_opens:?} {inbox_opens:?} {how:?} {pinned:?} {from:?} -> {to:?}"
+            );
+        }
     }
 
     #[test]
@@ -2807,6 +3043,167 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 assert!(window.is_action_available(&ReopenTab, cx));
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn home_repo_issue_and_back_stay_in_one_tab(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = with_tabs(cx, dir.path(), &[]);
+        cx.update(|cx| {
+            let mut s = settings::Settings::default();
+            s.tabs.first = settings::Start::Home;
+            hub(cx).clone().update(cx, |h, cx| {
+                h.settings = s;
+                cx.emit(SettingsChanged);
+            });
+        });
+        cx.run_until_parked();
+        let repo = Route::Repo("acme/rocket".into());
+        let issue = Route::Issue { repo: "acme/rocket".into(), number: 42 };
+        window
+            .update(cx, |this, window, cx| {
+                this.first = Place { account: 1, route: Route::Home };
+                this.tabs = vec![Tab::new(this.first.clone())];
+                this.active = 0;
+                this.show(0, window, cx);
+                this.open(Place { account: 1, route: repo.clone() }, How::Here, window, cx);
+                this.open(Place { account: 1, route: issue.clone() }, How::Here, window, cx);
+                assert_eq!(this.tabs.len(), 1);
+                assert_eq!(this.tabs[0].place.route, issue);
+                this.step(false, window, cx);
+                assert_eq!(this.tabs[0].place.route, repo);
+                this.step(false, window, cx);
+                assert_eq!(this.tabs[0].place.route, Route::Home);
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn navigate_mouse_buttons_step_history_unless_overlay_is_open(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        let user = serde_json::json!({ "id": 1, "login": "mona", "avatar_url": "" });
+        store.save_account(&serde_json::from_value(user).unwrap()).unwrap();
+        let places = vec![Place { account: 1, route: Route::Home }];
+        store.set_setting("tabs", &Saved { places, active: 1 }).unwrap();
+        std::fs::write(dir.path().join("settings.toml"), "[tabs]\nfirst = \"acme/rocket\"\n").unwrap();
+        cx.executor().allow_parking();
+        let mut config = sync::Config::new(dir.path().into());
+        (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
+        config.gh = Some("/nowhere/gh".into());
+        let vault = Arc::new(github::vault::MemoryVault::default());
+        let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
+            views::Hub::install(store, engine, settings::SettingsFile::open(dir.path().join("settings.toml")), cx);
+        });
+        let slot = Rc::new(std::cell::RefCell::new(None));
+        let slot_in = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *slot_in.borrow_mut() = Some(ws.clone());
+            gpui_kit::component::Root::new(ws, window, cx)
+        });
+        let workspace = slot.borrow().clone().unwrap();
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        let repo = Route::Repo("acme/rocket".into());
+        workspace.update(&mut vcx, |this, cx| {
+            let _ = window;
+            let _ = cx;
+            assert_eq!(this.tabs[this.active].place.route, Route::Home);
+        });
+        let _ = vcx.update_window(window.into(), |_, window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.open(Place { account: 1, route: repo.clone() }, How::Here, window, cx);
+                assert_eq!(this.tabs[this.active].place.route, repo);
+                assert_eq!(this.tabs[this.active].back.len(), 1);
+            });
+        });
+        vcx.simulate_event(MouseDownEvent {
+            button: MouseButton::Navigate(NavigationDirection::Back),
+            position: point(px(200.), px(200.)),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        let _ = vcx.update_window(window.into(), |_, window, cx| {
+            workspace.update(cx, |this, cx| {
+                assert_eq!(this.tabs[this.active].place.route, Route::Home);
+                this.toggle_palette(window, cx);
+                assert!(this.palette.is_some());
+            });
+        });
+        vcx.run_until_parked();
+        vcx.simulate_event(MouseDownEvent {
+            button: MouseButton::Navigate(NavigationDirection::Forward),
+            position: point(px(200.), px(200.)),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        let _ = vcx.update_window(window.into(), |_, window, cx| {
+            workspace.update(cx, |this, cx| {
+                assert_eq!(this.tabs[this.active].place.route, Route::Home);
+                this.palette = None;
+                this.show(this.active, window, cx);
+                assert!(this.palette.is_none());
+            });
+        });
+        vcx.run_until_parked();
+        vcx.simulate_event(MouseDownEvent {
+            button: MouseButton::Navigate(NavigationDirection::Forward),
+            position: point(px(200.), px(200.)),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        let _ = vcx.update_window(window.into(), |_, _, cx| {
+            workspace.update(cx, |this, _| {
+                assert_eq!(this.tabs[this.active].place.route, repo);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn opening_inbox_returns_to_inbox_in_tab_history(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = with_tabs(cx, dir.path(), &[Route::Inbox]);
+        cx.update(|cx| {
+            let mut s = settings::Settings::default();
+            s.inbox.opens = settings::InboxOpens::Here;
+            hub(cx).clone().update(cx, |h, _| h.settings = s);
+        });
+        cx.run_until_parked();
+        let pull = Route::pull("acme/rocket", 7);
+        window
+            .update(cx, |this, window, cx| {
+                let inbox_ix = this.tabs.iter().position(|t| t.place.route == Route::Inbox).unwrap();
+                this.show(inbox_ix, window, cx);
+                this.open(Place { account: 1, route: pull.clone() }, How::Here, window, cx);
+                assert_eq!(this.tabs[inbox_ix].place.route, pull);
+                assert_eq!(this.tabs.len(), 2);
+                this.open(first::inbox(), How::Here, window, cx);
+                assert_eq!(this.tabs.len(), 2, "must not open a second inbox tab");
+                assert_eq!(this.tabs[this.active].place.route, Route::Inbox);
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn background_open_adds_tab_and_keeps_current_page(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = with_tabs(cx, dir.path(), &[Route::Home]);
+        cx.run_until_parked();
+        let pull = Route::pull("acme/rocket", 7);
+        window
+            .update(cx, |this, window, cx| {
+                let before = (this.active, this.tabs.len(), this.tabs[this.active].place.route.clone());
+                this.open(Place { account: 1, route: pull.clone() }, How::Background, window, cx);
+                assert_eq!(this.active, before.0);
+                assert_eq!(this.tabs.len(), before.1 + 1);
+                assert_eq!(this.tabs[this.active].place.route, before.2);
+                assert_eq!(this.tabs.last().unwrap().place.route, pull);
             })
             .unwrap();
     }

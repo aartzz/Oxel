@@ -377,6 +377,11 @@ impl FileView {
             .children(names)
             .child(Scrollbar::vertical(&self.sheet.scroll))
             .child(Scrollbar::horizontal(&self.sheet.scroll));
+        let body = body.on_scroll(|event: &ScrollEvent, window, cx| {
+            if matches!(event.touch_phase, TouchPhase::Started | TouchPhase::Moved) && event.delta.precise() {
+                ui::note_horizontal_scroll(window, cx);
+            }
+        });
         self.with_field_bar(body, cx)
     }
 

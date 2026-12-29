@@ -114,8 +114,10 @@ impl Workspace {
         route: Route,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let link_route = route.clone();
+        let account = self.tabs[self.active].place.account;
         let button = square(id, icon, tip, cx).tooltip(move |window, cx| Tooltip::new(tip).build(window, cx));
-        button.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+        views::link_menu(button, account, link_route).on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             this.go(route.clone(), e.modifiers().secondary(cx), window, cx);
         }))
     }
@@ -124,25 +126,31 @@ impl Workspace {
     fn crumbs(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         let tab = &self.tabs[self.active];
+        let account = tab.place.account;
         let crumb = |id: &'static str, text: String, route: Route, last: bool, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .role(Role::Link)
-                .aria_label(text.clone())
-                .min_w_0()
-                .px(px(6.))
-                .py(px(3.))
-                .rounded(px(6.))
-                .truncate()
-                .cursor_pointer()
-                .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
-                .when(last, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                    let place = views::Place { account: this.tabs[this.active].place.account, route: route.clone() };
-                    let how = if e.modifiers().secondary(cx) { How::Background } else { How::Here };
-                    this.open(place, how, window, cx);
-                }))
-                .child(text)
+            let menu_route = route.clone();
+            views::link_menu(
+                div()
+                    .id(id)
+                    .role(Role::Link)
+                    .aria_label(text.clone())
+                    .min_w_0()
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
+                    .when(last, |d| d.font_weight(FontWeight::SEMIBOLD)),
+                account,
+                menu_route,
+            )
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                let place = views::Place { account: this.tabs[this.active].place.account, route: route.clone() };
+                let how = if e.modifiers().secondary(cx) { How::Background } else { How::Here };
+                this.open(place, how, window, cx);
+            }))
+            .child(text)
         };
         let row = div().flex().items_center().min_w_0().text_size(px(14.));
         if let Some((repo, _)) = tab.place.route.section() {
@@ -386,18 +394,23 @@ impl Workspace {
         let inbox = inbox.when(unread > 0, |d| d.child(dot));
         let menu = square("menu", Octicon::ThreeBars, "Open menu", cx)
             .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(ToggleMenu), cx)));
-        let home = div()
-            .id("home-link")
-            .role(Role::Link)
-            .aria_label("Home")
-            .flex_none()
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.8))
-            .tooltip(|window, cx| Tooltip::new("Home").build(window, cx))
-            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
-                this.go(Route::Home, e.modifiers().secondary(cx), window, cx);
-            }))
-            .child(emblem(32., cx));
+        let home_account = self.tabs[self.active].place.account;
+        let home = views::link_menu(
+            div()
+                .id("home-link")
+                .role(Role::Link)
+                .aria_label("Home")
+                .flex_none()
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.8))
+                .tooltip(|window, cx| Tooltip::new("Home").build(window, cx)),
+            home_account,
+            Route::Home,
+        )
+        .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+            this.go(Route::Home, e.modifiers().secondary(cx), window, cx);
+        }))
+        .child(emblem(32., cx));
         div()
             .h(px(48.))
             .flex_none()
