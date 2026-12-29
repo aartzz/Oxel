@@ -390,7 +390,21 @@ impl Render for Picker {
                     .child(div().text_size(px(12.)).text_color(color(p.fg_muted)).child("Loading…"))
                     .into_any_element()
             } else {
-                div().text_size(px(12.)).text_color(color(p.fg_muted)).child("Nothing found").into_any_element()
+                div()
+                    .text_size(px(12.))
+                    .text_color(color(p.fg_muted))
+                    .child("Nothing found")
+                    .when(!self.input.read(cx).value().is_empty(), |d| {
+                        d.child(ui::Button::new("clear-picker-filter").small().label("Clear filter").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.input.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                    input.focus(window, cx);
+                                });
+                            }),
+                        ))
+                    })
+                    .into_any_element()
             };
             div().w_full().py(px(20.)).flex().items_center().justify_center().child(msg).into_any_element()
         } else {

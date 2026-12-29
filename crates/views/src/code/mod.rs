@@ -1339,7 +1339,23 @@ impl CodePage {
                     .max_h(px(220.))
                     .overflow_y_scroll()
                     .when(items.is_empty(), |d| {
-                        d.child(div().p(px(12.)).text_size(px(12.)).text_color(color(p.fg_muted)).child("No matches."))
+                        d.child(
+                            div()
+                                .p(px(12.))
+                                .text_size(px(12.))
+                                .text_color(color(p.fg_muted))
+                                .child("No matches.")
+                                .when(!needle.is_empty(), |d| {
+                                    d.child(Button::new("clear-ref-filter").small().label("Clear filter").on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.picker_input.update(cx, |input, cx| {
+                                                input.set_value("", window, cx);
+                                                input.focus(window, cx);
+                                            });
+                                        }),
+                                    ))
+                                }),
+                        )
                     })
                     .children(items),
             )
