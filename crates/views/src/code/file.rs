@@ -933,14 +933,16 @@ impl FileView {
                 div()
                     .id("file-path-menu")
                     .child(
-                        Button::new("copy-file-path").small().ghost().label("Copy path").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(path_copy.clone()))
-                        }),
+                        Button::new("copy-file-path")
+                            .small()
+                            .ghost()
+                            .label("Copy path")
+                            .on_click(move |_, window, cx| ui::copy_text(path_copy.clone(), window, cx)),
                     )
                     .context_menu(move |menu, _, _| {
                         let name = file_name.clone();
-                        menu.item(menu_item("Copy file name", Octicon::Copy).on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+                        menu.item(menu_item("Copy file name", Octicon::Copy).on_click(move |_, window, cx| {
+                            ui::copy_text(name.clone(), window, cx);
                         }))
                     }),
             )

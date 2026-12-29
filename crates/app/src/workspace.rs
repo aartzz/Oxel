@@ -2282,9 +2282,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GistFromClipboard, _, cx| this.gist_from_clipboard(cx)))
             .on_action(cx.listener(|this, _: &AskInTerminal, window, cx| this.ask_in_terminal(window, cx)))
             .when(!signing_in, |d| {
-                d.on_action(cx.listener(|this, _: &CopyLink, _, cx| {
+                d.on_action(cx.listener(|this, _: &CopyLink, window, cx| {
                     let url = route_url(&this.tabs[this.active].place.route, cx);
-                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    ui::copy_text(url, window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &OpenInBrowser, _, cx| {
                     views::leave(&route_url(&this.tabs[this.active].place.route, cx), views::Gap::SamePage, cx);

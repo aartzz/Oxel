@@ -1245,7 +1245,7 @@ impl CodePage {
                         .icon(Octicon::Copy)
                         .accessibility_label("Copy branch name")
                         .tooltip("Copy branch name")
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(rev_label.clone()))),
+                        .on_click(move |_, window, cx| ui::copy_text(rev_label.clone(), window, cx)),
                 )
             })
             .child(hstack(0.).flex_none().children(links))

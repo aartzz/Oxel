@@ -465,15 +465,15 @@ impl CommitsPage {
                                         .text_color(color(p.fg_muted))
                                         .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                                         .tooltip(|w, cx| Tooltip::new("Copy full SHA").build(w, cx))
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(sha_copy.clone()));
+                                        .on_click(move |_, window, cx| {
+                                            ui::copy_text(sha_copy.clone(), window, cx);
                                         })
                                         .child(short_sha(&c.sha).to_string())
                                         .context_menu(move |menu, _, _| {
                                             let short = short.clone();
                                             menu.item(menu_item("Copy short SHA", Octicon::Copy).on_click(
-                                                move |_, _, cx| {
-                                                    cx.write_to_clipboard(ClipboardItem::new_string(short.clone()));
+                                                move |_, window, cx| {
+                                                    ui::copy_text(short.clone(), window, cx);
                                                 },
                                             ))
                                         }),

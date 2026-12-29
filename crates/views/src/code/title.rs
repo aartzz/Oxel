@@ -66,8 +66,7 @@ pub fn code_button(
                 }
             };
             let copy = |name: &'static str, text: String| {
-                menu_item(name, Octicon::Copy)
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+                menu_item(name, Octicon::Copy).on_click(move |_, window, cx| ui::copy_text(text.clone(), window, cx))
             };
             let (space, branch) = (repo.clone(), branch.clone());
             let space = menu_item("New codespace…", Octicon::Codespaces).on_click(move |_, window, cx| {

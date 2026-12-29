@@ -53,3 +53,8 @@ pub fn global_shortcut_available() -> bool {
             && std::env::var_os("WAYLAND_DISPLAY").is_none()
             && std::env::var("XDG_SESSION_TYPE").as_deref() != Ok("wayland"))
 }
+
+pub fn copy_text(text: String, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+    window.push_notification(Notification::success("Copied"), cx);
+}

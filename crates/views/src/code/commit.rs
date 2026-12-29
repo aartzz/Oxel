@@ -250,14 +250,12 @@ impl CommitPage {
                             .hover(|s| s.bg(color(p.control_transparent_bg_hover)))
                             .text_size(px(12.))
                             .font_family(cx.look().code_font.clone())
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(sha_copy.clone()))
-                            })
+                            .on_click(move |_, window, cx| ui::copy_text(sha_copy.clone(), window, cx))
                             .child(short_sha(&commit.sha).to_string())
                             .context_menu(move |menu, _, _| {
                                 let short = short.clone();
-                                menu.item(menu_item("Copy short SHA", Octicon::Copy).on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(short.clone()));
+                                menu.item(menu_item("Copy short SHA", Octicon::Copy).on_click(move |_, window, cx| {
+                                    ui::copy_text(short.clone(), window, cx);
                                 }))
                             }),
                     ),

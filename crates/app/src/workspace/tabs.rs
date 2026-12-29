@@ -241,11 +241,13 @@ impl Workspace {
                     )
                     .when(twice, |menu| menu.item(entry("Duplicate tab", Octicon::Copy, Self::duplicate)))
                     .separator()
-                    .item(menu_item("Copy link", Octicon::Link).action(Box::new(CopyLink)).on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                    }))
-                    .item(menu_item("Copy as Markdown", Octicon::Copy).on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()));
+                    .item(menu_item("Copy link", Octicon::Link).action(Box::new(CopyLink)).on_click(
+                        move |_, window, cx| {
+                            ui::copy_text(link.clone(), window, cx);
+                        },
+                    ))
+                    .item(menu_item("Copy as Markdown", Octicon::Copy).on_click(move |_, window, cx| {
+                        ui::copy_text(markdown.clone(), window, cx);
                     }))
                     .item(
                         menu_item("Open in browser", Octicon::LinkExternal)
