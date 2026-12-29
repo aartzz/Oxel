@@ -25,7 +25,7 @@ pub struct Apart {
 
 impl Apart {
     /// "This branch is 3 commits ahead of and 12 commits behind acme/website."
-    fn words(self) -> String {
+    pub(super) fn words(self) -> String {
         let commits = |n: u64| if n == 1 { "1 commit".to_string() } else { format!("{n} commits") };
         match (self.ahead_by, self.behind_by) {
             (0, 0) => "This branch is up to date with".into(),

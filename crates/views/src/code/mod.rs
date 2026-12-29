@@ -327,6 +327,7 @@ enum BrowseRow {
     Controls,
     /// How far a fork is from where it came from.
     Fork,
+    BranchComparison,
     /// Why there are no files to show.
     State,
     LatestCommit,
@@ -400,6 +401,8 @@ pub struct CodePage {
     /// Where this is a fork of, and how far this branch is from there.
     upstream: Option<String>,
     apart: Option<fork_bar::Apart>,
+    comparison_key: Option<String>,
+    comparison: Option<(String, fork_bar::Apart)>,
     syncing: bool,
     branches: Vec<BranchSummary>,
     on_branch: bool,
@@ -472,7 +475,9 @@ impl CodePage {
 
         let hub = hub(cx).clone();
         cx.subscribe_in(&hub, window, |this, _, change: &Change, window, cx| match change {
-            Change::Page(acc, key) if *acc == this.account && this.keys.contains(key) => {
+            Change::Page(acc, key)
+                if *acc == this.account && (this.keys.contains(key) || this.comparison_key.as_ref() == Some(key)) =>
+            {
                 this.reload(window, cx);
             }
             Change::Outbox(acc) if *acc == this.account => {
@@ -529,6 +534,8 @@ impl CodePage {
             empty: false,
             upstream: None,
             apart: None,
+            comparison_key: None,
+            comparison: None,
             syncing: false,
             branches: vec![],
             on_branch: false,
@@ -715,6 +722,18 @@ impl CodePage {
             self.branches = list;
         }
         self.on_branch = rev == new_default || self.branches.iter().any(|branch| branch.name == rev);
+        self.comparison = None;
+        if self.on_branch && !new_default.is_empty() && rev != new_default && self.path.is_empty() && !self.empty {
+            let want = wants::compare(&self.repo, &format!("{new_default}...{rev}"));
+            let key = want.key();
+            if self.comparison_key.as_ref() != Some(&key) {
+                self.comparison_key = Some(key);
+                hub(cx).read(cx).engine.want(self.account, want.clone(), Priority::Now, FRESH);
+            }
+            self.comparison = hub(cx).read(cx).saved::<fork_bar::Apart>(self.account, &want).map(|a| (new_default, *a));
+        } else {
+            self.comparison_key = None;
+        }
         let tg_key = wants::tags(&self.repo).key();
         if let Ok(Some(list)) = store.list::<TagItem>(self.account, &tg_key) {
             self.tags = list;
@@ -906,6 +925,9 @@ impl CodePage {
             return;
         }
         rows.push(BrowseRow::Controls);
+        if self.comparison.is_some() {
+            rows.push(BrowseRow::BranchComparison);
+        }
         if self.apart.is_some() {
             rows.push(BrowseRow::Fork);
         }
@@ -1527,6 +1549,27 @@ impl CodePage {
                 None => div().into_any_element(),
             },
             BrowseRow::Setup => setup::quick_setup(account, &self.repo, cx).pb(px(REST)).into_any_element(),
+            BrowseRow::BranchComparison => {
+                let Some((base, counts)) = &self.comparison else { return div().into_any_element() };
+                let label = format!("{} {base}", counts.words());
+                let route = Route::Compare { repo: self.repo.clone(), range: format!("{base}...{}", self.rev) };
+                let link = div()
+                    .id("compare-default")
+                    .aria_label(label.clone())
+                    .text_color(color(p.fg_link))
+                    .truncate()
+                    .hover(|s| s.underline())
+                    .child(label);
+                hstack(8.)
+                    .w_full()
+                    .mb(px(12.))
+                    .p(px(12.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(color(p.border_default))
+                    .child(leads_to(link, account, route))
+                    .into_any_element()
+            }
             BrowseRow::Fork => match (&self.upstream, self.apart) {
                 (Some(upstream), Some(apart)) => {
                     let branch = &self.effective_rev();
@@ -1965,6 +2008,12 @@ impl Render for CodePage {
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.ask(0, cx);
+                if this.comparison_key.is_some()
+                    && let Some(info) = &this.repo_info
+                {
+                    let want = wants::compare(&this.repo, &format!("{}...{}", info.default_branch, this.rev));
+                    hub(cx).read(cx).engine.want(this.account, want, Priority::Now, 0);
+                }
                 if let Some(fv) = &this.file_view
                     && this.is_file
                 {
