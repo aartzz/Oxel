@@ -339,6 +339,24 @@ impl Workspace {
                     self.small_button("new-tab", Octicon::Plus, "New tab", false, cx)
                         .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(NewTab), cx))),
                 )
+                .child(
+                    div()
+                        .id("empty-tab-strip")
+                        .role(Role::Button)
+                        .aria_label("Double-click for a new tab")
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(PILL))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                if event.click_count == 2 {
+                                    cx.stop_propagation();
+                                    this.new_tab(window, cx);
+                                }
+                            }),
+                        ),
+                )
         };
         TitleBar::new().h(px(HEIGHT)).bg(transparent_black()).border_color(transparent_black()).child(row)
     }
