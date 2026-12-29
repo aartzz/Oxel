@@ -1375,9 +1375,8 @@ mod saved_checks {
     fn page_mode_keeps_the_header_and_rows_in_the_same_column(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         crate::code::testing::install(dir.path(), cx);
-        let (page, vcx) =
-            cx.add_window_view(|window, cx| RepoList::new(1, "a/b".into(), "is:open".into(), false, window, cx));
-        page.update(cx, |page, _, _| {
+        let (page, vcx) = cx.add_window_view(|window, cx| RepoList::new(1, "a/b".into(), "is:open", false, window, cx));
+        page.update(vcx, |page, cx| {
             page.items = (1..=3)
                 .map(|n| ListItem {
                     number: n,
@@ -1386,9 +1385,19 @@ mod saved_checks {
                     ..Default::default()
                 })
                 .collect();
+            let rows = page
+                .items
+                .iter()
+                .map(|item| crate::many::plan::Target {
+                    repo: page.repo.clone(),
+                    number: item.number,
+                    open: true,
+                    ..Default::default()
+                })
+                .collect();
+            page.many.update(cx, |many, _| many.set_rows(rows));
             page.list.reset(page.items.len());
-        })
-        .unwrap();
+        });
         for _ in 0..3 {
             vcx.update(|window, cx| {
                 window.draw(cx).clear(cx);

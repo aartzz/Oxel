@@ -186,7 +186,7 @@ Paths are short: `github` is `crates/github/src/`, `sync` is `crates/sync/src/`,
 | Repository labels and milestones | `labels.rs`, `models.rs` | `labels.rs`, `editing.rs` | `labels.rs`, `labels/`, `milestones.rs`, `milestones/`, `picker.rs` | `labels.rs` | `labels.rs` |
 | Change several issues or pull requests | | `bulk.rs`, `action.rs` | `many/` | `many.rs`, `lists.rs` | `views/many/checks.rs` |
 | Lists and search | `lists.rs`, `find.rs` | `lists.rs`, `wants.rs`, `find.rs` | `repo_list/`, `search.rs`, `find_all/`, `explore/`, `terms.rs` | `lists.rs`, `find.rs` | `lists.rs`, `find.rs`, `explore.rs` |
-| New issue, new pull request | `editing.rs` | `editing.rs`, `action.rs` | `create.rs` | `mod.rs` | `editing.rs` |
+| New issue (including YAML forms), new pull request | `editing.rs` | `editing.rs`, `action.rs` | `create.rs` | `mod.rs` | `editing.rs` |
 | Code, commits, branches | `code.rs` | `code.rs`, `branches.rs`, `about.rs`, `commit_talk.rs` | `code/` | `code.rs`, `code_pages.rs` | `code_pages.rs`, `commit_talk.rs` |
 | Changing files | `code.rs` | `files.rs`, `commit.rs` | `files/` | `files.rs` | `files.rs`, `commit.rs` |
 | Branch activity, deployments | `activity.rs` | `activity.rs` | `code/activity.rs`, `code/deployments.rs` | `activity.rs` | `commit_talk.rs` |

@@ -211,9 +211,7 @@ pub struct NewIssuePage {
     account: u64,
     repo: String,
     keys: HashSet<String>,
-    templates: Option<RepoTemplates>,
-    /// YAML issue forms from `.github/ISSUE_TEMPLATE`, which GraphQL leaves out.
-    forms: Vec<IssueTemplate>,
+    templates: Vec<IssueTemplate>,
     /// True once the user chose a template (or Blank issue), or when a draft existed.
     template_chosen: bool,
     title: Entity<InputState>,
@@ -291,8 +289,7 @@ impl NewIssuePage {
             account,
             repo,
             keys: HashSet::new(),
-            templates: None,
-            forms: vec![],
+            templates: vec![],
             template_chosen,
             title,
             body,
@@ -348,39 +345,43 @@ impl NewIssuePage {
             .page_as::<RepoTemplatesAnswer>(self.account, &editing::templates(&repo).key())
             .ok()
             .flatten()
-            .and_then(|a| a.repository);
+            .and_then(|a| a.repository)
+            .map(|repo| repo.issue_templates)
+            .unwrap_or_default();
         let entries = store
             .page_as::<Vec<ContentEntry>>(self.account, &editing::issue_template_files(&repo).key())
             .ok()
             .flatten()
             .unwrap_or_default();
-        let mut forms = Vec::new();
-        for entry in entries {
-            if entry.kind != "file" {
-                continue;
-            }
+        // Bound the requests and parsing work for a repository-controlled directory.
+        let files = entries.into_iter().filter(|entry| {
             let lower = entry.name.to_ascii_lowercase();
-            if !(lower.ends_with(".yml") || lower.ends_with(".yaml"))
-                || matches!(lower.as_str(), "config.yml" | "config.yaml")
-            {
-                continue;
-            }
+            entry.kind == "file"
+                && entry.size <= 64 * 1024
+                && !entry.name.contains(['/', '\\'])
+                && (lower.ends_with(".yml") || lower.ends_with(".yaml"))
+                && !matches!(lower.as_str(), "config.yml" | "config.yaml")
+        });
+        for entry in files.take(16) {
             let want = editing::issue_template_file(&repo, &entry.name);
-            match store.page(self.account, &want.key()) {
-                Ok(Some(page)) => {
-                    if let Some(form) = IssueTemplate::from_yaml(&entry.name, &page.body) {
-                        forms.push(form);
-                    }
-                }
-                Ok(None) if !self.keys.contains(&want.key()) => self.want(want, FRESH, cx),
-                _ => {}
+            let key = want.key();
+            if !self.keys.contains(&key) {
+                self.want(want, FRESH, cx);
+            }
+            if let Ok(Some(page)) = store.page(self.account, &key)
+                && page.body.len() <= 64 * 1024
+                && let Some(form) = IssueTemplate::from_yaml(&entry.name, &page.body)
+                && !self
+                    .templates
+                    .iter()
+                    .any(|tpl| tpl.filename == form.filename || tpl.name.eq_ignore_ascii_case(&form.name))
+            {
+                self.templates.push(form);
             }
         }
-        self.forms = forms;
         self.known_assignees =
             store.list(self.account, &editing::assignees(&repo).key()).ok().flatten().unwrap_or_default();
-        self.known_labels =
-            store.list(self.account, &editing::labels(&repo).key()).ok().flatten().unwrap_or_default();
+        self.known_labels = store.list(self.account, &editing::labels(&repo).key()).ok().flatten().unwrap_or_default();
         self.known_milestones =
             store.list(self.account, &editing::milestones(&repo).key()).ok().flatten().unwrap_or_default();
         self.known_types =
@@ -421,20 +422,6 @@ impl NewIssuePage {
     fn clear_draft(&mut self, cx: &App) {
         self.save_draft = None;
         let _ = hub(cx).read(cx).store.set_setting(&issue_draft_key(self.account, &self.repo), &IssueDraft::default());
-    }
-
-    /// Markdown templates from GraphQL and YAML forms from the template folder.
-    fn issue_templates(&self) -> Vec<IssueTemplate> {
-        let mut list = self.templates.as_ref().map(|t| t.issue_templates.clone()).unwrap_or_default();
-        for form in &self.forms {
-            let known = list.iter().any(|tpl| {
-                tpl.filename.as_deref() == form.filename.as_deref() || tpl.name.eq_ignore_ascii_case(&form.name)
-            });
-            if !known {
-                list.push(form.clone());
-            }
-        }
-        list
     }
 
     fn choose_template(&mut self, tpl: Option<&IssueTemplate>, window: &mut Window, cx: &mut Context<Self>) {
@@ -840,7 +827,7 @@ impl NewIssuePage {
 
 impl Focusable for NewIssuePage {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        let choosing = !self.template_chosen && !self.issue_templates().is_empty();
+        let choosing = !self.template_chosen && !self.templates.is_empty();
         let start = !choosing && self.title.read(cx).value().is_empty();
         if start { self.title.focus_handle(cx) } else { self.focus.clone() }
     }
@@ -874,7 +861,7 @@ impl Render for NewIssuePage {
             self.body.update(cx, |ed, cx| ed.set_value("", window, cx));
         }
 
-        let templates = self.issue_templates();
+        let templates = &self.templates;
         if !self.template_chosen && !templates.is_empty() {
             return div()
                 .id("new-issue-page")
@@ -884,7 +871,7 @@ impl Render for NewIssuePage {
                 .flex()
                 .flex_col()
                 .bg(color(p.bg_default))
-                .child(self.render_template_chooser(&templates, cx));
+                .child(self.render_template_chooser(templates, cx));
         }
 
         let empty_title = self.title.read(cx).value().trim().is_empty();
@@ -2002,40 +1989,27 @@ mod tests {
     fn yaml_issue_forms_appear_in_the_template_chooser(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let github = crate::code::testing::demo(dir.path(), cx);
-        github.on_graphql(
-            "RepoTemplates",
-            serde_json::json!({"data": {"repository": {
-                "viewerPermission": "READ",
-                "hasIssuesEnabled": true,
-                "isArchived": false,
-                "defaultBranchRef": {"name": "main"},
-                "issueTemplates": [],
-                "pullRequestTemplates": []
-            }}}),
-        );
-        github.set(
-            "/repos/acme/rocket/contents/.github/ISSUE_TEMPLATE",
-            serde_json::json!([
-                {"name": "bug.yml", "path": ".github/ISSUE_TEMPLATE/bug.yml", "type": "file"},
-                {"name": "config.yml", "path": ".github/ISSUE_TEMPLATE/config.yml", "type": "file"}
-            ]),
-        );
-        github.set(
-            "/repos/acme/rocket/contents/.github/ISSUE_TEMPLATE/bug.yml",
-            serde_json::json!(
-                "name: Bug report\ndescription: Something broke\nbody:\n  - type: textarea\n    attributes:\n      label: What happened?\n"
-            ),
-        );
+        github.before(|request| match request.path.as_str() {
+            "/repos/acme/rocket/contents/.github/ISSUE_TEMPLATE" => Some((200, serde_json::json!([
+                {"name": "bug.yml", "type": "file"},
+                {"name": "config.yml", "type": "file"}
+            ]))),
+            "/repos/acme/rocket/contents/.github/ISSUE_TEMPLATE/bug.yml" => Some((200, serde_json::json!(
+                "name: Crash report\ndescription: Something broke\nbody:\n  - type: textarea\n    attributes:\n      label: What happened?\n"
+            ))),
+            _ => None,
+        });
         let opened =
             crate::code::testing::Opened::new(cx, |window, cx| NewIssuePage::new(1, "acme/rocket".into(), window, cx));
         crate::code::testing::until(cx, "the YAML issue form", |cx| {
-            opened.update(cx, |page, _, _| !page.issue_templates().is_empty())
+            opened.update(cx, |page, _, _| {
+                page.templates.iter().any(|tpl| tpl.name == "Crash report")
+                    && page.templates.iter().any(|tpl| tpl.name == "Bug report")
+            })
         });
         opened.update(cx, |page, _, _| {
-            let templates = page.issue_templates();
-            assert_eq!(templates.len(), 1);
-            assert_eq!(templates[0].name, "Bug report");
-            assert!(templates[0].body.as_deref().is_some_and(|body| body.contains("### What happened?")));
+            let form = page.templates.iter().find(|tpl| tpl.name == "Crash report").unwrap();
+            assert!(form.body.as_deref().is_some_and(|body| body.contains("### What happened?")));
             assert!(!page.template_chosen);
         });
     }

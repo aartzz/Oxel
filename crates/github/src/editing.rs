@@ -85,7 +85,7 @@ impl IssueTemplate {
             return None;
         }
         let field = |key: &str| {
-            form.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+            form.get(key).and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty()).map(String::from)
         };
         let mut sections = Vec::new();
         for field in form.get("body").and_then(serde_json::Value::as_array).into_iter().flatten() {

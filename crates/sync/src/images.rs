@@ -30,8 +30,15 @@ pub struct Picture {
 pub(crate) struct Images {
     /// `None` while downloading, or when it failed.
     known: HashMap<(u64, String), Option<Picture>>,
-    refresh: HashMap<(u64, String), Instant>,
+    refresh: HashMap<(u64, String), Refresh>,
     queue: VecDeque<(u64, String)>,
+}
+
+struct Refresh {
+    at: Instant,
+    // Retry a failed request once without a redraw. Badges and further failures
+    // wait for a visible view to ask again, even if the tab has since closed.
+    automatic: bool,
 }
 
 const MAX_KNOWN_IMAGES: usize = 2_000;
@@ -48,7 +55,7 @@ impl Engine {
             let mut state = self.inner.state();
             if let Some(known) = state.images.known.get(&id) {
                 let picture = known.clone();
-                if state.images.refresh.get(&id).is_some_and(|at| Instant::now() >= *at) {
+                if state.images.refresh.get(&id).is_some_and(|refresh| Instant::now() >= refresh.at) {
                     state.images.refresh.remove(&id);
                     state.images.queue.push_back(id);
                     drop(state);
@@ -257,38 +264,29 @@ impl Inner {
             .build()
             .into();
         loop {
-            let job = {
+            let ((account, url), retry) = {
                 let mut state = self.state();
                 loop {
                     if state.stop {
                         return;
                     }
-                    let now = Instant::now();
-                    let due: Vec<_> =
-                        state.images.refresh.iter().filter(|(_, at)| **at <= now).map(|(id, _)| id.clone()).collect();
-                    for id in due {
-                        state.images.refresh.remove(&id);
-                        if state.images.known.contains_key(&id) {
-                            state.images.queue.push_back(id);
-                        }
-                    }
                     if let Some(job) = state.images.queue.pop_front() {
-                        break Some(job);
+                        break (job, false);
                     }
-                    let next = state.images.refresh.values().min().copied();
-                    state = match next {
-                        Some(at) => {
-                            let wait = at.saturating_duration_since(Instant::now());
-                            if wait.is_zero() {
-                                continue;
-                            }
-                            self.wake.wait_timeout(state, wait).unwrap_or_else(std::sync::PoisonError::into_inner).0
-                        }
-                        None => self.wake.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner),
+                    let next = state.images.refresh.iter().filter(|(_, r)| r.automatic).min_by_key(|(_, r)| r.at);
+                    let Some((id, refresh)) = next else {
+                        state = self.wake.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+                        continue;
                     };
+                    let wait = refresh.at.saturating_duration_since(Instant::now());
+                    if wait.is_zero() {
+                        let id = id.clone();
+                        state.images.refresh.remove(&id);
+                        break (id, true);
+                    }
+                    state = self.wake.wait_timeout(state, wait).unwrap_or_else(std::sync::PoisonError::into_inner).0;
                 }
             };
-            let Some((account, url)) = job else { return };
             let file = self.image_file(account, &url);
             let load = || {
                 let mut current = url.clone();
@@ -333,6 +331,7 @@ impl Inner {
             let mut state = self.state();
             let id = (account, url.clone());
             if !state.images.known.contains_key(&id) {
+                drop(state);
                 // Signed out while downloading: remove the newly written file.
                 let _ = std::fs::remove_file(&file);
                 let _ = std::fs::remove_file(drawn(&file));
@@ -340,16 +339,16 @@ impl Inner {
             }
             let failed = saved.is_none();
             if failed || matches!(source, Some(RepositoryImage::Badge(_))) {
-                state.images.refresh.insert(id.clone(), Instant::now() + Duration::from_secs(60));
+                let refresh = Refresh { at: Instant::now() + Duration::from_secs(60), automatic: failed && !retry };
+                state.images.refresh.insert(id.clone(), refresh);
             }
             if let Some(saved) = saved {
                 state.images.known.insert(id, Some(saved));
                 drop(state);
                 self.store.announce(Change::Image(url));
-            } else if failed {
-                drop(state);
-                self.wake.notify_all();
             }
+            #[cfg(test)]
+            self.wake.notify_all();
         }
     }
 }
@@ -428,18 +427,24 @@ mod tests {
         github.set_offline(true);
         assert!(engine.image(1, &url).is_none());
         let id = (1, url.clone());
-        let until = |what: &str, mut done: impl FnMut() -> bool| {
-            let start = Instant::now();
-            while !done() {
-                assert!(start.elapsed() < Duration::from_secs(8), "waited too long for {what}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        until("the failed fetch", || engine.inner.state().images.refresh.contains_key(&id));
+        let limit = Some(Duration::from_secs(8));
+        engine.inner.wait(limit, |state| state.images.refresh.contains_key(&id).then_some(())).expect("failed fetch");
+        let broken = github.add_asset("broken.png", vec![]);
+        let broken_id = (1, broken.clone());
+        assert!(engine.image(1, &broken).is_none());
+        engine
+            .inner
+            .wait(limit, |state| state.images.refresh.contains_key(&broken_id).then_some(()))
+            .expect("broken image");
         github.set_offline(false);
-        engine.inner.state().images.refresh.insert(id.clone(), Instant::now());
+        engine.inner.state().images.refresh.get_mut(&id).unwrap().at = Instant::now();
+        engine.inner.state().images.refresh.get_mut(&broken_id).unwrap().at = Instant::now();
         engine.inner.wake.notify_all();
         // No render calls engine.image() again; the image thread must retry on its own.
-        until("the retry", || matches!(engine.inner.state().images.known.get(&id), Some(Some(_))));
+        engine.inner.wait(limit, |state| state.images.known.get(&id).cloned().flatten()).expect("successful retry");
+        engine
+            .inner
+            .wait(limit, |state| (!state.images.refresh.get(&broken_id)?.automatic).then_some(()))
+            .expect("stop automatic retries");
     }
 }
