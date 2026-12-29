@@ -3354,4 +3354,94 @@ mod tests {
             .unwrap();
         assert_ne!(alice_id, octo_id);
     }
+
+    #[gpui_kit::test]
+    fn copy_reference_validates_tab_account_and_route_without_mutating_state(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pr_files = Route::from_url("https://github.com/octo/rocket/pull/42/files").unwrap();
+        let issue = Route::Issue { repo: "octo/rocket".into(), number: 9 };
+        let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        let user = serde_json::json!({ "id": 1, "login": "mona", "avatar_url": "" });
+        store.save_account(&serde_json::from_value(user).unwrap()).unwrap();
+        let places = vec![Place { account: 1, route: pr_files }, Place { account: 1, route: issue.clone() }];
+        store.set_setting("tabs", &Saved { places, active: 1 }).unwrap();
+        std::fs::write(dir.path().join("settings.toml"), "[tabs]\nfirst = \"acme/rocket\"\n").unwrap();
+        cx.executor().allow_parking();
+        let mut config = sync::Config::new(dir.path().into());
+        (config.web, config.api) = ("http://127.0.0.1:1".into(), "http://127.0.0.1:1".into());
+        config.gh = Some("/nowhere/gh".into());
+        let vault = Arc::new(github::vault::MemoryVault::default());
+        let engine = Arc::new(sync::Engine::start(store.clone(), vault, config));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::theme::apply(ui::Look::default(), WindowAppearance::Light, cx);
+            views::Hub::install(store, engine, settings::SettingsFile::open(dir.path().join("settings.toml")), cx);
+            let second = store::Account { id: 2, login: "bob".into(), name: None, avatar_url: String::new() };
+            hub(cx).clone().update(cx, |h, _| h.accounts.push(second));
+            cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+        });
+        let slot = Rc::new(std::cell::RefCell::new(None));
+        let slot_in = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *slot_in.borrow_mut() = Some(ws.clone());
+            gpui_kit::component::Root::new(ws, window, cx)
+        });
+        let workspace = slot.borrow().clone().unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            workspace.update(cx, |this, cx| {
+                // Add a background tab for account 2 on the same issue route.
+                this.insert(this.tabs.len(), Place { account: 2, route: issue.clone() });
+                let (pr_id, issue_id, second_id) = (this.tabs[1].id, this.tabs[2].id, this.tabs[3].id);
+                let active_before = this.active;
+                let recent_before = this.recent.clone();
+                let back_before: Vec<Place> = this.tabs[active_before].back.iter().map(|v| v.place.clone()).collect();
+
+                // Before explicit activation, clipboard is untouched.
+                assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("sentinel".into()));
+
+                // Unloaded PR Files tab copies exact reference in every thread_title mode.
+                for mode in
+                    [settings::ThreadTitle::Title, settings::ThreadTitle::Number, settings::ThreadTitle::Repository]
+                {
+                    hub(cx).clone().update(cx, |h, _| h.settings.tabs.thread_title = mode);
+                    cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+                    this.copy_tab_reference(pr_id, 1, "octo/rocket#42", window, cx);
+                    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("octo/rocket#42".into()));
+                }
+
+                // Restored issue tab copies without switching active tab, history, or MRU.
+                this.copy_tab_reference(issue_id, 1, "octo/rocket#9", window, cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("octo/rocket#9".into()));
+                assert_eq!(this.active, active_before);
+                assert_eq!(this.recent, recent_before);
+                let back_after: Vec<Place> = this.tabs[active_before].back.iter().map(|v| v.place.clone()).collect();
+                assert_eq!(back_after, back_before);
+
+                // Wrong account or changed route cancels without touching clipboard.
+                cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+                this.copy_tab_reference(second_id, 1, "octo/rocket#9", window, cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("keep".into()));
+                this.copy_tab_reference(pr_id, 1, "octo/rocket#99", window, cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("keep".into()));
+
+                // Account 2 works while signed in, then cancels once signed out.
+                this.copy_tab_reference(second_id, 2, "octo/rocket#9", window, cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("octo/rocket#9".into()));
+                hub(cx).clone().update(cx, |h, _| h.accounts.retain(|a| a.id != 2));
+                cx.write_to_clipboard(ClipboardItem::new_string("keep-signed-out".into()));
+                this.copy_tab_reference(second_id, 2, "octo/rocket#9", window, cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("keep-signed-out".into()));
+
+                // Closing tab under an open menu cancels cleanly.
+                this.close_tab(pr_id, window, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string("keep-closed".into()));
+                this.copy_tab_reference(pr_id, 1, "octo/rocket#42", window, cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("keep-closed".into()));
+            });
+        })
+        .unwrap();
+    }
 }

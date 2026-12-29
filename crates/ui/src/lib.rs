@@ -55,8 +55,17 @@ pub fn global_shortcut_available() -> bool {
 }
 
 pub fn copy_text(text: String, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    copy_text_with_notice(text, "Copied", window, cx);
+}
+
+pub fn copy_text_with_notice(
+    text: String,
+    notice: &'static str,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
-    window.push_notification(Notification::success("Copied"), cx);
+    window.push_notification(Notification::success(notice), cx);
 }
 
 #[derive(Default)]

@@ -25,6 +25,20 @@ impl Render for Dragged {
     }
 }
 
+pub(super) fn tab_reference(route: &Route) -> Option<String> {
+    let (Route::Issue { repo, number } | Route::Pull { repo, number, .. }) = route else {
+        return None;
+    };
+    if *number == 0 || repo.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (owner, name) = repo.split_once('/')?;
+    if owner.is_empty() || name.is_empty() || name.contains('/') {
+        return None;
+    }
+    Some(format!("{repo}#{number}"))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct FormattedTab {
     pub(super) label: String,
@@ -215,6 +229,8 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)))
             .child(octicon(Octicon::X, p.fg_muted).size(px(12.)));
         let url = route_url(&tab.place.route, cx);
+        let account = tab.place.account;
+        let reference = tab_reference(&tab.place.route);
         let markdown_title = default_title;
         let (many, last) = (self.tabs.len() > 2, index + 1 == self.tabs.len());
         // There is only one inbox.
@@ -298,6 +314,17 @@ impl Workspace {
                             ui::copy_text(link.clone(), window, cx);
                         },
                     ))
+                    .when_some(reference.clone(), |menu, reference| {
+                        let view = view.clone();
+                        let hint = format!("Copy reference ({reference})");
+                        menu.item(menu_item("Copy reference", Octicon::Hash).accessibility_label(hint).on_click(
+                            move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.copy_tab_reference(id, account, &reference, window, cx);
+                                });
+                            },
+                        ))
+                    })
                     .item(menu_item("Copy as Markdown", Octicon::Copy).on_click(move |_, window, cx| {
                         ui::copy_text(markdown.clone(), window, cx);
                     }))
@@ -429,6 +456,25 @@ impl Workspace {
         }
     }
 
+    pub(super) fn copy_tab_reference(
+        &mut self,
+        id: u64,
+        expected_account: u64,
+        expected_ref: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.index_of(id) else { return };
+        if !hub(cx).read(cx).accounts.iter().any(|a| a.id == expected_account) {
+            return;
+        }
+        let place = &self.tabs[index].place;
+        if place.account != expected_account || tab_reference(&place.route).as_deref() != Some(expected_ref) {
+            return;
+        }
+        ui::copy_text_with_notice(expected_ref.to_string(), "Reference copied", window, cx);
+    }
+
     pub(super) fn close_others(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         for index in (1..self.tabs.len()).rev().filter(|&i| self.tabs[i].id != id).collect::<Vec<_>>() {
             self.close(index, window, cx);
@@ -543,5 +589,39 @@ mod tests {
         // Empty repo component falls back to number mode.
         let empty_repo = Route::Issue { repo: "octo/".into(), number: 7 };
         assert_eq!(format_tab_title(Repository, &empty_repo, "octo/ #7", Some("Bug")).label, "#7 · Bug");
+    }
+
+    #[test]
+    fn tab_reference_formats_valid_thread_routes_only() {
+        for url in [
+            "https://github.com/Octo/Rocket/issues/42",
+            "https://github.com/Octo/Rocket/pull/42",
+            "https://github.com/Octo/Rocket/pull/42/commits",
+            "https://github.com/Octo/Rocket/pull/42/checks",
+            "https://github.com/Octo/Rocket/pull/42/files",
+        ] {
+            let route = Route::from_url(url).unwrap();
+            assert_eq!(tab_reference(&route).as_deref(), Some("Octo/Rocket#42"), "{url}");
+        }
+
+        for invalid in [
+            Route::Issue { repo: "octo/rocket".into(), number: 0 },
+            Route::Issue { repo: "octo".into(), number: 42 },
+            Route::Issue { repo: "octo/".into(), number: 42 },
+            Route::Issue { repo: "/rocket".into(), number: 42 },
+            Route::Issue { repo: "a/b/c".into(), number: 42 },
+            Route::Issue { repo: "octo/rock et".into(), number: 42 },
+            Route::Issue { repo: "octo/rocket\n".into(), number: 42 },
+            Route::Issues("octo/rocket".into()),
+            Route::Pulls("octo/rocket".into()),
+            Route::NewIssue("octo/rocket".into()),
+            Route::NewPull { repo: "octo/rocket".into(), range: String::new() },
+            Route::Compare { repo: "octo/rocket".into(), range: "main...dev".into() },
+            Route::Inbox,
+            Route::Repo("octo/rocket".into()),
+            Route::Home,
+        ] {
+            assert_eq!(tab_reference(&invalid), None, "{invalid:?}");
+        }
     }
 }
