@@ -1068,6 +1068,7 @@ impl RepoList {
 
     fn head_section(&self, room: f32, pinned: Option<Div>, window: &Window, cx: &mut Context<Self>) -> Div {
         page_column(window)
+            .debug_selector(|| "repo-list-head".into())
             .flex_none()
             .pt(px(24.))
             .flex()
@@ -1100,7 +1101,12 @@ impl RepoList {
                             let pinned = (this.allow_pinned && !this.embedded && !this.pulls && tall)
                                 .then(|| this.pinned(time::now(), cx))
                                 .flatten();
-                            return this.head_section(room, pinned, window, cx).w_full().into_any_element();
+                            return div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .child(this.head_section(room, pinned, window, cx))
+                                .into_any_element();
                         }
                         let idx = i - 1;
                         let last = idx + 1 == total;
@@ -1111,17 +1117,21 @@ impl RepoList {
                             .flex_col()
                             .when(last, |d| d.pb(px(24.)))
                             .child(
-                                page_column(window).flex().flex_col().child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .flex_col()
-                                        .border_x_1()
-                                        .border_color(color(p.border_default))
-                                        .when(last, |d| d.border_b_1().rounded_b(px(6.)))
-                                        .overflow_hidden()
-                                        .child(row),
-                                ),
+                                page_column(window)
+                                    .debug_selector(move || format!("repo-list-row-{idx}"))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .flex_col()
+                                            .border_x_1()
+                                            .border_color(color(p.border_default))
+                                            .when(last, |d| d.border_b_1().rounded_b(px(6.)))
+                                            .overflow_hidden()
+                                            .child(row),
+                                    ),
                             )
                             .into_any_element();
                     }
@@ -1359,6 +1369,36 @@ mod saved_checks {
         })
         .unwrap();
         assert_eq!(std::fs::read_to_string(file).unwrap(), format!("{head}{b}{c}{a}{d}"));
+    }
+
+    #[gpui_kit::test]
+    fn page_mode_keeps_the_header_and_rows_in_the_same_column(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        let (page, vcx) =
+            cx.add_window_view(|window, cx| RepoList::new(1, "a/b".into(), "is:open".into(), false, window, cx));
+        page.update(cx, |page, _, _| {
+            page.items = (1..=3)
+                .map(|n| ListItem {
+                    number: n,
+                    title: format!("Issue {n}"),
+                    state: "OPEN".into(),
+                    ..Default::default()
+                })
+                .collect();
+            page.list.reset(page.items.len());
+        })
+        .unwrap();
+        for _ in 0..3 {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            vcx.run_until_parked();
+        }
+        let head = vcx.debug_bounds("repo-list-head").expect("list header is drawn");
+        let row = vcx.debug_bounds("repo-list-row-0").expect("list row is drawn");
+        assert_eq!(head.origin.x, row.origin.x);
+        assert_eq!(head.size.width, row.size.width);
     }
 
     #[gpui_kit::test]
