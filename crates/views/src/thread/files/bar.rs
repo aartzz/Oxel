@@ -19,6 +19,27 @@ impl ThreadPage {
         let total = state.files.len();
         let viewed = state.viewed;
         let drafts = state.drafts.len() + self.model.pending_count as usize;
+        let narrow = window.viewport_size().width < px(960.);
+        let renamed_notice = (!narrow && state.filter.hide_renamed).then(|| {
+            hstack(6.)
+                .flex_none()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(color(p.fg_muted))
+                        .child(super::filter::renamed_hidden_label(state.hidden_renamed)),
+                )
+                .child(
+                    Button::new("show-renamed")
+                        .small()
+                        .ghost()
+                        .label("Show renamed")
+                        .accessibility_label("Show renamed files")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.change_filter(|f| f.hide_renamed = false, cx);
+                        })),
+                )
+        });
         hstack(12.)
             .absolute()
             .top(self.covered())
@@ -40,7 +61,8 @@ impl ThreadPage {
                 }),
             ))
             .child(self.commits_menu(cx))
-            .child(self.filter_menu(cx))
+            .child(self.filter_menu(narrow, cx))
+            .children(renamed_notice)
             .children(state.quiet.then(|| {
                 let hidden: usize =
                     state.files.iter().map(|f| diff_look::hidden_whitespace_lines(&f.sent, &f.diff)).sum();

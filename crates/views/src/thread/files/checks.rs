@@ -543,3 +543,118 @@ fn changing_diff_settings_updates_an_open_diff(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+#[gpui_kit::test]
+fn hide_renamed_counts_intersects_reveals_and_guards_line_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_page(dir.path(), cx);
+    let make = |name: &str, status: &str, changes: u64, mine: bool| {
+        let mut f = super::tests::file(name);
+        f.info.status = status.into();
+        f.info.changes = changes;
+        f.mine = mine;
+        f
+    };
+
+    window
+        .update(cx, |page, window, cx| {
+            let state = page.files.as_mut().unwrap();
+            state.files = vec![
+                make("src/pure_move.rs", "renamed", 0, true),
+                make("src/edited_move.rs", "renamed", 4, false),
+                make("src/viewed_move.rs", "renamed", 2, true),
+                make("src/deleted.rs", "removed", 5, true),
+                make("src/edit.rs", "modified", 3, true),
+            ];
+            state.drafts.push(super::review::Draft {
+                at: sync::LineComment {
+                    path: "src/edited_move.rs".into(),
+                    line: 1,
+                    side: "LEFT".into(),
+                    start_line: None,
+                    start_side: None,
+                    body: "keep draft".into(),
+                },
+                commit: HEAD.into(),
+            });
+            std::sync::Arc::get_mut(&mut page.model).unwrap().viewed.insert("src/viewed_move.rs".into());
+            page.arrange_files(cx);
+
+            // Hiding renamed hides pure, edited, and viewed renames (3 total).
+            page.change_filter(|f| f.hide_renamed = true, cx);
+            let s = page.files.as_ref().unwrap();
+            assert_eq!(s.hidden_renamed, 3);
+            assert_eq!(s.order.as_deref(), Some(&[3, 4][..]));
+            assert_eq!(s.viewed, 1, "whole-PR viewed total stays unchanged");
+            assert_eq!(s.drafts[0].at.body, "keep draft");
+
+            // Adding Hide viewed lowers the incremental hidden-renamed count from 3 to 2.
+            page.change_filter(|f| f.hide_viewed = true, cx);
+            let s = page.files.as_ref().unwrap();
+            assert_eq!(s.hidden_renamed, 2);
+            assert_eq!(s.order.as_deref(), Some(&[3, 4][..]));
+
+            // Show renamed restores only the two unviewed renames (viewed stays hidden).
+            page.change_filter(|f| f.hide_renamed = false, cx);
+            let s = page.files.as_ref().unwrap();
+            assert_eq!(s.hidden_renamed, 0);
+            assert_eq!(s.order.as_deref(), Some(&[0, 1, 3, 4][..]));
+
+            // Intersects with path and ownership filters.
+            page.change_filter(
+                |f| {
+                    f.hide_viewed = false;
+                    f.hide_renamed = true;
+                    f.mine = true;
+                    f.name = "move".into();
+                },
+                cx,
+            );
+            assert_eq!(page.files.as_ref().unwrap().hidden_renamed, 2);
+
+            // Status change recomputes hidden count immediately.
+            page.files.as_mut().unwrap().files[0].info.status = "modified".into();
+            page.arrange_files(cx);
+            assert_eq!(page.files.as_ref().unwrap().hidden_renamed, 1);
+
+            // Explicit navigation reveals a hidden renamed file (old-side thread included).
+            let t = &mut std::sync::Arc::get_mut(&mut page.model).unwrap().threads[0];
+            t.path = "src/edited_move.rs".into();
+            t.old_side = true;
+            t.first_line = Some(1);
+            t.first_commit = HEAD.into();
+            page.go_to_line(0, window, cx);
+            let s = page.files.as_ref().unwrap();
+            assert!(!s.filter.hide_renamed);
+            assert!(s.order.as_ref().unwrap().contains(&1));
+
+            // Active line editor blocks filter changes that would hide its file.
+            let target = Target::Lines(super::Lines { file: 1, old_side: true, from: 0, to: 0, whole: false });
+            page.write(target, "", window, cx);
+            page.change_filter(|f| f.hide_renamed = true, cx);
+            assert!(!page.files.as_ref().unwrap().filter.hide_renamed);
+            page.writing = None;
+
+            // All-renamed PR shows FileRow::Nothing and Clear filters restores everything.
+            let s = page.files.as_mut().unwrap();
+            s.files = vec![make("a.rs", "renamed", 0, false), make("b.rs", "renamed", 2, false)];
+            s.filter.hide_renamed = true;
+            s.filter.name = "a".into();
+            s.name.update(cx, |input, cx| input.set_value("a", window, cx));
+            page.arrange_files(cx);
+            assert!(page.files.as_ref().unwrap().rows.contains(&FileRow::Nothing));
+            assert_eq!(page.files.as_ref().unwrap().hidden_renamed, 1);
+
+            page.clear_filters(window, cx);
+            let s = page.files.as_ref().unwrap();
+            assert!(!s.filter.hide_renamed);
+            assert!(s.filter.name.is_empty());
+            assert_eq!(s.order.as_deref(), Some(&[0, 1][..]));
+            assert_eq!(s.drafts[0].at.body, "keep draft");
+        })
+        .unwrap();
+
+    // No network mutations were queued by any filter or reveal action.
+    let pending = window.update(cx, |_, _, cx| crate::hub(cx).read(cx).store.outbox(Some(ACCOUNT)).unwrap()).unwrap();
+    assert!(pending.is_empty());
+}

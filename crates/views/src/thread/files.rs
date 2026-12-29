@@ -267,8 +267,9 @@ pub(super) struct Files {
     show_notes: bool,
     /// Files that pass the filter. `None` when the tree has to be made anew.
     order: Option<Vec<usize>>,
-    /// How many files are viewed, and how many comments each has.
+    /// How many files are viewed, how many renamed files are hidden, and how many comments each has.
     viewed: usize,
+    hidden_renamed: usize,
     comments: Vec<usize>,
     /// Files opened although they start closed.
     opened: HashSet<String>,
@@ -328,6 +329,7 @@ impl Files {
             show_notes: true,
             order: None,
             viewed: 0,
+            hidden_renamed: 0,
             comments: vec![],
             opened: HashSet::new(),
             as_rich: HashMap::new(),
@@ -447,8 +449,17 @@ impl ThreadPage {
         let Some(state) = &mut self.files else { return };
         let viewed: Vec<bool> = state.files.iter().map(|f| self.model.viewed.contains(&f.info.filename)).collect();
         state.viewed = viewed.iter().filter(|v| **v).count();
-        let passes = |&f: &usize| state.filter.passes(&state.files[f], viewed[f]);
-        let order: Vec<usize> = (0..state.files.len()).filter(passes).collect();
+        let mut hidden_renamed = 0usize;
+        let mut order = Vec::with_capacity(state.files.len());
+        for (f, file) in state.files.iter().enumerate() {
+            let without_renamed = state.filter.passes_without_renamed(file, viewed[f]);
+            if without_renamed && state.filter.hide_renamed && file.info.status == "renamed" {
+                hidden_renamed += 1;
+            } else if without_renamed {
+                order.push(f);
+            }
+        }
+        state.hidden_renamed = hidden_renamed;
         if state.order.as_ref() != Some(&order) {
             state.tree = Rc::new(tree(order.iter().map(|&f| (f, state.files[f].info.filename.as_str()))));
             state.order = Some(order);
@@ -647,13 +658,22 @@ impl ThreadPage {
         let max = state.rows.len().min(rows.len()) - same;
         let tail = state.rows.iter().rev().zip(rows.iter().rev()).take(max).take_while(|(a, b)| a == b).count();
         let top = state.list.logical_scroll_top();
+        let prev_file = state.file_at(top.item_ix);
         let roots: Vec<u64> = self.model.threads.iter().map(|t| t.root).collect();
         let before = std::mem::replace(&mut state.roots, roots);
         let thread = |t: usize| state.roots.iter().position(|root| before.get(t) == Some(root));
         let changed = same..state.rows.len() - tail;
         let kept = still_at(&state.rows, &rows, changed, top.item_ix, |row| recount(row, thread));
         state.list.splice(same..state.rows.len() - tail, rows.len() - tail - same);
-        if let Some((item_ix, exact)) = kept {
+        if let Some(prev) = prev_file
+            && state.order.as_ref().is_some_and(|o| !o.contains(&prev))
+        {
+            let order = state.order.as_deref().unwrap_or_default();
+            let fallback =
+                order.iter().copied().find(|&f| f > prev).or_else(|| order.iter().copied().rev().find(|&f| f < prev));
+            let target = fallback.and_then(|f| rows.iter().position(|r| *r == FileRow::Head(f))).unwrap_or(0);
+            state.list.scroll_to(ListOffset { item_ix: target, offset_in_item: px(0.) });
+        } else if let Some((item_ix, exact)) = kept {
             let offset_in_item = if exact { top.offset_in_item } else { px(0.) };
             state.list.scroll_to(ListOffset { item_ix, offset_in_item });
         }
@@ -766,10 +786,13 @@ impl ThreadPage {
     /// Shows a thread at its place in the diff.
     pub(super) fn go_to_line(&mut self, thread: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.set_tab(super::Tab::Files, window, cx);
+        let path = self.model.threads[thread].path.clone();
+        if let Some(head) = self.files.as_ref().and_then(|s| s.files.iter().position(|f| f.info.filename == path)) {
+            self.reveal_file_for_thread(head, cx);
+        }
         let Some(state) = &self.files else { return };
         let row = state.rows.iter().position(|r| *r == FileRow::Thread(Row::ThreadHead(thread)));
-        let path = &self.model.threads[thread].path;
-        let head = state.files.iter().position(|f| f.info.filename == *path);
+        let head = state.files.iter().position(|f| f.info.filename == path);
         match (row, head) {
             (Some(row), _) => self.show_conversation(row, cx),
             (None, Some(head)) => self.go_to_file(head, cx),

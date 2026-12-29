@@ -378,9 +378,19 @@ impl ThreadPage {
                 .into_any_element(),
             FileRow::Nothing => div()
                 .pt(px(48.))
-                .text_center()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.))
                 .text_color(color(p.fg_muted))
                 .child("No files match the filter.")
+                .child(
+                    Button::new("clear-file-filters")
+                        .small()
+                        .label("Clear filters")
+                        .accessibility_label("Clear filters")
+                        .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx))),
+                )
                 .into_any_element(),
             FileRow::Message(f) => {
                 let file = self.files.as_ref().map(|s| &s.files[f]);

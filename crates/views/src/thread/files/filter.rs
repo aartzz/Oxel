@@ -18,6 +18,7 @@ pub(super) struct Filter {
     pub mine: bool,
     pub hide_viewed: bool,
     pub hide_removed: bool,
+    pub hide_renamed: bool,
 }
 
 /// ".rs", or the whole name of a file without a dot in it.
@@ -26,8 +27,12 @@ pub(super) fn kind(path: &str) -> &str {
     name.rfind('.').filter(|at| *at > 0).map_or(name, |at| &name[at..])
 }
 
+pub(super) fn renamed_hidden_label(count: usize) -> String {
+    if count == 1 { "1 renamed file hidden".into() } else { format!("{count} renamed files hidden") }
+}
+
 impl Filter {
-    pub fn passes(&self, file: &File, viewed: bool) -> bool {
+    pub fn passes_without_renamed(&self, file: &File, viewed: bool) -> bool {
         let path = &file.info.filename;
         (self.name.is_empty() || path.to_lowercase().contains(&self.name))
             && !(self.hide_viewed && viewed)
@@ -36,40 +41,155 @@ impl Filter {
             && (self.without.is_empty() || !self.without.contains(kind(path)))
     }
 
+    pub fn passes(&self, file: &File, viewed: bool) -> bool {
+        self.passes_without_renamed(file, viewed) && !(self.hide_renamed && file.info.status == "renamed")
+    }
+
     /// Whether the menu says something. The name has its own field.
-    fn is_set(&self) -> bool {
+    pub fn is_set(&self) -> bool {
         *self != Self { name: self.name.clone(), ..Default::default() }
     }
 }
 
 impl ThreadPage {
+    fn filter_hides_active_editor(&self, next: &Filter) -> bool {
+        let Some(super::Writing { on: super::Target::Lines(lines), .. }) = &self.writing else {
+            return false;
+        };
+        let Some(state) = &self.files else { return false };
+        let Some(file) = state.files.get(lines.file) else { return false };
+        let viewed = self.model.viewed.contains(&file.info.filename);
+        !next.passes(file, viewed)
+    }
+
     pub(super) fn change_filter(&mut self, change: impl FnOnce(&mut Filter), cx: &mut Context<Self>) {
+        let Some(next) = self.files.as_ref().map(|state| {
+            let mut next = state.filter.clone();
+            change(&mut next);
+            next
+        }) else {
+            return;
+        };
+        if self.filter_hides_active_editor(&next) {
+            return;
+        }
         if let Some(state) = &mut self.files {
-            change(&mut state.filter);
+            state.filter = next;
             self.arrange_files(cx);
         }
     }
 
-    pub(super) fn filter_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter_hides_active_editor(&Filter::default()) {
+            return;
+        }
+        if let Some(state) = &mut self.files {
+            state.filter = Filter::default();
+            state.name.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.arrange_files(cx);
+    }
+
+    pub(super) fn reveal_file_for_thread(&mut self, file_ix: usize, cx: &mut Context<Self>) {
+        let Some(state) = &mut self.files else { return };
+        let Some(file) = state.files.get(file_ix) else { return };
+        let viewed = self.model.viewed.contains(&file.info.filename);
+        if state.filter.passes(file, viewed) {
+            return;
+        }
+        let mut changed = false;
+        if state.filter.hide_renamed && file.info.status == "renamed" {
+            state.filter.hide_renamed = false;
+            changed = true;
+        }
+        if !state.filter.passes(file, viewed) {
+            if state.filter.hide_viewed && viewed {
+                state.filter.hide_viewed = false;
+                changed = true;
+            }
+            if state.filter.hide_removed && file.info.status == "removed" {
+                state.filter.hide_removed = false;
+                changed = true;
+            }
+            if state.filter.mine && !file.mine {
+                state.filter.mine = false;
+                changed = true;
+            }
+            if state.filter.without.remove(kind(&file.info.filename)) {
+                changed = true;
+            }
+            if !state.filter.name.is_empty() && !file.info.filename.to_lowercase().contains(&state.filter.name) {
+                state.filter.name.clear();
+                changed = true;
+            }
+        }
+        if changed {
+            self.arrange_files(cx);
+        }
+    }
+
+    pub(super) fn filter_menu(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let state = self.files.as_ref().expect("drawing files");
         let (filter, kinds) = (state.filter.clone(), state.kinds.clone());
-        let mine = state.has_owners;
+        let (mine, hidden_renamed) = (state.has_owners, state.hidden_renamed);
+        let editor_file = match &self.writing {
+            Some(super::Writing { on: super::Target::Lines(lines), .. }) => {
+                state.files.get(lines.file).map(|f| (f.clone(), self.model.viewed.contains(&f.info.filename)))
+            }
+            _ => None,
+        };
         let view = cx.entity().downgrade();
-        let label = if filter.is_set() { "Filter: on" } else { "Filter" };
-        Button::new("filter-menu").small().label(label).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
-            let item = |label: SharedString, checked: bool, change: Rc<dyn Fn(&mut Filter)>| {
-                let view = view.clone();
-                PopupMenuItem::new(label).checked(checked).on_click(move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| this.change_filter(&*change, cx));
-                })
+        let label = if narrow && filter.hide_renamed {
+            let short = if hidden_renamed == 1 {
+                "Filter (1 renamed hidden)".into()
+            } else {
+                format!("Filter ({hidden_renamed} renamed hidden)")
             };
+            SharedString::from(short)
+        } else if filter.is_set() {
+            "Filter: on".into()
+        } else {
+            "Filter".into()
+        };
+        Button::new("filter-menu").small().label(label).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+            let blocked_by_editor = |change: &dyn Fn(&mut Filter)| -> bool {
+                let Some((file, viewed)) = &editor_file else { return false };
+                let mut next = filter.clone();
+                change(&mut next);
+                !next.passes(file, *viewed)
+            };
+            let item =
+                |label: SharedString, checked: bool, hint: Option<&'static str>, change: Rc<dyn Fn(&mut Filter)>| {
+                    let view = view.clone();
+                    let blocked = blocked_by_editor(&*change);
+                    let mut entry = PopupMenuItem::new(label).checked(checked).disabled(blocked);
+                    if blocked {
+                        entry = entry.accessibility_label("Finish or cancel this comment first.");
+                    } else if let Some(hint) = hint {
+                        entry = entry.accessibility_label(hint);
+                    }
+                    entry.on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.change_filter(&*change, cx));
+                    })
+                };
             menu = menu.scrollable(true).max_h(px(480.));
+            if narrow && filter.hide_renamed {
+                menu = menu
+                    .item(item("Show renamed".into(), false, None, Rc::new(|f| f.hide_renamed = false)))
+                    .separator();
+            }
             menu = menu
-                .item(item("Hide viewed files".into(), filter.hide_viewed, Rc::new(|f| f.hide_viewed ^= true)))
-                .item(item("Hide deleted files".into(), filter.hide_removed, Rc::new(|f| f.hide_removed ^= true)))
+                .item(item("Hide viewed files".into(), filter.hide_viewed, None, Rc::new(|f| f.hide_viewed ^= true)))
+                .item(item("Hide deleted files".into(), filter.hide_removed, None, Rc::new(|f| f.hide_removed ^= true)))
+                .item(item(
+                    "Hide renamed files".into(),
+                    filter.hide_renamed,
+                    Some("Hide renamed files. Also hides renames with edits."),
+                    Rc::new(|f| f.hide_renamed ^= true),
+                ))
                 .item(
-                    item("Only files I own".into(), filter.mine, Rc::new(|f| f.mine ^= true))
-                        .disabled(!mine && !filter.mine),
+                    item("Only files I own".into(), filter.mine, None, Rc::new(|f| f.mine ^= true))
+                        .disabled((!mine && !filter.mine) || blocked_by_editor(&|f| f.mine ^= true)),
                 );
             if kinds.len() > 1 {
                 menu = menu.separator().label("Types");
@@ -80,12 +200,12 @@ impl ThreadPage {
                             f.without.insert(name.clone());
                         }
                     };
-                    menu = menu.item(item(label.into(), !filter.without.contains(kind), Rc::new(toggle)));
+                    menu = menu.item(item(label.into(), !filter.without.contains(kind), None, Rc::new(toggle)));
                 }
             }
             if filter.is_set() {
                 let clear = |f: &mut Filter| *f = Filter { name: std::mem::take(&mut f.name), ..Default::default() };
-                menu = menu.separator().item(item("Show all files".into(), false, Rc::new(clear)));
+                menu = menu.separator().item(item("Show all files".into(), false, None, Rc::new(clear)));
             }
             menu
         })
