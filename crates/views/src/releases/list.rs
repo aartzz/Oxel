@@ -548,6 +548,10 @@ impl Page for ReleasesPage {
             .collect()
     }
 
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        Some(crate::bits::list_scroll_top(&self.list))
+    }
+
     fn title(&self, _: &App) -> SharedString {
         self.place().title().into()
     }

@@ -1829,6 +1829,13 @@ impl Page for CodePage {
         title::repo_actions(self.account, &self.repo, cx)
     }
 
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        if self.is_file {
+            return None;
+        }
+        Some(crate::bits::list_scroll_top(&self.list))
+    }
+
     fn title(&self, _: &App) -> SharedString {
         if self.path.is_empty() {
             self.repo.clone().into()

@@ -612,6 +612,7 @@ pub struct HistoryPage {
     query: Entity<InputState>,
     last_query: SharedString,
     list: ListState,
+    has_list_head: bool,
     version: u64,
     day: i64,
     focus: FocusHandle,
@@ -658,6 +659,7 @@ impl HistoryPage {
             query,
             last_query: SharedString::default(),
             list: ListState::new(0, ListAlignment::Top, px(600.)),
+            has_list_head: false,
             version: u64::MAX,
             day: local_day(time::now(), time::local_offset()),
             focus: cx.focus_handle(),
@@ -689,7 +691,7 @@ impl HistoryPage {
             if same_len {
                 self.list.remeasure();
             } else {
-                self.list.reset(self.rows.len());
+                self.list.reset(self.rows.len() + usize::from(self.has_list_head));
             }
         }
     }
@@ -706,7 +708,7 @@ impl HistoryPage {
         let row_index = visits[next];
         if let Row::Visit(entry) = &self.rows[row_index] {
             self.selected = Some(entry.place.clone());
-            self.list.scroll_to_reveal_item(row_index);
+            self.list.scroll_to_reveal_item(row_index + usize::from(self.has_list_head));
             cx.notify();
         }
     }
@@ -822,6 +824,10 @@ impl Focusable for HistoryPage {
 }
 
 impl Page for HistoryPage {
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        Some(crate::bits::list_scroll_top(&self.list))
+    }
+
     fn title(&self, _: &App) -> SharedString {
         "History".into()
     }
@@ -859,6 +865,71 @@ impl Render for HistoryPage {
             })
             .sum();
 
+        let page_mode = crate::bits::lists_as_page(cx) && count > 0;
+        crate::bits::sync_list_head(&self.list, &mut self.has_list_head, page_mode);
+        let top_section = move |this: &Self, window: &Window, cx: &mut Context<Self>| {
+            let p = cx.palette();
+            page_column(window)
+                .flex_none()
+                .pt(px(16.))
+                .when(!page_mode, |d| d.pb(px(16.)))
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(
+                    hstack(12.)
+                        .flex_none()
+                        .justify_between()
+                        .child(
+                            hstack(12.)
+                                .child(octicon(Octicon::History, p.fg_muted).size(px(20.)))
+                                .child(heading("History"))
+                                .child(
+                                    Button::new("toggle-history")
+                                        .small()
+                                        .label(if capture(cx).is_some() { "Pause history" } else { "Resume history" })
+                                        .on_click(|_, _, cx| toggle(cx)),
+                                )
+                                .when(total > 0, |d| d.child(counter(total, p))),
+                        )
+                        .when(total > 0, |d| {
+                            d.child(
+                                Button::new("clear-history")
+                                    .small()
+                                    .label("Clear history")
+                                    .on_click(cx.listener(|this, _, window, cx| this.ask_clear(window, cx))),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .child(Input::new(&this.query).small().cleanable(true).aria_label("Filter history")),
+                )
+                .when(capture(cx).is_none(), |d| {
+                    d.child(
+                        div()
+                            .text_color(color(p.fg_muted))
+                            .child("History paused. Open tabs, cached pages and recent searches are still saved."),
+                    )
+                })
+                .when(uncleared, |d| {
+                    d.child(
+                        hstack(8.)
+                            .flex_none()
+                            .text_color(color(p.fg_danger))
+                            .child(octicon(Octicon::Alert, p.fg_danger))
+                            .child(div().flex_1().min_w_0().child(UNCLEARED))
+                            .child(
+                                Button::new("clear-again")
+                                    .small()
+                                    .label("Try again")
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                            ),
+                    )
+                })
+        };
+
         let body: AnyElement = if count == 0 {
             let message = if total == 0 {
                 "No history yet. Pages you open are kept here."
@@ -874,8 +945,34 @@ impl Render for HistoryPage {
                 .into_any_element()
         } else {
             let view = cx.entity();
-            let rows = list(self.list.clone(), move |i, _, cx| {
-                view.update(cx, |this, cx| this.row(i, count, multi_account, offset, cx))
+            let head_flag = self.has_list_head;
+            let rows = list(self.list.clone(), move |i, window, cx| {
+                view.update(cx, |this, cx| {
+                    if head_flag {
+                        if i == 0 {
+                            let header = top_section(this, window, cx);
+                            return div().w_full().flex().flex_col().pb(px(16.)).child(header).into_any_element();
+                        }
+                        let idx = i - 1;
+                        let first = idx == 0;
+                        let last = idx + 1 == count;
+                        let p = cx.palette();
+                        let row = this.row(idx, count, multi_account, offset, cx);
+                        return div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .when(last, |d| d.pb(px(16.)))
+                            .child(
+                                page_column(window)
+                                    .flex()
+                                    .flex_col()
+                                    .child(crate::bits::list_frame_row(first, last, p).overflow_hidden().child(row)),
+                            )
+                            .into_any_element();
+                    }
+                    this.row(i, count, multi_account, offset, cx)
+                })
             });
             div()
                 .relative()
@@ -907,7 +1004,9 @@ impl Render for HistoryPage {
             .on_action(cx.listener(|this, _: &Leave, window, cx| {
                 this.focus.focus(window, cx);
             }))
-            .child(
+            .child(if page_mode {
+                body
+            } else {
                 page_column(window)
                     .flex_1()
                     .min_h_0()
@@ -915,64 +1014,10 @@ impl Render for HistoryPage {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .child(
-                        hstack(12.)
-                            .flex_none()
-                            .justify_between()
-                            .child(
-                                hstack(12.)
-                                    .child(octicon(Octicon::History, p.fg_muted).size(px(20.)))
-                                    .child(heading("History"))
-                                    .child(
-                                        Button::new("toggle-history")
-                                            .small()
-                                            .label(if capture(cx).is_some() {
-                                                "Pause history"
-                                            } else {
-                                                "Resume history"
-                                            })
-                                            .on_click(|_, _, cx| toggle(cx)),
-                                    )
-                                    .when(total > 0, |d| d.child(counter(total, p))),
-                            )
-                            .when(total > 0, |d| {
-                                d.child(
-                                    Button::new("clear-history")
-                                        .small()
-                                        .label("Clear history")
-                                        .on_click(cx.listener(|this, _, window, cx| this.ask_clear(window, cx))),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .child(Input::new(&self.query).small().cleanable(true).aria_label("Filter history")),
-                    )
-                    .when(capture(cx).is_none(), |d| {
-                        d.child(
-                            div()
-                                .text_color(color(p.fg_muted))
-                                .child("History paused. Open tabs, cached pages and recent searches are still saved."),
-                        )
-                    })
-                    .when(uncleared, |d| {
-                        d.child(
-                            hstack(8.)
-                                .flex_none()
-                                .text_color(color(p.fg_danger))
-                                .child(octicon(Octicon::Alert, p.fg_danger))
-                                .child(div().flex_1().min_w_0().child(UNCLEARED))
-                                .child(
-                                    Button::new("clear-again")
-                                        .small()
-                                        .label("Try again")
-                                        .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
-                                ),
-                        )
-                    })
-                    .child(list_box(if count == 0 { EMPTY_LIST } else { rows_height }, p).child(body)),
-            )
+                    .child(top_section(self, window, cx))
+                    .child(list_box(if count == 0 { EMPTY_LIST } else { rows_height }, p).child(body))
+                    .into_any_element()
+            })
     }
 }
 

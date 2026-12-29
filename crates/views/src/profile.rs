@@ -1021,6 +1021,10 @@ impl Page for ProfilePage {
         }
     }
 
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        Some(crate::bits::list_scroll_top(&self.list))
+    }
+
     fn title(&self, _: &App) -> SharedString {
         if let Some(slug) = &self.star_list_slug {
             let matched = self

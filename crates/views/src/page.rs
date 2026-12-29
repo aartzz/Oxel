@@ -37,6 +37,10 @@ pub trait Page: Render + Focusable {
     fn picture(&self, _: &App) -> Option<(u64, String, bool)> {
         None
     }
+    /// How far this page is currently scrolled vertically, if it scrolls as a whole page.
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        None
+    }
     /// How much is new here. Only the inbox counts something.
     fn count(&self, _: &App) -> usize {
         0
@@ -161,6 +165,7 @@ pub trait AnyPage {
     fn icon(&self, cx: &App) -> (Octicon, u32);
     fn heading(&self, cx: &App) -> SharedString;
     fn picture(&self, cx: &App) -> Option<(u64, String, bool)>;
+    fn scroll_top(&self, cx: &App) -> Option<Pixels>;
     fn count(&self, cx: &App) -> usize;
     fn route(&self, cx: &App) -> Option<Route>;
     fn go(&self, route: &Route, window: &mut Window, cx: &mut App) -> bool;
@@ -194,6 +199,9 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn picture(&self, cx: &App) -> Option<(u64, String, bool)> {
         self.read(cx).picture(cx)
+    }
+    fn scroll_top(&self, cx: &App) -> Option<Pixels> {
+        self.read(cx).scroll_top(cx)
     }
     fn count(&self, cx: &App) -> usize {
         self.read(cx).count(cx)

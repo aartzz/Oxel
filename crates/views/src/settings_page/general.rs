@@ -175,6 +175,40 @@ impl General {
         )
     }
 
+    fn header_scroll_row(&self, header: settings::Header, cx: &App) -> Div {
+        use settings::Header;
+        setting_row(
+            &["view", "header"],
+            "Header",
+            "Scroll the header and repository tabs away as you read, or keep them visible.",
+            false,
+            segmented(
+                &["view", "header"],
+                header,
+                &[("Scrolls away", "scrolls", Header::Scrolls), ("Always visible", "stays", Header::Stays)],
+                cx,
+            ),
+            cx,
+        )
+    }
+
+    fn lists_scroll_row(&self, lists: settings::Lists, cx: &App) -> Div {
+        use settings::Lists;
+        setting_row(
+            &["view", "lists"],
+            "Long lists",
+            "Scroll the whole page including headings and filters, or keep lists inside their box.",
+            false,
+            segmented(
+                &["view", "lists"],
+                lists,
+                &[("Scroll the page", "page", Lists::Page), ("Scroll inside their box", "box", Lists::Box)],
+                cx,
+            ),
+            cx,
+        )
+    }
+
     fn offline_row(&self, ask: settings::Hold, cx: &App) -> Div {
         use settings::Hold;
         setting_row(
@@ -230,6 +264,8 @@ impl General {
             "tabs.swipe" => self.swipe_row(s.tabs.swipe, cx),
             "view.loading" => self.loading_row(s.view.loading, cx),
             "view.load_on_point" => self.load_on_point_row(s.view.load_on_point, cx),
+            "view.header" => self.header_scroll_row(s.view.header, cx),
+            "view.lists" => self.lists_scroll_row(s.view.lists, cx),
             "offline.ask" => self.offline_row(s.offline.ask, cx),
             "updates.check" => self.updates_row(s.updates.check, cx),
             _ => return None,
@@ -365,9 +401,13 @@ impl Render for General {
         let loading = group("Loading", cx)
             .child(self.loading_row(s.view.loading, cx))
             .child(self.load_on_point_row(s.view.load_on_point, cx));
+        let scrolling = group("Scrolling", cx)
+            .child(self.header_scroll_row(s.view.header, cx))
+            .child(self.lists_scroll_row(s.view.lists, cx));
         let groups = [
             group("Tabs", cx).children(tabs).child(restore).child(thread_title).child(first_opens).child(swipe),
             loading,
+            scrolling,
             group("History", cx).child(self.history_row(s.history.record, cx)),
             offline,
             self.updates(s.updates.check, cx),

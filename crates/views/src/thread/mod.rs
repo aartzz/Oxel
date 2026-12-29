@@ -1318,6 +1318,14 @@ impl Page for ThreadPage {
         self.aim_at(mark, cx);
     }
 
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        match self.tab {
+            Tab::Conversation => Some(crate::bits::list_scroll_top(&self.list)),
+            Tab::Commits | Tab::Checks => Some((-self.scroll.offset().y).max(px(0.))),
+            Tab::Files => None,
+        }
+    }
+
     fn title(&self, _: &App) -> SharedString {
         match self.model.title() {
             "" => format!("{} #{}", self.subject.repo, self.subject.number).into(),

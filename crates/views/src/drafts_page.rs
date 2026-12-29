@@ -390,6 +390,7 @@ pub struct DraftsPage {
     /// The draft key currently asking "Delete this draft?".
     confirming: Option<String>,
     list: ListState,
+    has_list_head: bool,
     last_seen: Instant,
     focus: FocusHandle,
 }
@@ -410,6 +411,7 @@ impl DraftsPage {
             selected: None,
             confirming: None,
             list: ListState::new(0, ListAlignment::Top, px(600.)),
+            has_list_head: false,
             last_seen: Instant::now(),
             focus: cx.focus_handle(),
         };
@@ -478,7 +480,7 @@ impl DraftsPage {
             if same_len {
                 self.list.remeasure();
             } else {
-                self.list.reset(self.items.len());
+                self.list.reset(self.items.len() + usize::from(self.has_list_head));
             }
         }
     }
@@ -488,7 +490,7 @@ impl DraftsPage {
         let now = self.items.iter().position(|w| Some(&w.key) == self.selected.as_ref());
         let next = now.map_or(0, |i| i.saturating_add_signed(by).min(last));
         self.selected = Some(self.items[next].key.clone());
-        self.list.scroll_to_reveal_item(next);
+        self.list.scroll_to_reveal_item(next + usize::from(self.has_list_head));
         cx.notify();
     }
 
@@ -639,6 +641,10 @@ impl Focusable for DraftsPage {
 }
 
 impl Page for DraftsPage {
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        Some(crate::bits::list_scroll_top(&self.list))
+    }
+
     fn title(&self, _: &App) -> SharedString {
         "Drafts".into()
     }
@@ -665,6 +671,16 @@ impl Render for DraftsPage {
         let multi_account = hub(cx).read(cx).accounts.len() > 1;
         let rows_height = f32::from(row_height(ROW_HEIGHT, COMPACT_ROW, cx)) * count as f32;
 
+        let page_mode = crate::bits::lists_as_page(cx) && count > 0;
+        crate::bits::sync_list_head(&self.list, &mut self.has_list_head, page_mode);
+        let head_row = move |p: &ui::Palette| {
+            hstack(12.)
+                .flex_none()
+                .child(octicon(Octicon::Pencil, p.fg_muted).size(px(20.)))
+                .child(heading("Drafts"))
+                .when(count > 0, |d| d.child(counter(count, p)))
+        };
+
         let body: AnyElement = if count == 0 {
             vstack(10.)
                 .flex_1()
@@ -677,8 +693,39 @@ impl Render for DraftsPage {
                 .into_any_element()
         } else {
             let view = cx.entity();
-            let rows = list(self.list.clone(), move |i, _, cx| {
-                view.update(cx, |this, cx| this.row(i, count, multi_account, cx))
+            let head_flag = self.has_list_head;
+            let rows = list(self.list.clone(), move |i, window, cx| {
+                view.update(cx, |this, cx| {
+                    if head_flag {
+                        if i == 0 {
+                            let p = cx.palette();
+                            return div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .child(page_column(window).py(px(16.)).flex().flex_col().child(head_row(p)))
+                                .into_any_element();
+                        }
+                        let idx = i - 1;
+                        let first = idx == 0;
+                        let last = idx + 1 == count;
+                        let p = cx.palette();
+                        let row = this.row(idx, count, multi_account, cx);
+                        return div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .when(last, |d| d.pb(px(16.)))
+                            .child(
+                                page_column(window)
+                                    .flex()
+                                    .flex_col()
+                                    .child(crate::bits::list_frame_row(first, last, p).overflow_hidden().child(row)),
+                            )
+                            .into_any_element();
+                    }
+                    this.row(i, count, multi_account, cx)
+                })
             });
             div()
                 .relative()
@@ -713,7 +760,9 @@ impl Render for DraftsPage {
                     cx.notify();
                 }
             }))
-            .child(
+            .child(if page_mode {
+                body
+            } else {
                 page_column(window)
                     .flex_1()
                     .min_h_0()
@@ -721,15 +770,10 @@ impl Render for DraftsPage {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .child(
-                        hstack(12.)
-                            .flex_none()
-                            .child(octicon(Octicon::Pencil, p.fg_muted).size(px(20.)))
-                            .child(heading("Drafts"))
-                            .when(count > 0, |d| d.child(counter(count, p))),
-                    )
-                    .child(list_box(if count == 0 { EMPTY_LIST } else { rows_height }, p).child(body)),
-            )
+                    .child(head_row(p))
+                    .child(list_box(if count == 0 { EMPTY_LIST } else { rows_height }, p).child(body))
+                    .into_any_element()
+            })
     }
 }
 

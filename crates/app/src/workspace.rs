@@ -592,6 +592,8 @@ pub struct Workspace {
     /// How far the tabs are scrolled, when there are too many to fit.
     strip: ScrollHandle,
     swipe: swipe::SwipeState,
+    header_hide: f32,
+    header_tab: u64,
     /// Has the keyboard when nothing on the page does, so shortcuts always work.
     focus: FocusHandle,
     measured: bool,
@@ -828,6 +830,8 @@ impl Workspace {
             menu: None,
             strip: ScrollHandle::new(),
             swipe: swipe::SwipeState::default(),
+            header_hide: 0.,
+            header_tab: 0,
             focus: cx.focus_handle(),
             measured: false,
             link_preview: None,
@@ -2307,14 +2311,26 @@ impl Render for Workspace {
             }
         };
         let signing_in = self.sign_in.is_some();
+        let active_tab_id = self.tabs[self.active].id;
+        let active_page = self.tabs[self.active].page.as_ref();
+        let nav = (!signing_in).then(|| page_nav(&self.tabs[self.active].place, cx)).flatten();
+        let header_scrolls = hub(cx).read(cx).settings.view.header == settings::Header::Scrolls;
+        let scroll_top = active_page.and_then(|p| p.scroll_top(cx));
+        let max_hide = 48. + if nav.is_some() { 44. } else { 0. };
+        if self.header_tab != active_tab_id || !header_scrolls || scroll_top.is_none_or(|t| t <= px(1.)) {
+            self.header_hide = 0.;
+            self.header_tab = active_tab_id;
+        }
+        let hide = if header_scrolls { self.header_hide.clamp(0., max_hide) } else { 0. };
         // Everything above the page is one surface, down to the only line there is.
         let top =
             div().flex_none().w_full().flex().flex_col().child(self.title_bar(window, cx)).when(!signing_in, |d| {
                 d.bg(color(p.bg_inset))
                     .border_b_1()
                     .border_color(color(p.border_default))
-                    .child(self.header(window, cx))
-                    .children(page_nav(&self.tabs[self.active].place, cx))
+                    .child(div().w_full().h(px((max_hide - hide).max(0.))).overflow_hidden().child(
+                        div().w_full().flex().flex_col().mt(px(-hide)).child(self.header(window, cx)).children(nav),
+                    ))
                     .children(views::focus_bar(&self.tabs[self.active].place, cx))
             });
         let top = top.when(self.crash_notice, |d| d.child(self.crash_bar(cx))).when(reading_report, |d| {
@@ -2375,9 +2391,8 @@ impl Render for Workspace {
             )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let horizontal_child = ui::take_horizontal_scroll(window, cx);
-                let enabled = hub(cx).read(cx).settings.tabs.swipe
-                    && swipe::system_swipe_enabled()
-                    && !this.overlays_open(window, cx);
+                let settings = hub(cx).read(cx).settings.clone();
+                let enabled = settings.tabs.swipe && swipe::system_swipe_enabled() && !this.overlays_open(window, cx);
                 let (can_back, can_forward) =
                     (!this.tabs[this.active].back.is_empty(), !this.tabs[this.active].forward.is_empty());
                 let prev = this.swipe.indicator();
@@ -2389,9 +2404,35 @@ impl Render for Workspace {
                     can_forward,
                     horizontal_child,
                 );
+                let mut changed = this.swipe.indicator() != prev;
                 if let Some(dir) = committed {
                     this.step(matches!(dir, swipe::SwipeStep::Forward), window, cx);
-                } else if this.swipe.indicator() != prev {
+                    return;
+                }
+                if settings.view.header == settings::Header::Scrolls
+                    && this.sign_in.is_none()
+                    && !this.overlays_open(window, cx)
+                    && let Some(top) = this.tabs[this.active].page.as_ref().and_then(|p| p.scroll_top(cx))
+                {
+                    let has_nav = page_nav(&this.tabs[this.active].place, cx).is_some();
+                    let max_hide = 48. + if has_nav { 44. } else { 0. };
+                    let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+                    let next = if top <= px(1.) {
+                        0.
+                    } else if dy < 0. {
+                        (this.header_hide - dy).min(max_hide).min(f32::from(top))
+                    } else if dy > 0. {
+                        (this.header_hide - dy).max(0.)
+                    } else {
+                        this.header_hide
+                    };
+                    if (next - this.header_hide).abs() > 0.5 {
+                        this.header_hide = next;
+                        this.header_tab = this.tabs[this.active].id;
+                        changed = true;
+                    }
+                }
+                if changed {
                     cx.notify();
                 }
             }))
@@ -3448,5 +3489,27 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn header_scroll_mode_toggles_hide_and_stays_cleanly(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = with_tabs(cx, dir.path(), &[Route::Home]);
+        cx.run_until_parked();
+        window
+            .update(cx, |this, _, cx| {
+                this.header_hide = 40.;
+                this.header_tab = this.tabs[this.active].id;
+                assert_eq!(hub(cx).read(cx).settings.view.header, settings::Header::Scrolls);
+                hub(cx).clone().update(cx, |h, _| h.settings.view.header = settings::Header::Stays);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |this, window, cx| {
+                let _ = this.render(window, cx);
+                assert_eq!(this.header_hide, 0., "stays mode resets hidden header");
+            })
+            .unwrap();
     }
 }

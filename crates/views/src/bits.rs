@@ -75,6 +75,42 @@ pub fn list_box(height: f32, p: &Palette) -> Div {
         .overflow_hidden()
 }
 
+/// Whether long lists scroll the whole page instead of inside a bordered box.
+pub fn lists_as_page(cx: &App) -> bool {
+    crate::hub(cx).read(cx).settings.view.lists == settings::Lists::Page
+}
+
+/// Border styling for one row inside a page-scrolling list frame.
+pub fn list_frame_row(first: bool, last: bool, p: &Palette) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .border_x_1()
+        .border_color(color(p.border_default))
+        .when(first, |d| d.border_t_1().rounded_t(px(6.)))
+        .when(last, |d| d.border_b_1().rounded_b(px(6.)))
+}
+
+/// Synchronizes whether row `0` is a page-header slot, preserving scroll position across mode switches.
+pub fn sync_list_head(list: &ListState, has_head: &mut bool, want: bool) {
+    if *has_head == want {
+        return;
+    }
+    *has_head = want;
+    if want {
+        list.splice(0..0, 1);
+    } else {
+        list.splice(0..1, 0);
+    }
+}
+
+/// Converts a `ListState` scroll position into a simple vertical offset for header hiding.
+pub fn list_scroll_top(list: &ListState) -> Pixels {
+    let top = list.logical_scroll_top();
+    if top.item_ix == 0 { top.offset_in_item.max(px(0.)) } else { px(1000.) }
+}
+
 /// How tall the inside of such a box is when there is only a message in it.
 pub const EMPTY_LIST: f32 = 240.;
 

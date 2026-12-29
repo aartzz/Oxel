@@ -299,6 +299,7 @@ pub struct InboxView {
     peek: Peeking,
     checked: HashSet<Id>,
     list: ListState,
+    has_list_head: bool,
     focus: FocusHandle,
     undo: Option<Undo>,
     snooze_popup: Option<Entity<PopupMenu>>,
@@ -377,6 +378,7 @@ impl InboxView {
             peek: Default::default(),
             checked: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
+            has_list_head: false,
             focus: cx.focus_handle(),
             undo: None,
             snooze_popup: None,
@@ -480,7 +482,7 @@ impl InboxView {
             rows.push(Row::Thread(i));
         }
         let at = self.list.logical_scroll_top();
-        self.list.reset(rows.len());
+        self.list.reset(rows.len() + usize::from(self.has_list_head));
         self.list.scroll_to(at);
         self.rows = Rc::new(rows);
         let entries = &self.entries;
@@ -518,7 +520,8 @@ impl InboxView {
             self.peek.follow(account, route, cx);
         }
         // Keep the heading above the first thread in view.
-        self.list.scroll_to_reveal_item(if next == 0 { 0 } else { row });
+        let off = usize::from(self.has_list_head);
+        self.list.scroll_to_reveal_item(if next == 0 { 0 } else { row + off });
         cx.notify();
     }
 
@@ -1229,6 +1232,10 @@ impl Page for InboxView {
     fn heading(&self, _: &App) -> SharedString {
         "Notifications".into()
     }
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        Some(crate::bits::list_scroll_top(&self.list))
+    }
+
     fn title(&self, _: &App) -> SharedString {
         "Inbox".into()
     }
@@ -1255,9 +1262,87 @@ impl Render for InboxView {
             });
         }
         let p = cx.palette();
+        let page_mode = crate::bits::lists_as_page(cx) && !self.rows.is_empty() && self.checked.is_empty();
+        crate::bits::sync_list_head(&self.list, &mut self.has_list_head, page_mode);
         let view = cx.entity();
-        let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, cx))).size_full();
+        let head_flag = self.has_list_head;
+        let total_rows = self.rows.len();
         let group = hub(cx).read(cx).settings.inbox.group_by;
+        let search_bar = move |this: &Self, cx: &mut Context<Self>| {
+            let p = cx.palette();
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div().flex_1().child(
+                        Input::new(&this.search)
+                            .prefix(octicon(Octicon::Search, p.fg_muted))
+                            .aria_label("Filter notifications")
+                            .cleanable(true),
+                    ),
+                )
+                .children(this.keep_search(cx))
+                .child(
+                    Button::new("group")
+                        .label(format!("Group by: {}", GROUPS.iter().find(|g| g.2 == group).map_or("", |g| g.0)))
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, _, _| {
+                            GROUPS.iter().fold(menu, |menu, (label, key, it)| {
+                                menu.item(PopupMenuItem::new(*label).checked(*it == group).on_click(move |_, _, cx| {
+                                    let hub = hub(cx).clone();
+                                    hub.update(cx, |hub, cx| hub.set(&["inbox", "group_by"], *key, cx));
+                                }))
+                            })
+                        }),
+                )
+                .child(this.focus_button(cx))
+        };
+        let rows = list(self.list.clone(), move |i, _, cx| {
+            view.update(cx, |this, cx| {
+                if head_flag {
+                    if i == 0 {
+                        let p = cx.palette();
+                        return div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .p(px(16.))
+                            .pb(px(0.))
+                            .gap(px(16.))
+                            .child(search_bar(this, cx))
+                            .children(crate::refused::banners(&this.refused, cx).map(|b| b.flex_none()))
+                            .children(this.invitation_cards(cx))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .rounded_t(px(6.))
+                                    .border_t_1()
+                                    .border_x_1()
+                                    .border_color(color(p.border_default))
+                                    .overflow_hidden()
+                                    .child(this.toolbar(cx)),
+                            )
+                            .into_any_element();
+                    }
+                    let idx = i - 1;
+                    let last = idx + 1 == total_rows;
+                    let p = cx.palette();
+                    let row = this.row(idx, cx);
+                    return div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .px(px(16.))
+                        .when(last, |d| d.pb(px(16.)))
+                        .child(crate::bits::list_frame_row(false, last, p).overflow_hidden().child(row))
+                        .into_any_element();
+                }
+                this.row(i, cx)
+            })
+        })
+        .size_full();
         div()
             .relative()
             .size_full()
@@ -1278,49 +1363,21 @@ impl Render for InboxView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .p(px(16.))
+                    .when(!page_mode, |d| d.p(px(16.)).gap(px(16.)))
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
+                    .when(!page_mode, |d| {
+                        d.child(search_bar(self, cx))
+                            .children(crate::refused::banners(&self.refused, cx).map(|b| b.flex_none()))
+                            .children(self.invitation_cards(cx))
+                    })
                     .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div().flex_1().child(
-                                    Input::new(&self.search)
-                                        .prefix(octicon(Octicon::Search, p.fg_muted))
-                                        .aria_label("Filter notifications")
-                                        .cleanable(true),
-                                ),
-                            )
-                            .children(self.keep_search(cx))
-                            .child(
-                                Button::new("group")
-                                    .label(format!(
-                                        "Group by: {}",
-                                        GROUPS.iter().find(|g| g.2 == group).map_or("", |g| g.0)
-                                    ))
-                                    .dropdown_caret(true)
-                                    .dropdown_menu(move |menu, _, _| {
-                                        GROUPS.iter().fold(menu, |menu, (label, key, it)| {
-                                            menu.item(PopupMenuItem::new(*label).checked(*it == group).on_click(
-                                                move |_, _, cx| {
-                                                    let hub = hub(cx).clone();
-                                                    hub.update(cx, |hub, cx| hub.set(&["inbox", "group_by"], *key, cx));
-                                                },
-                                            ))
-                                        })
-                                    }),
-                            )
-                            .child(self.focus_button(cx)),
-                    )
-                    .children(crate::refused::banners(&self.refused, cx).map(|b| b.flex_none()))
-                    .children(self.invitation_cards(cx))
-                    .child(
-                        list_box(self.height(cx), p).child(self.toolbar(cx)).child(
+                        if page_mode {
+                            div().flex_1().min_h_0().flex().flex_col()
+                        } else {
+                            list_box(self.height(cx), p).child(self.toolbar(cx))
+                        }
+                        .child(
                             div()
                                 .id("inbox-list")
                                 .role(Role::List)

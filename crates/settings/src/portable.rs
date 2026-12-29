@@ -39,6 +39,8 @@ pub const EXPORTABLE: &[&[&str]] = &[
     &["inbox", "opens"],
     &["view", "loading"],
     &["view", "load_on_point"],
+    &["view", "header"],
+    &["view", "lists"],
     &["reviews", "keep_drafts_local"],
     &["diff", "view"],
     &["diff", "tab_width"],
@@ -322,6 +324,8 @@ fn display_value(norm_path: &[String], s: &Settings) -> String {
         "inbox.opens" => format!("{:?}", s.inbox.opens),
         "view.loading" => format!("{:?}", s.view.loading),
         "view.load_on_point" => bool_word(s.view.load_on_point),
+        "view.header" => format!("{:?}", s.view.header),
+        "view.lists" => format!("{:?}", s.view.lists),
         "reviews.keep_drafts_local" => bool_word(s.reviews.keep_drafts_local),
         "diff.view" => format!("{:?}", s.diff.view),
         "diff.tab_width" => s.diff.tab_width.to_string(),
@@ -680,5 +684,14 @@ message_command = "evil-array"
         let plan = plan_import(b"[history]\nrecord = false\n", &Settings::default(), |_| true, |_| true).unwrap();
         assert!(plan.changes.is_empty());
         assert!(plan.skipped.iter().any(|s| s.name == "history.record"));
+    }
+
+    #[test]
+    fn view_scrolling_settings_export_and_import() {
+        let res = export_toml("[view]\nheader = \"stays\"\nlists = \"box\"\n").unwrap();
+        assert!(res.toml.contains("header = \"stays\""), "{}", res.toml);
+        assert!(res.toml.contains("lists = \"box\""), "{}", res.toml);
+        let plan = plan_import(res.toml.as_bytes(), &Settings::default(), |_| true, |_| true).unwrap();
+        assert_eq!(plan.changes.len(), 2, "{:?}", plan.changes);
     }
 }

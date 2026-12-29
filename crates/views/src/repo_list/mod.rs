@@ -121,6 +121,7 @@ pub struct RepoList {
     compact: Option<bool>,
     sidebar: bool,
     list: ListState,
+    has_list_head: bool,
     picker: Option<(Filter, Entity<Picker>)>,
     focus: FocusHandle,
     /// When this was last on screen.
@@ -257,6 +258,7 @@ impl RepoList {
             compact: store.setting(DENSITY).ok().flatten(),
             sidebar: store.setting(SIDEBAR).ok().flatten().unwrap_or(true),
             list: ListState::new(0, ListAlignment::Top, px(600.)),
+            has_list_head: false,
             picker: None,
             focus,
             many,
@@ -346,7 +348,7 @@ impl RepoList {
         self.keys.clear();
         self.many.update(cx, |m, _| m.clear());
         self.selected = None;
-        self.list.reset(0);
+        self.list.reset(usize::from(self.has_list_head));
         self.items.clear();
         self.load(Some(FRESH), cx);
     }
@@ -464,20 +466,25 @@ impl RepoList {
             review: Some(item.review_decision.clone()),
         });
         // Rows may come in above what someone reads, or above the row the keys are on.
+        let head = usize::from(self.has_list_head);
         let top = self.list.logical_scroll_top();
+        let top_item = ListOffset {
+            item_ix: top.item_ix.saturating_sub(head),
+            offset_in_item: if top.item_ix >= head { top.offset_in_item } else { px(0.) },
+        };
         let find = |at: usize| {
             let spot = shape::spot(&self.heads, at, self.items.get(at)?.number);
             shape::find(&heads, &spot, items.iter().map(|i| i.number))
         };
-        let reading = shape::stay(top, &self.heads, &heads, find(top.item_ix));
+        let reading = shape::stay(top_item, &self.heads, &heads, find(top_item.item_ix));
         // Of one that is gone, the keys go on from its place.
         let last = items.len().checked_sub(1);
         let selected = self.selected.and_then(|at| find(at).or(last.map(|last| at.min(last))));
         let same = self.items.iter().zip(&items).take_while(|(a, b)| a.number == b.number).count();
-        self.list.splice(same..self.items.len(), items.len() - same);
+        self.list.splice((same + head)..(self.items.len() + head), items.len() - same);
         self.list.remeasure();
         if let Some(place) = reading {
-            self.list.scroll_to(place);
+            self.list.scroll_to(ListOffset { item_ix: place.item_ix + head, offset_in_item: place.offset_in_item });
         }
         let rows = items
             .iter()
@@ -556,7 +563,7 @@ impl RepoList {
     fn step(&mut self, by: crate::keys::Movement, cx: &mut Context<Self>) {
         let Some(next) = by.index(self.selected, self.items.len()) else { return };
         self.selected = Some(next);
-        self.list.scroll_to_reveal_item(next);
+        self.list.scroll_to_reveal_item(next + usize::from(self.has_list_head));
         if let Some(route) = self.route_of(next, PullTab::Conversation) {
             let account = self.account;
             hub(cx).clone().update(cx, |hub, cx| hub.preload(account, &route, cx));
@@ -566,9 +573,19 @@ impl RepoList {
     }
 
     fn look_ahead(&mut self, cx: &mut Context<Self>) {
+        let head = usize::from(self.has_list_head);
         let mut ahead = std::mem::take(&mut self.ahead);
-        ahead.look(self.account, &self.list, |at| self.route_of(at, PullTab::Conversation), cx);
+        ahead.look(
+            self.account,
+            &self.list,
+            |at| at.checked_sub(head).and_then(|i| self.route_of(i, PullTab::Conversation)),
+            cx,
+        );
         self.ahead = ahead;
+    }
+
+    pub(super) fn sync_list_head(&mut self, want: bool) {
+        crate::bits::sync_list_head(&self.list, &mut self.has_list_head, want);
     }
 
     fn is_pull(&self, number: u64) -> bool {
@@ -652,6 +669,10 @@ impl Page for RepoList {
 
     fn go(&mut self, route: &Route, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.query_in(route).map(|query| self.show(query, window, cx)).is_some()
+    }
+
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        Some(crate::bits::list_scroll_top(&self.list))
     }
 
     fn title(&self, _: &App) -> SharedString {

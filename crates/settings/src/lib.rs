@@ -48,6 +48,8 @@ pub const TEMPLATE: &str = "\
 # [view]
 # loading = \"placeholders\" # \"placeholders\" (show outline) or \"previous_page\" (stay on old page up to 1s)
 # load_on_point = true # prefetch links you point at for 150 ms
+# header = \"scrolls\" # \"scrolls\" (header moves away when scrolling) or \"stays\" (always visible)
+# lists = \"page\" # \"page\" (lists scroll the whole page) or \"box\" (lists scroll inside their box)
 # [reviews]
 # keep_drafts_local = false
 # [history]
@@ -159,6 +161,8 @@ cfg_enum! {
     ThreadTitle { Title, Number, Repository }
     InboxOpens { Tab, Here }
     Loading { Placeholders, PreviousPage }
+    Header { Scrolls, Stays }
+    Lists { Page, Box }
     MergeMethod { Last, Merge, Squash, Rebase }
     PullMode { Merge, Rebase, Ff }
     DiffView { Unified, Split, Width }
@@ -169,7 +173,7 @@ cfg_enum! {
 cfg_struct! {
     #[derive(Default, Eq)] SavedSearch { query: String, icon: String, color: String, alert: bool }
     #[derive(Default)] Settings { merge: Merge, diff: Diff, dates: Dates, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, view: View, reviews: Reviews, history: History, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, offline: Offline, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
-    #[derive(Eq)] View { loading: Loading, load_on_point: bool }
+    #[derive(Eq)] View { loading: Loading, load_on_point: bool, header: Header, lists: Lists }
     #[derive(Eq)] Diff { view: DiffView, tab_width: u8, hide_whitespace: bool, context: u8 }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
     #[derive(Eq)] Tabs { first: Start, first_opens: FirstOpens, swipe: bool, thread_title: ThreadTitle, new: Start, restore: Restore }
@@ -195,7 +199,7 @@ defaults!(
     Tabs => Self { restore: Restore::All, first: Start::Inbox, first_opens: FirstOpens::Here, swipe: true, thread_title: ThreadTitle::Title, new: Start::Home },
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0, ligatures: true },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true, opens: InboxOpens::Tab },
-    View => Self { loading: Loading::Placeholders, load_on_point: true },
+    View => Self { loading: Loading::Placeholders, load_on_point: true, header: Header::Scrolls, lists: Lists::Page },
     Reviews => Self { keep_drafts_local: false },
     History => Self { record: true },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true, previews: true },
@@ -415,7 +419,9 @@ impl Settings {
                     "opens" => c.en(&mut s.inbox.opens, "inbox.opens", v, sp, "\"tab\" or \"here\"", &[("tab", InboxOpens::Tab), ("here", InboxOpens::Here)])),
                 "view" => walk!(c, "view", item, sp, |c, k, v, sp|
                     "loading" => c.en(&mut s.view.loading, "view.loading", v, sp, "\"placeholders\" or \"previous_page\"", &[("placeholders", Loading::Placeholders), ("previous_page", Loading::PreviousPage)]),
-                    "load_on_point" => c.bool(&mut s.view.load_on_point, "view.load_on_point", v, sp)),
+                    "load_on_point" => c.bool(&mut s.view.load_on_point, "view.load_on_point", v, sp),
+                    "header" => c.en(&mut s.view.header, "view.header", v, sp, "\"scrolls\" or \"stays\"", &[("scrolls", Header::Scrolls), ("stays", Header::Stays)]),
+                    "lists" => c.en(&mut s.view.lists, "view.lists", v, sp, "\"page\" or \"box\"", &[("page", Lists::Page), ("box", Lists::Box)])),
                 "reviews" => walk!(c, "reviews", item, sp, |c, k, v, sp|
                     "keep_drafts_local" => c.bool(&mut s.reviews.keep_drafts_local, "reviews.keep_drafts_local", v, sp)),
                 "history" => {
@@ -701,6 +707,21 @@ fn history_defaults_to_recording_and_pauses_on_an_invalid_value() {
     let (settings, problems) = Settings::parse("history.record = false");
     assert!(!settings.history.record);
     assert!(problems.is_empty());
+}
+
+#[test]
+fn view_scrolling_settings_default_and_validate() {
+    let defaults = Settings::parse("").0.view;
+    assert_eq!(defaults.header, Header::Scrolls);
+    assert_eq!(defaults.lists, Lists::Page);
+    let (s, problems) = Settings::parse("[view]\nheader = 'stays'\nlists = 'box'");
+    assert!(problems.is_empty());
+    assert_eq!(s.view.header, Header::Stays);
+    assert_eq!(s.view.lists, Lists::Box);
+    let (s, problems) = Settings::parse("[view]\nheader = 'nope'\nlists = 'nope'");
+    assert_eq!(problems.len(), 2);
+    assert_eq!(s.view.header, Header::Scrolls);
+    assert_eq!(s.view.lists, Lists::Page);
 }
 
 #[test]

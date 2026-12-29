@@ -98,6 +98,7 @@ pub struct ActionsPage {
     /// Runs to delete together, while the user picks them.
     marked: Option<HashSet<u64>>,
     list: ListState,
+    has_list_head: bool,
     input: Entity<InputState>,
     /// Whether the open workflow can be started by hand.
     by_hand: bool,
@@ -199,6 +200,7 @@ impl ActionsPage {
             selected: None,
             marked: None,
             list: ListState::new(0, ListAlignment::Top, px(600.)),
+            has_list_head: false,
             input,
             by_hand: false,
             about: None,
@@ -278,7 +280,7 @@ impl ActionsPage {
         };
         self.shown = (0..self.runs.len()).filter(|&i| has(&self.runs[i])).collect();
         // Rows are all the same height, so the place in the list can stay.
-        let rows = self.shown.len() + usize::from(self.has_pager());
+        let rows = self.shown.len() + usize::from(self.has_pager()) + usize::from(self.has_list_head);
         if self.list.item_count() != rows {
             self.list.splice(0..self.list.item_count(), rows);
         }
@@ -323,8 +325,12 @@ impl ActionsPage {
         let now = self.selected.and_then(|id| self.shown.iter().position(|&i| self.runs[i].id == id));
         let next = now.map_or(0, |i| i.saturating_add_signed(by).min(last));
         self.selected = Some(self.runs[self.shown[next]].id);
-        self.list.scroll_to_reveal_item(next);
+        self.list.scroll_to_reveal_item(next + usize::from(self.has_list_head));
         cx.notify();
+    }
+
+    fn sync_list_head(&mut self, want: bool) {
+        crate::bits::sync_list_head(&self.list, &mut self.has_list_head, want);
     }
 
     fn open(&self, id: u64, background: bool, cx: &mut App) {
@@ -1096,6 +1102,10 @@ impl Focusable for ActionsPage {
 }
 
 impl Page for ActionsPage {
+    fn scroll_top(&self, _: &App) -> Option<Pixels> {
+        Some(crate::bits::list_scroll_top(&self.list))
+    }
+
     fn title(&self, _: &App) -> SharedString {
         let short = self.repo.split('/').next_back().unwrap_or(&self.repo);
         match self.current() {
@@ -1122,6 +1132,8 @@ impl Render for ActionsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_fresh(window, cx);
         let p = cx.palette();
+        let page_mode = crate::bits::lists_as_page(cx) && !self.shown.is_empty() && self.marked.is_none();
+        self.sync_list_head(page_mode);
         let body: AnyElement = if self.shown.is_empty() {
             let key = self.runs_want(cx).0.key();
             let state = hub(cx).read(cx).engine.page_state(self.account, &key);
@@ -1136,8 +1148,58 @@ impl Render for ActionsPage {
             state_box_outline(self.account, &state, empty, retry, (6, 64.), cx)
         } else {
             let (now, view) = (time::now(), cx.entity());
-            let rows =
-                list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, now, cx))).size_full();
+            let head_flag = self.has_list_head;
+            let total_rows = self.shown.len() + usize::from(self.has_pager());
+            let rows = list(self.list.clone(), move |i, window, cx| {
+                view.update(cx, |this, cx| {
+                    if head_flag {
+                        if i == 0 {
+                            let p = cx.palette();
+                            return div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    side_column(window)
+                                        .pt(px(16.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(16.))
+                                        .child(this.head(cx))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .rounded_t(px(6.))
+                                                .border_t_1()
+                                                .border_x_1()
+                                                .border_color(color(p.border_default))
+                                                .overflow_hidden()
+                                                .child(this.filters(cx)),
+                                        ),
+                                )
+                                .into_any_element();
+                        }
+                        let idx = i - 1;
+                        let last = idx + 1 == total_rows;
+                        let p = cx.palette();
+                        let row = this.row(idx, now, cx);
+                        return div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .when(last, |d| d.pb(px(16.)))
+                            .child(
+                                side_column(window)
+                                    .flex()
+                                    .flex_col()
+                                    .child(crate::bits::list_frame_row(false, last, p).overflow_hidden().child(row)),
+                            )
+                            .into_any_element();
+                    }
+                    this.row(i, now, cx)
+                })
+            })
+            .size_full();
             div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list)).into_any_element()
         };
         let height = if self.shown.is_empty() {
@@ -1186,7 +1248,9 @@ impl Render for ActionsPage {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .child(
+                        .child(if page_mode {
+                            body
+                        } else {
                             side_column(window)
                                 .h_full()
                                 .py(px(16.))
@@ -1194,8 +1258,9 @@ impl Render for ActionsPage {
                                 .flex_col()
                                 .gap(px(16.))
                                 .child(self.head(cx))
-                                .child(list_box(HEAD_HEIGHT + height, p).child(self.filters(cx)).child(body)),
-                        )
+                                .child(list_box(HEAD_HEIGHT + height, p).child(self.filters(cx)).child(body))
+                                .into_any_element()
+                        })
                         .children(form)
                         .children(picker),
                 ),

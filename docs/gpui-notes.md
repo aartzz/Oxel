@@ -135,10 +135,14 @@ repository. Their ideas live on in `crates/ui` and `crates/render`.
 - Pages use the pieces in `views::bits`: `page_column` or `page_row` (1216 wide at most, in
   the middle), `gutter` (32, 24 or 16 by window width), `heading` (20/32) and `subheading`
   (16/24). A `list` puts its rows at the left, so its rows need `page_row`.
-- **No list touches the window's edge.** A long list scrolls inside `list_box`, a box that ends
-  where its rows do. It needs their height, so rows and headings have fixed ones, and the last
-  row has no border. Rows that wrap have no fixed height: see `RepoList::frame`. Beside a sidebar the box goes in `side_column` (24 at the sides, 16 in
-  small windows). The inbox has 16 everywhere, as on github.com.
+- **No list touches the window's edge.** With `view.lists = "page"` (default), major lists put
+  their heading, search and filter bar in row `0` of the same virtual `list`, framed per row inside
+  `page_column` or `side_column`, so the whole page scrolls together (see `RepoList` and
+  `ActionsPage`). With `view.lists = "box"`, or for tool views, a list scrolls inside `list_box`,
+  a box that ends where its rows do (it needs their height, so rows and headings have fixed ones,
+  and the last row has no border). Rows that wrap have no fixed height: see `RepoList::frame`.
+  Beside a sidebar the box goes in `side_column` (24 at the sides, 16 in small windows). The inbox
+  has 16 everywhere, as on github.com.
 - A project is the exception: like on github.com its table, board and roadmap fill the window.
 - Text is 14, small text 12, and nothing is smaller. READMEs, release notes and Markdown
   files are 16: `Draw::document()`.

@@ -1066,11 +1066,68 @@ impl RepoList {
             .child(inner)
     }
 
-    fn body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn head_section(&self, room: f32, pinned: Option<Div>, window: &Window, cx: &mut Context<Self>) -> Div {
+        page_column(window)
+            .flex_none()
+            .pt(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .when(!self.embedded, |d| d.child(self.heading_row(window, cx)))
+            .children(pinned)
+            .when(!self.embedded, |d| d.child(self.search_bar(window, cx)))
+            .children(self.local.panel(self.account, cx))
+            .children(self.similar.note(&self.query, self.exact, cx))
+            .children(self.many.read(cx).bar(cx))
+            .child(if self.many.read(cx).any() {
+                self.many.clone().into_any_element()
+            } else {
+                self.box_head(room, cx).into_any_element()
+            })
+    }
+
+    fn body(&self, room: f32, page_mode: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette();
         if !self.items.is_empty() {
             let (now, view) = (time::now(), cx.entity());
-            let rows = list(self.list.clone(), move |i, _, cx| view.update(cx, |this, cx| this.row(i, now, cx)));
+            let total = self.items.len();
+            let head_flag = self.has_list_head;
+            let rows = list(self.list.clone(), move |i, window, cx| {
+                view.update(cx, |this, cx| {
+                    if head_flag {
+                        if i == 0 {
+                            let tall = window.viewport_size().height >= px(700.);
+                            let pinned = (this.allow_pinned && !this.embedded && !this.pulls && tall)
+                                .then(|| this.pinned(time::now(), cx))
+                                .flatten();
+                            return this.head_section(room, pinned, window, cx).w_full().into_any_element();
+                        }
+                        let idx = i - 1;
+                        let last = idx + 1 == total;
+                        let row = this.row(idx, now, cx);
+                        return div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .when(last, |d| d.pb(px(24.)))
+                            .child(
+                                page_column(window).flex().flex_col().child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .border_x_1()
+                                        .border_color(color(p.border_default))
+                                        .when(last, |d| d.border_b_1().rounded_b(px(6.)))
+                                        .overflow_hidden()
+                                        .child(row),
+                                ),
+                            )
+                            .into_any_element();
+                    }
+                    this.row(i, now, cx)
+                })
+            });
             let items = div()
                 .id("items")
                 .role(Role::List)
@@ -1084,12 +1141,16 @@ impl RepoList {
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .rounded_b(px(6.))
+                .when(!page_mode, |d| d.rounded_b(px(6.)))
                 .overflow_hidden()
                 .child(rows.size_full())
-                .child(self.frame(color(p.border_default)))
+                .when(!page_mode, |d| d.child(self.frame(color(p.border_default))))
                 .child(Scrollbar::vertical(&self.list));
-            let column = page_column(window).flex_1().min_h_0().pb(px(24.)).flex().flex_col();
+            let column = if page_mode {
+                div().flex_1().min_h_0().flex().flex_col()
+            } else {
+                page_column(window).flex_1().min_h_0().pb(px(24.)).flex().flex_col()
+            };
             return column.child(items).into_any_element();
         }
         let state = hub(cx).read(cx).engine.page_state(self.account, &self.first_key);
@@ -1171,32 +1232,17 @@ impl Render for RepoList {
         let pinned = (self.allow_pinned && !self.embedded && !self.pulls && tall)
             .then(|| self.pinned(time::now(), cx))
             .flatten();
+        let page_mode =
+            !self.embedded && crate::bits::lists_as_page(cx) && !self.many.read(cx).any() && !self.items.is_empty();
+        self.sync_list_head(page_mode);
         let main = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                page_column(window)
-                    .flex_none()
-                    .pt(px(24.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .when(!self.embedded, |d| d.child(self.heading_row(window, cx)))
-                    .children(pinned)
-                    .when(!self.embedded, |d| d.child(self.search_bar(window, cx)))
-                    .children(self.local.panel(self.account, cx))
-                    .children(self.similar.note(&self.query, self.exact, cx))
-                    .children(self.many.read(cx).bar(cx))
-                    .child(if self.many.read(cx).any() {
-                        self.many.clone().into_any_element()
-                    } else {
-                        self.box_head(room, cx).into_any_element()
-                    }),
-            )
-            .child(self.body(window, cx));
+            .when(!page_mode, |d| d.child(self.head_section(room, pinned, window, cx)))
+            .child(self.body(room, page_mode, window, cx));
         Many::keys(&self.many, div().id("repo-list"), self.selected, cx)
             .track_focus(&self.focus)
             .relative()
@@ -1313,5 +1359,33 @@ mod saved_checks {
         })
         .unwrap();
         assert_eq!(std::fs::read_to_string(file).unwrap(), format!("{head}{b}{c}{a}{d}"));
+    }
+
+    #[gpui_kit::test]
+    fn switching_view_lists_mode_preserves_scroll_position(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        let page = cx.add_window(|window, cx| RepoList::new(1, "a/b".into(), "is:open", false, window, cx));
+        page.update(cx, |page, _, _| {
+            page.items = (1..=10)
+                .map(|n| ListItem {
+                    number: n,
+                    title: format!("Issue {n}"),
+                    state: "OPEN".into(),
+                    ..Default::default()
+                })
+                .collect();
+            page.list.reset(page.items.len());
+            page.list.scroll_to(ListOffset { item_ix: 4, offset_in_item: px(12.) });
+
+            page.sync_list_head(true);
+            assert_eq!(page.list.item_count(), 11);
+            assert_eq!(page.list.logical_scroll_top().item_ix, 5);
+
+            page.sync_list_head(false);
+            assert_eq!(page.list.item_count(), 10);
+            assert_eq!(page.list.logical_scroll_top().item_ix, 4);
+        })
+        .unwrap();
     }
 }
